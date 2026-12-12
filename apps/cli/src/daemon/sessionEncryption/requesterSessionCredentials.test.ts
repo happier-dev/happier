@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createProviderAccountUsageStore } from '@/daemon/connectedServices/accountUsage/store';
 import { access, mkdtemp, rm, readFile, chmod, mkdir, writeFile, symlink } from 'node:fs/promises';
@@ -11,10 +12,11 @@ import { AcpCatalogRecordV1Schema, type AcpCatalogRecordV1 } from '@happier-dev/
 import { createAgentInstallJobOwner } from '@/capabilities/installJobs/agentInstallJobOwner';
 import { registerMachineAgentInstallJobRpcHandlers } from '@/api/machine/rpcHandlers.agentInstallJobs';
 import { DaemonAgentInstallStartResponseSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
-import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { getAcpNpmRuntimeSpec } from '@/agent/acp/catalog/configured/resolveAcpLaunch';
 import { resolveAccountConfiguredAcpLaunch } from '@/agent/runtime/registry/engineRegistry/accountConfiguredAcp';
 import fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import { enableExternalActionHttpBody } from '../../../../server/sources/app/api/utils/externalActionHttpBody';
 import tweetnacl from 'tweetnacl';
 import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -171,7 +173,8 @@ it.each(['alice', 'bob'])('keeps Workflow startup operation reads and recovery c
   let finish!: () => void;
   const nativeCompletion = new Promise<void>(resolve => { finish = resolve; });
   const execution = operations.observeExecution({ actionId: 'session.spawn_new', actionRequestId: 'workflow:birth',
-    input: { creationKey: 'workflow:birth', directory: { kind: 'path', path: '/workspace' }, observeSessionCommit: true,
+    input: { agentTarget: listAgentExecutionTargetsV1({ pluginId: 'happier.agent.codex', localId: 'codex' })[0],
+      creationKey: 'workflow:birth', directory: { kind: 'path', path: '/workspace' }, observeSessionCommit: true,
       executionTarget: { serverId: attribution.serverId, machineId: attribution.machineId } },
     rpcContext: { requesterSessionBootstrap: prepared.admitted },
     // Native Session process completion is the external boundary; the operation owner/store remain real.
@@ -338,6 +341,78 @@ it.each([
   } finally { await prepared.cleanupOnFailure(); }
 });
 
+it('admits requester MCP through the exact Home of a named profile without its own descriptor', async () => {
+  const host = await home({ custodianAccountId: 'bob' });
+  const { adoptServerProfileHomeConnectionDescriptor, resolveServerProfileHomeIdentityId,
+    setServerProfileEndpointsById } = await import('@/server/serverProfiles');
+  const { readMcpExecutionSource, assertMcpStdioExecutionSupported } = await import('@/mcp/runtime/mcpExecutionSource');
+  const named = 'stack_fixture__id_isolated';
+  const descriptorOwner = 'env_fixture';
+  const homeServerIdentityId = 'srv_requester_alias_home';
+  const birth = { ...attribution, serverId: named };
+  vi.stubEnv('HAPPIER_HOME_DIR', directory!);
+  vi.stubEnv('HAPPIER_SERVER_URL', origin);
+  vi.stubEnv('HAPPIER_ACTIVE_SERVER_ID', named);
+  reloadConfiguration();
+  onTestFinished(() => { vi.unstubAllEnvs(); reloadConfiguration(); });
+  const canonicalServerUrl = 'https://requester-home.test';
+  await setServerProfileEndpointsById({ id: descriptorOwner, serverUrl: canonicalServerUrl, webappUrl: canonicalServerUrl });
+  await setServerProfileEndpointsById({ id: named, serverUrl: canonicalServerUrl, localServerUrl: origin,
+    webappUrl: canonicalServerUrl });
+  const descriptor = { v: 1 as const, homeServerIdentityId, canonicalServerUrl, revision: 1,
+    endpoints: [{ kind: 'https' as const, url: canonicalServerUrl }] };
+  await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: descriptorOwner, observation: 'exact', descriptor });
+  await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: named, observation: 'exact', descriptor });
+  expect(await resolveServerProfileHomeIdentityId(descriptorOwner)).toBe(homeServerIdentityId);
+  expect(await resolveServerProfileHomeIdentityId(named)).toBeNull();
+  const getObservedServerIdentityId = () => homeServerIdentityId;
+  const machineBoundary = { ...host.boundary, getObservedServerIdentityId };
+  const prepared = await prepareRequesterSessionBootstrap({ credentials, attribution: birth,
+    boundary: { serverId: named, serverHttpBaseUrl: origin, happyHomeDir: directory!, getObservedServerIdentityId },
+    machineAdmission: { actorAccountId: birth.accountId, custodianAccountId: 'bob' },
+    verifyMachineAdmissionCurrent: () => verifyRequesterSessionMachineAdmissionCurrent({
+      credentials, attribution: birth, sessionId: 'session', serverHttpBaseUrl: origin, boundary: machineBoundary,
+    }) });
+  if (!prepared) throw new Error('Named profile requester preparation failed');
+  onTestFinished(() => prepared.cleanupOnFailure());
+  requesterCredentialOwner.bindRequesterSessionRuntimeMachineAdmissionCurrentness({ bootstrap: prepared.admitted,
+    boundary: machineBoundary });
+  const custody = await prepared.admitted.bindSession('session', host.correspondence.sessionCreationTag);
+  if (!custody) throw new Error('Named profile Session custody failed');
+  vi.stubEnv(REQUESTER_SESSION_ID_ENV, 'session');
+  const child = await runWithServerHttpBaseUrl(origin, () => readRequesterSessionCredentialsForChild(custody.path));
+  if (!child) throw new Error('Named profile child credentials unavailable');
+
+  let observedHome = homeServerIdentityId;
+  let authenticatedAvailable = true;
+  const fetchHome = vi.fn<typeof fetch>(async (url, init) => {
+    const headers = new Headers(init?.headers);
+    if (url === `${origin}/v1/features/authenticated`) {
+      expect(headers.get('Authorization') === `Bearer ${credentials.token}`).toBe(true);
+      if (!authenticatedAvailable) return new Response(null, { status: 404 });
+    } else {
+      expect(url).toBe(`${origin}/v1/features`);
+      expect(headers.has('Authorization')).toBe(false);
+    }
+    return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: observedHome } } });
+  });
+  vi.stubGlobal('fetch', fetchHome);
+  onTestFinished(() => vi.unstubAllGlobals());
+  const input = { credentials: child, catalogCredentials: child, sessionId: 'session', machineId: birth.machineId,
+    serverHttpBaseUrl: origin };
+  await expect(readMcpExecutionSource({ ...input, serverHttpBaseUrl: 'https://other.example.test' }))
+    .rejects.toMatchObject({ details: { reason: 'session_requester_unavailable' } });
+  expect(fetchHome).not.toHaveBeenCalled();
+  await expect(readMcpExecutionSource(input).then(source => assertMcpStdioExecutionSupported(source, false)))
+    .resolves.toMatchObject({ kind: 'requester', hostHomeServerIdentityId: homeServerIdentityId });
+  expect(await resolveServerProfileHomeIdentityId(named)).toBeNull();
+  observedHome = 'srv_other_home';
+  await expect(readMcpExecutionSource(input)).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
+  observedHome = homeServerIdentityId;
+  authenticatedAvailable = false;
+  await expect(readMcpExecutionSource(input)).rejects.toMatchObject({ details: { reason: 'requester_authority_unavailable' } });
+});
+
 async function home(options: Readonly<{ sessionId?: string; creationMachineId?: string; bot?: boolean; custodianAccountId?: string; requesterReadsOnly?: boolean;
   machineGrantCount?: number;
   sessionActive?: boolean; sessionSeq?: number; encryptionSecret?: Uint8Array; beforeProfileRead?: () => Promise<void>;
@@ -346,6 +421,7 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
   const custodianAccountId = options.custodianAccountId ?? 'alice';
   directory = await mkdtemp(join(tmpdir(), 'requester-custody-'));
   app = fastify();
+  enableExternalActionHttpBody(app.withTypeProvider());
   const keyPair = tweetnacl.sign.keyPair();
   let installationId = 'installation';
   let accountId = 'bob';
@@ -396,6 +472,7 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
       return reply.code(403).send({ error: 'access_denied' });
     if (request.url === unavailablePath) return reply.code(503).send({ error: 'home_unavailable' });
   });
+  app.get(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, async () => ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
   app.get('/v1/account/profile', async () => { await options.beforeProfileRead?.(); return { id: accountId }; });
   app.get('/v1/account/encryption', async () => ({ mode: accountMode, updatedAt: 1 }));
   app.get('/v1/account/encryption/currentness', async () => ({ mode: accountMode, version: 1,
@@ -1665,6 +1742,8 @@ describe('requester Session lifecycle custody', () => {
     };
     sessionLifecycleRpc.registerPrivateSpawnSessionRpcHandlers({ rpcHandlerManager: rpc,
       spawnLifecycleHandler: createSpawnNewSessionLifecycleActionHandler({ serverId: attribution.serverId,
+        stopSession: async () => true,
+        awaitAgentSessionOpen: async () => ({ status: 'opened', request: { kind: 'create', sessionId, cwd: '/workspace' } }),
         // The physical Agent child is the only launch boundary substituted.
         spawnSession: async options => { launched.push(options); return { type: 'success', sessionId }; } }),
       requesterSessionRuntime: { serverId: attribution.serverId, resolve, release: runtime => runtime.dispose() },
@@ -1775,13 +1854,16 @@ describe('requester Session lifecycle custody', () => {
     const admittedLaunches = launched.length;
     await expect(rpc.invokeLocal(RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE, input, {
       rpcContext: { ...options.rpcContext, machineAdmission: { ...machineAdmission, actorAccountId: 'eve' } },
-    })).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    })).resolves.toMatchObject({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+      errorDetail: { kind: 'launch_error', code: 'requester_session_custody_unavailable' } });
+    expect(launched).toHaveLength(admittedLaunches);
     host.setAccess(false);
     await expect(resolve(sessionId)).resolves.toBeNull();
     await expect(access(requesterCredentialOwner.requesterSessionCredentialPath({ happyHomeDir: directory!, sessionId, attribution })))
       .rejects.toMatchObject({ code: 'ENOENT' });
     await expect(rpc.invokeLocal(RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE, input, options))
-      .resolves.toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
+      .resolves.toMatchObject({ errorCode: 'RPC_FORBIDDEN', effectAttempted: false });
+    expect(launched).toHaveLength(admittedLaunches);
     await expect(resume()).resolves.toMatchObject({ ok: false });
     expect(launched).toHaveLength(admittedLaunches);
   });
