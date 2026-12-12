@@ -22676,6 +22676,8 @@ const it: WorkflowTriggersCopy = {
         refusals: {
             rearmRequired: "L’accesso non presidiato di questo workflow non è aggiornato. Salva di nuovo il trigger per rinnovarlo.",
             controllerOnlineRequired: "Il computer che esegue questo workflow deve essere online per configurare le esecuzioni non presidiate. Apri Happier su di esso e salva di nuovo.",
+            hostedEscrowNotEnabled: "Il tuo account non consente a questo Home di custodire workflow crittografati, quindi questo non può essere eseguito mentre non ci sei. Non è stato inviato nulla.",
+            hostedEscrowUnavailable: "Happier non è riuscito a verificare se il tuo account consente a questo Home di custodire workflow crittografati. Non è stato inviato nulla. Riprova.",
         },
     },
     editor: {

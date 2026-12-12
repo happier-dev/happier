@@ -22559,6 +22559,8 @@ const zhHans: WorkflowTriggersCopy = {
         refusals: {
             rearmRequired: "此工作流的无人值守访问已过期。请再次保存触发器以更新它。",
             controllerOnlineRequired: "要设置无人值守运行，运行此工作流的电脑必须在线。请在那台电脑上打开 Happier，然后再次保存。",
+            hostedEscrowNotEnabled: "你的账户不允许此 Home 保管加密的工作流，因此你离开时无法运行此工作流。未发送任何内容。",
+            hostedEscrowUnavailable: "Happier 无法确认你的账户是否允许此 Home 保管加密的工作流。未发送任何内容。请重试。",
         },
     },
     editor: {

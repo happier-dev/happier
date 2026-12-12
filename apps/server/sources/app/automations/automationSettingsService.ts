@@ -1,6 +1,7 @@
 import { AUTOMATION_SETTINGS_CHANGE_ENTITY_ID } from '@happier-dev/protocol/changes';
 import {
     AutomationV3SettingsSchema,
+    type AutomationV3HostedEscrowSetting,
     type AutomationV3RunRetention,
     type AutomationV3Settings,
 } from '@happier-dev/protocol/automations/automationApiV3';
@@ -51,7 +52,7 @@ export async function getAutomationSettings(params: Readonly<{
     return row ? toAutomationSettings(row) : null;
 }
 
-export async function getAutomationHostedEscrowSetting(accountId: string): Promise<{ enabled: boolean }> {
+export async function getAutomationHostedEscrowSetting(accountId: string): Promise<AutomationV3HostedEscrowSetting> {
     const account = await db.account.findUnique({
         where: { id: accountId, status: "active" },
         select: { automationHostedEscrowEnabled: true },

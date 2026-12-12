@@ -19,6 +19,7 @@ import {
     AutomationDefinitionReconcileRequestSchema,
     AutomationV3RunDetailSchema,
     AutomationV3RunMutationResponseSchema,
+    AutomationV3HostedEscrowSettingSchema,
     AutomationV3SettingsSchema,
     AutomationV3SettingsUpdateRequestSchema,
     type AutomationV3ClearRunHistoryResponse,
@@ -30,6 +31,7 @@ import {
     type AutomationDefinitionCreateRequest,
     type AutomationDefinitionPatchRequest,
     type AutomationDefinitionReconcileRequest,
+    type AutomationV3HostedEscrowSetting,
     type AutomationV3RunDetail,
     type AutomationV3RunListItem,
     type AutomationV3RunMutationResponse,
@@ -169,6 +171,18 @@ export async function getAutomationSettings(
         headers: getAutomationAuthHeaders(credentials),
     }, { includeAuth: false }, context, context?.request ?? serverFetch, credentials);
     return AutomationV3SettingsSchema.parse(raw);
+}
+
+/** The person's choice to let this Home hold encrypted Workflows. One attempt: a failed read is not a yes. */
+export async function getAutomationHostedEscrowSetting(
+    credentials: AuthCredentials,
+    context: AutomationRequestContext,
+    signal?: AbortSignal,
+): Promise<AutomationV3HostedEscrowSetting> {
+    const raw = await readAutomationApiJson('/v3/automations/settings/hosted-escrow', {
+        headers: getAutomationAuthHeaders(credentials), ...(signal ? { signal } : {}),
+    }, { includeAuth: false, recoveryRead: false }, context, context.request, credentials);
+    return AutomationV3HostedEscrowSettingSchema.parse(raw);
 }
 
 /** A complete strict record replaces the server-owned Automation settings projection. */

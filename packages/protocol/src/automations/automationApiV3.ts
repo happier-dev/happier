@@ -924,6 +924,10 @@ export type AutomationV3SettingsUpdateRequest = z.infer<
   typeof AutomationV3SettingsUpdateRequestSchema
 >;
 
+/** Whether this Account lets its Home hold encrypted Workflows for unattended starts. Off unless the person turns it on. */
+export const AutomationV3HostedEscrowSettingSchema = lazyZodSchema(() => z.strictObject({ enabled: z.boolean() }));
+export type AutomationV3HostedEscrowSetting = z.infer<typeof AutomationV3HostedEscrowSettingSchema>;
+
 /** The worker consumes only the per-machine claim cap, never retention policy. */
 export const AutomationV3WorkerSettingsSchema = lazyZodSchema(() => z.strictObject({
   maxActiveRunsPerMachine: AutomationV3MaxActiveRunsPerMachineSchema,

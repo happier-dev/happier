@@ -22669,6 +22669,8 @@ const pt: WorkflowTriggersCopy = {
         refusals: {
             rearmRequired: "O acesso sem supervisão deste fluxo de trabalho está desatualizado. Guarde o acionador novamente para o renovar.",
             controllerOnlineRequired: "O computador que executa este fluxo de trabalho tem de estar online para configurar execuções sem supervisão. Abra a Happier nele e guarde novamente.",
+            hostedEscrowNotEnabled: "A sua conta não permite que este Home guarde fluxos de trabalho encriptados, por isso este não pode ser executado enquanto está ausente. Nada foi enviado.",
+            hostedEscrowUnavailable: "A Happier não conseguiu verificar se a sua conta permite que este Home guarde fluxos de trabalho encriptados. Nada foi enviado. Tente novamente.",
         },
     },
     editor: {

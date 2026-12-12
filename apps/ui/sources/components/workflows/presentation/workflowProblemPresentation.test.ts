@@ -58,12 +58,15 @@ describe('workflowProblemPresentation', () => {
     // (HOME-CARRIER 12:05): each says its own next step, keeps the code in Technical details, and saving again
     // rebuilds the arm from current facts.
     it.each([
-        ['automation_rearm_required', 'workflows.triggers.custody.refusals.rearmRequired'],
-        ['automation_controller_online_required', 'workflows.triggers.custody.refusals.controllerOnlineRequired'],
-    ] as const)('presents the %s arm save refusal with its own next step', (errorCode, messageKey) => {
+        ['automation_rearm_required', 'workflows.triggers.custody.refusals.rearmRequired', 'retry'],
+        ['automation_controller_online_required', 'workflows.triggers.custody.refusals.controllerOnlineRequired', 'retry'],
+        // Saving again cannot turn the Account's setting on.
+        ['automation_hosted_escrow_not_enabled', 'workflows.triggers.custody.refusals.hostedEscrowNotEnabled', 'none'],
+        ['automation_hosted_escrow_unavailable', 'workflows.triggers.custody.refusals.hostedEscrowUnavailable', 'retry'],
+    ] as const)('presents the %s arm save refusal with its own next step', (errorCode, messageKey, repair) => {
         const error = new WorkflowActionError({ message: errorCode, rawCode: errorCode });
         const presentation = resolveWorkflowProblemPresentation(error);
-        expect(presentation).toMatchObject({ code: errorCode, message: messageKey, repair: 'retry' });
+        expect(presentation).toMatchObject({ code: errorCode, message: messageKey, repair });
         expect(presentation.technicalDetails).toEqual(expect.arrayContaining([
             expect.objectContaining({ key: 'code', value: errorCode }),
         ]));

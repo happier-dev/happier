@@ -10,22 +10,44 @@ import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protoco
 
 import { randomUUID } from '@/platform/randomUUID';
 import { createMachinePresetActionClient } from '@/sync/api/machines/managedMachinePresets';
+import { AutomationApiError, getAutomationHostedEscrowSetting } from '@/sync/api/automations/apiAutomations';
 import { createActivePluginCollectionClientForContractRef } from '@/sync/api/plugins/data/activePluginCollectionClient';
 import type { createWorkflowRunAccountStorage } from '@/sync/api/automations/apiWorkflowRunStorage';
+import { isWorkflowOperationErrorCode } from '@/sync/domains/workflows/workflowActionError';
 import { prepareHostedWorkflowAutomationArmV1 } from '@/sync/ops/machines/managedMachinePresetCustody';
 
 import type { LazyActionAccountContext } from './actionAccountContext';
 
 type PrepareArm = NonNullable<WorkflowTriggerActionsDependencies['prepareArm']>;
 
+function refuse(code: 'automation_hosted_escrow_not_enabled' | 'automation_hosted_escrow_unavailable', cause?: unknown): never {
+    throw Object.assign(new Error(code, { cause }), { code });
+}
+
+/**
+ * A hosted Workflow arm hands this Home content it could not read before, so the Account's own opt-in is
+ * read before anything is opened or sent. The Home checks the same setting again when it stores the arm.
+ */
+async function requireHostedEscrowOptIn(account: LazyActionAccountContext, signal: AbortSignal | undefined): Promise<void> {
+    const setting = await getAutomationHostedEscrowSetting(account.credentials, account, signal).catch((error: unknown) => {
+        signal?.throwIfAborted();
+        account.assertCurrent();
+        // A refusal the Home already typed (signed out, for one) keeps its own code.
+        if (error instanceof AutomationApiError && isWorkflowOperationErrorCode(error.code ?? null)) throw error;
+        return refuse('automation_hosted_escrow_unavailable', error);
+    });
+    if (!setting.enabled) refuse('automation_hosted_escrow_not_enabled');
+}
+
 /**
  * The UI's arm for one exact trigger definition. It reads the current facts the
  * arm pins (the preset row, the owner's Run recipient census and launch
- * settings). A hosted arm goes through the hosted preset custody adapter; a
+ * settings). A hosted arm needs the Account's opt-in, then goes through the hosted preset custody adapter; a
  * device arm goes to the captured Account with the preset's controller, which
  * verifies that installation and decides personal or Team. Both sign through
  * the captured Account. Hosted Channels opens just the selected connection
- * revision through that same Account before signing the permitted disclosure.
+ * revision through that same Account before signing the permitted disclosure. It is
+ * exempt from the opt-in, as on the Home: the Data View's own delivery consent covers it.
  */
 export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
     account: LazyActionAccountContext;
@@ -67,6 +89,7 @@ export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
         }
         const { homeId, presetId } = input.presetTarget;
         if (homeId !== account.serverIdentityId) return null;
+        if (input.armingCustody === 'hosted') await requireHostedEscrowOptIn(account, signal);
         const [found, settings, census] = await Promise.all([
             createMachinePresetActionClient({ request: account.request })
                 .execute('machines.presets.get', { homeId, id: presetId }, { signal }),

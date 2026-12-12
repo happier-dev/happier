@@ -22711,6 +22711,8 @@ const pl: WorkflowTriggersCopy = {
         refusals: {
             rearmRequired: "Dostęp bez nadzoru tego przepływu pracy jest nieaktualny. Zapisz wyzwalacz ponownie, aby go odnowić.",
             controllerOnlineRequired: "Komputer, który uruchamia ten przepływ pracy, musi być online, aby skonfigurować przebiegi bez nadzoru. Otwórz na nim Happier i zapisz ponownie.",
+            hostedEscrowNotEnabled: "Twoje konto nie pozwala temu Home przechowywać zaszyfrowanych przepływów pracy, więc ten nie może działać pod twoją nieobecność. Nic nie wysłano.",
+            hostedEscrowUnavailable: "Happier nie mógł sprawdzić, czy twoje konto pozwala temu Home przechowywać zaszyfrowane przepływy pracy. Nic nie wysłano. Spróbuj ponownie.",
         },
     },
     editor: {

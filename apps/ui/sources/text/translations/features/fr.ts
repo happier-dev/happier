@@ -22763,6 +22763,8 @@ const fr: WorkflowTriggersCopy = {
         refusals: {
             rearmRequired: "L’accès sans surveillance de ce workflow n’est plus à jour. Enregistrez de nouveau le déclencheur pour le renouveler.",
             controllerOnlineRequired: "L’ordinateur qui exécute ce workflow doit être en ligne pour configurer les exécutions sans surveillance. Ouvrez-y Happier, puis enregistrez de nouveau.",
+            hostedEscrowNotEnabled: "Votre compte n’autorise pas ce Home à conserver des workflows chiffrés. Celui-ci ne peut donc pas s’exécuter en votre absence. Rien n’a été envoyé.",
+            hostedEscrowUnavailable: "Happier n’a pas pu vérifier si votre compte autorise ce Home à conserver des workflows chiffrés. Rien n’a été envoyé. Réessayez.",
         },
     },
     editor: {

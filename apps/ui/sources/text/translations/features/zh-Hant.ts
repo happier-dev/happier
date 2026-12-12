@@ -22579,6 +22579,8 @@ const zhHant: WorkflowTriggersCopy = {
         refusals: {
             rearmRequired: "此工作流程的無人值守存取已過期。請再次儲存觸發條件以更新它。",
             controllerOnlineRequired: "要設定無人值守執行，執行此工作流程的電腦必須在線。請在那台電腦上開啟 Happier，然後再次儲存。",
+            hostedEscrowNotEnabled: "你的帳戶不允許此 Home 保管加密的工作流程，因此你離開時無法執行此工作流程。未傳送任何內容。",
+            hostedEscrowUnavailable: "Happier 無法確認你的帳戶是否允許此 Home 保管加密的工作流程。未傳送任何內容。請重試。",
         },
     },
     editor: {

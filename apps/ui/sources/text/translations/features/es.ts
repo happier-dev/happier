@@ -22623,6 +22623,8 @@ const es: WorkflowTriggersCopy = {
         refusals: {
             rearmRequired: "El acceso desatendido de este flujo de trabajo está desactualizado. Vuelve a guardar el disparador para renovarlo.",
             controllerOnlineRequired: "El ordenador que ejecuta este flujo de trabajo debe estar conectado para configurar ejecuciones desatendidas. Abre Happier en él y vuelve a guardar.",
+            hostedEscrowNotEnabled: "Tu cuenta no permite que este Home guarde flujos de trabajo cifrados, así que este no puede ejecutarse mientras no estás. No se ha enviado nada.",
+            hostedEscrowUnavailable: "Happier no ha podido comprobar si tu cuenta permite que este Home guarde flujos de trabajo cifrados. No se ha enviado nada. Inténtalo de nuevo.",
         },
     },
     editor: {

@@ -78,7 +78,7 @@ afterEach(async () => {
 
 /** One person's E2EE Home with a verified Account recipient, their own controller-less preset and Automation persistence. */
 async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' = 'e2ee',
-    controller?: Readonly<{ machineId: string; installationId: string }>) {
+    controller?: Readonly<{ machineId: string; installationId: string }>, accountEncryptionMode: 'e2ee' | 'plain' = 'e2ee') {
     disposeLoader = await installRealActionExecutorModuleLoader();
     const recoverySecret = new Uint8Array(32).fill(17);
     const credentials = {
@@ -87,7 +87,9 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
     };
     const serverId = await harness.addHome({
         name: 'Hosted trigger Home', serverUrl: 'https://hosted-trigger-arm.example',
-        accountId, serverIdentityId: homeId, currentAccount: true, accountEncryptionMode: 'e2ee', credentials,
+        accountId, serverIdentityId: homeId, currentAccount: true, accountEncryptionMode,
+        // A plain Account holds no key material on this device.
+        credentials: accountEncryptionMode === 'plain' ? { token: credentials.token } : credentials,
     });
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     storage.setState({ profileScope: { serverId, accountId }, workflowTriggerSetsById: {}, workflowTriggerSetIdsByQuery: {} });
@@ -106,7 +108,7 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
     const signedXWingRecipient = { binding, possessionSignature: encodeBase64(await signAccountMlDsa65(
         createAccountRecoveryRotationPossessionSigningInputV1(binding), signingSeed, getRandomBytes,
     ), 'base64url') };
-    harness.answer(serverId, '/v1/account/encryption/currentness', {
+    if (accountEncryptionMode === 'e2ee') harness.answer(serverId, '/v1/account/encryption/currentness', {
         body: { ...currentness, signedXWingRecipient, recipientEd25519Pk: binding.ed25519Pk },
     });
     const verified = await resolveVerifiedResourceRecipientV1({
@@ -143,6 +145,9 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
             ownerAccountCurrentness: { mode: 'e2ee', version: currentness.version, contentKeyFingerprint: currentness.contentKeyFingerprint } }) };
     } });
 
+    // The person let this Home hold encrypted Workflows; a case that did not says so.
+    answerHostedEscrow(serverId, { body: { enabled: true } });
+
     // The trigger save retains requester custody on each assigned Machine; this person's own Machine needs none.
     harness.answer(serverId, 'POST /v1/machines/read-batch', { select: raw => ({ body: MachineReadBatchResponseV1Schema.parse({
         results: (raw as { machineIds: string[] }).machineIds.map(machineId => ({ machineId, status: 'found',
@@ -165,7 +170,18 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
         return { status: response.status, body };
     };
     harness.answer(serverId, 'POST /v3/automations', { select: persist('POST') });
-    return { ownerWriteRecipient, content, writes, rows, encryption, credentials, recoverySecret, binding, signedXWingRecipient };
+    return { serverId, ownerWriteRecipient, content, writes, rows, encryption, credentials, recoverySecret, binding, signedXWingRecipient };
+}
+
+const hostedEscrowPath = '/v3/automations/settings/hosted-escrow';
+function answerHostedEscrow(serverId: string, answer: Parameters<typeof harness.answer>[2]) {
+    harness.answer(serverId, `GET ${hostedEscrowPath}`, answer);
+}
+
+/** No request carried the arm, the opened preset or the arm's signing seed. */
+function expectNoMaterialSent() {
+    const sent = JSON.stringify(harness.requests.map(request => request.input));
+    for (const marker of ['restrictedArmingGrant', 'hostedMaterial', 'delegateSigningSeed', 'echo ready']) expect(sent).not.toContain(marker);
 }
 
 function readHostedArm(input: Record<string, unknown>) {
@@ -203,6 +219,48 @@ describe('saving an unattended trigger held by Happier', () => {
             expect(home.writes.slice(1).map(write => write.method)).toEqual(['PUT']);
             const updated = home.writes[1]!.input;
             expect(readHostedArm(updated).grant).toMatchObject({ automationId: added.set.automationId, templateVersion: 2 });
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it.each([
+        ['off', { body: { enabled: false } }, 'automation_hosted_escrow_not_enabled'],
+        ['unreachable', { status: 503, body: { error: 'unavailable' } }, 'automation_hosted_escrow_unavailable'],
+        ['malformed', { body: { enabled: 'yes' } }, 'automation_hosted_escrow_unavailable'],
+        ['signed out', { status: 401, body: { error: 'not_authenticated' } }, 'not_authenticated'],
+    ] as const)('sends this Home nothing to hold and says why while the person\'s opt-in is %s', async (_state, setting, code) => {
+        const home = await createArmingHome();
+        try {
+            answerHostedEscrow(home.serverId, setting);
+            const project = { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
+            const refused = await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            }) }, project, trigger: schedule }).then(() => null, (error: unknown) => error);
+            expectNoMaterialSent();
+            expect(home.writes).toEqual([]);
+            expect(refused).toBeInstanceOf(WorkflowActionError);
+            expect((refused as InstanceType<typeof WorkflowActionError>).rawCode).toBe(code);
+            expect(resolveWorkflowProblemPresentation(refused)).toMatchObject({ code });
+            expect(harness.requestsFor(hostedEscrowPath).length).toBeGreaterThan(0);
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it('reads the opt-in again when a saved set is turned back on', async () => {
+        const home = await createArmingHome();
+        try {
+            const project = { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
+            const added = await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            }) }, project, trigger: { ...schedule, enabled: false } });
+            answerHostedEscrow(home.serverId, { body: { enabled: false } });
+            const refused = await updateWorkflowTrigger({ automationId: added.set.automationId, expectedRevision: 1,
+                patch: { enabled: true } }).then(() => null, (error: unknown) => error);
+            expectNoMaterialSent();
+            expect(home.writes.map(write => write.method)).toEqual(['POST']);
+            expect((refused as InstanceType<typeof WorkflowActionError>).rawCode).toBe('automation_hosted_escrow_not_enabled');
         } finally {
             home.encryption.retireAccountMaterial();
         }
@@ -281,9 +339,10 @@ describe('saving an unattended trigger held by Happier', () => {
         }
     });
 
-    it('states no custody and arms nothing for a plain preset, which its Home can already read', async () => {
-        const home = await createArmingHome('plain');
+    it.each(['e2ee', 'plain'] as const)('states no custody, arms nothing and needs no opt-in for a plain preset, which its Home can already read (%s Account)', async (mode) => {
+        const home = await createArmingHome('plain', undefined, mode);
         try {
+            answerHostedEscrow(home.serverId, { body: { enabled: false } });
             const project = { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
             const row = await renderScreen(<TriggerPresetCustodyRow testID="custody" target={project} />);
             await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
@@ -292,6 +351,7 @@ describe('saving an unattended trigger held by Happier', () => {
             expect(home.writes.map(write => write.method)).toEqual(['POST']);
             expect(home.writes[0]?.input).not.toHaveProperty('restrictedArmingGrant');
             expect(row.getTextContent()).not.toContain(t('workflows.triggers.custody.rowTitle'));
+            expect(harness.requestsFor(hostedEscrowPath)).toEqual([]);
         } finally {
             home.encryption.retireAccountMaterial();
         }
