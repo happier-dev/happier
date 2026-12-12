@@ -62,8 +62,8 @@ export function isAllowedCdpCommand(method, params) {
 /**
  * In-page closed-ShadowRoot "Happier" agent pointer and click ripple (CSP-safe via adoptedStyleSheets).
  * Executed on demand, only on tabs Happier controls. Returns what a click landed on, so the popup and the
- * app can name the step. The pointer takes itself out of the page once the agent rests: after Chrome's own
- * Cancel the extension has no access left to remove it with.
+ * app can name the step. Chrome’s own Cancel can withdraw debugger access before cleanup. In that case
+ * the pointer remains until the page navigates or reloads.
  */
 function renderHappierAgentPointerInPage(x, y, click) {
   try {
@@ -82,7 +82,6 @@ function renderHappierAgentPointerInPage(x, y, click) {
           top: 0;
           left: 0;
           transition: transform 140ms cubic-bezier(0.2, 0, 0, 1);
-          animation: rest 240ms cubic-bezier(0.2, 0, 0, 1) 4s forwards;
         }
         .arrow { position: absolute; left: -5px; top: -3px; width: 24px; height: 24px; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.3)); }
         .arrow path { fill: #1c1c1e; stroke: #fff; stroke-width: 1.5; stroke-linejoin: round; }
@@ -109,10 +108,9 @@ function renderHappierAgentPointerInPage(x, y, click) {
           box-shadow: 0 0 0 1.5px rgba(28, 28, 30, 0.35);
           animation: ripple 420ms cubic-bezier(0.2, 0, 0, 1) forwards;
         }
-        @keyframes rest { to { opacity: 0; } }
         @keyframes ripple { from { transform: scale(0.3); } to { transform: scale(1.6); opacity: 0; } }
         @media (prefers-reduced-motion: reduce) {
-          .pointer { transition: none; animation-duration: 1ms; }
+          .pointer { transition: none; }
         }
       `);
       shadow.adoptedStyleSheets = [sheet];
@@ -129,19 +127,12 @@ function renderHappierAgentPointerInPage(x, y, click) {
       tag.textContent = 'Happier';
       pointer.append(arrow, tag);
       shadow.appendChild(pointer);
-      pointer.addEventListener('animationend', () => {
-        host.remove();
-        delete window.__happierAgentPointerState;
-      });
       (document.documentElement || document.body).appendChild(host);
       state = { host, shadow, pointer };
       window.__happierAgentPointerState = state;
     }
 
     state.pointer.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
-    for (const animation of state.pointer.getAnimations()) {
-      if (animation.animationName === 'rest') animation.currentTime = 0;
-    }
 
     if (!click) return { ok: true };
     if (!reducedMotion) {
