@@ -53,7 +53,7 @@ describe("W83 Pass 2 SideChat isolation & zero-wake contracts", () => {
         document.body.append(container);
         const root = createRoot(container);
         const getNameSpy = vi.spyOn(sessionUtils, "getSessionName");
-        const getSubtitleSpy = vi.spyOn(sessionUtils, "getSessionSubtitle");
+        const getSubtitleSpy = vi.spyOn(sessionUtils, "getSessionWorkContextParts");
 
         try {
             await act(async () => {

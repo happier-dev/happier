@@ -10,7 +10,7 @@ let mockInsetTop = 0;
 let socketStatusListeners = new Set<() => void>();
 let mockSocketId: string | null = "sock-1";
 const getSessionNameSpy = vi.fn((_s?: unknown) => "Session Title");
-const getSessionSubtitleSpy = vi.fn((_s?: unknown) => "/repo/app");
+const getSessionWorkContextPartsSpy = vi.fn((_s?: unknown) => ({ agentLabel: null, machineId: null, locationLabel: "Machine" }));
 
 function triggerInsetChange(top: number) {
     mockInsetTop = top;
@@ -54,7 +54,7 @@ vi.mock("@/sync/api/session/apiSocket", () => ({
 }));
 vi.mock("@/utils/sessions/sessionUtils", () => ({
     getSessionName: (...args: unknown[]) => getSessionNameSpy(...args),
-    getSessionSubtitle: (...args: unknown[]) => getSessionSubtitleSpy(...args),
+    getSessionWorkContextParts: (session: unknown) => getSessionWorkContextPartsSpy(session),
 }));
 vi.mock("@/sync/store/hooks", async (importOriginal) => {
     const actual = await importOriginal<typeof import("@/sync/store/hooks")>();
@@ -249,7 +249,7 @@ describe("W57-A Side-Chat Pass #2 Deep Perf Cost Contracts", () => {
                 root.render(<SideChatWindowTitle address={{ serverId: "home", sessionId: "chat-target" }} />);
             });
             getSessionNameSpy.mockClear();
-            getSessionSubtitleSpy.mockClear();
+            getSessionWorkContextPartsSpy.mockClear();
 
             await act(async () => {
                 for (let i = 0; i < 40; i++) {
@@ -263,10 +263,10 @@ describe("W57-A Side-Chat Pass #2 Deep Perf Cost Contracts", () => {
                     });
                 }
             });
-            // BEFORE: 40 getSessionName + 40 getSessionSubtitle calls + 80 object allocations!
+            // BEFORE: 40 title and 40 subtitle projections.
             // AFTER: 0 recomputations when chat-target row & direct session identity are unchanged!
             expect(getSessionNameSpy).toHaveBeenCalledTimes(0);
-            expect(getSessionSubtitleSpy).toHaveBeenCalledTimes(0);
+            expect(getSessionWorkContextPartsSpy).toHaveBeenCalledTimes(0);
         } finally {
             await act(async () => root.unmount());
             storage.setState(previousStorage);

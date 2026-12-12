@@ -120,6 +120,11 @@ export function NewSessionComposerCard(input: Readonly<{
     const composerEmpty = useComposerTextSelector(props.promptStore, isEmptyComposerText);
     // The host's line belongs to an empty composer: typing or the next send hands the row back.
     const embeddedHost = useNewSessionEmbeddedHost();
+    const reportComposerAgent = embeddedHost?.onComposerAgentChange;
+    const { agentType, agentLabel, selectedMachineId } = props;
+    React.useLayoutEffect(() => {
+        reportComposerAgent?.(agentType ?? null, agentLabel ?? null, selectedMachineId ?? null);
+    }, [agentLabel, agentType, reportComposerAgent, selectedMachineId]);
     const surfaceGroup = embeddedHost?.kind === 'docked' ? 'floating' : input.surfaceGroup;
     const hostNavigation = useNewSessionHostNavigation();
     const openStartedSession = React.useMemo(() => embeddedHost?.onOpenStartedSession
@@ -143,6 +148,16 @@ export function NewSessionComposerCard(input: Readonly<{
     }) : null;
     const outcomeSaysMachineStatus = outcome?.speaks && (outcome.kind === 'absent' || outcome.kind === 'offline');
     const sessionConnectionStatus = outcomeSaysMachineStatus && connectionStatus?.recovery === 'machine' ? undefined : connectionStatus;
+    const sideChat = embeddedHost?.kind === 'sideChat';
+    const isolationOutcome = isolation && outcome ? (
+        <SessionIsolationOutcomeLine serverId={isolation.serverId} outcome={outcome}
+            reserveSpace={input.controlPreset !== 'compact' && !sideChat}
+            onOverrideChange={isolation.onOverrideChange}
+            {...(isolation.onProjectFilesChange ? { projectFiles: {
+                source: isolation.projectFilesOutcome?.source,
+                override: isolation.projectFilesOverride,
+                onChange: isolation.onProjectFilesChange } } : {})} />
+    ) : null;
     React.useLayoutEffect(() => {
         input.onWorkflowSelectionChange?.(workflowSelected);
     }, [input.onWorkflowSelectionChange, workflowSelected]);
@@ -207,6 +222,7 @@ export function NewSessionComposerCard(input: Readonly<{
                             subtitle={<OrganizationPolicyManagedLine lock={props.permissionModeLock} />}
                             showChevron={false}
                         /> : null}
+                        {sideChat ? isolationOutcome : null}
                         {/* The atmosphere's band and hero follow the composer itself. A docked host seats its own
                             band on what is stacked above it too (`composerTopContentRef`). */}
                         <View testID="new-session-composer-band" ref={atmosphereBoundary?.ref} onLayout={atmosphereBoundary?.onLayout}>
@@ -323,17 +339,7 @@ export function NewSessionComposerCard(input: Readonly<{
                             : {})}
                         />}
                         </View>
-                        {isolation && outcome ? (
-                            // A page's compact ask box has its Machine fixed by the page, so no choice here moves the
-                            // outcome; it keeps no empty line between the composer and the page's own prompts.
-                            <SessionIsolationOutcomeLine serverId={isolation.serverId} outcome={outcome}
-                                reserveSpace={input.controlPreset !== 'compact'}
-                                onOverrideChange={isolation.onOverrideChange}
-                                {...(isolation.onProjectFilesChange ? { projectFiles: {
-                                    source: isolation.projectFilesOutcome?.source,
-                                    override: isolation.projectFilesOverride,
-                                    onChange: isolation.onProjectFilesChange } } : {})} />
-                        ) : null}
+                        {sideChat ? null : isolationOutcome}
                         {props.composerBottomContent}
                         {props.composerDocument?.afterComposer}
                     </PluginContextualResourceStoreProvider>

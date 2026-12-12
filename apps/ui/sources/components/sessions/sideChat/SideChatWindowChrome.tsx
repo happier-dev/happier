@@ -1,7 +1,10 @@
 import * as React from 'react';
 import { PanResponder, Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { projectSessionObservedControlsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
+import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
+import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -10,16 +13,19 @@ import { SurfaceRim } from '@/components/ui/surfaces/SurfaceRim';
 import { Text } from '@/components/ui/text/Text';
 import { SheetGrabber } from '@/modal/components/card/sheetDragDismiss';
 import { shadowLevelStyle } from '@/shadowElevation';
+import { resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { findSessionListLookupSession } from '@/sync/domains/session/listing/sessionListLookupState';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { readSessionListRenderableSharedMetadata } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import type { StorageState } from '@/sync/store/types';
 import { t } from '@/text';
-import { getSessionName, getSessionSubtitle } from '@/utils/sessions/sessionUtils';
+import { getSessionName, getSessionWorkContextParts } from '@/utils/sessions/sessionUtils';
 
 import {
   resolveSideChatSheetDetent,
@@ -30,6 +36,15 @@ const RADIUS = FLOATING_OVERLAY_METRICS.radiusPx;
 const SHEET_CORNERS = Object.freeze({ borderTopLeftRadius: RADIUS, borderTopRightRadius: RADIUS });
 const BOX_CORNERS = Object.freeze({ borderRadius: RADIUS });
 const SHEET_RIM_OFFSET = Object.freeze({ bottom: -2 * RADIUS });
+const EMPTY_ADDRESS = Object.freeze({ serverId: '', sessionId: '' });
+const noContextLabel = () => null;
+const noContextSubscription = () => () => {};
+
+export type SideChatDraftIdentity = Readonly<{
+  agentId: string | null;
+  label: string | null;
+  machineId: string | null;
+}>;
 
 type SideChatHeaderFacts = Readonly<{
   title: string | null;
@@ -95,23 +110,25 @@ function selectSideChatHeaderFacts(
               : qualifiedDirect?.ownerMetadataView,
       }
     : null;
-  const subtitleSource = qualifiedDirect ?? displaySource;
+  const identitySource = qualifiedDirect ?? displaySource;
+  const work = identitySource ? getSessionWorkContextParts(identitySource, serverId) : null;
+  const agentId = session ? readSessionRowPresentationAgentId(session) : null;
+  const ownerMetadata = qualifiedDirect ? readSessionOwnerMetadataView(qualifiedDirect) : null;
+  const modelId = projectSessionObservedControlsV1(ownerMetadata)?.model?.id ?? qualifiedDirect?.modelMode;
+  const model = agentId && modelId ? resolveSessionModelLabel(agentId, qualifiedDirect?.composerOptionsInput, modelId) : null;
   return {
     title: includeTitle && displaySource
       ? getSessionName(displaySource, serverId, { snapshotOnly: true })
       : null,
-    agentId: session ? readSessionRowPresentationAgentId(session) : null,
-    machineId: qualifiedDirect?.metadata?.machineId ?? displaySource?.metadata?.machineId ?? null,
-    subtitle: subtitleSource ? getSessionSubtitle(subtitleSource, serverId) : null,
+    agentId,
+    machineId: work?.machineId ?? null,
+    subtitle: [work?.agentLabel, model, work?.locationLabel].filter(Boolean).join(' · ') || null,
   };
 }
 
 /**
- * The one material for every Side Chat placement that floats over the page: the floating panel material
- * dialogs and overlay panes use (DESIGN.md → "the rim only for what floats"), so a transcript stays legible
- * over a busy canvas. The window in front casts the popover's crisp shadow; one behind it steps back to the
- * quieter level, so z-order reads without a border change. A sheet is anchored to the bottom edge, so its rim
- * and corners show only at the top.
+ * The expanded window uses solid floating paper and the large panel's elevation so it stays legible over
+ * the Home hero. The sheet is anchored to the bottom edge, so its rim and corners show only at the top.
  */
 export const SideChatWindowSurface = React.memo(function SideChatWindowSurface(
   props: Readonly<{
@@ -125,7 +142,7 @@ export const SideChatWindowSurface = React.memo(function SideChatWindowSurface(
   const sheet = props.shape === 'sheet';
   const corners = sheet ? SHEET_CORNERS : BOX_CORNERS;
   const shadow = shadowLevelStyle(
-    theme.colors.shadowLevels[props.focused ? 4 : 2],
+    theme.colors.shadowLevels[props.shape === 'window' ? (props.focused ? 6 : 5) : (props.focused ? 4 : 2)],
   );
   return (
     <View
@@ -133,6 +150,7 @@ export const SideChatWindowSurface = React.memo(function SideChatWindowSurface(
       style={[props.shape === 'bar' ? null : styles.fill, corners, shadow]}
     >
       <GlassSurface
+        enabled={props.shape !== 'window'}
         surfaceGroup="floating"
         floatingRole="panel"
         finishRole="floating"
@@ -181,6 +199,8 @@ function useSideChatHeaderFacts(address: SessionAddress, includeTitle: boolean):
     directServerId: unknown;
     directMetadata: unknown;
     directOwnerMetadataView: unknown;
+    directComposerOptions: unknown;
+    directModelMode: unknown;
     directArchivedAt: unknown;
     directLockedTitle: unknown;
     directAccess: unknown;
@@ -214,6 +234,8 @@ function useSideChatHeaderFacts(address: SessionAddress, includeTitle: boolean):
           && prev.directServerId === direct.serverId
           && prev.directMetadata === direct.metadata
           && prev.directOwnerMetadataView === direct.ownerMetadataView
+          && prev.directComposerOptions === direct.composerOptionsInput
+          && prev.directModelMode === direct.modelMode
           && prev.directArchivedAt === direct.archivedAt
           && prev.directLockedTitle === direct.lockedDisplayTitle
           && prev.directAccess === direct.access
@@ -256,6 +278,8 @@ function useSideChatHeaderFacts(address: SessionAddress, includeTitle: boolean):
         directServerId: direct?.serverId,
         directMetadata: direct?.metadata,
         directOwnerMetadataView: direct?.ownerMetadataView,
+        directComposerOptions: direct?.composerOptionsInput,
+        directModelMode: direct?.modelMode,
         directArchivedAt: direct?.archivedAt,
         directLockedTitle: direct?.lockedDisplayTitle,
         directAccess: direct?.access,
@@ -288,25 +312,28 @@ function useSideChatHeaderFacts(address: SessionAddress, includeTitle: boolean):
  */
 export const SideChatWindowTitle = React.memo(function SideChatWindowTitle(
   props: Readonly<{
-    address: SessionAddress;
+    address: SessionAddress | null;
+    serverId?: string;
+    draftIdentity?: SideChatDraftIdentity;
+    compact?: boolean;
     title?: string;
     note?: string | null;
   }>,
 ): React.ReactElement {
   const { theme } = useUnistyles();
-  const facts = useSideChatHeaderFacts(props.address, props.title === undefined);
-  const title = props.title ?? facts.title ?? t('sideChat.title');
-  const detail = props.note ?? facts.subtitle;
+  const facts = useSideChatHeaderFacts(props.address ?? EMPTY_ADDRESS, props.title === undefined);
+  const title = props.title ?? facts.title ?? t(props.address ? 'sideChat.title' : 'sideChat.new');
+  const detail = props.note ?? (props.compact ? null : props.draftIdentity?.label ?? facts.subtitle);
+  const agentId = props.draftIdentity?.agentId ?? facts.agentId;
   return (
     <View style={styles.titleRow}>
       <View style={styles.identity}>
-        {facts.agentId ? (
+        {agentId ? (
           <SessionAgentCatalogIdentityIcon
-            agentId={facts.agentId}
-            machineId={facts.machineId}
-            serverId={props.address.serverId}
+            agentId={agentId}
+            machineId={props.draftIdentity?.machineId ?? facts.machineId}
+            serverId={props.address?.serverId ?? props.serverId ?? null}
             size={18}
-            color={theme.colors.text.secondary}
           />
         ) : (
           <Icon
@@ -325,6 +352,32 @@ export const SideChatWindowTitle = React.memo(function SideChatWindowTitle(
             {detail}
           </Text>
         ) : null}
+      </View>
+    </View>
+  );
+});
+
+export const SideChatContextChip = React.memo(function SideChatContextChip(props: Readonly<{
+  scope: ServerAccountScope;
+  recordPin?: CurrentUiContextRecordRef;
+}>) {
+  const { theme } = useUnistyles();
+  const reader = useOptionalCurrentUiContextReader();
+  const { recordPin, scope } = props;
+  const readLabel = React.useCallback(() => {
+    const snapshot = reader?.readCurrentUiContext(recordPin, scope);
+    return snapshot?.entity?.label ?? snapshot?.navigation.title
+      ?? (snapshot?.navigation.screen === 'home' ? t('common.home') : null);
+  }, [reader, recordPin, scope]);
+  const label = React.useSyncExternalStore(reader?.subscribe ?? noContextSubscription, readLabel, noContextLabel);
+
+  if (!recordPin && !label) return null;
+  return (
+    <View style={styles.contextRow}>
+      <View style={[styles.contextChip, recordPin ? styles.pinnedChip : null]} testID="side-chat-window-context">
+        <Icon name={recordPin ? 'push-pin' : 'eye'} color={recordPin ? theme.colors.text.link : theme.colors.text.secondary} size={13} />
+        {recordPin ? <Text variant="meta" emphasis="medium" style={styles.title}>{t('projects.groups.pinned')}</Text> : null}
+        {label ? <Text variant="meta" numberOfLines={1} style={styles.contextDetail}>{label}</Text> : null}
       </View>
     </View>
   );
@@ -395,4 +448,12 @@ const styles = StyleSheet.create((theme) => ({
   // Text has no default colour: the title takes the theme's ink, or a dark surface shows the browser's black.
   title: { color: theme.colors.text.primary },
   detail: { color: theme.colors.text.secondary },
+  contextRow: { flexDirection: 'row', columnGap: theme.space.s8, paddingHorizontal: theme.space.s12, paddingBottom: theme.space.s8 },
+  contextChip: {
+    flexDirection: 'row', alignItems: 'center', gap: theme.space.s6,
+    minWidth: 0, flexShrink: 1, minHeight: 26, borderRadius: 13,
+    paddingHorizontal: theme.space.s8, backgroundColor: theme.colors.surface.selected,
+  },
+  pinnedChip: { backgroundColor: theme.colors.surface.selectedFocused },
+  contextDetail: { color: theme.colors.text.secondary, flexShrink: 1, minWidth: 0 },
 }));

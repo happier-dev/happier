@@ -62,11 +62,12 @@ export const SideChatFloatingFrame = React.memo(function SideChatFloatingFrame(
   const rect = resolveFloatingWindowRect({ ...geometry, rect: props.rect });
   const geometryRef = React.useRef({ ...geometry, rect });
   geometryRef.current = { ...geometry, rect };
+  const paintedGeometry = (next: FrameRect): PaintedGeometry => props.collapsed
+    ? { ...next, y: next.y + next.height - props.headerHeight, height: props.headerHeight }
+    : next;
   const paint = (next: FrameRect) => {
     if (!frame.current) return;
-    lastPainted.current = paintDelta(frame.current, {
-      ...next, height: props.collapsed ? props.headerHeight : next.height,
-    }, lastPainted.current);
+    lastPainted.current = paintDelta(frame.current, paintedGeometry(next), lastPainted.current);
   };
   const clearWillChange = () => {
     if (frame.current) frame.current.style.willChange = '';
@@ -84,9 +85,8 @@ export const SideChatFloatingFrame = React.memo(function SideChatFloatingFrame(
     },
   });
   // Focus can commit React work while the pointer is still moving.
-  const activeRect = gesture.activeRect ?? rect;
-  const activeHeight = props.collapsed ? props.headerHeight : activeRect.height;
-  lastPainted.current = { ...activeRect, height: activeHeight };
+  const activeRect = paintedGeometry(gesture.activeRect ?? rect);
+  lastPainted.current = activeRect;
 
   React.useLayoutEffect(() => {
     const element = frame.current;
@@ -156,7 +156,7 @@ export const SideChatFloatingFrame = React.memo(function SideChatFloatingFrame(
         flexDirection: 'column',
         boxSizing: 'border-box',
         width: activeRect.width,
-        height: activeHeight,
+        height: activeRect.height,
         transform: `translate3d(${activeRect.x}px, ${activeRect.y}px, 0)`,
         pointerEvents: 'auto',
       }}

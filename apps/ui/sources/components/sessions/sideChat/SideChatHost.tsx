@@ -25,7 +25,6 @@ import { resolveOverlayPointerEvents } from '@/components/ui/overlays/resolveOve
 import { ResizableDockedPane } from '@/components/ui/panels/ResizableDockedPane';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { Text } from '@/components/ui/text/Text';
 import { VOICE_ORB_Z_INDEX } from '@/components/voice/presence/voicePresenceGeometry';
 import { useSessionCockpitPageBottomClearance } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { readDocumentFocusReturnTarget, readPressFocusReturnTarget, restoreFocusToBestTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
@@ -52,7 +51,7 @@ import type { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorR
 import { SideChatContext, type SideChatTarget } from './SideChatProvider';
 import { SideChatDockedContext, SideChatLauncherReserveContext, SideChatLauncherSlotContext } from './sideChatLauncherReserve';
 import { SideChatFloatingFrame } from './SideChatFloatingFrame';
-import { SideChatSheetGrabber, SideChatWindowSurface, SideChatWindowTitle } from './SideChatWindowChrome';
+import { SideChatContextChip, SideChatSheetGrabber, SideChatWindowSurface, SideChatWindowTitle, type SideChatDraftIdentity } from './SideChatWindowChrome';
 import type { SideChatSheetDetentChange } from './sideChatSheetDetent';
 import { registerSideChatActionOwner } from './sideChatActionOwner';
 import { createSideChatLauncherDropTarget } from './sideChatEntityDrop';
@@ -165,6 +164,10 @@ function useSideChatWindowSlice(
     return React.useSyncExternalStore(subscribe, getSnapshot, () => null);
 }
 const CHAT_MIN_WIDTH = PAGE_LIST_METRICS.dialogWidthPx.default;
+// The lab's 384px panel opens below the 96px header and reserves 80px below the canvas.
+const FLOATING_WINDOW_WIDTH = 384;
+const FLOATING_WINDOW_PAGE_HEADER = 96;
+const FLOATING_WINDOW_FOOTER = 80;
 /**
  * The launcher's hit area in the desktop title strip, as Voice's resting mic beside it: 6 px above stops at the window
  * edge, 4 below. It reaches its whole leading gap and none of the trailing one, which Voice's mic takes.
@@ -267,6 +270,7 @@ type ActiveSideChatDraft = Readonly<{
     seed?: SeededDraft;
     frame: SideChatFrame;
     coveredBy?: string;
+    identity?: SideChatDraftIdentity;
 }>;
 
 export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ enabled: boolean }>): React.ReactElement {
@@ -384,6 +388,14 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         restoreFocusToBestTarget({ current: focusOrigin.current }, launcherControl);
     }, []);
     const draftWindowId = activeDraft?.frame.stagger;
+    const reportDraftAgent = React.useCallback((agentId: string | null, label: string | null, machineId: string | null) => {
+        setDraft(current => {
+            if (!current || current.owner !== presentation || current.frame.stagger !== draftWindowId) return current;
+            const previous = current.identity;
+            if (previous && previous.agentId === agentId && previous.label === label && previous.machineId === machineId) return current;
+            return { ...current, identity: { agentId, label, machineId } };
+        });
+    }, [draftWindowId, presentation]);
     const handoffNew = React.useCallback((target: SideChatTarget) => {
         const current = draftPresented.current;
         if (!current || current.owner !== presentation || current.frame.stagger !== draftWindowId || !lifetime?.isCurrent()
@@ -453,7 +465,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
     const draftWithdrawn = draftCovered || phoneSwitcherOpen;
     const draftContent = activeDraft && lifetime ? <React.Suspense fallback={null}>
         <SideChatDraft scope={lifetime.scope} params={activeDraft.seed?.params} route={activeDraft.route}
-            onCreated={handoffNew} withdrawn={draftWithdrawn} />
+            onCreated={handoffNew} onComposerAgentChange={reportDraftAgent} withdrawn={draftWithdrawn} />
     </React.Suspense> : null;
     const sideChatDocked = draftDocked || layout.expandedDockSessionId !== null;
 
@@ -489,6 +501,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                 <View pointerEvents={pointer.nativePointerEvents} style={[styles.floatLayer, pointer.webStyle]} testID="side-chat-overlay">
                     {layout.windows.length > 0 || activeDraft ? <SideChatActiveOverlay
                         presentation={presentation}
+                        scope={lifetime.scope}
                         layout={layout}
                         dockHost={dockHost}
                         desktop={desktop}
@@ -499,7 +512,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                         reclaim={reclaim}
                         withdrawPhoneSession={phoneSwitcherOpen || draftVisible}
                         draftDocked={draftDocked}
-                        draftFrame={activeDraft?.frame}
+                        draft={activeDraft}
                         draftContent={draftContent}
                         draftWithdrawn={draftWithdrawn}
                         placeDraft={placeDraft}
@@ -661,18 +674,20 @@ const SideChatFloatingWindowFrame = React.memo(function SideChatFloatingWindowFr
     const { theme } = useUnistyles();
     const viewport = useSideChatViewport();
     const { chatRect, headerHeight, staggerSlot } = props;
+    const expandedHeaderHeight = HAPPIER_ICON_BUTTON_SIZE + theme.space.s24;
     const defaultRect = React.useMemo<FrameRect>(() => {
-        const stagger = (staggerSlot % Math.max(1, Math.floor(viewport.height / headerHeight))) * theme.space.s12;
-        const defaultWidth = CHAT_MIN_WIDTH + theme.space.s48 + theme.space.s48;
+        const stagger = (staggerSlot % Math.max(1, Math.floor(viewport.height / expandedHeaderHeight))) * theme.space.s12;
+        const top = FLOATING_WINDOW_PAGE_HEADER + theme.space.s16 + stagger;
+        const bottom = FLOATING_WINDOW_FOOTER + theme.space.s8;
         return {
-            x: viewport.x + viewport.width - defaultWidth - theme.space.s16 - stagger,
-            y: viewport.y + theme.space.s24 + stagger,
-            width: defaultWidth,
-            height: viewport.height * SHEET_MEDIUM,
+            x: viewport.x + viewport.width - FLOATING_WINDOW_WIDTH - theme.space.s24 - stagger,
+            y: viewport.y + top,
+            width: FLOATING_WINDOW_WIDTH,
+            height: viewport.height - top - bottom,
         };
-    }, [headerHeight, staggerSlot, theme.space.s12, theme.space.s16, theme.space.s24, theme.space.s48, viewport.height, viewport.width, viewport.x, viewport.y]);
+    }, [expandedHeaderHeight, staggerSlot, theme.space.s8, theme.space.s12, theme.space.s16, theme.space.s24, viewport.height, viewport.width, viewport.x, viewport.y]);
     return <SideChatFloatingFrame rect={chatRect ?? defaultRect} viewport={viewport} order={props.order} collapsed={props.collapsed} withdrawn={props.withdrawn}
-        minWidth={CHAT_MIN_WIDTH} minHeight={headerHeight * 4} headerHeight={headerHeight}
+        minWidth={DEFAULT_SESSION_MIN_PX} minHeight={expandedHeaderHeight * 4} headerHeight={headerHeight}
         dragRegionRef={props.dragRegionRef} onFocus={props.onFocus} onCommit={props.onCommit}>
         <SideChatWindowSurface shape={props.collapsed ? 'bar' : 'window'} focused={props.focused} testID="side-chat-window">
             {props.children}
@@ -693,6 +708,7 @@ const SideChatPhoneWindowFrame = React.memo(function SideChatPhoneWindowFrame(pr
 });
 
 const SideChatActiveOverlay = React.memo(function SideChatActiveOverlay(props: Readonly<{
+    scope: ServerAccountScope;
     presentation: SideChatPresentation;
     layout: typeof EMPTY_HOST_LAYOUT;
     dockHost: HTMLElement | null;
@@ -704,17 +720,17 @@ const SideChatActiveOverlay = React.memo(function SideChatActiveOverlay(props: R
     reclaim: (chat: SideChat) => Promise<void> | undefined;
     withdrawPhoneSession: boolean;
     draftDocked: boolean;
-    draftFrame?: SideChatFrame;
+    draft: ActiveSideChatDraft | null;
     draftContent: React.ReactNode;
     draftWithdrawn: boolean;
     placeDraft: (placement: SideChatPlacement) => void;
     commitDraftRect: (rect: FrameRect) => void;
     closeNew: () => void;
 }>) {
-    const { draftFrame, layout } = props;
+    const { draft, layout } = props;
     const windows = layout.windows.map(({ sessionId, stagger }) => {
         const docked = sessionId === layout.expandedDockSessionId;
-        return <SideChatWindow key={stagger} sessionId={sessionId} presentation={props.presentation}
+        return <SideChatWindow key={stagger} sessionId={sessionId} presentation={props.presentation} scope={props.scope}
                 desktop={props.desktop}
                 docked={docked} dockHost={props.dockHost}
                 toggleSwitcher={props.toggleSwitcher} restoreOpener={props.restoreOpener}
@@ -722,12 +738,13 @@ const SideChatActiveOverlay = React.memo(function SideChatActiveOverlay(props: R
                 withdrawn={props.desktop ? docked && props.draftDocked : props.withdrawPhoneSession} />;
     });
     // Both the draft and the Session it creates use the window identity assigned when it opened.
-    if (draftFrame && !layout.windows.some(window => window.stagger === draftFrame.stagger)) {
-        windows.push(<SideChatWindow key={draftFrame.stagger} sessionId={null} presentation={props.presentation}
-            desktop={props.desktop} docked={props.desktop && draftFrame.placement === 'docked'} dockHost={props.dockHost}
+    if (draft && !layout.windows.some(window => window.stagger === draft.frame.stagger)) {
+        windows.push(<SideChatWindow key={draft.frame.stagger} sessionId={null} presentation={props.presentation} scope={props.scope}
+            desktop={props.desktop} docked={props.desktop && draft.frame.placement === 'docked'} dockHost={props.dockHost}
             toggleSwitcher={props.toggleSwitcher} restoreOpener={props.restoreOpener}
             closeChat={props.closeChat} focusWindow={props.focusWindow} reclaim={props.reclaim} withdrawn={props.draftWithdrawn}
-            draft={{ frame: draftFrame, content: props.draftContent, place: props.placeDraft, commit: props.commitDraftRect, close: props.closeNew }} />);
+            draft={{ frame: draft.frame, recordPin: draft.route.recordPin, identity: draft.identity, content: props.draftContent,
+                place: props.placeDraft, commit: props.commitDraftRect, close: props.closeNew }} />);
     }
     return <>{windows}</>;
 });
@@ -797,6 +814,8 @@ const SideChatWindowHeader = React.memo(function SideChatWindowHeader(props: Rea
     headerHeight: number;
     floating: boolean;
     address: SideChatTarget | null;
+    serverId: string;
+    draftIdentity?: SideChatDraftIdentity;
     pageTookSeat: boolean;
     collapsed: boolean;
     desktop: boolean;
@@ -810,8 +829,8 @@ const SideChatWindowHeader = React.memo(function SideChatWindowHeader(props: Rea
 }>) {
     return <View ref={props.headerRef} style={[styles.header, { height: props.headerHeight }, props.floating ? GRAB_CURSOR_STYLE : null]}
         testID="side-chat-window-header">
-        {props.address ? <SideChatWindowTitle address={props.address} note={props.pageTookSeat ? t('sideChat.composerOnPage') : null} />
-            : <Text variant="label" emphasis="semiBold" numberOfLines={1} style={styles.draftTitle}>{t('sideChat.new')}</Text>}
+        <SideChatWindowTitle address={props.address} serverId={props.serverId} draftIdentity={props.draftIdentity}
+            note={props.pageTookSeat ? t('sideChat.composerOnPage') : null} compact={props.collapsed} />
         {!props.collapsed ? <IconButton iconName="caret-down" variant="plain" accessibilityLabel={t('sideChat.openSwitcher')}
             hasPopup="dialog" testID="side-chat-window-switcher"
             onPress={props.openWindowSwitcher} /> : null}
@@ -846,6 +865,7 @@ const SideChatWindowBody = React.memo(function SideChatWindowBody(props: Readonl
 const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
     sessionId: string | null;
     presentation: SideChatPresentation;
+    scope: ServerAccountScope;
     desktop: boolean;
     docked: boolean;
     dockHost: HTMLElement | null;
@@ -857,6 +877,8 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
     withdrawn?: boolean;
     draft?: Readonly<{
         frame: SideChatFrame;
+        identity?: SideChatDraftIdentity;
+        recordPin?: CurrentUiContextRecordRef;
         content: React.ReactNode;
         place: (placement: SideChatPlacement) => void;
         commit: (rect: FrameRect) => void;
@@ -877,7 +899,7 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
     const pageTookSeat = useSideChatBodyTakenOver(chat?.address ?? null);
     const collapsed = chat ? !isSideChatBodyVisible(chat, pageTookSeat) : false;
     const anchor = React.useRef<React.ComponentRef<typeof View>>(null);
-    const headerHeight = HAPPIER_ICON_BUTTON_SIZE + theme.space.s16;
+    const headerHeight = HAPPIER_ICON_BUTTON_SIZE + (collapsed ? theme.space.s16 : theme.space.s24);
     const focus = React.useCallback(() => focusWindow(sessionId), [focusWindow, sessionId]);
     const collapse = React.useCallback(() => {
         if (sessionId === null) return;
@@ -934,6 +956,8 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
         headerHeight={headerHeight}
         floating={floating}
         address={chat?.address ?? null}
+        serverId={serverId || props.scope.serverId}
+        draftIdentity={props.draft?.identity}
         pageTookSeat={pageTookSeat}
         collapsed={collapsed}
         desktop={desktop}
@@ -945,6 +969,7 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
         reclaim={reclaim}
         close={close}
     />;
+    const contextChip = collapsed ? null : <SideChatContextChip scope={props.scope} recordPin={chat?.recordRef ?? props.draft?.recordPin} />;
 
     const body = isDraft ? <View ref={portalDraft ? attachDraftBody : undefined} style={styles.body}>
         {portalDraft ? null : props.draft?.content}
@@ -956,13 +981,13 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
     if (!desktop) {
         window = collapsed ? (props.withdrawn ? null : <SideChatPhoneBar header={header} />)
             : <SideChatPhoneWindowFrame withdrawn={props.withdrawn} onMinimize={isDraft ? undefined : collapse} onBack={isDraft ? close : collapse}>
-            {header}{body}
+            {header}{contextChip}{body}
         </SideChatPhoneWindowFrame>;
     } else if (floating) {
         window = <SideChatFloatingWindowFrame chatRect={frame.rect} staggerSlot={frame.stagger}
             headerHeight={headerHeight} order={frame.zOrder} collapsed={collapsed} focused={focused}
             dragRegionRef={anchor} onFocus={focus} onCommit={commit} withdrawn={props.withdrawn}>
-            {header}{body}
+            {header}{contextChip}{body}
         </SideChatFloatingWindowFrame>;
     } else if (!props.docked || collapsed) {
         window = <View style={[
@@ -973,7 +998,7 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
             <SideChatDockColumn dockWidth={isDraft ? draftDockWidth : slice?.dockWidth} onCommitDockWidth={presentation.commitDockWidth}
                 onStartShouldSetResponderCapture={focusOnDockCapture} testID={isDraft ? 'side-chat-draft-docked' : 'side-chat-docked'}
                 withdrawn={props.withdrawn}>
-                {header}{body}
+                {header}{contextChip}{body}
             </SideChatDockColumn>
         </AppShellTailSlot>;
     }
@@ -1055,7 +1080,6 @@ const styles = StyleSheet.create(theme => ({
         flex: 1, minHeight: 0, minWidth: 0,
         borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.divider,
     },
-    draftTitle: { flex: 1, color: theme.colors.text.primary },
     dockedSheet: {
         flex: 1, minHeight: 0, minWidth: 0, backgroundColor: theme.colors.surface.base,
         borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: theme.colors.border.subtle,

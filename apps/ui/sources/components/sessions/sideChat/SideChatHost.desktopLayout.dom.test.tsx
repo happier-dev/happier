@@ -16,7 +16,7 @@ vi.mock('react-native', async () => {
     ...rnw,
     useWindowDimensions: () => ({
       width: 1440,
-      height: 900,
+      height: 940,
       scale: 1,
       fontScale: 1,
     }),
@@ -202,6 +202,9 @@ describe('SideChatHost on a desktop window', () => {
         '[data-testid="mock-side-chat-draft"]',
       )!;
       const frame = floatingFrame(host.container);
+      expect(frame.style.transform).toMatch(/^translate3d\(1032px, 112px, 0(?:px)?\)$/);
+      expect(frame.style.width).toBe('384px');
+      expect(frame.style.height).toBe('740px');
       const input = draft.querySelector('textarea')!;
       input.value = 'Unsaved wording';
       expect(draft.dataset.record).toBe('editor-1');
@@ -242,6 +245,15 @@ describe('SideChatHost on a desktop window', () => {
       expect(host.container.querySelector('[data-testid="transcript-created"]')).not.toBeNull();
       const after = floatingFrame(host.container);
       expect(after).toBe(frame);
+      expect([after.style.transform, after.style.width, after.style.height]).toEqual(geometry);
+      await act(async () => { namedButton(after, t('sideChat.minimize')).click(); });
+      const collapsed = host.container.querySelector<HTMLElement>('[data-testid="side-chat-window"]')!.parentElement!;
+      const expandedTop = Number.parseFloat(geometry[0]!.split(', ')[1]!);
+      const collapsedTop = Number.parseFloat(collapsed.style.transform.split(', ')[1]!);
+      expect(collapsedTop + Number.parseFloat(collapsed.style.height)).toBe(expandedTop + Number.parseFloat(geometry[2]!));
+      expect(host.container.querySelector('[data-testid="transcript-created"]')).toBeNull();
+      await act(async () => { namedButton(collapsed, t('sideChat.restore')).click(); });
+      await act(async () => { await vi.dynamicImportSettled(); });
       expect([after.style.transform, after.style.width, after.style.height]).toEqual(geometry);
       expect(context!.presentation!.read()[0]).toMatchObject({ recordRef: { id: 'editor-1' } });
       expect(readSideChatDeviceState(scope).rects.created).toMatchObject({ width: Number.parseFloat(geometry[1]!), height: Number.parseFloat(geometry[2]!) });

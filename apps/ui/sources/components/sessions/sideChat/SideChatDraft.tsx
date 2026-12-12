@@ -17,9 +17,10 @@ export function SideChatDraft(props: Readonly<{
     route: SideChatCurrentUiRouteV1;
     params?: NewSessionHostParams;
     onCreated: (address: SessionAddress) => void;
+    onComposerAgentChange: NonNullable<NewSessionEmbeddedHost['onComposerAgentChange']>;
     withdrawn: boolean;
 }>) {
-    const { scope, route, onCreated } = props;
+    const { scope, route, onCreated, onComposerAgentChange } = props;
     const initial = React.useMemo(() => ({
         spawnServerId: scope.serverId, ...props.params, draftServerId: scope.serverId, draftAccountId: scope.accountId,
     }), [props.params, scope]);
@@ -33,12 +34,13 @@ export function SideChatDraft(props: Readonly<{
         if (address) onCreated(address);
     }, [onCreated, scope.serverId]);
     const host = React.useMemo<NewSessionEmbeddedHost>(() => ({
-        ...embedded, createdSessionPresentation: 'inPlace', onHandedOff: handoff, demanded: !props.withdrawn, sideChatUiRouteV1: route,
+        ...embedded, kind: 'sideChat', createdSessionPresentation: 'inPlace', onHandedOff: handoff, demanded: !props.withdrawn,
+        sideChatUiRouteV1: route, onComposerAgentChange,
         ...(route.recordPin && route.recordPin.kind !== 'artifact-draft' ? {
             resolveRecordAssociationKey: (targetScope, signal) =>
                 resolveSessionRecordAssociationKey({ scope: targetScope, record: route.recordPin!, signal }),
         } : {}),
-    }), [embedded, handoff, props.withdrawn, route]);
+    }), [embedded, handoff, onComposerAgentChange, props.withdrawn, route]);
 
     return <View style={styles.root} testID="side-chat-new">
         {/* Nothing has been said yet: the composer stands at the foot, where the chat it becomes keeps it
@@ -53,6 +55,6 @@ export function SideChatDraft(props: Readonly<{
     </View>;
 }
 
-const styles = StyleSheet.create({
-    root: { flex: 1, minHeight: 0, justifyContent: 'flex-end' },
-});
+const styles = StyleSheet.create(theme => ({
+    root: { flex: 1, minHeight: 0, justifyContent: 'flex-end', paddingHorizontal: theme.space.s12, paddingBottom: theme.space.s12 },
+}));
