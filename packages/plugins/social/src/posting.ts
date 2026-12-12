@@ -55,7 +55,7 @@ export async function accountInfo(input: ProviderOperand, context: PluginInvocat
     return { provider: name, handle, displayName, profileUrl, constraints };
 }
 
-export async function accountInfoList(input: { targets: ReturnType<typeof composeAccount.parse>[] }, context: PluginInvocationContext) {
+export async function accountInfoList(input: Readonly<{ targets: readonly ReturnType<typeof composeAccount.parse>[] }>, context: PluginInvocationContext) {
     const { services, signal } = context;
     // Each exact account keeps its own admission and refusal. One refused account cannot hide the others.
     const profiles = await Promise.allSettled(input.targets.map(async target => ({
