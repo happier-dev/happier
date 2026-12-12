@@ -4,13 +4,15 @@ import type { ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { DISCUSSION_HTTP_PATHS_V1 } from "@happier-dev/protocol";
 import { DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostResponseV1Schema, DiscussionReadBatchResponseV1Schema } from '@happier-dev/protocol/discussions/api';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { prepareVerifiedOtherResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import tweetnacl from 'tweetnacl';
 
 import { db } from "@/storage/db";
+import { inReadSnapshot } from '@/storage/inTx';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { readAccountSealRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { makeShareEligibleForTest } from "@/testkit/shareEligibility.testkit";
 import { createDiscussion } from "@/app/discussions/mutations";
@@ -21,7 +23,7 @@ import { decideArtifactEditProposal } from '@/app/artifacts/artifactEditProposal
 import { postDiscussionMessage } from '@/app/discussions/mutations';
 import { setDiscussionReadCursor } from '@/app/discussions/readState';
 import { encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { decodeBase64, encodeBase64 } from 'privacy-kit';
+import { decodeBase64 } from 'privacy-kit';
 
 const authentication = createPresentUserSessionAccessAuthentication();
 
@@ -755,23 +757,26 @@ describe("Session discussion HTTP transport (SQLite)", () => {
     });
 
     it("includes the authorized key context on a nonempty reactions page", async () => {
-        const keys = tweetnacl.box.keyPair();
-        const owner = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding(keys.publicKey) } });
+        const { accountId: ownerAccountId } = await createRotatedE2eeAccount();
         const outsider = await db.account.create({ data: { encryptionMode: "plain" } });
-        const encryptedDataKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: "discussion", suite: "legacy",
-            dataKey: tweetnacl.randomBytes(32), recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes }));
-        const created = await createDiscussion({ authentication, actorAccountId: owner.id, request: {
+        const sealRecipient = await inReadSnapshot(tx => readAccountSealRecipientInTx(tx, ownerAccountId));
+        if (sealRecipient.kind !== 'other') throw new Error('Expected the current Account X-Wing recipient');
+        const { encryptedDataKey, recipientContentPublicKeyFingerprint } = prepareVerifiedOtherResourceRecipientEnvelopeV1({
+            recipient: sealRecipient.recipient, purpose: 'discussion', dataKey: tweetnacl.randomBytes(32),
+            kem: await loadXWingDraft11(), randomBytes: tweetnacl.randomBytes,
+        });
+        const created = await createDiscussion({ authentication, actorAccountId: ownerAccountId, request: {
             creationLocalId: "page-key-create",
             creationEqualityEvidenceV1: { kind: "e2eeTag", tag: "A".repeat(43) },
             dataEncryptionKey: encryptedDataKey,
-            expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(keys.publicKey),
+            expectedOwnerContentPublicKeyFingerprint: recipientContentPublicKeyFingerprint,
             titleContent: { t: "encrypted", c: "sealed-title" },
             firstMessage: { localId: "page-key-first", content: { t: "encrypted", c: "sealed-message" },
                 requestEqualityEvidenceV1: { kind: "e2eeTag", tag: "B".repeat(43) }, mentionedAccountIds: [] },
         } });
         if (!created.ok) throw new Error(created.error);
         const { discussion, firstMessage } = created.value;
-        const { app, actor } = createApp(owner.id);
+        const { app, actor } = createApp(ownerAccountId);
         const url = messagesUrl(discussion.id);
         const reactions = { accept: DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1 };
         try {
@@ -792,7 +797,7 @@ describe("Session discussion HTTP transport (SQLite)", () => {
             const denied = await app.inject({ method: "GET", url, headers: reactions });
             expect(denied.statusCode, denied.body).toBe(404);
             expect(denied.json()).toEqual({ error: "discussion_not_found" });
-            actor.accountId = owner.id;
+            actor.accountId = ownerAccountId;
 
             const page = await app.inject({ method: "GET", url, headers: reactions });
             expect(page.statusCode, page.body).toBe(200);
