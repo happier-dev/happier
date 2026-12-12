@@ -930,6 +930,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     const watcherHttpAdapter = connectedAccountOperationBinding?.watcherHttpAdapter;
                     const effectiveServiceBinding = exactPurposeBindingSubjectId !== undefined
                         || watcherHttpAdapter !== undefined
+                        || connectedAccountOperationBinding?.connectedAccountsOwner !== undefined
                         || invocation.execOutputObserver !== undefined || invocation.execChannelInput !== undefined
                         || invocation.execInvocationTimeoutMs !== undefined
                         ? Object.freeze({

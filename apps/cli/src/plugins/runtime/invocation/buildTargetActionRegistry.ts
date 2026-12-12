@@ -82,6 +82,7 @@ import { resolveRegistryConnectedAccountActionCredentialPurposeAuthorization } f
 import { createDeploymentTargetRoleSourceAdmissionForHost } from '@/deployments/targets/createDeploymentTargetRoleAdmissionHost';
 import { createDeploymentTargetRoleWorkloadBindingForHost } from '@/deployments/targets/createDeploymentTargetRoleWorkloadBindingForHost';
 import { readHostReviewedChildOperationV1, invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -659,6 +660,15 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 input.signal.throwIfAborted();
                 if (!input.isCurrent()) return { status: 'unavailable', code: 'input_type_retired', message: 'Input invocation is retired' };
             }
+            // Another person's Action spends that person's accounts, so it uses their own purpose owner.
+            // Without their custody the installed owner stays in place and refuses its stored defaults.
+            if (!admittedPurposeRuntime && input.exactPurposeBindingSubjectId === undefined && !input.brokeredGrant
+                && contribution?.admittedTarget?.hostAccessRequests.some(({ request }) => request.capability === 'connectedAccounts')
+                && !hasInstalledRuntimeAccountCustody(input.approvalContext?.machineAdmission,
+                    input.approvalContext?.externalActionExecutionAuthorization)) {
+                const host = await params.readDeploymentTargetRoleAdmissionHost?.({ ...input.approvalContext, signal: input.signal });
+                admittedPurposeRuntime = await host?.readConnectedAccountPurposes?.() ?? undefined;
+            }
             const admittedPurposeBindings = new Map<string, import('@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations').AdmittedRegistryConnectedAccountActionBinding>();
             const revalidation = await revalidateRegistryConnectedAccountActionFormInput({
                 registry: params.contributes,
@@ -683,7 +693,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 isCurrent: input.isCurrent,
             });
             if (revalidation) return revalidation;
-            return admittedPurposeTarget || admittedTeamPrincipal || managedWorkloads || admittedPurposeBindings.size > 0
+            return admittedPurposeTarget || admittedTeamPrincipal || admittedPurposeRuntime || managedWorkloads || admittedPurposeBindings.size > 0
                 ? { status: 'admitted' as const,
                     ...(admittedPurposeTarget ? { connectedAccountPurposeTarget: admittedPurposeTarget } : {}),
                     ...(admittedTeamPrincipal ? { connectedAccountTeamPrincipal: admittedTeamPrincipal } : {}),
@@ -731,7 +741,10 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 isCurrent: input.isCurrent,
             });
             if ('status' in snapshot) return snapshot;
-            if (snapshot.purposes.length === 0) return null;
+            if (snapshot.purposes.length === 0) {
+                return input.admittedPurposeRuntime
+                    ? { connectedAccountsOwner: input.admittedPurposeRuntime.owner, dispose() {} } : null;
+            }
             if (snapshot.teamResourceSelections?.length) {
                 const [selected] = snapshot.teamResourceSelections;
                 if (input.pluginId === GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId

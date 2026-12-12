@@ -49,6 +49,8 @@ import {
 export type StablePluginConnectedAccountsAuthorizedPurpose = Readonly<{
     purpose: QualifiedConnectedAccountPurposeV1;
     serviceRefs: readonly PluginContributionRef[];
+    /** Account admitted for this invocation; the binding owner decides whether its stored defaults are theirs. */
+    requesterAccountId?: string;
 }>;
 
 /**
@@ -302,6 +304,7 @@ function authorizedPurpose(
             purpose: scope.purpose,
         }),
         serviceRefs: scope.serviceRefs,
+        ...(seed.admittedRequesterAccountId ? { requesterAccountId: seed.admittedRequesterAccountId } : {}),
     });
 }
 

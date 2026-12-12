@@ -699,6 +699,12 @@ function unavailableBinding(input: Readonly<{ requireSelected?: true }>, reasonC
   return null;
 }
 
+function readUnavailableBindingReason(error: unknown): unknown {
+  return isPluginError(error) && error.code === 'plugin_connected_account_binding_unavailable'
+    && error.details !== null && typeof error.details === 'object'
+    ? Reflect.get(error.details, 'reasonCode') : undefined;
+}
+
 /**
  * Automatic pruning can defer an unavailable boundary or an uncertain effect.
  * Explicit user mutations still surface both outcomes through the store.
@@ -1279,9 +1285,15 @@ export function createConnectedAccountPurposeBindingOwner(
 
   // Reads consume the published admission/catalog; maintenance and selection writers
   // own the mutation tail. Target/credential I/O must not reserve that tail for readers.
+  /** Stored selections and native logins belong to this credential owner. */
+  const assertRequesterOwnsCredentials = (requesterAccountId: string | undefined, purpose: QualifiedConnectedAccountPurposeV1): void => {
+    if (requesterAccountId !== undefined && dependencies.credentialOwnerAccountId !== undefined
+      && requesterAccountId !== dependencies.credentialOwnerAccountId) throw resourceNotSelected(purpose);
+  };
   const readAuthorizedResolved = async (input: Readonly<{
     purpose: QualifiedConnectedAccountPurposeV1;
     serviceRefs: readonly PluginContributionRef[];
+    requesterAccountId?: string;
     exactPurposeBindingSubjectId?: string;
     requireSelected?: true;
     sessionId?: string;
@@ -1342,6 +1354,8 @@ export function createConnectedAccountPurposeBindingOwner(
       })) return unavailableBinding(input, 'target_unavailable');
       return { target, resolved, directMaterialOrigin: null };
     }
+    // Retained bindings carry their own admission. Stored defaults require Account custody.
+    assertRequesterOwnsCredentials(input.requesterAccountId, purpose);
     const durable = publishedCatalog
       ?? await runConnectedAccountBindingStage('account_purpose_read', () => dependencies.store.read(input.signal, { published: true }));
     input.signal.throwIfAborted();
@@ -1546,6 +1560,7 @@ export function createConnectedAccountPurposeBindingOwner(
     const authorizationInput = Object.freeze({
       purpose: input.purpose,
       serviceRefs: input.serviceRefs,
+      ...(input.requesterAccountId === undefined ? {} : { requesterAccountId: input.requesterAccountId }),
       ...(input.expectedAccount ? { expectedAccount: input.expectedAccount } : {}),
       ...(input.exactPurposeBindingSubjectId
         ? { exactPurposeBindingSubjectId: input.exactPurposeBindingSubjectId }
@@ -1553,27 +1568,8 @@ export function createConnectedAccountPurposeBindingOwner(
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       signal: input.signal,
     });
-    const hasExplicitSelection = async (): Promise<boolean> => {
-      if (input.exactPurposeBindingSubjectId) {
-        const state = purposeBindingsBySubjectId.get(input.exactPurposeBindingSubjectId);
-        let current = false;
-        try {
-          current = state?.isSubjectCurrent() === true
-            && state.coveredPurposeKeys.has(qualifiedPurposeKey(input.purpose));
-        } catch {
-          current = false;
-        }
-        if (!current) throw resourceNotSelected(input.purpose);
-      }
-      const session = readSessionPurposeBinding(authorizationInput);
-      if (session.covered) return session.binding !== null;
-      const durable = await dependencies.store.read(input.signal, { published: true });
-      input.signal.throwIfAborted();
-      return readPurposeBinding(durable, input.purpose) !== null
-        || readPurposeTeamResourceSelection(durable, input.purpose) !== null;
-    };
     // Retained admissions consume the published binding while only mutations queue.
-    const before = await observeMaterializationPhase('materialization_binding_before', async () => {
+    const resolved = await observeMaterializationPhase('materialization_binding_before', async () => {
       if (admittedSelection) {
         input.signal.throwIfAborted();
         // The inventory is admitted for this acquisition. Still refuse an exact lease that retired while reading it.
@@ -1581,17 +1577,21 @@ export function createConnectedAccountPurposeBindingOwner(
         if (active.binding?.target !== admittedSelection.target || active.directMaterialOrigin !== admittedSelection.directMaterialOrigin) {
           throw resourceNotSelected(input.purpose);
         }
-        return { explicit: false, resolved: admittedSelection };
+        return admittedSelection;
       }
-      return {
-        explicit: input.nativeService ? await hasExplicitSelection() : false,
-        resolved: await readAuthorizedResolved({ ...authorizationInput,
-          ...(!input.credentialRevisionBasis ? { useAdmittedExactAccount: true as const } : {}) }),
-      };
+      try {
+        return await readAuthorizedResolved({ ...authorizationInput,
+          ...(input.nativeService ? { requireSelected: true as const } : {}),
+          ...(!input.credentialRevisionBasis ? { useAdmittedExactAccount: true as const } : {}) });
+      } catch (error) {
+        const reason = readUnavailableBindingReason(error);
+        if (input.nativeService && reason === 'unselected') return null;
+        if (input.nativeService && reason !== undefined) throw resourceNotSelected(input.purpose);
+        throw error;
+      }
     });
-    const resolved = before.resolved;
     if (!resolved) {
-      if (before.explicit || !input.nativeService || !dependencies.materializeNative) throw resourceNotSelected(input.purpose);
+      if (!input.nativeService || !dependencies.materializeNative) throw resourceNotSelected(input.purpose);
       if (!nativeService?.success) throw bindingOutOfScope();
       const service = Object.freeze(nativeService.data);
       const materialization = await dependencies.materializeNative({ service, request: input.request, signal: input.signal })
@@ -1673,6 +1673,7 @@ export function createConnectedAccountPurposeBindingOwner(
     const authorizationInput = Object.freeze({
       purpose: input.purpose,
       serviceRefs: input.serviceRefs,
+      ...(input.requesterAccountId === undefined ? {} : { requesterAccountId: input.requesterAccountId }),
       ...(input.exactPurposeBindingSubjectId
         ? { exactPurposeBindingSubjectId: input.exactPurposeBindingSubjectId }
         : {}),
@@ -1697,6 +1698,7 @@ export function createConnectedAccountPurposeBindingOwner(
     const authorizationInput = Object.freeze({
       purpose: input.purpose,
       serviceRefs: input.serviceRefs,
+      ...(input.requesterAccountId === undefined ? {} : { requesterAccountId: input.requesterAccountId }),
       ...(input.exactPurposeBindingSubjectId
         ? { exactPurposeBindingSubjectId: input.exactPurposeBindingSubjectId }
         : {}),
@@ -1923,8 +1925,7 @@ export function createConnectedAccountPurposeBindingOwner(
   const resolveBindingIntentSelection: ConnectedAccountPurposeBindingOwner['resolveBindingIntentSelection'] = async (input) => {
     input.signal.throwIfAborted();
     const purpose = QualifiedConnectedAccountPurposeV1Schema.parse(input.purpose);
-    if (input.requesterAccountId !== undefined && dependencies.credentialOwnerAccountId !== undefined
-      && input.requesterAccountId !== dependencies.credentialOwnerAccountId) throw resourceNotSelected(purpose);
+    assertRequesterOwnsCredentials(input.requesterAccountId, purpose);
     const target = QualifiedConnectedAccountPurposeBindingTargetV1Schema.parse(input.target);
     assertTargetAuthorized(target, input.serviceRefs);
     const resolved = await dependencies.resolveTarget(target, input.signal);
@@ -2152,9 +2153,7 @@ export function createConnectedAccountPurposeBindingOwner(
         const binding = (await getBinding({ ...input, requireSelected: true }))!;
         return { credentialSource: 'connectedAccount', binding };
       } catch (error) {
-        if (isPluginError(error) && error.code === 'plugin_connected_account_binding_unavailable'
-          && error.details !== null && typeof error.details === 'object'
-          && Reflect.get(error.details, 'reasonCode') === 'unselected') {
+        if (readUnavailableBindingReason(error) === 'unselected') {
           return { credentialSource: 'machineLogin' };
         }
         throw error;
@@ -2163,6 +2162,7 @@ export function createConnectedAccountPurposeBindingOwner(
     async requestSelection(input) {
       input.signal.throwIfAborted();
       const purpose = QualifiedConnectedAccountPurposeV1Schema.parse(input.purpose);
+      assertRequesterOwnsCredentials(input.requesterAccountId, purpose);
       const target = QualifiedConnectedAccountPurposeBindingTargetV1Schema.parse(
         await dependencies.selectTarget({
           purpose,

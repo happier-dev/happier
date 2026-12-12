@@ -3027,6 +3027,57 @@ describe('buildTargetActionInvocationRegistry', () => {
         lease.dispose();
     });
 
+    it.each(['guest', 'guest without custody', 'guest requesting native material', 'owner on another device'] as const)('uses a stored purpose default only for its own Account (%s)', async requester => {
+        const pluginManifest = connectedAccountActionManifest({ useDefaultBinding: true });
+        const service = { pluginId: 'acme.alpha', localId: 'account' };
+        const purpose = { consumer: { pluginId: 'acme.alpha', localId: 'run' }, purpose: 'action-account' };
+        const unavailable = async (): Promise<never> => { throw new Error('No selection or inventory is needed'); };
+        // Stored purpose settings and credential material are the external boundary; both purpose owners stay real.
+        const createOwner = (accountId: string) => {
+            const materializeAccount = vi.fn(async () => ({ kind: 'httpHeaders' as const, headers: { authorization: `Bearer ${accountId}` } }));
+            const readStore = vi.fn(async () => ({ v: 1 as const, bindings: [{ purpose, target: {
+                kind: 'account' as const, account: { service, accountId: `${accountId}-provider` },
+            } }] }));
+            return { materializeAccount, readStore, owner: createConnectedAccountPurposeBindingOwner({
+                credentialOwnerAccountId: accountId,
+                store: { read: readStore, update: unavailable, subscribe: () => ({ dispose() {} }) },
+                selectTarget: unavailable,
+                resolveTarget: async target => target.kind === 'account' ? { account: target.account, displayName: accountId } : null,
+                materializeAccount, projectTargetAccounts: unavailable, assertTargetAccountMaterializable: async () => undefined,
+            }) };
+        };
+        const alice = createOwner('alice');
+        const bob = createOwner('bob');
+        const readConnectedAccountPurposes = vi.fn(() => ({ ...bob.owner, owner: bob.owner }));
+        const bobHost = { ...createDeploymentTargetRoleAdmissionFixture('inspect').host, readConnectedAccountPurposes };
+        const target = buildRegistry({ contributes: registry({ pluginManifest }), targetActivationFacts: [fact()],
+            targetRegistrations: [{ pluginId: 'acme.alpha', occurrenceId: '7', registration: { family: 'actions', localId: 'run',
+                value: async (_input: JsonValue, context: PluginInvocationContext) => {
+                    const material = await context.services.connectedAccounts.materialize('action-account', {
+                        kind: 'httpHeaders', origin: 'https://api.example.test', headerNames: ['authorization'],
+                    }, requester === 'guest requesting native material' ? { nativeService: service } : undefined);
+                    return material.kind === 'httpHeaders' ? { used: material.headers.authorization ?? null } : null;
+                } } }],
+            actionFormConnectedAccounts: alice.owner,
+            readDeploymentTargetRoleAdmissionHost: async () => requester === 'guest' ? bobHost : null,
+            createServices: createPluginInvocationServicesFactory({ loggerSink: { write() {} }, connectedAccounts: createStablePluginConnectedAccountsHost(alice.owner) }),
+            resolveHostBinding: createTargetActionHostBindingResolver({ createServiceBinding: (generation, id) => createPluginInvocationServiceBinding(generation, id) }),
+        });
+        const owns = requester === 'owner on another device';
+        const result = await target.invoke({ pluginId: 'acme.alpha', localId: 'run', surface: 'ui',
+            input: { credentialRef: { service, accountId: 'ignored-authored-account' } },
+            approvalContext: { machineAdmission: { actorAccountId: owns ? 'alice' : 'bob', custodianAccountId: 'alice',
+                machineId: 'fixture-machine', installationId: 'fixture-installation', role: owns ? 'manage' : 'use', encryptionMode: 'plain' } },
+        });
+        expect(alice.materializeAccount).toHaveBeenCalledTimes(owns ? 1 : 0);
+        if (!owns) expect(alice.readStore).not.toHaveBeenCalled();
+        expect(readConnectedAccountPurposes).toHaveBeenCalledTimes(requester === 'guest' ? 1 : 0);
+        if (requester === 'guest without custody' || requester === 'guest requesting native material') {
+            expect(result).toMatchObject({ status: 'failed', code: 'plugin_host_access_resource_not_selected' });
+        }
+        else expect(result).toEqual({ status: 'executed', value: { used: owns ? 'Bearer alice' : 'Bearer bob' } });
+    });
+
     it('does not dispatch a Connected Accounts Action after its occurrence retires', async () => {
         const pluginManifest = connectedAccountActionManifest();
         const services = connectedAccountActionServices();
