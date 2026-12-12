@@ -254,18 +254,19 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                 expect(byName.has(excludedToolName), `${excludedToolName} excluded from POST /mcp`).toBe(false);
             }
 
-            // Plan B Community Index Home-domain actions:
-            // Non-publication actions intentionally leave surfaces.mcp = false (Home-domain default).
-            for (const nonMcpPublicActionId of [
+            expect(byName.has("action_execute")).toBe(true);
+            for (const actionId of [
                 "community.following.list",
+                "store.listing.engagement.read",
                 "store.use",
                 "store.listing.like",
                 "store.creator.follow",
             ] as const) {
-                const spec = getActionSpec(nonMcpPublicActionId);
-                expect(isHomeDomainActionIdV1(nonMcpPublicActionId), nonMcpPublicActionId).toBe(true);
-                expect(PublicActionIdSchema.safeParse(nonMcpPublicActionId).success, nonMcpPublicActionId).toBe(true);
-                expect(spec.surfaces.mcp, nonMcpPublicActionId).toBe(false);
+                const spec = getActionSpec(actionId);
+                expect(isHomeDomainActionIdV1(actionId), actionId).toBe(true);
+                expect(PublicActionIdSchema.safeParse(actionId).success, actionId).toBe(true);
+                expect(spec.surfaces.mcp, actionId).toBe(true);
+                expect(spec.bindings?.mcpToolName, actionId).toBeUndefined();
             }
 
             // Present-user report/appeal actions: approval-proposal reachable on agent/mcp (presentUserRequestable),
@@ -311,6 +312,51 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                     expect(byName.has(boundToolName), `${boundToolName} in tools/list`).toBe(true);
                 }
             }
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("reads Following through the same Home owner in external MCP and HTTP", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const accountToken = await auth.createToken(account.id, undefined, {
+            kind: "account", authority: "present_user", signIn: "new",
+        });
+        const { token: pat } = await auth.createApiToken({
+            accountId: account.id,
+            tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "Store Following parity"),
+        });
+        const actionId = "community.following.list";
+        const app = createComposedParityApp();
+        const headers = (token: string) => ({ authorization: `Bearer ${token}` });
+        const mcp = (token: string, input: object) => app.inject(remoteMcpTestRequest({
+            method: "POST", url: "/mcp", headers: headers(token),
+            payload: { jsonrpc: "2.0", id: 1, method: "tools/call",
+                params: { name: "action_execute", arguments: { actionId, input } } },
+        }));
+        const http = (token: string) => app.inject({
+            method: "POST", url: `/v1/actions/${actionId}`, headers: headers(token),
+            payload: { v: 1, requestId: crypto.randomUUID(), input: {} },
+        });
+        try {
+            const direct = await http(accountToken);
+            expect(direct.statusCode).toBe(200);
+            expect(direct.json().execution).toMatchObject({ ok: true, result: { listings: [] } });
+            const success = await mcp(accountToken, {});
+            expect(success.statusCode).toBe(200);
+            expect(success.json().result?.isError).toBeUndefined();
+            expect(JSON.parse(success.json().result?.content[0].text ?? "null")).toEqual(direct.json().execution.result);
+
+            const denied = await http(pat);
+            expect(denied.json().execution).toMatchObject({ ok: false, errorCode: "present_user_required" });
+            const deniedMcp = await mcp(pat, {});
+            expect(deniedMcp.json().result.isError).toBe(true);
+            expect(JSON.parse(deniedMcp.json().result.content[0].text)).toMatchObject({ errorCode: "present_user_required" });
+
+            const invalid = await mcp(accountToken, { unexpected: true });
+            expect(invalid.json().result.isError).toBe(true);
+            expect(JSON.parse(invalid.json().result.content[0].text)).toMatchObject({ errorCode: "invalid_parameters" });
         } finally {
             await app.close();
         }

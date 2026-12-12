@@ -13,8 +13,10 @@ import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     encodePlainArtifactStoredContent,
 } from "@happier-dev/protocol/storage/artifactStoredContent";
-import type { ActionId } from "@happier-dev/protocol/actions/actionIds";
+import { ACTION_INVOKE_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
+import { ACTION_EXECUTE_TOOL_NAME, actionExecuteToolInputSchema } from "@happier-dev/protocol/actions/actionInvokeInput";
 import {
+    findActionSpec,
     getActionSpec,
     listActionSpecMcpToolBindings,
     resolveActionExecutionPlacementForInput,
@@ -29,6 +31,7 @@ import {
     type ExternalActionRequestEnvelope,
     type ExternalActionTargetV1,
 } from "@happier-dev/protocol/actions/externalActionApi";
+import { parseQualifiedPluginActionId } from "@happier-dev/protocol/plugins/actions/qualifiedActionId";
 import { resolveExternalActionTargetFromInputV1 } from "@happier-dev/protocol/actions/externalActionTargetSelectors";
 import {
     isManagedRetainedControlInvocation,
@@ -194,7 +197,12 @@ function getStandaloneRemoteMcpCatalog(): RemoteMcpToolsListCatalog | Promise<Re
     }
     const build = (async (): Promise<RemoteMcpToolsListCatalog> => {
         const rawBindings = getRawMcpBindingIndex();
-        const wireTools: RemoteMcpWireTool[] = [];
+        const wireTools: RemoteMcpWireTool[] = [{
+            name: ACTION_EXECUTE_TOOL_NAME,
+            description: "Run an Action by its catalog id. Use machineId with action.spec.search or action.spec.get to discover the selected Machine's installed Actions, and with a qualified contributed Action id to run it. Put the Action arguments inside input.",
+            inputSchema: zodSchemaToJsonSchemaObject(actionExecuteToolInputSchema, { target: "draft-7" }),
+            annotations: { title: "Execute Action", readOnlyHint: false, destructiveHint: true },
+        }];
         let processed = 0;
         for (const [toolName, actionId] of rawBindings) {
             const spec = getActionSpec(actionId);
@@ -235,7 +243,7 @@ function getStandaloneRemoteMcpCatalog(): RemoteMcpToolsListCatalog | Promise<Re
 
 async function resolveRemoteMcpActionTarget(
     actionId: ActionId,
-    args: Readonly<Record<string, unknown>>,
+    args: unknown,
     accountId: string,
 ): Promise<ExternalActionTargetV1 | undefined> {
     const direct = resolveExternalActionTargetFromInputV1(actionId, args, { surface: "mcp" });
@@ -280,6 +288,9 @@ function formatMcpToolError(
                     errorCode,
                     error: errorCode,
                     ...(extra ?? {}),
+                    ...(errorCode === "e2ee_machine_required"
+                        ? { message: "Open the protected content in the Happier app, or use a Home metadata Action from this MCP client." }
+                        : {}),
                 }),
             },
         ],
@@ -313,11 +324,12 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     app: Fastify;
     request: FastifyRequest;
     actionId: ActionId;
-    args: Readonly<Record<string, unknown>>;
+    args: unknown;
+    machineId?: string;
     dispatch: ExternalActionDaemonDispatcher | undefined;
     signal: AbortSignal;
 }>) {
-    const { app, request, actionId, args, dispatch, signal } = params;
+    const { app, request, actionId, args, machineId, dispatch, signal } = params;
 
     const principal = readExternalActionRequestPrincipal(request, actionId);
     if (principal === "present_user_required") {
@@ -333,10 +345,18 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         return formatMcpActionFailure(actionInputValidationFailure(parsedInput.error));
     }
     const placement = resolveActionExecutionPlacementForInput(spec, parsedInput.data, undefined, "mcp");
-    const homeAccountRead = placement === "account" ? resolveHomeAccountRead(actionId) : undefined;
+    const readPort = placement === "account" ? resolveHomeAccountRead(actionId) : undefined;
+    const machineCatalog = machineId !== undefined && readPort?.machineCatalog === true;
+    if (machineId !== undefined && placement === "account" && !machineCatalog) {
+        return formatMcpToolError("invalid_parameters", { message: "This Account Action does not accept a Machine target." });
+    }
+    const homeAccountRead = machineCatalog ? undefined : readPort;
     // Account inventory has no Machine or Session selector that can witness a PAT target grant.
-    const target = homeAccountRead ? undefined : await resolveRemoteMcpActionTarget(actionId, args, principal.accountId);
-    if (request.apiTokenPrincipal) {
+    const target = machineId !== undefined ? { kind: "machine" as const, machineId }
+        : homeAccountRead ? undefined : await resolveRemoteMcpActionTarget(actionId, args, principal.accountId);
+    // Machine admission owns the exact qualified identity and target grant.
+    const machineOwned = actionId === ACTION_INVOKE_ACTION_ID_V1 || machineCatalog;
+    if (request.apiTokenPrincipal && !machineOwned) {
         const grantCheck = evaluateApiTokenGrantV1({
             grant: request.apiTokenPrincipal.grant,
             actionId,
@@ -349,14 +369,13 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         }
     }
 
-    const admission = await admitHeadlessAction({ actionId, actionInput: parsedInput.data, principal, surface: "mcp" });
+    const admission = await admitHeadlessAction({ actionId, actionInput: parsedInput.data, principal, surface: "mcp",
+        ...(machineOwned ? { approvalOwner: "receiver" } : {}),
+    });
     if (!admission.ok) {
         if (admission.errorCode === "approval_required") {
             if (admission.encryptionMode !== "plain") {
-                return formatMcpToolError("e2ee_machine_required", {
-                    message:
-                        "This action requires approval and end-to-end encrypted Machine execution and cannot be decrypted on the Home server.",
-                });
+                return formatMcpToolError("e2ee_machine_required");
             }
             const nowMs = Date.now();
             const artifactId = randomUUID();
@@ -419,12 +438,12 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     // Native Home handlers own their credential and content admission.
     // Carry the exact admitted input into execution rather than raw args.
     const admittedInput = parsedInput.data;
-    if (placement === "account" && !homeAccountRead) {
+    if (placement === "account" && !readPort) {
         const result = await executeAdmittedHomeDomainAction(
             app,
             request,
             actionId,
-            admittedInput && typeof admittedInput === "object" && !Array.isArray(admittedInput) ? admittedInput : args,
+            admittedInput,
         );
         if (result) {
             if (result.ok) return formatMcpToolSuccess(result.result);
@@ -440,10 +459,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         accountEncryptionMode: admission.encryptionMode,
         envelopeVersion: 1,
     })) {
-        return formatMcpToolError("e2ee_machine_required", {
-            message:
-                "This action requires end-to-end encrypted Machine execution and cannot be decrypted on the Home server.",
-        });
+        return formatMcpToolError("e2ee_machine_required");
     }
     if (!dispatch) {
         return formatMcpToolError("target_unavailable");
@@ -461,6 +477,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
             actionId,
             envelope,
             principal,
+            ...(machineOwned ? { homeMcp: true } : {}),
         },
         { signal },
     );
@@ -565,6 +582,19 @@ export function registerRemoteMcpRoutes(
         server.setRequestHandler("tools/call", async ({ params }, { mcpReq }) => {
             if (!request) {
                 throw new ProtocolError(ProtocolErrorCode.InternalError, "Missing authenticated MCP request");
+            }
+            if (params.name === ACTION_EXECUTE_TOOL_NAME) {
+                const parsed = actionExecuteToolInputSchema.safeParse(params.arguments);
+                if (!parsed.success) return formatMcpActionFailure(actionInputValidationFailure(parsed.error));
+                const { actionId, input, machineId } = parsed.data;
+                const contribution = parseQualifiedPluginActionId(actionId);
+                const spec = findActionSpec(contribution ? ACTION_INVOKE_ACTION_ID_V1 : actionId);
+                if (!spec || !isStandaloneRemoteMcpSpecEligible(spec)) return formatMcpToolError("action_disabled");
+                return executeRemoteMcpToolCall({
+                    app, request, actionId: spec.id,
+                    args: contribution ? { action: contribution, input } : input === undefined ? {} : input,
+                    machineId, dispatch, signal: mcpReq.signal,
+                });
             }
             const actionId = resolveStandaloneRemoteMcpActionId(params.name);
             if (!actionId) {

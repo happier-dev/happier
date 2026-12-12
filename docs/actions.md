@@ -5530,9 +5530,14 @@ owns the Action inventory and DTOs; this page does not maintain a second list.
 
 Remote MCP serves `action.spec.get` and `action.spec.search` from the Home
 Action catalog after credential and Action policy admission, including on E2EE
-Accounts without a Machine. The Home read registry classifies these handlers as
-catalog-only. Registered reads of protected Account data and Session effects
-retain the Machine envelope boundary and its `e2ee_machine_required` refusal.
+Accounts without a Machine. The generic `action_execute` tool accepts an
+`actionId` and its `input`. Use `machineId` with `action.spec.search` or
+`action.spec.get` to read the selected Machine's installed Actions, then use
+that Machine and the returned qualified Action id to invoke a contribution.
+This path requires matching 0.3 Home and daemon builds. The daemon uses the
+connection's authenticated requester, token scope, and MCP Action policy for
+the selected contribution. Protected plaintext requests from E2EE Accounts
+return `e2ee_machine_required` through this transport.
 
 Standalone MCP admits External Session Actions through the shared CLI executor before
 calling the addressed Machine's existing ActionSpec RPC method. Discovery, deletion and

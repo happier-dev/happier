@@ -32,7 +32,7 @@ const operator = `${root}/operator`;
 const listingModerationInput = lazyZodSchema(() => z.strictObject({ ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexModerateInputV1Schema.shape }));
 const reportModerationInput = lazyZodSchema(() => z.strictObject({ ...CommunityIndexReportParamsV1Schema.shape, ...CommunityIndexModerateInputV1Schema.shape }));
 const adoption = {
-  approval: { result: 'required' }, safety: 'safe', sideEffectClass: 'write',
+  approval: { result: 'required' }, safety: 'safe', sideEffectClass: 'write', mcp: true,
   outputSchema: CommunityIndexAdoptionReceiptV1Schema,
 } as const;
 const moderation = {
@@ -89,12 +89,12 @@ export const COMMUNITY_INDEX_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.
     inputSchema: lazyZodSchema(() => z.strictObject({ ...CommunityIndexCreatorParamsV1Schema.shape, ...CommunityIndexFollowInputV1Schema.shape })) }),
   homeDomainActionRow({ id: ids.engagementRead, title: 'Read Store listing engagement',
     description: 'Read your current like and creator-follow state for one Community listing.', cliPath: ['store', 'listing', 'engagement'],
-    approval: { result: 'none' }, safety: 'safe', sideEffectClass: 'read',
+    approval: { result: 'none' }, safety: 'safe', sideEffectClass: 'read', mcp: true,
     method: 'GET', path: `${listing}/engagement`, inputSchema: CommunityIndexSlugParamsV1Schema,
     outputSchema: CommunityIndexEngagementV1Schema }),
   homeDomainActionRow({ id: ids.following, title: 'List followed Store creators',
     description: 'Read live Community listings from creators you follow.', cliPath: ['store', 'following', 'list'],
-    approval: { result: 'none' }, safety: 'safe', sideEffectClass: 'read',
+    approval: { result: 'none' }, safety: 'safe', sideEffectClass: 'read', mcp: true,
     method: 'GET', path: `${root}/following`, inputSchema: z.strictObject({}), outputSchema: CommunityIndexFollowingV1Schema }),
   { ...homeDomainActionRow({ ...presentUserReport, id: ids.report, title: 'Report Store listing',
     description: 'Send a report or copyright notice to the Community Index operator.',

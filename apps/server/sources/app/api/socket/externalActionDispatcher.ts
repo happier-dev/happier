@@ -104,6 +104,8 @@ export type ExternalActionDaemonDispatcher = (
         actionId: ExternalActionActionIdV1;
         envelope: ExternalActionRequestEnvelope;
         principal: ExternalActionServerPrincipalV1;
+        /** The authenticated Home MCP front door selects its own Action policy surface. */
+        homeMcp?: true;
         /** The Account front door's receiver hint for a linked Session. */
         linkedSessionMachineId?: string;
         managedContinuation?: ExternalActionExecutionAuthorizationBindingV1['managedContinuation'];
@@ -811,6 +813,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 ...(capturedMachineAdmission?.sessionPresetAcquisition
                     ? { sessionPresetAcquisition: capturedMachineAdmission.sessionPresetAcquisition } : {}),
                 actionId: request.actionId, requestId: request.envelope.requestId ?? randomUUID(),
+                ...(request.homeMcp ? { homeMcp: true as const } : {}),
                 ...(machineRuntimeDemand ? { machineRuntimeDemand } : {}),
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope), target,
                 ...(request.envelope.idempotencyKey === undefined ? {} : { idempotencyKey: request.envelope.idempotencyKey }),

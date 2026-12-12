@@ -2,6 +2,7 @@ import { normalizeActionsSettingsV1 } from "@happier-dev/protocol/actions/action
 import { resolveActionApprovalRouting } from "@happier-dev/protocol/actions/actionApprovalPolicy";
 import { getActionSpec, type ActionSpec } from "@happier-dev/protocol/actions/actionSpecs";
 import { resolveCredentialActionAdmissionV1 } from "@happier-dev/protocol/actions/decisionAuthority";
+import { resolveActionSurfaceAvailability } from "@happier-dev/protocol/actions/actionSurfaceAvailability";
 import type { ExternalActionServerPrincipalV1 } from "@happier-dev/protocol/actions/externalActionApi";
 
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
@@ -14,8 +15,9 @@ export async function admitHeadlessAction(input: Readonly<{
     actionInput: unknown;
     principal: ExternalActionServerPrincipalV1;
     surface: keyof ActionSpec["surfaces"];
+    approvalOwner?: "receiver";
 }>) {
-    const { actionId, actionInput, principal, surface } = input;
+    const { actionId, actionInput, principal, surface, approvalOwner } = input;
     const spec = getActionSpec(actionId);
     const externalActionCredential = "grant" in principal ? principal : undefined;
     const credential = resolveCredentialActionAdmissionV1({
@@ -43,7 +45,11 @@ export async function admitHeadlessAction(input: Readonly<{
         ? normalizeActionsSettingsV1(content.v.actionsSettingsV1)
         : undefined;
     const context = { surface, authority: principal.authority, externalActionCredential, actionsSettings: settings };
-    const approval = resolveActionApprovalRouting({ actionId, spec, input: actionInput, context, settings });
+    if (surface === "mcp" && !approvalOwner
+        && !resolveActionSurfaceAvailability({ actionId, surface, settings }).available) {
+        return { ok: false, errorCode: "action_disabled" } as const;
+    }
+    const approval = resolveActionApprovalRouting({ actionId, spec, input: actionInput, context, settings, approvalOwner });
     if (approval.required) {
         return {
             ok: false,

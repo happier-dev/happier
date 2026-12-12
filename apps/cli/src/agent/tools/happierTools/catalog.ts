@@ -1,5 +1,6 @@
 import { getActionSpec, listActionSpecMcpToolBindings } from '@happier-dev/protocol/actions/actionSpecs';
 import { lazyActionSpecArray } from '@happier-dev/protocol/actions/lazyActionSpecValue';
+import { ACTION_EXECUTE_TOOL_NAME } from '@happier-dev/protocol/actions/actionInvokeInput';
 
 import type { HappierBuiltInToolDefinition } from './types';
 import {
@@ -45,7 +46,7 @@ const MANUAL_TOOLS: readonly HappierBuiltInToolDefinition[] = Object.freeze([
     inputSchema: changeTitleToolInputSchema,
   },
   {
-    name: 'action_execute',
+    name: ACTION_EXECUTE_TOOL_NAME,
     title: 'Execute Action',
     description: 'Execute a Happier Action. Pass one envelope: {"actionId":"<id>","input":{<Action input fields>}}. Get the Action inputSchema with action_spec_get; its fields go directly inside input. For example: {"actionId":"discussion.post","input":{"discussionId":"<id>","content":{"v":1,"parts":[{"t":"text","text":"My reply"}]}}}. Do not put another {actionId,input} envelope inside input. For a named Action tool, pass only its Action input fields, without the envelope.',
     inputSchema: actionExecuteToolInputSchema,

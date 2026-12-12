@@ -1765,6 +1765,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     actionId: ExternalActionActionIdV1Schema,
     /** Home-derived admitted contributed Action identity when `actionId === 'action.invoke'`. */
     contributedActionId: z.optional(QualifiedPluginActionIdSchema),
+    /** Stamped by the authenticated Home MCP front door, outside the Action envelope. */
+    homeMcp: z.optional(z.literal(true)),
     /** Original runtime demand, authenticated with the exact request digest and target. */
     machineRuntimeDemand: z.optional(z.literal('required')),
     requestId: ExternalActionRequestIdV1Schema,

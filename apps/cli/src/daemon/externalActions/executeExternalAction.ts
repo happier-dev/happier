@@ -848,8 +848,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const ownInvocation = envelope.data.managedCreationCodec ? requesterContext?.invocation : invocation;
   const pressedSend = requesterContext?.invocation?.presentUserSessionSend;
   const sessionCreationDefaults = managedSessionCreationTag ? controllerInvocation?.sessionCreationDefaults : ownInvocation?.sessionCreationDefaults;
-  const actionSurface = sessionActionOrigin || workflowActionOrigin ? 'agent' : apiTokenPrincipal ? 'api'
-    : resolveExternalActionAccountInvocationSurface(accountPrincipal?.authentication.kind, ownInvocation?.surface ?? input.surface);
+  const actionSurface = sessionActionOrigin || workflowActionOrigin ? 'agent'
+    : executionAuthorization?.success && executionAuthorization.data.binding.homeMcp ? 'mcp'
+      : apiTokenPrincipal ? 'api'
+        : resolveExternalActionAccountInvocationSurface(accountPrincipal?.authentication.kind, ownInvocation?.surface ?? input.surface);
   const placementContext = { actionCaller: sessionActionOrigin?.caller ?? invocation?.caller, surface: actionSurface };
   const reconciliation = reconcileExternalActionTarget({
     actionId: actionId.data,

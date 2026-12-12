@@ -85,6 +85,7 @@ async function listHomeSessions(request: FastifyRequest, rawInput: unknown): Pro
 type HomeAccountRead = Readonly<{
     content: "catalog" | "account";
     externalHttp?: true;
+    machineCatalog?: true;
     execute: (input: unknown, request: FastifyRequest, context: ActionExecutorContext, app: Fastify) => Promise<ActionExecuteResult>;
 }>;
 
@@ -278,10 +279,12 @@ const accountReadPorts = new Map<ActionId, HomeAccountRead>([
     }],
     ["action.spec.search", {
         content: "catalog",
+        machineCatalog: true,
         execute: (input, _request, context) => getCatalogActionExecutor().execute("action.spec.search", input, context),
     }],
     ["action.spec.get", {
         content: "catalog",
+        machineCatalog: true,
         execute: (input, _request, context) => getCatalogActionExecutor().execute("action.spec.get", input, context),
     }],
 ]);

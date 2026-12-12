@@ -1,4 +1,4 @@
-import { lazyDefinition } from '../lazyZodSchema.js';
+import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { MessageActionReferenceV1ProtocolSchema } from '../sessions/messages/messageActionReferenceV1.js';
@@ -19,3 +19,12 @@ export type ActionInvokeInput = ProtocolSchemaOutput<typeof ActionInvokeInputPro
 export const ActionInvokeInputSchema: z.ZodMiniType<ActionInvokeInput,
   Omit<ProtocolSchemaInput<typeof ActionInvokeInputProtocolSchema>, 'input'> & { input?: unknown }
 > = asProtocolZod(ActionInvokeInputProtocolSchema);
+
+export const ACTION_EXECUTE_TOOL_NAME = 'action_execute';
+
+export const actionExecuteToolInputSchema = lazyZodSchema(() => z.looseObject({
+  actionId: z.string().check(z.minLength(1)),
+  input: z.optional(z.unknown()),
+  /** External MCP selects the Machine through the same admission as an SDK target. */
+  machineId: z.optional(z.string().check(z.minLength(1))),
+}));

@@ -412,8 +412,12 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             }> = body.result.tools;
             expect(tools.length).toBeGreaterThan(0);
 
+            expect(tools.find(tool => tool.name === "action_execute")).toMatchObject({
+                inputSchema: { type: "object", required: ["actionId"], properties: { machineId: { type: "string" } } },
+            });
             const actionIdByToolName = new Map(listActionSpecMcpToolBindings());
             for (const tool of tools) {
+                if (tool.name === "action_execute") continue;
                 const actionId = actionIdByToolName.get(tool.name);
                 expect(actionId, `unknown tool ${tool.name}`).toBeDefined();
                 const spec = getActionSpec(actionId!);
@@ -737,13 +741,18 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             const address = await app.listen({ port: 0, host: "127.0.0.1" });
             daemon = connectSocket(address, { transports: ["websocket"], reconnection: false, autoConnect: false });
             const received: Array<ReturnType<typeof ExternalActionDaemonDispatchRequestSchema.parse>> = [];
+            const contributedId = "acme.design/actions/freeze";
             // The daemon process is the transport boundary. Home admission and delivery are real.
             daemon.on(SOCKET_RPC_EVENTS.REQUEST, (packet: SocketRpcRequestPayload, acknowledge: (response: unknown) => void) => {
                 const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(packet.params);
                 received.push(dispatch);
+                const definition = { id: contributedId };
+                const result = dispatch.actionId === "action.spec.search" ? { actionSpecs: [definition] }
+                    : dispatch.actionId === "action.spec.get" ? { actionSpec: definition }
+                    : { admittedTargetConfirmed: true };
                 const prepared = prepareExternalActionResponseEnvelopeV1({
                     v: 1, actionId: dispatch.actionId, requestId: dispatch.envelope.requestId,
-                    execution: { ok: true, result: { admittedTargetConfirmed: true } },
+                    execution: { ok: true, result },
                 });
                 acknowledge({ kind: "response", body: new TextEncoder().encode(prepared.body) });
             });
@@ -757,10 +766,10 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 controller: { machineId: machine.id, installationId },
                 contribution: { pluginId: "acme.compute", localId: "cloud" },
             };
-            const call = async (token: string) => {
+            const call = async (token: string, name = tool, args: object = input) => {
                 const request = remoteMcpTestRequest({
                     method: "POST", url: "/mcp", headers: { authorization: `Bearer ${token}` },
-                    payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: input } },
+                    payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
                 });
                 const response = await fetch(address + "/mcp", {
                     method: "POST",
@@ -785,6 +794,51 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 isError: true, payload: { errorCode: "e2ee_machine_required" },
             });
             expect(received).toHaveLength(1);
+
+            const contributed = { actionId: contributedId, machineId: machine.id, input: { frame: "a" } };
+            const limited = await auth.createApiToken({
+                accountId: plain.id, tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(plain.id, "Exact Action remote MCP"),
+                grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+                    actions: { families: [], ids: [contributedId] },
+                }),
+            });
+            expect(await call(limited.token, "action_execute", contributed)).toEqual({
+                isError: undefined, payload: { admittedTargetConfirmed: true },
+            });
+            expect(received.at(-1)).toMatchObject({
+                actionId: "action.invoke",
+                envelope: { v: 1, target: { kind: "machine", machineId: machine.id },
+                    input: { action: { pluginId: "acme.design", localId: "freeze" }, input: { frame: "a" } } },
+                executionAuthorization: { binding: { accountId: plain.id, credentialId: expect.any(String),
+                    contributedActionId: contributedId, homeMcp: true } },
+            });
+            expect(await call(limited.token, "action_execute", { ...contributed, actionId: "acme.design/actions/delete" })).toMatchObject({
+                isError: true, payload: { errorCode: "credential_scope_denied" },
+            });
+            expect(await call(e2eePat.token, "action_execute", contributed)).toMatchObject({
+                isError: true, payload: { errorCode: "e2ee_machine_required" },
+            });
+            const foreign = await db.account.create({ data: { encryptionMode: "plain" } });
+            const foreignPat = await auth.createApiToken({
+                accountId: foreign.id, tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(foreign.id, "Foreign Account remote MCP"),
+            });
+            expect(await call(foreignPat.token, "action_execute", contributed)).toMatchObject({
+                isError: true, payload: { errorCode: "target_not_local" },
+            });
+            expect(received).toHaveLength(2);
+
+            expect(await call(limited.token, "action_execute", {
+                actionId: "action.spec.search", machineId: machine.id, input: { query: "freeze" },
+            })).toEqual({ isError: undefined, payload: { actionSpecs: [{ id: contributedId }] } });
+            expect(await call(limited.token, "action_execute", {
+                actionId: "action.spec.get", machineId: machine.id, input: { id: contributedId },
+            })).toEqual({ isError: undefined, payload: { actionSpec: { id: contributedId } } });
+            expect(received.slice(2)).toMatchObject([
+                { actionId: "action.spec.search", executionAuthorization: { binding: { homeMcp: true } } },
+                { actionId: "action.spec.get", executionAuthorization: { binding: { homeMcp: true } } },
+            ]);
         } finally {
             daemon?.disconnect();
             await io.close();
