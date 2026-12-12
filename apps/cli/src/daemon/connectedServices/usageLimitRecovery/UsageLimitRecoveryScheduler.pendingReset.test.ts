@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CanceledError } from 'axios';
 import { buildProviderAccountUsageRecordId, type ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol';
 import { UsageLimitRecoveryScheduler } from './UsageLimitRecoveryScheduler';
 
@@ -46,6 +47,106 @@ describe('UsageLimitRecoveryScheduler Pending reset demand', () => {
       await Promise.all(following);
       expect(passes).toBe(2);
     } finally { releaseSession?.(); scheduler.dispose(); }
+  });
+
+  it.each([
+    { pass: 'incumbent', phase: 'quota read', reads: 3 },
+    { pass: 'follow-up', phase: 'quota read', reads: 4 },
+    { pass: 'follow-up', phase: 'requester currentness', reads: 3 },
+    { pass: 'follow-up', phase: 'source authority HTTP', reads: 3 },
+    { pass: 'follow-up', phase: 'issued release refusal', reads: 3 },
+  ] as const)('keeps the independent Pending wake outcome during $phase cancellation in the $pass', async ({ pass, phase, reads }) => {
+    vi.useFakeTimers(); vi.setSystemTime(500);
+    const previous = snapshot(500, 1_000);
+    const current = snapshot(1_000, 2_000);
+    const reset = { source: { ref: { service: { pluginId: 'example', localId: 'service' }, accountId: 'account' }, bindingKind: 'account' } as const,
+      recordId: previous.recordId, meterId: 'window', witness: { id: 'history', observedAtMs: 500 } };
+    const incumbentRead = Promise.withResolvers<void>();
+    const finishIncumbent = Promise.withResolvers<void>();
+    const quotaEntered = Promise.withResolvers<void>();
+    const finishQuota = Promise.withResolvers<void>();
+    const quotaTick = new AbortController();
+    const cancelled = new Error('quota tick cancelled');
+    const cancelledHttp = new CanceledError('quota source authority read cancelled');
+    const releaseRefused = Object.assign(new Error('authority_unavailable'), { code: 'authority_unavailable' });
+    const released: string[] = [];
+    let currentReads = 0;
+    const blockQuota = async () => {
+      quotaEntered.resolve();
+      await finishQuota.promise;
+    };
+    const scheduler = new UsageLimitRecoveryScheduler({
+      nowMs: () => Date.now(),
+      pendingResetStarts: { withSession: async (_sessionId, run, signal) => {
+        const ownedByQuotaTick = signal === quotaTick.signal;
+        if (ownedByQuotaTick && phase === 'requester currentness') {
+          await blockQuota();
+          // The requester scope can finish without invoking its Session reader.
+          if (quotaTick.signal.aborted) return;
+        }
+        await run({
+          read: async () => released.length ? [] : [{ localId: 'pending', reset }],
+          readAuthority: async () => {
+            if (ownedByQuotaTick && phase === 'source authority HTTP') {
+              await blockQuota();
+              throw cancelledHttp;
+            }
+            return true;
+          },
+          readWitness: async () => previous,
+          readCurrent: async () => {
+            currentReads += 1;
+            if (currentReads === 1) return previous;
+            if (currentReads === 2 && pass === 'follow-up') {
+              incumbentRead.resolve();
+              await finishIncumbent.promise;
+              return previous;
+            }
+            if (ownedByQuotaTick && phase === 'quota read') await blockQuota();
+            return current;
+          },
+          release: async ({ localId }) => {
+            if (ownedByQuotaTick && phase === 'issued release refusal') {
+              await blockQuota();
+              throw releaseRefused;
+            }
+            released.push(localId);
+          },
+        });
+      } },
+    });
+    try {
+      await scheduler.reconcilePendingResetStarts('session');
+      vi.setSystemTime(1_000);
+      const incumbent = pass === 'follow-up' ? scheduler.reconcilePendingResetStarts('session') : undefined;
+      if (incumbent) await incumbentRead.promise;
+      const tick = scheduler.reconcilePendingResetStartsForTrackedSessions(quotaTick.signal);
+      if (!incumbent) await quotaEntered.promise;
+      const independentSignal = incumbent ? new AbortController().signal : undefined;
+      const pending = scheduler.reconcilePendingResetStarts('session', independentSignal, true);
+      const settled = Promise.allSettled([tick, pending]);
+      finishIncumbent.resolve();
+      if (incumbent) await incumbent;
+      await quotaEntered.promise;
+      quotaTick.abort(cancelled);
+      finishQuota.resolve();
+
+      const [tickResult, pendingResult] = await settled;
+      if (phase === 'issued release refusal') {
+        expect(tickResult).toEqual({ status: 'rejected', reason: releaseRefused });
+        expect(pendingResult).toEqual({ status: 'rejected', reason: releaseRefused });
+        expect(released).toEqual([]);
+      } else {
+        expect(tickResult).toEqual({ status: 'rejected', reason: phase === 'source authority HTTP' ? cancelledHttp : cancelled });
+        expect(pendingResult).toEqual({ status: 'fulfilled', value: undefined });
+        expect(released).toEqual(['pending']);
+      }
+      expect(currentReads).toBe(reads);
+    } finally {
+      finishIncumbent.resolve();
+      finishQuota.resolve();
+      scheduler.dispose();
+    }
   });
 
   it('only reads on Pending changes that can carry reset demand', async () => {
