@@ -69,6 +69,7 @@ import { readArtifactActionFailure } from './artifactActionsClient';
 import { presentArtifactActionFailure } from './artifactActionFailure';
 
 import {
+  classifyArtifactViewKind,
   filterAndSortArtifactBrowserRows,
   projectArtifactBrowserRows,
   type ArtifactBrowserFilter,
@@ -902,7 +903,7 @@ function NodeMark(props: Readonly<{ node: Node; wide: boolean; size?: number }>)
   const { theme } = useUnistyles();
   const { node } = props;
   const name = node.kind === 'branch' ? 'folder'
-    : node.row.artifact.isDecrypted === false ? 'lock' : ARTIFACT_KIND_ICONS[node.row.kind];
+    : node.row.artifact.isDecrypted === false ? 'lock' : ARTIFACT_KIND_ICONS[classifyArtifactViewKind(node.row.artifact)];
   return <Icon name={name} size={props.size ?? markSize(props.wide)} color={theme.colors.text.secondary} />;
 }
 
@@ -1041,7 +1042,7 @@ function RowTrailing(props: Readonly<{ node: Node; title: string }>) {
     <View style={styles.trailing}>
       {tree.wide ? (
         <Text style={[styles.kind, styles.kindColumn]} numberOfLines={1}>
-          {node.kind === 'leaf' ? artifactKindLabel(node.row.kind) : ''}
+          {node.kind === 'leaf' ? artifactKindLabel(classifyArtifactViewKind(node.row.artifact)) : ''}
         </Text>
       ) : null}
       {/* Without column titles (a phone) the age takes its own width, as the List view's does, so names keep the room (F8). */}

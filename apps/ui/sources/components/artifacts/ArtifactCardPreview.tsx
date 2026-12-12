@@ -11,7 +11,7 @@ import { t } from '@/text';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { describeBoardSources } from '@/components/boards/model/boardSourcePresentation';
 import { ARTIFACT_KIND_ICONS, artifactKindLabel } from './artifactKindPresentation';
-import { readArtifactPreview, type ArtifactBrowserKind } from './artifactBrowserModel';
+import { readArtifactPreview, type ArtifactViewKind } from './artifactBrowserModel';
 
 /** The band crops long content; its last lines fade into the band instead of ending mid-glyph (lab A1). */
 const PREVIEW_FADE = Platform.OS === 'web' ? resolveVerticalScrollEdgeMaskStyle({ top: false, bottom: true, left: false, right: false }, { fadeSize: 32 }) : null;
@@ -24,7 +24,7 @@ const renderText: HappierArtifactPreviewCardHost['renderText'] = ({ text, style,
 /** Host typography, kind policy and labels bind the shared, subscription-free preview. */
 export const ArtifactCardPreview = React.memo(function ArtifactCardPreview(props: Readonly<{
     artifact: Parameters<typeof readArtifactPreview>[0];
-    kind: ArtifactBrowserKind;
+    kind: ArtifactViewKind;
     testID?: string;
 }>) {
     const preview = readArtifactPreview(props.artifact);

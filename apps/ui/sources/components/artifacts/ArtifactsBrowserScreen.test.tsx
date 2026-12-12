@@ -341,7 +341,7 @@ describe('Artifacts browser row operations', () => {
         try {
             await act(async () => { hook.getCurrent().share(); });
             expect(Modal.show).toHaveBeenLastCalledWith(expect.objectContaining({
-                chrome: expect.objectContaining({ subtitle: label }),
+                chrome: expect.objectContaining({ subtitle: `${label} · artifacts.browser.facts.version(n=2)` }),
             }));
         } finally { await hook.unmount(); }
     });
@@ -754,6 +754,12 @@ describe('Artifacts browser recovery', () => {
     it('names a code document by its language, as its own page does, rather than as a plain document', async () => {
         const screen = await renderRows([artifactFixture('code-1', { title: 'relayHandshake.ts', header: { title: 'relayHandshake.ts' }, body: 'export const retries = 5;' })]);
         expect(screen.findAll(node => node.props.accessibilityLabel === 'relayHandshake.ts, TypeScript').length).toBeGreaterThan(0);
+    });
+
+    it('names a Design Work as its Share sheet and its own page do, rather than as a document', async () => {
+        const screen = await renderRows([artifactFixture('work-1', { title: 'Pricing page', header: { kind: 'design_work.v1', title: 'Pricing page' } })]);
+        expect(screen.findAll(node => node.props.accessibilityLabel === 'Pricing page, artifacts.browser.kindOne.design').length).toBeGreaterThan(0);
+        expect(screen.getTextContent()).not.toContain('artifacts.browser.kindOne.document');
     });
 
     it('says where a row came from only when it was not simply written by the viewer', async () => {

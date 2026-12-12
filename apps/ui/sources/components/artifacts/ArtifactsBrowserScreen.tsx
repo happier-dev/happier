@@ -57,6 +57,7 @@ import {
     readArtifactCodeLanguage,
     readArtifactProvenance,
     resolveArtifactOpenRoute,
+    classifyArtifactViewKind,
     type ArtifactBrowserKind,
     type ArtifactBrowserKindFilter,
     type ArtifactBrowserRow,
@@ -505,8 +506,9 @@ function useArtifactRowActions(row: ArtifactBrowserRow): CollectionRowActions {
     }, [capabilities.canManage, capabilities.canRead, capabilities.canShare, commands, deleting, onSecondaryAction, phone]);
 }
 
+/** What a row is called, as its own page and Share sheet call it; `row.kind` is only what the filter groups by. */
 function rowKindFact(row: ArtifactBrowserRow) {
-    return artifactKindFact(row.kind, readArtifactCodeLanguage(row.artifact));
+    return artifactKindFact(classifyArtifactViewKind(row.artifact), readArtifactCodeLanguage(row.artifact));
 }
 
 function readRowKey(row: ArtifactBrowserRow): string {
@@ -841,7 +843,7 @@ function useBrowserAnatomy(presentation: 'grid' | 'list', sort: ArtifactBrowserS
         ...(phone && bySize ? {} : { age: (row: ArtifactBrowserRow) => formatShortRelativeTime(row.artifact.updatedAt) }),
         ...(presentation === 'grid' ? {
             preview: (row: ArtifactBrowserRow) => (
-                <ArtifactCardPreview artifact={row.artifact} kind={row.kind} testID={`artifacts:row:${row.key}:previewBody`} />
+                <ArtifactCardPreview artifact={row.artifact} kind={classifyArtifactViewKind(row.artifact)} testID={`artifacts:row:${row.key}:previewBody`} />
             ),
         } : {}),
         accessibilityLabel: (row) => `${rowTitle(row)}, ${rowKindFact(row).label}`,
