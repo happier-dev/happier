@@ -25,7 +25,7 @@ describe('model price Action delivery', () => {
   const catalog = bundledUsageModelPriceCatalog;
   const executor = createActionExecutorWithEmptyAutomationPort({ usageActions: {
     query: async () => { throw new Error('Price reads do not query private Usage'); },
-    prices: { get: async () => catalog, refresh: async () => catalog },
+    prices: { get: async selection => projectUsageModelPriceDelivery(catalog, selection), refresh: async () => catalog },
   } } as ActionExecutorDeps);
 
   it.each(Object.values(USAGE_PRICE_ACTION_IDS))('%s returns the same price summary and exact selections on every enabled surface', async actionId => {

@@ -14024,8 +14024,12 @@ shape with the matching entries. Requests with `includeCatalog: true` and no
 `modelIds` receive the full V1 catalog. The price editor uses this selector to
 show freshly added mapping choices. The Action input, both result objects,
 provenance and rate entries remain closed. Native price HTTP catalog routes keep
-their full-catalog contract. Match Protocol hosts and generated SDK DTOs under
-the unpublished 0.3 direct cut. Older development readers that expect only the
+their full-catalog contract. The signed V1 `usage.prices.get` execution reads the
+same Home projection as the targetless Action. The proof binds the exact POST
+path and original envelope to the price-read root and effect. Explicitly targeted
+V2 callers open their selector on the Machine and retain the native catalog
+transport. Match the CLI, Home, Protocol and SDK under the unpublished 0.3 direct
+cut. Older development readers that expect only the
 catalog reject summaries, and older hosts reject the `includeCatalog` field.
 The scoped-clean `../0.2` frontier
 `dff0d106e604efb7c9d7e6006e3bd5fb955a4ddf` has no Usage price schema or Action

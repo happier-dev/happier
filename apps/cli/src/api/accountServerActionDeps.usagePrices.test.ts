@@ -29,9 +29,12 @@ describe('CLI and MCP model prices through captured Account Actions', () => {
     let current = true;
     let denied = false;
     let retireOnRead = false;
-    app.get('/v1/account/usage/prices', async (_request, reply) => {
+    app.post('/v1/actions/usage.prices.get', async (request, reply) => {
       if (retireOnRead) current = false;
-      return denied ? reply.code(403).send({ error: 'denied' }) : catalog;
+      if (denied) return reply.code(403).send({ error: 'denied' });
+      const { requestId } = request.body as { requestId?: string };
+      return { v: 1, actionId: 'usage.prices.get', requestId,
+        execution: { ok: true, result: { v: 1, modelCount: 1, provenance: catalog.provenance } } };
     });
     app.post('/v1/account/usage/prices/refresh', async request => {
       expect(request.body).toEqual({});

@@ -1,3 +1,4 @@
+import { projectUsageModelPriceDelivery } from '../usage/usageModelPriceDelivery.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { getUsageQueryKey, normalizeUsageQuery, resolveUsageQueryPeriod } from '../inputs/usageQuery.js';
@@ -48,7 +49,7 @@ describe('personal usage Action execution', () => {
         })) }, UsageModelPriceCatalogSchema.parse(prices.result));
       };
       const executor = createActionExecutor({ usageActions: { query: queryUsage,
-        prices: { get: async () => bundledUsageModelPriceCatalog, refresh: async () => bundledUsageModelPriceCatalog },
+        prices: { get: async selection => projectUsageModelPriceDelivery(bundledUsageModelPriceCatalog, selection), refresh: async () => bundledUsageModelPriceCatalog },
       } } as ActionExecutorDeps);
       const context = {
         surface: 'api' as const,

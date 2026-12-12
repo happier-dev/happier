@@ -5,6 +5,7 @@ import { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageH
 import type { UsageActionPorts } from '@happier-dev/protocol/actions/executor/usageActions';
 import type { UsageQueryBatchResult } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectUsageModelPriceDelivery } from '@happier-dev/protocol/usage/usageModelPriceDelivery';
 import { decodeUsageQueryResource, getUsageQueryResourceStore, projectUsageResultForAction, readUiQuota, readUiUsageModelPrices, getUiUsageHistoryState, readUiUsageHistory, cancelUiUsageHistory, type UsageQueryAccountContext } from '@/sync/api/account/usageQueryResource';
 import type { LazyActionAccountContext } from './actionAccountContext';
 import { HappyError } from '@/utils/errors/errors';
@@ -32,7 +33,7 @@ async function consumePublicProfile(response: Response): Promise<PublicProfileRe
 /** Captured Home/Account reads use the same query adapter as mounted Resources. */
 export function createUiUsageActionPorts(account: UsageQueryAccountContext & Pick<LazyActionAccountContext, 'assertCurrent'>,
   renderRecap?: UsageActionPorts['renderRecap']): UsageActionPorts {
-  const prices = async (refresh: boolean, context: Parameters<NonNullable<UsageActionPorts['prices']>['get']>[0]) => {
+  const prices = async (refresh: boolean, context: Parameters<NonNullable<UsageActionPorts['prices']>['refresh']>[0]) => {
     throwIfAborted(context.signal);
     account.assertCurrent();
     try {
@@ -105,7 +106,13 @@ export function createUiUsageActionPorts(account: UsageQueryAccountContext & Pic
         throw error;
       } finally { cancellation.dispose(); release.dispose(); }
     },
-    prices: { get: context => prices(false, context), refresh: context => prices(true, context) },
+    prices: {
+      get: async (selection, context) => {
+        const catalog = await prices(false, context);
+        return 'ok' in catalog ? catalog : projectUsageModelPriceDelivery(catalog, selection);
+      },
+      refresh: context => prices(true, context),
+    },
     readQuota: async (input, context) => {
       throwIfAborted(context.signal);
       account.assertCurrent();

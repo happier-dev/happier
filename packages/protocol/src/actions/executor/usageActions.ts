@@ -20,7 +20,7 @@ import { UsageCalendarExportInputSchema, buildUsageCalendarFileResult } from '..
 import type { ConnectedServiceQuotaGetInputV1, ConnectedServiceQuotaGetResultV1 } from '../../connect/providerAccountUsageHistory.js';
 import { sameQualifiedConnectedAccountRef } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import type { UsageModelPriceCatalog } from '../../usage/usageModelPriceSchemas.js';
-import { projectUsageModelPriceDelivery, UsageModelPriceReadInputSchema } from '../../usage/usageModelPriceDelivery.js';
+import { projectUsageModelPriceDelivery, UsageModelPriceReadInputSchema, type UsageModelPriceReadInput, type UsageModelPriceReadResult } from '../../usage/usageModelPriceDelivery.js';
 import type { PublicProfileReadResultV1 } from '../../account/publicProfilePublication.js';
 import { composePublicUsageRecap } from '../../usage/composePublicUsageRecap.js';
 import { projectUsageQueryDelivery } from '../../usage/projectUsageQueryDelivery.js';
@@ -38,8 +38,8 @@ export type UsageActionPorts = Readonly<{
   history?(input: UsageHistoryReadInput, context: ActionExecutorContext): Promise<UsageHistoryReadState | ActionExecuteFailure>;
   coachSuppressions?(context: ActionExecutorContext): import('../../usage/coach/coachActions.js').UsageCoachSuppressionPort;
   prices?: Readonly<{
-    /** Returns the catalog admitted by the Account's price reader. */
-    get(context: ActionExecutorContext): Promise<UsageModelPriceCatalog | ActionExecuteFailure>;
+    /** The price reader returns the requested Home delivery. */
+    get(input: UsageModelPriceReadInput, context: ActionExecutorContext): Promise<UsageModelPriceReadResult | ActionExecuteFailure>;
     refresh(context: ActionExecutorContext): Promise<UsageModelPriceCatalog | ActionExecuteFailure>;
   }>;
   query(request: UsageQueryBatchInput, context: ActionExecutorContext, readChild?: UsageActionReadChild): Promise<UsageQueryBatchResult | ActionExecuteFailure>;
@@ -81,10 +81,17 @@ export async function executeUsageAction(actionId: UsageActionId, value: unknown
   if (isUsagePriceActionIdV1(actionId)) {
     if (!ports.prices) return failure('unsupported_action');
     const request = UsageModelPriceReadInputSchema.parse(value);
-    const raw = await ports.prices[actionId === USAGE_PRICE_ACTION_IDS.get ? 'get' : 'refresh'](context);
+    if (actionId === USAGE_PRICE_ACTION_IDS.get) {
+      const delivery = await ports.prices.get(request, context);
+      if (context.signal?.aborted) return failure('cancelled');
+      const refusal = readActionFailureEnvelope(delivery);
+      if (refusal) return refusal;
+      return { ok: true, result: delivery };
+    }
+    const catalog = await ports.prices.refresh(context);
     if (context.signal?.aborted) return failure('cancelled');
-    if ('ok' in raw) return readActionFailureEnvelope(raw) ?? failure('usage_price_catalog_invalid');
-    return { ok: true, result: projectUsageModelPriceDelivery(raw, request) };
+    if ('ok' in catalog) return readActionFailureEnvelope(catalog) ?? failure('usage_price_catalog_invalid');
+    return { ok: true, result: projectUsageModelPriceDelivery(catalog, request) };
   }
   const read = async (input: UsageQueryBatchInput, recapSourceSelection?: readonly string[]): Promise<UsageQueryBatchResult | ActionExecuteFailure> => {
     const grant = context.externalActionCredential?.grant;

@@ -30,7 +30,7 @@ const probes = {
   accountSecurity: { actionId: 'account.security.get', input: {}, path: '/v1/account/security' },
   accountTokens: { actionId: 'account.apiTokens.list', input: {}, path: '/v1/auth/api-tokens/list' },
   accountSessions: { actionId: 'account.sessions.signOutEverywhere', surface: 'ui', input: {}, path: '/v1/auth/sessions/sign-out-everywhere' },
-  usage: { actionId: 'usage.prices.get', input: {}, path: '/v1/account/usage/prices' },
+  usage: { actionId: 'usage.prices.get', input: {}, path: '/v1/actions/usage.prices.get' },
 } as const;
 
 async function replay(probe: Readonly<{ actionId: string; input: unknown; path: string; surface?: 'ui' }>, options: Readonly<{

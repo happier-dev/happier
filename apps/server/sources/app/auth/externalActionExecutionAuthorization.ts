@@ -6218,9 +6218,17 @@ export async function verifyExternalActionDomainExecutionRequest(
     } else if (verified.binding.actionId === 'session.agent.transition' || verified.binding.actionId === 'session.continuation.inspect') {
         if (!await isSessionAgentTransitionHttpPurpose(verified, proof)) return refuse('verification_purpose');
     } else if (isUsagePriceActionIdV1(verified.binding.actionId)) {
-        // Catalog reads and refreshes spend only their declared transport before generic Account reads.
-        if (verified.effectActionId !== verified.binding.actionId
-            || !isAccountActionHttpOperation(verified.effectActionId, proof)) return refuse('verification_purpose');
+        // The price read may spend its exact admitted Action input at Home.
+        const actionId = verified.binding.actionId;
+        if (verified.effectActionId !== actionId) return refuse('verification_purpose');
+        if (!isAccountActionHttpOperation(actionId, proof)) {
+            if (actionId !== USAGE_PRICE_ACTION_IDS.get || proof.method.toUpperCase() !== 'POST'
+                || proof.path !== `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${encodeURIComponent(actionId)}`) return refuse('verification_purpose');
+            const envelope = ExternalActionRequestEnvelopeSchema.safeParse(proof.body);
+            if (!envelope.success || envelope.data.v !== 1 || !isExternalActionAuthorizationBoundToEnvelope(verified.binding, {
+                actionId, machineId: verified.binding.machineId, envelope: envelope.data,
+            })) return refuse('verification_purpose');
+        }
     } else if (nativePurpose === 'quota_read') {
         // Not folded into the read-root rule: the captured quota root keeps only its native quota purposes.
         if (verified.effectActionId !== verified.binding.actionId || !isQuotaReadHttpPurpose(verified.binding, proof)) return refuse('verification_purpose');

@@ -64,6 +64,7 @@ import { computeActionInputApprovalDigestV1, resolveCredentialActionAdmissionV1 
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { ActionIdSchema, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isManagedCreationContinuationRootV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { USAGE_PRICE_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { isNativeHomeReadActionSpecV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { getActionSpec, isPluginProvenanceOnlyActionId, PublicActionIdSchema, resolveActionExecutionPlacementForInput, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -1353,6 +1354,24 @@ export function registerExternalActionRoutes(
 
             const wrapped = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(request.body);
             const rawEnvelope = wrapped.success ? null : ExternalActionRequestEnvelopeSchema.safeParse(request.body);
+            const sendHomeRead = (execution: ActionExecuteResult, requestId: string | undefined) => {
+                const response = projectExternalActionResponseEnvelopeV1({ v: 1, actionId: actionId.data, requestId, execution });
+                if (!response) throw new Error('Protocol rejected external Home Action response');
+                return sendExternalActionResponse(reply, prepareExternalActionResponseEnvelopeV1(response));
+            };
+            // Authentication already verified the signed price read against its root and original envelope.
+            if (request.externalActionExecutionAuthorized && request.externalActionRootActionId === USAGE_PRICE_ACTION_IDS.get
+                && request.externalActionEffectActionId === actionId.data && actionId.data === USAGE_PRICE_ACTION_IDS.get
+                && rawEnvelope?.success && rawEnvelope.data.v === 1 && request.authAuthority) {
+                const envelope = rawEnvelope.data;
+                if (!isExternalActionRequestWithinLimit(envelope)) return sendExternalActionHttpError(reply, 'request_too_large');
+                const input = getActionSpec(actionId.data).inputSchema.safeParse(envelope.input);
+                const read = resolveHomeAccountRead(actionId.data)!;
+                const execution = input.success
+                    ? await read.execute(input.data, request, { surface: 'api', authority: request.authAuthority, signal: lifetime.signal }, app)
+                    : actionInputValidationFailure(input.error);
+                return sendHomeRead(execution, envelope.requestId);
+            }
             if (request.authTokenLegacy === true && !isExternalActionWorkflowActionIdV1(actionId.data)
                 && (!wrapped.success || !wrapped.data.executionAuthorization)) {
                 return sendExternalActionCredentialScopeRefusal(reply, request, 'credential_action_admission');
@@ -1457,14 +1476,7 @@ export function registerExternalActionRoutes(
                                 ? await executeHomeAccountRead(read, input.data, request, admission, lifetime.signal, app)
                                 : await executeAdmittedHomeDomainAction(app, request, publicAction.data, input.data);
                     }
-                    if (execution) {
-                        const response = projectExternalActionResponseEnvelopeV1({
-                            v: 1, actionId: publicAction.data, requestId: envelope.requestId,
-                            execution,
-                        });
-                        if (!response) throw new Error('Protocol rejected external Home Action response');
-                        return sendExternalActionResponse(reply, prepareExternalActionResponseEnvelopeV1(response));
-                    }
+                    if (execution) return sendHomeRead(execution, envelope.requestId);
                 }
             }
             if (wrapped.success && wrapped.data.sessionActionOrigin

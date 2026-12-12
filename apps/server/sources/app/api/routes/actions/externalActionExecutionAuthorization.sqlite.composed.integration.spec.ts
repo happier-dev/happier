@@ -3,7 +3,11 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 } from '@happier-dev/protocol/sessions/organization/batch';
 import { createPersistentTokenGenerator } from 'privacy-kit';
 import { plainPrivateLabel, prepareE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
-import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { listActionSpecMcpToolBindings, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { MCP_PROTOCOL_VERSION_2026_07_28 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { registerRemoteMcpRoutes } from '../mcp/registerRemoteMcpRoutes';
+import { remoteMcpTestRequest } from '../mcp/remoteMcpTestWire';
+import { connect } from '../../../../../../../packages/sdk/src/index.public';
 import { SESSION_LIFECYCLE_ACTION_SPECS } from '@happier-dev/protocol/actions/actionSpecs';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import Fastify from "fastify";
@@ -7229,6 +7233,77 @@ describe("external Action execution authorization", () => {
     });
 
     it.each([
+        { name: 'price summary', selection: {} },
+        { name: 'one model', selection: { modelIds: ['gpt-4o'] } },
+    ])('delivers the Home projection in one signed CLI request for $name', async ({ selection }) => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const actionId = 'usage.prices.get';
+        const serverId = await getOrCreateServerIdentityId();
+        const token = await auth.createToken(fixture.account.id, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const responses: { status: number; bytes: number }[] = [];
+        const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, routes => {
+            registerAccountUsageRoutes(routes);
+            registerRemoteMcpRoutes(routes);
+            routes.addHook('onSend', async (_request, reply, payload) => {
+                if (typeof payload === 'string') responses.push({ status: reply.statusCode, bytes: Buffer.byteLength(payload) });
+            });
+        });
+        try {
+            const serverHttpBaseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ ...fixture.envelope, input: selection });
+            const authorization = await mint(app, fixture, actionId, envelope, token);
+            const assertProofRefused = async (effectActionId: string, url: string, payload: typeof envelope, signedBody = payload) => {
+                const rejected = await app.inject({ method: 'POST', url, payload, headers: createExternalActionAuthorizedRequestHeaders({
+                    authorization, effectActionId, target: authorization.binding.target, installationId: fixture.machine.installationId!,
+                    method: 'POST', path: url, body: signedBody, privateKey: fixture.keyPair.secretKey,
+                }) });
+                expect(rejected.statusCode).toBe(401);
+            };
+            const projectPath = '/v1/actions/' + actionId;
+            const differentEnvelope = { ...envelope, input: { modelIds: ['unadmitted'] } };
+            await assertProofRefused(actionId, projectPath, differentEnvelope);
+            await assertProofRefused(actionId, projectPath, differentEnvelope, envelope);
+            await assertProofRefused(actionId, projectPath + '?includeCatalog=true', envelope);
+            await assertProofRefused('usage.prices.refresh', '/v1/actions/usage.prices.refresh', envelope);
+            await assertProofRefused('account.plan.get', '/v1/actions/account.plan.get', envelope);
+            const projected = await app.inject({ method: 'POST', url: '/v1/actions/' + actionId,
+                headers: { authorization: `Bearer ${fixture.pat.token}` },
+                payload: { v: 1, requestId: envelope.requestId, input: selection } });
+            expect(projected.statusCode).toBe(200);
+            const expected = ExternalActionResponseEnvelopeV1Schema.parse(projected.json()).execution;
+            if (!expected.ok) throw new Error('Expected the Home price projection');
+
+            const sdk = connect({ endpoint: serverHttpBaseUrl, token: fixture.pat.token });
+            try {
+                expect(await sdk.actions.execute(actionId, selection)).toEqual(expected.result);
+            } finally { await sdk.close(); }
+            const tool = listActionSpecMcpToolBindings().find(([, id]) => id === actionId)?.[0];
+            const mcp = await app.inject(remoteMcpTestRequest({
+                method: 'POST', url: '/mcp',
+                headers: { authorization: `Bearer ${fixture.pat.token}`, 'mcp-protocol-version': MCP_PROTOCOL_VERSION_2026_07_28 },
+                payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool, arguments: selection } },
+            }));
+            expect(mcp.statusCode).toBe(200);
+            const toolResult = mcp.json().result;
+            expect(toolResult.isError).not.toBe(true);
+            expect(JSON.parse(toolResult.content[0].text)).toEqual(expected.result);
+            responses.length = 0;
+
+            const deps = createAccountServerActionDeps({ token, serverId, serverIdentityId: serverId, serverHttpBaseUrl,
+                externalActionMachineRequestPrivateKey: fixture.keyPair.secretKey,
+                externalActionMachineInstallationId: fixture.machine.installationId! });
+            const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps });
+            const result = await executor.execute(actionId, selection, { surface: 'cli', serverId, authority: 'present_user',
+                externalActionTarget: authorization.binding.target, externalActionExecutionAuthorization: authorization,
+                actionRequestId: envelope.requestId, originalActionEnvelope: envelope });
+
+            expect(result).toEqual(expected);
+            expect(responses).toEqual([{ status: 200, bytes: Buffer.byteLength(projected.body) }]);
+        } finally { await app.close(); }
+    });
+
+    it.each([
         ['usage.prices.get', false], ['usage.prices.refresh', false],
         ['usage.prices.get', true], ['usage.prices.refresh', true],
     ] as const)('admits only the captured native price purpose: %s (PAT: %s)', async (actionId, pat) => {
@@ -7256,6 +7331,10 @@ describe("external Action execution authorization", () => {
                         body: requestBody, privateKey: fixture.keyPair.secretKey }) });
             expect(await verify(method, path, body)).toMatchObject({ effectActionId: actionId });
             expect(await verify(method, path, body, actionId, {})).toMatchObject({ effectActionId: actionId });
+            if (actionId === 'usage.prices.refresh') {
+                const envelope = { ...fixture.envelope, input: {} };
+                expect(await verify('POST', '/v1/actions/' + actionId, envelope)).toBeNull();
+            }
             expect(await verify(method, path, body, actionId, null)).toBeNull();
             expect(await verify(method, path, body, actionId, { accountId: 'other' })).toBeNull();
             expect(await verify(method === 'GET' ? 'POST' : 'GET', path, body)).toBeNull();

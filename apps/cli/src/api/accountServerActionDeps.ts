@@ -18,7 +18,9 @@ import { executeSessionSectionActionV1, isSessionSectionActionIdV1 } from '@happ
 import { SessionOrganizationSnapshotRequestSchema, SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
 import { CreateOrUpdateSessionOrganizationFolderResponseSchema, DeleteSessionOrganizationFolderResponseSchema, SetWorkflowFolderAssignmentResponseV1Schema } from '@happier-dev/protocol/sessions/organization/mutations';
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SessionOrganizationBatchResponseV1Schema, readSessionOrganizationBatchResponseV1 } from '@happier-dev/protocol/sessions/organization/batch';
-import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionResponseEnvelopeV1Schema, readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { type UsageModelPriceReadInput, type UsageModelPriceReadResult } from '@happier-dev/protocol/usage/usageModelPriceDelivery';
+import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, AccountApiTokensServerErrorV1Schema, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, AccountApiTokensCreateActionInputV1Schema, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensUpdateActionInputV1Schema, AccountApiTokensUpdateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { AccountApiTokensCreateHttpInputV1Schema, type AccountApiTokenEncryptionAccessV2, type AccountApiTokensCreateHttpInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { ProjectWorkerActionInputSchemasV1 } from '@happier-dev/protocol/actions/specs/projectWorkers';
@@ -577,6 +579,44 @@ export function createAccountServerActionDeps(input: Readonly<{
       return { ok: false as const, errorCode: code, error: code };
     }
   };
+  const readProjectedPrices = async (selection: UsageModelPriceReadInput, context: ActionExecutorContext): Promise<UsageModelPriceReadResult | ActionExecuteFailure> => {
+    const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
+    const signed = context.externalActionExecutionAuthorization;
+    const original = context.originalActionEnvelope;
+    if (signed && original?.v !== 1) {
+      // The Home cannot project a selection carried in the original protected envelope.
+      const catalog = await readPrices(false, context);
+      if ('ok' in catalog) return catalog;
+      const { projectUsageModelPriceDelivery } = await import('@happier-dev/protocol/usage/usageModelPriceDelivery');
+      return projectUsageModelPriceDelivery(catalog, selection);
+    }
+    const admissionFailure = await admitUsageAccountRead(context);
+    if (admissionFailure) return admissionFailure;
+    const actionId = USAGE_PRICE_ACTION_IDS.get;
+    const path = `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${encodeURIComponent(actionId)}`;
+    const body = signed && original?.v === 1 ? original : { v: 1 as const, requestId: context.actionRequestId ?? undefined, input: selection };
+    const externalActionTarget = context.externalActionTarget
+      ?? (signed && readRetainedVerifiedExternalActionRequester(signed)?.authorization.binding.target);
+    const authorization = resolveRequestHeaders({ context: { ...context, externalActionTarget }, effectActionId: actionId, method: 'POST', path, body });
+    if (!authorization.ok) return externalActionHeaderRefusalFailure(authorization);
+    const dispatched = await dispatchAccountServerActionHttpRequest({ headers: authorization.headers,
+      method: 'POST', path, body, signal: context.signal, sideEffectClass: 'read' });
+    if (!dispatched.ok) return dispatched;
+    if (context.signal?.aborted) return failure('cancelled');
+    if (input.isCredentialCurrent && !await input.isCredentialCurrent()) return failure('credential_scope_retired');
+    if (dispatched.response.status >= 400) {
+      const { refusal, kind, errorCode } = classifyUsageHomeHttpFailure(dispatched.response.status, dispatched.response.data);
+      return refusal ?? (kind === 'auth' ? homeAuthenticationRefused() : failure(errorCode ?? 'usage_prices_read_failed'));
+    }
+    const parsed = ExternalActionResponseEnvelopeV1Schema.safeParse(dispatched.response.data);
+    if (!parsed.success || parsed.data.actionId !== actionId || parsed.data.requestId !== body.requestId) {
+      return failure('usage_price_catalog_invalid');
+    }
+    if (!parsed.data.execution.ok) return parsed.data.execution;
+    const { UsageModelPriceReadResultSchema } = await import('@happier-dev/protocol/usage/usageModelPriceDelivery');
+    const result = UsageModelPriceReadResultSchema.safeParse(parsed.data.execution.result);
+    return result.success ? result.data : failure('usage_price_catalog_invalid');
+  };
   const readPrices = async (refresh: boolean, context: ActionExecutorContext) => {
     const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
     const mismatch = await accountServerTargetMismatch(context);
@@ -788,7 +828,7 @@ export function createAccountServerActionDeps(input: Readonly<{
         return parsed.success ? parsed.data : failure('public_profile_read_invalid');
       },
       prices: {
-        get: context => readPrices(false, context),
+        get: readProjectedPrices,
         refresh: context => readPrices(true, context),
       },
       query: async (request, callerContext, readChild) => {

@@ -6,7 +6,7 @@ export const UsageModelPriceReadInputSchema = lazyZodSchema(() => z.strictObject
   modelIds: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
   includeCatalog: z.optional(z.literal(true)),
 }));
-type UsageModelPriceReadInput = z.infer<typeof UsageModelPriceReadInputSchema>;
+export type UsageModelPriceReadInput = z.infer<typeof UsageModelPriceReadInputSchema>;
 
 const UsageModelPriceSummarySchema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), modelCount: z.number().check(z.int(), z.nonnegative()), provenance: UsageModelPriceProvenanceSchema,
@@ -14,7 +14,7 @@ const UsageModelPriceSummarySchema = lazyZodSchema(() => z.strictObject({
 export const UsageModelPriceReadResultSchema = lazyZodSchema(() => z.union([
   UsageModelPriceCatalogSchema, UsageModelPriceSummarySchema,
 ]));
-type UsageModelPriceReadResult = z.infer<typeof UsageModelPriceReadResultSchema>;
+export type UsageModelPriceReadResult = z.infer<typeof UsageModelPriceReadResultSchema>;
 
 export function selectUsageModelPriceCatalog(catalog: UsageModelPriceCatalog, modelIds: readonly string[]): UsageModelPriceCatalog {
   const rows: Array<readonly [string, UsageModelPriceCatalog['models'][string]]> = [];

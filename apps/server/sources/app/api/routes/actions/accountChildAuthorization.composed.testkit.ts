@@ -29,6 +29,7 @@ import { buildDiscussionMutationRequestBodyV1, DISCUSSION_HTTP_PATHS_V1 } from '
 import { normalizeUsageQuery, usageQueryToAnalyticsRequest } from '@happier-dev/protocol/inputs/usageQuery';
 import { readUsageAppCallsAccounting, readUsageAppCallsEnvironmentIds } from '@happier-dev/plugin-sdk/usage';
 import { resolveUsagePageAggregation, UsageQueryBatchResultSchema } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { projectUsageModelPriceDelivery } from '@happier-dev/protocol/usage/usageModelPriceDelivery';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import { UsageFileResultSchema } from '@happier-dev/protocol/usage/usageExport';
 import { DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -451,7 +452,7 @@ export function registerAccountChildAuthorizationComposedTests(): void {
                                 coverage: { callCount: 1, tokenCategoryCallCount: 1, reportedCostCallCount: 1, lostObservations: 0, reason: null } } };
                         },
                         usageActions: {
-                            prices: { get: async () => bundledUsageModelPriceCatalog, refresh: async () => bundledUsageModelPriceCatalog },
+                            prices: { get: async selection => projectUsageModelPriceDelivery(bundledUsageModelPriceCatalog, selection), refresh: async () => bundledUsageModelPriceCatalog },
                             query: async ({ queries }, _context, child) => {
                                 if (!child) throw new Error('Usage executor did not supply its App accounting child reader');
                                 if (driveForeignChild) return await child(DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1,
