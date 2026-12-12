@@ -2,6 +2,7 @@ import { requireAcpExecutionRunConversation } from '@happier-dev/plugin-sdk/agen
 import type { AgentAcpRuntimeOptions, AgentAcpToolNameResolver, AgentRuntimeContext, AgentRuntimeFactory, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { CODEBUDDY_ACP_RUNTIME_DECLARATION } from '../acp/runtimeDeclaration.js';
 import { projectCodeBuddyTerminalEvidence } from '../acp/failures.js';
+import { prepareOpenedCodeBuddyTranscriptSource } from '../externalSessions/source.js';
 import { CODEBUDDY_TERMINAL_SURFACE } from '../terminal/contribution.js';
 import { prepareCodeBuddyConnectedAccount } from './connectedAccounts.js';
 import { codeBuddyNativeSandboxSettings } from './launchSettings.js';
@@ -55,7 +56,10 @@ export const createCodeBuddyAgentRuntime: AgentRuntimeFactory = () => ({
     async open(request, context) {
       const prepared = await prepare(request, context);
       try {
-        const runtime = await context.protocols.acp.open(request, prepared.options);
+        const runtime = await context.protocols.acp.open(request, {
+          ...prepared.options,
+          prepareExternalTranscriptSource: ({ cwd, environment }) => prepareOpenedCodeBuddyTranscriptSource(cwd, environment),
+        });
         return withDispose(runtime, async (reason: Parameters<typeof runtime.dispose>[0]) => {
           try { await runtime.dispose(reason); } finally { prepared.dispose(); }
         });
