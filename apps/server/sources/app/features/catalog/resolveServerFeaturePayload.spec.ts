@@ -75,6 +75,25 @@ describe("resolveServerFeaturePayload", () => {
         expect(resolveServerFeaturePayload({}, serverFeatureRegistry).capabilities.changes?.cursorHeaderVersion).toBe(1);
     });
 
+    it('projects the Home media endpoint and stock availability without its keys', () => {
+        const endpoint = 'https://icons.example.test/api';
+        const pexelsKey = 'fixture-pexels-key';
+        const pixabayKey = 'fixture-pixabay-key';
+        const features = resolveServerFeaturePayload({
+            HAPPIER_ICONIFY_API_URL: endpoint,
+            HAPPIER_PEXELS_ACCESS_KEY: pexelsKey,
+            HAPPIER_PIXABAY_ACCESS_KEY: pixabayKey,
+            HAPPIER_FEATURE_HAPPIER_CLOUD_BUILT_IN_CONTENT_SERVICES__ENABLED: '0',
+        }, serverFeatureRegistry);
+        expect(features.capabilities.mediaSources).toMatchObject({ iconifyApiUrl: endpoint, pexelsConfigured: true, pixabayConfigured: true });
+        expect(readServerEnabledBit(features, 'happierCloud.builtInContentServices')).toBe(false);
+        expect(JSON.stringify(features)).not.toContain(pexelsKey);
+        expect(JSON.stringify(features)).not.toContain(pixabayKey);
+        const defaults = resolveServerFeaturePayload({}, serverFeatureRegistry).capabilities.mediaSources;
+        expect(defaults).toMatchObject({ pexelsConfigured: false, pixabayConfigured: false });
+        expect(defaults?.iconifyApiUrl).toBeUndefined();
+    });
+
     it('advertises compact Usage delivery through the existing Usage producer and Home feature registry', () => {
         const direct = resolveServerFeaturePayload({}, [resolveServerUsageAnalyticsCapabilitiesFeature]);
         const registered = resolveServerFeaturePayload({}, serverFeatureRegistry);

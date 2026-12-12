@@ -1,5 +1,6 @@
 import type { FeaturesPayloadDelta, FeaturesResponse } from '../types';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
+import { INTEGRATIONS_SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/entries/integrationsEntries';
 import { FEATURE_CONFIG } from './featureServerConfig';
 import { resolveArtifactQueryHintsFeature } from '../artifactQueryHintsFeature';
 
@@ -133,6 +134,18 @@ export const serverFeatureRegistry = Object.freeze([
     register(['terminal'], (env) => resolveTerminalFeature(env)),
     register(['social'], (env) => resolveFriendsFeature(env)),
     register([], (env) => resolveOAuthFeature(env)),
+    register([], (env) => {
+        const iconifyApiUrl = readServerConfig(env, INTEGRATIONS_SERVER_CONFIG.HAPPIER_ICONIFY_API_URL);
+        return {
+            capabilities: {
+                mediaSources: {
+                    ...(iconifyApiUrl ? { iconifyApiUrl } : {}),
+                    pexelsConfigured: !!readServerConfig(env, INTEGRATIONS_SERVER_CONFIG.HAPPIER_PEXELS_ACCESS_KEY),
+                    pixabayConfigured: !!readServerConfig(env, INTEGRATIONS_SERVER_CONFIG.HAPPIER_PIXABAY_ACCESS_KEY),
+                },
+            },
+        };
+    }),
     register(['auth'], (env) => resolveAuthFeature(env)),
     register(['encryption'], (env) => resolveEncryptionFeature(env)),
     register(['e2ee'], (env) => resolveE2eeFeature(env)),

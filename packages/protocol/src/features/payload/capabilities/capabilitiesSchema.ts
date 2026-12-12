@@ -100,6 +100,12 @@ export const CapabilitiesSchema = lazyZodSchema(() => z.object({
     quotaProtocolVersions: z.optional(z.tuple([z.literal(4)])),
   })),
   homeSearch: z.optional(HomeSearchCapabilitiesSchema),
+  // Credential residency is a discovery fact. Feature policy still owns admission.
+  mediaSources: z.catch(z.optional(z.object({
+    iconifyApiUrl: z.optional(z.string()),
+    pexelsConfigured: z.optional(z.boolean()),
+    pixabayConfigured: z.optional(z.boolean()),
+  })), undefined),
   accountDirectory: z.optional(AccountDirectoryCapabilitiesSchema),
   accountStoredContentCompatibility:
     z.optional(AccountStoredContentCompatibilityServerRequirementsV1Schema),

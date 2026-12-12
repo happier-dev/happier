@@ -25,6 +25,26 @@ export const INTEGRATIONS_SERVER_CONFIG = defineServerConfigRegistry({
         description: 'Google Search Console confidential web OAuth client with clientId and clientSecret. The secret stays on Home.',
         docs: 'self-hosting/env#google-search-console-web-oauth-client',
     },
+    HAPPIER_ICONIFY_API_URL: {
+        type: 'string', sensitivity: 'plain', apply: 'live', editable: 'home',
+        section: 'server', group: 'connectedServices',
+        description: 'HTTPS base URL of a self-hosted Iconify API for Design. Leave empty to use the public Iconify API.',
+        docs: 'self-hosting/env#iconify-api-url',
+    },
+    HAPPIER_PEXELS_ACCESS_KEY: {
+        type: 'string', sensitivity: 'secret', apply: 'restart', editable: 'bootstrap',
+        section: 'server', group: 'connectedServices',
+        description: 'Access key for the deployment’s Pexels application. Used for Design photo search and placement.',
+        readOnlyReason: 'invariant',
+        reason: 'The application credential belongs to the deployment.',
+    },
+    HAPPIER_PIXABAY_ACCESS_KEY: {
+        type: 'string', sensitivity: 'secret', apply: 'restart', editable: 'bootstrap',
+        section: 'server', group: 'connectedServices',
+        description: 'Access key for the deployment’s Pixabay application. Used for Design illustration and vector search and placement.',
+        readOnlyReason: 'invariant',
+        reason: 'The application credential belongs to the deployment.',
+    },
     HAPPIER_UNSPLASH_ACCESS_KEY: {
         type: 'string', sensitivity: 'secret', apply: 'restart', editable: 'bootstrap',
         section: 'server', group: 'connectedServices',
