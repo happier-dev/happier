@@ -13,7 +13,7 @@ export function resolveWorkspaceLocationForMachineTarget(
     const resolved = resolveSessionWorkspaceRootForMachine({
         metadata,
         machineId: target.machineId,
-        candidatePath: normalizeMachineIdentityString(target.basePath) ?? '',
+        candidatePath: target.basePath,
     });
     if (!resolved.agentPath || resolved.machinePath === resolved.agentPath) {
         return resolved.machinePath === target.basePath ? target : { ...target, basePath: resolved.machinePath };

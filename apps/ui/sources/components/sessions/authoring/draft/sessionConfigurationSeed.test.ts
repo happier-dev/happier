@@ -25,10 +25,6 @@ describe('sessionConfigurationSeed', () => {
             .toBe('/workspace/repo');
         expect(buildNewSessionTempDataFromSessionConfiguration({ session, machineId: 'replacement' }).directory)
             .toBe('/home/user');
-        expect(buildNewSessionTempDataFromSessionConfiguration({
-            session: { ...session, metadata: { ...session.metadata, path: ' /agent/repo ' } },
-            machineId: 'original',
-        }).directory).toBe('/workspace/repo');
     });
 
     it('builds a promptless new-session seed from an existing session configuration', () => {
