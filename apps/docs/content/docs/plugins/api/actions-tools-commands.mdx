@@ -686,6 +686,14 @@ This per-surface override also accepts `discoverable_only` for `agent`, `mcp`,
 and `cli`. The person's per-Action settings and current availability still
 apply, and exposure does not waive approval or grant authority.
 
+On matching 0.3 development Home and daemon builds, an external client
+connected to Home `/mcp` can call `action_execute` with `actionId`, `input`,
+and `machineId`. Use `action.spec.search` or `action.spec.get` as the `actionId`
+to inspect that Machine's installed Actions. To run one, use the qualified id
+returned by the catalog and the same Machine id. The connection's credential
+scope and MCP approval policy apply. Home returns `e2ee_machine_required`
+when protected input requires an encrypted Machine request.
+
 The **External API & SDK** surface is host-owned rather than author-declared.
 Every installed daemon Action participates in API discovery and dynamic
 invocation through its qualified `<pluginId>/actions/<localId>` identity,
@@ -997,7 +1005,7 @@ Return an approval request to the caller if the host creates one. The Session
 owner verifies that the request is still pending. If it has already been
 resolved, preserve the typed refusal and refresh the question shown to the person.
 The host applies the invocation's existing Session access and Action approval
-policy. See [the structured answer Action](/plugins/api/host-actions#sessionuser_actionanswer)
+policy. See `session.user_action.answer` in the [host Action reference](/plugins/api/host-actions)
 and [the Automations guide](/extras/automations).
 
 ### Prepare and confirm a deployment restore (0.3 development source)
