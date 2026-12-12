@@ -104,7 +104,8 @@ type CanonicalHostMethod = PluginUiCanonicalHostMethodFor<
 >;
 
 export interface PluginUiHostApiClientTransport {
-    send(message: PluginUiHostApiWireEnvelopeV1): void | Promise<void>;
+    readonly actionFileUploads?: true;
+    send(message: PluginUiHostApiWireEnvelopeV1, file?: Blob): void | Promise<void>;
     subscribe(listener: (message: unknown) => void): Disposable;
 }
 
@@ -605,8 +606,9 @@ export async function createPluginUiHostApiClientFromTransport(
     if (terminalError) throw terminalError;
     if (!negotiated) throw unavailable('negotiation_failed');
 
-    function send(envelope: PluginUiHostApiWireEnvelopeV1): void {
-        void Promise.resolve(options.transport.send(envelope)).catch(() => disconnect('transport_unavailable'));
+    function send(envelope: PluginUiHostApiWireEnvelopeV1, file?: Blob): void {
+        void Promise.resolve(file ? options.transport.send(envelope, file) : options.transport.send(envelope))
+            .catch(() => disconnect('transport_unavailable'));
     }
     /**
      * The single settlement owner for anything the host answers by `requestId`:
@@ -625,6 +627,7 @@ export async function createPluginUiHostApiClientFromTransport(
         requestId: string;
         signal?: AbortSignal;
         envelope: PluginUiHostApiWireEnvelopeV1;
+        file?: Blob;
         /**
          * Fired when the CALLER abandons the operation (an abort) rather than
          * the host answering it. Establishment uses it to decide whether the
@@ -646,7 +649,7 @@ export async function createPluginUiHostApiClientFromTransport(
                 reject,
                 ...(input.signal ? { abortCleanup: () => input.signal?.removeEventListener('abort', abort) } : {}),
             });
-            send(input.envelope);
+            send(input.envelope, input.file);
         });
     }
     /**
@@ -700,8 +703,10 @@ export async function createPluginUiHostApiClientFromTransport(
         consumeSelectedActionInput?: true,
         onIssued?: (requestId: string) => void,
         requestedId?: string,
+        file?: Blob,
     ): Promise<JsonValue | undefined> {
         if (!online) return Promise.reject(unavailable());
+        if (file && !options.transport.actionFileUploads) return Promise.reject(new PluginUiHostApiClientError('unsupported_method'));
         if (!advertises(method)) return Promise.reject(new PluginUiHostApiClientError('unsupported_method', `Host method ${method} is unavailable.`));
         if (signal?.aborted) return Promise.reject(new PluginUiHostApiClientError('aborted'));
         let requestId: string;
@@ -711,6 +716,7 @@ export async function createPluginUiHostApiClientFromTransport(
             method,
             requestId,
             ...(signal ? { signal } : {}),
+            ...(file ? { file } : {}),
             envelope: {
                 wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
                 kind: 'request',
@@ -843,7 +849,7 @@ export async function createPluginUiHostApiClientFromTransport(
             const payload = PluginUiPresentActionFailureRequestV1Schema.parse(failure);
             return PluginUiActionFailurePresentationV1Schema.parse(await request('presentActionFailure', requireTransportJsonObject(payload, 'Action failure'), options?.signal));
         },
-        version: () => initial.version,
+        version: () => options.transport.actionFileUploads ? { ...initial.version, actionFileUploads: true } : initial.version,
         watchCurrentUiAction: async (listener, requestOptions) => {
             const subscription = await subscribe('watchCurrentUiAction', undefined, value =>
                 listener(PluginUiCurrentUiActionResultV1Schema.parse(value)), requestOptions?.signal);
@@ -927,6 +933,7 @@ export async function createPluginUiHostApiClientFromTransport(
                 consumeSelectedActionInput ? true : undefined,
                 requestOptions?.onIssued,
                 requestOptions?.requestId,
+                requestOptions?.file,
             )) ?? null;
         }
         ) as PluginUiHostApi['executeAction'],

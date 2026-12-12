@@ -57,6 +57,8 @@ export interface FileSystemService {
     prepareDownload(input: Readonly<{ name: string; bytes: Uint8Array;
         destination: import('../protocol/fileDownload.js').FileDownloadDestinationV1 }>,
         options?: { signal?: AbortSignal }): Promise<import('../protocol/fileDownload.js').FileDownloadResultV1>;
+    /** Receive the exact selected file of this admitted write Action. Resolves at finite transfer settlement. */
+    receiveUpload?(source: import('../protocol/fileUpload.js').FileUploadSourceV1): Promise<Uint8Array>;
     readFile(path: PluginPath, options?: { maxBytes?: number; signal?: AbortSignal }): Promise<Uint8Array>;
     writeFile(path: PluginPath, data: Uint8Array, options?: { signal?: AbortSignal }): Promise<void>;
     stat(path: PluginPath, options?: { signal?: AbortSignal }): Promise<{ kind: 'file' | 'directory'; size: number; modifiedAtMs: number }>;

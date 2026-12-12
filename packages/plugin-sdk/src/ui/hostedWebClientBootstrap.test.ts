@@ -570,6 +570,30 @@ describe('hosted-web UI client bootstrap', () => {
         await bootstrap.transport.send({ wireVersion: 1, identity: opaqueIdentity, kind: 'negotiate', apiRange: '^1' });
         expect(guestPort.postMessage).toHaveBeenCalledWith(expect.objectContaining({ identity: opaqueIdentity, kind: 'hostApi' }));
     });
+
+    it.each([false, true])('uses the admitted document port for an attached Action file when supported (%s)', async (available) => {
+        const harness = createRealm('', 'about:srcdoc');
+        Object.defineProperty(harness.realm, '__HAPPIER_UI_FRAME_BOOTSTRAP_V1__', {
+            value: { identity, frameOrigin: 'null', hostOrigin: 'https://host.test' },
+        });
+        const { guestPort, hostPort } = installDocumentChannel(harness.realm);
+        expect(installHostedWebPluginUiHostApiClientBootstrap(harness.realm)).toBe(true);
+        hostPort.postMessage(bootstrapMessage({ origin: 'null' }));
+        const bootstrap = await awaitHostedWebPluginUiHostApiClientBootstrap(harness.realm);
+        hostPort.postMessage({ ...readyAcknowledgementMessage(), payload: { accepted: true,
+            capabilities: { ...(available ? { actionFileUploads: true } : {}) },
+        } });
+        expect(bootstrap.transport.actionFileUploads).toBe(available ? true : undefined);
+        if (!available) return;
+        const file = new Blob([Uint8Array.of(0, 255)]);
+        const request = { wireVersion: 1, identity, kind: 'request', requestId: 'file-request', method: 'executeAction',
+            payload: { action: { localId: 'write' }, input: { source: { sourceId: 'picked-file' } } } } as const;
+        await bootstrap.transport.send(request, file);
+        const packet = PluginHostedWebBridgeEnvelopeV1Schema.parse(structuredClone(guestPort.postMessage.mock.lastCall?.[0]));
+        expect(packet.payload).toEqual(request);
+        expect(new Uint8Array(await packet.file?.arrayBuffer() ?? new ArrayBuffer(0))).toEqual(Uint8Array.of(0, 255));
+    });
+
     it('keeps Session identity out of the bridge and ignores a legacy frame query', async () => {
         const harness = createRealm(
             '&happierSessionId=stale-session',

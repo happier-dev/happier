@@ -211,6 +211,7 @@ export {
     ProtocolProjectComputeExecResultV1Schema,
 } from './projectExecution.js';
 /** Receiver destinations and transfer outcomes retain the filesystem Action's authority. */
+export { FileUploadSourceV1ProtocolSchema, type FileUploadSourceV1 } from './fileUpload.js';
 export type { FileDownloadDestinationV1, FileDownloadResultV1 } from './fileDownload.js';
 export { FileDownloadDestinationV1ProtocolSchema, FileDownloadResultV1ProtocolSchema } from './fileDownload.js';
 /** SCM owns the types on `/scm`; these are its composable schema projections. */

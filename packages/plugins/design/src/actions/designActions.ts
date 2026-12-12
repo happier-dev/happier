@@ -8,7 +8,7 @@ import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, RegistryCopyLineageV1Schema, RegistryItemPointerV1Schema } from '@happier-dev/plugin-sdk/resources';
-import { decodeBase64, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
+import { decodeBase64, FileUploadSourceV1ProtocolSchema, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_ACTION_IDS as ids, DESIGN_PLUGIN_ID } from './designActionIds.js';
 import {
     encodeDesignRepoActionMedia, fitDesignRepoActionMediaForEnvelope, resolveDesignRepoActionMedia,
@@ -19,9 +19,9 @@ import {
 } from './designRepoContracts.js';
 import { DesignPreferencesSchema, readOpenedDesignBreakpoints } from './designWorkBreakpoints.js';
 import { designId } from '../artifacts/designMarkup.js';
-import { decodeDesignImageAsset, DesignUploadedImageV1Schema } from '../artifacts/designMediaImport.js';
+import { decodeDesignImageAsset, DesignPickedImageV1Schema, DesignUploadedImageV1Schema, type DesignPickedImageV1 } from '../artifacts/designMediaImport.js';
 import { designWorkDocument, prepareDesignImageWork, prepareDesignRepoDraftCopy, type DesignWorkCreation } from '../artifacts/designWorkCreation.js';
-import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1, includeDesignWorkAssetIds, mergeDesignWorkMedia, type DesignPackageReadOptionsV1 } from '../artifacts/designPackageV1.js';
+import { DESIGN_PACKAGE_MIME_V1, designPackageAssetIdFromSha256, encodeDesignPackageV1, includeDesignWorkAssetIds, mergeDesignWorkMedia, type DesignPackageReadOptionsV1 } from '../artifacts/designPackageV1.js';
 import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js';
 import { openPinnedStoreDesign } from '../artifacts/publishedDesignContentV1.js';
 import { applyDesignParameters, DesignParameterBatchInputSchema, type DesignParameterMedia } from '../artifacts/designParameters.js';
@@ -40,6 +40,10 @@ import {
 import { designWorkWithEffectiveTokens, projectDesignSceneTokenModes, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 
 const positive = z.number().int().positive();
+// The SDK schema type permits draft extensions that this closed source descriptor does not use.
+export const DesignPickedFileSourceV1Schema = z.fromJSONSchema(
+    FileUploadSourceV1ProtocolSchema.jsonSchema as Parameters<typeof z.fromJSONSchema>[0],
+).transform(value => FileUploadSourceV1ProtocolSchema.parse(value));
 export const designArtifactRef = z.strictObject({ kind: z.literal('artifact').optional(), serverId: designId, artifactId: designId });
 export const designArtifactRevision = z.strictObject({ headerVersion: positive, bodyVersion: positive });
 export const designRepoWorkRef = DesignRepoRefSchema;
@@ -211,13 +215,18 @@ function encodeRepoMedia(media: DesignParameterMedia) {
     return encodeDesignRepoActionMedia({ assets: media.assets.values(), fontFaces: media.fontFaces });
 }
 
+type PickedImageUpload = Readonly<{
+    source: z.infer<typeof DesignPickedFileSourceV1Schema>; pickedImage: DesignPickedImageV1;
+}>;
+
 async function saveRepo(context: PluginAccountActionContext, basis: RepoMutationBasis, work: DesignWorkV1,
-    title?: string, media?: DesignParameterMedia) {
+    title?: string, media?: DesignParameterMedia, upload?: PickedImageUpload) {
     const result = DesignRepoSaveResultSchema.parse(await executeRepoAction(context, ids.repoSave, basis.ref.machineId, {
         ref: basis.ref, repoSaveBasis: basis.expectedRepoSaveBasis, before: basis.work, work,
         ...(title === undefined ? {} : { title }),
         ...(basis.confirmUnsupportedMarkup ? { confirmUnsupportedMarkup: basis.confirmUnsupportedMarkup } : {}),
         ...(media ? { media: encodeRepoMedia(media) } : {}),
+        ...(upload ? { source: upload.source, pickedImage: upload.pickedImage } : {}),
     }));
     const frames = Object.fromEntries(Object.entries(work.frames).map(([id, frame]) =>
         [id, { ...frame, frameRevision: result.frameRevisions[id] ?? frame.frameRevision }]));
@@ -310,11 +319,14 @@ export async function readMutation(context: PluginAccountActionContext, input: W
 }
 
 async function mutateFrame(context: PluginAccountActionContext, input: z.infer<z.ZodObject<typeof frameMutation>>,
-    operations: readonly DesignLayerEditV1[], allowLocked?: boolean, image?: z.infer<typeof DesignUploadedImageV1Schema>): Promise<Record<string, JsonValue>> {
+    operations: readonly DesignLayerEditV1[], allowLocked?: boolean, image?: z.infer<typeof DesignUploadedImageV1Schema>,
+    upload?: PickedImageUpload): Promise<Record<string, JsonValue>> {
     const target = input.ref;
     const expected = input.expectedRevision;
     const asset = image && decodeDesignImageAsset(image);
-    const withAsset = (work: DesignWorkV1) => asset ? includeDesignWorkAssetIds(work, [asset.assetId]) : work;
+    if (upload && (target.kind !== 'repo' || asset)) fail('design_invalid_edit', 'Select a repository Work for the picked file.');
+    const assetId = upload ? designPackageAssetIdFromSha256(upload.pickedImage.mime, upload.source.sha256) : asset?.assetId;
+    const withAsset = (work: DesignWorkV1) => assetId ? includeDesignWorkAssetIds(work, [assetId]) : work;
     const assertInsertedAssets = (work: DesignWorkV1) => {
         let assetIds: Set<string> | undefined;
         for (const edit of operations) {
@@ -340,7 +352,7 @@ async function mutateFrame(context: PluginAccountActionContext, input: z.infer<z
         const workWithAsset = withAsset(basis.work);
         assertInsertedAssets(workWithAsset);
         const next = editDesignWorkLayers(workWithAsset, input.frameId, operations, 1, { allowLocked });
-        const saved = await persistWork(context, basis, next.work, undefined, addedMedia);
+        const saved = await saveRepo(context, basis, next.work, undefined, addedMedia, upload);
         return { repoSaveBasis: saved.repoSaveBasis, frameRevision: saved.work.frames[input.frameId]!.frameRevision,
             result: { inverse: next.inverse }, rebased: false };
     }
@@ -734,6 +746,10 @@ export const designActions = {
             ...frameMutation, mutationId: designId, operations: DesignLayerEditBatchV1Schema, allowLocked: z.boolean().optional(),
             image: DesignUploadedImageV1Schema.optional(),
         }),
+        z.strictObject({
+            ...frameMutation, ref: DesignRepoRefSchema, mutationId: designId, operations: DesignLayerEditBatchV1Schema,
+            allowLocked: z.boolean().optional(), source: DesignPickedFileSourceV1Schema, pickedImage: DesignPickedImageV1Schema,
+        }),
         z.strictObject({ ...artifactMutation, mutationId: designId, edits: z.array(z.strictObject({
             frameId: designId, operations: DesignLayerEditBatchV1Schema,
         })).min(1) }),
@@ -752,7 +768,8 @@ export const designActions = {
             return { ...await save(context, basis, work), mutationId: input.mutationId, verdict: 'committed',
                 frames: inverses.reverse().map(step => ({ ...step, frameRevision: frameOf(work, step.frameId).frameRevision })) };
         }
-        return { ...await mutateFrame(context, input, input.operations, input.allowLocked, input.image),
+        return { ...await mutateFrame(context, input, input.operations, input.allowLocked, 'image' in input ? input.image : undefined,
+            'source' in input ? { source: input.source, pickedImage: input.pickedImage } : undefined),
             mutationId: input.mutationId, verdict: 'committed' };
     }, { confirmUnlock: true }),
     [ids.selection]: action(ids.selection, 'Read selected layers', z.strictObject({

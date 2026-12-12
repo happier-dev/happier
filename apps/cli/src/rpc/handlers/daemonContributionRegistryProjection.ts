@@ -204,6 +204,7 @@ export type DaemonContributionRegistryProjectionRegistrationOptions = Readonly<{
     reactNativeHostRuntime?: ReactNativeHostRuntimeReadinessIdentity;
     observePluginExecution?: HostActionOperationRuntime['observePluginExecution'];
     createFileDownloadPublisher?: (context: RpcHandlerContext) => NonNullable<ActionExecutorContext['prepareFileDownload']>;
+    createFileUploadReceiver?: (context: RpcHandlerContext, sourceId: string) => NonNullable<ActionExecutorContext['receiveFileUpload']>;
     /** Current daemon-owned Connected Account purpose runtime for form choices. */
     resolveConnectedAccountPurposeBindingRuntime?: () => Pick<
         DaemonConnectedAccountPurposeBindingRuntime,
@@ -3434,6 +3435,9 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 ...(delegatedClientAction ? { surface: invocationSurface, authority: 'account_automation' as const } : {}),
                 ...(context?.machineAdmission ? { runtimeAccountId: context.machineAdmission.actorAccountId } : {}),
                 ...(context && opts?.createFileDownloadPublisher ? { prepareFileDownload: opts.createFileDownloadPublisher(context) } : {}),
+                ...(context && opts?.createFileUploadReceiver && request.data.fileUploadSourceId && mountedCaller.status === 'available'
+                    && (invocation.kind === 'mountedPluginSurface' || accountClientAction)
+                    ? { receiveFileUpload: opts.createFileUploadReceiver(context, request.data.fileUploadSourceId) } : {}),
                 ...(context?.localActionContext?.actionRequestId ?? context?.transportRequestId
                     ? { actionRequestId: context?.localActionContext?.actionRequestId ?? context?.transportRequestId } : {}),
             };

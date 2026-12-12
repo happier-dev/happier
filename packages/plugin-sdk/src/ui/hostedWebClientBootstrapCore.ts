@@ -419,7 +419,7 @@ function asBootstrap(
     }));
 }
 
-function readReadyCapability(payload: unknown, capability: 'accountData' | 'artifactBinary'): boolean {
+function readReadyCapability(payload: unknown, capability: 'accountData' | 'artifactBinary' | 'actionFileUploads'): boolean {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
     const capabilities = Reflect.get(payload, 'capabilities');
     return capabilities !== null
@@ -490,6 +490,7 @@ function createHostedWebBootstrapController(
     let readyAcknowledged = false;
     let accountDataCapability = false;
     let artifactBinaryCapability = false;
+    let actionFileUploads = false;
     let createAccountDataTransport: (() => HostedWebAccountDataTransport) | null = null;
     let documentPort: HostedWebMessagePort | null = null;
     const listeners = new Set<(message: unknown) => void>();
@@ -659,7 +660,8 @@ function createHostedWebBootstrapController(
         }
         identity = payload.identity;
         const transport: PluginUiHostApiClientBootstrap['transport'] = Object.freeze({
-            send(message: PluginUiHostApiWireEnvelopeV1) {
+            get actionFileUploads() { return actionFileUploads ? true as const : undefined; },
+            send(message: PluginUiHostApiWireEnvelopeV1, file?: Blob) {
                 if (state !== 'bootstrapped' || !identity) {
                     throw new PluginUiHostApiClientError(
                         'ui_host_bootstrap_invalid',
@@ -690,6 +692,7 @@ function createHostedWebBootstrapController(
                     sequence,
                     kind: 'hostApi',
                     payload: wire,
+                    ...(file ? { file } : {}),
                 });
             },
             subscribe(listener: (message: unknown) => void) {
@@ -948,6 +951,8 @@ function createHostedWebBootstrapController(
                 && readReadyCapability(response.payload, 'accountData');
             artifactBinaryCapability = response.kind === 'ack'
                 && readReadyCapability(response.payload, 'artifactBinary');
+            actionFileUploads = response.kind === 'ack' && documentPort !== null
+                && readReadyCapability(response.payload, 'actionFileUploads');
             installAccountDataTransport();
             return;
         }

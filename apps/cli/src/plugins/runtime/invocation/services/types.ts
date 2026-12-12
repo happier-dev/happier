@@ -147,6 +147,7 @@ export type PluginInvocationServicesSeed = Readonly<{
         operationAcceptance?: ActionExecutorContext['operationAcceptance'];
         operationOwnerUpdate?: ActionExecutorContext['operationOwnerUpdate'];
         publish: NonNullable<ActionExecutorContext['prepareFileDownload']> }>;
+    fileUpload?: NonNullable<PluginServices['fs']['receiveUpload']>;
     /** Accepted finite invocation cause; a live turn reader, when present, supersedes it. */
     actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
     /**

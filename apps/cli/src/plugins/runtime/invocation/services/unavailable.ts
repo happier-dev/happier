@@ -569,9 +569,9 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
             return Object.freeze({ getPluginDataDirectory: fail, observeMachinePath: fail, prepareDownload: fail, readFile: fail, writeFile: fail, stat: fail, list: fail, remove: fail });
         },
         createAvailable({ fileSystem, seed }): FileSystemService | null {
-            if (!fileSystem && !seed.fileDownload) return null;
+            if (!fileSystem && !seed.fileDownload && !seed.fileUpload) return null;
             const base = fileSystem ?? PLUGIN_SERVICE_DESCRIPTORS.fs.createUnavailable();
-            return Object.freeze({ ...base, async prepareDownload(input: Parameters<FileSystemService['prepareDownload']>[0],
+            return Object.freeze({ ...base, ...(seed.fileUpload ? { receiveUpload: seed.fileUpload } : {}), async prepareDownload(input: Parameters<FileSystemService['prepareDownload']>[0],
                 options?: Parameters<FileSystemService['prepareDownload']>[1]): ReturnType<FileSystemService['prepareDownload']> {
                 const binding = seed.fileDownload;
                 if (!binding || input.destination.destinationId !== binding.destinationId) return {

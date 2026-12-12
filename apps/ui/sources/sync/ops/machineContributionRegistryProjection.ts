@@ -17,8 +17,9 @@ import { readPluginActionFailureHandlerInvocation } from '@happier-dev/protocol/
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resumeActionExecutionResult, type ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
-import { readActionOperationTerminalResultV1, type ActionOperationDeclarationV1 } from '@happier-dev/protocol/actions/operations/v1';
-import { observeActionOperationByRequestId } from '@/sync/domains/actionOperations/observeActionOperationByRequestId';
+import { readActionOperationTerminalResultV1, type ActionOperationDeclarationV1, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { FilesystemUploadOutputSchema, type FileUploadSourceV1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
+import { observeActionOperation, observeActionOperationByRequestId } from '@/sync/domains/actionOperations/observeActionOperationByRequestId';
 import { buildMachinePluginActionExecuteRequest, isMachinePluginActionScopeCurrent, readEnvironmentTelemetryActionCarrier, type MachinePluginActionExecuteOptions } from './machinePluginActionRequest';
 import type { PluginUiTargetedContributionsV1 } from '@happier-dev/protocol/plugins/ui';
 import type { DaemonPluginTargetedSourceDeclarationV1, DaemonPluginUiResourceDeclarationsByPluginIdV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -1156,6 +1157,16 @@ function projectMachinePluginActionExecutionResponse(result: ActionExecuteResult
     });
 }
 
+function projectObservedMachinePluginActionResult(operation: ActionOperationSnapshotV1 | null): MachinePluginStructuredMessageActionResult {
+    const terminal = operation ? readActionOperationTerminalResultV1(operation) : null;
+    if (!terminal) return { supported: false, reason: 'outcomeUnknown' };
+    if (!terminal.ok) {
+        const refusal = DaemonPluginStructuredMessageActionExecuteResponseSchema.safeParse(operation?.result);
+        if (refusal.success && !refusal.data.ok) return { supported: true, result: refusal.data };
+    }
+    return { supported: true, result: projectMachinePluginActionExecutionResponse(terminal) };
+}
+
 export async function machinePluginStructuredMessageActionExecute(
     machineId: string,
     opts: Readonly<MachinePluginActionExecuteOptions & {
@@ -1167,6 +1178,7 @@ export async function machinePluginStructuredMessageActionExecute(
         presentedByPerson?: true;
         /** The active UI belongs to the invoked plugin and uses the signed mounted Action context. */
         mountedHostedUiAction?: true;
+        actionFile?: Readonly<{ file: Blob; source: FileUploadSourceV1 }>;
     }>,
 ): Promise<MachinePluginStructuredMessageActionResult> {
     let issued = false;
@@ -1175,8 +1187,13 @@ export async function machinePluginStructuredMessageActionExecute(
             return { supported: false, reason: 'error' };
         }
         const machineRequest = opts.expectedContributorOccurrenceId === undefined
-            ? undefined : buildMachinePluginActionExecuteRequest(machineId, opts);
+            ? undefined : buildMachinePluginActionExecuteRequest(machineId, opts.actionFile
+                ? { ...opts, fileUploadSourceId: opts.actionFile.source.sourceId } : opts);
         const payload = machineRequest ?? opts;
+        if (opts.actionFile && (!machineRequest || payload.invocation?.kind !== 'clientPluginAction'
+            || !opts.accountLifetime || opts.mountedHostedUiAction)) {
+            return { supported: true, result: { ok: false, code: 'filesystem_transfer_custody_required' } };
+        }
         const onIssued = () => {
             if (!isMachinePluginActionScopeCurrent(opts) || opts.isCurrent?.() === false) {
                 throw new Error('plugin_ui_generation_retired');
@@ -1285,6 +1302,40 @@ export async function machinePluginStructuredMessageActionExecute(
         if (homeRefusal) return { supported: true, result: homeRefusal };
         const parsed = DaemonPluginStructuredMessageActionExecuteResponseSchema.safeParse(response);
         if (!parsed.success) return { supported: false, reason: issued ? 'outcomeUnknown' : 'error' };
+        if (opts.actionFile && opts.accountLifetime && parsed.data.ok) {
+            const { file, source } = opts.actionFile;
+            const scope = opts.accountLifetime.scope;
+            const receipt = FilesystemUploadOutputSchema.safeParse(parsed.data.result).data;
+            if (!receipt?.success || receipt.status !== 'accepted' || receipt.sourceId !== source.sourceId
+                || receipt.prepared.expectedSizeBytes !== source.sizeBytes) {
+                return { supported: true, result: { ok: false, code: 'filesystem_transfer_custody_required' } };
+            }
+            const cancellation = new AbortController();
+            const retirement = opts.accountLifetime.onRetire(() => cancellation.abort());
+            const signal = opts.signal ? AbortSignal.any([opts.signal, cancellation.signal]) : cancellation.signal;
+            try {
+                const { uploadBulkPayloadFromFileViaMachineCarrier } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/uploadBulkPayloadFromFileViaMachineCarrier');
+                const sent = await uploadBulkPayloadFromFileViaMachineCarrier({ machineId, serverId: scope.serverId, expectedAccountId: scope.accountId,
+                    fileReader: { sizeBytes: file.size, readBytes: async (start, length) => new Uint8Array(await file.slice(start, start + length).arrayBuffer()),
+                        close: async () => {} },
+                    preparedImport: receipt.prepared, signal, parseDirectFinalizeResponse: () => ({ success: true as const }),
+                });
+                if (!sent.success) {
+                    const { isTransferFinalizeRecoveryFailure } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/directTransferFinalizeRecovery');
+                    if (!isTransferFinalizeRecoveryFailure(sent)) return { supported: true, result: { ok: false,
+                        code: sent.errorCode ?? 'filesystem_transfer_failed', message: sent.error } };
+                    const { runTransferFinalizeRecovery } = await import('@/components/transfers/recovery/runTransferFinalizeRecovery');
+                    const { t } = await import('@/text');
+                    const recovered = await runTransferFinalizeRecovery({ recovery: sent.recovery, signal,
+                        title: t('transferRecovery.title'), message: t('transferRecovery.message') });
+                    if (recovered?.status !== 'finalized') return { supported: true, result: { ok: false,
+                        code: sent.errorCode, message: sent.error } };
+                }
+                const operation = await observeActionOperation({ ...scope, machineId, signal,
+                    operationId: receipt.operationId, actionId: machineRequest.qualifiedActionId });
+                return projectObservedMachinePluginActionResult(operation);
+            } finally { retirement.dispose(); }
+        }
         const approval = parsed.data.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(parsed.data.result) : null;
         if (!opts.operation || !approval?.success) return { supported: true, result: parsed.data };
         const scope = opts.accountLifetime?.scope;
@@ -1301,13 +1352,7 @@ export async function machinePluginStructuredMessageActionExecute(
                     && snapshot.progress.approval) opts.onApprovalPending?.(snapshot.progress.approval.artifactId);
             },
         });
-        const terminal = operation ? readActionOperationTerminalResultV1(operation) : null;
-        if (!terminal) return { supported: false, reason: 'outcomeUnknown' };
-        if (!terminal.ok) {
-            const refusal = DaemonPluginStructuredMessageActionExecuteResponseSchema.safeParse(operation?.result);
-            if (refusal.success && !refusal.data.ok) return { supported: true, result: refusal.data };
-        }
-        return { supported: true, result: projectMachinePluginActionExecutionResponse(terminal) };
+        return projectObservedMachinePluginActionResult(operation);
     } catch (error) {
         if (isDemoUnavailable(error)) {
             const failure = parseActionExecuteFailure(error);

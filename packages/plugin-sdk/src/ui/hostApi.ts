@@ -447,6 +447,8 @@ export type EphemeralInputSettlement = PluginUiEphemeralInputSettlementV1;
 export type PluginUiActionExecutionOptions = Omit<ActionExecutionOptions, 'machineId'> & Readonly<{
     /** Observe the issued host request identity without changing the Action result. */
     onIssued?: (requestId: string) => void;
+    /** Browser-selected file for the input's source descriptor. The mounted host owns finite delivery. */
+    file?: Blob;
     /** Exact invocation identity for observing or stopping this Action operation. */
     requestId?: string;
     selectedActionInput?: PluginUiSelectedActionInputCarrierV1;
@@ -546,6 +548,7 @@ export interface PluginUiHostApi {
         apiVersion: string;
         wireVersion: number;
         methods: readonly SurfaceHostMethod[];
+        actionFileUploads?: true;
     }>;
     /**
      * Atomically replace this exact mounted surface's semantic enrichment, or

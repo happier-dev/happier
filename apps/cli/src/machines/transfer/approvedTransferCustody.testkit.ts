@@ -330,7 +330,7 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
   const list = async (requester: boolean | string = true) => ActionOperationListV1ResponseSchema.parse(await machine.invokeLocalMachineAction(
     ACTION_OPERATION_RPC_METHODS_V2.list, {}, requester ? { rpcContext: typeof requester === 'string'
       ? { ...context, machineAdmission: { ...context.machineAdmission!, actorAccountId: requester } } : context } : undefined));
-  const invokeMountedDownload = async (pluginId: string, localId: string, viewId: string, input: unknown) => {
+  const invokeMountedDownload = async (pluginId: string, localId: string, viewId: string, input: unknown, fileUploadSourceId?: string) => {
     const occurrenceId = provider?.registry.readPluginOccurrenceId?.(pluginId);
     if (!occurrenceId) throw new Error('Expected the mounted download occurrence');
     const sourceCustody = provider?.registry.readPluginSourceCustody?.(pluginId);
@@ -341,6 +341,7 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
         machineId: 'machine', requestId: 'mounted-csv-download', executionSurface: 'ui',
         qualifiedActionId: buildQualifiedPluginContributionKey({ pluginId, localId }),
         expectedContributorOccurrenceId: occurrenceId, input, presentUserIntent: 'confirmed',
+        ...(fileUploadSourceId ? { fileUploadSourceId } : {}),
         invocation: { kind: 'mountedPluginSurface', mountedBinding: {
           pluginId, contributionLocalId: viewId, occurrenceId, sourceCustody, materializationRef,
         } },

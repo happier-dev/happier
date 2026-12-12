@@ -1,4 +1,5 @@
 import { resolveEnvironmentDatabaseSurfaceActionTarget, type EnvironmentDatabaseSurfaceTarget } from './environmentDatabaseSurfaceCarrier';
+import { FileUploadSourceV1Schema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { isArtifactLocalBinaryTransferActionIdV1, isCloudDesignPreviewOwnerActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/render-actions';
 import { isSocialScheduledPostActionIdV1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
@@ -377,7 +378,19 @@ export type PluginSurfaceActionCurrentIntentPresenter = (
 
 const claimPressedSessionSend = Symbol('claimPressedSessionSend');
 
+function readActionFileSource(input: unknown) {
+    return isPluginActionInputRecord(input) ? FileUploadSourceV1Schema.safeParse(input.source).data : undefined;
+}
+
+function isSameActionFileSource(file: MountedActionFile, input: unknown): boolean {
+    const source = readActionFileSource(input);
+    return source?.sourceId === file.source.sourceId && source.sha256 === file.source.sha256 && source.sizeBytes === file.source.sizeBytes;
+}
+
+type MountedActionFile = Readonly<{ file: Blob; source: import('@happier-dev/protocol/actions/filesystemActionFamily').FileUploadSourceV1 }>;
+
 export type DispatchPluginSurfaceActionInput = Readonly<{
+    actionFile?: MountedActionFile;
     /** An invoking Account Action returns selected preparation to the original Session's daemon. */
     preparationChild?: ActionExecutorContext['executeOrdinaryChildAction'] | null;
     [claimPressedSessionSend]?: ReturnType<typeof createConfirmedSessionSendClaimV1>;
@@ -1962,6 +1975,8 @@ async function executeClientContributedAction(
                             ...(options.sessionAddress !== undefined && nestedHostAction?.context?.sessionTargetsV1
                                 ? { admittedParentSessionTargetsV1: nestedHostAction.context.sessionTargetsV1 } : {}),
                             action, input: value,
+                            ...(input.actionFile && options.machineId && isSameActionFileSource(input.actionFile, value)
+                                ? { actionFile: input.actionFile } : {}),
                             ...(action === SESSION_MESSAGE_SEND_ACTION_ID_V1 && claimSend ? { [claimPressedSessionSend]: claimSend } : {}),
                             machineAvailability: options.machineAvailability ?? input.machineAvailability,
                             ...(options.sessionAddress === undefined ? {} : { sessionAddress: options.sessionAddress }),
@@ -2993,6 +3008,10 @@ async function executeContributedAction(
     // approval custody. Only declared operations establish progress observation.
     const admittedOperation = input.readObservation ? undefined : projectedAction.operation;
     const admittedRequestId = input.actionRequestId;
+    if (input.actionFile && (!admittedOperation || input.invocation?.kind !== 'clientPluginAction'
+        || !isSameActionFileSource(input.actionFile, normalizedInput))) {
+        return failure('unavailable', 'filesystem_transfer_custody_required');
+    }
     if (admittedOperation && admittedRequestId) {
         input.onDaemonActionOperationAdmitted?.(admittedOperation, admittedRequestId);
     }
@@ -3011,6 +3030,7 @@ async function executeContributedAction(
         ...(binding.accountLifetime === undefined ? {} : { accountLifetime: binding.accountLifetime }),
         ...(binding.onApprovalPending ? { onApprovalPending: binding.onApprovalPending } : {}),
         ...(admittedOperation ? { operation: admittedOperation } : {}),
+        ...(input.actionFile ? { actionFile: input.actionFile } : {}),
         ...(presentedByPerson ? { presentedByPerson: true } : {}),
         ...(mountedHostedUiAction ? { mountedHostedUiAction: true } : {}),
         // Local admission consumes the view's currentness. The finite result
@@ -3147,6 +3167,10 @@ export function createPluginSurfaceActionDispatchHandler(
                 ['plugin_surface_action_payload_invalid'],
             );
         }
+        const source = options?.actionFile ? readActionFileSource(payload.data.input) : undefined;
+        if (options?.actionFile && (!source || source.sizeBytes !== options.actionFile.size)) {
+            return createPluginSurfaceHostApiError('invalid_payload', ['filesystem_transfer_source_mismatch']);
+        }
         const callerContributionLocalId = readString(input.contributionId);
         const targetedOperation = options?.targetedOperation;
         let selectedActionInput: Extract<
@@ -3209,6 +3233,7 @@ export function createPluginSurfaceActionDispatchHandler(
         let connectionPendingEligible = false;
         const outcome = await dispatchPluginSurfaceAction({
             actionRequestId: request.requestId,
+            ...(source && options?.actionFile ? { actionFile: { source, file: options.actionFile } } : {}),
             ...(options?.activeMountedUi || options?.activeHostedWebUi ? { activeMountedUi: true as const } : {}),
             ...(options?.onDaemonActionOperationAdmitted ? {
                 onDaemonActionOperationAdmitted: (_operation, requestId) => options.onDaemonActionOperationAdmitted?.(requestId),

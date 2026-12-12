@@ -38,6 +38,8 @@ import { log } from '@/log';
  * must not report the withdrawal as a user decision.
  */
 export type PluginSurfaceHostApiRequestOptions = Readonly<{
+    /** Structured-clone sidecar from the exact hosted web Action request. */
+    actionFile?: Blob;
     /** Caller correlation for a finite request; never an authority grant. */
     requestId?: string;
     /** Mounted control delivery/release belongs to the physical subscription, never author JSON. */

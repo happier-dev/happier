@@ -211,6 +211,8 @@ export const DaemonPluginStructuredMessageActionExecuteRequestSchema = lazyZodSc
   /** A narrowing read ceiling; an older strict receiver refuses this operation. */
   requiredReadOnly: z.optional(z.literal(true)),
   input: zMini.optional(PluginJsonValueV2Schema),
+  /** Source selected on the invoking browser document. The admitted Action still owns its effect. */
+  fileUploadSourceId: z.optional(z.string().check(z.minLength(1))),
   sessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   executionSurface: PluginActionDaemonInvocationV1Shape.executionSurface,
   expectedContributorOccurrenceId:

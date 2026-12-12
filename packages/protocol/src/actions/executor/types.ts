@@ -870,6 +870,13 @@ export type ActionExecutorContext = Readonly<{
       operationOwnerUpdate?: ActionExecutorContext['operationOwnerUpdate'];
     }>) => Promise<import('../filesystemActionFamily.js').FileDownloadResultV1>;
 
+  /** Finite file import owned by this admitted mounted Action. Never serialized as caller authority. */
+  receiveFileUpload?: (source: import('../filesystemActionFamily.js').FileUploadSourceV1, options: Readonly<{
+    signal: AbortSignal;
+    retirementSignal: AbortSignal;
+    operationAcceptance: NonNullable<ActionExecutorContext['operationAcceptance']>;
+  }>) => Promise<Uint8Array>;
+
   /** Incumbent UI field/target intent, retained only in-process across its approval wait. Never Action input or RPC authority. */
   isPluginSettingsIntentCurrent?: () => boolean;
 

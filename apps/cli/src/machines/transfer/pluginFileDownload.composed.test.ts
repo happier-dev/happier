@@ -19,7 +19,8 @@ import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
-import { FilesystemDownloadOutputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
+import { FilesystemDownloadOutputSchema, FilesystemUploadOutputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
+import { createFiniteUploadSender } from '@happier-dev/transfers/node';
 import { createTargetActionInvocationRegistry } from '@/plugins/runtime/invocation/targetActionRegistry';
 import { createTargetActionHostBindingResolver } from '@/plugins/runtime/hostAccess/resolve';
 import { createPluginInvocationServicesFactory, createPluginInvocationServiceBinding } from '@/plugins/runtime/invocation/services/factory';
@@ -27,10 +28,63 @@ import { createManagedPluginSourceCustody } from '@/plugins/runtime/lifecycle/co
 import type { PluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { createDirectTransferServerLifecycle } from './directTransferServerLifecycle';
 import { createPreparedFilesystemTransferClient } from './preparedFilesystemTransferClient';
-import { requestDirectPeerTransferToFile, startDirectPeerTransferServer } from './directPeerTransport';
+import { buildDirectTransferImportSessionEndpointPath, requestDirectPeerTransferToFile, startDirectPeerTransferServer } from './directPeerTransport';
 import * as exports from './prepareWorkspaceFileExport';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it('gives finalized finite bytes only to the same admitted mounted Action and records its final result', async () => {
+  const id = 'external.action-upload-fixture';
+  const localId = 'import';
+  const bytes = Uint8Array.of(0, 255, 7, 9);
+  const source = { sourceId: 'picked-file', sizeBytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+  const plugin = definePlugin({ id, version: '1.0.0', actions: { [localId]: {
+    title: 'Import', execution: { target: 'daemon' }, dangerLevel: 'writesLocal', scopes: ['global'], surfaces: ['ui'],
+    confirmation: { title: 'Import?' }, confirmationWhen: { presentUserUi: false },
+    operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'activity' } },
+    inputSchema: { type: 'object', additionalProperties: false, required: ['source'], properties: { source: {
+      type: 'object', additionalProperties: false, required: ['sourceId', 'sizeBytes', 'sha256'], properties: {
+        sourceId: { type: 'string' }, sizeBytes: { type: 'integer' }, sha256: { type: 'string' },
+      } } } },
+    async run(value, context) {
+      const { source: received } = value as { source: typeof source };
+      if (!context.services.fs.receiveUpload) throw new Error('The admitted Action did not receive file custody.');
+      const uploaded = await context.services.fs.receiveUpload(received);
+      return { digest: createHash('sha256').update(uploaded).digest('hex') };
+    },
+  } } });
+  const fixture = await setupApprovedTransfer(false, false, false, {
+    manifest: createPluginManifestV2Fixture({ id, contributes: { actions: plugin.manifest.contributes.actions, ui: {
+      renderers: [{ id: 'preview', kind: 'declarative', root: { kind: 'text', text: 'Upload' } }],
+      views: [{ id: 'upload', container: 'appPage', target: { kind: 'app' }, renderer: 'preview' }],
+    } } }),
+    files: { 'daemon.mjs': 'export function activate() {}' },
+    instantiateCommittedModule: () => plugin,
+  });
+  try {
+    const response = await fixture.invokeMountedDownload(id, localId, 'upload', { source }, source.sourceId);
+    expect(response, JSON.stringify(response)).toMatchObject({ ok: true });
+    if (!response.ok) throw new Error(response.code);
+    const receipt = FilesystemUploadOutputSchema.parse(response.result);
+    if (!receipt.success || receipt.status !== 'accepted') throw new Error('Expected Action upload receipt');
+    expect(receipt.sourceId).toBe(source.sourceId);
+    expect((await fixture.list()).items).toMatchObject([{ operationId: receipt.operationId, state: 'running' }]);
+    expect((await fixture.list('alice')).items).toEqual([]);
+    const path = buildDirectTransferImportSessionEndpointPath(receipt.prepared.uploadId);
+    const admission = { homeId: 'srv_transfer_custody', accountId: 'bob', grantId: receipt.prepared.uploadId };
+    const sender = createFiniteUploadSender(receipt.prepared, admission);
+    const chunk = { path: `${path}/chunks/0`, t: 'prepared_machine_transfer_v1', httpMethod: 'PUT', body: await sender.prepareChunk(0, bytes) } as const;
+    const refused = await fixture.lifecycle.requestPreparedTransfer(chunk, { ...admission, accountId: 'alice' });
+    expect(JSON.parse(refused.body)).toMatchObject({ success: false });
+    const accepted = await fixture.lifecycle.requestPreparedTransfer(chunk, admission);
+    expect(JSON.parse(accepted.body)).toMatchObject({ success: true });
+    const finalized = await fixture.lifecycle.requestPreparedTransfer({ path: `${path}/finalize`, t: 'prepared_machine_transfer_v1',
+      httpMethod: 'POST', body: await sender.prepareFinalize() }, admission);
+    expect(JSON.parse(finalized.body)).toMatchObject({ success: true, sha256: source.sha256 });
+    expect(await fixture.read(receipt.operationId)).toMatchObject({ kind: 'found', operation: { state: 'succeeded', result: { digest: source.sha256 } } });
+    expect((await fixture.lifecycle.activity.read()).items).toEqual([]);
+  } finally { await fixture.close(); }
+});
 
 describe('admitted plugin file download', () => {
   it('delivers the exact CSV from a mounted Workbench Save confirmation to its requester', async () => {

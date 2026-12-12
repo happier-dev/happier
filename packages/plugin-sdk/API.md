@@ -2980,6 +2980,8 @@
 | `./protocol` | `FileDownloadDestinationV1ProtocolSchema` | value | any |
 | `./protocol` | `FileDownloadResultV1` | type | any |
 | `./protocol` | `FileDownloadResultV1ProtocolSchema` | value | any |
+| `./protocol` | `FileUploadSourceV1` | type | any |
+| `./protocol` | `FileUploadSourceV1ProtocolSchema` | value | any |
 | `./protocol` | `ForgeCiAnnotationV1` | type | any |
 | `./protocol` | `ForgeCiAnnotationV1JsonSchema` | value | any |
 | `./protocol` | `ForgeCiAnnotationV1Schema` | value | any |

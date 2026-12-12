@@ -145,6 +145,7 @@ export function createDirectTransferFinalizeRecovery<TResponse>(params: Readonly
     onSettled?: () => void;
     uploadId: string;
     filesystemRootPath?: string;
+    preparedCapabilityOnly?: true;
     /**
      * The prepared transfer's endpoint. Its origin is not durable: the upload
      * hands carrier custody back before this continuation exists, so each retry
@@ -291,6 +292,7 @@ export function createDirectTransferFinalizeRecovery<TResponse>(params: Readonly
                 ...(params.accountId ? { accountId: params.accountId } : {}),
                 uploadId: params.uploadId,
                 filesystemRootPath: params.filesystemRootPath,
+                preparedCapabilityOnly: params.preparedCapabilityOnly,
                 timeoutMs: params.timeoutMs ?? null,
                 signal: cancellation.signal,
             });

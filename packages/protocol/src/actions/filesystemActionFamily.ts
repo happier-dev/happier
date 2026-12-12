@@ -161,11 +161,17 @@ export type FilesystemPreparedCopyInput = z.infer<typeof FilesystemPreparedCopyI
 export type FilesystemTargetCopyInput = z.infer<typeof FilesystemTargetCopyInputSchema>;
 export type FilesystemMutationOutput = z.infer<typeof FilesystemMutationOutputSchema>;
 
+export const FileUploadSourceV1Schema = lazyZodSchema(() => z.strictObject({
+  sourceId: z.string().check(z.minLength(1)), sizeBytes: z.number().check(z.int(), z.nonnegative()),
+  sha256: z.string().check(z.regex(/^[a-f0-9]{64}$/i)),
+}));
+export const FileUploadSourceV1ProtocolSchema = projectZodProtocolSchema(FileUploadSourceV1Schema);
+export type FileUploadSourceV1 = z.infer<typeof FileUploadSourceV1Schema>;
+
 export const FilesystemUploadInputSchema = lazyZodSchema(() => z.strictObject({
   ...filesystemRoot(),
   path: z.string().check(z.minLength(1)),
-  source: z.strictObject({ sourceId: z.string().check(z.minLength(1)), sizeBytes: z.number().check(z.int(), z.nonnegative()),
-    sha256: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/i))) }),
+  source: z.strictObject({ ...FileUploadSourceV1Schema.shape, sha256: z.optional(FileUploadSourceV1Schema.shape.sha256) }),
   overwrite: z.boolean(),
   expectedHash: z.optional(z.nullable(z.string())),
 }));

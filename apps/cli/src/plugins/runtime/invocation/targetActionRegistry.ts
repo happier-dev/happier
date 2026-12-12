@@ -16,7 +16,7 @@ import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/fea
 import { ActionOperationProgressV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionActorV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import { FileDownloadDestinationV1Schema } from '@happier-dev/protocol/actions/filesystemActionFamily';
+import { FileDownloadDestinationV1Schema, FileUploadSourceV1Schema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import type { ActionExecuteResult, ActionOperationCredentialUseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
@@ -708,6 +708,22 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     && destination?.success ? Object.freeze({ destinationId: destination.data.destinationId,
                         retirementSignal: registryController.signal, operationAcceptance, operationOwnerUpdate,
                         publish: invocation.approvalContext.prepareFileDownload }) : undefined;
+                const fileUploadSource = invocation.approvalContext?.receiveFileUpload && operationAcceptance && !isReadOnly
+                    && (registration.definition.dangerLevel === 'writesLocal' || registration.definition.dangerLevel === 'destructive')
+                    && isJsonObject(input) ? FileUploadSourceV1Schema.safeParse(input.source) : undefined;
+                const receiveFileUpload = invocation.approvalContext?.receiveFileUpload;
+                let uploadConsumed = false;
+                const fileUpload = receiveFileUpload && operationAcceptance && fileUploadSource?.success
+                    ? async (source: typeof fileUploadSource.data) => {
+                        if (uploadConsumed || source.sourceId !== fileUploadSource.data.sourceId || source.sizeBytes !== fileUploadSource.data.sizeBytes
+                            || source.sha256 !== fileUploadSource.data.sha256) {
+                            throw new PluginError({ code: 'filesystem_transfer_custody_required' });
+                        }
+                        uploadConsumed = true;
+                        return await receiveFileUpload(fileUploadSource.data, {
+                            signal: lifetime.signal, retirementSignal: registryController.signal, operationAcceptance,
+                        });
+                    } : undefined;
                 let observedAuthorityRetired = false;
                 const retireObservedRead = (error?: import('@happier-dev/protocol/plugins/errors').PluginErrorContract) => {
                     if (observedAuthorityRetired) return;
@@ -755,6 +771,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         operationAcceptance, operationOwnerUpdate,
                     }) } : {}),
                     ...(fileDownload ? { fileDownload } : {}),
+                    ...(fileUpload ? { fileUpload } : {}),
                     ...(sharedSaveAdmission ? { sharedSaveAdmission } : {}),
                     plugin: Object.freeze({ id: registration.pluginId, version: registration.pluginVersion }),
                     contribution: Object.freeze({ id: registration.localId, qualifiedId }),

@@ -40,7 +40,8 @@ export async function uploadBulkPayloadFromFileViaDirectImport<TResponse>(params
     accountLifetime?: ServerAccountScopeLifetime;
     onRecoverySettled?: () => void;
     fileReader: BulkTransferFileReader;
-    request: DirectTransferImportOpenRequest;
+    request?: DirectTransferImportOpenRequest;
+    preparedImport?: Parameters<typeof prepareDirectImportSession>[0]['preparedImport'];
     parseFinalizeResponse?: ((response: Extract<DirectTransferImportFinalizeResponse, { success: true }>) => TResponse | null) | null;
     timeoutMs?: number | null;
     signal?: AbortSignal | null;
@@ -59,6 +60,7 @@ export async function uploadBulkPayloadFromFileViaDirectImport<TResponse>(params
         ...(typeof params.serverId === 'string' ? { serverId: params.serverId } : {}),
         ...(params.accountId ? { accountId: params.accountId } : {}),
         request: params.request,
+        preparedImport: params.preparedImport,
         callAdmittedAction: params.callAdmittedAction,
         timeoutMs: params.timeoutMs ?? null,
         signal: params.signal ?? null,
@@ -178,6 +180,7 @@ export async function uploadBulkPayloadFromFileViaDirectImport<TResponse>(params
                                             : {}),
                                         uploadId: prepared.session.uploadId,
                                         filesystemRootPath: prepared.session.filesystemRootPath,
+                                        preparedCapabilityOnly: prepared.session.preparedCapabilityOnly,
                                         baseUrl,
                                         // Custody is handed back below, so every
                                         // retry reacquires the same pinned
@@ -306,6 +309,7 @@ export async function uploadBulkPayloadFromFileViaDirectImport<TResponse>(params
             uploadId: prepared.session.uploadId,
             preparedSession: prepared.session,
             filesystemRootPath: prepared.session.filesystemRootPath,
+            preparedCapabilityOnly: prepared.session.preparedCapabilityOnly,
             timeoutMs: params.timeoutMs ?? null,
         });
     }

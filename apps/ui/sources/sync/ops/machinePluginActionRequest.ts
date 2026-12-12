@@ -46,6 +46,7 @@ export function buildMachinePluginActionExecuteRequest(machineId: string, opts: 
         qualifiedActionId: opts.qualifiedActionId,
         ...(opts.requiredReadOnly ? { requiredReadOnly: true } : {}),
         ...(opts.input === undefined ? {} : { input: opts.input }),
+        ...(opts.fileUploadSourceId === undefined ? {} : { fileUploadSourceId: opts.fileUploadSourceId }),
         ...(opts.selectedActionInputCarrier === undefined
             ? {}
             : { selectedActionInputCarrier: opts.selectedActionInputCarrier }),

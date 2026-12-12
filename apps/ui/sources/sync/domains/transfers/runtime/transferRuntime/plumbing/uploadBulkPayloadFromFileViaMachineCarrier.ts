@@ -34,7 +34,9 @@ export async function uploadBulkPayloadFromFileViaMachineCarrier<
     fileReader: BulkTransferFileReader;
     /** Private byte transport supplied by a containing admitted write/copy. */
     callAdmittedAction?: Parameters<typeof uploadBulkPayloadFromFileViaDirectImport>[0]['callAdmittedAction'];
-    directImportRequest: DirectTransferImportOpenRequest;
+    directImportRequest?: DirectTransferImportOpenRequest;
+    preparedImport?: Parameters<typeof uploadBulkPayloadFromFileViaDirectImport>[0]['preparedImport'];
+    expectedAccountId?: string;
     parseDirectFinalizeResponse?: ((response: Extract<DirectTransferImportFinalizeResponse, { success: true }>) => TResponse | null) | null;
     timeoutMs?: number | null;
     signal?: AbortSignal | null;
@@ -48,10 +50,13 @@ export async function uploadBulkPayloadFromFileViaMachineCarrier<
             return { success: false, error: 'Upload canceled' };
         }
 
-        if (params.directImportRequest.t === 'session_file_upload_v1') {
+        if (params.preparedImport || params.directImportRequest?.t === 'session_file_upload_v1') {
             try {
                 account = await captureFilesystemTransferAccountScope(params.serverId, params.signal);
                 account.assertCurrent();
+                if (params.expectedAccountId && account.accountId !== params.expectedAccountId) {
+                    return { success: false, error: 'Action Account changed', errorCode: 'action_account_scope_changed' };
+                }
             } catch (error) { return toDirectFailure(error); }
         }
         // Capture the carrier before allocating the prepared capability.
@@ -75,6 +80,7 @@ export async function uploadBulkPayloadFromFileViaMachineCarrier<
                 fileReader: params.fileReader,
                 callAdmittedAction: params.callAdmittedAction,
                 request: params.directImportRequest,
+                preparedImport: params.preparedImport,
                 parseFinalizeResponse: params.parseDirectFinalizeResponse ?? null,
                 timeoutMs: params.timeoutMs ?? null,
                 signal: capturedAccount?.signal ?? params.signal ?? null,

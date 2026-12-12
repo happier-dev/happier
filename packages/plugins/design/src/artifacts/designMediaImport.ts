@@ -19,11 +19,12 @@ export const DESIGN_RASTER_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp'
 export const DESIGN_IMAGE_MIME_TYPES = [...DESIGN_RASTER_MIME_TYPES, 'image/svg+xml'] as const;
 export const DESIGN_SVG_IMPORT_MODES = ['editable', 'keep-original'] as const;
 export type DesignSvgImportMode = (typeof DESIGN_SVG_IMPORT_MODES)[number];
+const pickedImageFields = { mime: z.enum(DESIGN_IMAGE_MIME_TYPES), svgMode: z.enum(DESIGN_SVG_IMPORT_MODES).optional() };
 export const DesignUploadedImageV1Schema = z.strictObject({
-    mime: z.enum(DESIGN_IMAGE_MIME_TYPES),
-    data: z.string().regex(/^[A-Za-z0-9+/]+={0,2}$/u),
-    svgMode: z.enum(DESIGN_SVG_IMPORT_MODES).optional(),
+    ...pickedImageFields, data: z.string().regex(/^[A-Za-z0-9+/]+={0,2}$/u),
 });
+export const DesignPickedImageV1Schema = z.strictObject(pickedImageFields);
+export type DesignPickedImageV1 = z.infer<typeof DesignPickedImageV1Schema>;
 
 export function sanitizeDesignSvgBytes(bytes: Uint8Array): Uint8Array {
     try {
@@ -58,7 +59,7 @@ export function isRasterImage(mime: string, bytes: Uint8Array): boolean {
 
 type DesignImageMime = (typeof DESIGN_IMAGE_MIME_TYPES)[number];
 
-function createDesignImageAsset(
+export function createDesignImageAsset(
     mime: DesignImageMime,
     bytes: Uint8Array,
     svgMode: DesignSvgImportMode = 'editable',

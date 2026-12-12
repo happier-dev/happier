@@ -3,9 +3,10 @@ import type { PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { z } from 'zod/v4';
 
+import { createDesignImageAsset, DesignPickedImageV1Schema } from '../artifacts/designMediaImport.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
-import { designActionJsonSchema, designArtifactRef, openDesignWorkContent } from './designActions.js';
+import { designActionJsonSchema, designArtifactRef, DesignPickedFileSourceV1Schema, openDesignWorkContent } from './designActions.js';
 import {
     decodeDesignRepoActionMedia, DesignRepoActionMediaSchema, DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
     DesignRepoAssetDemandSchema, DesignRepoCheckoutAddressSchema, DesignRepoListResultSchema, DesignRepoMarkupConfirmationSchema,
@@ -20,11 +21,12 @@ import { designCheckoutAccess } from './designSourceActions.js';
 export { admitDesignRepoCheckout } from './designRepoWork.js';
 
 function daemonAction<Input extends z.core.$ZodType>(title: string, access: 'read' | 'write', input: Input,
-    output: z.core.$ZodType, run: (input: z.output<Input>, context: PluginInvocationContext) => Promise<JsonValue>) {
+    output: z.core.$ZodType, run: (input: z.output<Input>, context: PluginInvocationContext) => Promise<JsonValue>,
+    operation?: PluginActionDeclaration['operation']) {
     return {
         title, execution: { target: 'daemon' }, scopes: ['global', 'session', 'machine'], surfaces: ['plugin'],
         dangerLevel: access === 'read' ? 'safe' : 'writesLocal', readOnly: access === 'read',
-        hostAccess: [designCheckoutAccess.id], inputSchema: designActionJsonSchema(input), resultSchema: designActionJsonSchema(output),
+        hostAccess: [designCheckoutAccess.id], ...(operation ? { operation } : {}), inputSchema: designActionJsonSchema(input), resultSchema: designActionJsonSchema(output),
         run(value: JsonValue, context: PluginInvocationContext) {
             const parsed = z.safeParse(input, value);
             if (!parsed.success) throw new PluginError({ code: 'design_invalid_edit', message: 'Select a valid repo Design Work and save basis.' });
@@ -38,10 +40,12 @@ const readInput = z.strictObject({ ref: DesignRepoRefSchema, includeAssets: Desi
     includeAssetMimes: z.literal(true).optional(),
     repoSaveBasis: DesignRepoSaveBasisSchema.optional(), verifyAllObserved: z.boolean().optional(),
     assetChunk: DesignRepoAssetChunkRequestSchema.optional() });
-const saveInput = z.strictObject({
-    ...repoWorkInput, before: DesignWorkV1Schema, title: z.string().optional(), repoSaveBasis: DesignRepoSaveBasisSchema,
-    confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional(),
-});
+const repoSaveFields = { ...repoWorkInput, before: DesignWorkV1Schema, title: z.string().optional(), repoSaveBasis: DesignRepoSaveBasisSchema,
+    confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional() };
+const saveInput = z.union([
+    z.strictObject(repoSaveFields),
+    z.strictObject({ ...repoSaveFields, source: DesignPickedFileSourceV1Schema, pickedImage: DesignPickedImageV1Schema }),
+]);
 const copyInput = z.union([
     z.strictObject({ ref: DesignRepoRefSchema, source: designArtifactRef, title: z.string().optional() }),
     z.strictObject({ ...repoWorkInput, title: z.string() }),
@@ -68,10 +72,21 @@ export const designRepoActions = {
             };
         }),
     [DESIGN_ACTION_IDS.repoSave]: daemonAction('Save Design to checkout', 'write', saveInput, DesignRepoSaveResultSchema,
-        async ({ media, ...input }, context) => {
-            const checkout = await admitDesignRepoCheckout(context, input.ref, 'write');
-            return saveDesignRepoWork(checkout, { ...input, ...(media ? { media: decodeMedia(media) } : {}) });
-        }),
+        async (value, context) => {
+            const checkout = await admitDesignRepoCheckout(context, value.ref, 'write');
+            const { media: encoded, ...basis } = value;
+            const media = encoded ? decodeMedia(encoded) : undefined;
+            if ('source' in basis) {
+                const { source, pickedImage, ...input } = basis;
+                const receive = context.services.fs.receiveUpload;
+                if (!receive) throw new PluginError({ code: 'filesystem_transfer_custody_required' });
+                const bytes = await receive(source);
+                const asset = createDesignImageAsset(pickedImage.mime, bytes, pickedImage.svgMode);
+                if (!input.work.assets.includes(asset.assetId)) throw new PluginError({ code: 'design_invalid_edit' });
+                return saveDesignRepoWork(checkout, { ...input, media: { assets: [...(media?.assets ?? []), asset], fontFaces: media?.fontFaces ?? [] } });
+            }
+            return saveDesignRepoWork(checkout, { ...basis, ...(media ? { media } : {}) });
+        }, { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'current' } }),
     [DESIGN_ACTION_IDS.repoCreate]: daemonAction('Create Design in checkout', 'write', copyInput, DesignRepoSaveResultSchema,
         async (input, context) => {
             const checkout = await admitDesignRepoCheckout(context, input.ref, 'write');

@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { act } from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { computeSha256HexDigest, PluginError, type JsonValue, type PluginMediaSourceAcquireResultV1 } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, PluginError, type JsonValue, type PluginMediaSourceAcquireResultV1, type PluginServices } from '@happier-dev/plugin-sdk';
 import { ArtifactActionInputSchemasV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import type { ActionExecutionOptions, ActionsService, ProjectsListOutputV1 } from '@happier-dev/plugin-sdk/actions';
 import { decodeBase64, encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
@@ -18,6 +18,7 @@ import type { PluginHostedWebArtifactBinaryOperationV1, PluginUiHostApi } from '
 
 import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { openLocalWorktreeCheckout } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/worktreeCheckout';
+import { EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES } from '../../../../protocol/src/actions/externalActionLimits.js';
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import { copyDesignWorkToRepo } from '../actions/designRepoWork.js';
 import { decodeDesignRepoActionMedia, DesignRepoActionMediaSchema, encodeDesignRepoActionMedia } from '../actions/designRepoContracts.js';
@@ -49,7 +50,8 @@ type StudioScenario = Readonly<{
   storeCopy?: boolean;
   projects?: ProjectsListOutputV1['items'];
   replaceTo?: (subPath: string) => string;
-  workAction?: (id: string, input: unknown) => Promise<unknown>;
+  workAction?: (id: string, input: unknown, options?: { file?: Blob }) => Promise<unknown>;
+  actionFileUploads?: true;
   artifactUpload?: {
     stage(operation: Extract<PluginHostedWebArtifactBinaryOperationV1, { operation: 'artifact.blob.stage' }>): string;
     create(input: unknown): Promise<unknown>;
@@ -136,7 +138,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
     async (
       id: string,
       input: { artifactId?: string; ref?: { artifactId: string } },
-      _options: unknown,
+      options?: { file?: Blob },
     ) => {
       if (id === 'projects.list')
         return {
@@ -212,7 +214,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
           },
         };
       }
-      if (scenario.workAction) return scenario.workAction(id, input);
+      if (scenario.workAction) return scenario.workAction(id, input, options);
       throw new Error(id);
     },
   );
@@ -699,6 +701,97 @@ it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retain
   await act(async () => { await expect(pending).resolves.toMatchObject({ frameRevision: expect.any(Number) }); });
   expect(await readFile(framePath, 'utf8')).toContain('Edit after import');
 });
+
+it('inserts a local image whose base64 would overflow the Action envelope into the selected checkout', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-upload-'));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  const disk = await openLocalWorktreeCheckout({ rootPath: directory, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
+  if (!disk) throw new Error('Temporary checkout could not be opened.');
+  const checkout = { ...disk, async readFiles(paths: readonly string[]) {
+    return (await disk.readFiles(paths)).map(bytes => bytes && Uint8Array.from(bytes));
+  } };
+  await copyDesignWorkToRepo(checkout, { ref: REPO, title: 'Checkout upload', work: repoWork('From Git', 58) });
+  let attached: Blob | undefined;
+  let receives = 0;
+  const accountScope = { serverId: 'home', accountId: 'designer' };
+  const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+    fs: { async receiveUpload(source: { sizeBytes: number; sha256: string }) {
+      if (!attached || attached.size !== source.sizeBytes) throw new PluginError({ code: 'filesystem_transfer_custody_required' });
+      receives += 1;
+      const received = new Uint8Array(await attached.arrayBuffer());
+      expect(computeSha256HexDigest(received)).toBe(source.sha256);
+      return received;
+    } } as PluginServices['fs'],
+    worktreeEnvironment: { readDotenv: async () => undefined, listDotenv: async () => undefined,
+      admitCheckout: async ({ machineId, workspaceId }) =>
+        machineId === REPO.machineId && workspaceId === REPO.workspaceId ? checkout : undefined },
+  } });
+  const actions = { async execute(id: string | { localId: string }, input: JsonValue, options?: ActionExecutionOptions) {
+    if (typeof id === 'string') throw new Error(`Unexpected Home Action ${id}`);
+    expect(options?.machineId).toBe(REPO.machineId);
+    return daemon.invokeAction(id.localId, input, { surface: 'plugin', requesterAccount: { accountId: accountScope.accountId } });
+  } } as ActionsService;
+  const storage = { account: { kv: { async get() { return null; } } } } as StorageService;
+  const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
+  onTestFinished(async () => { await account.dispose(); await daemon.dispose(); });
+  const opened = Promise.withResolvers<unknown>();
+  const write = Promise.withResolvers<unknown>();
+  const studio = await mountStudio({ fileViewer: { owner: 'project', checkout: REPO }, actionFileUploads: true, workAction: async (id, value, options) => {
+    // Apply the shared Action request ceiling at this test's wire boundary.
+    if (Buffer.byteLength(JSON.stringify({ v: 1, input: value })) > EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES) {
+      const error = new PluginError({ code: 'request_too_large' });
+      write.resolve(error);
+      throw error;
+    }
+    if (id === DESIGN_ACTION_IDS.edit) attached = options?.file;
+    const result = account.invokeAction(id, value as JsonValue, { surface: 'ui', accountScope });
+    if (id === DESIGN_ACTION_IDS.read) void result.then(opened.resolve, opened.reject);
+    if (id === DESIGN_ACTION_IDS.edit) void result.then(write.resolve, write.resolve);
+    return result;
+  } });
+  await act(async () => { await expect(opened.promise).resolves.toMatchObject({ title: 'Checkout upload' }); });
+  const bytes = new Uint8Array(Math.floor(EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES * 3 / 4) + 1);
+  bytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+  // The composed assertion is saved bytes and the inserted layer. Skip jsdom's
+  // synchronous URL parsing for the synthetic image bytes at its DOM boundary.
+  const setAttribute = Element.prototype.setAttribute;
+  const imageSource = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src')!.set!;
+  const skipImageDecode = (value: string) => value.startsWith('data:image/png;base64,')
+    && value.length > EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES ? 'data:image/png;base64,' : value;
+  const attributeBoundary = vi.spyOn(Element.prototype, 'setAttribute').mockImplementation(function (this: Element, name, value) {
+    setAttribute.call(this, name, name === 'src' && this.localName === 'img' ? skipImageDecode(value) : value);
+  });
+  const sourceBoundary = vi.spyOn(HTMLImageElement.prototype, 'src', 'set').mockImplementation(function (this: HTMLImageElement, value) {
+    imageSource.call(this, skipImageDecode(value));
+  });
+  onTestFinished(() => { attributeBoundary.mockRestore(); sourceBoundary.mockRestore(); });
+  const image = new File([bytes], 'hero.png', { type: 'image/png' });
+  Object.defineProperty(image, 'arrayBuffer', { value: async () => bytes.buffer });
+  const picker = studio.root.querySelector<HTMLInputElement>('input[type="file"][aria-label="Insert image"]');
+  if (!picker) throw new Error(`The selected checkout did not show an image picker: ${studio.root.querySelector('#status')?.textContent}`);
+  Object.defineProperty(picker, 'files', { value: [image] });
+  await act(async () => {
+    picker.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await vi.waitFor(() => {
+    expect(studio.root.querySelector('#status')?.textContent ?? '').toBe('');
+    expect(receives).toBe(1);
+  });
+  await act(async () => {
+    expect(await write.promise).toMatchObject({ frameRevision: expect.any(Number) });
+  });
+  expect(receives).toBe(1);
+  const manifestPath = join(directory, REPO.path);
+  const manifest = decodeDesignRepoManifest(await readFile(manifestPath)).value;
+  const [pickedAsset] = Object.entries(manifest.assets);
+  if (!pickedAsset) throw new Error('The saved Work has no image asset.');
+  const [assetId, asset] = pickedAsset;
+  expect(asset.mime).toBe('image/png');
+  expect(computeSha256HexDigest(Uint8Array.from(await readFile(join(dirname(manifestPath), asset.file))))).toBe(computeSha256HexDigest(bytes));
+  const frame = manifest.frames[FRAME]!;
+  expect(frame.assetIds).toEqual([assetId]);
+  expect(await readFile(join(dirname(manifestPath), frame.file), 'utf8')).toContain('hero.png');
+}, 30_000);
 
 it('edits a clean repo frame and confirms just one affected file in the stripped preview', async () => {
   const writes: unknown[] = [];

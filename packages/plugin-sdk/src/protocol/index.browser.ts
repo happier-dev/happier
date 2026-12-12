@@ -56,6 +56,8 @@ export type { FileDownloadDestinationV1 } from './fileDownload.js';
 export { FileDownloadDestinationV1ProtocolSchema } from './fileDownload.js';
 export type { FileDownloadResultV1 } from './fileDownload.js';
 export { FileDownloadResultV1ProtocolSchema } from './fileDownload.js';
+export type { FileUploadSourceV1 } from './fileUpload.js';
+export { FileUploadSourceV1ProtocolSchema } from './fileUpload.js';
 export type { ForgeCiAnnotationV1 } from './channelsForgeCi.js';
 export { ForgeCiAnnotationV1JsonSchema } from './channelsForgeCi.js';
 export { ForgeCiAnnotationV1Schema } from './channelsForgeCi.js';

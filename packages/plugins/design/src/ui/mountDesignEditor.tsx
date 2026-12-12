@@ -8,7 +8,7 @@
 import { createRoot, type Root } from 'react-dom/client';
 
 import { decodeBase64, encodeBase64, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
-import { isPluginError, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, isPluginError, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
@@ -108,7 +108,7 @@ import {
 type ExecuteAction = (
   actionId: string,
   input: JsonValue,
-  options: { signal: AbortSignal; requestId?: string },
+  options: { signal: AbortSignal; requestId?: string; file?: Blob },
 ) => Promise<unknown>;
 
 export type DesignOperationProgressV1 = NonNullable<NonNullable<
@@ -118,6 +118,7 @@ export type DesignOperationProgressV1 = NonNullable<NonNullable<
 type LayerWriteOptions = DesignEditOptions & Readonly<{
   optimistic?: DesignWorkV1;
   asset?: DesignPackageAssetV1;
+  pickedFile?: File;
   replaying?: { direction: DesignHistoryDirection; entry: DesignLayerHistoryEntry };
 }>;
 type LayerWriteDraft = LayerWriteOptions & Readonly<{
@@ -1922,18 +1923,17 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function writeLayers(snapshot: DesignWorkV1, frameId: string, expectedFrameRevision: number,
     operations: DesignLayerEditV1[], write: LayerWriteOptions = {}) {
     if (!canEdit || input.readOnly || input.frozenPreview) return false;
-    const { allowLocked, asset } = write;
+    const { allowLocked, asset, pickedFile } = write;
+    const source = asset && pickedFile ? { sourceId: globalThis.crypto.randomUUID(), sizeBytes: pickedFile.size,
+      sha256: computeSha256HexDigest(asset.bytes) } : undefined;
+    const image = asset ? { mime: asset.mime, ...(asset.mime === 'image/svg+xml' ? { svgMode: 'keep-original' } : {}) } : undefined;
     try {
       const result = await input.executeAction(DESIGN_ACTION_IDS.edit, {
         ...mutationBasis(), frameId, expectedFrameRevision,
         mutationId: globalThis.crypto.randomUUID(), operations: operations as unknown as JsonValue,
         ...(allowLocked ? { allowLocked: true } : {}),
-        ...(asset ? { image: {
-          mime: asset.mime,
-          data: encodeBase64(asset.bytes),
-          ...(asset.mime === 'image/svg+xml' ? { svgMode: 'keep-original' } : {}),
-        } } : {}),
-      }, options);
+        ...(image && asset ? source ? { source, pickedImage: image } : { image: { ...image, data: encodeBase64(asset.bytes) } } : {}),
+      }, source ? { ...options, file: pickedFile } : options);
       if (!root || input.signal.aborted) return false;
       if (awaitingApproval(result, 'layer edit')) {
         if (repo && !allowLocked) throw new Error('Approve the request to finish saving this layer edit.');
@@ -2219,7 +2219,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!mime) throw new Error('Choose a PNG, JPEG, WebP, GIF, or SVG image.');
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (!root || input.signal.aborted) return;
-      return await insertMediaSourceItem({ mime, bytes, label: file.name, svgMode: importOptions?.svgMode ?? 'editable' }, target);
+      const pickedFile = repo && input.hostApi?.version?.().actionFileUploads ? file : undefined;
+      return await insertMediaSourceItem({ mime, bytes, label: file.name, svgMode: importOptions?.svgMode ?? 'editable' }, target, pickedFile);
     } catch (error) {
       if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The image could not be inserted.');
     }
@@ -2261,6 +2262,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function insertMediaSourceItem(
     item: DesignMediaSourceIntakeItem,
     target?: DesignLayerInsertTarget,
+    pickedFile?: File,
   ): Promise<readonly string[] | undefined> {
     if (!editable()) return;
     const frameId = target?.frameId ?? Object.keys(work.frames)[0];
@@ -2291,7 +2293,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (!frame) throw new Error('The selected frame is missing.');
         const alreadyOpened = asset && (repo ? media?.assets.has(asset.assetId) : snapshot.assets.includes(asset.assetId));
         const suppliedAsset = alreadyOpened ? undefined : asset;
-        if (await writeLayers(snapshot, frameId, frame.frameRevision, operations, { asset: suppliedAsset })) {
+        if (await writeLayers(snapshot, frameId, frame.frameRevision, operations, { asset: suppliedAsset, ...(suppliedAsset && pickedFile ? { pickedFile } : {}) })) {
           inserted = replace ? [replace] : layerTree.roots;
         }
       });

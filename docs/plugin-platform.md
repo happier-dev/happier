@@ -10576,6 +10576,16 @@ Headless Voice does not gain mounted-person or device-destination authority. Thi
 is a Developer Preview source contract; generated package and loaded-runtime gates
 still apply before claiming availability.
 
+In 0.3 development source, hosted web clients can send a selected `Blob` with
+`host.executeAction(action, input, { file, signal })` when
+`host.version().actionFileUploads` is available. The Action input declares a
+`source` with its id, size and SHA-256 from the SDK's `FileUploadSourceV1ProtocolSchema`.
+The host carries the Blob through the mounted document port and delivers it over
+the Machine's finite import session. The admitted daemon write consumes those
+bytes through `context.services.fs.receiveUpload(source)`. The import receipt
+allows delivery to begin. The Action's terminal result reports whether the write
+succeeded. Guests on earlier hosts can continue using their existing Action inputs.
+
 In 0.3 development source, GitHub's Actions run lists (including a workflow's
 recent runs), workflows and release asset lists opt into the shared Collection
 multiple selection and one `ListSelectionActionBar`. With a row focused, x or

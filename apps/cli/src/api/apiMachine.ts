@@ -27,6 +27,7 @@ import { observeOwnDaemonReachability } from '@/machines/reachability/observeOwn
 import { PluginWebhookHeartbeatReceiptEphemeralV1Schema, type PluginWebhookHeartbeatReceiptHintV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import type { AutomationEventSourcesInvalidatedHostEventV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
 import { join } from 'node:path';
+import { receiveAcquiredFileUpload } from '@/machines/transfer/receiveAcquiredFileUpload';
 import { admitDeploymentArchiveFilesystemForHost } from '@/deployments/targets/ownServer/archiveFilesystemAdmission';
 import type { ExecutionRunMachineActivityV1 } from '@happier-dev/protocol/execution/runs/activityV1';
 import { SCM_DIFF_SUMMARY_RESULT_UPDATED_EVENT, type ScmDiffSummaryResultPublisherHint } from '@happier-dev/protocol/scm/diffSummaryResult';
@@ -2371,6 +2372,7 @@ export class ApiMachineClient {
                 },
                 resolveCaptureRegistry: () => this.lifecycleDependencies.liveStreamCaptureRegistry ?? null,
                 observePluginExecution: this.actionOperationRuntime.observePluginExecution,
+                createFileUploadReceiver: (context, sourceId) => this.createFileUploadReceiver(this.machineRuntimeServerId, context, sourceId),
                 createFileDownloadPublisher: context => this.createFileDownloadPublisher(this.machineRuntimeServerId,
                     buildActionExecutorContextForRpc({ ...context, serverId: this.machineRuntimeServerId,
                         externalActionTarget: { kind: 'machine', machineId: this.machine.id } }), context),
@@ -3395,6 +3397,23 @@ export class ApiMachineClient {
                     : { success: false, status: result.errorCode === 'cancelled' ? 'cancelled' : result.errorCode === 'indeterminate' ? 'unknown' : 'failed',
                         error: result.error, ...(result.errorCode ? { errorCode: result.errorCode } : {}) });
             } finally { options.signal?.removeEventListener('abort', cancel); }
+        };
+    }
+
+    /** Exact requester of a mounted Action from incumbent Machine admission. */
+    createFileUploadReceiver(serverId: string, context: RpcHandlerContext,
+        sourceId: string): NonNullable<RpcActionExecutorContext['receiveFileUpload']> {
+        return async (source, options) => {
+            const lifecycle = this.lifecycleDependencies.directPeerServerLifecycle;
+            const admission = context.machineAdmission;
+            const actionContext = buildActionExecutorContextForRpc({ ...context, serverId,
+                externalActionTarget: { kind: 'machine', machineId: this.machine.id } });
+            if (!lifecycle || source.sourceId !== sourceId || !admission || admission.machineId !== this.machine.id
+                || admission.installationId !== this.machineRuntimeInstallationId || !context.verifyMachineAdmissionCurrent
+                || !await this.isNativeWorkspaceHomeCurrent(serverId, actionContext)) {
+                throw new PluginError({ code: 'filesystem_transfer_custody_required', message: 'File upload custody is unavailable.' });
+            }
+            return await receiveAcquiredFileUpload({ lifecycle, source, requesterAccountId: admission.actorAccountId, ...options });
         };
     }
 

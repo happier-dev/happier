@@ -670,6 +670,9 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
         const parsed = PluginUiHostApiWireEnvelopeV1Schema.safeParse(envelope.payload);
         if (!parsed.success) return createBridgeError(envelope, 'invalid_payload');
         const message = parsed.data;
+        if (envelope.file && (!receipt || message.kind !== 'request' || message.method !== 'executeAction')) {
+            return createBridgeError(envelope, 'invalid_payload');
+        }
         if (!pluginUiHostApiWireIdentitiesEqual(binding.identity, message.identity)) {
             return canonicalDisconnected(envelope, 'stale_surface');
         }
@@ -928,6 +931,7 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                 ...(message.payload === undefined ? {} : { payload: message.payload }),
                 options: {
                     signal: cancellation.signal,
+                    ...(envelope.file ? { actionFile: envelope.file } : {}),
                     ...(receipt === undefined
                         ? {}
                         : { consumeHostTransientActivation: receipt.consumeTransientActivation }),
@@ -1119,6 +1123,7 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                     capabilities: {
                         accountData: accountDataBridge !== undefined,
                         ...(accountDataBridge?.artifactBinaryAvailable ? { artifactBinary: true } : {}),
+                        ...(receipt && params.canonicalHostApi ? { actionFileUploads: true } : {}),
                     },
                 },
             });

@@ -62,8 +62,11 @@ function checkMedia(mime: string, bytes: Uint8Array): void {
 
 export function createDesignPackageAssetV1(mime: string, bytes: Uint8Array): DesignPackageAssetV1 {
     checkMedia(mime, bytes);
-    const assetId = `asset-${computeSha256HexDigest(`${mime}:${computeSha256HexDigest(bytes)}`)}`;
-    return { assetId, mime, bytes };
+    return { assetId: designPackageAssetIdFromSha256(mime, computeSha256HexDigest(bytes)), mime, bytes };
+}
+
+export function designPackageAssetIdFromSha256(mime: string, sha256: string): string {
+    return `asset-${computeSha256HexDigest(`${mime}:${sha256}`)}`;
 }
 
 function fontFaceIdentityKey(face: DesignPackageFontFaceV1): string {

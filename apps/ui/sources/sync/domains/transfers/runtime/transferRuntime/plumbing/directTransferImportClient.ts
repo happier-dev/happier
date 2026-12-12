@@ -139,6 +139,7 @@ export type PreparedDirectImportSession = Readonly<{
     envelope: TransferEnvelope;
     releaseCarrier?: (() => Promise<void> | void) | null;
     filesystemRootPath?: string;
+    preparedCapabilityOnly?: true;
 }>;
 
 /**
@@ -393,11 +394,12 @@ export async function abortOwnedDirectImportSession(params: Readonly<{
     uploadId: string;
     timeoutMs?: number | null;
     filesystemRootPath?: string;
+    preparedCapabilityOnly?: true;
     preparedSession?: Pick<PreparedDirectImportSession, 'baseUrls' | 'request' | 'carrierKind'>;
     signal?: AbortSignal | null;
 }>): Promise<DirectImportPrepareFailure | null> {
     try {
-        if (params.filesystemRootPath) {
+        if (params.filesystemRootPath || params.preparedCapabilityOnly) {
             const baseUrl = params.preparedSession?.baseUrls[0];
             if (!baseUrl) return createDirectImportCleanupFailure(new Error('Prepared import carrier custody is unavailable; the incumbent session expiry retains cleanup'));
             const path = new URL(baseUrl).pathname.split('/');
@@ -427,9 +429,9 @@ export async function prepareDirectImportSession(params: Readonly<{
     accountId?: string;
     /** Byte phases of a containing admitted Action retain its custody. */
     callAdmittedAction?: typeof callFilesystemTransferAction;
-    request: DirectTransferImportOpenRequest;
+    request?: DirectTransferImportOpenRequest;
     filesystemCopyInput?: FilesystemPreparedCopyInput;
-    /** An actual accepted record; the enclosing copy owner prepared it once. */
+    /** An actual accepted record from the containing Action or copy owner. */
     preparedImport?: Extract<FilesystemUploadOutput, { success: true; status: 'accepted' }>['prepared'];
     /** Byte-request budget; filesystem acceptance borrows it only when explicitly supplied. */
     timeoutMs?: number | null;
@@ -445,6 +447,7 @@ export async function prepareDirectImportSession(params: Readonly<{
     let prepare: unknown;
     let preacquiredCarrierOutcome: PromiseSettledResult<MachineCarrierHttpLease | null> | undefined;
     if (params.preparedImport) prepare = { success: true, ...params.preparedImport };
+    else if (!params.request) return { success: false, error: 'Prepared import receipt is required', errorCode: DIRECT_IMPORT_PREPARE_INVALID_ERROR_CODE };
     else if (params.request.t === 'session_file_upload_v1') {
         const sourceId = params.filesystemCopyInput?.source.sourceId ?? randomUUID();
         // Upload/copy acceptance shares its containing Action's lifetime. The byte-request
@@ -532,6 +535,7 @@ export async function prepareDirectImportSession(params: Readonly<{
     }
 
     const uploadId = typeof prepare.uploadId === 'string' ? prepare.uploadId.trim() : '';
+    const preparedCapabilityOnly = Boolean(params.preparedImport && !params.request);
     const failOwnedSession = async (
         failure: DirectImportPrepareFailure,
         preparedSession?: Pick<PreparedDirectImportSession, 'baseUrls' | 'request' | 'carrierKind'>,
@@ -540,15 +544,17 @@ export async function prepareDirectImportSession(params: Readonly<{
         if (!uploadId) {
             return failure;
         }
-        return await abortOwnedDirectImportSession({
+        const cleanup = await abortOwnedDirectImportSession({
             machineId: params.machineId,
             ...(typeof params.serverId === 'string' ? { serverId: params.serverId } : {}),
             ...(params.accountId ? { accountId: params.accountId } : {}),
             uploadId,
             preparedSession,
             timeoutMs: params.timeoutMs,
-            ...(params.request.t === 'session_file_upload_v1' ? { filesystemRootPath: params.request.workingDirectory } : {}),
-        }) ?? failure;
+            ...(params.request?.t === 'session_file_upload_v1' ? { filesystemRootPath: params.request.workingDirectory } : {}),
+            ...(preparedCapabilityOnly ? { preparedCapabilityOnly: true } : {}),
+        });
+        return preparedCapabilityOnly ? failure : cleanup ?? failure;
     };
 
     if (!isDirectTransferImportPrepareSuccess(prepare)) {
@@ -641,7 +647,7 @@ export async function prepareDirectImportSession(params: Readonly<{
             : { success: false, error: 'Direct import endpoints unavailable' });
     }
 
-    const format = selectTransferEnvelopeFormat();
+    const format = preparedCapabilityOnly ? 'finite_manifest_v1' : selectTransferEnvelopeFormat();
     const envelope = bindPreparedUploadEnvelope({ requiredFormat: format, recipientPublicKeyBase64, admission: preparedCarrier?.finiteAdmission });
     const transport = {
         baseUrls,
@@ -668,7 +674,8 @@ export async function prepareDirectImportSession(params: Readonly<{
         chunkSizeBytes,
         recipientPublicKeyBase64,
         expiresAt: prepare.expiresAt,
-        ...(params.request.t === 'session_file_upload_v1' ? { filesystemRootPath: params.request.workingDirectory } : {}),
+        ...(params.request?.t === 'session_file_upload_v1' ? { filesystemRootPath: params.request.workingDirectory } : {}),
+        ...(preparedCapabilityOnly ? { preparedCapabilityOnly: true } : {}),
     } };
 }
 

@@ -72,7 +72,8 @@ export const PluginHostedWebBridgeEnvelopeV1Schema =
   lazyZodSchema(() => (<T extends zMini.ZodMiniObject>(schema: T) => zMini.core.clone(schema, { ...schema._zod.def, catchall: zMini.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(zMini.extend(PluginHostedWebBridgeEnvelopeBaseV1Schema, {
     kind: PluginHostedWebBridgeMessageKindV1Schema,
     payload: PluginUiJsonValueV1Schema,
-  })));
+    file: z.optional(z.custom<Blob>(value => typeof Blob === 'function' && value instanceof Blob)),
+  })).check(z.refine(message => !message.file || message.kind === 'hostApi')));
 export type PluginHostedWebBridgeEnvelopeV1 =
   z.infer<typeof PluginHostedWebBridgeEnvelopeV1Schema>;
 
