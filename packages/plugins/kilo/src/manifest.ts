@@ -137,6 +137,7 @@ export const KILO_PLUGIN = definePlugin({
               schema: { fields: [
                 { kind: 'literal', name: 'kind', value: 'kiloStorage' },
                 { kind: 'string', name: 'storageRoot', min: 1, nullish: true },
+                { kind: 'string', name: 'databasePath', min: 1, nullish: true },
               ] },
               key: { segments: [{ kind: 'literal', value: 'kiloStorage' }, { kind: 'field', field: 'storageRoot' }] },
               instances: [{ kind: 'default', constants: {} }],

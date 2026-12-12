@@ -18,6 +18,7 @@ import { openKiloCloudSession } from './cloud.js';
 import { readKiloCloudRepository } from './cloudRepository.js';
 import { readKiloCloudTaskId } from './cloudCli.js';
 import { prepareKiloConnectedAccount } from './connectedAccounts.js';
+import { describeOpenedKiloTranscriptSource } from '../externalSessions/source.js';
 export { kiloExternalSessionsContribution } from '../externalSessions/contribution.js';
 
 async function createKiloAcpOptions(
@@ -38,6 +39,10 @@ async function createKiloAcpOptions(
         permissionIntent: request.configuration.permissionIntent.value,
         mcpToolPolicy: request.mcpToolPolicy,
       }), ...account.env },
+    },
+    prepareExternalTranscriptSource: ({ environment }) => {
+      const source = describeOpenedKiloTranscriptSource(environment);
+      return () => source;
     },
     definition: { ...KILO_ACP_RUNTIME_DEFINITION, toolNameResolver: buildKiloAcpToolNameResolver(request),
       ...(models ? { models } : {}) },

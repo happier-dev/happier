@@ -176,15 +176,15 @@ function sampleCursorV2(binding: string, session: KiloSession, projectId: string
 }
 
 export function createKiloExternalSessionsContribution(env: NodeJS.ProcessEnv = process.env): AgentExternalSessionsContribution {
-  const withStore = <T>(request: AgentExternalSessionsInvocationBounds & { source: KiloStore['source'] }, read: (store: KiloStore) => Promise<T>) =>
-    guarded(request, async () => withKiloStore(await resolveKiloStore(request.source, env), request.signal, read));
+  const withStore = <T>(request: AgentExternalSessionsInvocationBounds & { source: KiloStore['source']; recordedNativeSource?: true }, read: (store: KiloStore) => Promise<T>) =>
+    guarded(request, async () => withKiloStore(await resolveKiloStore(request.source, env, request.recordedNativeSource), request.signal, read));
   const resolveIdentity: AgentExternalSessionsContribution['resolveLinkIdentity'] = request => withStore(request, async store => {
     const session = await findSession(store, request.remoteSessionId, request.signal);
     return { source: store.source, remoteSessionId: session.id, linkData: {} } satisfies AgentExternalSessionsResolvedIdentity;
   });
   return {
     resolveSource: request => guarded(request, async () => {
-      const store = await resolveKiloStore(request.source, env);
+      const store = await resolveKiloStore(request.source, env, request.recordedNativeSource);
       if (request.includeAccountingSource === false) return { source: store.source };
       const files = await observationFiles(store, request.signal);
       return { source: store.source, accountingSource: { rootPath: store.root, rootField: 'storageRoot',

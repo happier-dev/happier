@@ -496,6 +496,11 @@ export const GENERATED_EXTERNAL_SESSIONS_SOURCE_DECLARATIONS = [
           "min": 1,
           "name": "storageRoot",
           "nullish": true
+        },
+        {
+          "kind": "string",
+          "name": "databasePath",
+          "nullish": true
         }
       ]
     },

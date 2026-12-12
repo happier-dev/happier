@@ -40,12 +40,36 @@ export async function regularFileExists(path: string): Promise<boolean> {
   }
 }
 
-export async function resolveKiloStore(source: AgentExternalSessionSource, env: NodeJS.ProcessEnv): Promise<KiloStoreLocation> {
-  if (source.kind !== 'kiloStorage') throw new KiloStoreError('source_invalid');
+function kiloDatabaseConfig(env: NodeJS.ProcessEnv) {
   const data = join(env.XDG_DATA_HOME && isAbsolute(env.XDG_DATA_HOME)
     ? env.XDG_DATA_HOME : join(resolveHomeDirFromEnvironment(env), '.local', 'share'), 'kilo');
   const override = env.KILO_DB && env.KILO_DB !== ':memory:'
     ? (isAbsolute(env.KILO_DB) ? env.KILO_DB : join(data, env.KILO_DB)) : null;
+  return { data, override };
+}
+
+export function describeOpenedKiloTranscriptSource(env: NodeJS.ProcessEnv): AgentExternalSessionSource | null {
+  // Without an override, Kilo may select its database by installation channel.
+  const { override: databasePath } = kiloDatabaseConfig(env);
+  if (!databasePath) return null;
+  return { kind: 'kiloStorage', storageRoot: dirname(databasePath), databasePath };
+}
+
+export async function resolveKiloStore(
+  source: AgentExternalSessionSource, env: NodeJS.ProcessEnv, recordedNativeSource?: true,
+): Promise<KiloStoreLocation> {
+  if (source.kind !== 'kiloStorage') throw new KiloStoreError('source_invalid');
+  if (recordedNativeSource) {
+    const { databasePath, storageRoot } = source;
+    if (typeof databasePath !== 'string' || !isAbsolute(databasePath) || storageRoot !== dirname(databasePath)) {
+      throw new KiloStoreError('source_invalid');
+    }
+    if (!await regularFileExists(databasePath)) throw new KiloStoreError('candidate_not_found');
+    const root = await realpath(storageRoot);
+    return { root, databasePath: join(root, basename(databasePath)), source };
+  }
+  if (source.databasePath != null) throw new KiloStoreError('source_invalid');
+  const { data, override } = kiloDatabaseConfig(env);
   const configured = source.storageRoot ?? (override ? dirname(override) : data);
   if (typeof configured !== 'string' || !isAbsolute(configured)) throw new KiloStoreError('source_invalid');
   const physical = await realpath(configured).catch(() => { throw new KiloStoreError('unavailable'); });

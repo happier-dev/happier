@@ -6,9 +6,11 @@ import { materializeKimiCredentials } from '../../../../kimi/src/connectedAccoun
 import { activate } from '../../activate.js';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import { createAcpMcpPolicyFixture } from '@/agent/acp/testkit/mcpToolPolicyHarness';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
+import { createKiloExternalSessionsContribution } from '../externalSessions/contribution.js';
 import { prepareKiloConnectedAccount } from './connectedAccounts.js';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
 import { projectAgentConnectedAccountLaunchCatalogEntry } from '../../../../../../apps/cli/src/plugins/projection/registry/agentCatalogEntryHooks.js';
@@ -95,6 +97,7 @@ describe('Kilo native Connected Account keys', () => {
             open(request, host) {
               return native.sessions.open({ ...request, launchEnvironment: {
                 values: { ...request.launchEnvironment?.values, ...material.env, OPENAI_API_KEY: 'ambient',
+                  XDG_DATA_HOME: cwd, KILO_DB: 'connected-account.db',
                   KILO_AUTH_CONTENT: '{"openai":{"type":"api","key":"stored"}}' },
                 unset: request.launchEnvironment?.unset ?? [],
               } }, host);
@@ -116,6 +119,42 @@ describe('Kilo native Connected Account keys', () => {
       expect(launch.env.HAPPIER_KILO_PROVIDER_API_KEY).toBe('fake-kimi-key');
       expect(launch.env.KILO_AUTH_CONTENT).toBe('{}');
       expect(launch.env.OPENAI_API_KEY).toBeUndefined();
+      const providerSessionId = session.getProviderSessionId?.();
+      if (!providerSessionId) throw new Error('Kilo did not open a native Session');
+      const source = session.describeExternalTranscriptSource?.({ providerSessionId, nativeSessionLogPath: null });
+      const databasePath = join(cwd, 'kilo', 'connected-account.db');
+      expect(source).toEqual({ kind: 'kiloStorage', storageRoot: dirname(databasePath), databasePath });
+      if (!source) throw new Error('Kilo did not describe its native transcript');
+
+      const captured = (await readFile(new URL('../externalSessions/__fixtures__/kilo-sqlite-7.8.40-initial.sql',
+        import.meta.url), 'utf8')).replaceAll('ses_da5f778d7ffeY78pSEnmak0e6L', providerSessionId);
+      await mkdir(dirname(databasePath), { recursive: true });
+      for (const [file, fixture] of [
+        [databasePath, captured],
+        [join(dirname(databasePath), 'kilo.db'), captured.replaceAll('Reader capture', 'Other store')],
+      ]) {
+        const database = openSqliteDatabaseSync(file);
+        try { database.exec(fixture); } finally { database.close(); }
+      }
+
+      // The exact source is supplied by the owning Machine after retention admission.
+      const reader = createKiloExternalSessionsContribution({ XDG_DATA_HOME: cwd });
+      const unavailable = async () => { throw new Error('Expected only the recorded SQLite database to be read'); };
+      const request = {
+        source, recordedNativeSource: true as const, remoteSessionId: providerSessionId,
+        signal: new AbortController().signal, maxSerializedBytes: 1_048_576,
+        managedEndpointRead: unavailable, exec: { run: unavailable }, ripgrep: { run: unavailable },
+      };
+      expect(await reader.resolveLinkIdentity(request)).toMatchObject({ ok: true, value: { remoteSessionId: providerSessionId } });
+      const page = await reader.pageTranscript({ ...request, direction: 'older', maxItems: 10 });
+      expect(page).toMatchObject({ ok: true, value: { items: [
+        { raw: { role: 'user', content: { text: '"Reader capture question 1."' } } },
+        { raw: { role: 'agent', content: { data: { message: 'Reader capture reply 1.' } } } },
+      ], hasMore: false } });
+      await rm(databasePath);
+      expect(await reader.resolveLinkIdentity(request)).toMatchObject({
+        ok: false, code: 'candidate_not_found',
+      });
     } finally {
       try { await session?.dispose(); } finally {
         try { await fixture?.fixtureServer.dispose(); } finally {
