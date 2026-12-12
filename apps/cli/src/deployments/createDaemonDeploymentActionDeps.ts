@@ -1290,9 +1290,16 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             const serverId = context.externalActionExecutionAuthorization?.binding.serverIdentityId
                 ?? context.serverIdentityId ?? host.serverId;
             try {
-                return await waitForPlatformDeploymentReceiptForHost({ serverId, initial, context, events: result.events }, {
+                return await waitForPlatformDeploymentReceiptForHost({ serverId, initial, context, events: result.events,
+                    ...(result.statusIntervalMs === undefined ? {} : { statusIntervalMs: result.statusIntervalMs }) }, {
                     readReceipt: async signal => (await readReceiptMetadata(initial.environmentId, initial.deploymentId, { ...context, signal })).deployment,
                     readEnvironmentRevision: async () => (await readEnvironmentMetadata({ environmentId: initial.environmentId, context })).environment.revision,
+                    observeReceipt: async signal => {
+                        const observed = await contributedTarget.execute({ ...request, receipt: initial, context: { ...context, signal } }, {
+                            environment: environment.environment, link,
+                        });
+                        return 'pendingPlatformReceipt' in observed ? observed.pendingPlatformReceipt : observed;
+                    },
                 });
             } catch (error) {
                 return { ...projectDeploymentException(error, { signal: context.signal }), effectAttempted: true as const };

@@ -12,7 +12,7 @@ import { admitTeamCredentialSourceModelRowsV1 } from '@happier-dev/protocol/rpc/
 import { projectProviderBindingAuthorizationTicketReferenceV1 } from '@happier-dev/protocol/providers/grants/v1';
 import { readTeamCredentialSessionUseRequirementV1, TeamCredentialRequestPolicyV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { ProjectSourcesReadInputV1 } from '@happier-dev/protocol/projects/sources/projectSourceRefV1';
-import { resolveProjectSourceAccessInTx } from '@/app/projects/sources/projectSourceService';
+import { readProjectSourceCustodyInTx, resolveProjectSourceAccessInTx } from '@/app/projects/sources/projectSourceService';
 import { projectTeamCredentialProviderModels } from './providerModelProjection';
 import { type SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
 import { type TeamCredentialRouteV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -42,6 +42,8 @@ import {
     admitTeamCredentialBrokerPoolForBrokeredUseInTx,
     type TeamCredentialBrokerPlacementSelection,
 } from "./brokerPlacementResolver";
+import { resolveTeamMembershipContextsInTx } from "../memberships/effectiveMembership";
+import { readTeamCredentialDeliveryConfiguration } from "./resourceDeliveryRead";
 import {
     resolveTeamCredentialEntitlementForResourceInTx,
     resolveTeamCredentialEntitlementsForResourcesInTx,
@@ -1430,6 +1432,37 @@ function sessionCredentialResourceSelect() {
 
 type SessionCredentialResourceRow = Prisma.TeamCredentialResourceGetPayload<{ select: ReturnType<typeof sessionCredentialResourceSelect> }>;
 
+async function resolveAcceptedDeploymentBrokerEntitlementInTx(
+    tx: Tx,
+    input: Readonly<{ resource: SessionCredentialResourceRow; actorAccountId: string; environmentId: string }>,
+): Promise<Extract<TeamCredentialEntitlementDecision, { ok: true }> | null> {
+    const { resource } = input;
+    if (!resource.enabled || resource.custodianAccountId === input.actorAccountId) return null;
+    const delivery = readTeamCredentialDeliveryConfiguration(resource.disclosureCeiling);
+    if (!delivery.success || !delivery.data.policy.preferredAllowedModes.includes('brokered')) return null;
+    const [custodianMemberships, environment] = await Promise.all([
+        resolveTeamMembershipContextsInTx(tx, { where: { teamId: resource.teamId, accountId: resource.custodianAccountId } }),
+        tx.deploymentEnvironment.findUnique({
+            where: { id: input.environmentId },
+            select: { deletedAt: true, projectSourceId: true },
+        }),
+    ]);
+    if (!custodianMemberships.some(membership => membership.effective)) return null;
+    if (!environment || environment.deletedAt !== null) return null;
+    const custody = await readProjectSourceCustodyInTx(tx, environment.projectSourceId);
+    if (!custody || custody.owner.kind !== 'team' || custody.owner.teamId !== resource.teamId) return null;
+    return {
+        ok: true,
+        resourceId: resource.id,
+        resourceRevision: resource.revision,
+        matchedGrants: [],
+        deliveryPolicy: delivery.data.policy,
+        allowedRoutes: ['brokered'],
+        mayBroker: true,
+        mayReceiveDirect: false,
+    };
+}
+
 async function validateAdmittedSessionTeamCredentialResourceInTx(
     tx: Tx,
     input: Readonly<{
@@ -1441,6 +1474,8 @@ async function validateAdmittedSessionTeamCredentialResourceInTx(
         /** This operation's credential was qualified when the operation was
          * admitted; Team sign-in policy changes apply to new admissions only. */
         qualifiedAtAdmission?: true;
+        /** Active admitted deployment Environment verified by Home's signed execution owner. */
+        acceptedDeploymentEnvironmentId?: string;
         deliveryMode: TeamCredentialRouteV1;
         policy: SessionTeamCredentialPolicyContext;
         authentication: SessionAccessAuthentication;
@@ -1453,8 +1488,20 @@ async function validateAdmittedSessionTeamCredentialResourceInTx(
     // An unknown id and a resource this caller is not entitled to answer
     // alike, as the entitlement owner does, so no refusal reveals existence.
     if (!resource) return { ok: false, reason: "access_removed" };
-    const entitlement = await resolveTeamCredentialEntitlementForResourceInTx(tx, { resource, accountId: input.accountId });
-    return validateLoadedSessionTeamCredentialResourceInTx(tx, input, resource, entitlement);
+    let entitlement = await resolveTeamCredentialEntitlementForResourceInTx(tx, { resource, accountId: input.accountId });
+    let qualifiedAtAdmission = input.qualifiedAtAdmission;
+    if (!entitlement.ok && entitlement.reason === "access_removed"
+        && input.acceptedDeploymentEnvironmentId && input.deliveryMode === "brokered") {
+        const admitted = await resolveAcceptedDeploymentBrokerEntitlementInTx(tx, {
+            resource, actorAccountId: input.accountId, environmentId: input.acceptedDeploymentEnvironmentId,
+        });
+        if (admitted) {
+            entitlement = admitted;
+            qualifiedAtAdmission = true;
+        }
+    }
+    return validateLoadedSessionTeamCredentialResourceInTx(tx,
+        qualifiedAtAdmission ? { ...input, qualifiedAtAdmission } : input, resource, entitlement);
 }
 
 async function validateLoadedSessionTeamCredentialResourceInTx(
@@ -1589,6 +1636,8 @@ export async function validatePlannedSessionTeamCredentialResourceInTx(
         /** This operation's credential was qualified when the operation was
          * admitted; Team sign-in policy changes apply to new admissions only. */
         qualifiedAtAdmission?: true;
+        /** Active admitted deployment Environment verified by Home's signed execution owner. */
+        acceptedDeploymentEnvironmentId?: string;
         deliveryMode: TeamCredentialRouteV1;
         plannedSession: PlannedSessionTeamCredentialContext;
         authentication: SessionAccessAuthentication;
@@ -1602,6 +1651,7 @@ export async function validatePlannedSessionTeamCredentialResourceInTx(
         expectedBrokerMachineId: input.expectedBrokerMachineId,
         ...(input.brokerSelection ? { brokerSelection: input.brokerSelection } : {}),
         ...(input.qualifiedAtAdmission ? { qualifiedAtAdmission: true as const } : {}),
+        ...(input.acceptedDeploymentEnvironmentId ? { acceptedDeploymentEnvironmentId: input.acceptedDeploymentEnvironmentId } : {}),
         deliveryMode: input.deliveryMode,
         authentication: input.authentication,
         policy: {
@@ -1886,6 +1936,8 @@ export async function admitTeamCredentialOperationBindingInTx(
         /** This operation's credential was qualified when the operation was
          * admitted; Team sign-in policy changes apply to new admissions only. */
         qualifiedAtAdmission?: true;
+        /** Active admitted deployment Environment verified by Home's signed execution owner. */
+        acceptedDeploymentEnvironmentId?: string;
     }>,
     observedSession?: SessionCredentialOwnerRow,
 ): Promise<SessionTeamCredentialAdmissionResult> {
@@ -1898,6 +1950,7 @@ export async function admitTeamCredentialOperationBindingInTx(
             : {}),
         ...(input.brokerSelection ? { brokerSelection: input.brokerSelection } : {}),
         ...(input.qualifiedAtAdmission ? { qualifiedAtAdmission: true as const } : {}),
+        ...(input.acceptedDeploymentEnvironmentId ? { acceptedDeploymentEnvironmentId: input.acceptedDeploymentEnvironmentId } : {}),
     };
     if (input.consumer.kind === "session") {
         if (input.poolMemberResourceId !== undefined) {

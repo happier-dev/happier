@@ -209,9 +209,11 @@ export async function waitForPendingDeploymentForHost(request: Readonly<{
 export async function waitForPlatformDeploymentReceiptForHost(request: Readonly<{
     serverId: string; initial: Extract<DeploymentReceiptResultV1, { ok: true; deploymentId: string }>;
     context: ActionExecutorContext; events: StablePluginEventsBroker;
+    statusIntervalMs?: number;
 }>, host: Readonly<{
     readReceipt(signal: AbortSignal): Promise<DeploymentReceiptHeaderV1>;
     readEnvironmentRevision(): Promise<number>;
+    observeReceipt?(signal: AbortSignal): Promise<DeploymentReceiptResultV1 | ActionExecuteFailure>;
 }>) {
     const { context, initial, serverId } = request;
     const { environmentId, deploymentId } = initial;
@@ -265,8 +267,40 @@ export async function waitForPlatformDeploymentReceiptForHost(request: Readonly<
                 invalidated = createDeferred<void>();
             }
         };
+        const waitInterval = (ms: number, abortSignal: AbortSignal) => new Promise<void>((resolve, reject) => {
+            if (abortSignal.aborted) { reject(abortSignal.reason); return; }
+            const onAbort = () => { clearTimeout(timer); reject(abortSignal.reason); };
+            const timer = setTimeout(() => { abortSignal.removeEventListener('abort', onAbort); resolve(); }, ms);
+            abortSignal.addEventListener('abort', onAbort, { once: true });
+        });
+        const observe = host.observeReceipt && request.statusIntervalMs !== undefined
+            ? async () => {
+                const intervalMs = Math.max(1, request.statusIntervalMs!);
+                for (;;) {
+                    await waitInterval(intervalMs, signal);
+                    signal.throwIfAborted();
+                    try {
+                        const observed = await host.observeReceipt!(signal);
+                        if (observed.ok && 'deploymentRevision' in observed) {
+                            const completion = projectDeploymentReceiptCompletionV1(initial.state, {
+                                state: observed.state,
+                                settledAt: observed.state === 'succeeded' || observed.state === 'failed' || observed.state === 'cancelled'
+                                    ? new Date() : null,
+                                cancelRequestedAt: null,
+                            }, observed.deploymentRevision, Date.now());
+                            if (completion) return completion;
+                        }
+                    } catch (error) {
+                        if (signal.aborted) throw error;
+                    }
+                }
+            } : null;
         // A committed wake can settle the receipt even while a catch-up read is in flight.
-        const completion = await raceWithAbort(Promise.race([settled.promise, reconcile()]), context.signal);
+        const completion = await raceWithAbort(Promise.race([
+            settled.promise,
+            reconcile(),
+            ...(observe ? [observe()] : []),
+        ]), context.signal);
         catchUp.abort();
         const terminal = { ...initial, deploymentRevision: completion.revision, state: completion.state };
         // Refresh the Environment revision when available. The Receipt already settled independently.

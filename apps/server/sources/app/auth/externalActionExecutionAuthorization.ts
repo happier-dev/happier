@@ -1631,7 +1631,7 @@ export type VerifiedExternalActionExecutionRequest = Readonly<{
         /** Readiness consumes controller availability and secret-scope coverage. */
         readinessFacts?: true }> }>;
     quotaBrokerAdmission?: Readonly<{ resourceId: string; machineId: string }>;
-    actionBrokerAdmission?: NonNullable<ReturnType<typeof readActionBrokerHttpPurpose>> & Readonly<{ rootActionId: string; machineId: string; admittedReviewedChildActionId?: string }>;
+    actionBrokerAdmission?: NonNullable<ReturnType<typeof readActionBrokerHttpPurpose>> & Readonly<{ rootActionId: string; machineId: string; admittedReviewedChildActionId?: string; acceptedDeploymentEnvironmentId?: string }>;
     /** Exact signed requester Action; Team admission decides declaration and source before disclosure. */
     actionMaterialAdmission?: NonNullable<ReturnType<typeof readActionMaterialHttpPurpose>> & Readonly<{ rootActionId: string; machineId: string; admittedReviewedChildActionId?: string }>;
     /** Exact Environment selected by an admitted finite registry update check. */
@@ -2783,7 +2783,33 @@ async function verifyCommon(
     const declaredPreparationRead = childPurpose.deploymentReferenceRead === null
         ? readDeclaredDeploymentPreparationHttpRead(binding, effectActionId.data, proof,
             actionId => isAccountActionHttpOperation(actionId, proof)) : null;
+    const observingRead = binding.actionId === DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1
+        && binding.environmentId !== undefined && binding.deploymentObservationReceiptId !== undefined
+        && (effectActionId.data === binding.actionId
+            || effectActionId.data === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1
+            || effectActionId.data === DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1)
+        && proof.method.toUpperCase() === 'GET' && proof.body === undefined
+        ? isAccountActionHttpOperation('deployments.environments.get', proof)
+            ? (() => {
+                const read = DeploymentEnvironmentGetInputV1Schema.safeParse(proof.routeInput);
+                return read.success && read.data.serverId === binding.serverIdentityId
+                    && read.data.environmentId === binding.environmentId
+                    ? { actionId: DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, environmentId: read.data.environmentId } as const : null;
+            })()
+            : isAccountActionHttpOperation('deployments.receipts.get', proof)
+                ? (() => {
+                    const read = DeploymentActionInputSchemasV1['deployments.receipts.get'].safeParse(proof.routeInput);
+                    return read.success && read.data.serverId === binding.serverIdentityId
+                        && read.data.environmentId === binding.environmentId
+                        && read.data.deploymentId === binding.deploymentObservationReceiptId
+                        ? { actionId: DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, environmentId: read.data.environmentId,
+                            deploymentId: read.data.deploymentId } as const : null;
+                })()
+                : null
+        : null;
     const acceptedDeployment = (deploymentContinuation
+        || observingRead !== null
+        || binding.actionId === DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1 && actionBrokerAdmission !== undefined
         || deploymentOperationForRootActionV1(binding.actionId, binding.deploymentPreparationAdmission) !== undefined)
         && verifyBoundMachineKey()
         && await readAcceptedDeploymentReceiptInTx(db, binding, deploymentContinuation, {
@@ -2791,16 +2817,17 @@ async function verifyCommon(
             ...(stopMaterialRevision !== undefined && platformMaterial?.slot.kind === 'connected_service_purpose'
                 ? { revision: stopMaterialRevision, state: 'outcome_unknown', operation: 'deploy',
                     targetLink: { sourceKind: 'plugin', pluginId: platformMaterial.slot.purpose.consumer.pluginId } }
-                : platformMaterial ? { cancelRequestedAt: null, state: { in: deploymentInProgressStates() } }
+                : platformMaterial || actionBrokerAdmission ? { cancelRequestedAt: null, state: { in: deploymentInProgressStates() } }
                 : declaredPreparationRead || domainPurpose?.kind === 'domain-content-read'
                     || childPurpose.deploymentWorkspaceRead || childPurpose.deploymentReferenceRead
-                    || !deploymentContinuation && isDeclaredReadActionId(effectActionId.data)
+                    || !deploymentContinuation && !observingRead && isDeclaredReadActionId(effectActionId.data)
                     ? { state: { in: deploymentInProgressStates() } } : {}),
             // Prove the original job is active without constraining a pinned
             // source read to the destination Environment or current receipt.
         });
-    const acceptedPreparationRead = declaredPreparationRead
-        ? await readDeploymentPreparationHttpReadPurpose(db, binding, declaredPreparationRead, acceptedDeployment || undefined) : null;
+    const acceptedPreparationRead = observingRead
+        ?? (declaredPreparationRead
+            ? await readDeploymentPreparationHttpReadPurpose(db, binding, declaredPreparationRead, acceptedDeployment || undefined) : null);
     const signedChildPurpose = { ...childPurpose, preparationRead: acceptedPreparationRead, requesterOperationRead,
         deploymentReadArtifactIds };
     if (isDeploymentMembershipActionIdV1(binding.actionId, binding.deploymentPreparationAdmission)
@@ -2873,7 +2900,8 @@ async function verifyCommon(
             ...(domainPurpose ? { deploymentDomainPurpose: domainPurpose } : {}),
             ...(targetRetentionPurpose ? { deploymentTargetRetentionAdmission: targetRetentionPurpose } : {}),
             ...(actionMaterialAdmission ? { actionMaterialAdmission } : {}),
-            ...(actionBrokerAdmission ? { actionBrokerAdmission } : {}),
+            ...(actionBrokerAdmission ? { actionBrokerAdmission: { ...actionBrokerAdmission,
+                acceptedDeploymentEnvironmentId: acceptedDeployment.environmentId } } : {}),
             ...(proof.reviewedChild ? { reviewedChildAdmission: proof.reviewedChild } : {}),
             ...(signedChildPurpose.rolloutRecoveryScope ? { rolloutRecoveryScope: signedChildPurpose.rolloutRecoveryScope } : {}) } : refuse('principal');
     }

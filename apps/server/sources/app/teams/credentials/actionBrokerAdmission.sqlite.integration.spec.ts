@@ -76,4 +76,88 @@ describe('finite Team Action single-use Home admission', () => {
         expect(await admitTeamCredentialActionBrokerRequest(admitInput)).toEqual({ ok: false, reasonCode: 'operation_not_current' });
         expect(await openTeamCredentialActionBroker({ ...openInput, grantId: crypto.randomUUID() })).toMatchObject({ ok: false });
     });
+
+    it('admits brokered Team credential open for an already-admitted active deployment after requester Team withdrawal while refusing new opens and cross-Team resources', async () => {
+        const shared = await createTeamDirectActionMaterialFixture({ deliveryMode: 'brokered' });
+        if (!shared.broker) throw new Error('Missing fixture broker');
+        const broker = shared.broker;
+        const keys = nacl.sign.keyPair();
+        const signingKey = { keyId: 'test-home', secretKey: keys.secretKey };
+        const readCurrentPresence = async () => {
+            const presence = async (accountId: string, machineId: string) => await getMachineDaemonPresenceInventory({
+                accountId, machineIds: [machineId], io: { in: () => ({ fetchSockets: async () => [
+                    { data: { clientType: 'machine-scoped', userId: accountId, machineId } },
+                ] }) },
+            });
+            return { initiatorPresence: await presence(shared.recipient.id, shared.machine.id),
+                brokerPresence: await presence(shared.custodian.id, broker.id) };
+        };
+        const teamSource = await db.projectSource.create({ data: {
+            name: 'Team deploy source',
+            owner: { kind: 'team', teamId: shared.team.id },
+            createdByAccountId: shared.custodian.id,
+            audience: [],
+            attachments: [],
+        } });
+        const createEnvArtifact = async (accountId: string) => {
+            const id = crypto.randomUUID();
+            await db.artifact.create({ data: { id, accountId, header: new Uint8Array([1]), body: new Uint8Array([1]),
+                dataEncryptionKey: new Uint8Array([1]) } });
+            return id;
+        };
+        const teamEnv = await db.deploymentEnvironment.create({ data: {
+            projectSourceId: teamSource.id,
+            createdByAccountId: shared.recipient.id,
+            controllerMachineId: shared.machine.id,
+            protection: 'nonProduction',
+            purpose: 'standard',
+            deployerMode: 'managers',
+            contentArtifactId: await createEnvArtifact(shared.recipient.id),
+            contentHeaderVersion: 1,
+            contentBodyVersion: 1,
+        } });
+        const otherTeam = await db.team.create({ data: { name: 'Other team' } });
+        const otherSource = await db.projectSource.create({ data: {
+            name: 'Other team source',
+            owner: { kind: 'team', teamId: otherTeam.id },
+            createdByAccountId: shared.custodian.id,
+            audience: [],
+            attachments: [],
+        } });
+        const otherEnv = await db.deploymentEnvironment.create({ data: {
+            projectSourceId: otherSource.id,
+            createdByAccountId: shared.custodian.id,
+            controllerMachineId: shared.machine.id,
+            protection: 'nonProduction',
+            purpose: 'standard',
+            deployerMode: 'managers',
+            contentArtifactId: await createEnvArtifact(shared.custodian.id),
+            contentHeaderVersion: 1,
+            contentBodyVersion: 1,
+        } });
+        // Remove the recipient from the Team after deployment admission.
+        await db.teamMembership.deleteMany({ where: { teamId: shared.team.id, accountId: shared.recipient.id } });
+        const baseOpen = { actorAccountId: shared.recipient.id, rootActionId: shared.consumer.actionId,
+            initiatorInstallation: { accountId: shared.recipient.id, installationId: shared.input.actionAdmission.installationId },
+            authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user', authTokenAuthenticationEvidence: [] }),
+            request: { v: 3 as const, resourceId: shared.resource.id, initiatorMachineId: shared.machine.id,
+                consumer: shared.consumer, inputDigest: computeActionInputApprovalDigestV1(shared.consumer.actionId, {}) },
+            readCurrentPresence, nowMs: Date.now(), signingKey };
+        // Ordinary new open without an active admitted deployment is refused.
+        expect(await openTeamCredentialActionBroker({ ...baseOpen, grantId: crypto.randomUUID() }))
+            .toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
+        // Cross-Team admitted deployment cannot borrow this Team's credential.
+        expect(await openTeamCredentialActionBroker({ ...baseOpen, grantId: crypto.randomUUID(),
+            acceptedDeploymentEnvironmentId: otherEnv.id }))
+            .toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
+        // Same-Team active admitted deployment can finish using the brokered Team credential.
+        const admitted = await openTeamCredentialActionBroker({ ...baseOpen, grantId: crypto.randomUUID(),
+            acceptedDeploymentEnvironmentId: teamEnv.id });
+        expect(admitted).toMatchObject({ ok: true });
+        // Disabling the resource itself still stops further broker opens.
+        await db.teamCredentialResource.update({ where: { id: shared.resource.id }, data: { enabled: false } });
+        expect(await openTeamCredentialActionBroker({ ...baseOpen, grantId: crypto.randomUUID(),
+            acceptedDeploymentEnvironmentId: teamEnv.id }))
+            .toMatchObject({ ok: false });
+    });
 });

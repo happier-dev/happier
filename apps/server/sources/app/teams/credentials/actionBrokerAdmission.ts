@@ -34,6 +34,8 @@ export type TeamCredentialActionBrokerOpenInput = Readonly<{
     initiatorInstallation: Readonly<{ accountId: string; installationId: string }>;
     rootActionId: string;
     admittedReviewedChildActionId?: string;
+    /** Active admitted deployment Environment verified by Home's signed execution owner. */
+    acceptedDeploymentEnvironmentId?: string;
     authentication: SessionAccessAuthentication;
     request: ProviderBrokerActionOpenRequestV3;
     readCurrentPresence(input: Readonly<{ initiatorAccountId: string; initiatorMachineId: string;
@@ -115,6 +117,7 @@ export async function openTeamCredentialActionBroker(input: TeamCredentialAction
             consumer: { kind: 'action_operation', resourceId: request.resourceId }, accountId: input.actorAccountId,
             slot: { kind: 'connected_service_purpose', purpose: request.consumer.purpose },
             deliveryMode: 'brokered', authentication: input.authentication,
+            ...(input.acceptedDeploymentEnvironmentId ? { acceptedDeploymentEnvironmentId: input.acceptedDeploymentEnvironmentId } : {}),
         });
         if (!admitted.ok) return { ok: false as const, reasonCode: brokerFailureForBindingRejection(admitted.reason),
             refusalReason: admitted.reason };

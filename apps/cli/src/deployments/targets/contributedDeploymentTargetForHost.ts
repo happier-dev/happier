@@ -174,6 +174,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             activeDeploymentId: string | undefined;
             targetTitle: PluginLocalizedStringV2;
             pendingReceiptEvents?: StablePluginEventsBroker;
+            statusIntervalMs?: number;
             admit(input: unknown, phase: 'preparation' | 'execution', receipt?: DeploymentReceiptDetailV1): Promise<void>;
         }>) => Promise<T>, absent?: () => T): Promise<T> {
         if (!host.acquirePluginRuntimeRegistryLease) return refuse('unsupported_action');
@@ -241,6 +242,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 generatedDomains: descriptor.generatedDomains === true,
                 gitSource: descriptor.gitSource, gitProviders: descriptor.sources?.gitIntegration,
                 pendingReceiptEvents: descriptor.statusIntervalMs === undefined ? undefined : lease.registry.stableEventsBroker,
+                statusIntervalMs: descriptor.statusIntervalMs,
             });
         } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.contributed_target.cleanup'); }
     }
@@ -581,6 +583,8 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                                 context.signal?.throwIfAborted();
                                 const authored = isPluginErrorData(result.details) ? result.details : undefined;
                                 if (receipt.deployment.operation !== 'deploy' || !deploymentInProgressStates().includes(receipt.deployment.state)
+                                    || result.effectAttempted === false
+                                    || result.failureCause?.phase?.startsWith('deployment.target.admission')
                                     || canRetryDeploymentReceiptObservationOnWake({ code: result.errorCode,
                                         details: authored && 'details' in authored ? authored.details : undefined,
                                         retryable: authored?.retryable, httpStatus: result.failureCause?.httpStatus })) return result;
@@ -726,6 +730,15 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 content = captureControllerBuildLog(content, buildOutput);
                 effectContent = content;
                 if (!result.ok) {
+                    if (role === 'observe') {
+                        request.context.signal?.throwIfAborted();
+                        const authored = isPluginErrorData(result.details) ? result.details : undefined;
+                        if (result.effectAttempted === false
+                            || result.failureCause?.phase?.startsWith('deployment.target.admission')
+                            || canRetryDeploymentReceiptObservationOnWake({ code: result.errorCode,
+                                details: authored && 'details' in authored ? authored.details : undefined,
+                                retryable: authored?.retryable, httpStatus: result.failureCause?.httpStatus })) return result;
+                    }
                     const httpStatus = result.failureCause?.httpStatus;
                     const vendorClientRefusal = typeof httpStatus === 'number' && httpStatus >= 400 && httpStatus < 500;
                     const unknown = isActionOutcomeUnknownErrorCodeV1(result.errorCode)
@@ -771,7 +784,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 if (request.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 && scope.pendingReceiptEvents && written.ok
                     && deploymentInProgressStates().includes(written.state)
                     && request.context.operationAcceptance?.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1) {
-                    return { pendingPlatformReceipt: written, events: scope.pendingReceiptEvents };
+                    return { pendingPlatformReceipt: written, events: scope.pendingReceiptEvents, statusIntervalMs: scope.statusIntervalMs };
                 }
                 return written;
             });

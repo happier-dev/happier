@@ -165,6 +165,40 @@ describe('deployment receipt Events through canonical admission', () => {
         }
     });
 
+    it('settles an accepted Deploy via its own observeReceipt fallback when no external observer wake arrives', async () => {
+        const events = createStablePluginEventsBroker();
+        const controller = new AbortController();
+        const header = createDeploymentReceiptHeaderV1({ state: 'running', revision: 1 });
+        const serverId = 'home';
+        const environmentId = header.environmentId;
+        const deploymentId = header.id;
+        let currentState: 'running' | 'succeeded' = 'running';
+        let observeCalls = 0;
+        const result = waitForPlatformDeploymentReceiptForHost({ serverId, events, statusIntervalMs: 10, context: {
+            signal: controller.signal, operationAcceptance: { operationId: header.actionOperationId, accept() {} },
+        }, initial: { ok: true, environmentId, deploymentId, revision: 1, deploymentRevision: 1, state: 'running' } }, {
+            readReceipt: async () => createDeploymentReceiptHeaderV1({ ...header, state: currentState, revision: currentState === 'succeeded' ? 2 : 1,
+                ...(currentState === 'succeeded' ? { settledAtMs: 20 } : { settledAtMs: undefined }) }),
+            readEnvironmentRevision: async () => 3,
+            observeReceipt: async () => {
+                observeCalls += 1;
+                if (observeCalls >= 2) {
+                    currentState = 'succeeded';
+                    return { ok: true, environmentId, revision: 2, deploymentId, deploymentRevision: 2, state: 'succeeded' };
+                }
+                return { ok: true, environmentId, revision: 1, deploymentId, deploymentRevision: 1, state: 'running' };
+            },
+        });
+        try {
+            await expect(result).resolves.toMatchObject({
+                ok: true, environmentId, deploymentId, deploymentRevision: 2, revision: 3, state: 'succeeded',
+            });
+            expect(observeCalls).toBe(2);
+        } finally {
+            controller.abort();
+        }
+    });
+
     it('publishes recovered unknown and a later failed observation at their committed times for After Deploy', async () => {
         const f = fixture(['deployment-outcome-unknown'], 10, true);
         const controller = { machineId: 'controller', installationId: 'installation' };

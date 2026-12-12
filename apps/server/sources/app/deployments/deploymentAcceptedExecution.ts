@@ -138,8 +138,9 @@ export async function readAcceptedDeploymentReceiptInTx(tx: Tx, binding: Accepte
     const stopping = binding.actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1;
     const receiptControl = observing || stopping;
     const selectedReceipt = observing ? binding.deploymentObservationReceiptId : binding.deploymentStopReceipt?.deploymentId;
-    if (!operation && !receiptControl || receiptControl && (!continuation
-        || selectedReceipt !== continuation.deploymentId)) return null;
+    if (!operation && !receiptControl
+        || stopping && (!continuation || selectedReceipt !== continuation.deploymentId)
+        || observing && (!selectedReceipt || !binding.environmentId || continuation && selectedReceipt !== continuation.deploymentId)) return null;
     const observedState = continuation?.observedSettlementState;
     const originalRequest = continuation?.recoveryContentArtifactId
         ? { operation: 'rollback', acceptedRequestEnvelopeDigest: binding.requestEnvelopeDigest, contentArtifactId: continuation.recoveryContentArtifactId }
@@ -155,7 +156,9 @@ export async function readAcceptedDeploymentReceiptInTx(tx: Tx, binding: Accepte
     if (receiptControl && workflowRun && !await tx.automationRun.findFirst({ where: workflowRun, select: { id: true } })) return null;
     return await tx.deployment.findFirst({ where: { AND: [constraints, {
         ...(continuation ? { id: continuation.deploymentId, environmentId: continuation.environmentId,
-            actionOperationId: continuation.actionOperationId } : binding.environmentId ? { environmentId: binding.environmentId } : {}),
+            actionOperationId: continuation.actionOperationId }
+            : observing ? { id: selectedReceipt, environmentId: binding.environmentId }
+            : binding.environmentId ? { environmentId: binding.environmentId } : {}),
         // A fresh signed root can release its requester's interrupted slot on
         // the captured controller, without borrowing the old execution root.
         // Overlapping observers: the slower one reaches the transition owner's same-state replay, never another outcome.

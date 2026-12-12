@@ -2482,18 +2482,23 @@ describe('deployment children retain their controller Action authority', () => {
             expect(await verifyInventory()).toBeNull();
         });
 
-    it('admits controller-signed saved-reference metadata and inventory during a two-Machine Deploy review', async () => {
-        // DB-MOVE cutover (COR3B-DATA-1115): Environment A references B's export.
-        // The Deploy review renders A's runtime bindings before Home accepts a
-        // receipt; the signed root and its reviewed child are the admission.
-        const f = await fixture('account', 'account', { readableEnvironment: true });
+    it.each([DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_DRIFT_READ_ACTION_ID_V1] as const)('admits signed saved-reference metadata and inventory under %s', async rootActionId => {
+        const drift = rootActionId === DEPLOYMENT_DRIFT_READ_ACTION_ID_V1;
+        const f = await fixture(drift ? 'team' : 'account', 'account', {
+            readableEnvironment: true, separateControllerCustodian: drift,
+        });
         const reference = await db.deploymentEnvironment.create({ data: {
             projectSourceId: f.environment.projectSourceId, createdByAccountId: f.account.id,
             protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: f.controller.id,
             ...await f.content('deployment-environment.v1'),
         } });
         const foreign = await fixture('account', 'account', { readableEnvironment: true });
-        await db.deployment.delete({ where: { id: f.receipt.id } });
+        if (drift) {
+            await db.deployment.update({ where: { id: f.receipt.id }, data: { state: 'succeeded' } });
+            await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { activeDeploymentId: f.receipt.id } });
+        } else {
+            await db.deployment.delete({ where: { id: f.receipt.id } });
+        }
         const runtimeLink = await db.deploymentTargetLink.create({ data: {
             environmentId: reference.id, createdByAccountId: f.account.id, role: 'runtime',
             sourceKind: 'host', hostTargetId: 'own-server', targetKind: 'ownServer', state: 'configured',
@@ -2504,14 +2509,24 @@ describe('deployment children retain their controller Action authority', () => {
         await db.deploymentTargetLinkMachine.create({ data: { targetLinkId: f.link.id,
             machineId: f.controller.id, installationId: f.controller.installationId, position: 1, state: 'active' } });
         const target = f.authorization.binding.target;
-        const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: f.authorization,
+        const input = drift ? { serverId, environmentId: f.environment.id, deploymentId: f.receipt.id,
+            targetLinkId: f.link.id, machineId: f.controller.id, installationId: f.controller.installationId,
+            expectedRevision: f.environmentRevision, projection: 'referenceFacts' as const } : f.input;
+        const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input };
+        const root = drift ? await auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId,
+            accountId: f.account.id, authentication: { kind: 'account', tokenEpoch: f.account.tokenEpoch },
+            actionId: rootActionId, machineId: f.controller.id, requestId: envelope.requestId, target,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            deploymentReadAdmission: projectDeploymentReadAdmissionV1(rootActionId, input) }, { input }) : f.authorization;
+        if (drift) expect(root.binding.custodianAccountId).not.toBe(f.account.id);
+        const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: root,
             serverId, serverIdentityId: serverId, serverHttpBaseUrl: 'http://home.test', target,
             installationId: f.controller.installationId, privateKey: f.controller.keys.secretKey, rootAdmitted: true });
         if (!authorization) throw new Error('Expected admitted root HTTP projection');
         const action = 'deployments.environments.get';
         await withAuthenticatedTestApp(app => { registerDeploymentRoutes(app); artifactsRoutes(app); machinesRoutes(app); registerAccountEncryptionRoutes(app); }, async app => {
             const readReference = (environment: { id: string; contentArtifactId: string | null }) => invokeHostReviewedChildV1({
-                parent: { actionId: 'deployments.deploy', input: f.input },
+                parent: { actionId: rootActionId, input },
                 context: { runtimeAccountId: f.account.id, externalActionTarget: target,
                     externalActionExecutionAuthorization: authorization, surface: 'cli' },
                 child: { action, role: 'deployment.reference', input: { serverId, environmentId: environment.id } },
@@ -2529,10 +2544,10 @@ describe('deployment children retain their controller Action authority', () => {
                     return responses;
                 } });
             const own = await readReference(reference);
-            if (!Array.isArray(own)) throw new Error('Expected reference read results');
-            expect(own.map(response => response.statusCode)).toEqual([200, 200]);
+            if (!Array.isArray(own)) throw new Error(`Expected reference read results: ${JSON.stringify(own)}`);
+            expect(own.map(response => response.statusCode), own.map(response => response.body).join('\n')).toEqual([200, 200]);
             const inventory = await invokeHostReviewedChildV1({
-                parent: { actionId: 'deployments.deploy', input: f.input },
+                parent: { actionId: rootActionId, input },
                 context: { runtimeAccountId: f.account.id, externalActionTarget: target,
                     externalActionExecutionAuthorization: authorization, surface: 'cli' },
                 child: { action, role: 'deployment.reference', input: { serverId, environmentId: reference.id } },
@@ -2552,6 +2567,22 @@ describe('deployment children retain their controller Action authority', () => {
                         expect(headers[EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER]).toBeUndefined();
                         return app.inject({ method: 'GET', url: path, headers: { ...currentAccountStoredContentCompatibilityHeaders, ...headers } });
                     };
+                    if (drift) {
+                        const effectActionId = RPC_METHODS.MACHINES_SERVICE_LIST;
+                        const method = `${f.member.id}:${effectActionId}`;
+                        const requestId = crypto.randomUUID();
+                        const params = { serverId, machineId: f.member.id, environmentId: reference.id };
+                        const reviewedChild = { actionId: action, role: 'deployment.reference', environmentId: reference.id,
+                            inputDigest: computeActionInputApprovalDigestV1(action, { serverId, environmentId: reference.id }) };
+                        const forwarded = await verifyExternalActionMachineRpcExecution({ v: 1, authorization: root,
+                            effectActionId, target, installationId: f.controller.installationId, reviewedChild,
+                            machineSignature: signExternalActionMachineRpcRequestV1({ authorizationToken: root.token,
+                                effectActionId, target, installationId: f.controller.installationId, reviewedChild,
+                                method, requestId, params, event: SOCKET_RPC_EVENTS.CALL, privateKey: f.controller.keys.secretKey }),
+                        }, { method, requestId, params });
+                        expect(forwarded).toMatchObject({ binding: { accountId: f.account.id },
+                            deploymentReferenceServiceList: { machineId: f.member.id, installationId: f.member.installationId } });
+                    }
                     return Promise.all([getMachine(f.member.id, RPC_METHODS.MACHINES_SERVICE_LIST),
                         getMachine(f.controller.id, RPC_METHODS.MACHINES_SERVICE_LIST),
                         getMachine(f.member.id, RPC_METHODS.MACHINES_SERVICE_DETAIL)]);
@@ -2566,7 +2597,7 @@ describe('deployment children retain their controller Action authority', () => {
             const refused = await readReference(foreign.environment);
             if (!Array.isArray(refused)) throw new Error('Expected reference read results');
             for (const response of refused) {
-                expect([403, 404], response.body).toContain(response.statusCode);
+                expect(drift ? [401, 403, 404] : [403, 404], response.body).toContain(response.statusCode);
                 expect(response.json()).not.toHaveProperty('environment');
                 expect(response.json()).not.toHaveProperty('artifact');
             }
@@ -8731,8 +8762,10 @@ describe('deployment children retain their controller Action authority', () => {
 
     async function checkHostedCollectorAssignment(contentMode: 'plain' | 'e2ee',
         targetKind: 'vercel' | 'cloudflare-workers' | 'cloudflare-pages') {
+        const accountSeed = { vercel: 51, 'cloudflare-workers': 52, 'cloudflare-pages': 53 }[targetKind];
+        const currentArtifactAccount = contentMode === 'e2ee' ? await createRotatedE2eeAccount({ seed: accountSeed }) : undefined;
         const f = await fixture(contentMode === 'plain' && targetKind === 'vercel' ? 'team' : 'account',
-            'account', { contentMode, readableEnvironment: true, platformTarget: 'vercel' });
+            'account', { contentMode, readableEnvironment: true, platformTarget: 'vercel', currentArtifactAccount });
         const actionId = 'deployments.environments.telemetry.set';
         const effectActionId = 'deployments.bindings.set';
         const target = { kind: 'machine' as const, machineId: f.controller.id };
@@ -8845,7 +8878,7 @@ describe('deployment children retain their controller Action authority', () => {
                 let receiver: Awaited<ReturnType<typeof startTelemetryCollector>> | undefined;
                 try {
                     for (const migration of captureMigrations) await migration.up(database.db);
-                    const runtime = createCaptureRuntime({ database: database.db, publish: () => {},
+                    const runtime = await createCaptureRuntime({ database: database.db, publish: () => {},
                         normalizeStatement: () => { throw new Error('No SQL in fixture'); } });
                     const assignedPath = `/v1/deployments/machines/${selected}/telemetry-assignments`;
                     let notify: (() => Promise<void>) | undefined;
@@ -8877,6 +8910,8 @@ describe('deployment children retain their controller Action authority', () => {
                     expect(await preflight(exporterBearer)).toBe(401);
                     const allocated = await submit(first, { ...first.body, telemetrySyncAcknowledgement: acknowledgement });
                     expect(allocated.statusCode).toBe(200);
+                    // Deliver this Home write's Machine push through the collector's subscription boundary.
+                    await notify?.();
                     expect(await preflight(exporterBearer)).toBe(200);
                     expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environment.id } }))
                         .toMatchObject({ telemetryTokenHash: null });
@@ -8886,6 +8921,7 @@ describe('deployment children retain their controller Action authority', () => {
                     const newBearer = 'synthetic-rotated-workers-bearer';
                     const rotatedDigest = { ...acknowledgement, telemetryTokenHash: createHash('sha256').update(newBearer).digest('hex') };
                     expect((await submit(rotated, { ...rotated.body, telemetrySyncAcknowledgement: rotatedDigest })).statusCode).toBe(200);
+                    await notify?.();
                     expect(await preflight(newBearer)).toBe(200);
                     expect(await preflight(exporterBearer)).toBe(200);
                     expect((await activate(rotated, acknowledgement)).statusCode).toBe(409);
@@ -8896,7 +8932,8 @@ describe('deployment children retain their controller Action authority', () => {
                     expect(await preflight(exporterBearer)).toBe(401);
 
                     // Keep the shared collector listening for a second Environment after Clear.
-                    const neighbor = await fixture('account', 'account', { contentMode });
+                    const neighbor = await fixture('account', 'account', { contentMode,
+                        ...(contentMode === 'e2ee' ? { currentArtifactAccount: await createRotatedE2eeAccount({ seed: 54 }) } : {}) });
                     await db.deploymentEnvironment.update({ where: { id: neighbor.environment.id }, data: { telemetryMachineId: selected } });
                     const clear = await preparedWrite(f.environmentRevision + 2, f.link.revision + 2, { collector: null });
                     expect((await submit(clear)).statusCode).toBe(200);
@@ -11729,6 +11766,52 @@ describe('deployment children retain their controller Action authority', () => {
         expect(await db.deployment.count({ where: { environmentId: f.environment.id } })).toBe(1);
     });
 
+    it('admits only the exact copied template source for the initiating requester', async () => {
+        const f = await fixture('team', 'account', { templateRoot: true, readableEnvironment: true, separateControllerCustodian: true });
+        const foreign = await fixture();
+        const original = await db.deploymentEnvironment.create({ data: { ...f.environment, id: crypto.randomUUID(),
+            runtimeTargetLinkId: null, ...await f.content('deployment-environment.v1') } });
+        const { deploy: _deploy, ...templateInput } = f.templateInput;
+        const mint = (environmentId: string, expectedRevision: number) => {
+            const input = { ...templateInput, destination: { kind: 'copiedDefinition', services: ['db'],
+                source: { environmentId, expectedRevision } } };
+            const envelope = { ...f.originalActionEnvelope, requestId: crypto.randomUUID(), input };
+            return auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId,
+                accountId: f.account.id, authentication: { kind: 'account', tokenEpoch: f.account.tokenEpoch },
+                actionId: 'deployments.templates.instantiate', machineId: f.controller.id, target: envelope.target, requestId: envelope.requestId,
+                deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1('deployments.templates.instantiate', input),
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) }, { input });
+        };
+        const authorization = await mint(original.id, original.revision);
+        expect(authorization.binding.deploymentPreparationAdmission).toMatchObject({ copyFrom: {
+            environmentId: original.id, expectedRevision: original.revision } });
+        expect(authorization.binding.deploymentReviewedChildPlan).toBeUndefined();
+        expect(authorization.binding.custodianAccountId).not.toBe(f.account.id);
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const getEnvironment = (environmentId: string, effectActionId = 'deployments.environments.get') => {
+                const path = `/v1/deployments/environments/${environmentId}?serverId=${encodeURIComponent(serverId)}`;
+                return app.inject({ method: 'GET', url: path, headers: {
+                    ...currentAccountStoredContentCompatibilityHeaders,
+                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(authorization.binding.target),
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                        authorizationToken: authorization.token, effectActionId, target: authorization.binding.target,
+                        installationId: f.controller.installationId, requestId: authorization.binding.requestId,
+                        method: 'GET', path, privateKey: f.controller.keys.secretKey }),
+                } });
+            };
+            for (const id of [original.id, f.environment.id]) {
+                const response = await getEnvironment(id);
+                expect(response.statusCode, response.body).toBe(200);
+            }
+            expect((await getEnvironment(foreign.environment.id)).statusCode).toBe(401);
+            expect((await getEnvironment(original.id, 'deployments.bindings.set')).statusCode).toBe(401);
+        }, { authentication: 'real' });
+        await expect(mint(original.id, original.revision + 1)).rejects.toThrow();
+        await expect(mint(foreign.environment.id, foreign.environmentRevision)).rejects.toThrow();
+    });
+
     it.each([
         ['plain', 'confirm'], ['e2ee', 'confirm'], ['plain', 'recover'], ['e2ee', 'recover'],
     ] as const)('spends configured backup admission / standalone restore admission: persists only admitted restore content on its serving generation without changing lifecycle (%s/%s)', async (contentMode, restoreMode) => {
@@ -12827,6 +12910,61 @@ describe('deployment children retain their controller Action authority', () => {
             expect(DeploymentReceiptResultV1Schema.parse(replay.json())).toMatchObject({ ok: true, state: 'failed' });
             // Any other transition after settlement is still not admitted.
             expect((await settle(f.controller, f.receipt, 'running')).statusCode).toBe(401);
+        }, { authentication: 'real' });
+    });
+
+    it('lets an already-minted observer root finish reading and settling an active Team receipt after requester Team withdrawal', async () => {
+        const f = await fixture('team', 'account', { contentMode: 'plain' });
+        const actionId = 'deployments.receipts.observe' as const;
+        const target = { kind: 'machine' as const, machineId: f.controller.id };
+        const input = { serverId, environmentId: f.environment.id, deploymentId: f.receipt.id };
+        const requestId = crypto.randomUUID();
+        const authentication = { kind: 'account' as const, tokenEpoch: f.account.tokenEpoch };
+        const envelope = { v: 1 as const, requestId, target, input };
+        const authorization = await auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId,
+            accountId: f.account.id, authentication, actionId, machineId: f.controller.id, target, requestId,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) }, { input });
+        // Remove the requester from the Team after the observer root was admitted.
+        await db.teamMembership.delete({ where: { teamId_accountId: { teamId: f.team!.id, accountId: f.account.id } } });
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const read = (readActionId: 'deployments.environments.get' | 'deployments.receipts.get',
+                readInput: Record<string, unknown>, effectActionId: string = actionId) => {
+                const spec = getActionSpec(readActionId);
+                if (!spec.serverTransport) throw new Error('Expected canonical transport');
+                const readPath = bindHomeDomainHttpRequestV1({ transport: spec.serverTransport,
+                    inputSchema: spec.inputSchema, input: readInput }).path;
+                return app.inject({ method: 'GET', url: readPath, headers: {
+                    ...currentAccountStoredContentCompatibilityHeaders,
+                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: authorization.token,
+                        effectActionId, target, installationId: f.controller.installationId, requestId,
+                        method: 'GET', path: readPath, privateKey: f.controller.keys.secretKey }),
+                } });
+            };
+            // While the receipt is still active, the already-admitted observer root can read Environment and Receipt without re-checking live Team membership.
+            const envRead = await read('deployments.environments.get', { serverId, environmentId: f.environment.id });
+            expect(envRead.statusCode, envRead.body).toBe(200);
+            expect(envRead.json()).toMatchObject({ ok: true, environment: { id: f.environment.id } });
+            const receiptRead = await read('deployments.receipts.get', { serverId, environmentId: f.environment.id, deploymentId: f.receipt.id });
+            expect(receiptRead.statusCode, receiptRead.body).toBe(200);
+            expect(receiptRead.json()).toMatchObject({ ok: true, deployment: { id: f.receipt.id, state: f.receipt.state } });
+            // Settling the receipt succeeds, and once settled the observer root can no longer read the Environment after Team withdrawal.
+            const settleBody = signedStage(f, f.controller, 'failed', f.receipt.revision);
+            const settlePath = `/v1/deployments/environments/${f.environment.id}/deployments/${f.receipt.id}/transitions`;
+            const settled = await app.inject({ method: 'POST', url: settlePath, payload: settleBody, headers: {
+                [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: authorization.token,
+                    effectActionId: actionId, target, installationId: f.controller.installationId, requestId,
+                    method: 'POST', path: settlePath, body: settleBody, privateKey: f.controller.keys.secretKey }),
+            } });
+            expect(settled.statusCode, settled.body).toBe(200);
+            expect(DeploymentReceiptResultV1Schema.parse(settled.json())).toMatchObject({ ok: true, state: 'failed' });
+            // After settlement, the receipt is no longer active so the removed member's observer root loses read access.
+            expect((await read('deployments.environments.get', { serverId, environmentId: f.environment.id })).statusCode).toBe(404);
         }, { authentication: 'real' });
     });
 
