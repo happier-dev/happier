@@ -1,5 +1,5 @@
 import type { PluginJsonSchemaV2 } from '../plugins/contributions/jsonSchema.js';
-import type { WorkflowResultContract } from './workflowV1.js';
+import { resolveWorkflowDecisionModeResultContractV1, type WorkflowBlock, type WorkflowResultContract } from './workflowV1.js';
 
 /**
  * The finite named-field projection of a result contract (04 §6.1).
@@ -187,6 +187,24 @@ export function projectWorkflowResultFields(
   };
 }
 
+/** The result fields a downstream block can reference, including a stored tool-free decision. */
+export function projectWorkflowBlockResultFields(
+  block: WorkflowBlock,
+): WorkflowResultFieldsProjection | null {
+  if (block.kind === 'step' && block.decisionMode !== undefined) {
+    const { properties, required } = resolveWorkflowDecisionModeResultContractV1(block.decisionMode, 'stored').schema;
+    const fields = Object.entries(properties ?? {}).flatMap(([name, schema]) => {
+      // References need the field type. The original stored schema still owns numeric bounds.
+      const { minimum: _minimum, maximum: _maximum, ...fieldSchema } = schema;
+      const field = projectField(name, fieldSchema, required?.includes(name) === true);
+      return field === null ? [] : [field];
+    });
+    return { kind: 'fields', fields, closed: true };
+  }
+  if (block.kind === 'step' || block.kind === 'wait') return projectWorkflowResultFields(block.result);
+  return block.kind === 'code' ? projectWorkflowResultFields(block.output) : null;
+}
+
 /**
  * Writes named fields back as the canonical contract. `closed` defaults to
  * true for new contracts so later steps can rely on exactly these fields; an
@@ -236,10 +254,12 @@ export function buildWorkflowResultFieldsContract(
  * never resolve. Open and advanced contracts declare no closed set.
  */
 export function readWorkflowClosedResultFieldNames(
-  result: WorkflowResultContract | undefined,
+  result: WorkflowResultContract | WorkflowBlock | undefined,
 ): ReadonlySet<string> | null {
-  const projection = projectWorkflowResultFields(result);
-  return projection.kind === 'fields' && projection.closed
+  const projection = result !== undefined && 'id' in result
+    ? projectWorkflowBlockResultFields(result)
+    : projectWorkflowResultFields(result);
+  return projection?.kind === 'fields' && projection.closed
     ? new Set(projection.fields.map((field) => field.name))
     : null;
 }

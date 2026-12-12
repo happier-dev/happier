@@ -1402,11 +1402,7 @@ function collectSemanticIssues(definition: WorkflowDefinitionV1, triggerEvents?:
     handlerStarts: new Map(),
     locateResultField: createWorkflowResultFieldLocator(invocationBlocks),
     closedResultFields: new Map(walkWorkflowBlocks(invocationBlocks).flatMap((block) => {
-      const fields = block.kind === 'step' || block.kind === 'wait'
-        ? readWorkflowClosedResultFieldNames(block.result)
-        : block.kind === 'code'
-          ? readWorkflowClosedResultFieldNames(block.output)
-          : null;
+      const fields = readWorkflowClosedResultFieldNames(block);
       return fields === null ? [] : [[block.id, fields] as const];
     })),
   };

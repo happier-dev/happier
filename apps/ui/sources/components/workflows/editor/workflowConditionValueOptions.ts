@@ -2,14 +2,13 @@ import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/wor
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import {
-  projectWorkflowResultFields,
+  projectWorkflowBlockResultFields,
   type WorkflowResultField,
 } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import {
   walkWorkflowBlocks,
   workflowDefinitionInvocationBlocksV1,
   type WorkflowBlock,
-  type WorkflowResultContract,
 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -137,26 +136,17 @@ function factsForField(
     : { type: field.type };
 }
 
-/** What a whole result is, from its contract: a step with no contract returns text. */
 function factsForWholeResult(
-  result: WorkflowResultContract | undefined,
+  result: ReturnType<typeof projectWorkflowBlockResultFields>,
 ): WorkflowConditionValueFacts {
-  if (result === undefined || result.kind === 'text') return TEXT;
-  if (result.kind === 'decision')
-    return { type: 'choice', choices: result.decisions };
+  if (result?.kind === 'text') return TEXT;
+  if (result?.kind === 'decision') return { type: 'choice', choices: result.decisions };
   return UNKNOWN;
 }
 
-function resultContractOf(
-  draft: WorkflowEditorDraft,
-  blockId: string,
-): WorkflowResultContract | undefined | null {
+function resultFieldsOf(draft: WorkflowEditorDraft, blockId: string) {
   const block = findWorkflowBlock(draft, blockId);
-  if (block === null) return null;
-  if (block.kind === 'code') return block.output;
-  return block.kind === 'step' || block.kind === 'wait'
-    ? block.result
-    : null;
+  return block === null ? null : projectWorkflowBlockResultFields(block);
 }
 
 /**
@@ -186,10 +176,9 @@ export function resolveWorkflowConditionValueFacts(
       return input === undefined ? UNKNOWN : factsForInput(input);
     }
     case 'result': {
-      const contract = resultContractOf(draft, reference.producer.blockId);
-      if (contract === null) return UNKNOWN;
-      if (reference.path.length === 0) return factsForWholeResult(contract);
-      const projection = projectWorkflowResultFields(contract);
+      const projection = resultFieldsOf(draft, reference.producer.blockId);
+      if (projection === null) return UNKNOWN;
+      if (reference.path.length === 0) return factsForWholeResult(projection);
       const field =
         reference.path.length === 1 && projection.kind === 'fields'
           ? projection.fields.find(
@@ -347,16 +336,7 @@ export function listWorkflowConditionValueOptions(
       continue;
     }
     const block = producer.isBranch ? undefined : blocksById.get(producer.blockId);
-    const contract: WorkflowResultContract | undefined | null =
-      block === undefined
-        ? null
-        : block.kind === 'code'
-          ? block.output
-          : (block.kind === 'step' || block.kind === 'wait')
-            ? block.result
-            : null;
-    const projection =
-      contract === null ? null : projectWorkflowResultFields(contract);
+    const projection = block === undefined ? null : projectWorkflowBlockResultFields(block);
     const declaresFields = projection?.kind === 'fields' && projection.fields.length > 0;
     if (declaresFields) {
       for (const field of projection.fields) {
@@ -372,10 +352,10 @@ export function listWorkflowConditionValueOptions(
       }
     }
     const whole: WorkflowValueReference = { kind: 'result', producer: source, path: [] };
-    const wholeFacts = contract === null ? UNKNOWN : factsForWholeResult(contract);
+    const wholeFacts = factsForWholeResult(projection);
     pushWithFacts(results, stepResults, category, t('workflows.condition.wholeResult'), whole, wholeFacts);
     // A step's text has no inside; anything structured or untyped can be read into.
-    if (contract === null || contract?.kind === 'json') {
+    if (projection?.kind !== 'text' && projection?.kind !== 'decision') {
       results.push({ id: `${JSON.stringify(whole)}#path`, title: workflowResultFieldText('otherPath'), category, group: stepResults, reference: whole, facts: wholeFacts, typeLabel: null, opensPath: true });
     }
   }
@@ -448,7 +428,6 @@ export function formatWorkflowValueOptionLabel(option: WorkflowConditionValueOpt
 /** Whether this reference is a field its producer declares, so no path entry is needed to reach it. */
 export function workflowValueIsDeclaredField(draft: WorkflowEditorDraft, reference: Extract<WorkflowValueReference, { kind: 'result' | 'input' }>): boolean {
   if (reference.kind !== 'result' || reference.path.length !== 1) return false;
-  const contract = resultContractOf(draft, reference.producer.blockId);
-  const projection = contract === null ? null : projectWorkflowResultFields(contract);
+  const projection = resultFieldsOf(draft, reference.producer.blockId);
   return projection?.kind === 'fields' && projection.fields.some((field) => field.name === reference.path[0]);
 }

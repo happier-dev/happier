@@ -11,7 +11,7 @@ import type { WorkflowAuthoredResultReference, WorkflowValueReference } from '@h
 import type { WorkflowActionFieldBindingV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import { renderWorkflowActionTextV1, type WorkflowActionTextBindingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
 import type { WorkflowResultContract, WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
-import { projectWorkflowResultFields } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
+import { projectWorkflowBlockResultFields, projectWorkflowResultFields } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { readWorkflowStepInputIndexV1 } from '@happier-dev/protocol/workflows/workflowComposerDocumentV1';
 import { MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 
@@ -58,8 +58,7 @@ export function WorkflowResultFieldPathInput(props: Readonly<{
     draft?: WorkflowEditorDraft;
 }>): React.ReactElement {
     const producer = props.draft === undefined ? null : findWorkflowBlock(props.draft, props.reference.producer.blockId);
-    const projection = producer !== null && (producer.kind === 'step' || producer.kind === 'wait')
-        ? projectWorkflowResultFields(producer.result) : null;
+    const projection = producer === null ? null : projectWorkflowBlockResultFields(producer);
     const fields = projection?.kind === 'fields' ? projection.fields : [];
     const [otherPath, setOtherPath] = React.useState(false);
     const path = props.reference.path;

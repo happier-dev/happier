@@ -408,28 +408,26 @@ export type WorkflowDecisionModeV1 = z.infer<typeof WorkflowDecisionModeV1Schema
  */
 export function resolveWorkflowDecisionModeResultContractV1(
   mode: WorkflowDecisionModeV1,
-): ExecutionRunResultContractV1 {
+  representation: 'reply' | 'stored' = 'reply',
+): Extract<ExecutionRunResultContractV1, { kind: 'json' }> {
   const valueSchema = mode.kind === 'yesno'
     ? { type: 'boolean' as const }
     : mode.kind === 'choice'
       ? { type: 'string' as const, enum: [...mode.choices] }
       : { type: 'number' as const, minimum: mode.min, maximum: mode.max };
+  const storedSchema = {
+    type: 'object' as const,
+    required: ['value'],
+    additionalProperties: false as const,
+    properties: {
+      value: valueSchema,
+      reason: { type: 'string' as const },
+    },
+  };
   return {
     kind: 'json',
-    schema: {
-      anyOf: [
-        valueSchema,
-        {
-          type: 'object',
-          required: ['value'],
-          additionalProperties: false,
-          properties: {
-            value: valueSchema,
-            reason: { type: 'string' },
-          },
-        },
-      ],
-    },
+    // The step decoder wraps bare replies. References always read the stored object.
+    schema: representation === 'stored' ? storedSchema : { anyOf: [valueSchema, storedSchema] },
   };
 }
 

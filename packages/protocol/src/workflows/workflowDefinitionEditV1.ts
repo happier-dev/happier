@@ -677,6 +677,7 @@ export function renameWorkflowResultField<TDraft extends WorkflowDefinitionDraft
   const name = to.trim();
   const producerBlock = findWorkflowBlock(draft, producerBlockId);
   if (producerBlock === null || (producerBlock.kind !== 'step' && producerBlock.kind !== 'wait' && producerBlock.kind !== 'code')) return draft;
+  if (producerBlock.kind === 'step' && producerBlock.decisionMode !== undefined) return draft;
   const projection = projectWorkflowResultFields(producerBlock.kind === 'code' ? producerBlock.output : producerBlock.result);
   if (projection.kind !== 'fields' || !isWorkflowResultFieldNameValid(name) || name === from
     || !projection.fields.some((field) => field.name === from)

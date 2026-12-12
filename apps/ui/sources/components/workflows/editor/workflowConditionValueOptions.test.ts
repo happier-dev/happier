@@ -114,6 +114,28 @@ describe('workflow prompt reference scope', () => {
         ]);
     });
 
+    it('offers the stored decision value and reason to the following branch', () => {
+        const classifier: WorkflowStep = {
+            ...step('classify'),
+            decisionMode: { kind: 'choice', choices: ['summarize', 'ignore'] },
+            result: buildWorkflowResultFieldsContract([{ name: 'note', type: 'text', required: true }]),
+        };
+        const draft = createWorkflowEditorDraft({
+            draftId: 'route-arrival', name: 'Route arrival', blocks: [classifier, step('notify')],
+        });
+        const options = listWorkflowConditionValueOptions(draft, 'notify').filter(option =>
+            option.reference.kind === 'result' && option.reference.producer.blockId === 'classify');
+        const producer = { blockId: 'classify', scope: { kind: 'current' } } as const;
+        expect(options).toEqual(expect.arrayContaining([
+            expect.objectContaining({ reference: { kind: 'result', producer, path: ['value'] }, facts: { type: 'choice', choices: ['summarize', 'ignore'] } }),
+            expect.objectContaining({ reference: { kind: 'result', producer, path: ['reason'] }, facts: { type: 'text' } }),
+        ]));
+        expect(options.some(option => option.reference.kind === 'result' && option.reference.path[0] === 'note')).toBe(false);
+        expect(resolveWorkflowConditionValueFacts(draft, { kind: 'result', producer, path: ['value'] })).toEqual({
+            type: 'choice', choices: ['summarize', 'ignore'],
+        });
+    });
+
     it('exposes declared JSON output fields from upstream code blocks in value options and facts', () => {
         const codeBlock: WorkflowCodeLeafV1 = {
             kind: 'code',
