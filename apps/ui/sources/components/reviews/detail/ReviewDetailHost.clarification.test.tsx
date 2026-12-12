@@ -134,6 +134,8 @@ it('retains partial results and question states through an unavailable refresh, 
   unavailable = false;
   const viewArtifact = { ...artifact, ownerAccountId: 'bob', access: 'view' } satisfies DecryptedArtifact;
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(viewArtifact, 'bob'));
+  // The Home serves another person's Review to this Account only through a grant.
+  fixture.artifacts.seedAccountGrant(reviewId, 'alice', 'view');
   const view = await fixture.render(<ReviewDetailHost artifact={viewArtifact} bodyState="ready" onRetry={() => {}} focusThreadId={root.id} />);
   try {
     await vi.waitFor(() => expect(view.getTextContent()).toContain('first-current retained question'));
