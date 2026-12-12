@@ -103,12 +103,8 @@ export type InspectSessionBackgroundProgramsInput = Readonly<{
 }>;
 
 export type StopSessionBackgroundProgramInput = Readonly<{
-    sessionId: string;
-    pid: number;
-    terminalRegistry: TerminalProcessRegistry;
-    processes: ReadonlyMap<number, LocalServiceProcessFact>;
+    program: Pick<SessionBackgroundProgramV1, 'pid' | 'startedAt'>;
     force?: boolean;
-    graceMs?: number;
     terminateTree?: (input: ProcessTreeTerminationInput) => Promise<ProcessTreeTerminationResult>;
 }>;
 
@@ -121,19 +117,9 @@ export type StopSessionBackgroundProgramResult =
     }>
     | Readonly<{
         ok: false;
-        reasonCode: 'unsafe_pid' | 'outside_session_custody' | 'terminate_failed' | 'process_tree_unresolved';
+        reasonCode: 'unsafe_pid' | 'terminate_failed' | 'process_tree_unresolved';
         outcomes?: readonly ProcessTreeTerminationOutcome[];
     }>;
-
-export type StopAllSessionBackgroundProgramsInput = Readonly<{
-    sessionId: string;
-    terminalRegistry: TerminalProcessRegistry;
-    inventoryRegistry: Pick<LocalServiceInventoryRegistry, 'projectSessionBackgroundPrograms'>;
-    processes: ReadonlyMap<number, LocalServiceProcessFact>;
-    force?: boolean;
-    graceMs?: number;
-    terminateTree?: (input: ProcessTreeTerminationInput) => Promise<ProcessTreeTerminationResult>;
-}>;
 
 /**
  * The user-authored half of the inventory: names people gave services, and services they told us
@@ -558,30 +544,22 @@ export async function inspectSessionBackgroundPrograms(
     });
 }
 
-async function terminateCustodyVerifiedProgram(
-    input: Readonly<{
-        pid: number;
-        processes: ReadonlyMap<number, LocalServiceProcessFact>;
-        force?: boolean;
-        graceMs?: number;
-        terminateTree?: (input: ProcessTreeTerminationInput) => Promise<ProcessTreeTerminationResult>;
-    }>,
+/** Terminate the inventory-admitted occurrence, including a proven survivor of an ended PTY. */
+export async function stopSessionBackgroundProgram(
+    input: StopSessionBackgroundProgramInput,
 ): Promise<StopSessionBackgroundProgramResult> {
-    if (!Number.isInteger(input.pid) || input.pid <= 1 || input.pid === process.pid) {
+    const { pid, startedAt } = input.program;
+    if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) {
         return { ok: false, reasonCode: 'unsafe_pid' };
     }
-    const proc = input.processes.get(input.pid);
-    const startTimeMs = typeof proc?.processStartTimeMs === 'number' && Number.isFinite(proc.processStartTimeMs)
-        ? Math.max(0, Math.trunc(proc.processStartTimeMs))
-        : undefined;
+    if (startedAt === undefined) return { ok: false, reasonCode: 'process_tree_unresolved' };
     const terminate = input.terminateTree ?? terminateProcessTree;
     try {
         const result = await terminate({
-            targets: [{ pid: input.pid, ...(startTimeMs !== undefined ? { start: { startTimeMs } } : {}) }],
+            targets: [{ pid, start: { startTimeMs: startedAt } }],
             tree: true,
             policy: input.force ? 'kill' : 'stop',
             rootKind: 'process',
-            ...(input.graceMs !== undefined ? { graceMs: input.graceMs } : {}),
         });
         if (result.status === 'unavailable') {
             return { ok: false, reasonCode: 'process_tree_unresolved', outcomes: result.outcomes };
@@ -590,55 +568,8 @@ async function terminateCustodyVerifiedProgram(
         if (failed) {
             return { ok: false, reasonCode: 'terminate_failed', outcomes: result.outcomes };
         }
-        return { ok: true, pid: input.pid, status: result.status, outcomes: result.outcomes };
+        return { ok: true, pid, status: result.status, outcomes: result.outcomes };
     } catch {
         return { ok: false, reasonCode: 'terminate_failed' };
     }
-}
-
-/**
- * Custody-scoped stop for a single Session background program using the canonical
- * `terminateProcessTree` owner. Refuses arbitrary PIDs outside the Session's PTY tree.
- */
-export async function stopSessionBackgroundProgram(
-    input: StopSessionBackgroundProgramInput,
-): Promise<StopSessionBackgroundProgramResult> {
-    if (!Number.isInteger(input.pid) || input.pid <= 1 || input.pid === process.pid) {
-        return { ok: false, reasonCode: 'unsafe_pid' };
-    }
-    if (!input.terminalRegistry.isPidInSessionCustody({
-        sessionId: input.sessionId,
-        pid: input.pid,
-        processes: input.processes,
-    })) {
-        return { ok: false, reasonCode: 'outside_session_custody' };
-    }
-    return terminateCustodyVerifiedProgram({
-        pid: input.pid,
-        processes: input.processes,
-        force: input.force,
-        graceMs: input.graceMs,
-        terminateTree: input.terminateTree,
-    });
-}
-
-export async function stopAllSessionBackgroundPrograms(
-    input: StopAllSessionBackgroundProgramsInput,
-): Promise<readonly StopSessionBackgroundProgramResult[]> {
-    const programs = input.inventoryRegistry.projectSessionBackgroundPrograms({
-        sessionId: input.sessionId,
-        terminalRegistry: input.terminalRegistry,
-        processes: input.processes,
-    });
-    return Promise.all(
-        programs.map((program) =>
-            terminateCustodyVerifiedProgram({
-                pid: program.pid,
-                processes: input.processes,
-                force: input.force,
-                graceMs: input.graceMs,
-                terminateTree: input.terminateTree,
-            }),
-        ),
-    );
 }

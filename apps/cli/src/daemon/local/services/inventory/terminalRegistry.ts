@@ -67,12 +67,6 @@ export type TerminalProcessRegistry = Readonly<{
     hasActiveSessionTerminals(sessionId?: string): boolean;
     /** Active Session-attributed terminal registrations (optionally filtered by sessionId). */
     listSessionTerminals(sessionId?: string): readonly TerminalSessionRecord[];
-    /** True when pid is a registered root PID or descendant of a root PID owned by sessionId. */
-    isPidInSessionCustody(input: Readonly<{
-        sessionId: string;
-        pid: number;
-        processes: ReadonlyMap<number, Readonly<{ ppid?: number }>>;
-    }>): boolean;
 }>;
 
 function normalizePids(pids: readonly number[]): Set<number> {
@@ -170,24 +164,6 @@ export function createTerminalProcessRegistry(): TerminalProcessRegistry {
                 });
             }
             return out;
-        },
-        isPidInSessionCustody({ sessionId, pid, processes }) {
-            if (!Number.isInteger(pid) || pid <= 1) return false;
-            const ownedRootPids = new Set<number>();
-            for (const record of recordsByKey.values()) {
-                if (record.sessionId !== sessionId || record.pids.size === 0) continue;
-                for (const rootPid of record.pids) ownedRootPids.add(rootPid);
-            }
-            if (ownedRootPids.size === 0) return false;
-            const visited = new Set<number>();
-            let current: number | undefined = pid;
-            while (typeof current === 'number' && Number.isInteger(current) && current > 1 && !visited.has(current)) {
-                if (ownedRootPids.has(current)) return true;
-                visited.add(current);
-                const parent = processes.get(current)?.ppid;
-                current = typeof parent === 'number' && parent > 1 ? parent : undefined;
-            }
-            return false;
         },
     };
     return registry;

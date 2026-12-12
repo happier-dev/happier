@@ -1,0 +1,110 @@
+import { readFile, symlink } from 'node:fs/promises';
+import { delimiter, join } from 'node:path';
+import { expect, it, vi } from 'vitest';
+
+import { LocalServicePreviewResourceV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
+import { LocalServiceInventorySnapshotV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
+import { createTerminalPtySessionManager } from '@/terminal/pty/sessions';
+import { createPythonPtyRelayProvider } from '@/terminal/pty/pythonRelay';
+import { readDaemonTerminalPtyConfig } from '@/terminal/pty/config';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { isPidAlive, spawnInlineNodeTestProcess, waitForProcessExit } from '@/testkit/process/spawn';
+import { createLocalServicesDaemonRuntime } from '../runtime';
+import { createLocalServicesDaemonRuntimeActionExecutor } from '../actions/runtimeActionExecutor';
+import { createTerminalProcessRegistry } from './terminalRegistry';
+
+it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('discovers and stops real Session PTY programs and opens the correlated HTTP preview through Actions', async () => {
+    await withTempDir('FINAL-V4-MCP-BROWSER-pine-', async cwd => {
+        // The Agent test PATH projects only allowlisted tools. This journey
+        // explicitly binds the OS PTY carrier and the Darwin listener scanner.
+        if (process.platform === 'darwin') {
+            await symlink('/usr/sbin/lsof', join(cwd, 'lsof'));
+            vi.stubEnv('PATH', `${cwd}${delimiter}${process.env.PATH ?? ''}`);
+        }
+        const machineId = 'machine-pine-pty';
+        const sessionId = 'session-pine-pty';
+        const terminalRegistry = createTerminalProcessRegistry();
+        const ptyProvider = createPythonPtyRelayProvider({ pythonExecutable: '/usr/bin/python3' });
+        if (!ptyProvider) throw new Error('POSIX PTY relay is unavailable');
+        const manager = createTerminalPtySessionManager({ config: readDaemonTerminalPtyConfig({}).sessionManager, ptyProvider, terminalRegistry });
+        const foreign = spawnInlineNodeTestProcess("process.title = 'FINAL-V4-MCP-BROWSER-pine-foreign'; setInterval(() => {}, 1000);");
+        const runtime = createLocalServicesDaemonRuntime({
+            machineId, accountId: 'owner', terminalRegistry, inventoryEnabled: () => true, startLoop: false,
+            workspaceFacts: () => [], runTargets: () => ({ targets: [], worktreePortDefinitions: [] }),
+            previewServer: { token: 'fixture', serverBaseUrl: 'https://home.example.test', http: {
+                async post(_url, body) {
+                    const resource = LocalServicePreviewResourceV1Schema.parse(body);
+                    return { data: { resource, accessUrl: 'https://pine.preview.example.test/', expiresAt: Date.now() + 60_000 } };
+                },
+                async delete() { return { data: { ok: true } }; },
+            } },
+        });
+        const execute = createLocalServicesDaemonRuntimeActionExecutor({
+            routes: runtime,
+            featureGate: { isEnabled: () => true, async refresh() {} },
+        });
+        const context = { surface: 'ui' as const, defaultSessionId: sessionId };
+        const listenerScript = `
+            const http = require('node:http');
+            process.title = 'FINAL-V4-MCP-BROWSER-pine-listener';
+            const server = http.createServer((_request, reply) => reply.end('pine fixture'));
+            server.listen(0, '127.0.0.1', () => process.send(server.address().port));
+        `;
+        const terminalScript = `
+            const { spawn } = require('node:child_process');
+            const { writeFileSync } = require('node:fs');
+            const worker = spawn(process.execPath, ['-e', "process.title = 'FINAL-V4-MCP-BROWSER-pine-worker'; setInterval(() => {}, 1000)"], { stdio: 'ignore' });
+            const listener = spawn(process.execPath, ['-e', ${JSON.stringify(listenerScript)}], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+            listener.once('message', port => writeFileSync('ready.json', JSON.stringify({ worker: worker.pid, listener: listener.pid, port })));
+        `;
+        let terminalId: string | undefined;
+        try {
+            const terminal = await manager.ensure({ sessionId, terminalKey: 'FINAL-V4-MCP-BROWSER-PINE', cwd,
+                launchProcess: { file: process.execPath, args: ['-e', terminalScript], env: process.env },
+            });
+            if (!terminal.ok) throw new Error(terminal.errorCode);
+            terminalId = terminal.terminalId;
+            const pids: { worker: number; listener: number; port: number } = await vi.waitFor(async () =>
+                JSON.parse(await readFile(join(cwd, 'ready.json'), 'utf8')));
+            const refresh = async () => LocalServiceInventorySnapshotV1Schema.parse(await execute({
+                actionId: 'localServices.inventory.refresh', input: { machineId }, context,
+            }));
+            const { backgroundPrograms } = await refresh();
+            expect(backgroundPrograms).toEqual(expect.arrayContaining([
+                expect.objectContaining({ pid: pids.worker, sessionId, terminalId, ports: [] }),
+                expect.objectContaining({ pid: pids.listener, sessionId, terminalId,
+                    ports: [expect.objectContaining({ port: pids.port })] }),
+            ]));
+            expect(backgroundPrograms?.some(program => program.pid === foreign.pid)).toBe(false);
+            const worker = backgroundPrograms!.find(program => program.pid === pids.worker)!;
+            const listener = backgroundPrograms!.find(program => program.pid === pids.listener)!;
+            const target = (inventoryEntryId: string) => ({ kind: 'inventory_entry' as const, inventoryEntryId, machineId, sessionId });
+            await expect(execute({ actionId: 'localServices.actions.openPreview', context,
+                input: { action: 'open_preview', requestId: 'open-pine-pty', target: target(listener.ports[0]!.inventoryId) },
+            })).resolves.toMatchObject({ status: 'created', preview: { resource: { sessionId,
+                target: { scheme: 'http', host: '127.0.0.1', port: pids.port }, owner: { kind: 'session', id: sessionId } } } });
+            const stop = (inventoryEntryId: string) => execute({ actionId: 'localServices.actions.terminateDetected', context,
+                input: { action: 'terminate_detected', requestId: inventoryEntryId, target: target(inventoryEntryId) },
+            });
+            await expect(stop(`bg:${sessionId}:${terminalId}:${foreign.pid}`)).resolves.toMatchObject({
+                status: 'denied', reasonCode: 'unknown_inventory_entry',
+            });
+            await expect(stop(worker.id)).resolves.toMatchObject({ status: 'succeeded' });
+            expect(await waitForProcessExit(pids.worker)).toBe(true);
+            expect(isPidAlive(pids.listener)).toBe(true);
+            await expect(stop(listener.id)).resolves.toMatchObject({ status: 'succeeded' });
+            expect(await waitForProcessExit(pids.listener)).toBe(true);
+            expect(isPidAlive(foreign.pid!)).toBe(true);
+            expect((await refresh()).backgroundPrograms?.some(program => [pids.listener, pids.worker].includes(program.pid)) ?? false).toBe(false);
+        } finally {
+            if (terminalId) {
+                const stopped = await manager.requestStop({ terminalId });
+                if (stopped.kind === 'requested') await manager.waitForExit({ terminalId });
+            }
+            manager.dispose();
+            await runtime.stop();
+            foreign.kill('SIGKILL');
+            vi.unstubAllEnvs();
+        }
+    });
+});

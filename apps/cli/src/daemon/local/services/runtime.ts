@@ -365,7 +365,6 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         })
         : null;
 
-    let lastScannedProcesses: ReadonlyMap<number, import('./inventory/provenance').LocalServiceProcessFact> = new Map();
     const runInventoryRefresh = async (
         onNative: (snapshot: NormalizedLocalServiceInventorySnapshot) => void,
     ): Promise<NormalizedLocalServiceInventorySnapshot> => {
@@ -428,7 +427,6 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         if (result.readProcessFacts) {
             result = { ...result, processes: await result.readProcessFacts(processSeeds) };
         }
-        lastScannedProcesses = result.processes;
         generatedAt = now();
         if (!hasAuthoritativeListenerFacts(result)) {
             const snapshot = nonAuthoritativeInventorySnapshot({
@@ -829,15 +827,12 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         terminateDetectedService,
         stopBackgroundProgram: async ({ request, program }) => {
             const stopped = await stopSessionBackgroundProgram({
-                sessionId: program.sessionId,
-                pid: program.pid,
-                terminalRegistry,
-                processes: lastScannedProcesses,
+                program,
                 force: request.force === true,
                 ...(params.stopBackgroundProgramTree ? { terminateTree: params.stopBackgroundProgramTree } : {}),
             });
             if (!stopped.ok) {
-                return { status: stopped.reasonCode === 'outside_session_custody' || stopped.reasonCode === 'unsafe_pid' ? 'denied' : 'failed', reasonCode: stopped.reasonCode };
+                return { status: stopped.reasonCode === 'unsafe_pid' ? 'denied' : 'failed', reasonCode: stopped.reasonCode };
             }
             return { status: 'succeeded' };
         },

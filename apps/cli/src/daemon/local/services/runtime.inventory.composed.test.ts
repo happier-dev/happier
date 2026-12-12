@@ -150,7 +150,7 @@ describe('Services inventory admission', () => {
         }
     });
 
-    it('pushes an empty passive summary awake on PTY registration and keeps its reparented child after exit', async () => {
+    it('pushes PTY registration and can Stop a proven child after its terminal exits', async () => {
         const terminalRegistry = createTerminalProcessRegistry();
         const cwd = '/tmp/bg-retained';
         const scope = '123456789abc';
@@ -160,6 +160,7 @@ describe('Services inventory admission', () => {
             live: true, ownerCreatedAtMs: 100, ownerCreatedStartTimeMs: 100, workspacePath: cwd,
         };
         let phase: 'idle' | 'active' | 'ended' = 'idle';
+        let workerStopped = false;
         function fact(pid: number, ppid: number, processStartTimeMs: number, command: string, ownerTag?: string): LocalServiceProcessFact {
             const processFact = { pid, ppid, processStartTimeMs, command, cwd };
             return { ...processFact, censusRow: { ...processFactToCensusRow(processFact),
@@ -170,7 +171,7 @@ describe('Services inventory admission', () => {
             processes: new Map([
                 [process.pid, fact(process.pid, 1, 1, 'daemon')],
                 ...(phase === 'active' ? [[1001, fact(1001, 1, 100, 'bash')] as const] : []),
-                ...(phase !== 'idle' ? [[1002, {
+                ...(phase !== 'idle' && !workerStopped ? [[1002, {
                     ...fact(1002, phase === 'active' ? 1001 : 1, 150, 'worker',
                         `v1.${scope}.terminal.${terminal.terminalId}`),
                     command: '',
@@ -184,6 +185,11 @@ describe('Services inventory admission', () => {
             processOwnershipRuntime: createProcessOwnershipRuntime({ daemonScopeKey: scope, platform: 'linux',
                 listRoots: () => phase === 'idle' ? [] : [{ ...root, live: phase === 'active' }],
             }),
+            stopBackgroundProgramTree: async ({ targets }) => {
+                expect(targets).toEqual([{ pid: 1002, start: { startTimeMs: 150 } }]);
+                workerStopped = true;
+                return { status: 'complete', outcomes: [{ pid: 1002, outcome: 'ended' }] };
+            },
         });
         const summaries: unknown[] = [];
         const unsubscribe = runtime.subscribeSummary(summary => summaries.push(summary));
@@ -205,6 +211,15 @@ describe('Services inventory admission', () => {
                 ]);
             });
             expect(runtime.inventoryRoutes.watcherCount()).toBe(0);
+            const program = runtime.inventoryRegistry.getSnapshot().backgroundPrograms![0]!;
+            await expect(runtime.actionRoutes.execute({
+                requestId: 'stop-ended-terminal-worker',
+                action: 'terminate_detected',
+                force: false,
+                target: { kind: 'inventory_entry', inventoryEntryId: program.id, machineId: 'machine-retained', sessionId: program.sessionId },
+            })).resolves.toMatchObject({ status: 'succeeded' });
+            await runtime.refreshInventoryNow();
+            expect(runtime.inventoryRegistry.getSnapshot().backgroundPrograms ?? []).toEqual([]);
         } finally {
             unsubscribe();
             await runtime.stop();
@@ -251,8 +266,8 @@ describe('Services inventory admission', () => {
             stopBackgroundProgramTree: async (input) => {
                 stoppedPids.push(...input.targets.map((target) => target.pid));
                 return {
-                    status: 'terminated',
-                    outcomes: input.targets.map((target) => ({ pid: target.pid, outcome: 'exited' as const })),
+                    status: 'complete',
+                    outcomes: input.targets.map((target) => ({ pid: target.pid, outcome: 'ended' as const })),
                 };
             },
         });
