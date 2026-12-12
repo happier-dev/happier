@@ -424,7 +424,9 @@ describe('managed pairing approval admission', () => {
         const h = await createReconcileAuthorityHarness();
         try {
             const { approveTerminalAuthRequest } = await import('@/auth/terminalAuthApproval');
-            await approveTerminalAuthRequest({ ...h.pairingRequest, target: h.target,
+            await approveTerminalAuthRequest({
+                publicKey: h.pairingRequest.publicKey, pairing: h.pairingRequest.pairing, supportsTokenOnly: h.pairingRequest.supportsTokenOnly,
+                target: h.target,
                 accountCredentials: { token: h.requesterToken, encryption: null }, invocationAuthority: 'present_user' });
             expect(h.authPosts).toHaveLength(1);
             expect(h.pairingApprovals).toEqual([]);
