@@ -1230,14 +1230,16 @@ describe('one selected money basis across Usage bodies', () => {
         { workId: `work-${index}`, evidenceId: `turn-${index}`, agentId: null, machineId: null, kind: 'busy' as const, ...fact })) } }],
     }, bundledUsageModelPriceCatalog).results[0]!;
     const renderAgentTime = async (slice: ReturnType<typeof sliceOf>) => {
-      const numberFormats = vi.spyOn(Intl.NumberFormat.prototype, 'format', 'get');
+      // `format` is a bound getter at runtime; the lib types it as a method, so spy through an accessor-shaped view.
+      const formatAccessor: { readonly format: unknown } = Intl.NumberFormat.prototype;
+      const numberFormats = vi.spyOn(formatAccessor, 'format', 'get');
       try {
         const screen = await renderScreen(<UsagePeriodSummaryWidget {...props} query={query} slice={slice}
           id="usage_period_summary" testID="clock-summary" />);
         const metric = screen.findAllByType(HappierDataMetric).find(metric => metric.props.label === t('usage.board.page.agentTime'))!;
         const { value, caption } = metric.props;
         const durationFormats = numberFormats.mock.contexts.filter(formatter =>
-          formatter.resolvedOptions().style === 'unit');
+          (formatter as Intl.NumberFormat).resolvedOptions().style === 'unit');
         await screen.unmount();
         return { value, caption, formats: durationFormats.length };
       } finally {
