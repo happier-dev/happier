@@ -151,6 +151,8 @@
   "plugins.social.compose.hint.publicLink": "{network} needs a public image link. Deselect it to post to the others.",
   "plugins.social.compose.hint.ready": "{count} ready",
   "plugins.social.compose.retry": "Retry {count} accounts",
+  "plugins.social.compose.failed": "Publication failed ({code}).",
+  "plugins.social.compose.partial": "Published in part. Open the post in History to continue.",
   "plugins.social.compose.postNow": "Post to {count} accounts",
   "plugins.social.compose.schedule": "Schedule {count} posts",
   "plugins.social.compose.text": "Post text",

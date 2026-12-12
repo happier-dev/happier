@@ -151,6 +151,8 @@
   "plugins.social.compose.hint.publicLink": "{network} wymaga publicznego linku do obrazu. Odznacz je, aby opublikować w pozostałych.",
   "plugins.social.compose.hint.ready": "Gotowe: {count}",
   "plugins.social.compose.retry": "Ponów dla kont: {count}",
+  "plugins.social.compose.failed": "Nie udało się opublikować ({code}).",
+  "plugins.social.compose.partial": "Opublikowano częściowo. Otwórz wpis w historii, aby kontynuować.",
   "plugins.social.compose.postNow": "Opublikuj na kontach: {count}",
   "plugins.social.compose.schedule": "Zaplanuj posty: {count}",
   "plugins.social.compose.text": "Tekst posta",

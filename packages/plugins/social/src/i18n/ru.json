@@ -151,6 +151,8 @@
   "plugins.social.compose.hint.publicLink": "{network} нужна публичная ссылка на изображение. Снимите выбор, чтобы опубликовать в остальных.",
   "plugins.social.compose.hint.ready": "Готово: {count}",
   "plugins.social.compose.retry": "Повторить для аккаунтов: {count}",
+  "plugins.social.compose.failed": "Не удалось опубликовать ({code}).",
+  "plugins.social.compose.partial": "Опубликовано частично. Чтобы продолжить, откройте запись в истории.",
   "plugins.social.compose.postNow": "Опубликовать в аккаунтах: {count}",
   "plugins.social.compose.schedule": "Запланировать публикаций: {count}",
   "plugins.social.compose.text": "Текст публикации",

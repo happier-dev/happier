@@ -151,6 +151,8 @@
   "plugins.social.compose.hint.publicLink": "{network} braucht einen öffentlichen Bildlink. Wähle es ab, um auf den anderen zu posten.",
   "plugins.social.compose.hint.ready": "{count} bereit",
   "plugins.social.compose.retry": "{count} Konten erneut versuchen",
+  "plugins.social.compose.failed": "Veröffentlichung fehlgeschlagen ({code}).",
+  "plugins.social.compose.partial": "Teilweise veröffentlicht. Öffne den Beitrag im Verlauf, um fortzufahren.",
   "plugins.social.compose.postNow": "Auf {count} Konten posten",
   "plugins.social.compose.schedule": "{count} Posts planen",
   "plugins.social.compose.text": "Post-Text",

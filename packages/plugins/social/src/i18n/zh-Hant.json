@@ -151,6 +151,8 @@
   "plugins.social.compose.hint.publicLink": "{network} 需要公開的圖片連結。取消選取它即可發佈到其他帳戶。",
   "plugins.social.compose.hint.ready": "{count} 個已就緒",
   "plugins.social.compose.retry": "重試 {count} 個帳戶",
+  "plugins.social.compose.failed": "發佈失敗（{code}）。",
+  "plugins.social.compose.partial": "已發佈部分內容。請在歷史記錄中開啟這篇貼文以繼續。",
   "plugins.social.compose.postNow": "發佈到 {count} 個帳戶",
   "plugins.social.compose.schedule": "排程 {count} 則貼文",
   "plugins.social.compose.text": "貼文文字",

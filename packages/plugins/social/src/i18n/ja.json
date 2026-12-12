@@ -151,6 +151,8 @@
   "plugins.social.compose.hint.publicLink": "{network} には公開用の画像リンクが必要です。選択を外すと、ほかのアカウントに投稿できます。",
   "plugins.social.compose.hint.ready": "{count} 件が準備完了",
   "plugins.social.compose.retry": "{count} 件のアカウントを再試行",
+  "plugins.social.compose.failed": "公開に失敗しました（{code}）。",
+  "plugins.social.compose.partial": "一部のみ公開されました。続けるには、履歴で投稿を開いてください。",
   "plugins.social.compose.postNow": "{count} 件のアカウントに投稿",
   "plugins.social.compose.schedule": "{count} 件の投稿を予約",
   "plugins.social.compose.text": "投稿テキスト",

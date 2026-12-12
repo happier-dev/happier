@@ -151,6 +151,8 @@
   "plugins.social.compose.hint.publicLink": "{network} necessita un enllaç públic a la imatge. Desmarca’l per publicar a les altres.",
   "plugins.social.compose.hint.ready": "{count} a punt",
   "plugins.social.compose.retry": "Torna-ho a provar a {count} comptes",
+  "plugins.social.compose.failed": "No s’ha pogut publicar ({code}).",
+  "plugins.social.compose.partial": "S’ha publicat en part. Obre la publicació a l’historial per continuar.",
   "plugins.social.compose.postNow": "Publica a {count} comptes",
   "plugins.social.compose.schedule": "Programa {count} publicacions",
   "plugins.social.compose.text": "Text de la publicació",

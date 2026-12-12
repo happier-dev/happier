@@ -151,6 +151,8 @@
   "plugins.social.compose.hint.publicLink": "{network} 需要公开的图片链接。取消选择它即可发布到其他账户。",
   "plugins.social.compose.hint.ready": "{count} 个就绪",
   "plugins.social.compose.retry": "重试 {count} 个账户",
+  "plugins.social.compose.failed": "发布失败（{code}）。",
+  "plugins.social.compose.partial": "已发布部分内容。请在历史记录中打开这篇帖子以继续。",
   "plugins.social.compose.postNow": "发布到 {count} 个账户",
   "plugins.social.compose.schedule": "定时 {count} 条帖子",
   "plugins.social.compose.text": "帖子文本",

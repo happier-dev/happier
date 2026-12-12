@@ -3758,6 +3758,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.compose.designMissing'
     | 'plugins.social.compose.designVisual'
     | 'plugins.social.compose.designVisual.description'
+    | 'plugins.social.compose.failed'
     | 'plugins.social.compose.handoff'
     | 'plugins.social.compose.handoffRefused'
     | 'plugins.social.compose.hint.designAlt'
@@ -3783,6 +3784,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.compose.override.title'
     | 'plugins.social.compose.overrides'
     | 'plugins.social.compose.overrides.description'
+    | 'plugins.social.compose.partial'
     | 'plugins.social.compose.postNow'
     | 'plugins.social.compose.preview'
     | 'plugins.social.compose.preview.empty'
@@ -9109,6 +9111,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.compose.designMissing",
   "plugins.social.compose.designVisual",
   "plugins.social.compose.designVisual.description",
+  "plugins.social.compose.failed",
   "plugins.social.compose.handoff",
   "plugins.social.compose.handoffRefused",
   "plugins.social.compose.hint.designAlt",
@@ -9134,6 +9137,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.compose.override.title",
   "plugins.social.compose.overrides",
   "plugins.social.compose.overrides.description",
+  "plugins.social.compose.partial",
   "plugins.social.compose.postNow",
   "plugins.social.compose.preview",
   "plugins.social.compose.preview.empty",

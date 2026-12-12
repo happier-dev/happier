@@ -151,6 +151,8 @@
   "plugins.social.compose.hint.publicLink": "{network} precisa de um link público de imagem. Desmarque-a para publicar nas outras.",
   "plugins.social.compose.hint.ready": "{count} prontas",
   "plugins.social.compose.retry": "Tentar novamente em {count} contas",
+  "plugins.social.compose.failed": "Não foi possível publicar ({code}).",
+  "plugins.social.compose.partial": "Publicado parcialmente. Abra a publicação no histórico para continuar.",
   "plugins.social.compose.postNow": "Publicar em {count} contas",
   "plugins.social.compose.schedule": "Agendar {count} publicações",
   "plugins.social.compose.text": "Texto da publicação",
