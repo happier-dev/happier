@@ -363,6 +363,13 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
                 (pluginId) => pluginId !== developmentRemoval.pluginId,
               ),
             )
+          // The runtime builds fresh Machine event declarations from the active
+          // catalog. Retain the serving graph for every other plugin.
+          : candidate?.runtimeRefresh === 'mcpEventDeclarations' && activeRegistry
+            ? createMergedContributionRegistry(Object.freeze({}), selectPluginContributionInputs(
+                activeRegistry.declarationContributes ?? activeRegistry.contributes,
+                pluginId => pluginId === undefined || !candidate.changedPluginIds.includes(pluginId),
+              ))
           : await resolveCandidateContributes(candidate!, params.startupMode ?? 'normal', params.happyHomeDir,
               params.accountStorageDependencies, params.publishDaemonDeclarations ? observed => { census = observed; } : undefined);
       const changedPluginIdList = developmentCandidate

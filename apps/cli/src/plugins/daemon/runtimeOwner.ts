@@ -1223,7 +1223,7 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
           const before = readDeclaringMachineMcpEventSources(previous?.scopeKey === next.scopeKey ? previous : null, machineId);
           const after = readDeclaringMachineMcpEventSources(next, machineId);
           if (isDeepStrictEqual(before, after)) return;
-          void refreshRuntime(() => [SEP3415_MCP_EVENTS_PLUGIN_ID_V1]).catch(() => {
+          void refreshRuntime(() => [SEP3415_MCP_EVENTS_PLUGIN_ID_V1], 'mcpEventDeclarations').catch(() => {
             logger.debug('[PLUGIN RUNTIME] MCP event declaration refresh unavailable');
           });
         });
