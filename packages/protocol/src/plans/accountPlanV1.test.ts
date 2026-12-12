@@ -105,7 +105,7 @@ describe('Polar checkout product configuration', () => {
     };
     const config = PlansConfigV1Schema.parse({
       v: 1, graceDays: 0, teams: null,
-      plans: [{ id: 'lite', name: 'Lite', limits: legacyResponse.limits, prices: [{ ...price, polarProductId }] }],
+      plans: [{ id: 'plus', name: 'Plus', limits: legacyResponse.limits, prices: [{ ...price, polarProductId }] }],
       supporter: { ...supporter, polarProductIds: { once: polarProductId } },
     });
     expect(config.plans[0]?.prices[0]?.polarProductId).toBe(polarProductId);

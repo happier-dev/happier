@@ -52,9 +52,9 @@ it("uses the Cloud Free catalog defaults and preserves explicit operator overrid
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NOW = new Date("2026-12-01T00:00:00.000Z");
 
-const LITE = {
-    id: "lite",
-    name: "Happier Lite",
+const ENTRY = {
+    id: "entry",
+    name: "Happier Entry",
     limits: { sessionRetentionDays: 90, subagentRetentionDays: 14, toolOutputRetentionDays: 60, pinnedSessions: 100, artifactStorageBytes: null, includedManagedServers: 0, includedServerMonitors: 0 },
     prices: [{ interval: "month", amountMinor: 299, currency: "usd" }],
 } as const;
@@ -68,7 +68,7 @@ const PLUS = {
 const TEAM_SEATS = { freeSeats: 3, limitsFromPlanId: "pro", seatPrices: [{ interval: "month", amountMinor: 2400, currency: "usd" }] } as const;
 
 const CLOUD_ENV: NodeJS.ProcessEnv = {
-    HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 90, plans: [LITE, PLUS], teams: null, supporter: null }),
+    HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 90, plans: [ENTRY, PLUS], teams: null, supporter: null }),
     HAPPIER_SESSION_PINS__MAX: "50",
     HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__MODE: "delete_older_than",
     HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__DAYS: "30",
@@ -84,7 +84,7 @@ const DISABLED_GROWTH_LIMITS = {
     growthSocialJobsPerMonth: 0,
 };
 const FREE_LIMITS = { sessionRetentionDays: 60, subagentRetentionDays: 7, toolOutputRetentionDays: 30, pinnedSessions: 50, artifactStorageBytes: null, includedManagedServers: 0, includedServerMonitors: 0, registeredPersistentMachinesMax: 15, concurrentInteractiveRuns: 30, automationConcurrentRuns: 3, hostedIngressEventsPerMonth: 1_000, ...DISABLED_GROWTH_LIMITS };
-const LITE_RESOLVED_LIMITS = { ...LITE.limits, concurrentInteractiveRuns: 30, automationConcurrentRuns: 3, hostedIngressEventsPerMonth: 1_000, ...DISABLED_GROWTH_LIMITS };
+const ENTRY_RESOLVED_LIMITS = { ...ENTRY.limits, concurrentInteractiveRuns: 30, automationConcurrentRuns: 3, hostedIngressEventsPerMonth: 1_000, ...DISABLED_GROWTH_LIMITS };
 const PLUS_RESOLVED_LIMITS = { ...PLUS.limits, concurrentInteractiveRuns: 30, automationConcurrentRuns: 3, hostedIngressEventsPerMonth: 1_000, ...DISABLED_GROWTH_LIMITS };
 const ALL_NULL = { sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null, pinnedSessions: null, artifactStorageBytes: null, includedManagedServers: null, includedServerMonitors: null };
 
@@ -108,7 +108,7 @@ describe("resolveAccountPlan truth table", () => {
 
     it("defaults Cloud Free directly from HAPPIER_CLOUD_FREE_LIMITS_V1 with zero env overrides", () => {
         const cloudOnly = resolveLimitTable({
-            HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 90, plans: [LITE, PLUS], teams: null, supporter: null }),
+            HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 90, plans: [ENTRY, PLUS], teams: null, supporter: null }),
         });
         expect(cloudOnly.ok).toBe(true);
         const { limits } = resolveAccountPlan({ account: { plan: null, planEndsAt: null }, table: cloudOnly, now: NOW });
@@ -187,7 +187,7 @@ describe("resolveAccountPlan truth table", () => {
         { name: "no plan", plan: null, endsAt: null, limits: FREE_LIMITS, planId: null, graceEndsAt: null },
         { name: "plus active", plan: "plus", endsAt: at(20), limits: PLUS_RESOLVED_LIMITS, planId: "plus", graceEndsAt: null },
         { name: "plus manual grant without end", plan: "plus", endsAt: null, limits: PLUS_RESOLVED_LIMITS, planId: "plus", graceEndsAt: null },
-        { name: "lite active", plan: "lite", endsAt: at(20), limits: LITE_RESOLVED_LIMITS, planId: "lite", graceEndsAt: null },
+        { name: "entry active", plan: "entry", endsAt: at(20), limits: ENTRY_RESOLVED_LIMITS, planId: "entry", graceEndsAt: null },
         {
             name: "plus in grace keeps retention/history only and ends paid operational allowances immediately",
             plan: "plus",
@@ -233,9 +233,9 @@ describe("plans and supporter gates", () => {
         { name: "the Cloud catalog", env: { HAPPIER_PLANS__CONFIG: "cloud" }, plans: true, paid: true, supporter: true },
         { name: "base limit only", env: { HAPPIER_SESSION_PINS__MAX: "20" }, plans: true, paid: false, supporter: true },
         { name: "base limits and an empty catalog", env: { HAPPIER_SESSION_PINS__MAX: "20", HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 0, plans: [], teams: null, supporter: null }) }, plans: true, paid: false, supporter: true },
-        { name: "tier with empty prices", env: { ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 0, plans: [{ ...LITE, prices: [] }], teams: null, supporter: null }) }, plans: true, paid: false, supporter: true },
-        { name: "tier with only zero prices", env: { ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 0, plans: [{ ...LITE, prices: [{ ...LITE.prices[0], amountMinor: 0 }] }], teams: null, supporter: null }) }, plans: true, paid: false, supporter: true },
-        { name: "Team offer with no priced personal tier", env: { HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 0, plans: [{ ...LITE, prices: [] }], teams: { ...TEAM_SEATS, limitsFromPlanId: LITE.id }, supporter: null }) }, plans: true, paid: true, supporter: true },
+        { name: "tier with empty prices", env: { ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 0, plans: [{ ...ENTRY, prices: [] }], teams: null, supporter: null }) }, plans: true, paid: false, supporter: true },
+        { name: "tier with only zero prices", env: { ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 0, plans: [{ ...ENTRY, prices: [{ ...ENTRY.prices[0], amountMinor: 0 }] }], teams: null, supporter: null }) }, plans: true, paid: false, supporter: true },
+        { name: "Team offer with no priced personal tier", env: { HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 0, plans: [{ ...ENTRY, prices: [] }], teams: { ...TEAM_SEATS, limitsFromPlanId: ENTRY.id }, supporter: null }) }, plans: true, paid: true, supporter: true },
         { name: "Team seats reference an unconfigured plan", env: { HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 0, plans: [], teams: TEAM_SEATS, supporter: null }) }, plans: false, paid: false, supporter: true },
         { name: "operator hides both", env: { ...CLOUD_ENV, HAPPIER_FEATURE_PLANS__ENABLED: "0", HAPPIER_FEATURE_SUPPORTER__ENABLED: "0" }, plans: false, paid: false, supporter: false },
         { name: "malformed config", env: { ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: "{not json" }, plans: false, paid: false, supporter: true },

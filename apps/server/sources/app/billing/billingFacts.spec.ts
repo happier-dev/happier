@@ -61,7 +61,7 @@ describe("Voice eligibility from verified billing facts", () => {
         });
     });
 
-    it.each(["lite", "plus", "pro"])("keeps paid %s access and grants only the included Supporter Pack", planId => {
+    it.each(["plus", "pro"])("keeps paid %s access and grants the included Supporter Pack", planId => {
         const polar = deriveBillingFacts({
             plans: [{ id: planId, prices: [] }], orders: [], subscriptions: [{
                 id: "paid-plan", status: "active", recurring_interval: "month",
@@ -77,7 +77,7 @@ describe("Voice eligibility from verified billing facts", () => {
         for (const facts of [polar, revenueCat]) {
             expect(facts.plan?.planId).toBe(planId);
             expect(facts.supporter).toMatchObject({
-                earned: planId !== "lite", revoked: false, recurringActive: planId !== "lite",
+                earned: true, revoked: false, recurringActive: true,
             });
         }
     });

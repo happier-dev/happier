@@ -238,7 +238,7 @@ describe('hosted analytics Data View source', () => {
                     expect(queries).toBe(0);
                 }
                 if (sourceOwner === 'Account') {
-                    await db.account.update({ where: { id: owner.id }, data: { plan: 'lite' } });
+                    await db.account.update({ where: { id: owner.id }, data: { plan: 'plus' } });
                     const denied = await runPrivateHostedDataView(view, {
                         runId: run.id, requesterAccountId: owner.id, automationId, triggerId, jobKind: 'data_view_run',
                         dataViewId: id, dataViewRevision: artifact.bodyVersion, attempt: 1,

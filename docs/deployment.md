@@ -6311,6 +6311,22 @@ cannot edit this value.
 - Deployment-supplied `HAPPIER_PLANS__OVERRIDES` can set fields at or above the Cloud catalog. Schedule reductions through the Home Plans editor so affected Accounts get notice.
 - Account and Team subscriber caps can be set in the Home Plans editor. The version 1 override stores `subscriberCaps` in the active and scheduled snapshots so a scheduled cap takes effect with its snapshot. A legacy top-level `subscriberCaps` applies to both snapshots.
 
+### Removing the former Lite offer
+
+On the carrying Cloud deployment, keep `HAPPIER_PLANS__CONFIG=cloud` and remove
+the monthly `planId: "lite"` entries from
+`HAPPIER_PLANS__PROVIDER_PRODUCTS.polar.planPrices` and, when configured,
+`HAPPIER_PLANS__PROVIDER_PRODUCTS.store.planPrices`. Keep the Plus and Pro
+product IDs. In `HAPPIER_PLANS__OVERRIDES`, remove `plans.lite` and
+`subscriberCaps.plans.lite` under both `active` and `scheduled.values`. Also
+remove `subscriberCaps.plans.lite` at the top level if it is present. The
+catalog pairs USD 6.99 Plus with 20 monthly voice minutes, one concurrent
+Voice session and five uptime checks.
+
+After owner approval, publish the website and deploy the Cloud config with the
+matching catalog revision. Verify the public and signed-in offers before
+archiving Happier Lite in Polar.
+
 ### Referral provider configuration
 
 Plans use one Account attribution for customer and affiliate referrals. Configure

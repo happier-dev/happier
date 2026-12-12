@@ -19,7 +19,7 @@ it('projects Team bucket and personal Voice proximity before the cursor across d
     const env = { HAPPIER_PLANS__CONFIG: 'cloud' };
     const suffix = randomUUID();
     const [healthy, teamMember, voiceAccount] = await Promise.all(['a', 'b', 'c'].map(letter => db.account.create({
-        data: { id: `near-contract-${letter}-${suffix}`, publicKey: `pk-${randomUUID()}`, plan: 'lite',
+        data: { id: `near-contract-${letter}-${suffix}`, publicKey: `pk-${randomUUID()}`, plan: 'plus',
             planSource: 'manual', planEndsAt: new Date('2027-01-01T00:00:00.000Z') },
     })));
     await db.account.update({ where: { id: voiceAccount.id }, data: { plan: 'pro' } });

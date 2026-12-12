@@ -29,7 +29,7 @@ const env = {
     HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__DAYS: '30',
     HAPPIER_SERVER_RETENTION__BATCH_SIZE: '2',
     HAPPIER_PLANS__CONFIG: JSON.stringify({
-        v: 1, graceDays: 90, plans: [tier('lite', 60), tier('plus', 90)],
+        v: 1, graceDays: 90, plans: [tier('entry', 60), tier('plus', 90)],
         teams: { freeSeats: 0, limitsFromPlanId: 'plus', seatPrices: [] }, supporter: null,
     }),
 };
@@ -112,7 +112,7 @@ describe('plan retention through the production sweep', () => {
     it('keeps pinned main history, prunes its sidechain and expires each tier independently', async () => {
         const team = await db.team.create({ data: { name: randomUUID(), paidSeats: 2 } });
         const rows = [];
-        for (const [plan, period] of [[null, 30], ['lite', 60], ['plus', 90], ['team', 90]] as const) {
+        for (const [plan, period] of [[null, 30], ['entry', 60], ['plus', 90], ['team', 90]] as const) {
             const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: plan === 'team' ? null : plan } });
             if (plan === 'team') await db.teamMembership.create({ data: { accountId: account.id, teamId: team.id, role: 'member' } });
             const session = await db.session.create({ data: {
@@ -187,7 +187,7 @@ describe('plan retention through the production sweep', () => {
             sessionId: session.id, seq: 1, content, createdAt: daysAgo(45), toolOutputBytes: bytes,
         } });
         const invalidEnv = { ...env, HAPPIER_PLANS__CONFIG: JSON.stringify({
-            v: 1, graceDays: 90, plans: [tier('lite', 60), tier('plus', 90)],
+            v: 1, graceDays: 90, plans: [tier('entry', 60), tier('plus', 90)],
             teams: { freeSeats: 0, limitsFromPlanId: 'missing', seatPrices: [] }, supporter: null,
         }) };
         await runRetentionSweep({ policy: readRetentionPolicyFromEnv(invalidEnv), env: invalidEnv, now });
@@ -196,14 +196,14 @@ describe('plan retention through the production sweep', () => {
         });
     });
 
-    it('keeps Cloud Lite tool output through the 30-day cutoff', async () => {
+    it('keeps Cloud Plus tool output through the 30-day cutoff', async () => {
         const cloudEnv = {
             ...env,
             HAPPIER_PLANS__CONFIG: 'cloud',
             HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__DAYS: '7',
         };
         const policy = readRetentionPolicyFromEnv(cloudEnv);
-        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'lite' } });
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'plus' } });
         const session = await db.session.create({ data: {
             accountId: account.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', currentStorageState: 'hosted',
         } });
@@ -211,7 +211,7 @@ describe('plan retention through the production sweep', () => {
             sessionId: session.id, seq: index + 1, content, createdAt: daysAgo(age), toolOutputBytes: bytes,
         } })));
         await recordDeliveredSessionRetentionNotice({
-            mode: 'remove_cloud_copy', startsAt: policy.startsAt!, noticeDays: 30, retentionDays: 90,
+            mode: 'remove_cloud_copy', startsAt: policy.startsAt!, noticeDays: 30, retentionDays: 365,
         }, account.id, daysAgo(31));
 
         await runRetentionSweep({ policy, env: cloudEnv, now });

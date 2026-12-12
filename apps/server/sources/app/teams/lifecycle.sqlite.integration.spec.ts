@@ -278,7 +278,7 @@ describe("Team lifecycle (SQLite integration)", () => {
             try {
                 const { owner, teamId } = await ownedTeam();
                 const [personal, guest] = await Promise.all([account(), account()]);
-                await db.account.update({ where: { id: personal.id }, data: { plan: "lite", planSource: "manual" } });
+                await db.account.update({ where: { id: personal.id }, data: { plan: "plus", planSource: "manual" } });
                 await db.team.update({ where: { id: teamId }, data: { paidSeats: 2 } });
                 await db.teamMembership.createMany({ data: [
                     { teamId, accountId: personal.id, role: "member", status: "active" },
@@ -297,7 +297,7 @@ describe("Team lifecycle (SQLite integration)", () => {
                     account: { plan: table.teamPlan.id, planSource: "team", planEndsAt: expect.any(Date), planRenews: false },
                     resolved: { plan: { id: table.teamPlan.id }, graceEndsAt: expect.any(Date) },
                 });
-                expect(await read(personal.id)).toMatchObject({ team: null, account: { plan: "lite", planSource: "manual" } });
+                expect(await read(personal.id)).toMatchObject({ team: null, account: { plan: "plus", planSource: "manual" } });
                 expect(await read(guest.id)).toMatchObject({ team: null, account: { plan: null } });
             } finally {
                 vi.unstubAllEnvs();

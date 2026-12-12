@@ -160,10 +160,10 @@ describe("authenticated billing sessions", () => {
     });
 
     it.each([false, true])("reconciles an approved plan change without a webhook (provider read interrupted: %s)", async (interruptRead) => {
-        const liteProductId = "897b5f06-d925-45a8-8de7-af2815372d01";
+        const entryProductId = "897b5f06-d925-45a8-8de7-af2815372d01";
         const periodEnd = new Date(Date.now() + 86_400_000);
         const member = await db.account.create({ data: {
-            publicKey: `active-plan-switch-${interruptRead}`, plan: "lite", planSource: "polar", planEndsAt: periodEnd,
+            publicKey: `active-plan-switch-${interruptRead}`, plan: "entry", planSource: "polar", planEndsAt: periodEnd,
         } });
         const memberHeaders = { "x-test-user-id": member.id };
         const switchEnv = {
@@ -172,9 +172,9 @@ describe("authenticated billing sessions", () => {
                 v: 1, graceDays: 0, teams: null, supporter: null,
                 plans: [
                     {
-                        id: "lite", name: "Lite",
+                        id: "entry", name: "Entry",
                         limits: { sessionRetentionDays: 90, subagentRetentionDays: 14, toolOutputRetentionDays: 14, pinnedSessions: 100, artifactStorageBytes: null },
-                        prices: [{ interval: "month", amountMinor: 299, currency: "usd", polarProductId: liteProductId }],
+                        prices: [{ interval: "month", amountMinor: 299, currency: "usd", polarProductId: entryProductId }],
                     },
                     {
                         id: "plus", name: "Plus",
@@ -184,23 +184,23 @@ describe("authenticated billing sessions", () => {
                 ],
             }),
         };
-        let currentProductId = liteProductId;
+        let currentProductId = entryProductId;
         let failOrderRead = interruptRead;
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const url = new URL(String(input));
             if (url.pathname === "/v1/subscriptions/" && (!init?.method || init.method === "GET")) {
                 return Response.json({
                     items: [{
-                        id: "sub-live-lite", status: "active", product_id: currentProductId, recurring_interval: "month",
+                        id: "sub-live-entry", status: "active", product_id: currentProductId, recurring_interval: "month",
                         current_period_end: periodEnd.toISOString(), metadata: { reference_id: member.id },
                         customer: { external_id: member.id },
                     }],
                     pagination: { total_count: 1, max_page: 1 },
                 });
             }
-            if (url.pathname === "/v1/subscriptions/sub-live-lite" && init?.method === "PATCH") {
+            if (url.pathname === "/v1/subscriptions/sub-live-entry" && init?.method === "PATCH") {
                 currentProductId = productId;
-                return Response.json({ id: "sub-live-lite", status: "active", product_id: productId });
+                return Response.json({ id: "sub-live-entry", status: "active", product_id: productId });
             }
             if (url.pathname === "/v1/orders/") {
                 if (failOrderRead) return new Response("{}", { status: 503 });
@@ -216,7 +216,7 @@ describe("authenticated billing sessions", () => {
             expect.soft(result.statusCode, result.body).toBe(409);
             expect.soft(result.json()).toEqual({ error: "polar_subscription_active" });
             expect(fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST" || init?.method === "PATCH")).toEqual([]);
-            expect(await db.account.findUniqueOrThrow({ where: { id: member.id } })).toMatchObject({ plan: "lite" });
+            expect(await db.account.findUniqueOrThrow({ where: { id: member.id } })).toMatchObject({ plan: "entry" });
             const changePlan = () => app.inject({
                 method: "POST", url: BILLING_PLAN_CHANGE_PATH_V1, headers: memberHeaders, payload: { offerId: "plus" },
             });
@@ -224,7 +224,7 @@ describe("authenticated billing sessions", () => {
             if (interruptRead) {
                 expect(first.statusCode, first.body).toBe(503);
                 expect(first.json()).toEqual({ error: "provider_unavailable" });
-                expect(await db.account.findUniqueOrThrow({ where: { id: member.id } })).toMatchObject({ plan: "lite" });
+                expect(await db.account.findUniqueOrThrow({ where: { id: member.id } })).toMatchObject({ plan: "entry" });
                 failOrderRead = false;
             }
             const change = interruptRead ? await changePlan() : first;
@@ -233,7 +233,7 @@ describe("authenticated billing sessions", () => {
             const writes = fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST" || init?.method === "PATCH");
             expect(writes.map(([input, init]) => ({
                 path: new URL(String(input)).pathname, body: JSON.parse(String(init?.body)),
-            }))).toEqual([{ path: "/v1/subscriptions/sub-live-lite", body: { product_id: productId, proration_behavior: "prorate" } }]);
+            }))).toEqual([{ path: "/v1/subscriptions/sub-live-entry", body: { product_id: productId, proration_behavior: "prorate" } }]);
             expect(await db.account.findUniqueOrThrow({ where: { id: member.id } })).toMatchObject({ plan: "plus", planSource: "polar" });
         });
     });
@@ -268,16 +268,16 @@ describe("authenticated billing sessions", () => {
     });
 
     it("estimates a verified monthly switch without mutating the Polar subscription", async () => {
-        const liteProductId = "897b5f06-d925-45a8-8de7-af2815372d01";
+        const entryProductId = "897b5f06-d925-45a8-8de7-af2815372d01";
         const switchEnv = {
             POLAR_ACCESS_TOKEN: "test-token",
             HAPPIER_PLANS__CONFIG: JSON.stringify({
                 v: 1, graceDays: 0, teams: null, supporter: null,
                 plans: [
                     {
-                        id: "lite", name: "Lite",
+                        id: "entry", name: "Entry",
                         limits: { sessionRetentionDays: 90, subagentRetentionDays: 14, toolOutputRetentionDays: 14, pinnedSessions: 100, artifactStorageBytes: null },
-                        prices: [{ interval: "month", amountMinor: 299, currency: "usd", polarProductId: liteProductId }],
+                        prices: [{ interval: "month", amountMinor: 299, currency: "usd", polarProductId: entryProductId }],
                     },
                     {
                         id: "plus", name: "Plus",
@@ -295,8 +295,8 @@ describe("authenticated billing sessions", () => {
             if (url.pathname === "/v1/subscriptions/" && (!init?.method || init.method === "GET")) {
                 return Response.json({
                     items: [{
-                        id: "sub-live-lite", status: "active", product_id: liteProductId, recurring_interval: "month",
-                        product: { metadata: { happier_kind: "lite" } }, metadata: { reference_id: accountId },
+                        id: "sub-live-entry", status: "active", product_id: entryProductId, recurring_interval: "month",
+                        product: { metadata: { happier_kind: "entry" } }, metadata: { reference_id: accountId },
                         amount: 299, currency, recurring_interval_count: 1, discount_id: null,
                         current_period_start: new Date(now - 15 * dayMs).toISOString(),
                         current_period_end: new Date(now + 15 * dayMs).toISOString(),

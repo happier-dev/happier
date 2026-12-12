@@ -85,7 +85,7 @@ describe("Home Billing People route", () => {
             publicKey: "billing-team-effective-owner", homeRole: "owner", encryptionMode: "plain",
         } });
         const member = await db.account.create({ data: {
-            publicKey: "billing-team-effective-member", plan: "lite", planSource: "manual", encryptionMode: "plain",
+            publicKey: "billing-team-effective-member", plan: "plus", planSource: "manual", encryptionMode: "plain",
         } });
         const team = await db.team.create({ data: { name: "Billing effective Team", paidSeats: 1 } });
         await db.teamMembership.create({ data: {
@@ -129,11 +129,11 @@ describe("Home Billing People route", () => {
         enableAuthentication(typed);
         homeGovernanceRoutes(typed);
         const owner = await db.account.create({ data: { publicKey: "billing-near-owner", homeRole: "owner", encryptionMode: "plain" } });
-        const near = await db.account.create({ data: { publicKey: "billing-near-target", encryptionMode: "plain", plan: "lite", planSource: "manual" } });
-        const below = await db.account.create({ data: { publicKey: "billing-below-target", encryptionMode: "plain", plan: "lite", planSource: "manual" } });
+        const near = await db.account.create({ data: { publicKey: "billing-near-target", encryptionMode: "plain", plan: "plus", planSource: "manual" } });
+        const below = await db.account.create({ data: { publicKey: "billing-below-target", encryptionMode: "plain", plan: "plus", planSource: "manual" } });
         const period = formatUtcUsagePeriod(new Date());
         await db.hostedUsageBucket.createMany({ data: [
-            { ownerKind: "account", ownerId: near.id, period, metric: "hosted_ingress_events", reserved: 2_100, settled: 0 },
+            { ownerKind: "account", ownerId: near.id, period, metric: "hosted_ingress_events", reserved: 4_200, settled: 0 },
             { ownerKind: "account", ownerId: below.id, period, metric: "hosted_ingress_events", reserved: 1_000, settled: 0 },
         ] });
         const saved = process.env.HAPPIER_PLANS__CONFIG;
@@ -145,7 +145,7 @@ describe("Home Billing People route", () => {
             });
             const response = await app.inject({ method: "POST", url: "/v1/home/billing/people/list",
                 headers: { authorization: `Bearer ${token}` },
-                payload: { filter: { planId: "lite", source: "manual", nearLimit: true }, limit: 1 },
+                payload: { filter: { planId: "plus", source: "manual", nearLimit: true }, limit: 1 },
             });
             expect(response.statusCode).toBe(200);
             expect(response.json().items).toEqual([expect.objectContaining({ accountId: near.id })]);
@@ -188,14 +188,14 @@ describe("Home Billing People route", () => {
             const recovery = await db.account.create({ data: { id: "10000000-0000-4000-8000-000000000001",
                 publicKey: "billing-queue-recovery", encryptionMode: "plain", plan: "pro", planSource: "polar" } });
             const near = await db.account.create({ data: { id: "20000000-0000-4000-8000-000000000001",
-                publicKey: "billing-queue-near", encryptionMode: "plain", plan: "lite", planSource: "manual" } });
+                publicKey: "billing-queue-near", encryptionMode: "plain", plan: "plus", planSource: "manual" } });
             const grace = await db.account.create({ data: { id: "30000000-0000-4000-8000-000000000001",
                 publicKey: "billing-queue-grace", encryptionMode: "plain",
-                plan: "lite", planSource: "manual", planEndsAt: new Date(Date.now() - 86_400_000) } });
+                plan: "plus", planSource: "manual", planEndsAt: new Date(Date.now() - 86_400_000) } });
             const unknownPlan = await db.account.create({ data: { id: "40000000-0000-4000-8000-000000000001",
                 publicKey: "billing-queue-unknown", encryptionMode: "plain", plan: "retired_plan", planSource: "manual" } });
             await db.hostedUsageBucket.create({ data: { ownerKind: "account", ownerId: near.id, period: formatUtcUsagePeriod(new Date()),
-                metric: "hosted_ingress_events", reserved: 2_100, settled: 0,
+                metric: "hosted_ingress_events", reserved: 4_200, settled: 0,
             } });
             expect((await post(await token(other.id))).json()).toEqual({ error: "home_governance_forbidden" });
             const response = await post(await token(owner.id));

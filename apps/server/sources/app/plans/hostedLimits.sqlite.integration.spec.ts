@@ -44,9 +44,9 @@ import { readEffectiveAccountPlanPageInTx } from "./accountEntitlementSql";
 
 const DAY_MS = 86_400_000;
 
-const LITE = {
-    id: "lite",
-    name: "Happier Lite",
+const PLUS = {
+    id: "plus",
+    name: "Happier Plus",
     limits: {
         sessionRetentionDays: 90,
         subagentRetentionDays: 14,
@@ -89,7 +89,7 @@ const CLOUD_ENV = {
     HAPPIER_PLANS__CONFIG: JSON.stringify({
         v: 1,
         graceDays: 30,
-        plans: [LITE, PRO],
+        plans: [PLUS, PRO],
         teams: {
             freeSeats: 0,
             limitsFromPlanId: "pro",
@@ -335,12 +335,13 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
         } });
         expect(await inTx(tx => readHostedAccountLimitsInTx(tx, account.id, CLOUD_ENV, now)))
             .toMatchObject({ ok: true, team: { id: team.id }, inGrace: false, voiceBillingBlocked: false });
-        await db.account.update({ where: { id: account.id }, data: { plan: LITE.id } });
+        await db.account.update({ where: { id: account.id }, data: { plan: PLUS.id } });
         expect(await inTx(tx => readHostedAccountLimitsInTx(tx, account.id, CLOUD_ENV, now)))
             .toMatchObject({ ok: true, team: { id: team.id }, inGrace: false, voiceBillingBlocked: false });
         await db.team.update({ where: { id: team.id }, data: { planVoiceBillingBlocked: true } });
         expect(await inTx(tx => readHostedAccountLimitsInTx(tx, account.id, CLOUD_ENV, now)))
-            .toMatchObject({ ok: true, team: { id: team.id }, inGrace: false, voiceBillingBlocked: true, limits: PRO.limits });
+            .toMatchObject({ ok: true, team: { id: team.id }, inGrace: false, voiceBillingBlocked: true,
+                limits: { voiceMinutesPerMonth: PRO.limits.voiceMinutesPerMonth, voiceConcurrentSessions: PRO.limits.voiceConcurrentSessions } });
         await db.account.update({ where: { id: account.id }, data: {
             plan: PRO.id, planEndsAt: new Date(now.getTime() + DAY_MS), planVoiceBillingBlocked: false,
         } });
@@ -359,7 +360,7 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
         const account = await db.account.create({
             data: {
                 publicKey: `pk-${randomUUID()}`,
-                plan: "lite",
+                plan: "plus",
                 planSource: "polar",
                 planEndsAt: new Date(now.getTime() + 15 * DAY_MS),
             },
@@ -381,22 +382,22 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
         expect(entitlement?.resolved.plan?.id).toBe("pro");
         expect(entitlement?.team?.id).toBe(team.id);
 
-        const liteMatch = await db.account.count({
-            where: { AND: [{ id: account.id }, accountTierWhere("lite", table, now)] },
+        const plusMatch = await db.account.count({
+            where: { AND: [{ id: account.id }, accountTierWhere("plus", table, now)] },
         });
         const proMatch = await db.account.count({
             where: { AND: [{ id: account.id }, accountTierWhere("pro", table, now)] },
         });
-        expect(liteMatch).toBe(0);
+        expect(plusMatch).toBe(0);
         expect(proMatch).toBe(1);
 
         await db.teamMembership.update({ where: { teamId_accountId: { teamId: team.id, accountId: account.id } },
             data: { role: "guest" } });
         const guestEntitlement = await inTx(tx => readAccountPlanEntitlementInTx(tx, account.id, table, now));
         expect(guestEntitlement?.team).toBeNull();
-        expect(guestEntitlement?.resolved.plan?.id).toBe("lite");
+        expect(guestEntitlement?.resolved.plan?.id).toBe("plus");
         expect(await db.account.count({ where: { AND: [{ id: account.id }, accountTierWhere("pro", table, now)] } })).toBe(0);
-        expect(await db.account.count({ where: { AND: [{ id: account.id }, accountTierWhere("lite", table, now)] } })).toBe(1);
+        expect(await db.account.count({ where: { AND: [{ id: account.id }, accountTierWhere("plus", table, now)] } })).toBe(1);
 
         await db.teamMembership.update({ where: { teamId_accountId: { teamId: team.id, accountId: account.id } },
             data: { role: "member" } });
@@ -410,12 +411,12 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
 
         await db.team.update({ where: { id: team.id }, data: { planEndsAt: now } });
         await db.account.update({ where: { id: account.id }, data: {
-            plan: LITE.id, planEndsAt: new Date(now.getTime() + DAY_MS),
+            plan: PLUS.id, planEndsAt: new Date(now.getTime() + DAY_MS),
         } });
         const livePersonal = await inTx(tx => readHostedAccountLimitsInTx(tx, account.id, CLOUD_ENV, now));
-        expect(livePersonal).toMatchObject({ ok: true, team: null, inGrace: false, plan: { id: LITE.id },
-            limits: { includedManagedServers: LITE.limits.includedManagedServers } });
-        expect(await db.account.count({ where: { AND: [{ id: account.id }, accountTierWhere("lite", table, now)] } })).toBe(1);
+        expect(livePersonal).toMatchObject({ ok: true, team: null, inGrace: false, plan: { id: PLUS.id },
+            limits: { includedManagedServers: PLUS.limits.includedManagedServers } });
+        expect(await db.account.count({ where: { AND: [{ id: account.id }, accountTierWhere("plus", table, now)] } })).toBe(1);
         expect(await db.account.count({ where: { AND: [{ id: account.id }, accountTierWhere("pro", table, now)] } })).toBe(0);
     });
 
@@ -423,8 +424,8 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
         const now = new Date();
         const table = resolveLimitTable({
             HAPPIER_PLANS__CONFIG: JSON.stringify({
-                v: 1, graceDays: 30, plans: [LITE, PRO],
-                teams: { freeSeats: 0, limitsFromPlanId: "lite", seatPrices: [] },
+                v: 1, graceDays: 30, plans: [PLUS, PRO],
+                teams: { freeSeats: 0, limitsFromPlanId: "plus", seatPrices: [] },
                 supporter: null,
             }),
         });
@@ -439,10 +440,10 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
             const entitlement = await inTx(tx => readAccountPlanEntitlementInTx(tx, account.id, table, now));
             expect(entitlement?.resolved.plan?.id).toBe(tier);
             expect(entitlement?.team?.id ?? null).toBe(teamId);
-            expect(await count("lite")).toBe(tier === "lite" ? 1 : 0);
+            expect(await count("plus")).toBe(tier === "plus" ? 1 : 0);
             expect(await count("pro")).toBe(tier === "pro" ? 1 : 0);
         };
-        await assertSelection("lite", team.id);
+        await assertSelection("plus", team.id);
         await db.account.update({ where: { id: account.id }, data: { planEndsAt: null } });
         await assertSelection("pro", null);
         await db.account.update({ where: { id: account.id }, data: { planEndsAt: now } });
@@ -457,14 +458,14 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
             db.account.create({ data: { id: `${prefix}-a`, publicKey: `pk-${randomUUID()}`,
                 plan: "pro", planSource: "polar", planEndsAt: new Date("2026-12-05T12:00:00.000Z") } }),
             db.account.create({ data: { id: `${prefix}-b`, publicKey: `pk-${randomUUID()}`,
-                plan: "lite", planSource: "polar", planEndsAt: new Date("2027-01-01T00:00:00.000Z") } }),
+                plan: "plus", planSource: "polar", planEndsAt: new Date("2027-01-01T00:00:00.000Z") } }),
             db.account.create({ data: { id: `${prefix}-c`, publicKey: `pk-${randomUUID()}`,
                 plan: "pro", planSource: "polar", planEndsAt: new Date("2027-01-01T00:00:00.000Z") } }),
             db.account.create({ data: { id: `${prefix}-d`, publicKey: `pk-${randomUUID()}`,
-                plan: "lite", planSource: "polar", planEndsAt: new Date("2027-01-01T00:00:00.000Z") } }),
+                plan: "plus", planSource: "polar", planEndsAt: new Date("2027-01-01T00:00:00.000Z") } }),
             db.account.create({ data: { id: `${prefix}-e`, publicKey: `pk-${randomUUID()}` } }),
             db.account.create({ data: { id: `${prefix}-f`, publicKey: `pk-${randomUUID()}`,
-                plan: "lite", planSource: "polar", planEndsAt: new Date("2026-12-05T12:00:00.000Z") } }),
+                plan: "plus", planSource: "polar", planEndsAt: new Date("2026-12-05T12:00:00.000Z") } }),
             db.account.create({ data: { id: `${prefix}-g`, publicKey: `pk-${randomUUID()}`,
                 plan: "retired-plan", planSource: "manual" } }),
         ]);
@@ -546,7 +547,7 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
             }
             statements.length = 0;
             const filtered = await client.$transaction(tx => readAccountEntitlementPageInTx(tx, {
-                env: CLOUD_ENV, now, afterAccountId: `${prefix}-`, take: 2, planId: "lite", source: "polar",
+                env: CLOUD_ENV, now, afterAccountId: `${prefix}-`, take: 2, planId: "plus", source: "polar",
             }));
             expect(filtered.map(row => row.accountId)).toEqual([]);
             expect(statements.filter(statement => /^\s*SELECT\b/i.test(statement))).toHaveLength(1);

@@ -63,7 +63,7 @@ function resolveCheckoutProduct(config: PlansConfigV1, product: string) {
 }
 
 function resolveMonthlyPlanPrice(config: PlansConfigV1, product: string) {
-    const selector = product === "lite" || product === "plus" || product === "pro" ? `plan:${product}:month` : product;
+    const selector = product === "plus" || product === "pro" ? `plan:${product}:month` : product;
     // Monthly-only launch rule: reject yearly plan checkout until annual billing is enabled.
     const match = /^plan:(.+):month$/.exec(selector);
     const plan = match ? config.plans.find(({ id }) => id === match[1]) : undefined;

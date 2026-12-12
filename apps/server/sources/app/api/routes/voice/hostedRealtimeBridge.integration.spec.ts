@@ -8,6 +8,7 @@ import { z } from "zod/mini";
 import { hostedVoiceBalanceSchema, voiceHeartbeatGraceMs } from "@happier-dev/protocol/voice/hostedVoice";
 import { createVoiceRealtimeBridge, voiceHeartbeatIntervalMs } from "../../../../../../../packages/voice-realtime-bridge/src/index";
 import { createVoiceLeaseHttpCallbacks } from "../../../../../../../packages/voice-realtime-bridge/src/serve";
+import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { createPolarClient } from "@/app/billing/polarClient";
 import { reconcileBillingForRef } from "@/app/billing/reconcileBilling";
@@ -30,7 +31,7 @@ const paidVoicePlan = {
     prices: [{ interval: "month", amountMinor: 2400, currency: "usd" }],
 };
 
-it("admits a Voice session against a monthly grant on Cloud plans with no included minutes", async () => {
+it("admits a Voice session against a monthly grant on Cloud Free", async () => {
     const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-grant-admission-", env: {
         HAPPIER_PLANS__CONFIG: "cloud",
         HAPPIER_FEATURE_VOICE__ENABLED: "true",
@@ -45,32 +46,99 @@ it("admits a Voice session against a monthly grant on Cloud plans with no includ
     app.register(fastifyRateLimit, { global: false });
     voiceRoutes(app, () => true);
     try {
-        for (const plan of [null, "lite", "plus"]) {
-            const account = await db.account.create({ data: {
-                encryptionMode: "plain", plan, ...(plan ? { planSource: "manual" } : {}),
-            } });
-            const headers = { "x-test-user-id": account.id };
-            const mint = () => app.inject({ method: "POST", url: "/v1/voice/token", headers, payload: {} });
-            const emptyBalance = await app.inject({ method: "GET", url: "/v1/voice/balance", headers });
-            expect(emptyBalance.json()).toMatchObject({ status: "no_minutes_on_plan", remainingSeconds: 0, planId: plan });
-            const refusal = await mint();
-            expect(refusal.statusCode).toBe(403);
-            expect(refusal.json()).toEqual({ allowed: false, reason: "voice_no_allowance" });
-            await inTx(tx => applyUsageGrantInTx(tx, {
-                ownerKind: "account", ownerId: account.id, meter: "voice_seconds", amount: 240, now: new Date(),
-            }));
-            const balance = await app.inject({ method: "GET", url: "/v1/voice/balance", headers });
-            expect(balance.json()).toMatchObject({ remainingSeconds: 240, monthlyIncludedSeconds: 240 });
-            const admitted = await mint();
-            expect(admitted.statusCode, admitted.body).toBe(200);
-            expect(admitted.json()).toMatchObject({ reservedSeconds: 120, deadlineCause: "voice_session_cap_reached" });
-            expect(jwt.verify(admitted.json().token, "test-signing", { algorithms: ["HS256"] }))
-                .toMatchObject({ deadlineCause: "voice_session_cap_reached" });
-            const concurrent = await mint();
-            expect(concurrent.statusCode).toBe(429);
-            expect(concurrent.json()).toEqual({ allowed: false, reason: "too_many_sessions" });
-        }
+        const account = await db.account.create({ data: {
+            encryptionMode: "plain",
+        } });
+        const headers = { "x-test-user-id": account.id };
+        const mint = () => app.inject({ method: "POST", url: "/v1/voice/token", headers, payload: {} });
+        const emptyBalance = await app.inject({ method: "GET", url: "/v1/voice/balance", headers });
+        expect(emptyBalance.json()).toMatchObject({ status: "no_minutes_on_plan", remainingSeconds: 0, planId: null });
+        const refusal = await mint();
+        expect(refusal.statusCode).toBe(403);
+        expect(refusal.json()).toEqual({ allowed: false, reason: "voice_no_allowance" });
+        await inTx(tx => applyUsageGrantInTx(tx, {
+            ownerKind: "account", ownerId: account.id, meter: "voice_seconds", amount: 240, now: new Date(),
+        }));
+        const balance = await app.inject({ method: "GET", url: "/v1/voice/balance", headers });
+        expect(balance.json()).toMatchObject({ remainingSeconds: 240, monthlyIncludedSeconds: 240 });
+        const admitted = await mint();
+        expect(admitted.statusCode, admitted.body).toBe(200);
+        expect(admitted.json()).toMatchObject({ reservedSeconds: 120, deadlineCause: "voice_session_cap_reached" });
+        expect(jwt.verify(admitted.json().token, "test-signing", { algorithms: ["HS256"] }))
+            .toMatchObject({ deadlineCause: "voice_session_cap_reached" });
+        const concurrent = await mint();
+        expect(concurrent.statusCode).toBe(429);
+        expect(concurrent.json()).toEqual({ allowed: false, reason: "too_many_sessions" });
     } finally {
+        await app.close();
+        await harness.close();
+    }
+});
+
+it("meters a Cloud Plus Voice session through the included balance hard stop", async () => {
+    const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-cloud-plus-", env: {
+        HAPPIER_PLANS__CONFIG: "cloud",
+        HAPPIER_FEATURE_VOICE__ENABLED: "true",
+        VOICE_BRIDGE_WS_URL: "ws://localhost/v1/realtime",
+        VOICE_BRIDGE_SIGNING_SECRET: "test-signing",
+        VOICE_BRIDGE_INTERNAL_SECRET: "test-internal",
+        VOICE_GLOBAL_PROVIDER_USD_PER_DAY_MAX: "10",
+        VOICE_PROVIDER_USD_PER_MINUTE: "0.1",
+        VOICE_MAX_SESSION_SECONDS: "60",
+        VOICE_MAX_MINUTES_PER_DAY: "0",
+    } });
+    const app = createAuthenticatedTestApp();
+    app.register(fastifyRateLimit, { global: false });
+    registerAccountPlanRoute(app);
+    voiceRoutes(app, () => true);
+    const internalApp = createAuthenticatedTestApp();
+    registerVoiceBridgeLeaseRoutes(internalApp);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-12T12:00:00Z"));
+    try {
+        const account = await db.account.create({ data: { encryptionMode: "plain", plan: "plus", planSource: "manual" } });
+        const headers = { "x-test-user-id": account.id };
+        const plan = async () => {
+            const response = await app.inject({ method: "GET", url: "/v1/account/plan?includeQuota=1", headers });
+            expect(response.statusCode).toBe(200);
+            return response.json();
+        };
+        expect(await plan()).toMatchObject({ plan: { id: "plus" }, limits: { voiceMinutesPerMonth: 20, voiceConcurrentSessions: 1 },
+            quota: { meters: expect.arrayContaining([{ metric: "voice_seconds", used: 0, baseLimit: 1200, granted: 0, limit: 1200, remaining: 1200 }]) } });
+        const mint = () => app.inject({ method: "POST", url: "/v1/voice/token", headers, payload: {} });
+        const finishAtDeadline = async (lease: { leaseId: string; expiresAtMs: number }, durationSeconds: number) => {
+            const { leaseId, expiresAtMs } = lease;
+            const sessionId = randomUUID();
+            const callback = (action: string, payload: object) => internalApp.inject({
+                method: "POST", url: `/internal/voice/leases/${leaseId}/${action}`,
+                headers: { authorization: "Bearer test-internal" }, payload: { sessionId, ...payload },
+            });
+            const startedAtMs = Date.now();
+            expect((await callback("claim", {})).statusCode).toBe(200);
+            vi.setSystemTime(expiresAtMs);
+            expect((await callback("close", { startedAtMs, endedAtMs: expiresAtMs, durationSeconds })).statusCode).toBe(200);
+            const completed = await app.inject({ method: "POST", url: "/v1/voice/session/complete", headers,
+                payload: { leaseId, providerConversationId: sessionId } });
+            expect(completed.json()).toEqual({ ok: true, durationSeconds });
+        };
+        const short = await mint();
+        expect(short.statusCode).toBe(200);
+        expect(short.json()).toMatchObject({ reservedSeconds: 60, deadlineCause: "voice_session_cap_reached" });
+        expect((await mint()).json()).toEqual({ allowed: false, reason: "too_many_sessions" });
+        await finishAtDeadline(short.json(), 60);
+
+        process.env.VOICE_MAX_SESSION_SECONDS = "1800";
+        const remainder = await mint();
+        expect(remainder.statusCode).toBe(200);
+        expect(remainder.json()).toMatchObject({ reservedSeconds: 1140, deadlineCause: "voice_balance_depleted" });
+        await finishAtDeadline(remainder.json(), 1140);
+        expect((await mint()).json()).toEqual({ allowed: false, reason: "voice_balance_depleted" });
+        expect(await plan()).toMatchObject({ quota: { meters: expect.arrayContaining([
+            { metric: "voice_seconds", used: 1200, baseLimit: 1200, granted: 0, limit: 1200, remaining: 0 },
+        ]) } });
+    } finally {
+        vi.useRealTimers();
+        await internalApp.close();
         await app.close();
         await harness.close();
     }

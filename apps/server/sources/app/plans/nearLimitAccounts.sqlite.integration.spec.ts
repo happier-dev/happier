@@ -30,14 +30,14 @@ it('filters five resettable buckets and Voice before Account cursor and LIMIT', 
     const env = { HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
     const suffix = randomUUID();
     const accounts = await Promise.all(['a', 'b', 'c', 'd'].map(letter => db.account.create({ data: {
-        id: `near-${letter}-${suffix}`, publicKey: `pk-${randomUUID()}`, plan: 'lite', planSource: 'manual',
+        id: `near-${letter}-${suffix}`, publicKey: `pk-${randomUUID()}`, plan: 'plus', planSource: 'manual',
         planEndsAt: new Date('2027-01-01T00:00:00.000Z'),
     } })));
     const [, ingress, voice, probes] = accounts;
     await db.account.update({ where: { id: voice.id }, data: { plan: 'pro' } });
     await db.hostedUsageBucket.createMany({ data: [
         { ownerKind: 'account', ownerId: ingress.id, period: '2026-12', metric: 'hosted_ingress_events',
-            reserved: 0, settled: 2_100 },
+            reserved: 0, settled: 4_200 },
         { ownerKind: 'account', ownerId: probes.id, period: '2026-12', metric: 'server_monitor_probes',
             reserved: 0, settled: 999_999 },
     ] });
@@ -45,7 +45,7 @@ it('filters five resettable buckets and Voice before Account cursor and LIMIT', 
         providerConversationId: `legacy-${randomUUID()}`, durationSeconds: 3_000,
         grantPeriodKey: '2026-12', grantedBy: 'subscription' } });
     const page = (afterAccountId?: string) => readNearLimitSelection({
-        env, now, afterAccountId, take: 1, planId: 'lite', source: 'manual',
+        env, now, afterAccountId, take: 1, planId: 'plus', source: 'manual',
     });
     expect(await page()).toEqual({ ok: true, accountIds: [ingress.id] });
     expect(await page(ingress.id)).toEqual({ ok: true, accountIds: [] });
@@ -61,8 +61,8 @@ it('filters five resettable buckets and Voice before Account cursor and LIMIT', 
 it('uses the Team pool, ignores guests and extends the limit with a current-month grant', async () => {
     const now = new Date('2026-12-06T12:00:00.000Z');
     const env = { HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
-    const member = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, plan: 'lite' } });
-    const guest = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, plan: 'lite' } });
+    const member = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, plan: 'plus' } });
+    const guest = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, plan: 'plus' } });
     const team = await db.team.create({ data: { name: `Near ${randomUUID()}`, paidSeats: 2 } });
     await db.teamMembership.createMany({ data: [
         { teamId: team.id, accountId: member.id, status: 'active', role: 'member' },
@@ -93,7 +93,7 @@ it('uses Cloud Team catalog limits for members, workspace quotas, and ingress ad
         } } } }),
     };
     const catalog = HAPPIER_CLOUD_PLANS_CATALOG_V1.team;
-    const member = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, plan: 'lite' } });
+    const member = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, plan: 'plus' } });
     const pro = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, plan: 'pro' } });
     const team = await db.team.create({ data: { name: `Cloud Team ${randomUUID()}`, paidSeats: 2 } });
     await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, status: 'active', role: 'member' } });
@@ -167,7 +167,7 @@ it('does not classify an unknown persisted plan with a fabricated base allowance
     const free = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
     await db.hostedUsageBucket.createMany({ data: [
         { ownerKind: 'account', ownerId: account.id,
-            period: '2026-12', metric: 'hosted_ingress_events', reserved: 0, settled: 2_100 },
+            period: '2026-12', metric: 'hosted_ingress_events', reserved: 0, settled: 4_200 },
         { ownerKind: 'account', ownerId: free.id,
             period: '2026-12', metric: 'hosted_ingress_events', reserved: 0, settled: 900 },
     ] });

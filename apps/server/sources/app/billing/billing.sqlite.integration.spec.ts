@@ -44,8 +44,8 @@ const DAY_MS = 86_400_000;
 const WEBHOOK_KEY = Buffer.from("polar-webhook-test-key-0123456789");
 const WEBHOOK_SECRET = `whsec_${privacyKit.encodeBase64(WEBHOOK_KEY)}`;
 
-const LITE = {
-    id: "lite", name: "Happier Lite",
+const ENTRY = {
+    id: "entry", name: "Happier Entry",
     limits: { sessionRetentionDays: 90, subagentRetentionDays: 14, toolOutputRetentionDays: null, pinnedSessions: 3, artifactStorageBytes: null },
     prices: [{ interval: "month", amountMinor: 299, currency: "usd" }],
 };
@@ -56,7 +56,7 @@ const PLUS = {
 };
 const PUBLIC_PORTAL_URL = "https://polar.sh/happier/portal";
 const BASE_ENV = {
-    HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 90, plans: [LITE, PLUS], teams: null, supporter: null, portalUrl: PUBLIC_PORTAL_URL }),
+    HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 90, plans: [ENTRY, PLUS], teams: null, supporter: null, portalUrl: PUBLIC_PORTAL_URL }),
     HAPPIER_SESSION_PINS__MAX: "2",
 };
 const CLOUD_ENV = { ...BASE_ENV, POLAR_ACCESS_TOKEN: "polar_oat_test", POLAR_WEBHOOK_SECRET: WEBHOOK_SECRET };
@@ -628,7 +628,7 @@ describe("Polar billing end to end on a real database", () => {
             ...CLOUD_ENV,
             HAPPIER_CANONICAL_SERVER_URL: "https://api.happier.dev",
             HAPPIER_PLANS__CONFIG: JSON.stringify({
-                v: 1, graceDays: 0, supporter: null, teams: null, plans: [LITE, PLUS],
+                v: 1, graceDays: 0, supporter: null, teams: null, plans: [ENTRY, PLUS],
                 alwaysOn: { planId: PLUS.id, managedServers: { polarProductId: randomUUID(), amountMinor: 400 },
                     serverMonitors: { polarProductId: monitorSku, amountMinor: 900 } },
             }),
@@ -771,7 +771,7 @@ describe("Polar billing end to end on a real database", () => {
         const listSubscriptionsForRef = vi.fn<PolarClient["listSubscriptionsForRef"]>()
             .mockImplementationOnce(async () => {
                 await held;
-                return [{ id: "old", status: "active", recurring_interval: "month", product: { metadata: { happier_kind: "lite" } } }];
+                return [{ id: "old", status: "active", recurring_interval: "month", product: { metadata: { happier_kind: "entry" } } }];
             })
             .mockResolvedValue([{ id: "new", status: "active", recurring_interval: "month", product: { metadata: { happier_kind: "plus" } } }]);
         const polar: PolarClient = { listSubscriptionsForRef, listOrdersForRef: async () => [] };
@@ -864,7 +864,7 @@ describe("Polar billing end to end on a real database", () => {
         const polar = createFakePolar();
         const app = await buildApp(CLOUD_ENV, polar.fetchImpl);
         const { accountId } = await createAccountWithSessions(0);
-        polar.state.subscriptions.push(subscription(accountId, "lite"), subscription(accountId, "plus", { cancel_at_period_end: true }));
+        polar.state.subscriptions.push(subscription(accountId, "entry"), subscription(accountId, "plus", { cancel_at_period_end: true }));
         await app.inject({ method: "POST", url: "/v1/billing/refresh", headers: { "x-test-user-id": accountId } });
         expect(await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { plan: true, planRenews: true } })).toEqual({ plan: "plus", planRenews: false });
 
@@ -975,7 +975,7 @@ describe("Polar billing end to end on a real database", () => {
         const env = {
             ...CLOUD_ENV,
             HAPPIER_PLANS__CONFIG: JSON.stringify({
-                v: 1, graceDays: 90, plans: [LITE, PLUS], teams: null, supporter: null,
+                v: 1, graceDays: 90, plans: [ENTRY, PLUS], teams: null, supporter: null,
                 alwaysOn: {
                     planId: "plus",
                     managedServers: { polarProductId: managedSku, amountMinor: 400 },
@@ -1014,7 +1014,7 @@ describe("Polar billing end to end on a real database", () => {
         const env = {
             ...CLOUD_ENV,
             HAPPIER_PLANS__CONFIG: JSON.stringify({
-                v: 1, graceDays: 90, plans: [LITE, PLUS], teams: null, supporter: null,
+                v: 1, graceDays: 90, plans: [ENTRY, PLUS], teams: null, supporter: null,
                 alwaysOn: {
                     planId: PLUS.id,
                     managedServers: { polarProductId: managedSku, amountMinor: 400 },
@@ -1046,7 +1046,7 @@ describe("Polar billing end to end on a real database", () => {
         const env = {
             ...CLOUD_ENV,
             HAPPIER_PLANS__CONFIG: JSON.stringify({
-                v: 1, graceDays: 90, plans: [LITE, PLUS], teams: null, supporter: null, portalUrl: PUBLIC_PORTAL_URL,
+                v: 1, graceDays: 90, plans: [ENTRY, PLUS], teams: null, supporter: null, portalUrl: PUBLIC_PORTAL_URL,
                 alwaysOn: {
                     planId: "plus",
                     managedServers: { polarProductId: managedSku, amountMinor: 400 },
@@ -1166,13 +1166,13 @@ describe("Polar billing end to end on a real database", () => {
         }
     });
 
-    it.each([undefined, LITE.id])("reconciles the configured Polar price even with product metadata %s", async (metadataKind) => {
+    it.each([undefined, ENTRY.id])("reconciles the configured Polar price even with product metadata %s", async (metadataKind) => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         const productId = randomUUID();
         const env = {
             ...BASE_ENV,
             HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 90, teams: null, supporter: null, plans: [
-                LITE, { ...PLUS, prices: [{ ...PLUS.prices[0], polarProductId: productId }] },
+                ENTRY, { ...PLUS, prices: [{ ...PLUS.prices[0], polarProductId: productId }] },
             ] }),
         };
         const fake = createFakePolar();

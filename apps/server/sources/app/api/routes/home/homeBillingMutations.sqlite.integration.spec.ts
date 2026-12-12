@@ -40,7 +40,7 @@ describe("Home billing mutations", () => {
                 publicKey: "billing-bulk-voice-owner", homeRole: "owner", encryptionMode: "plain",
             } });
             const member = await db.account.create({ data: {
-                publicKey: "billing-bulk-voice-member", plan: "lite", planSource: "manual",
+                publicKey: "billing-bulk-voice-member", plan: "plus", planSource: "manual",
                 encryptionMode: "plain",
             } });
             const team = await db.team.create({ data: { name: "Billing Voice Team", paidSeats: 1 } });
@@ -94,7 +94,7 @@ describe("Home billing mutations", () => {
             } });
             const memberIds = Array.from({ length: 77 }, (_, index) => `billing-bulk-effective-${String(index).padStart(3, "0")}`);
             await db.account.createMany({ data: memberIds.map((id) => ({
-                id, publicKey: id, plan: "lite", planSource: "manual", encryptionMode: "plain",
+                id, publicKey: id, plan: "plus", planSource: "manual", encryptionMode: "plain",
             })) });
             const team = await db.team.create({ data: { name: "Billing bulk effective Team", paidSeats: 77 } });
             await db.teamMembership.createMany({ data: memberIds.map((accountId) => ({
@@ -163,13 +163,13 @@ describe("Home billing mutations", () => {
         });
         process.env.POLAR_ACCESS_TOKEN = "test-token";
         const target = await db.account.create({ data: { publicKey: "billing-refund-no-order-target", encryptionMode: "plain",
-            plan: "lite", planSource: "polar" } });
+            plan: "plus", planSource: "polar" } });
         const calls: string[] = [];
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const path = new URL(String(input)).pathname;
             calls.push(`${init?.method ?? "GET"} ${path}`);
             if (path === "/v1/subscriptions/") return Response.json({ items: [{ id: "polar-no-order", status: "active",
-                product_id: productId, recurring_interval: "month", product: { metadata: { happier_kind: "lite" } },
+                product_id: productId, recurring_interval: "month", product: { metadata: { happier_kind: "plus" } },
                 metadata: { reference_id: target.id },
             }], pagination: { max_page: 1, total_count: 1 } });
             if (path === "/v1/subscriptions/polar-no-order" && init?.method === "DELETE") return new Response(null, { status: 204 });
@@ -239,7 +239,7 @@ describe("Home billing mutations", () => {
             });
             const grant = () => app.inject({ method: "POST", url: "/v1/home/billing/plan/set",
                 headers: { authorization: `Bearer ${token}` },
-                payload: { accountId: target.id, planId: "lite" },
+                payload: { accountId: target.id, planId: "plus" },
             });
             const response = await grant();
             expect(response.statusCode).toBe(503);
@@ -275,18 +275,18 @@ describe("Home billing mutations", () => {
     it("changes a Polar payer's plan through the live subscription", async () => {
         const savedConfig = process.env.HAPPIER_PLANS__CONFIG;
         const savedToken = process.env.POLAR_ACCESS_TOKEN;
-        const liteProduct = "897b5f06-d925-45a8-8de7-af2815372d11";
-        const plusProduct = "897b5f06-d925-45a8-8de7-af2815372d12";
+        const plusProduct = "897b5f06-d925-45a8-8de7-af2815372d11";
+        const proProduct = "897b5f06-d925-45a8-8de7-af2815372d12";
         const orderId = "billing-polar-last-order";
         process.env.HAPPIER_PLANS__CONFIG = JSON.stringify({ ...HAPPIER_CLOUD_PLANS_CONFIG_V1,
             plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans.map((plan) => ({ ...plan,
-                prices: plan.prices.map((price) => ({ ...price, polarProductId: plan.id === "lite" ? liteProduct : plusProduct })),
+                prices: plan.prices.map((price) => ({ ...price, polarProductId: plan.id === "plus" ? plusProduct : proProduct })),
             })),
         });
         process.env.POLAR_ACCESS_TOKEN = "test-token";
-        const target = await db.account.create({ data: { publicKey: "billing-polar-target", encryptionMode: "plain", plan: "lite", planSource: "polar" } });
-        let liveProduct = liteProduct;
-        let liveKind = "lite";
+        const target = await db.account.create({ data: { publicKey: "billing-polar-target", encryptionMode: "plain", plan: "plus", planSource: "polar" } });
+        let liveProduct = plusProduct;
+        let liveKind = "plus";
         let rejectNextPatch: number | null = null;
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const path = new URL(String(input)).pathname;
@@ -306,7 +306,7 @@ describe("Home billing mutations", () => {
                 const body = JSON.parse(String(init.body));
                 if (body.proration_behavior !== "next_period") {
                     liveProduct = body.product_id;
-                    liveKind = liveProduct === liteProduct ? "lite" : "plus";
+                    liveKind = liveProduct === plusProduct ? "plus" : "pro";
                 }
                 return Response.json({ id: "polar-live", status: "active", product_id: liveProduct });
             }
@@ -315,7 +315,7 @@ describe("Home billing mutations", () => {
                 net_amount: 1200, tax_amount: 200, refundable_amount: 1200, refundable_tax_amount: 200,
                 refunded_amount: 0, currency: "usd", created_at: "2026-12-01T00:00:00Z",
                 metadata: { reference_id: target.id }, customer: { external_id: target.id },
-                subscription_id: "polar-live", product_id: liteProduct,
+                subscription_id: "polar-live", product_id: plusProduct,
             };
             const voicePack = { ...paidOrder, id: "separate-voice-pack", created_at: "2026-12-02T00:00:00Z",
                 subscription_id: null, product_id: "voice-pack-product",
@@ -351,7 +351,7 @@ describe("Home billing mutations", () => {
             });
             const post = (bearer: string) => app.inject({ method: "POST", url: "/v1/home/billing/plan/set",
                 headers: { authorization: `Bearer ${bearer}` },
-                payload: { accountId: target.id, planId: "plus", reason: "Owner correction" },
+                payload: { accountId: target.id, planId: "pro", reason: "Owner correction" },
             });
             expect((await post(await token(other.id))).json()).toEqual({ error: "home_governance_forbidden" });
             expect(fetchImpl).not.toHaveBeenCalled();
@@ -360,13 +360,13 @@ describe("Home billing mutations", () => {
             expect(await db.planGrant.count({ where: { accountId: target.id } })).toBe(0);
             const renewal = await app.inject({ method: "POST", url: "/v1/home/billing/plan/set",
                 headers: { authorization: `Bearer ${await token(owner.id)}` },
-                payload: { accountId: target.id, planId: "lite", effectiveAt: "renewal" },
+                payload: { accountId: target.id, planId: "plus", effectiveAt: "renewal" },
             });
             expect(renewal.statusCode).toBe(200);
             expect(fetchImpl.mock.calls.some(([input, init]) => new URL(String(input)).pathname === "/v1/subscriptions/polar-live"
                 && init?.method === "PATCH" && JSON.parse(String(init.body)).proration_behavior === "next_period")).toBe(true);
             const grant = await db.planGrant.create({ data: {
-                accountId: target.id, planId: "lite", source: "home_admin", startsAt: new Date(),
+                accountId: target.id, planId: "plus", source: "home_admin", startsAt: new Date(),
             } });
             const periodEnd = await app.inject({ method: "POST", url: "/v1/home/billing/plan/cancel",
                 headers: { authorization: `Bearer ${await token(owner.id)}` },
@@ -394,7 +394,7 @@ describe("Home billing mutations", () => {
                 rejectNextPatch = providerStatus;
                 const rejected = await app.inject({ method: "POST", url: "/v1/home/billing/plan/set",
                     headers: { authorization: `Bearer ${await token(owner.id)}` },
-                    payload: { accountId: target.id, planId: "lite" },
+                    payload: { accountId: target.id, planId: "plus" },
                 });
                 expect(rejected.statusCode).toBe(providerStatus === 402 ? 402 : 409);
                 expect(rejected.json()).toEqual({ error: "home_billing_provider_rejected", providerStatus });
@@ -613,7 +613,7 @@ describe("Home billing mutations", () => {
             const withoutReason = await db.account.create({ data: { publicKey: "billing-mutation-optional-note", encryptionMode: "plain" } });
             const optionalNote = await app.inject({ method: "POST", url: "/v1/home/billing/plan/set",
                 headers: { authorization: `Bearer ${await token(owner.id)}` },
-                payload: { accountId: withoutReason.id, planId: "lite" },
+                payload: { accountId: withoutReason.id, planId: "pro" },
             });
             expect(optionalNote.statusCode).toBe(200);
         } finally {
@@ -691,7 +691,7 @@ describe("Home billing mutations", () => {
             expect(conflicting.json()).toEqual({ error: "home_billing_batch_conflict" });
             const changedSelection = await app.inject({ method: "POST", url: "/v1/home/billing/bulk/apply",
                 headers: { authorization: `Bearer ${token}` },
-                payload: { ...applyPayload, filter: { planId: "lite", source: "manual" } },
+                payload: { ...applyPayload, filter: { planId: "pro", source: "manual" } },
             });
             expect(changedSelection.statusCode).toBe(409);
             expect(changedSelection.json()).toEqual({ error: "home_billing_batch_conflict" });
@@ -700,7 +700,7 @@ describe("Home billing mutations", () => {
             // Resume a batch whose first chunk was committed before its response was lost.
             const crossIds = Array.from({ length: 79 }, (_, i) => `billing-bulk-cross-${String(i).padStart(3, "0")}`);
             await db.account.createMany({ data: crossIds.map((id) => ({
-                id, publicKey: id, plan: "lite", planSource: "bulk_fixture",
+                id, publicKey: id, plan: "plus", planSource: "bulk_fixture",
             })) });
             const team = await db.team.create({ data: { name: "Billing bulk shared Team", paidSeats: 2 } });
             await db.teamMembership.createMany({ data: [crossIds[0]!, crossIds.at(-1)!].map((accountId) => ({
@@ -736,13 +736,13 @@ describe("Home billing mutations", () => {
 
             const nearIds = ['billing-bulk-near-low', 'billing-bulk-near-high'];
             await db.account.createMany({ data: nearIds.map(id => ({
-                id, publicKey: id, plan: 'lite', planSource: 'bulk_near_fixture',
+                id, publicKey: id, plan: 'plus', planSource: 'bulk_near_fixture',
             })) });
             await db.hostedUsageBucket.createMany({ data: nearIds.map((ownerId, index) => ({
                 ownerKind: 'account', ownerId, period: formatUtcUsagePeriod(new Date()),
-                metric: 'hosted_ingress_events', reserved: index === 0 ? 2_000 : 2_100, settled: 0,
+                metric: 'hosted_ingress_events', reserved: index === 0 ? 3_999 : 4_200, settled: 0,
             })) });
-            const nearPayload = { ...payload, filter: { planId: 'lite', source: 'bulk_near_fixture', nearLimit: true } };
+            const nearPayload = { ...payload, filter: { planId: 'plus', source: 'bulk_near_fixture', nearLimit: true } };
             const nearPreview = await app.inject({ method: 'POST', url: '/v1/home/billing/bulk/preview',
                 headers: { authorization: `Bearer ${token}` }, payload: nearPayload,
             });

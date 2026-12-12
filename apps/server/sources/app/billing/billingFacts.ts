@@ -51,9 +51,9 @@ export function combineBillingFacts(facts: readonly DerivedBillingFacts[], planO
     };
 }
 
-/** Lite is a paid plan without the Supporter Pack. Standalone purchases still qualify. */
+/** Standalone Supporter purchases and configured paid plans qualify. */
 export function qualifiesForSupporterPack(kind: string | null, planOrder: readonly string[]): boolean {
-    return kind === "supporter" || (kind !== null && kind !== "lite" && planOrder.includes(kind));
+    return kind === "supporter" || (kind !== null && planOrder.includes(kind));
 }
 
 export function isMonthlyBillingPeriod(interval: string | null | undefined, count: number | null): boolean {

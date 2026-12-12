@@ -117,7 +117,7 @@ describe("Cloud deployment product mappings", () => {
             POLAR_WEBHOOK_SECRET: "fixture-webhook",
             HAPPIER_PLANS__PROVIDER_PRODUCTS: JSON.stringify({ polar }),
         };
-        const subscriberCaps = { plans: { lite: 0, plus: 30, pro: null }, team: 2 };
+        const subscriberCaps = { plans: { plus: 0, pro: null }, team: 2 };
         const overrideEnv = (overrides: object) => ({
             ...baseline,
             HAPPIER_PLANS__OVERRIDES: JSON.stringify({ v: 1, active: {}, subscriberCaps, ...overrides }),
@@ -126,13 +126,13 @@ describe("Cloud deployment product mappings", () => {
         expect(readPlansConfig(overrideEnv({}))).toMatchObject({
             ok: true, config: {
                 plans: expect.arrayContaining([expect.objectContaining({
-                    id: "lite", maxActiveSubscribers: 0,
+                    id: "plus", maxActiveSubscribers: 0,
                     prices: expect.arrayContaining([expect.objectContaining({ polarProductId: polar.planPrices[0].productId })]),
                 })]),
                 teams: { polarProductId: polar.teamSeat, maxActiveSubscribers: 2 },
             },
         });
-        for (const invalid of [{ plans: { missing: 2 } }, { plans: { lite: -1 } }, { team: 0.1 }]) {
+        for (const invalid of [{ plans: { missing: 2 } }, { plans: { plus: -1 } }, { team: 0.1 }]) {
             expect(() => assertCloudBillingStartup(overrideEnv({ subscriberCaps: invalid })))
                 .toThrow(expect.objectContaining({ code: "invalid_plans_overrides" }));
         }
@@ -240,23 +240,23 @@ describe("Cloud deployment product mappings at checkout", () => {
             POLAR_WEBHOOK_SECRET: "fixture-webhook",
             HAPPIER_PLANS__PROVIDER_PRODUCTS: JSON.stringify({ polar }),
             HAPPIER_FEATURE_PLANS__ENABLED: "true",
-            HAPPIER_PLANS__OVERRIDES: JSON.stringify({ v: 1, active: {}, subscriberCaps: { plans: { lite: 1, plus: 0 }, team: 0 } }),
+            HAPPIER_PLANS__OVERRIDES: JSON.stringify({ v: 1, active: {}, subscriberCaps: { plans: { plus: 1, pro: 0 }, team: 0 } }),
         };
         Object.assign(process.env, env);
         const [subscriber, applicant] = await Promise.all([
             db.account.create({ data: { encryptionMode: "plain" } }),
             db.account.create({ data: { encryptionMode: "plain" } }),
         ]);
-        const lite = polar.planPrices.find(price => price.planId === "lite")!;
+        const plus = polar.planPrices.find(price => price.planId === "plus")!;
         const periodEnd = new Date(Date.now() + 86400000).toISOString();
         let status: string | null = null;
-        let currentProductId = lite.productId;
+        let currentProductId = plus.productId;
         let created = 0;
         const fetchImpl: typeof fetch = async input => {
             const url = new URL(String(input));
             if (url.pathname === "/v1/subscriptions/") {
                 const items = status && url.searchParams.get("metadata[reference_id]") === subscriber.id
-                    ? [{ id: "lite-sub", status, product_id: currentProductId, recurring_interval: "month",
+                    ? [{ id: "plus-sub", status, product_id: currentProductId, recurring_interval: "month",
                         current_period_end: periodEnd, cancel_at_period_end: true }] : [];
                 return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
             }
@@ -282,8 +282,8 @@ describe("Cloud deployment product mappings at checkout", () => {
                     method: "POST", url: BILLING_PLAN_CHANGE_PATH_V1, headers: { "x-test-user-id": subscriber.id },
                     payload: { offerId: planId },
                 });
-                expect((await checkout(applicant.id, "lite")).statusCode).toBe(200);
-                expect((await checkout(applicant.id, "lite")).statusCode).toBe(200);
+                expect((await checkout(applicant.id, "plus")).statusCode).toBe(200);
+                expect((await checkout(applicant.id, "plus")).statusCode).toBe(200);
                 status = "trialing";
                 await reconcileBillingForRef(subscriber.id, { env, polar: provider });
                 const normal = await app.inject("/v1/plans");
@@ -292,45 +292,46 @@ describe("Cloud deployment product mappings at checkout", () => {
                 const availability = await app.inject("/v1/plans?availability=true");
                 expect(availability.headers["cache-control"]).toBe("no-store");
                 expect(availability.json().plans).toEqual(expect.arrayContaining([
-                    expect.objectContaining({ id: "lite", full: true }),
+                    expect.objectContaining({ id: "plus", full: true }),
                 ]));
                 const signedIn = await app.inject({
                     method: "GET", url: "/v1/account/plan", headers: { "x-test-user-id": applicant.id },
                 });
                 expect(signedIn.statusCode).toBe(200);
                 expect(signedIn.json().offers).toMatchObject({
-                    plans: expect.arrayContaining([expect.objectContaining({ id: "lite", full: true })]),
+                    plans: expect.arrayContaining([expect.objectContaining({ id: "plus", full: true })]),
                     teams: { full: true },
                 });
-                expect(signedIn.json().offers.plans.find((offer: { id: string }) => offer.id === "lite"))
+                expect(signedIn.json().offers.plans.find((offer: { id: string }) => offer.id === "plus"))
                     .not.toHaveProperty("maxActiveSubscribers");
                 const currentSubscriber = await app.inject({
                     method: "GET", url: "/v1/account/plan", headers: { "x-test-user-id": subscriber.id },
                 });
                 expect(currentSubscriber.statusCode).toBe(200);
                 expect(currentSubscriber.json().offers.plans).toEqual(expect.arrayContaining([
-                    expect.objectContaining({ id: "lite", full: false }),
-                    expect.objectContaining({ id: "plus", full: true }),
+                    expect.objectContaining({ id: "plus", full: false }),
+                    expect.objectContaining({ id: "pro", full: true }),
                 ]));
-                const refused = await checkout(applicant.id, "lite");
+                const refused = await checkout(applicant.id, "plus");
                 expect(refused.statusCode).toBe(409);
                 expect(refused.json()).toEqual({ error: "plan_capacity_reached" });
-                const upgrade = await changePlan("plus");
+                const upgrade = await changePlan("pro");
                 expect(upgrade.statusCode).toBe(409);
                 expect(upgrade.json()).toEqual({ error: "plan_capacity_reached" });
-                const unchanged = await changePlan("lite");
+                const unchanged = await changePlan("plus");
                 expect(unchanged.statusCode).toBe(200);
                 expect(unchanged.json()).toEqual({ status: "unchanged" });
                 expect(created).toBe(2);
 
                 status = "past_due";
                 await reconcileBillingForRef(subscriber.id, { env, polar: provider });
-                expect((await checkout(applicant.id, "lite")).statusCode).toBe(200);
+                expect((await checkout(applicant.id, "plus")).statusCode).toBe(200);
                 expect(created).toBe(3);
 
                 status = "active";
                 currentProductId = polar.planPrices.find(price => price.planId === "pro")!.productId;
                 await reconcileBillingForRef(subscriber.id, { env, polar: provider });
+                process.env.HAPPIER_PLANS__OVERRIDES = JSON.stringify({ v: 1, active: { subscriberCaps: { plans: { plus: 0, pro: 0 } } } });
                 const downgrading = await app.inject({
                     method: "GET", url: "/v1/account/plan", headers: { "x-test-user-id": subscriber.id },
                 });

@@ -118,7 +118,7 @@ describe("Team member administration (SQLite integration)", () => {
             const membership = await member(acme.id, target.id, "member");
             await db.team.update({ where: { id: acme.id }, data: { paidSeats: 3 } });
             const personal = personalSource && {
-                plan: "lite", planSource: personalSource,
+                plan: "entry", planSource: personalSource,
                 planEndsAt: new Date(Date.now() + 30 * 86_400_000), planRenews: personalSource === "polar",
             };
             if (personal) await db.account.update({ where: { id: target.id }, data: personal });
@@ -126,7 +126,7 @@ describe("Team member administration (SQLite integration)", () => {
             process.env.HAPPIER_PLANS__CONFIG = JSON.stringify({
                 v: 1, graceDays: 7, supporter: null, teams: { freeSeats: 3, limitsFromPlanId: "plus", seatPrices: [] },
                 plans: [{
-                    id: "lite", name: "Lite", prices: [{ interval: "month", amountMinor: 299, currency: "usd" }],
+                    id: "entry", name: "Entry", prices: [{ interval: "month", amountMinor: 299, currency: "usd" }],
                     limits: { sessionRetentionDays: 90, subagentRetentionDays: 15,
                         toolOutputRetentionDays: 30, pinnedSessions: 100, artifactStorageBytes: null },
                 }, {

@@ -72,18 +72,19 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     const vault = params.bits.plans ? readBackupVaultCheckoutCatalog(params.env) : null;
     const vaultConfig = vault?.ok ? vault.config : null;
     const includeQuota = params.includeQuota === true && params.bits.plans;
-    const readCapacity = table.ok && (table.plans.size === 0 || Boolean(table.config?.alwaysOn));
-    const showAlwaysOnOffer = readCapacity && (table.plans.size === 0 || params.bits.plans);
+    const hasAlwaysOnOffer = table.ok && (table.plans.size === 0 || Boolean(table.config?.alwaysOn));
+    const showAlwaysOnOffer = hasAlwaysOnOffer && (table.plans.size === 0 || params.bits.plans);
+    const showIncludedMonitors = params.bits.plans && (resolved.limits.includedServerMonitors ?? 0) > 0;
     // Both usage and the offer consume the active enrollment projection.
     const [artifactUsage, alwaysOnCapacity, enrolledMachines, managedServerCount, serverMonitors, vaultGenerationStart] =
         await Promise.all([
             resolved.limits.artifactStorageBytes === null
                 ? null : readArtifactStorageUsageInTx(tx, params.accountId, { env: params.env, entitlement }),
-            table.ok && readCapacity ? readAlwaysOnCapacityInTx(tx, params.accountId, table, resolved) : null,
+            table.ok && (hasAlwaysOnOffer || showIncludedMonitors) ? readAlwaysOnCapacityInTx(tx, params.accountId, table, resolved) : null,
             showAlwaysOnOffer ? readAccountManagedServerEnrollmentsInTx(tx, params.accountId) : undefined,
             !showAlwaysOnOffer && params.bits.plans && table.ok && table.plans.size > 0
                 ? countAccountManagedServersInTx(tx, params.accountId) : undefined,
-            showAlwaysOnOffer ? countAccountServerMonitorsInTx(tx, params.accountId) : undefined,
+            showAlwaysOnOffer || showIncludedMonitors ? countAccountServerMonitorsInTx(tx, params.accountId) : undefined,
             vaultConfig || includeQuota ? readBackupVaultGenerationStartInTx(tx, params.accountId) : null,
         ]);
     const managedServers = enrolledMachines?.length ?? managedServerCount;

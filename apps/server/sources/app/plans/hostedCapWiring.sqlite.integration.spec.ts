@@ -410,11 +410,10 @@ describe("Live production wiring of hosted plan caps (machines, interactive runs
         });
     });
 
-    it("enforces automationConcurrentRuns at admitAutomationRunTx across Free (3), Lite (5), Plus (10), and Pro (25)", async () => {
+    it("enforces automationConcurrentRuns at admitAutomationRunTx across Free (3), Plus (10), and Pro (25)", async () => {
         const now = new Date();
         for (const { plan, cap } of [
             { plan: null, cap: 3 },
-            { plan: "lite", cap: 5 },
             { plan: "plus", cap: 10 },
             { plan: "pro", cap: 25 },
         ] as const) {

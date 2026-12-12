@@ -27,7 +27,7 @@ it('keeps sparse issue queue and near-limit People reads bounded by pages', asyn
     const rows = Array.from({ length: 130 }, (_, index) => ({
         id: `${prefix}${String(index).padStart(3, '0')}`,
         publicKey: `pk-${randomUUID()}`,
-        plan: [30, 115, 129].includes(index) ? 'pro' : 'lite',
+        plan: [30, 115, 129].includes(index) ? 'pro' : 'plus',
         planSource: [30, 115, 129].includes(index) ? 'polar' : 'manual',
     }));
     await db.account.createMany({ data: rows });
@@ -57,12 +57,12 @@ it('keeps sparse issue queue and near-limit People reads bounded by pages', asyn
 
         await db.hostedUsageBucket.createMany({ data: [0, 100, 120].map(index => ({
             ownerKind: 'account', ownerId: rows[index]!.id, period: formatUtcUsagePeriod(now),
-            metric: 'hosted_ingress_events', reserved: 2_100, settled: 0,
+            metric: 'hosted_ingress_events', reserved: 4_200, settled: 0,
         })) });
 
         statements.length = 0;
         const peopleFirst = await client.$transaction(tx => listHomeBillingPeopleInTx(tx, {
-            actorAccountId: owner.id, env, now, filter: { planId: 'lite', source: 'manual', nearLimit: true },
+            actorAccountId: owner.id, env, now, filter: { planId: 'plus', source: 'manual', nearLimit: true },
             limit: 2,
         }));
         expect(peopleFirst.status).toBe('ok');
@@ -72,7 +72,7 @@ it('keeps sparse issue queue and near-limit People reads bounded by pages', asyn
         const peopleFirstSelects = statements.filter(statement => /^\s*SELECT\b/i.test(statement)).length;
         statements.length = 0;
         const peopleNext = await client.$transaction(tx => listHomeBillingPeopleInTx(tx, {
-            actorAccountId: owner.id, env, now, filter: { planId: 'lite', source: 'manual', nearLimit: true },
+            actorAccountId: owner.id, env, now, filter: { planId: 'plus', source: 'manual', nearLimit: true },
             limit: 2, cursor: peopleFirst.result.nextCursor,
         }));
         expect(peopleNext.status).toBe('ok');
@@ -85,7 +85,7 @@ it('keeps sparse issue queue and near-limit People reads bounded by pages', asyn
 
         statements.length = 0;
         const preview = await client.$transaction(tx => previewHomeBillingBulkInTx(tx, {
-            actorAccountId: owner.id, env, now, filter: { planId: 'lite', source: 'manual', nearLimit: true },
+            actorAccountId: owner.id, env, now, filter: { planId: 'plus', source: 'manual', nearLimit: true },
             meter: 'hosted_ingress_events',
         }));
         expect(preview).toEqual({ status: 'ok', result: { matchCount: 3 } });
@@ -94,7 +94,7 @@ it('keeps sparse issue queue and near-limit People reads bounded by pages', asyn
 
         const selectedNear = await client.$transaction(tx => listHomeBillingPeopleInTx(tx, {
             actorAccountId: owner.id, env, now,
-            filter: { planId: 'lite', source: 'manual', nearLimit: true, accountIds: [rows[120]!.id] },
+            filter: { planId: 'plus', source: 'manual', nearLimit: true, accountIds: [rows[120]!.id] },
             limit: 1,
         }));
         expect(selectedNear.status).toBe('ok');

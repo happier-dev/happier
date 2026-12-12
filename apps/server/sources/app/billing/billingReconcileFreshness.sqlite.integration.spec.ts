@@ -66,9 +66,9 @@ describe("Billing & entitlement follow-ups (grace vs Team precedence, cross-repl
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: "plain" }, select: { id: true } });
         const polar: PolarClient = {
             listSubscriptionsForRef: async () => [{
-                id: "sub-lite", status: "active", recurring_interval: "month",
+                id: "sub-plus", status: "active", recurring_interval: "month",
                 current_period_end: new Date(now.getTime() + 30 * DAY_MS).toISOString(),
-                product: { metadata: { happier_kind: "lite" } },
+                product: { metadata: { happier_kind: "plus" } },
             }],
             listOrdersForRef: async () => [],
         };
@@ -98,7 +98,7 @@ describe("Billing & entitlement follow-ups (grace vs Team precedence, cross-repl
         await reconcileBillingForRef(account.id, { ...localDeps, now: () => endsAt });
         expect(providerCalls).toBe(0);
         expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { plan: true, planSource: true } }))
-            .toEqual({ plan: "lite", planSource: "polar" });
+            .toEqual({ plan: "plus", planSource: "polar" });
         expect(await due(endsAt)).not.toContain(account.id);
 
         const candidateKey = `billing.provider-plan-candidates.v1:${account.id}`;
@@ -118,7 +118,7 @@ describe("Billing & entitlement follow-ups (grace vs Team precedence, cross-repl
         const now = new Date("2026-12-04T20:00:00Z");
         const env = { HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
         const account = await db.account.create({ data: {
-            publicKey: `pk-${randomUUID()}`, plan: "lite", planSource: "polar",
+            publicKey: `pk-${randomUUID()}`, plan: "plus", planSource: "polar",
             planEndsAt: new Date(now.getTime() + 30 * DAY_MS), planRenews: true,
         }, select: { id: true } });
         const polar: PolarClient = {
@@ -133,7 +133,7 @@ describe("Billing & entitlement follow-ups (grace vs Team precedence, cross-repl
         await db.planGrant.update({ where: { id: grant.id }, data: { endsAt: new Date(now.getTime() - 1) } });
         expect(await reconcileBillingForRef(account.id, deps)).toMatchObject({ providerRecoveryNeeded: true });
         expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { plan: true, planSource: true } }))
-            .toEqual({ plan: "lite", planSource: "polar" });
+            .toEqual({ plan: "plus", planSource: "polar" });
     });
 
     it("projects a grant inside the caller's grant and audit transaction", async () => {
@@ -172,7 +172,7 @@ describe("Billing & entitlement follow-ups (grace vs Team precedence, cross-repl
         await reconcileBillingForRef(account.id, { env, polar, now: () => now });
         expect((await readAddOns()).managedServers?.units).toBe(2);
         const grant = await db.planGrant.create({ data: { accountId: account.id, planId: "pro", source: "home_admin", startsAt: now } });
-        providerPlan = "lite";
+        providerPlan = "plus";
         await reconcileBillingForRef(account.id, { env, polar, now: () => now });
         expect((await readAddOns()).managedServers?.units).toBe(2);
         await db.planGrant.update({ where: { id: grant.id }, data: { endsAt: new Date(now.getTime() - 1) } });
@@ -183,7 +183,7 @@ describe("Billing & entitlement follow-ups (grace vs Team precedence, cross-repl
         await reconcileBillingForRef(account.id, { env, polar: forbiddenPolar, now: () => now, localOnly: true });
         expect((await readAddOns()).managedServers).toBeNull();
         expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { plan: true, planSource: true } }))
-            .toEqual({ plan: "lite", planSource: "polar" });
+            .toEqual({ plan: "plus", planSource: "polar" });
     });
 
     it("keeps active Team membership and restores withdrawn Team grace after a grant", async () => {
@@ -254,11 +254,11 @@ describe("Billing & entitlement follow-ups (grace vs Team precedence, cross-repl
         const sameMs = new Date("2026-12-04T20:00:00.000Z");
 
         // 1. Two sequential reads in the EXACT same millisecond: the newer read MUST apply (never dropped).
-        const litePolar: PolarClient = {
+        const plusPolar: PolarClient = {
             listSubscriptionsForRef: async () => [{
-                id: "sub-lite", status: "active", recurring_interval: "month",
+                id: "sub-plus", status: "active", recurring_interval: "month",
                 current_period_end: new Date(sameMs.getTime() + 30 * DAY_MS).toISOString(),
-                product: { metadata: { happier_kind: "lite" } },
+                product: { metadata: { happier_kind: "plus" } },
             }],
             listOrdersForRef: async () => [],
         };
@@ -271,8 +271,8 @@ describe("Billing & entitlement follow-ups (grace vs Team precedence, cross-repl
             listOrdersForRef: async () => [],
         };
 
-        await reconcileBillingForRef(account.id, { env, polar: litePolar, now: () => sameMs });
-        expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { plan: true } })).toEqual({ plan: "lite" });
+        await reconcileBillingForRef(account.id, { env, polar: plusPolar, now: () => sameMs });
+        expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { plan: true } })).toEqual({ plan: "plus" });
 
         await reconcileBillingForRef(account.id, { env, polar: proPolar, now: () => sameMs });
         expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { plan: true } })).toEqual({ plan: "pro" });
@@ -292,9 +292,9 @@ describe("Billing & entitlement follow-ups (grace vs Team precedence, cross-repl
                 slowReadEntered();
                 await slowReadStarted;
                 return [{
-                    id: "sub-stale-lite", status: "active", recurring_interval: "month",
+                    id: "sub-stale-plus", status: "active", recurring_interval: "month",
                     current_period_end: new Date(sameMs.getTime() + 30 * DAY_MS).toISOString(),
-                    product: { metadata: { happier_kind: "lite" } },
+                    product: { metadata: { happier_kind: "plus" } },
                 }];
             },
             listOrdersForRef: async () => [],

@@ -8,6 +8,8 @@ import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountSc
 import { AutomationRunExecutionRecipeV1ReadSchema, materializeAutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { formatPluginWebhookEndpointIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerAccountPlanRoute } from '@/app/plans/registerAccountPlanRoute';
 import { createAutomation, updateAutomationTrigger } from '@/app/automations/automationCrudService';
 import { db } from '@/storage/db';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
@@ -19,7 +21,7 @@ import { persistPluginWebhookHeartbeatReceiptV1 } from '@/app/plugins/webhooks/p
 import { inTx } from '@/storage/inTx';
 import { MACHINE_STORAGE_DOCKER_PRUNE_ACTION_ID } from '@happier-dev/protocol/actions/specs/storageActionIdsV1';
 import { setHomeMonitor } from './homeMonitorPlacement';
-import { admitServerMonitorProbeInTx, countAccountServerMonitorsInTx, setManagedServerEnrollmentInTx } from '@/app/plans/accountPlanEntitlement';
+import { admitServerMonitorProbeInTx, countAccountServerMonitorsInTx, setManagedServerEnrollmentInTx, readHostedSharedAppEligibilityInTx } from '@/app/plans/accountPlanEntitlement';
 import { writeAccountPlanStateInTx } from '@/app/plans/accountPlanState';
 import { startHomeMonitorWorker } from './homeMonitorWorker';
 import { publishHomeMonitorWake } from './homeMonitorWake';
@@ -191,6 +193,63 @@ it('admits the enrolled Machine check at capacity and parks and resumes monitors
         await worker.settled();
         expect((await daemon()).scheduledAt).toBeInstanceOf(Date);
         await expect(db.machine.findUnique({ where: { id: machineId }, select: { active: true } })).resolves.toEqual({ active: true });
+    } finally {
+        await worker.stop();
+        vi.unstubAllEnvs();
+        await db.automationTrigger.updateMany({ where: { automationId }, data: { enabled: false, scheduledAt: null } });
+    }
+});
+
+it('admits five Cloud Plus uptime checks, reports their usage and parks them on Free', async () => {
+    let clock = Date.now();
+    const now = new Date(clock);
+    const timers = new Map<number, () => void>();
+    const automationId = randomUUID();
+    vi.stubEnv('HAPPIER_PLANS__CONFIG', 'cloud');
+    const http = vi.fn(async () => 200);
+    const worker = startHomeMonitorWorker({
+        now: () => clock, http,
+        arm: (at, wake) => {
+            timers.set(at, wake);
+            return () => { timers.delete(at); };
+        },
+    });
+    try {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'plus', planSource: 'manual' } });
+        const machineId = randomUUID();
+        await db.machine.create({ data: { id: machineId, accountId: account.id, installationId: randomUUID(), metadata: '{}', active: true } });
+        const automation = await createAutomation({ accountId: account.id, input: AutomationDefinitionCreateRequestSchema.parse({
+            automationId, name: 'Plus uptime', enabled: true,
+            executionRecipe: { v: 1, templateVersion: 1, triggerEvidence: null,
+                target: { kind: 'contributedAction', action: { pluginId: 'com.example.jobs', localId: 'investigate' } },
+                template: { t: 'plain', v: { v: 1, prompt: '', actionInput: { kind: 'eventPayload' } } } },
+            assignments: [{ machineId }], triggers: [],
+        }) });
+        const place = (index: number) => setHomeMonitor({ accountId: account.id, now, input: {
+            placement: 'server', automationId: automation.id, triggerId: AutomationTriggerIdSchema.parse(randomUUID()), expectedRevision: null,
+            definition: { kind: 'http', target: { endpoint: `https://example.com/plus-uptime-${index}`, expectStatus: 200 },
+                intervalSeconds: 60, timeoutMs: 1_000, consecutiveFailuresBeforeAlerting: 2 },
+        } });
+        for (let index = 0; index < 5; index++) expect(await place(index)).toMatchObject({ ok: true });
+        expect(await place(5)).toMatchObject({ ok: false, error: 'server_monitor_limit', current: 5, included: 5 });
+        expect(await inTx(tx => setManagedServerEnrollmentInTx(tx, account.id, { machineIds: [machineId], enabled: true })))
+            .toMatchObject({ ok: false, error: 'managed_server_limit', included: 0 });
+        expect(await inTx(tx => readHostedSharedAppEligibilityInTx(tx, account.id, process.env))).toBe('always_on_required');
+        await worker.settled();
+        expect(http.mock.calls).toHaveLength(5);
+        await withAuthenticatedTestApp(registerAccountPlanRoute, async app => {
+            const response = await app.inject({ method: 'GET', url: '/v1/account/plan', headers: { 'x-test-user-id': account.id } });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toMatchObject({ plan: { id: 'plus' }, limits: { includedServerMonitors: 5, serverMonitors: 5 }, usage: { serverMonitors: 5 } });
+        });
+        await inTx(tx => writeAccountPlanStateInTx(tx, account.id, { plan: null }));
+        const [at, wake] = [...timers][0]!;
+        clock = Math.max(clock, at);
+        wake();
+        await worker.settled();
+        const checks = await db.automationTrigger.findMany({ where: { automationId }, select: { enabled: true, scheduledAt: true } });
+        expect(checks).toEqual(Array.from({ length: 5 }, () => ({ enabled: true, scheduledAt: null })));
+        expect(http.mock.calls).toHaveLength(5);
     } finally {
         await worker.stop();
         vi.unstubAllEnvs();

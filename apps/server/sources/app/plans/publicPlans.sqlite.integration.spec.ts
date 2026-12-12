@@ -27,7 +27,6 @@ it('serves the configured Home prices and limits anonymously, then disappears wh
         expect(enabled.json()).toMatchObject({ v: 1, teams: {
             freeSeats: 4, seatPrices: [{ amountMinor: 1 }], limits: { pinnedSessions: 42 },
         }, plans: [
-            { id: 'lite', prices: [{ amountMinor: 1 }] },
             { id: 'plus', prices: [{ amountMinor: 1 }] },
             { id: 'pro', limits: { pinnedSessions: 42 }, prices: [{ amountMinor: 1 }] },
         ] });
@@ -48,7 +47,7 @@ it('lists only configured paid plans and does not advertise unconfigured add-ons
     await withAuthenticatedTestApp(registerPublicPlansRoute, async app => {
         const response = await app.inject({ method: 'GET', url: '/v1/plans' });
         expect(response.statusCode).toBe(200);
-        expect(response.json()).toMatchObject({ plans: [{ id: 'lite', prices: [{ amountMinor: 299 }] }],
+        expect(response.json()).toMatchObject({ plans: [{ id: 'plus', prices: [{ amountMinor: 699 }] }],
             teams: null, addOns: null });
     });
 });
@@ -96,7 +95,7 @@ it('shows only base limits when no paid plan is configured', async () => {
     });
 });
 
-it('publishes a configured Voice Pack for Lite and Plus even when neither includes monthly Voice minutes', async () => {
+it('publishes a configured Voice Pack for Plus only when hosted Voice is ready', async () => {
     harness.resetEnv();
     process.env.HAPPIER_PLANS__CONFIG = JSON.stringify({ v: 1, graceDays: 30,
         plans: HAPPIER_CLOUD_PLANS_CATALOG_V1.config.plans.filter(plan => plan.id !== 'pro'),
@@ -109,7 +108,7 @@ it('publishes a configured Voice Pack for Lite and Plus even when neither includ
     await withAuthenticatedTestApp(registerPublicPlansRoute, async app => {
         const response = await app.inject({ method: 'GET', url: '/v1/plans' });
         expect(response.statusCode).toBe(200);
-        expect(response.json()).toMatchObject({ plans: [{ id: 'lite' }, { id: 'plus' }], addOns: null });
+        expect(response.json()).toMatchObject({ plans: [{ id: 'plus', limits: { voiceMinutesPerMonth: 20 } }], addOns: null });
         Object.assign(process.env, {
             HAPPIER_FEATURE_VOICE__ENABLED: "true",
             VOICE_BRIDGE_WS_URL: "wss://voice.example.test/v1/realtime",
@@ -118,7 +117,7 @@ it('publishes a configured Voice Pack for Lite and Plus even when neither includ
         });
         const ready = await app.inject({ method: 'GET', url: '/v1/plans' });
         expect(ready.statusCode).toBe(200);
-        expect(ready.json()).toMatchObject({ plans: [{ id: 'lite' }, { id: 'plus' }],
+        expect(ready.json()).toMatchObject({ plans: [{ id: 'plus', limits: { voiceMinutesPerMonth: 20 } }],
             addOns: { voicePack: { minutes: 200, amountMinor: 1200 } } });
     });
 });

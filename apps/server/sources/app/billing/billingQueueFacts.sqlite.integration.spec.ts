@@ -22,7 +22,7 @@ describe("Billing queue facts", () => {
         const env = { HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
         const verified = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
         const missing = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
-        const knownPayer = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, plan: "lite", planSource: "polar" }, select: { id: true } });
+        const knownPayer = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, plan: "plus", planSource: "polar" }, select: { id: true } });
         const grantOverlay = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, plan: "pro", planSource: "manual" }, select: { id: true } });
         const polar: PolarClient = {
             listSubscriptionsForRef: async () => ["one", "two"].map(id => ({
@@ -37,7 +37,7 @@ describe("Billing queue facts", () => {
         await db.simpleCache.create({ data: { key: `billing.provider-plan-candidates.v1:${missing.id}`,
             value: JSON.stringify({ v: 1, verified: true, candidates: [] }) } });
         await db.simpleCache.create({ data: { key: `billing.provider-plan-candidates.v1:${grantOverlay.id}`,
-            value: JSON.stringify({ v: 1, verified: false, candidates: [{ planId: "lite", source: "polar",
+            value: JSON.stringify({ v: 1, verified: false, candidates: [{ planId: "plus", source: "polar",
                 endsAtMs: null, renews: true, voiceBillingBlocked: false }] }) } });
         const rows = await inTx(tx => readBillingQueueFactsInTx(tx, { accountIds: [verified.id, missing.id, knownPayer.id, grantOverlay.id] }));
         expect(rows.find(row => row.accountId === verified.id)?.provider).toMatchObject({
@@ -88,8 +88,8 @@ describe("Billing queue facts", () => {
 
         const polar: PolarClient = {
             listSubscriptionsForRef: async () => [{
-                id: "sub_polar_lite", status: "active", recurring_interval: "month",
-                current_period_end: expires, product: { metadata: { happier_kind: "lite" } },
+                id: "sub_polar_plus", status: "active", recurring_interval: "month",
+                current_period_end: expires, product: { metadata: { happier_kind: "plus" } },
             }],
             listOrdersForRef: async () => [],
         };

@@ -28,7 +28,6 @@ describe('HAPPIER_CLOUD_PLANS_CATALOG_V1', () => {
   it('validates against PlansConfigV1Schema and keeps monthly-only public offers', () => {
     const parsed = PlansConfigV1Schema.parse(HAPPIER_CLOUD_PLANS_CONFIG_V1);
     expect(parsed.plans.map((plan) => [plan.id, plan.prices.map((p) => [p.interval, p.amountMinor])])).toEqual([
-      ['lite', [['month', 299]]],
       ['plus', [['month', 699]]],
       ['pro', [['month', 1900]]],
     ]);
@@ -54,6 +53,12 @@ describe('HAPPIER_CLOUD_PLANS_CATALOG_V1', () => {
       hostedHomesMax: 0,
     });
 
+    expect(HAPPIER_CLOUD_PLANS_CONFIG_V1.plans.find((plan) => plan.id === 'plus')?.limits).toMatchObject({
+      includedManagedServers: 0,
+      includedServerMonitors: 5,
+      voiceMinutesPerMonth: 20,
+      voiceConcurrentSessions: 1,
+    });
     expect(HAPPIER_CLOUD_PLANS_CATALOG_V1.alwaysOnPlanId).toBe('pro');
     const pro = HAPPIER_CLOUD_PLANS_CONFIG_V1.plans.find((plan) => plan.id === HAPPIER_CLOUD_PLANS_CATALOG_V1.alwaysOnPlanId);
     expect(pro?.limits).toMatchObject({
@@ -85,7 +90,6 @@ describe('HAPPIER_CLOUD_PLANS_CATALOG_V1', () => {
     });
     expect(HAPPIER_CLOUD_PLANS_CATALOG_V1.analytics).toEqual({
       free: { eventsPerMonth: 0, retentionDays: 0 },
-      lite: { eventsPerMonth: 0, retentionDays: 0 },
       plus: { eventsPerMonth: 0, retentionDays: 0 },
       pro: { eventsPerMonth: 250_000, retentionDays: 90 },
       teamFree: { eventsPerMonth: 0, retentionDays: 0 },

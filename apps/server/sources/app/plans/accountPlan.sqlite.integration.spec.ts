@@ -27,10 +27,10 @@ import { splitHostedVoiceCharge } from "@/app/voice/hostedVoiceBillingSeconds";
 import { readVoiceUnsettledRowsInTx, voiceMonthlyUsedSql } from "@/app/voice/voiceMonthlyUsageSql";
 
 const DAY_MS = 86_400_000;
-const LITE = {
-    id: "lite", name: "Happier Lite",
+const ENTRY = {
+    id: "entry", name: "Happier Entry",
     limits: { sessionRetentionDays: 90, subagentRetentionDays: 14, toolOutputRetentionDays: null, pinnedSessions: 100, artifactStorageBytes: null },
-    prices: [{ interval: "month", amountMinor: 299, currency: "usd", checkoutUrl: "https://buy.polar.sh/lite" }],
+    prices: [{ interval: "month", amountMinor: 299, currency: "usd", checkoutUrl: "https://buy.polar.sh/entry" }],
 };
 const PLUS = {
     id: "plus", name: "Happier Plus",
@@ -38,7 +38,7 @@ const PLUS = {
     prices: [{ interval: "month", amountMinor: 699, currency: "usd", checkoutUrl: "https://buy.polar.sh/plus" }],
 };
 const CLOUD_ENV = {
-    HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 90, plans: [LITE, PLUS], teams: null, supporter: null }),
+    HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 90, plans: [ENTRY, PLUS], teams: null, supporter: null }),
     HAPPIER_SESSION_PINS__MAX: "50",
     HAPPIER_SERVER_RETENTION__SESSIONS__MODE: "delete_inactive",
     HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS: "60",
@@ -91,6 +91,21 @@ describe("Account plan state on a real database", () => {
         expect(AccountPlanResponseV1Schema.parse(unrelated.json()).contributor).toBeNull();
     });
 
+    it.each(['manual', 'polar'] as const)('shows current offers when a stored %s plan is unavailable', async planSource => {
+        process.env.HAPPIER_PLANS__CONFIG = 'cloud';
+        const account = await db.account.create({ data: {
+            publicKey: randomUUID(), plan: 'retired-plan', planSource,
+            planRenews: planSource === 'polar',
+        } });
+        const response = await getPlan(account.id, '?includeQuota=1');
+        expect(response.statusCode).toBe(200);
+        const plan = AccountPlanResponseV1Schema.parse(response.json());
+        expect(plan.plan).toBeNull();
+        expect(plan.quota).toBeUndefined();
+        expect(plan.limits.sessionRetentionDays).toBeNull();
+        expect(plan.offers.plans.map(offer => offer.id)).toEqual(['plus', 'pro']);
+    });
+
     it("loads current-month quota only when the person requests it", async () => {
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
         const lean = (await getPlan(account.id)).json() as Record<string, unknown>;
@@ -111,7 +126,7 @@ describe("Account plan state on a real database", () => {
         const affected = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`,
             plan: 'plus', planSource: 'manual' } });
         const unaffected = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`,
-            plan: 'lite', planSource: 'manual' } });
+            plan: 'entry', planSource: 'manual' } });
         const affectedPlan = AccountPlanResponseV1Schema.parse((await getPlan(affected.id)).json());
         const unaffectedPlan = AccountPlanResponseV1Schema.parse((await getPlan(unaffected.id)).json());
         expect(affectedPlan.upcomingChange).toEqual({ effectiveAt,
@@ -462,7 +477,7 @@ describe("Account plan state on a real database", () => {
         const config = {
             v: 1, graceDays: 0, teams: null, supporter: null,
             plans: [
-                { ...LITE, limits: { ...LITE.limits, includedManagedServers: 1, includedServerMonitors: 10 } },
+                { ...ENTRY, limits: { ...ENTRY.limits, includedManagedServers: 1, includedServerMonitors: 10 } },
                 { ...PLUS, name: 'Pro · Always-On', prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }],
                     limits: { ...PLUS.limits, includedManagedServers: 3, includedServerMonitors: 25 } },
             ],
@@ -537,7 +552,7 @@ describe("Account plan state on a real database", () => {
     it("projects Account Supporter checkout availability without publishing provider product IDs", async () => {
         const once = randomUUID();
         process.env.HAPPIER_PLANS__CONFIG = JSON.stringify({
-            v: 1, graceDays: 0, plans: [LITE, PLUS], teams: null,
+            v: 1, graceDays: 0, plans: [ENTRY, PLUS], teams: null,
             supporter: { suggestedMonthlyMinor: 500, minimumMinor: 300, currency: 'usd', presets: { monthly: [500], once: [1000] }, polarProductIds: { once } },
         });
         process.env.POLAR_ACCESS_TOKEN = 'test-sandbox-token';
@@ -564,8 +579,8 @@ describe("Account plan state on a real database", () => {
             { plan: "plus", planEndsAt: null },
             { plan: "plus", planEndsAt: new Date(now.getTime() - 10 * DAY_MS) },
             { plan: "plus", planEndsAt: new Date(now.getTime() - 91 * DAY_MS) },
-            { plan: "lite", planEndsAt: new Date(now.getTime() + 5 * DAY_MS) },
-            { plan: "lite", planEndsAt: new Date(now.getTime() - 200 * DAY_MS) },
+            { plan: "entry", planEndsAt: new Date(now.getTime() + 5 * DAY_MS) },
+            { plan: "entry", planEndsAt: new Date(now.getTime() - 200 * DAY_MS) },
             { plan: "gold", planEndsAt: new Date(now.getTime() - 400 * DAY_MS) },
         ];
         const tag = randomUUID();
@@ -609,7 +624,7 @@ describe("Account plan state on a real database", () => {
         expect(body.limits.pinnedSessions).toBe(500);
         expect(body.usage).toEqual({ pinnedSessions: 1, artifactStorageBytes: null, managedServers: 0 });
         expect(body.supporter).toEqual({ active: true, since: grantedAt.getTime(), number: 7, recurringSince: null });
-        expect(body.offers?.plans.map((plan) => plan.id)).toEqual(["lite", "plus"]);
+        expect(body.offers?.plans.map((plan) => plan.id)).toEqual(["entry", "plus"]);
         expect(body.offers?.baseLimits).toEqual({ sessionRetentionDays: 60, subagentRetentionDays: 7, toolOutputRetentionDays: null,
             pinnedSessions: 50, artifactStorageBytes: null, includedManagedServers: 0, includedServerMonitors: 0,
             automationConcurrentRuns: 3, concurrentInteractiveRuns: 30, hostedIngressEventsPerMonth: 1000,
@@ -694,17 +709,17 @@ describe("Account plan state on a real database", () => {
             { interval: "month", amountMinor: 2400, currency: "usd" },
         ]);
     });
-    it("admits prepaid Voice credit on Free, Lite and Plus and gives self-hosted Voice a session budget", async () => {
+    it("admits prepaid Voice credit on Free and Plus and gives self-hosted Voice a session budget", async () => {
         const now = new Date();
         process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
-        for (const plan of [null, "lite", "plus"] as const) {
+        for (const plan of [null, "plus"] as const) {
             const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`,
                 ...(plan ? { plan, planSource: "polar", planEndsAt: new Date(now.getTime() + DAY_MS) } : {}) },
                 select: { id: true } });
             await db.voicePackCreditEntry.create({ data: { key: `test-pack:${account.id}`, accountId: account.id, seconds: 200 * 60 } });
             const quota = await inTx(tx => readHostedVoiceQuota(tx, account.id, process.env, now));
             expect(quota).toMatchObject({ ok: true, maxConcurrentSessions: 1,
-                balance: { packRemainingSeconds: 200 * 60, remainingSeconds: 200 * 60, status: "ready" } });
+                balance: { packRemainingSeconds: 200 * 60, remainingSeconds: (200 + (plan === "plus" ? 20 : 0)) * 60, status: "ready" } });
         }
         const selfHosted = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
         delete process.env.HAPPIER_PLANS__CONFIG;
