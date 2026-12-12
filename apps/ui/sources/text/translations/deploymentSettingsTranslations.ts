@@ -182,6 +182,7 @@ export type DeploymentSettingsTranslations = Readonly<{
   privateSharingRepository: string;
   privateSharingUnsupported: string;
   privateSharingMultipleMachines: string;
+  privateSharingMachineMissing: string;
   privateSharingNetworkMissing: string;
   privateSharingService: string;
   privateSharingKey: string;
@@ -343,6 +344,7 @@ export const deploymentSettingsTranslations = {
     privateSharingRepository: "This Environment runs its repository’s Compose file, so a service is shared from that file. Prepare with an agent opens a Session on the repository; tell it which service to share privately.",
     privateSharingUnsupported: "These exports need an agent to edit them without replacing existing access.",
     privateSharingMultipleMachines: "This editor can configure private sharing only for an Environment running on one Machine.",
+    privateSharingMachineMissing: "Link a Machine in Settings to share this service.",
     privateSharingNetworkMissing: "On the runtime Machine, open Network → Private networks, connect Tailscale, then join the same network as the other app.",
     privateSharingService: "Service",
     privateSharingKey: "Export name",

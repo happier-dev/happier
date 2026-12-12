@@ -21002,6 +21002,7 @@ settingsSession: {
       databaseMoveUnavailable: "无法准备应用更改",
       databaseConnectLead: "选择需要读取此数据库的应用。在任何更改生效前，你都会先查看将重新启动的内容。",
       databaseConnectReviewLeadBoth: ({ app }: { app: string }) => `${app} 通过私有地址访问此数据库。数据库会先重新部署，然后部署应用。`,
+      databaseConnectReviewLeadSaveAddress: ({ app }: { app: string }) => `这将保存供 ${app} 使用的数据库私有地址。`,
       databaseConnectReviewLeadAppOnly: ({ app }: { app: string }) => `${app} 通过私有地址访问此数据库。仅重新部署应用。`,
       databaseConnectDatabase: "数据库",
       databaseConnectCredentials: "凭据",

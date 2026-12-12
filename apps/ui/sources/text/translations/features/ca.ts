@@ -867,6 +867,7 @@ const deploymentSettingsTranslations = {
     privateSharingRepository: "Aquest entorn executa el fitxer Compose del seu repositori, així que un servei es comparteix des d’aquest fitxer. Prepara amb un agent obre una sessió al repositori; digues-li quin servei vols compartir de manera privada.",
     privateSharingUnsupported: "Demana a un agent que editi aquestes exportacions conservant l’accés actual.",
     privateSharingMultipleMachines: "Aquest editor només pot configurar l’accés privat d’un entorn que s’executa en una sola màquina.",
+    privateSharingMachineMissing: "Enllaça una màquina a la configuració per compartir aquest servei.",
     privateSharingNetworkMissing: "A la màquina de l’entorn, obre Xarxa → Xarxes privades, connecta Tailscale i uneix-te a la xarxa de l’altra aplicació.",
     privateSharingService: "Servei",
     privateSharingKey: "Nom d’exportació",

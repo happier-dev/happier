@@ -37,6 +37,7 @@ import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/pr
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { DeploymentTemplateInstantiateInputV1Schema, DeploymentTemplateInstantiateResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -192,6 +193,8 @@ async function renderDatabase(
     plainPasswordCredential?: boolean;
     /** Register workflow.run.start for Cross-Machine Connect tests. */
     connectWorkflow?: boolean;
+    connectConsumerUnlinked?: boolean;
+    deferConnectConsumer?: Promise<void>;
     moveDestination?: boolean;
     localMoveBackup?: boolean;
     /** Exercise the picker across Projects and Machines through the public read transport. */
@@ -668,7 +671,8 @@ async function renderDatabase(
   }
   if (input.moveDestination || input.connectWorkflow) {
     // Workflow starts verify target Machine ownership/access readiness at Home before minting.
-    homes.answer(serverId, `GET /v1/machines/${encodeURIComponent(machineId)}/access`, {
+    const access = bindMachineAccessActionHttpRequestV1('machines.access.grants.list', { serverId, machineId, includeAccessClass: true });
+    homes.answer(serverId, access.path, {
       body: MachineAccessGrantsListResponseV1Schema.parse({
         machineId,
         custodian: { accountId: account.accountId, displayName: 'Test Account' },
@@ -767,9 +771,22 @@ async function renderDatabase(
         ], nextCursor: null },
       }),
       // Move destinations read through the real transport; no test-supplied candidate fact.
-      readEnvironment: async (scope, id, options) => publicReadTransport && (
-        (id !== environmentId && input.moveDestination) || (id === environmentId && input.countEnvironmentAcquisitions))
-        ? publicReadTransport.readEnvironment(scope, id, options) : { ok: true, value: detail },
+      readEnvironment: async (scope, id, options) => {
+        if (publicReadTransport && ((id !== environmentId && input.moveDestination) || (id === environmentId && input.countEnvironmentAcquisitions))) {
+          return publicReadTransport.readEnvironment(scope, id, options);
+        }
+        if (id !== 'environment-web') return { ok: true, value: detail };
+        await input.deferConnectConsumer;
+        const runtimeTargetLinkId = input.connectConsumerUnlinked ? undefined : 'target-web';
+        const fixtureLink = base.targetLinks[0]!;
+        return { ok: true, value: {
+          environment: { ...detail.environment, id, revision: 4, runtimeTargetLinkId },
+          targetLinks: runtimeTargetLinkId ? [{ ...fixtureLink, targetLink: {
+            ...fixtureLink.targetLink, id: runtimeTargetLinkId, environmentId: id,
+          } }] : [],
+          content: { ...detail.content, name: 'Shop web' },
+        } };
+      },
       listHistory: async () => ({
         ok: true,
         value: { ok: true, items: [receipt.deployment], nextCursor: null },
@@ -2415,6 +2432,7 @@ describe('Environment → Data → Database page (P9)', () => {
       expect(editText).not.toContain('on its next deploy');
       expect(editText).toContain('Review connection');
       await view.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
+      await waitForHomeGovernance(() => expect(view.screen.findByTestId('project-deployments.connect.review')?.props.disabled).toBe(false));
       await view.screen.pressByTestIdAsync('project-deployments.connect.review');
       expect(await view.settle('project-deployments.connect.reviewCard')).not.toBeNull();
       expect(view.screen.findByTestId('project-deployments.connect.review.source')).not.toBeNull();
@@ -2457,6 +2475,7 @@ describe('Environment → Data → Database page (P9)', () => {
       await view.screen.pressByTestIdAsync(`${page}.connect`);
       await view.settle('project-deployments.connect.destination:environment-web');
       await view.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
+      await waitForHomeGovernance(() => expect(view.screen.findByTestId('project-deployments.connect.review')?.props.disabled).toBe(false));
       await view.screen.pressByTestIdAsync('project-deployments.connect.review');
       await view.settle('project-deployments.connect.reviewCard');
       await view.screen.pressByTestIdAsync('project-deployments.connect.confirm');
@@ -2485,6 +2504,7 @@ describe('Environment → Data → Database page (P9)', () => {
       expect(view.screen.findByTestId('project-deployments.connect.reach:happierNetwork')).toBeNull();
       expect(view.screen.getTextContent()).toContain('Happier network');
       await view.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
+      await waitForHomeGovernance(() => expect(view.screen.findByTestId('project-deployments.connect.review')?.props.disabled).toBe(false));
       await view.screen.pressByTestIdAsync('project-deployments.connect.review');
       expect(await view.settle('project-deployments.connect.reviewCard')).not.toBeNull();
       expect(view.screen.findByTestId('project-deployments.connect.review.deployData')).not.toBeNull();
@@ -2551,6 +2571,39 @@ describe('Environment → Data → Database page (P9)', () => {
     } finally { await view.dispose(); }
   });
 
+  it('leads Connect for an unlinked database to the same Environment’s Machine settings', async () => {
+    const view = await renderDatabase({ storedDefinition: true, noRuntimeLink: true });
+    try {
+      expect(await view.settle(`${page}.connection.private`)).not.toBeNull();
+      await view.screen.pressByTestIdAsync(`${page}.connect`);
+      expect(await view.settle('project-deployments.connect.sharingUnavailable')).not.toBeNull();
+      expect(view.screen.findByTestId('project-deployments.connect.review')).toBeNull();
+      await view.screen.pressByTestIdAsync('project-deployments.connect.openSettings');
+      expect(view.navigate).toHaveBeenCalledWith({ tab: 'settings', section: 'servers-build' });
+      expect(view.screen.findByTestId('project-deployments.connect.sharingUnavailable')).toBeNull();
+      expect(view.effects.some(effect => effect.actionId === 'workflow.run.start')).toBe(false);
+    } finally { await view.dispose(); }
+  });
+
+  it('only previews a database redeploy when the chosen app has no runtime link', async () => {
+    const consumerRead = Promise.withResolvers<void>();
+    const view = await renderDatabase({ storedDefinition: true, connectConsumerUnlinked: true, deferConnectConsumer: consumerRead.promise });
+    try {
+      expect(await view.settle(`${page}.connect`)).not.toBeNull();
+      await view.screen.pressByTestIdAsync(`${page}.connect`);
+      expect(await view.settle('project-deployments.connect.destination:environment-web')).not.toBeNull();
+      await view.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
+      expect(view.screen.findByTestId('project-deployments.connect.review')?.props.disabled).toBe(true);
+      consumerRead.resolve();
+      await waitForHomeGovernance(() => expect(view.screen.findByTestId('project-deployments.connect.review')?.props.disabled).toBe(false));
+      await view.screen.pressByTestIdAsync('project-deployments.connect.review');
+      expect(await view.settle('project-deployments.connect.reviewCard')).not.toBeNull();
+      expect(view.screen.findByTestId('project-deployments.connect.review.deployData')).not.toBeNull();
+      expect(view.screen.findByTestId('project-deployments.connect.review.deployConsumer')).toBeNull();
+      expect(view.screen.getTextContent()).not.toContain('then the app');
+    } finally { consumerRead.resolve(); await view.dispose(); }
+  });
+
   it('excludes public exports from Connect choices so a public-only database is never offered as a Connect export (N1)', async () => {
     const view = await renderDatabase({ storedDefinition: true, publicExportOnly: true, connectWorkflow: true });
     try {
@@ -2573,6 +2626,7 @@ describe('Environment → Data → Database page (P9)', () => {
       await view.screen.pressByTestIdAsync(`${page}.connect`);
       expect(await view.settle('project-deployments.connect.destination:environment-web')).not.toBeNull();
       await view.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
+      await waitForHomeGovernance(() => expect(view.screen.findByTestId('project-deployments.connect.review')?.props.disabled).toBe(false));
       await view.screen.pressByTestIdAsync('project-deployments.connect.review');
       expect(await view.settle('project-deployments.connect.reviewCard')).not.toBeNull();
       // D4 + r3 N1 + r4 D3: Credentials row shows literal values as-is and names Saved Secrets explicitly with the product noun.
@@ -2673,7 +2727,14 @@ describe('Environment → Data → Database page (P9)', () => {
             nextCursor: null,
           },
         }),
-        readEnvironment: async () => ({ ok: true, value: source }),
+        readEnvironment: async (_scope, id) => ({
+          ok: true,
+          value: id === source.environment.id ? source : createDeploymentEnvironmentDetailV1({
+            environment: createDeploymentEnvironmentHeaderV1({ id, revision: 4, serverId,
+              projectSourceId: source.environment.projectSourceId, runtimeTargetLinkId: undefined }),
+            targetLinks: [],
+          }),
+        }),
         listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
         readReceipt: async () => ({ ok: true, value: createDeploymentReceiptDetailV1() }),
       },
@@ -2690,6 +2751,7 @@ describe('Environment → Data → Database page (P9)', () => {
             source={source}
             data={data}
             lifetime={account.accountLifetime}
+            onOpenMachineSettings={() => {}}
             onClose={() => {}}
             setChrome={setChrome}
           />
@@ -2700,6 +2762,7 @@ describe('Environment → Data → Database page (P9)', () => {
     expect(backOf()).toBeUndefined();
     expect(screenKeyOf()).toBe('choose');
     await screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.connect.review')?.props.disabled).toBe(false));
     await screen.pressByTestIdAsync('project-deployments.connect.review');
     await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.connect.reviewCard')).not.toBeNull());
     expect(backOf()?.testID).toBe('project-deployments.connect.back');

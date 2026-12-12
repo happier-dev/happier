@@ -15420,6 +15420,7 @@ settingsSession: {
             serviceRestartObserved: ({ service }: { service: string }) => `${service} 已重新啟動。`,
             databaseMoveLocalBackup: "其他機器無法讀取本機備份儲存庫。請選擇來源機器上的目的地，或設定兩台機器都能存取的備份儲存庫。",
             databaseMoveBackupDestinationUnavailable: "無法讀取來源端的備份目的地。請檢查備份設定後重試。",
+            databaseConnectReviewLeadSaveAddress: ({ app }: { app: string }) => `這會儲存供 ${app} 使用的資料庫私有位址。`,
             settingChangeUnconfirmed: "Happier 無法確認是否已儲存。請重新載入設定並檢查此設定，再次儲存。",
             createOutcomeUnknownDetails: "要求已結束，但 Happier 尚未收到 Home 的確認。",
             receipt: {

@@ -873,6 +873,7 @@ const deploymentSettingsTranslations = {
     privateSharingRepository: "Это окружение запускает Compose-файл своего репозитория, поэтому сервис делится в этом файле. «Подготовить с агентом» открывает сессию в репозитории; скажите, каким сервисом поделиться приватно.",
     privateSharingUnsupported: "Попросите агента изменить эти экспорты, сохранив существующий доступ.",
     privateSharingMultipleMachines: "Этот редактор настраивает частный доступ только для окружения, работающего на одной машине.",
+    privateSharingMachineMissing: "Чтобы открыть доступ к этому сервису, привяжите машину в настройках.",
     privateSharingNetworkMissing: "На машине окружения откройте «Сеть → Частные сети», подключите Tailscale и присоединитесь к сети другого приложения.",
     privateSharingService: "Сервис",
     privateSharingKey: "Имя экспорта",

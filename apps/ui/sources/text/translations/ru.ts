@@ -21341,6 +21341,7 @@ settingsSession: {
       databaseMoveUnavailable: "Не удалось подготовить изменения приложения",
       databaseConnectLead: "Выберите приложение, которое должно читать эту базу данных. Перед внесением изменений вы проверите, что будет перезапущено.",
       databaseConnectReviewLeadBoth: ({ app }: { app: string }) => `${app} подключается к этой базе по приватному адресу. Сначала перезапускается база данных, затем приложение.`,
+      databaseConnectReviewLeadSaveAddress: ({ app }: { app: string }) => `Приватный адрес базы данных будет сохранён для ${app}.`,
       databaseConnectReviewLeadAppOnly: ({ app }: { app: string }) => `${app} подключается к этой базе по приватному адресу. Перезапускается только приложение.`,
       databaseConnectDatabase: "База данных",
       databaseConnectCredentials: "Учётные данные",

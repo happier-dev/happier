@@ -70,6 +70,7 @@ export type DeploymentDatabaseConnectSheetProps = Readonly<{
   lifetime: ServerAccountScopeLifetime;
   /** Opens this database Environment's Variables tab so the user can save a plain password as a Saved Secret. */
   onOpenVariables?: () => void;
+  onOpenMachineSettings: () => void;
 }>;
 
 const ENGINE_DEFAULT_PORTS: Readonly<Record<TemplateData['engine'], number>> = {
@@ -117,6 +118,7 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
     [source],
   );
   const sharingBlocked = sharing.kind === 'unavailable' ? privateServiceExportUnavailableReason(sharing.reason) : null;
+  const machineMissing = sharing.kind === 'unavailable' && sharing.reason === 'machineMissing';
 
   const rawNetworks = useServerScopedMachine(serverId, sourceMachineId, readPrivateNetworks);
   const networks = React.useMemo(() => !Array.isArray(rawNetworks) ? [] : rawNetworks.flatMap(value => {
@@ -134,9 +136,10 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
 
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const [selectedTitle, setSelectedTitle] = React.useState<string | null>(null);
-  const [selectedRevision, setSelectedRevision] = React.useState<number | null>(null);
   const destinationRecord = useDeploymentEnvironmentRecord(controller, selectedId, DEMAND);
-  const destinationDetail = destinationRecord.snapshot.value;
+  const { snapshot: destinationSnapshot, refresh: refreshDestination } = destinationRecord;
+  const destinationDetail = destinationSnapshot.status === 'ready' ? destinationSnapshot.value : null;
+  const destinationReadFailed = destinationSnapshot.status === 'unavailable';
 
   const [exportKey, setExportKey] = React.useState<string>(existingExports[0]?.key ?? data.service);
   const [variable, setVariable] = React.useState('DATABASE_URL');
@@ -151,7 +154,6 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
   const selectDestination = React.useCallback((row: DeploymentEnvironmentCollectionV1['items'][number]) => {
     setSelectedId(row.environment.id);
     setSelectedTitle(row.title);
-    setSelectedRevision(row.environment.revision);
   }, []);
 
   const selectedNetwork = networks.find((network) => networkReachId(network) === reachId);
@@ -206,7 +208,7 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
   }, [sourceContent, data.variables]);
 
   const effectiveExportKey = needsShare ? data.service : exportKey;
-  const destinationRevision = destinationDetail?.environment.revision ?? selectedRevision;
+  const destinationRevision = destinationDetail?.environment.revision ?? null;
   const destinationName = destinationDetail?.content?.name ?? selectedTitle ?? selectedId ?? '';
   const destinationMachineId = destinationDetail?.runtimeTargetLink?.machines[0] ?? null;
   const destinationMachineLabel = useServerScopedMachineLabel(serverId, destinationMachineId);
@@ -340,6 +342,10 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
     onClose();
     props.onOpenVariables?.();
   });
+  const onOpenMachineSettings = useEventCallback(() => {
+    onClose();
+    props.onOpenMachineSettings();
+  });
 
   // D1/D2/D7: publish Back through the card chrome's `back` slot; footer holds one primary per step (or none when blocked without remedy).
   const footer = React.useMemo(() => (
@@ -352,12 +358,18 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
           <RoundButton testID="project-deployments.connect.openVariables" size="normal"
             title={t('projects.deployments.databaseConnectOpenVariables')} onPress={onOpenVariables} />
         ) : null
-      ) : blockedBySharing ? null : (
+      ) : blockedBySharing ? (
+        machineMissing ? (
+          <RoundButton testID="project-deployments.connect.openSettings" size="normal"
+            title={t('projects.deployments.sectionServersBuild')} onPress={onOpenMachineSettings} />
+        ) : null
+      ) : (
         <RoundButton testID="project-deployments.connect.review" size="normal"
           title={t('projects.deployments.databaseConnectReview')} disabled={!canReview || busy} onPress={onReview} />
       )}
     </ModalCardFooterActions>
-  ), [onClose, busy, reviewing, onConfirm, blockedByPassword, props.onOpenVariables, onOpenVariables, blockedBySharing, canReview, onReview]);
+  ), [onClose, busy, reviewing, onConfirm, blockedByPassword, props.onOpenVariables, onOpenVariables,
+    blockedBySharing, machineMissing, onOpenMachineSettings, canReview, onReview]);
 
   const chrome = React.useMemo(() => ({
     kind: 'card' as const,
@@ -390,6 +402,9 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
 
   const deploysData = Boolean(privateSharePatch && source.runtimeTargetLink?.id);
   const deploysConsumer = Boolean(destinationDetail?.runtimeTargetLink?.id);
+  const reviewLeadKey = !deploysConsumer ? 'projects.deployments.databaseConnectReviewLeadSaveAddress'
+    : deploysData ? 'projects.deployments.databaseConnectReviewLeadBoth'
+      : 'projects.deployments.databaseConnectReviewLeadAppOnly';
   const sourceRevLabel = sourceContent?.definition.kind === 'stored'
     ? deploymentRevisionLabelV1({ kind: 'stored', contentRevision: source.environment.revision, composeDigest: sourceContent.definition.composeDigest })
     : `#${source.environment.revision}`;
@@ -447,9 +462,7 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
         {reviewing ? (
           <>
             <Text style={deploymentSheetStyles.lead}>
-              {deploysData
-                ? t('projects.deployments.databaseConnectReviewLeadBoth', { app: destinationName })
-                : t('projects.deployments.databaseConnectReviewLeadAppOnly', { app: destinationName })}
+              {t(reviewLeadKey, { app: destinationName })}
             </Text>
             <WorkflowStartRefusal refusal={workflow.refusal} testID="project-deployments.connect.refused" />
             <ItemGroup
@@ -516,7 +529,9 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
                   mode="info"
                   showChevron={false}
                   title={
-                    <FieldLayout label={t('projects.deployments.databaseConnectStepFirst')} columns={!phone}>
+                    <FieldLayout label={t(deploysConsumer
+                      ? 'projects.deployments.databaseConnectStepFirst'
+                      : 'projects.deployments.databaseConnectStepRedeploys')} columns={!phone}>
                       <FieldValue
                         value={sourceName}
                         note={t('projects.deployments.databaseConnectDeployDataConsequence')}
@@ -565,7 +580,7 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
             testID="project-deployments.connect.sharingUnavailable"
             kind="warning"
             replacesContent
-            title={t('projects.deployments.databaseNotShared')}
+            title={t(machineMissing ? 'projects.deployments.runsOnNone' : 'projects.deployments.databaseNotShared')}
             reason={sharingBlocked}
           />
         ) : (
@@ -579,6 +594,17 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
               selectedId={selectedId}
               disabled={busy}
               onSelect={selectDestination}
+              rowStatus={(row) => row.environment.id === selectedId && !destinationDetail && !destinationReadFailed
+                ? { working: true } : null}
+              selectedNotice={destinationReadFailed ? (
+                <SurfaceStateCard size="line" kind="error"
+                  title={t('projects.deployments.promotion.loadFailed')}
+                  diagnosticCode={destinationSnapshot.failure?.code}
+                  action={destinationSnapshot.failure?.retryable ? {
+                    label: t('common.retry'), onPress: () => { void refreshDestination(); },
+                  } : undefined}
+                />
+              ) : null}
               loadFailedTitle={t('projects.deployments.promotion.loadFailed')}
               emptyTitle={t('projects.deployments.databaseConnectEmptyTitle')}
               emptyBody={t('projects.deployments.databaseConnectEmptyBody')}

@@ -110,7 +110,7 @@ export function privateServiceExportUnavailableReason(
   switch (reason) {
     case 'repository': return t('projects.deployments.settingsSections.privateSharingRepository');
     case 'unsupported': return t('projects.deployments.settingsSections.privateSharingUnsupported');
-    case 'machineMissing': return t('projects.deployments.settingsSections.privateSharingNetworkMissing');
+    case 'machineMissing': return t('projects.deployments.settingsSections.privateSharingMachineMissing');
     case 'multipleMachines': return t('projects.deployments.settingsSections.privateSharingMultipleMachines');
     case 'readOnly': case 'platformTarget': return null;
   }

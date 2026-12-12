@@ -864,6 +864,7 @@ const deploymentSettingsTranslations = {
     privateSharingRepository: "この環境はリポジトリの Compose ファイルを実行するため、サービスはそのファイルから共有します。「エージェントで準備」はリポジトリでセッションを開きます。どのサービスを非公開で共有するか伝えてください。",
     privateSharingUnsupported: "既存のアクセスを維持するため、これらのエクスポートはエージェントに編集を依頼してください。",
     privateSharingMultipleMachines: "このエディターでは、1台のマシンで実行される環境のみプライベート共有を設定できます。",
+    privateSharingMachineMissing: "このサービスを共有するには、設定でマシンをリンクしてください。",
     privateSharingNetworkMissing: "実行マシンで「ネットワーク → プライベートネットワーク」を開き、Tailscale を接続して、他のアプリと同じネットワークに参加してください。",
     privateSharingService: "サービス",
     privateSharingKey: "エクスポート名",

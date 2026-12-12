@@ -866,6 +866,7 @@ const deploymentSettingsTranslations = {
     privateSharingRepository: "Este entorno ejecuta el archivo Compose de su repositorio, así que un servicio se comparte desde ese archivo. Preparar con un agente abre una sesión en el repositorio; dile qué servicio compartir de forma privada.",
     privateSharingUnsupported: "Pide a un agente que edite estas exportaciones conservando el acceso actual.",
     privateSharingMultipleMachines: "Este editor solo puede configurar el acceso privado de un entorno que se ejecuta en una máquina.",
+    privateSharingMachineMissing: "Vincula una máquina en Ajustes para compartir este servicio.",
     privateSharingNetworkMissing: "En la máquina del entorno, abre Red → Redes privadas, conecta Tailscale y únete a la misma red que la otra aplicación.",
     privateSharingService: "Servicio",
     privateSharingKey: "Nombre de exportación",

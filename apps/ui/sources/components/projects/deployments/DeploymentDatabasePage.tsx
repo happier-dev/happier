@@ -550,6 +550,7 @@ export function DeploymentDatabasePage(
           data: database.data,
           lifetime,
           onOpenVariables: () => props.onNavigate({ tab: 'variables', section: null }),
+          onOpenMachineSettings: () => props.onNavigate({ tab: 'settings', section: 'servers-build' }),
         },
         title: t('projects.deployments.databaseConnectTitle'),
         testID: 'project-deployments.connect.modal',

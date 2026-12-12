@@ -880,6 +880,7 @@ const deploymentSettingsTranslations = {
     privateSharingRepository: "此環境執行其儲存庫中的 Compose 檔案，因此服務需要在該檔案中共享。「用代理準備」會在儲存庫上開啟一個工作階段；告訴它要私下共享哪個服務。",
     privateSharingUnsupported: "請代理程式編輯這些匯出，以保留現有存取方式。",
     privateSharingMultipleMachines: "此編輯器只能為在單一機器上執行的環境設定私人共用。",
+    privateSharingMachineMissing: "請在設定中連結一部機器，以分享此服務。",
     privateSharingNetworkMissing: "在執行環境的機器上，開啟「網路 → 私人網路」，連接 Tailscale，再加入另一應用程式所在的網路。",
     privateSharingService: "服務",
     privateSharingKey: "匯出名稱",

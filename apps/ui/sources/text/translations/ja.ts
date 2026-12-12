@@ -21296,6 +21296,7 @@ settingsSession: {
       databaseMoveUnavailable: "アプリの変更を準備できませんでした",
       databaseConnectLead: "このデータベースを読み取るアプリを選択してください。変更が行われる前に、何が再起動されるかを確認できます。",
       databaseConnectReviewLeadBoth: ({ app }: { app: string }) => `${app} はプライベートアドレス経由でこのデータベースを参照します。まずデータベースが再デプロイされ、次にアプリが再デプロイされます。`,
+      databaseConnectReviewLeadSaveAddress: ({ app }: { app: string }) => `${app} 用にデータベースのプライベートアドレスを保存します。`,
       databaseConnectReviewLeadAppOnly: ({ app }: { app: string }) => `${app} はプライベートアドレス経由でこのデータベースを参照します。アプリのみ再デプロイされます。`,
       databaseConnectDatabase: "データベース",
       databaseConnectCredentials: "認証情報",

@@ -24131,6 +24131,7 @@ const enProjects = {
       databaseMoveUnavailable: "Couldn’t prepare the app changes",
       databaseConnectLead: "Choose the app that should read this database. You review what restarts before anything changes.",
       databaseConnectReviewLeadBoth: ({ app }: { app: string }) => `${app} reads this database over a private address. The database redeploys first, then the app.`,
+      databaseConnectReviewLeadSaveAddress: ({ app }: { app: string }) => `This saves the private database address for ${app}.`,
       databaseConnectReviewLeadAppOnly: ({ app }: { app: string }) => `${app} reads this database over a private address. Only the app redeploys.`,
       databaseConnectDatabase: "Database",
       databaseConnectCredentials: "Credentials",

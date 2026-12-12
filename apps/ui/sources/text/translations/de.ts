@@ -21479,6 +21479,7 @@ settingsSession: {
       databaseMoveUnavailable: "App-Änderungen konnten nicht vorbereitet werden",
       databaseConnectLead: "Wähle die App aus, die diese Datenbank lesen soll. Du prüfst, was neu gestartet wird, bevor sich etwas ändert.",
       databaseConnectReviewLeadBoth: ({ app }: { app: string }) => `${app} liest diese Datenbank über eine private Adresse. Zuerst wird die Datenbank neu bereitgestellt, dann die App.`,
+      databaseConnectReviewLeadSaveAddress: ({ app }: { app: string }) => `Damit wird die private Datenbankadresse für ${app} gespeichert.`,
       databaseConnectReviewLeadAppOnly: ({ app }: { app: string }) => `${app} liest diese Datenbank über eine private Adresse. Nur die App wird neu bereitgestellt.`,
       databaseConnectDatabase: "Datenbank",
       databaseConnectCredentials: "Zugangsdaten",

@@ -61,7 +61,9 @@ export function transitionAddHomePane(state: AddHomePane, transition: AddHomeTra
         case 'choose_path': return { pane: transition.path };
         case 'connect_as_home': return { pane: 'direct', initialAddress: transition.address };
         case 'home_connected': return { pane: 'home_sign_in', profile: transition.profile };
-        case 'back': return { pane: 'direct' };
+        case 'back': return state.pane === 'home_sign_in'
+            ? { pane: 'direct', initialAddress: state.profile.serverUrl }
+            : { pane: 'direct' };
     }
 }
 

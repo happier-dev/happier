@@ -21211,6 +21211,7 @@ settingsSession: {
       databaseMoveUnavailable: "Nie udało się przygotować zmian aplikacji",
       databaseConnectLead: "Wybierz aplikację, która ma odczytywać tę bazę danych. Przed wprowadzeniem zmian sprawdzisz, co zostanie uruchomione ponownie.",
       databaseConnectReviewLeadBoth: ({ app }: { app: string }) => `${app} korzysta z tej bazy przez prywatny adres. Najpierw wdraża się baza danych, potem aplikacja.`,
+      databaseConnectReviewLeadSaveAddress: ({ app }: { app: string }) => `Prywatny adres bazy danych zostanie zapisany dla aplikacji ${app}.`,
       databaseConnectReviewLeadAppOnly: ({ app }: { app: string }) => `${app} korzysta z tej bazy przez prywatny adres. Wdraża się tylko aplikacja.`,
       databaseConnectDatabase: "Baza danych",
       databaseConnectCredentials: "Dane logowania",
