@@ -2347,6 +2347,7 @@ type VerifiedSignedChildRequest = VerifiedExternalActionExecutionRequest & Reado
     signedChildPurpose: Awaited<ReturnType<typeof readSignedChildPurpose>> & Readonly<{
         preparationRead: Awaited<ReturnType<typeof readDeploymentPreparationHttpReadPurpose>>;
         requesterOperationRead?: 'machineLookup' | 'verify' | 'pendingDeploymentCancel';
+        deploymentReadArtifactIds?: readonly string[];
     }>;
 }>;
 
@@ -2521,8 +2522,9 @@ async function verifyCommon(
             ...(signedChildPurpose.rolloutRecoveryScope ? { rolloutRecoveryScope: signedChildPurpose.rolloutRecoveryScope } : {}) };
     }
 
-    const binding = await auth.verifyExternalActionExecutionAuthorization(proof.authorizationToken);
-    if (!binding) return refuseExternalActionExecutionRequest('authorization_token', proof);
+    const claims = await auth.verifyExternalActionExecutionAuthorizationClaims(proof.authorizationToken);
+    if (!claims) return refuseExternalActionExecutionRequest('authorization_token', proof);
+    const { binding, deploymentReadArtifactIds } = claims;
     const refuse =(phase: ExternalActionAuthorizationRefusalPhase, reason?: DeploymentChildHttpRefusalReason) => refuseExternalActionExecutionRequest(phase, proof, undefined,
         { rootActionId: binding.actionId, effectActionId: effectActionId.data }, reason);
     let requesterOperationRead: VerifiedSignedChildRequest['signedChildPurpose']['requesterOperationRead'];
@@ -2796,7 +2798,8 @@ async function verifyCommon(
         });
     const acceptedPreparationRead = declaredPreparationRead
         ? await readDeploymentPreparationHttpReadPurpose(db, binding, declaredPreparationRead, acceptedDeployment || undefined) : null;
-    const signedChildPurpose = { ...childPurpose, preparationRead: acceptedPreparationRead, requesterOperationRead };
+    const signedChildPurpose = { ...childPurpose, preparationRead: acceptedPreparationRead, requesterOperationRead,
+        deploymentReadArtifactIds };
     if (isDeploymentMembershipActionIdV1(binding.actionId, binding.deploymentPreparationAdmission)
         && isDeploymentDomainMetadataReadActionIdV1(effectActionId.data)
         && !acceptedPreparationRead) return refuse('deployment_metadata_environment');
@@ -4130,8 +4133,8 @@ function readDeclaredDeploymentReadActionId(verified: VerifiedSignedChildRequest
         : isAccountActionHttpOperation(DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, proof) ? DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 : undefined;
 }
 
-/** Q020 M1: a Link-only Guest's signed projection never reads environment.contentArtifactId. */
-async function mayReadDeploymentEnvironmentArtifactInTx(
+/** Old Home-issued tokens lack the admitted Artifact list. Keep their Link-only guest boundary. */
+async function mayReadLegacyDeploymentEnvironmentArtifactInTx(
     verified: VerifiedSignedChildRequest,
     scope: Readonly<{ environment: Readonly<{ projectSourceId: string; contentArtifactId: string }> }>,
     content: Readonly<{ contentArtifactId: string }>,
@@ -4143,6 +4146,20 @@ async function mayReadDeploymentEnvironmentArtifactInTx(
         authenticationEvidence: verified.principal.authenticationEvidence,
     }, { includeDeleted: true });
     return sourceAccess.ok;
+}
+
+/** Spend the Artifact list selected at mint, then read the current versions of that exact content. */
+async function readFiniteDeploymentArtifactInTx(
+    verified: VerifiedSignedChildRequest,
+    admission: Parameters<typeof readAdmittedDeploymentReadScopeInTx>[1],
+    artifactId: string,
+): Promise<Pick<VerifiedExternalActionExecutionRequest, 'deploymentChildArtifactRead'> | false> {
+    const admittedIds = verified.signedChildPurpose.deploymentReadArtifactIds;
+    if (admittedIds && !admittedIds.includes(artifactId)) return false;
+    const scope = await readAdmittedDeploymentReadScopeInTx(db, admission);
+    const content = scope?.artifactContents.find(reference => reference.contentArtifactId === artifactId);
+    if (!scope || !content || (!admittedIds && !await mayReadLegacyDeploymentEnvironmentArtifactInTx(verified, scope, content))) return false;
+    return { deploymentChildArtifactRead: { content, requesterAccountId: verified.binding.accountId } };
 }
 
 /** Finite reads consume their signed scope; open logs retain current access admission. */
@@ -4168,16 +4185,13 @@ async function readDeploymentNativeReadHttpPurpose(verified: VerifiedSignedChild
             ...('deploymentId' in admission && declaredRead === DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1
                 ? { deploymentId: admission.deploymentId } : {}), contentCustody: true } } };
     }
-    if (verified.effectActionId !== verified.binding.actionId || !isReadOnlyArtifactHttpPurpose(proof)) return false;
+    if (verified.effectActionId !== verified.binding.actionId) return false;
     if (isAccountEncryptionCurrentnessHttpRead(proof)) return {};
-    const artifact = /^\/v1\/artifacts\/([^/?#]+)$/u.exec(proof.path);
-    if (!artifact) return false;
-    if (openLogs) return current?.artifactIds.some(id => encodeURIComponent(id) === artifact[1]) ? {} : false;
+    const artifactId = readArtifactGetHttpPurpose(proof);
+    if (!artifactId) return false;
+    if (current) return current.artifactIds.includes(artifactId) ? {} : false;
     if (!('deploymentId' in admission)) return false;
-    const scope = await readAdmittedDeploymentReadScopeInTx(db, admission);
-    const content = scope?.artifactContents.find(reference => encodeURIComponent(reference.contentArtifactId) === artifact[1]);
-    if (!content || !await mayReadDeploymentEnvironmentArtifactInTx(verified, scope!, content)) return false;
-    return { deploymentChildArtifactRead: { content, requesterAccountId: verified.binding.accountId } };
+    return readFiniteDeploymentArtifactInTx(verified, admission, artifactId);
 }
 
 /** Query retains one signed finite read admission, including its exact installed secret acquisition. */
@@ -4311,13 +4325,8 @@ async function readDeploymentDataQueryHttpPurpose(verified: VerifiedSignedChildR
     // Its bindings child's candidate, reopened under the root for Team grant preparation.
     if (verified.effectActionId === admission.actionId && readDeploymentDatabaseReadAccessSetupV1(admission)
         && await readDeploymentDatabaseReadAccessCandidateReadHttpPurpose(db, verified.binding, proof)) return {};
-    if (verified.effectActionId !== admission.actionId || !isReadOnlyArtifactHttpPurpose(proof)) return false;
-    const artifact = /^\/v1\/artifacts\/([^/?#]+)$/u.exec(proof.path);
-    if (!artifact) return false;
-    const scope = await readAdmittedDeploymentReadScopeInTx(db, admission);
-    const content = scope?.artifactContents.find(reference => encodeURIComponent(reference.contentArtifactId) === artifact[1]);
-    if (!content || !await mayReadDeploymentEnvironmentArtifactInTx(verified, scope!, content)) return false;
-    return { deploymentChildArtifactRead: { content, requesterAccountId: verified.binding.accountId } };
+    const artifactId = verified.effectActionId === admission.actionId ? readArtifactGetHttpPurpose(proof) : null;
+    return artifactId ? readFiniteDeploymentArtifactInTx(verified, admission, artifactId) : false;
 }
 
 /** Backup and restore spend finite native admission; resource readers retain their own content boundary. */

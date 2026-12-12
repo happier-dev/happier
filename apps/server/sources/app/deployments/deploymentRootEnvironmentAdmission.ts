@@ -22,6 +22,7 @@ import {
   DEPLOYMENT_DEPLOY_ACTION_ID_V1,
   DEPLOYMENT_ROLLBACK_ACTION_ID_V1,
   DEPLOYMENT_PROMOTE_ACTION_ID_V1,
+  DEPLOYMENT_LOGS_READ_ACTION_ID_V1,
   isDeploymentDomainAddActionIdV1,
   isDeploymentDomainRemoveActionIdV1,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -296,6 +297,7 @@ export type DeploymentRootBindingAdmission =
       deploymentLinkAdmission?: NonNullable<ExternalActionExecutionAuthorizationBindingV1['deploymentLinkAdmission']>;
       deploymentDatabaseAccess?: ExternalActionExecutionAuthorizationBindingV1['deploymentDatabaseAccess'];
       deploymentTelemetryRead?: ExternalActionExecutionAuthorizationBindingV1['deploymentTelemetryRead'];
+      deploymentReadArtifactIds?: readonly string[];
     }>
   | Readonly<{ ok: false; code?: Extract<DeploymentPreparationAuthorization, { ok: false }>['code']; placement?: ActionExecuteFailure;
       /** Private refusing branch for the mint's server diagnostic; never a public code. */
@@ -347,6 +349,7 @@ export async function admitDeploymentRootBindingInTx(
     && binding.deploymentReadAdmission?.actionId === ACTION_INVOKE_ACTION_ID_V1;
   let deploymentDatabaseAccess: ExternalActionExecutionAuthorizationBindingV1['deploymentDatabaseAccess'];
   let deploymentTelemetryRead: ExternalActionExecutionAuthorizationBindingV1['deploymentTelemetryRead'];
+  let deploymentReadArtifactIds: readonly string[] | undefined;
   if (isDeploymentReadAdmissionActionIdV1(binding.actionId) || qualifiedRead) {
     if (!binding.deploymentReadAdmission) return { ok: false, phase: 'read_admission_missing' };
     const selected = await readDeploymentReadAuthorizationInTx(tx, binding, binding.deploymentReadAdmission, authentication, input.callerAuthority);
@@ -354,10 +357,16 @@ export async function admitDeploymentRootBindingInTx(
     if (!selected.ok) return { ...selected, phase: 'read_authorization' };
     deploymentDatabaseAccess = selected.deploymentDatabaseAccess;
     deploymentTelemetryRead = selected.deploymentTelemetryRead;
+    const admission = binding.deploymentReadAdmission;
+    if (admission.actionId !== DEPLOYMENT_LOGS_READ_ACTION_ID_V1
+      && ('deploymentId' in admission || 'databaseTarget' in admission)) {
+      deploymentReadArtifactIds = selected.artifactIds;
+    }
   }
   return { ok: true, ...(deploymentLinkAdmission ? { deploymentLinkAdmission } : {}),
     ...(deploymentDatabaseAccess ? { deploymentDatabaseAccess } : {}),
-    ...(deploymentTelemetryRead ? { deploymentTelemetryRead } : {}) };
+    ...(deploymentTelemetryRead ? { deploymentTelemetryRead } : {}),
+    ...(deploymentReadArtifactIds ? { deploymentReadArtifactIds } : {}) };
 }
 
 /**

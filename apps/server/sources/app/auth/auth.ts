@@ -1319,7 +1319,7 @@ class AuthModule {
                     ? { sessionActionSource: context.managedCreationAdmission.sessionActionSource } : {}),
                 ...('workflowActionOrigin' in principal && principal.workflowActionOrigin ? { workflowActionOrigin: principal.workflowActionOrigin } : {}),
             });
-            return this.issueExternalActionExecutionAuthorization(supplied);
+            return this.issueExternalActionExecutionAuthorization(supplied, bindingAdmission.deploymentReadArtifactIds);
         }
         if ('authentication' in supplied) {
             const { isOriginalTerminalExecutionAction, hasCurrentOriginalSessionActionTargetInTx, hasCurrentExternalActionSessionSource,
@@ -1387,7 +1387,7 @@ class AuthModule {
                     accountId: supplied.accountId, actionId: supplied.actionId, selection,
                 }))) throw refuse('restricted_before_action_currentness', 'source_changed');
             }
-            return this.issueExternalActionExecutionAuthorization({ ...supplied, ...browserAdmission });
+            return this.issueExternalActionExecutionAuthorization({ ...supplied, ...browserAdmission }, bindingAdmission.deploymentReadArtifactIds);
         }
         // A verified assigned Run spends its signed admission; revocation is
         // considered when admitting the next job, not again for each finite leaf.
@@ -1445,16 +1445,19 @@ class AuthModule {
         if (!browserAdmission) {
             throw refuse('api_browser_session', 'target_unavailable');
         }
-        return this.issueExternalActionExecutionAuthorization({ ...supplied, ...browserAdmission });
+        return this.issueExternalActionExecutionAuthorization({ ...supplied, ...browserAdmission }, bindingAdmission.deploymentReadArtifactIds);
     }
 
     private async issueExternalActionExecutionAuthorization(
         binding: ExternalActionExecutionAuthorizationBindingV1,
+        deploymentReadArtifactIds?: readonly string[],
     ): Promise<ExternalActionExecutionAuthorizationV1> {
         if (!this.externalActionExecutionAuthorizationTokens) throw new Error('Auth module not initialized');
         const token = await this.externalActionExecutionAuthorizationTokens.generator.new({
             user: binding.accountId,
-            extras: { externalActionExecutionAuthorizationV1: binding },
+            // Only Home uses the admitted content scope. Older clients still parse the same public binding.
+            extras: { externalActionExecutionAuthorizationV1: binding,
+                ...(deploymentReadArtifactIds ? { deploymentReadArtifactIds } : {}) },
         });
         return { v: 1, token: ExternalActionExecutionAuthorizationV1Schema.shape.token.parse(token), binding };
     }
@@ -1568,6 +1571,13 @@ class AuthModule {
     async verifyExternalActionExecutionAuthorization(
         token: string,
     ): Promise<ExternalActionExecutionAuthorizationBindingV1 | null> {
+        return (await this.verifyExternalActionExecutionAuthorizationClaims(token))?.binding ?? null;
+    }
+
+    async verifyExternalActionExecutionAuthorizationClaims(token: string): Promise<Readonly<{
+        binding: ExternalActionExecutionAuthorizationBindingV1;
+        deploymentReadArtifactIds?: readonly string[];
+    }> | null> {
         if (!this.externalActionExecutionAuthorizationTokens) {
             throw new Error("Auth module not initialized");
         }
@@ -1581,7 +1591,10 @@ class AuthModule {
                 extras?.externalActionExecutionAuthorizationV1,
             );
             if (!binding.success || userCandidate !== binding.data.accountId) return null;
-            return binding.data;
+            const artifactIds = extras?.deploymentReadArtifactIds;
+            if (artifactIds !== undefined && (!Array.isArray(artifactIds)
+                || !artifactIds.every((id: unknown): id is string => typeof id === 'string'))) return null;
+            return { binding: binding.data, ...(artifactIds ? { deploymentReadArtifactIds: artifactIds } : {}) };
         } catch {
             return null;
         }
