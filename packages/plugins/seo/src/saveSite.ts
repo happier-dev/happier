@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, type PluginActionInputById } from '@happier-dev/plugin-sdk/actions';
+import { GROWTH_INDEXNOW_KEY_PATTERN } from '@happier-dev/plugin-sdk/protocol';
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_EVENT_REFS_V1,
     PluginEventAutomationSetupResultV1Schema } from '@happier-dev/plugin-sdk/events';
 import { GSC_SERVICE, SEO_PLUGIN_ID } from './seoActionIds.js';
@@ -17,7 +18,7 @@ function wantsTrigger(site: Site, kind: TriggerKind) {
 
 function triggerScope(site: Site, kind: TriggerKind, cloud: boolean) {
     return kind === 'deploy' ? [site.serverId, site.environmentId, Boolean(site.indexNowKey),
-        ...(cloud ? [site.baseUrl, site.sitemapPageLimit ?? site.noSitemapPageLimit] : [])]
+        ...(cloud ? [site.baseUrl, site.sitemapPageLimit ?? site.noSitemapPageLimit, site.indexNowKey ?? null] : [])]
         : [site.gscConnectedAccountId, site.gscProperty, site.cloudGscSecret];
 }
 
@@ -47,7 +48,8 @@ async function addTrigger(kind: TriggerKind, site: Site, project: NonNullable<Si
             hosted = {
                 deploymentEnvironment: { serverId: site.serverId, projectSourceId: environment.environment.projectSourceId, environmentId },
                 cloudGrowth: { jobKind: 'seo_crawl', siteId: site.id, baseUrl: site.baseUrl,
-                    maxPages: site.sitemapPageLimit ?? site.noSitemapPageLimit },
+                    maxPages: site.sitemapPageLimit ?? site.noSitemapPageLimit,
+                    ...(site.indexNowKey ? { indexNowKey: site.indexNowKey } : {}) },
             };
         }
         input = {
@@ -104,7 +106,7 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
     const sitemapPageLimit = input.sitemapPageLimit ?? old?.sitemapPageLimit;
     const checkPolicy = input.checkPolicy ?? old?.checkPolicy;
     const indexNowKey = input.indexNowKey === undefined ? old?.indexNowKey : input.indexNowKey;
-    if (indexNowKey && !/^[a-zA-Z0-9-]{8,128}$/.test(indexNowKey)) throw new PluginError({ code: 'seo_invalid_indexnow_key' });
+    if (indexNowKey && !GROWTH_INDEXNOW_KEY_PATTERN.test(indexNowKey)) throw new PluginError({ code: 'seo_invalid_indexnow_key' });
     const bingProperty = input.bingProperty === undefined ? old?.bingProperty : input.bingProperty;
     const bingConnectedAccountId = input.bingConnectedAccountId === undefined ? old?.bingConnectedAccountId : input.bingConnectedAccountId;
     const site: Site = {

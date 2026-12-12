@@ -84,7 +84,7 @@ const actions = {
         run: listSites },
     [ids.siteMove]: { ...global, title: 'Move an SEO site', dangerLevel: 'writesRemote' as const,
         execution,
-        confirmation: { title: 'Move SEO site', body: 'Transfer retained crawl and Search Console history and update the daily schedule. When moving to Happier Cloud, its workers can read this history.' },
+        confirmation: { title: 'Move SEO site', body: 'Transfer retained crawl and Search Console history and update the daily schedule. When moving to Happier Cloud, its workers can read this history and the site inputs they use, including the public IndexNow key.' },
         cli: { path: ['seo', 'site', 'move'] }, tool: { name: 'seo_site_move' },
         inputSchema: moveSiteInput, run: moveSite },
     [ids.sitePlacement]: { ...safe, title: 'Read SEO site placement', inputSchema: siteInput,

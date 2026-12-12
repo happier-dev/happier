@@ -2,7 +2,7 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import { growthGscRowV1Schema, growthRowSchema, type GrowthRow } from '@happier-dev/plugin-sdk/protocol';
 import type { DaemonDatabase, DaemonDatabaseReadTransaction, DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import { insertSeoRows, readJsonPage, SEO_HISTORY_ORDER, SEO_HISTORY_TABLES, type SeoHistoryTable } from './database.js';
-import { readCloudCrawlRow } from './crawlRepository.js';
+import { readCloudCrawlRow, seoHistoryRowId } from './crawlRepository.js';
 
 export { finalizeGrowthHistoryImport } from './crawlRepository.js';
 export { SEO_HISTORY_TABLES } from './database.js';
@@ -43,7 +43,7 @@ export async function exportSiteHistoryPage(db: DaemonDatabase, siteId: string, 
         WHERE ${descriptor.predicate}${cursor ? ` AND (${keys.join(',')}) > (${keys.map(() => '?').join(',')})` : ''}
     `, [siteId, ...(cursor ?? [])], keys.join(','), signal);
     const rows = page.items.map(item => growthRowSchema.parse({ kind: 'seoHistory',
-        id: JSON.stringify([SEO_HISTORY_ORDER.indexOf(table), table, ...item.key]), value: { table, row: item.row } }));
+        id: seoHistoryRowId(table, ...item.key), value: { table, row: item.row } }));
     const last = page.items.at(-1);
     return { rows, nextCursor: page.hasMore && last ? JSON.stringify(last.key) : null };
 }

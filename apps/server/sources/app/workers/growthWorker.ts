@@ -148,7 +148,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     if (!reservation.ok) return reservation;
                     crawlProgress.current = { attempt, usedPages: 0, persistedPages: 0 };
                     try {
-                        const { baseUrl, maxPages } = claim.seoTarget;
+                        const { baseUrl, maxPages, indexNowKey } = claim.seoTarget;
                         const startedAt = Date.now();
                         const input = { kind: 'seo_crawl' as const, baseUrl, maxPages };
                         const value = await selectVerifiedCloudGrowthJob('seo_crawl').execute(input, attemptSignal, total => {
@@ -158,13 +158,13 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         attemptSignal.throwIfAborted();
                         const { cloudCrawlRows, createCrawlRecord } = await import('@happier-dev/plugins-seo/hosted');
                         const deployment = claim.deployment;
-                        const rows = cloudCrawlRows(createCrawlRecord(claim.runId, {
+                        const crawl = createCrawlRecord(claim.runId, {
                             servingUrl: baseUrl, trigger: deployment ? 'deploy' : claim.schedule ? 'schedule' : 'manual',
                             environmentId: deployment?.environmentId ?? null, deploymentId: deployment?.deploymentId ?? null,
                             receiptRevision: deployment?.receiptRevision ?? null, deploymentObservedAt: deployment?.observedAt ?? null,
                             commitSha: null, startedAt, finishedAt: Date.now(),
-                        }, value));
-                        return { ok: true as const, value, rows };
+                        }, value);
+                        return { ok: true as const, value, crawl, rows: cloudCrawlRows(crawl), indexNowKey };
                     } catch (error) {
                         return growthFailure(error, attemptSignal);
                     }
@@ -190,6 +190,18 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     }
                 }
                 if (signal.aborted) return;
+                if (result.ok && result.value.state === 'succeeded' && claim.deployment && result.indexNowKey) {
+                    try {
+                        const { publishHostedDeployIndexNow } = await import('@/app/growth/hostedIndexNow');
+                        await publishHostedDeployIndexNow({ attempt, siteId: claim.siteId,
+                            placementRevision: claim.placementRevision, deploymentId: claim.deployment.deploymentId,
+                            crawl: result.crawl, baseUrl: claim.seoTarget.baseUrl, key: result.indexNowKey, signal });
+                    } catch (error) {
+                        if (signal.aborted) return;
+                        warn({ module: 'growth-worker', runId: claim.runId,
+                            errorName: error instanceof Error ? error.name : 'unknown' }, 'Could not settle IndexNow receipt');
+                    }
+                }
                 await settleCloudAutomationRun({ ...attempt, outcome: result.ok
                     ? result.value.state === 'succeeded' ? { kind: 'succeeded' }
                         : { kind: 'failed', errorCode: result.value.failureCode ?? 'growth_execution_failed' }

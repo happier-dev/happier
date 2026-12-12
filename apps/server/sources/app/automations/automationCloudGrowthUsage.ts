@@ -24,7 +24,7 @@ const crawlReservation = reservationBucket.extend({
     usedPages: z.number().int().nonnegative(),
 }).refine(value => value.usedPages <= value.reservedPages);
 
-async function lockActiveGrowthRunInTx(tx: Tx, attempt: CloudGrowthAttempt) {
+export async function lockActiveGrowthRunInTx(tx: Tx, attempt: CloudGrowthAttempt) {
     await acquireWorkflowPublicationLocksInTx(tx, { accountId: attempt.accountId, runIds: [attempt.runId] });
     const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, attempt.accountId, 'content');
     if (fence.status !== 'ready') return null;

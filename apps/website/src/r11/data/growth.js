@@ -793,7 +793,7 @@ export default {
         text: 'Link a site to a deployment Environment to run a crawl after a successful supported deploy. Happier checks status codes, accidental <code>noindex</code> tags, broken canonicals, missing titles or H1s, Open Graph cards, JSON-LD and <code>robots.txt</code> rules including AI search bots.',
         points: [
           'Use your own Machine or Happier Cloud to crawl a site, following <code>robots.txt</code>',
-          'On an online Machine, configure an IndexNow key to submit changed URLs and keep the provider receipts',
+          'Publish an IndexNow key to submit changed URLs after deploy and keep the provider receipts. Happier Cloud verifies the key file before submitting for a Cloud-placed site',
           'Critical regressions land in your Inbox to inspect, hand to an agent, or pair with our <a href="/tools">free SEO &amp; GEO tools</a>',
         ],
         fig: DIFF_HTML,

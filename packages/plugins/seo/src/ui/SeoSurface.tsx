@@ -236,14 +236,16 @@ export function SeoSiteSurface(
     site && showSources && site.indexNowKey
       ? async (signal) => {
           const rows: SeoIndexNowReceiptRow[] = [];
+          let placement: 'cloud' | 'machine' = 'machine';
           let after: { key: string; host: string } | null = null;
           do {
-            const page: { items: SeoIndexNowReceiptRow[]; nextCursor: { key: string; host: string } | null } =
+            const page: { items: SeoIndexNowReceiptRow[]; nextCursor: { key: string; host: string } | null; placement?: 'cloud' | 'machine' } =
               await exec(SEO_ACTION_IDS.indexNowReceipts, after ? { siteId, after } : { siteId }, signal);
             rows.push(...page.items);
+            placement = page.placement ?? placement;
             after = page.nextCursor;
           } while (after);
-          return rows;
+          return { rows, placement };
         }
       : null,
     [exec, site?.id, showSources, site?.indexNowKey],
@@ -384,7 +386,7 @@ export function SeoSiteSurface(
   });
   if (showSources) {
     const deploys = report?.deploys ?? [];
-    const receipts = receiptsRead.kind === 'ready' ? indexNowReceipts(receiptsRead.value, deploys) : null;
+    const receipts = receiptsRead.kind === 'ready' ? indexNowReceipts(receiptsRead.value.rows, deploys) : null;
     const latestDeploy = [...deploys].sort((a, b) =>
       (b.deploymentObservedAt ?? b.startedAt) - (a.deploymentObservedAt ?? a.startedAt))[0];
     const sendIndexNow = async (input: Record<string, unknown>, target: string) => {
@@ -416,7 +418,8 @@ export function SeoSiteSurface(
           }}
           receipts={receipts}
           retrying={indexNowTarget}
-          submit={receipts && latestDeploy && !receipts.some((receipt) => receipt.deploymentId === latestDeploy.deploymentId)
+          submit={receiptsRead.kind === 'ready' && receiptsRead.value.placement === 'machine'
+            && receipts && latestDeploy && !receipts.some((receipt) => receipt.deploymentId === latestDeploy.deploymentId)
             ? {
                 title: latestDeploy.commitSha
                   ? `Submit changed pages from ${latestDeploy.commitSha.slice(0, 7)}`
@@ -428,7 +431,7 @@ export function SeoSiteSurface(
           onConnect={connectSearch}
           onEditIndexNow={() => setSiteForm('edit')}
           onRetry={(deploymentId, host) =>
-            void sendIndexNow({ deploymentId, retry: true }, `${deploymentId}:${host}`)}
+            void sendIndexNow({ deploymentId, host, retry: true }, `${deploymentId}:${host}`)}
         />
         {siteFormSheet}
       </Stack>

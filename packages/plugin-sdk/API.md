@@ -821,6 +821,7 @@
 | `./actions` | `QualifiedProjectKeyV1` | type | any |
 | `./actions` | `REGISTRY_ACTION_OUTPUT_SCHEMAS_V1` | value | any |
 | `./actions` | `REGISTRY_ITEMS_LIST_ACTION_ID_V1` | value | any |
+| `./actions` | `REGISTRY_ITEMS_READ_ACTION_ID_V1` | value | any |
 | `./actions` | `REGISTRY_SOURCE_CREATE_ACTION_ID_V1` | value | any |
 | `./actions` | `REGISTRY_SOURCE_DETECT_ACTION_ID_V1` | value | any |
 | `./actions` | `RegistriesActionInputById` | type | any |
@@ -2328,6 +2329,7 @@
 | `./events` | `CurrentSourceCatalog` | type | any |
 | `./events` | `DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1` | value | any |
 | `./events` | `DEPLOYMENT_DEPLOY_ACTION_ID_V1` | value | any |
+| `./events` | `DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1` | value | any |
 | `./events` | `DEPLOYMENT_PROMOTE_ACTION_ID_V1` | value | any |
 | `./events` | `DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1` | value | any |
 | `./events` | `DEPLOYMENT_RECEIPT_EVENT_REFS_V1` | value | any |
@@ -3013,11 +3015,14 @@
 | `./protocol` | `GITHUB_STAR_STATUS_ACTION_ID_V1` | value | any |
 | `./protocol` | `GITHUB_WEBHOOK_ACTION_ID` | value | any |
 | `./protocol` | `GITHUB_WEBHOOK_COMMENT_PERMISSION_ACTION_ID` | value | any |
+| `./protocol` | `GROWTH_INDEXNOW_KEY_PATTERN` | value | any |
 | `./protocol` | `GithubStarResultProtocolSchema` | value | any |
 | `./protocol` | `GithubStarResultV1` | type | any |
 | `./protocol` | `GithubStarStatusResultProtocolSchema` | value | any |
 | `./protocol` | `GithubStarStatusResultV1` | type | any |
 | `./protocol` | `GrowthGscRowV1` | type | any |
+| `./protocol` | `GrowthIndexNowHostReceipt` | type | any |
+| `./protocol` | `GrowthIndexNowResult` | type | any |
 | `./protocol` | `GrowthPlacementDestination` | type | any |
 | `./protocol` | `GrowthPlacementRecord` | type | any |
 | `./protocol` | `GrowthPlacementResult` | type | any |

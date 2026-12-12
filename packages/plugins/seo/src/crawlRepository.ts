@@ -1,7 +1,7 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { growthRowSchema, type GrowthRow } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type DaemonDatabase } from '@happier-dev/plugin-sdk/storage';
+import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type DaemonDatabase, type DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import type { crawlSite, Page } from './crawler.js';
 import { noindex } from './robots.js';
 import { collectPages, insertCrawl, insertSeoRows, jsonRow, pageJson, readJsonPage, SEO_HISTORY_ORDER, type SeoHistoryTable } from './database.js';
@@ -125,7 +125,7 @@ export function createCrawlRecord(crawlId: string, header: CrawlHeader, output: 
     return { crawlId, header, summary: { ...facts, ...counts, graphObserved: true }, pages: pages.map(retainPageEvidence), links };
 }
 
-type CrawlRecord = ReturnType<typeof createCrawlRecord>;
+export type CrawlRecord = ReturnType<typeof createCrawlRecord>;
 
 export function crawlRow(crawlId: string, siteId: string, header: CrawlHeader,
     summary: ReturnType<typeof emptyPageCounts> & {
@@ -256,6 +256,10 @@ export function crawlMemberPrefix(...key: (number | string)[]) {
 }
 export function transferPrefix(table: SeoHistoryTable, ...keys: (number | string)[]) {
     return crawlMemberPrefix(SEO_HISTORY_ORDER.indexOf(table), table, ...keys);
+}
+
+export function seoHistoryRowId(table: SeoHistoryTable, ...keys: DaemonDatabaseValue[]) {
+    return JSON.stringify([SEO_HISTORY_ORDER.indexOf(table), table, ...keys]);
 }
 
 export async function cloudCrawlHeaders(service: CloudHistoryReader, siteId: string, signal: AbortSignal) {

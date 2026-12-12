@@ -16,6 +16,7 @@ import * as zMini from '../zodRuntimePolicy.js';
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { SocketRpcMachineAdmissionContextV1Schema } from '../machines/machineAccessV1.js';
+import { GROWTH_INDEXNOW_KEY_PATTERN } from '../growth/growthPlacementV1.js';
 import { PrivateBrokerDataViewSeriesV1Schema } from '../dataViews/privateBrokerDataViewV1.js';
 
 import {
@@ -251,6 +252,7 @@ export const AutomationCloudSeoCrawlTargetSchema = lazyZodSchema(() => z.strictO
   jobKind: z.literal('seo_crawl'),
   baseUrl: z.url({ protocol: /^https?$/ }),
   maxPages: z.number().check(z.int(), z.positive()),
+  indexNowKey: z.optional(z.string().check(z.regex(GROWTH_INDEXNOW_KEY_PATTERN))),
 }));
 export const AutomationCloudGrowthTargetSchema = lazyZodSchema(() => z.discriminatedUnion('jobKind', [
   AutomationCloudSocialTargetSchema, AutomationCloudGscTargetSchema, AutomationCloudSeoCrawlTargetSchema,

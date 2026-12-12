@@ -326,24 +326,29 @@ export async function readDeployChanges(siteId: string, crawlId: string, db: Dae
     if (!previousId || header.currentState !== 'succeeded' || header.currentPruned || header.previousPruned) return { previousId, urls: [] };
     const rows = await collectPages<DiffRow>(last => readJsonPage(db, DIFF_PAGE_SQL,
         [previousId, crawlId, last?.url ?? '', crawlId, previousId, last?.url ?? ''], 'url', signal));
+    return { previousId, urls: indexableDeployChanges(rows.map(row => ({
+        before: row.previous && readPage(row.previous), after: row.current && readPage(row.current),
+    })), {
+        complete: !header.truncated && !header.previousTruncated
+            && header.currentSitemap === 'present' && header.previousSitemap === 'present',
+    }) };
+}
+
+/** Both placements submit the same confirmed additions, changes and removals. */
+export function indexableDeployChanges(rows: readonly { before: Page | null; after: Page | null }[], coverage: { complete: boolean }) {
     const canonical = (page: Page) => successful(page) && !noindex(page.robotsMeta) && (!page.canonicalUrl || page.canonicalUrl === page.url);
-    const complete = !header.truncated && !header.previousTruncated
-        && header.currentSitemap === 'present' && header.previousSitemap === 'present'
-        && !rows.some(({ current, previous }) => current?.fetch_error || previous?.fetch_error);
-    const urls = rows.flatMap(row => {
-        const before = row.previous && readPage(row.previous);
-        const after = row.current && readPage(row.current);
+    const complete = coverage.complete && !rows.some(({ after, before }) => after?.fetchError || before?.fetchError);
+    return rows.flatMap(({ before, after }) => {
         if (after && canonical(after)) {
-            if (!before) return complete ? [row.url] : [];
-            if (!canonical(before)) return before.statusCode === 404 || before.statusCode === 410 || successful(before) ? [row.url] : [];
-            if (before.analysis?.contentDigest !== after.analysis?.contentDigest && before.analysis && after.analysis) return [row.url];
+            if (!before) return complete ? [after.url] : [];
+            if (!canonical(before)) return before.statusCode === 404 || before.statusCode === 410 || successful(before) ? [after.url] : [];
+            if (before.analysis?.contentDigest !== after.analysis?.contentDigest && before.analysis && after.analysis) return [after.url];
             if (classifyPageChange(before, after).some(({ code }) => code === 'title_changed' || code === 'h1_changed'
-                || code === 'meta_description_changed' || code === 'title_removed' || code === 'h1_removed' || code === 'meta_description_removed')) return [row.url];
+                || code === 'meta_description_changed' || code === 'title_removed' || code === 'h1_removed' || code === 'meta_description_removed')) return [after.url];
         }
-        if (before && canonical(before) && after && (after.statusCode === 404 || after.statusCode === 410 || after.redirectUrl || successful(after) && !canonical(after))) return [row.url];
+        if (before && canonical(before) && after && (after.statusCode === 404 || after.statusCode === 410 || after.redirectUrl || successful(after) && !canonical(after))) return [before.url];
         return [];
     });
-    return { previousId, urls };
 }
 
 export async function suggestRedirects(input: ReturnType<typeof redirectSuggestionInput.parse>, context: PluginInvocationContext) {

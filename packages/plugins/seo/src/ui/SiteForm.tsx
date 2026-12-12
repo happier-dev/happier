@@ -3,15 +3,12 @@ import { Button, ErrorState, Field, FlowSheet, LoadingState, ModalCardFooterActi
   useExecutePluginAction, usePluginHostApi } from '@happier-dev/plugin-ui';
 import { SavedSecretChoiceList, type SavedSecretChoiceSelection } from '@happier-dev/plugin-ui/components';
 import { SharedSavedSecretReferenceSelectionV1Schema } from '@happier-dev/plugin-sdk';
-import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/plugin-sdk/protocol';
+import { formatSharedSavedSecretRefV1, GROWTH_INDEXNOW_KEY_PATTERN, parseSavedSecretRefV1 } from '@happier-dev/plugin-sdk/protocol';
 import { gscServiceRef, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import type { Site } from '../sites.js';
 import { errorCode, errorMessage, useSeoRead } from './useSeoRead.js';
 
 type MachineChoice = { machineId: string; serverId: string; label: string };
-
-/** The shape `sites/save` accepts for an IndexNow key; the Action refuses anything else. */
-const INDEXNOW_KEY = /^[a-zA-Z0-9-]{8,128}$/u;
 
 /** Where the key file must be served so IndexNow can confirm the site, or null until the URL and key read. */
 function indexNowKeyLocation(siteUrl: string, key: string): string | null {
@@ -44,7 +41,7 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
   const choices = machines.kind === 'ready' ? machines.value.items : [];
   const machine = site ?? choices.find(item => item.machineId === machineId);
   const key = indexNowKey.trim();
-  const keyValid = !key || INDEXNOW_KEY.test(key);
+  const keyValid = !key || GROWTH_INDEXNOW_KEY_PATTERN.test(key);
   const keyLocation = key && keyValid ? indexNowKeyLocation(url, key) : null;
   const canSave = Boolean(machine && name.trim() && url.trim() && keyValid);
 

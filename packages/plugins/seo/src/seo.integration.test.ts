@@ -1520,13 +1520,24 @@ describe('SEO daemon Actions', () => {
         const { baseUrl } = await siteFixture();
         const { site, action, triggers } = await hostFixture(baseUrl, { cloudPlacement: true });
         const serverId = 'srv_' + 'e'.repeat(32);
-        await action('sites/save', { id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history',
+        const save = { id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history',
             serverId, environmentId: 'production', crawlAfterDeploy: true, sitemapPageLimit: 2,
-            workspaceTarget: { machineId: 'history', directory: '/workspace' } });
+            workspaceTarget: { machineId: 'history', directory: '/workspace' } };
+        await action('sites/save', { ...save, indexNowKey: 'fixture-first-key' });
         expect([...triggers.values()]).toEqual([expect.objectContaining({
             deploymentEnvironment: { serverId, projectSourceId: 'source', environmentId: 'production' },
-            cloudGrowth: { jobKind: 'seo_crawl', siteId: site.id, baseUrl: baseUrl + '/', maxPages: 2 },
+            cloudGrowth: { jobKind: 'seo_crawl', siteId: site.id, baseUrl: baseUrl + '/', maxPages: 2, indexNowKey: 'fixture-first-key' },
             trigger: expect.objectContaining({ eventRef: DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded }),
+        })]);
+        const first = [...triggers.keys()][0];
+        await action('sites/save', { ...save, indexNowKey: 'fixture-second-key' });
+        expect(triggers.has(first)).toBe(false);
+        expect([...triggers.values()]).toEqual([expect.objectContaining({
+            cloudGrowth: expect.objectContaining({ indexNowKey: 'fixture-second-key' }),
+        })]);
+        await action('sites/save', { ...save, indexNowKey: null });
+        expect([...triggers.values()]).toEqual([expect.objectContaining({
+            cloudGrowth: { jobKind: 'seo_crawl', siteId: site.id, baseUrl: baseUrl + '/', maxPages: 2 },
         })]);
     });
 

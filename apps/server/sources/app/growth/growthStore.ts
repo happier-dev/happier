@@ -12,7 +12,7 @@ import { db } from '@/storage/db';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { storageSql } from '@/storage/storageSql';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { isPrismaErrorCode } from '@/storage/prisma';
+import { isPrismaErrorCode, prismaRuntime } from '@/storage/prisma';
 import { admitHostedGrowthSocialScheduleInTx } from '@/app/plans/accountPlanEntitlement';
 import { resolveGrantableTeamForActorInTx } from '@/app/teams/queries';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
@@ -76,6 +76,8 @@ export interface GrowthStore {
     moveSitePlacement(input: MoveSitePlacementInput): Promise<PlacementResult>;
     writeSiteRows(siteId: string, revision: number, rows: readonly GrowthRow[]): Promise<WriteResult>;
     writeCrawlRowsInTx(tx: Tx, siteId: string, revision: number, crawlId: string, rows: readonly GrowthRow[]): Promise<WriteResult>;
+    compareAndSetSeoReceiptInTx(tx: Tx, siteId: string, revision: number,
+        expected: GrowthRow | null, next: Extract<GrowthRow, { kind: 'seoHistory' }>): Promise<boolean>;
     readSiteRow(siteId: string, kind: GrowthRow['kind'], id: string): Promise<GrowthRow | null>;
     writeGscSnapshot(siteId: string, revision: number, property: string, rows: readonly GrowthRow[]): Promise<WriteResult>;
     listSiteRows(siteId: string, kind: GrowthRow['kind'], page: Page): Promise<GrowthRow[]>;
@@ -351,6 +353,10 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             return current.to;
         }, async (tx, previous) => {
             if (previous.kind === 'moving' && previous.from.kind === 'cloud' && previous.to.kind === 'machine') {
+                const cloudCrawls = { accountId, cloudSiteId: siteId, cloudJobKind: 'seo_crawl' as const };
+                const withdrawTarget = { cloudGrowthTarget: prismaRuntime.DbNull };
+                await tx.automation.updateMany({ where: cloudCrawls, data: withdrawTarget });
+                await tx.automationRun.updateMany({ where: cloudCrawls, data: withdrawTarget });
                 await tx.userKVStore.deleteMany({ where: { accountId, key: { startsWith: historyPrefix(siteId) } } });
             }
         });
@@ -372,6 +378,16 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
     }
 
     const readPlacement = (siteId: string) => readGrowthPlacementInTx(db, accountId, siteId);
+
+    const readSiteRowIn = async (client: Pick<Tx, 'userKVStore'>, siteId: string, kind: GrowthRow['kind'], id: string) => {
+        const key = `${historyPrefix(siteId)}${kind}/${encodeId(id)}`;
+        const record = await client.userKVStore.findUnique({
+            where: { accountId_key: { accountId, key } }, select: { value: true },
+        });
+        return record?.value
+            ? storedRowSchema.parse(JSON.parse(decryptString(keyPath(accountId, key), new Uint8Array(record.value)))).row
+            : null;
+    };
 
     const writeCrawlRowsInTx = async (tx: Tx, siteId: string, revision: number, crawlId: string,
         rows: readonly GrowthRow[]): Promise<WriteResult> => {
@@ -521,15 +537,17 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             return { ok: true };
         }),
         writeCrawlRowsInTx,
-        readSiteRow: async (siteId, kind, id) => {
-            const key = `${historyPrefix(siteId)}${kind}/${encodeId(id)}`;
-            const record = await db.userKVStore.findUnique({
-                where: { accountId_key: { accountId, key } }, select: { value: true },
-            });
-            return record?.value
-                ? storedRowSchema.parse(JSON.parse(decryptString(keyPath(accountId, key), new Uint8Array(record.value)))).row
-                : null;
+        async compareAndSetSeoReceiptInTx(tx, siteId, revision, expected, next) {
+            const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
+            if (!current || current.revision !== revision || current.placement.kind !== 'cloud') return false;
+            if (!isDeepStrictEqual(await readSiteRowIn(tx, siteId, next.kind, next.id), expected)) return false;
+            await upsertRows(tx, [encodeRow(siteId, next)]);
+            const hint = { pluginDomain: 'dataKv' as const, pluginId: SEO_PLUGIN_ID, full: true as const };
+            await markAccountChanged(tx, { accountId, kind: 'pluginDomain',
+                entityId: buildPluginDomainAccountChangeEntityId(hint), hint });
+            return true;
         },
+        readSiteRow: (siteId, kind, id) => readSiteRowIn(db, siteId, kind, id),
         writeGscSnapshot: (siteId, revision, property, rows) => inTx(async tx => {
             const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
             if (!current || current.revision !== revision || current.placement.kind !== 'cloud') return conflict;

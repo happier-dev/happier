@@ -182,6 +182,7 @@ export type SeoIndexNowHost = Readonly<{
   submitted: number;
   total: number;
   httpStatus?: number;
+  code?: string;
 }>;
 export type SeoIndexNowReceipt = Readonly<{
   /** The receipt key: a deployment id, or `selection:…` for a hand-picked set of URLs. */
@@ -228,6 +229,7 @@ export function indexNowReceipts(
     const host: SeoIndexNowHost = {
       host: row.host, status: row.status, submitted: row.submitted, total: row.total,
       ...(row.httpStatus === undefined ? {} : { httpStatus: row.httpStatus }),
+      ...(row.code === undefined ? {} : { code: row.code }),
     };
     const entry = byKey.get(row.key);
     if (entry) {
@@ -260,6 +262,14 @@ export function receiptLine(
   retry: boolean;
 }> {
   const pages = `${host.submitted} of ${host.total} pages`;
+  switch (host.code) {
+    case 'indexnow_key_mismatch':
+      return { text: 'The published IndexNow key does not match the site setting.', tone: 'danger', retry: true };
+    case 'indexnow_key_unavailable':
+      return { text: 'The site did not serve its IndexNow key file.', tone: 'danger', retry: true };
+    case 'site_address_disallowed':
+      return { text: 'The IndexNow key file must be on a public site address.', tone: 'danger', retry: true };
+  }
   switch (host.status) {
     case 'accepted':
       return {

@@ -5,9 +5,9 @@ import type { PluginInvocationServicesSeed } from './types';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { growthGscRowsV1Schema } from '@happier-dev/protocol/growth/gscRowsV1';
-import { growthPlacementAdmissionRefusalSchema, growthPlacementRecordSchema, growthPlacementResultSchema, growthPlacementWriteResultSchema,
+import { growthIndexNowResultSchema, growthPlacementAdmissionRefusalSchema, growthPlacementRecordSchema, growthPlacementResultSchema, growthPlacementWriteResultSchema,
     growthSiteEraseResultSchema, growthSiteRowsCountSchema, growthSiteRowsPageSchema,
-    type GrowthPlacementDestination, type GrowthPlacementTransfer, type GrowthRow } from '@happier-dev/protocol/growth/growthPlacementV1';
+    type GrowthIndexNowRetryInput, type GrowthPlacementDestination, type GrowthPlacementTransfer, type GrowthRow } from '@happier-dev/protocol/growth/growthPlacementV1';
 
 /** Use the invocation's captured requester Home, never the daemon's installed Account. */
 export function bindGrowthPlacement(seed: PluginInvocationServicesSeed): PluginServices['growthPlacement'] {
@@ -91,6 +91,19 @@ export function bindGrowthPlacement(seed: PluginInvocationServicesSeed): PluginS
     }, async runSeoCrawl(siteId: string, input: { baseUrl: string; maxPages: number; displayName: string },
         options: { idempotencyKey: string; signal?: AbortSignal }) {
         return runGrowthSeoCrawl(captured, siteId, input, options.idempotencyKey, options.signal ?? seed.signal);
+    }, async retryIndexNow(siteId: string, input: GrowthIndexNowRetryInput, options?: { signal?: AbortSignal }) {
+        const signal = options?.signal ?? seed.signal;
+        if (!await captured.isCurrent(signal)) throw new PluginError({ code: 'growth_placement_unavailable' });
+        let response;
+        try {
+            response = await axios.post(`${captured.serverHttpBaseUrl}/v1/growth/sites/${encodeURIComponent(siteId)}/indexnow/retry`,
+                input, { headers: { authorization: `Bearer ${captured.credentials.token}` }, signal,
+                    maxRedirects: 0, validateStatus: () => true });
+        } catch { throw new PluginError({ code: 'growth_placement_unavailable' }); }
+        if (response.status === 409 && typeof response.data?.error === 'string') throw new PluginError({ code: response.data.error });
+        const result = growthIndexNowResultSchema.safeParse(response.data);
+        if (response.status !== 200 || !result.success) throw new PluginError({ code: 'growth_placement_unavailable' });
+        return result.data;
     }, async listSiteRows(siteId: string, kind: GrowthRow['kind'], page: { take: number; afterId?: string; idPrefix?: string },
         options?: { signal?: AbortSignal }) {
         const signal = options?.signal ?? seed.signal;

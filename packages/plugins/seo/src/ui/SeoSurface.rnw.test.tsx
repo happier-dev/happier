@@ -795,7 +795,7 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     expect(mounted.text()).not.toContain('CrUX API key');
   });
 
-  it('reads IndexNow receipts per host and retries or submits through the IndexNow Action', async () => {
+  it.each(['machine', 'cloud'] as const)('reads IndexNow receipts and retries through the %s site placement', async placement => {
     const boundary = handlers(false, []);
     const site = { ...SITES[0]!, indexNowKey: 'fathom-indexnow-key' };
     const submits: unknown[] = [];
@@ -805,8 +805,10 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       if (localId === SEO_ACTION_IDS.sitesList) return json({ items: [site], nextCursor: null });
       if (localId === SEO_ACTION_IDS.indexNowReceipts) {
         receiptReads += 1;
-        return json({ nextCursor: null, items: [{ key: 'dpl-141', deploymentId: 'dpl-141', host: 'fathom.dev',
-          status: receiptReads > 1 ? 'accepted' : 'rate_limited', submitted: receiptReads > 1 ? 12 : 0, total: 12 }] });
+        return json({ nextCursor: null, placement, items: [{ key: 'dpl-141', deploymentId: 'dpl-141', host: 'fathom.dev',
+          status: receiptReads > 1 ? 'accepted' : placement === 'cloud' ? 'refused' : 'rate_limited',
+          ...(receiptReads === 1 && placement === 'cloud' ? { code: 'indexnow_key_mismatch' } : {}),
+          submitted: receiptReads > 1 ? 12 : 0, total: 12 }] });
       }
       if (localId === SEO_ACTION_IDS.indexNowSubmit) {
         submits.push(call.input);
@@ -817,14 +819,18 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: site.id });
     await settle(mounted, '11.7k');
     await selectSiteAction(mounted, 'Search sources');
-    await settle(mounted, '429');
+    await settle(mounted, placement === 'cloud' ? 'The published IndexNow key does not match the site setting.' : '429');
     expect(mounted.text()).toContain('Deploy 9c1e07b');
     expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
       action: expect.objectContaining({ localId: SEO_ACTION_IDS.indexNowReceipts }), input: { siteId: site.id } }));
     await mounted.pressByName('Retry');
     await vi.waitFor(() => expect(receiptReads).toBe(2));
-    expect(submits[0]).toEqual({ siteId: site.id, deploymentId: 'dpl-141', retry: true });
+    expect(submits[0]).toEqual({ siteId: site.id, deploymentId: 'dpl-141', host: 'fathom.dev', retry: true });
     await settle(mounted, '12 pages');
+    if (placement === 'cloud') {
+      expect(mounted.text()).not.toContain('Submit changed pages from 4f2a91c');
+      return;
+    }
     await mounted.pressByName('Submit changed pages from 4f2a91c');
     await vi.waitFor(() => expect(submits).toHaveLength(2));
     expect(submits[1]).toEqual({ siteId: site.id, deploymentId: 'dpl-142' });
