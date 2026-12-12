@@ -103,6 +103,17 @@ export function readClaudeProjectTranscriptPath(projectsRoot: string, filePath: 
     return [projectId, leaf, ...descendants];
 }
 
+export function describeOpenedClaudeTranscriptSource(
+    configDir: string,
+    providerSessionId: string,
+    nativeSessionLogPath: string | null,
+): ClaudeExternalSessionSource | null {
+    if (!nativeSessionLogPath) return null;
+    const address = readClaudeProjectTranscriptPath(join(configDir, 'projects'), nativeSessionLogPath);
+    if (!address || address.length !== 2 || address[1] !== `${providerSessionId}.jsonl`) return null;
+    return { kind: 'claudeConfig', configDir, projectId: address[0] };
+}
+
 /** A session's auxiliary data belongs beside its primary JSONL file. */
 export function resolveClaudeLogCompanionPath(filePath: string, remoteSessionId: string): string {
     return join(dirname(filePath), remoteSessionId);

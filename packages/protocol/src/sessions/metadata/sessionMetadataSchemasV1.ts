@@ -70,7 +70,7 @@ import {
   resolveExternalHistoryImportV1FromMetadata,
   resolveLinkedExternalSessionMetadataV1,
 } from '../external/linkedSessionMetadata.js';
-import { readRuntimeDescriptorV1 } from './runtimeDescriptorV1.js';
+import { NativeExternalTranscriptSourceSchema, readRuntimeDescriptorV1 } from './runtimeDescriptorV1.js';
 import { SessionDirectoryV1Schema } from './sessionDirectoryV1.js';
 import { SessionBotPausedAtV1Schema, SessionBotV1Schema, readSessionBotV1 } from '../identity/sessionBotV1.js';
 import { SessionBotFaceV1Schema, readSessionBotFaceV1 } from '../identity/sessionBotFaceV1.js';
@@ -663,6 +663,7 @@ export const SessionOwnerRuntimeDescriptorV1Schema = lazyZodSchema(() => z.stric
   v: z.literal(1),
   agentId: BoundedIdentifierSchema,
   agent: z.record(z.string(), PluginJsonValueV2Schema),
+  nativeExternalTranscriptSource: z.optional(NativeExternalTranscriptSourceSchema),
 }));
 export type SessionOwnerRuntimeDescriptorV1 = z.infer<
   typeof SessionOwnerRuntimeDescriptorV1Schema

@@ -226,6 +226,7 @@ export type RuntimeTurnOperations = Readonly<{
   prepareTerminalPresentation?: AgentSessionRuntime['prepareTerminalPresentation'];
   observeTerminalExecution?: AgentSessionRuntime['observeTerminalExecution'];
   readSessionIdentity: () => RuntimeTurnSessionIdentity;
+  describeExternalTranscriptSource?: AgentSessionRuntime['describeExternalTranscriptSource'];
   updateSessionRuntimeConfig: (update: RuntimeTurnConfigUpdate) => Promise<RuntimeConfigUpdateOutcomeV1 | void>;
   resetOrDisposeRuntime: (
     reason?: RuntimeTurnDisposeReason,

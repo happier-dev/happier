@@ -1,11 +1,13 @@
 import { AgentNativeResumeIdentityV1Schema } from '@happier-dev/protocol/agents/nativeResumeIdentityV1';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
+import { ExternalSessionsSourceSchema, type ExternalSessionsSource } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import type { SessionMetadata } from '@happier-dev/protocol';
 
 import { AGENT_IDS } from '../../../types.js';
 import { getAgentResumeConfig } from '../../../manifest.js';
 import type { SessionStateBinding, SessionStateFieldWriteValue, SessionStateStoredValue } from '../_types.js';
+import { writeRuntimeDescriptorSessionState } from './runtimeDescriptor.js';
 
 export type ProviderSessionIdMetadataKey = keyof SessionMetadata & string;
 
@@ -129,13 +131,39 @@ function clearNativeResumeIdentity<TMetadata extends Record<string, unknown>>(
   return rest as TMetadata;
 }
 
+type NativeSessionIdentityUpdate<TMetadata> = Readonly<{
+  metadataKey: (keyof TMetadata & string) | null;
+  value: string | null | undefined;
+  nativeSessionLogPath?: string | null;
+  nativeExternalTranscriptSource?: ExternalSessionsSource | null;
+}>;
+
 export function writeProviderSessionIdSessionState<TMetadata extends Record<string, unknown>>(
   metadata: TMetadata,
-  update: Readonly<{
-    metadataKey: (keyof TMetadata & string) | null;
-    value: string | null | undefined;
-    nativeSessionLogPath?: string | null;
-  }>,
+  update: NativeSessionIdentityUpdate<TMetadata>,
+): TMetadata {
+  const updated = writeProviderSessionId(metadata, update);
+  const providerSessionId = readNonBlankOpaqueIdentifier(update.value);
+  if (!providerSessionId && update.value !== null) return updated;
+  const descriptor = readRuntimeDescriptorV1FromMetadata(updated);
+  if (!descriptor) return updated;
+  const { nativeExternalTranscriptSource: previous, ...identity } = descriptor;
+  const machineId = readNonBlankOpaqueIdentifier(updated.machineId);
+  if (providerSessionId && machineId && update.nativeExternalTranscriptSource) {
+    return writeRuntimeDescriptorSessionState(updated, {
+      ...identity,
+      nativeExternalTranscriptSource: { machineId, remoteSessionId: providerSessionId, source: update.nativeExternalTranscriptSource },
+    });
+  }
+  if (!isRecord(previous)) return updated;
+  const keepsAddress = update.nativeExternalTranscriptSource === undefined
+    && providerSessionId === previous.remoteSessionId && machineId === previous.machineId;
+  return keepsAddress ? updated : writeRuntimeDescriptorSessionState(updated, { ...identity, nativeExternalTranscriptSource: undefined });
+}
+
+function writeProviderSessionId<TMetadata extends Record<string, unknown>>(
+  metadata: TMetadata,
+  update: NativeSessionIdentityUpdate<TMetadata>,
 ): TMetadata {
   // The Agent minted this id; it is stored byte for byte. Only presence is
   // decided here, and an all-whitespace value still means "no identity".
@@ -205,6 +233,7 @@ function readStructuredProviderSessionIdWrite(
   value: string | null | undefined;
   metadataKey: ProviderSessionIdMetadataKey | null;
   nativeSessionLogPath: string | null;
+  nativeExternalTranscriptSource?: ExternalSessionsSource | null;
 }> | null {
   if (!isRecord(value)) return null;
   const rawMetadataKey = typeof value.metadataKey === 'string' && value.metadataKey.trim().length > 0
@@ -223,6 +252,9 @@ function readStructuredProviderSessionIdWrite(
     // A non-string or blank path is treated as no path: the seed offers the
     // successor nothing rather than a pointer it cannot follow.
     nativeSessionLogPath: rawLogPath || null,
+    ...(Object.hasOwn(value, 'nativeExternalTranscriptSource') && {
+      nativeExternalTranscriptSource: ExternalSessionsSourceSchema.safeParse(value.nativeExternalTranscriptSource).data ?? null,
+    }),
   };
 }
 
@@ -247,6 +279,7 @@ export function createProviderSessionIdBinding(
           metadataKey,
           value: readProviderSessionIdWriteValue(update.value),
           nativeSessionLogPath: structured?.nativeSessionLogPath ?? null,
+          nativeExternalTranscriptSource: structured?.nativeExternalTranscriptSource,
         },
       ) as SessionMetadata;
     },
@@ -272,6 +305,7 @@ export const providerSessionIdBinding: SessionStateBinding<'identity.providerSes
         metadataKey,
         value: structured?.value ?? readProviderSessionIdWriteValue(update.value),
         nativeSessionLogPath: structured?.nativeSessionLogPath ?? null,
+        nativeExternalTranscriptSource: structured?.nativeExternalTranscriptSource,
       },
     ) as SessionMetadata;
   },

@@ -59,6 +59,8 @@ export async function resolveExternalSessionLinkIdentity(params: Readonly<{
   source: ExternalSessionsSource;
   runtimeDescriptor?: RuntimeDescriptorV1 | null;
   metadata?: Record<string, unknown>;
+  signal?: AbortSignal;
+  requireNativeProof?: boolean;
 }>, deps: ExternalSessionCanonicalizationDeps = {}): Promise<ExternalSessionLinkIdentity> {
   const resolveOps = deps.resolveExternalSessionProviderOps ?? resolveExternalSessionProviderOps;
   const providerOps = await resolveOps(params.agentId);

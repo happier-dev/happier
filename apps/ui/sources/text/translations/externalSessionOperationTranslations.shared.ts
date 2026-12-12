@@ -20,6 +20,8 @@ export const en = {
     operationTitleTakeoverLinked: 'Take over and continue linked',
     operationTitleTakeoverPersisted: 'Import and take over',
     operationMaterializeAvailable: 'Import this linked session to use its transcript offline or share it.',
+    operationTitleContinueInNewSession: 'Continue in a new session',
+    operationContinueInNewSessionAvailable: 'To keep going, continue in a new session that starts from this conversation.',
     externalAgentStatusOnMachine: ({ agent, machine, status }: { agent: string; machine: string; status: string }) =>
         `${agent} on ${machine}: ${status}`,
     externalAgentRunsOnMachine: ({ agent, machine }: { agent: string; machine: string }) =>
@@ -96,6 +98,10 @@ export const en = {
     transcriptLoadFailedFrom: ({ place }: { place: string }) => `Couldn’t load this transcript from ${place}`,
     transcriptUnreachable: 'Happier can’t reach it from here. Check your connection, then retry.',
     transcriptLoadFailed: 'Happier could not load this transcript.',
+    retainedSessionSourceNotRecorded: 'Happier did not record the exact location of this transcript.',
+    retainedSessionNativeTranscriptMissing: 'The original transcript could not be found on this machine.',
+    retainedSessionNativeTranscriptMissingSince: ({ date }: { date: string }) =>
+        `The original transcript could not be found on this machine. The cloud copy was removed on ${date}.`,
     sharingTranscriptUnavailable: 'Transcript unavailable. This legacy linked session has no safe persisted transcript.',
     sharingSharedUpTo: ({ time }: { time: string }) => `Shared up to ${time}`,
     sharingSnapshotFrom: ({ time }: { time: string }) => `Snapshot from ${time}`,

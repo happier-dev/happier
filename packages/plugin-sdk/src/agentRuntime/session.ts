@@ -17,6 +17,7 @@ import type { Disposable } from '../lifecycle.js';
 import type { PluginDiagnosticData } from '../diagnostics.js';
 import type { AgentSessionConversationRollbackControl, AgentSessionGoalControl, AgentSessionUsageLimitRecoveryControl } from './controls.js';
 import type { AgentSessionModelOption } from './context.js';
+import type { AgentExternalSessionSource } from '../externalSessions.js';
 
 export type {
   AgentSessionCompactionCapability,
@@ -896,6 +897,11 @@ export interface AgentSessionRuntime extends Disposable {
    * exposing the runtime to consumers.
    */
   readonly runtimeDescriptorV1?: RuntimeDescriptorV1;
+  /** Address for this runtime's native conversation in its External Sessions reader. Undefined before the address is known. */
+  describeExternalTranscriptSource?(identity: Readonly<{
+    providerSessionId: string;
+    nativeSessionLogPath: string | null;
+  }>): AgentExternalSessionSource | null | undefined;
   readonly runtimeCapabilities?: AgentSessionRuntimeCapabilities;
   /** This opened runtime delivers steer through send(). When present, the host owns availability from turn events. */
   readonly inFlightSteerSupported?: boolean;

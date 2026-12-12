@@ -84,6 +84,7 @@ export function areStoredSessionsEqual(
         && previous.activeAt === next.activeAt
         && (previous.archivedAt ?? null) === (next.archivedAt ?? null)
         && previous.currentStorageState === next.currentStorageState
+        && previous.cloudCopyLeftAt === next.cloudCopyLeftAt
         // Compared without a null coalesce: an unsupported projection and an
         // explicit "nobody is responsible" are different states.
         && previous.responsibleAccountId === next.responsibleAccountId

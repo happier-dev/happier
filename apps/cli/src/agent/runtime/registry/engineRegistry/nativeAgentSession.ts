@@ -4305,6 +4305,10 @@ export function createNativeAgentSessionOperations(
         readSessionIdentity() {
             return { sessionId: invariant.read().providerSessionId };
         },
+        ...(session.describeExternalTranscriptSource && {
+            describeExternalTranscriptSource: (identity: Parameters<NonNullable<AgentSessionRuntime['describeExternalTranscriptSource']>>[0]) =>
+                session.describeExternalTranscriptSource!(identity),
+        }),
         canStartNewTurn() {
             const state = invariant.read();
             return directFacets.capabilities.delivery.includes('newTurn')

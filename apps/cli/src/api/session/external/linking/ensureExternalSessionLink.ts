@@ -1,6 +1,6 @@
 import type { ExternalSessionSourceDatesV1 } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { SESSION_METADATA_LAYOUT_VERSION_V1, StoredSessionSharedMetadataV1Schema, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
+import { buildLinkedExternalSessionMetadataV1, resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { ExternalSessionsAgentId, ExternalSessionsSource, PluginAgentExternalSessionLinkData, RuntimeDescriptorV1, SessionOwnerMetadataV1, SessionSharedMetadataV1, AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 
@@ -21,6 +21,8 @@ import {
   type ExternalSessionExecutionSurface,
 } from '@/session/external/providerOps';
 import { resolveExternalSessionLinkIdentityFromSurface } from '@/session/external/resolveExternalSessionLinkIdentity';
+import { loadLinkedExternalSession, loadLinkedExternalSessionFromRaw, type RetainedNativeExternalSession } from '@/api/session/external/takeover/loadLinkedExternalSession';
+import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import {
   resolveConnectedServiceRuntimeSnapshotForExternalSession,
 } from '@/daemon/connectedServices/externalSessionRuntimeSnapshotRecovery';
@@ -300,6 +302,7 @@ export async function resolveExternalSessionIndexedTagLookup(params: Readonly<{
       machineId: params.machineId,
       agentId: params.agentId,
       remoteSessionId: params.remoteSessionId,
+      source: candidate.expectedSource,
     },
   });
   if (hostedIdentityProof.state === 'conflict') {
@@ -381,6 +384,8 @@ function createExternalSessionLinkEnsureSpan(nowMs: () => number): ExternalSessi
 type ExternalSessionLinkInput = Readonly<{
   credentials: StoredCredentials;
   accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
+  retainedSessionId?: string;
+  retainedNativeSession?: RetainedNativeExternalSession;
   machineId: string;
   agentId: ExternalSessionsAgentId;
   remoteSessionId: string;
@@ -461,6 +466,81 @@ async function ensureExternalSessionLinkMeasured(
   span: ExternalSessionLinkEnsureSpan,
 ): Promise<{ sessionId: string; created: boolean; tag: string }> {
   const nowMs = params.nowMs ?? (() => Date.now());
+  if (params.retainedSessionId !== undefined) {
+    // The list already supplied the retained identity. Refusal here must never
+    // fall through to tag discovery or creation of another Session.
+    const accountEncryptionCurrentness = params.retainedNativeSession?.accountEncryptionCurrentness
+      ?? params.accountEncryptionCurrentness ?? await fetchAccountEncryptionCurrentness({
+      token: params.credentials.token,
+      credentials: params.credentials,
+      ...(params.signal ? { signal: params.signal } : {}),
+    });
+    const loadParams = {
+      credentials: params.credentials,
+      sessionId: params.retainedSessionId,
+      accountEncryptionCurrentness,
+      machineId: params.machineId,
+      expectedIdentity: params,
+      signal: params.signal,
+      deadlineAtMs: params.deadlineAtMs,
+    };
+    const loadDeps = {
+      resolveExternalSessionProviderOps: deps.resolveExternalSessionProviderOps,
+      resolveExternalSessionSourceKeyOwner: deps.resolveSourceKeyOwner,
+    };
+    const loaded = params.retainedNativeSession
+      ? await loadLinkedExternalSessionFromRaw({
+          ...loadParams,
+          rawSession: params.retainedNativeSession.rawSession,
+          accountEncryptionMode: accountEncryptionCurrentness.mode,
+          retainedNativeSession: params.retainedNativeSession,
+        }, loadDeps)
+      : await loadLinkedExternalSession(loadParams, loadDeps);
+    if (!loaded.ok || loaded.session.rawSession.currentStorageState !== 'machine_only') {
+      throw new ExternalSessionProviderFailureError({
+        code: loaded.ok || loaded.errorCode === 'invalid_request' ? 'source_invalid' : 'source_unreachable',
+        message: loaded.ok ? 'session_is_not_machine_only' : loaded.error,
+        operation: 'externalSession.reopenRetained',
+      });
+    }
+    const { session } = loaded;
+    const resolved = resolveLinkedExternalSessionMetadataV1(session.metadata, 'stored');
+    if (!resolved.ok) {
+      throw new ExternalSessionProviderFailureError({
+        code: 'source_invalid',
+        message: resolved.error,
+        operation: 'externalSession.reopenRetained',
+      });
+    }
+    if (resolved.linkedSession.linkedAtMs === undefined) {
+      const qualified = await resolveLinkedExternalSessionQualifiedIdentity(resolved.linkedSession, {
+        resolveCurrentAgent: deps.resolveCurrentAgent,
+      });
+      if (!qualified.ok) {
+        throw new ExternalSessionProviderFailureError({
+          code: qualified.errorCode,
+          message: qualified.error,
+          operation: 'externalSession.reopenRetained',
+        });
+      }
+      const link = { ...qualified.link, linkedAtMs: nowMs() };
+      await updateSessionMetadataWithRetry({
+        token: params.credentials.token,
+        credentials: params.credentials,
+        accountEncryptionCurrentness,
+        rawSession: session.rawSession,
+        sessionId: session.rawSession.id,
+        expectedMetadataRevision: session.rawSession.metadataVersion,
+        currentness: { signal: params.signal, assertCurrent: () => assertExternalSessionLinkCommitPrecondition(params.shouldCommit) },
+        updater: metadata => buildLinkedExternalSessionMetadataV1(metadata, link),
+      });
+    }
+    return {
+      sessionId: session.rawSession.id,
+      created: false,
+      tag: typeof session.metadata.tag === 'string' ? session.metadata.tag : '',
+    };
+  }
   const [externalSessionProviderOps, accountEncryptionCurrentness] = await Promise.all([
     deps.resolveExternalSessionProviderOps(params.agentId),
     params.accountEncryptionCurrentness ?? fetchAccountEncryptionCurrentness({
@@ -658,6 +738,7 @@ async function ensureExternalSessionLinkMeasured(
               machineId: params.machineId,
               agentId: params.agentId,
               remoteSessionId,
+              source,
             },
           });
           if (hostedIdentityProof.state === 'conflict') {
@@ -771,6 +852,7 @@ async function ensureExternalSessionLinkMeasured(
         machineId: params.machineId,
         agentId: params.agentId,
         remoteSessionId,
+        source,
       },
     });
     if (hostedIdentityProof.state === 'conflict') {

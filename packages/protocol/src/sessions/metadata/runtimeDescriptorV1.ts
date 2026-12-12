@@ -2,6 +2,8 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { defineStoredReadProjection } from '../../json/storedReadSchema.js';
 import { createProtocolStoredReadSchema } from '../../plugins/actions/protocolComposableSchema.js';
+import { NonBlankOpaqueIdentifierSchema } from '../../strings/opaqueIdentifier.js';
+import { ExternalSessionsSourceSchema } from '../external/sourceCatalog.js';
 import {
   PluginContributionIdentityV1Schema,
   resolveAgentIdFromPersistedContributionIdentityV1,
@@ -16,6 +18,12 @@ export type RuntimeDescriptorAgentExtraV1 = Readonly<{
   schemaId: string;
   v: number;
 } & Record<string, unknown>>;
+
+export const NativeExternalTranscriptSourceSchema = lazyZodSchema(() => z.strictObject({
+  machineId: NonBlankOpaqueIdentifierSchema,
+  remoteSessionId: NonBlankOpaqueIdentifierSchema,
+  source: ExternalSessionsSourceSchema,
+}));
 
 export type RuntimeDescriptorEnvelopeV1<
   TAgentId extends string = string,

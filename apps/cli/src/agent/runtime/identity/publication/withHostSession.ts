@@ -144,6 +144,10 @@ function wrapRuntimeTurnOperationsWithPublication(params: Readonly<{
     readSessionIdentity() {
       return params.runtime.readSessionIdentity();
     },
+    ...(params.runtime.describeExternalTranscriptSource && {
+      describeExternalTranscriptSource: (identity: Parameters<NonNullable<RuntimeTurnOperations['describeExternalTranscriptSource']>>[0]) =>
+        params.runtime.describeExternalTranscriptSource!(identity),
+    }),
     async updateSessionRuntimeConfig(update) {
       return await params.runtime.updateSessionRuntimeConfig(update);
     },

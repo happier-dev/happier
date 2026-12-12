@@ -5,8 +5,30 @@ import {
   readRuntimeDescriptorSessionState,
   writeRuntimeDescriptorSessionState,
 } from './runtimeDescriptor.js';
+import { writeProviderSessionIdSessionState } from './providerSessionId.js';
 
 describe('runtimeDescriptor session-state binding', () => {
+  it('keeps the recorded native source across a same-Session descriptor update and drops it on native identity change', () => {
+    const descriptor = { v: 1, agentId: 'claude', agent: { backendMode: 'agentSdk' } } as const;
+    const metadata = writeProviderSessionIdSessionState(
+      { machineId: 'owning-machine', runtimeDescriptorV1: descriptor, claudeSessionId: 'original' },
+      {
+        metadataKey: 'claudeSessionId', value: 'original',
+        nativeExternalTranscriptSource: { kind: 'claudeConfig', configDir: '/isolated/.claude', projectId: '-repo' },
+      },
+    );
+    const refreshed = writeRuntimeDescriptorSessionState(metadata, {
+      ...descriptor, agent: { ...descriptor.agent, codeModeActive: true },
+    });
+    expect(readRuntimeDescriptorSessionState(refreshed).value).toMatchObject({
+      agent: { codeModeActive: true },
+      nativeExternalTranscriptSource: { machineId: 'owning-machine', remoteSessionId: 'original',
+        source: { configDir: '/isolated/.claude', projectId: '-repo' } },
+    });
+    const restarted = writeProviderSessionIdSessionState(refreshed, { metadataKey: 'claudeSessionId', value: 'replacement' });
+    expect(readRuntimeDescriptorSessionState(restarted).value?.nativeExternalTranscriptSource).toBeUndefined();
+  });
+
   it('reads canonical runtimeDescriptorV1 before the legacy agentRuntimeDescriptorV1 fallback', () => {
     expect(readRuntimeDescriptorSessionState({
       runtimeDescriptorV1: {

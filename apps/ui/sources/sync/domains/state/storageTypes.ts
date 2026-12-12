@@ -114,6 +114,7 @@ export interface Session {
      * with no value must fail closed as legacy-unknown rather than infer persistence.
      */
     currentStorageState?: 'machine_only' | 'server_partial' | 'snapshot_complete' | 'hosted' | 'legacy_external_unknown',
+    cloudCopyLeftAt?: number,
     acceptedThroughServerSeq?: number | null,
     materializedThroughSourceAt?: number | null,
     publishedThroughServerSeq?: number | null,

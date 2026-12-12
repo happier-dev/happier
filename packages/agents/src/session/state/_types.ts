@@ -6,6 +6,7 @@ import type {
   SessionStateFieldId,
   SessionStateFieldValue,
   SessionModelSelectionIntentV1,
+  ExternalSessionsSource,
 } from '@happier-dev/protocol';
 
 import type { SessionStateConflictPolicy } from './policies/_types.js';
@@ -103,6 +104,7 @@ export type SessionStateFieldWriteValue<F extends SessionStateFieldId> =
          * id's log.
          */
         nativeSessionLogPath?: string | null;
+        nativeExternalTranscriptSource?: ExternalSessionsSource | null;
       }>
     : F extends 'intent.model'
       ? SessionModelSelectionIntentV1

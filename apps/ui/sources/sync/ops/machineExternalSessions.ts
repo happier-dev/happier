@@ -339,10 +339,10 @@ export async function machineExternalSessionLinkEnsure(
         input,
         requestSchema: ExternalSessionLinkEnsureRequestSchema,
         responseSchema: ExternalSessionLinkEnsureResponseSchema,
-        legacy: {
+        legacy: input.retainedSessionId === undefined ? {
             method: RPC_METHODS.DAEMON_DIRECT_SESSION_LINK_ENSURE_LEGACY,
             input: mapLinkEnsureToReleasedShape(input),
-        },
+        } : undefined,
         opts,
     });
 }
@@ -483,7 +483,7 @@ export async function callExternalSessionTranscriptPageRpc(
         input,
         requestSchema: ExternalSessionTranscriptPageRequestSchema,
         responseSchema: ExternalSessionTranscriptPageResponseSchema,
-        legacy: {
+        legacy: input.retainedSessionId === undefined ? {
             method: RPC_METHODS.DAEMON_DIRECT_SESSION_TRANSCRIPT_PAGE_LEGACY,
             input: mapCanonicalAgentIdentityToReleasedProviderIdentity(input),
             beforeCall: () => assertReleasedDaemonAcceptsTranscriptCursor(input),
@@ -491,7 +491,7 @@ export async function callExternalSessionTranscriptPageRpc(
             // cli-v0.2.1 has registered only the released direct-session method.
             // This retry is safe only for the read-only transcript operation.
             fallbackOnRelayMethodUnavailable: true,
-        },
+        } : undefined,
         opts,
     });
 }

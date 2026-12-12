@@ -19,6 +19,7 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentInputImageUnavailableError, compareVersions, createExecutionRunHostBackendFromConversationRuntime, readAgentInputImageReferences, resolveVerifiedAgentInputImages } from '@happier-dev/plugin-sdk/agents/runtime';
 import { claudeHandoffSurface } from '../surfaces/sessions/handoff/providerOps.js';
+import { describeOpenedClaudeTranscriptSource } from '../surfaces/sessions/external/files.js';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { AgentRuntimeJsonValueSchema } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -795,10 +796,16 @@ export function createClaudeNativeSessionRuntimeFromOperations(
   // Claude minted this id; presence only, bytes preserved.
   const initialProviderSessionIdRaw = operations.readProviderIdentity().sessionId;
   const initialProviderSessionId = readClaudeProviderIdentityValue(initialProviderSessionIdRaw) ?? undefined;
-  const sourceRuntimeDescriptor = request.runtimeDescriptorV1 ?? (operations.codeModeActive === true
-    ? { v: 1 as const, agentId: 'claude', agent: { backendMode: 'unifiedTerminal' } }
-    : undefined);
+  const sourceRuntimeDescriptor = request.runtimeDescriptorV1 ?? {
+    v: 1 as const,
+    agentId: 'claude',
+    agent: { backendMode: unifiedPromptAcceptanceOperations ? 'unifiedTerminal' : 'agentSdk' },
+  };
   const sourceRuntimeAgent = readClaudeRuntimeDescriptorAgent(sourceRuntimeDescriptor);
+  const configDir = resolveClaudeConfigDir(resolveClaudeNativeBaseLaunchEnvironment({
+    launchEnvironment: request.launchEnvironment,
+    exec: context.services?.exec,
+  }));
   const runtimeDescriptorV1 = sourceRuntimeDescriptor
     && sourceRuntimeAgent
     && typeof sourceRuntimeAgent === 'object'
@@ -807,15 +814,15 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         agent: Object.freeze({
           ...sourceRuntimeAgent,
           ...(operations.codeModeActive === true ? { codeModeActive: true } : {}),
-          configDir: resolveClaudeConfigDir(resolveClaudeNativeBaseLaunchEnvironment({
-            launchEnvironment: request.launchEnvironment,
-            exec: context.services.exec,
-          })),
+          configDir,
         }),
       })
     : undefined;
 
   return {
+    describeExternalTranscriptSource: ({ providerSessionId, nativeSessionLogPath }) => nativeSessionLogPath
+      ? describeOpenedClaudeTranscriptSource(configDir, providerSessionId, nativeSessionLogPath)
+      : undefined,
     nativeGoalControlsSupported: typeof operations.setGoal === 'function' && typeof operations.clearGoal === 'function',
     ...(operations.conversationRollback ? { conversationRollback: operations.conversationRollback } : {}),
     ...(operations.compact ? { compact: operations.compact } : {}),

@@ -3,7 +3,7 @@ import {
   resolveLinkedExternalSessionMetadataV1,
   type LinkedExternalSessionV1,
 } from '@happier-dev/protocol/sessions/external/linked-metadata';
-import { readLegacyAgentRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
+import { readLegacyAgentRuntimeDescriptorV1FromMetadata, readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 
 import { areSameAgentRoutingIdentity } from '../../agentRoutingIdentity.js';
 import { resolveAgentIdFromSessionMetadata } from '../../resolveAgentIdFromSessionMetadata.js';
@@ -15,19 +15,32 @@ function nonBlank(value: unknown): string | undefined {
 }
 
 /**
- * Recovers a predecessor's native transcript address for read-only use.
- * Current plugin descriptors own their source identity. Persisted explicit
- * links stay authoritative for both current Sessions and predecessor Sessions.
+ * Returns a recorded native address or a predecessor hint for read-only use.
+ * Only recorded addresses can admit a transcript on the owning Machine.
  */
-export function deriveLinkFromHostedMetadata(metadata: unknown): LinkedExternalSessionV1 | null {
+export function deriveLinkFromHostedMetadata(
+  metadata: unknown,
+  options: Readonly<{ requireExactSource?: boolean }> = {},
+): LinkedExternalSessionV1 | null {
   const linked = resolveLinkedExternalSessionMetadataV1(metadata, 'stored');
-  if (linked.ok) return linked.linkedSession;
-  if (linked.error !== 'linked_session_not_found' || !metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
+  if (linked.ok && !options.requireExactSource) return linked.linkedSession;
+  if ((!linked.ok && linked.error !== 'linked_session_not_found') || !metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
   const record = metadata as Readonly<Record<string, unknown>>;
-  if (Object.hasOwn(record, 'runtimeDescriptorV1')) return null;
   const agentId = resolveAgentIdFromSessionMetadata(record);
   const machineId = nonBlank(record.machineId)?.trim();
   if (!agentId || !machineId) return null;
+  if (Object.hasOwn(record, 'runtimeDescriptorV1')) {
+    const descriptor = readRuntimeDescriptorV1FromMetadata(record);
+    if (!descriptor || !areSameAgentRoutingIdentity(descriptor.agentId, agentId)) return null;
+    const address = descriptor.nativeExternalTranscriptSource;
+    if (!address || typeof address !== 'object' || Array.isArray(address)) return null;
+    const exact = CompatibleLinkedExternalSessionV1Schema.safeParse({ ...address, v: 1, agentId });
+    const nativeId = resolveVendorResumeIdFromSessionMetadata(agentId, record);
+    return exact.success && exact.data.machineId === machineId && exact.data.remoteSessionId === nativeId
+      ? exact.data
+      : null;
+  }
+  if (options.requireExactSource) return null;
   const descriptor = readLegacyAgentRuntimeDescriptorV1FromMetadata(record);
   if (descriptor && !areSameAgentRoutingIdentity(descriptor.agentId, agentId)) return null;
   if (Object.hasOwn(record, 'agentRuntimeDescriptorV1') && !descriptor) return null;

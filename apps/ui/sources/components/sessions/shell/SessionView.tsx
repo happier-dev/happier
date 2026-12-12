@@ -62,6 +62,8 @@ import { appendSessionDraftText } from "@/components/sessions/composer/sessionDr
 import { Session } from "@/sync/domains/state/storageTypes";
 import { readSessionOwnerMetadataView } from "@/sync/domains/session/readSessionOwnerMetadataView";
 import { presentTranscriptLoadIssue } from '@/components/sessions/shell/transcriptLoadIssuePresentation';
+import { buildExternalSessionsAgentBrowseHref } from '@/components/sessions/external/browse/externalSessionBrowseNavigation';
+import { usePreferredLanguage } from '@/text';
 import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { sync } from "@/sync/sync";
@@ -745,6 +747,7 @@ const SessionTranscriptLoadIssueBody = React.memo(function SessionTranscriptLoad
     return (
         <ExternalTranscriptLoadIssueBanner sessionId={props.sessionId} serverId={props.session.serverId ?? null}
             machineId={readSessionOwnerMetadataView(props.session)?.machineId ?? null} agentId={readSessionPresentationAgentId(props.session)}
+            cloudCopyLeftAt={props.session.cloudCopyLeftAt}
             retainedTranscriptVisible={retainedTranscriptVisible} />
     );
 });
@@ -781,11 +784,13 @@ const ExternalTranscriptLoadIssueBanner = React.memo(function ExternalTranscript
     serverId,
     machineId,
     agentId,
+    cloudCopyLeftAt,
     retainedTranscriptVisible = false,
-}: Readonly<{ sessionId: string; serverId: string | null; machineId: string | null; agentId: string | null; retainedTranscriptVisible?: boolean }>) {
+}: Readonly<{ sessionId: string; serverId: string | null; machineId: string | null; agentId: string | null; cloudCopyLeftAt?: number; retainedTranscriptVisible?: boolean }>) {
     const issue = useStorage((state) => state.sessionTranscriptLoadIssues[sessionId] ?? state.getSessionCloudTranscriptIssue(sessionId));
     // The same catalog identity the header mark reads names the Agent in a format failure.
-    const agentName = useAgentCatalogIdentities({ agentIds: agentId ? [agentId] : [], machineId, serverId })[0]?.entry.title ?? null;
+    const agentEntry = useAgentCatalogIdentities({ agentIds: agentId ? [agentId] : [], machineId, serverId })[0]?.entry;
+    const agentName = agentEntry?.title ?? null;
     const [retrying, setRetrying] = React.useState(false);
     const retryInFlightRef = React.useRef(false);
     // The same where-and-why context the Files pane gives: the Machine or Home the read could not reach.
@@ -794,7 +799,20 @@ const ExternalTranscriptLoadIssueBanner = React.memo(function ExternalTranscript
     // Only a saved Home has a name to give; an unknown profile would read as the product name.
     const homeLabel = useHomeDisplayLabel(homeProfile);
     const homeName = homeProfile ? homeLabel || null : null;
-    const presented = issue ? presentTranscriptLoadIssue(issue, { retainedTranscriptVisible, machineName, homeName, agentName }) : null;
+    const language = usePreferredLanguage();
+    const router = useNewSessionEntryRouter();
+    const needsNativeLocation = issue?.kind === 'authority_unavailable'
+        && (issue.reason === 'native_source_not_recorded' || issue.reason === 'native_transcript_missing');
+    const browseAgent = needsNativeLocation ? agentEntry?.identity : null;
+    const browse = browseAgent && agentId && machineId && machineName && !isEmbedWindowContext()
+        ? buildExternalSessionsAgentBrowseHref({ agent: browseAgent, agentId, machineId, serverId })
+        : null;
+    const cloudCopyLeftDate = needsNativeLocation && cloudCopyLeftAt !== undefined
+        ? new Date(cloudCopyLeftAt).toLocaleDateString(language, { year: 'numeric', month: 'long', day: 'numeric' })
+        : null;
+    const presented = issue ? presentTranscriptLoadIssue(issue, {
+        retainedTranscriptVisible, machineName, homeName, agentName, cloudCopyLeftDate,
+    }) : null;
     const retryable = presented?.retryable ?? false;
     const refreshDemand = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => refreshDemand.current?.abort(), [sessionId, serverId]);
@@ -818,7 +836,8 @@ const ExternalTranscriptLoadIssueBanner = React.memo(function ExternalTranscript
     }, [retryable, sessionId]);
 
     if (!issue || !presented) return null;
-    const actionLabel = retryable ? t('status' in issue ? 'common.refresh' : 'common.retry') : undefined;
+    const actionLabel = browse ? t('externalSessions.browseOpenExisting')
+        : retryable ? t('status' in issue ? 'common.refresh' : 'common.retry') : undefined;
 
     const banner = (
                 <WarningActionBanner
@@ -827,8 +846,9 @@ const ExternalTranscriptLoadIssueBanner = React.memo(function ExternalTranscript
                     body={presented?.body}
                     actionLabel={actionLabel}
                     actionAccessibilityLabel={actionLabel}
-                    actionTestID={retryable ? 'session.externalTranscript.loadIssue.retry' : undefined}
-                    onActionPress={retryable ? handleRetry : undefined}
+                    actionTestID={browse ? 'session.externalTranscript.loadIssue.browse'
+                        : retryable ? 'session.externalTranscript.loadIssue.retry' : undefined}
+                    onActionPress={browse ? () => router.push(browse) : retryable ? handleRetry : undefined}
                     actionBusy={retrying}
                     disabled={retrying}
                 />

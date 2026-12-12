@@ -130,6 +130,7 @@ export function projectRuntimeDescriptorV1ForPredecessor(
     agentIdentity: _agentIdentity,
     providerId: _providerId,
     provider: _provider,
+    nativeExternalTranscriptSource: _nativeExternalTranscriptSource,
     ...descriptorPayload
   } = descriptor;
   return {

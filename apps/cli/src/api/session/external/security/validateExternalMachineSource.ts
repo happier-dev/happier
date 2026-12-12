@@ -5,6 +5,7 @@ import { configuration } from '@/configuration';
 import { resolveExternalSessionSourceSurface } from '@/session/actions/externalSessions/providerOpsResolution';
 import { ExternalSessionProviderFailureError } from '@/session/external/providerOps';
 import type { ExternalSessionCloudReadScope } from '@/session/actions/externalSessions/externalSessionCloudReadScope';
+import { readRetainedNativeExternalSession, type RetainedNativeExternalSession } from '@/api/session/external/takeover/loadLinkedExternalSession';
 
 import {
   admitCallerChosenExternalSessionSourceFields,
@@ -51,6 +52,7 @@ type ValidatedExternalMachineSourceResult =
         { ok: true }
       >['candidateLifecycle'];
       transcriptMediaReadRoots: readonly string[];
+      retainedNativeSession?: RetainedNativeExternalSession;
       sourceKeyOwner: Extract<
         Awaited<ReturnType<typeof resolveExternalSessionSourceSurface>>,
         { ok: true }
@@ -63,9 +65,19 @@ export async function validateExternalMachineSource(params: Readonly<{
   source: ExternalSessionsSource;
   env: NodeJS.ProcessEnv;
   cloudRead?: ExternalSessionCloudReadScope;
+  retainedNative?: Omit<Parameters<typeof readRetainedNativeExternalSession>[0], 'expectedIdentity'> & Readonly<{
+    machineId: string;
+    remoteSessionId: string;
+  }>;
 }>): Promise<ValidatedExternalMachineSourceResult> {
   const { agentId, source, env } = params;
-  const resolved = await resolveExternalSessionSourceSurface(agentId, source, {
+  const retained = params.retainedNative ? await readRetainedNativeExternalSession({
+    ...params.retainedNative,
+    expectedIdentity: { agentId, source, machineId: params.retainedNative.machineId, remoteSessionId: params.retainedNative.remoteSessionId },
+  }) : null;
+  if (retained && !retained.ok) return retained;
+  const retainedNativeSession = retained?.session;
+  const resolved = await resolveExternalSessionSourceSurface(agentId, retainedNativeSession?.source ?? source, {
     activeServerDir: configuration.activeServerDir,
     ...(params.cloudRead ? { cloudRead: params.cloudRead } : {}),
   });
@@ -89,40 +101,42 @@ export async function validateExternalMachineSource(params: Readonly<{
   // by `validateSource`. The half of the admission rule the request's own value
   // already decides therefore runs first, so a source the materialization does
   // not govern at all is refused before anything dials it.
-  const ungoverned = admitCallerChosenExternalSessionSourceFieldsOnRequestedValue({
+  const candidate = {
     declaration: resolved.declaration,
     requestedSource: resolved.source,
     agentSettings: resolved.configuredAgentSettings,
     activeServerId: configuration.activeServerId,
-  });
-  if (!ungoverned.ok) refuseCallerChosenSourceField(ungoverned.field);
+  };
+  if (!retainedNativeSession) {
+    const ungoverned = admitCallerChosenExternalSessionSourceFieldsOnRequestedValue(candidate);
+    if (!ungoverned.ok) refuseCallerChosenSourceField(ungoverned.field);
+  }
   const validated = await validateSource({ source: resolved.source, env });
   if (!validated.ok) return validated;
-  const admission = await admitCallerChosenExternalSessionSourceFields({
-    declaration: resolved.declaration,
-    requestedSource: resolved.source,
-    canonicalSource: validated.source,
-    agentSettings: resolved.configuredAgentSettings,
-    activeServerId: configuration.activeServerId,
-    canonicalize: async (candidate) => {
-      // The requested source can itself be the declaration's authorized
-      // instance. Its first physical resolution above already produced the
-      // canonical value needed for the comparison, so issuing the identical
-      // leaf call again would make one browse action probe the same source
-      // twice. Different spellings still take the second resolution: that is
-      // what compares a caller's alias (for example, a trailing slash) with
-      // the configured canonical source.
-      if (
-        isDeepStrictEqual(candidate, resolved.source)
-        || isDeepStrictEqual(candidate, validated.source)
-      ) {
-        return validated.source;
-      }
-      const authorized = await validateSource({ source: candidate, env });
-      return authorized.ok ? authorized.source : null;
-    },
-  });
-  if (!admission.ok) refuseCallerChosenSourceField(admission.field);
+  if (!retainedNativeSession) {
+    const admission = await admitCallerChosenExternalSessionSourceFields({
+      ...candidate,
+      canonicalSource: validated.source,
+      canonicalize: async (candidate) => {
+        // The requested source can itself be the declaration's authorized
+        // instance. Its first physical resolution above already produced the
+        // canonical value needed for the comparison, so issuing the identical
+        // leaf call again would make one browse action probe the same source
+        // twice. Different spellings still take the second resolution: that is
+        // what compares a caller's alias (for example, a trailing slash) with
+        // the configured canonical source.
+        if (
+          isDeepStrictEqual(candidate, resolved.source)
+          || isDeepStrictEqual(candidate, validated.source)
+        ) {
+          return validated.source;
+        }
+        const authorized = await validateSource({ source: candidate, env });
+        return authorized.ok ? authorized.source : null;
+      },
+    });
+    if (!admission.ok) refuseCallerChosenSourceField(admission.field);
+  }
   const sourceKey = resolved.sourceKeyOwner.resolveSourceKey(validated.source);
   if (!sourceKey) {
     return {
@@ -146,6 +160,7 @@ export async function validateExternalMachineSource(params: Readonly<{
     candidateLifecycle: resolved.candidateLifecycle,
     transcriptMediaReadRoots:
       validated.transcriptMediaReadRoots ?? EMPTY_TRANSCRIPT_MEDIA_READ_ROOTS,
+    ...(retainedNativeSession ? { retainedNativeSession } : {}),
     sourceKeyOwner,
   });
 }

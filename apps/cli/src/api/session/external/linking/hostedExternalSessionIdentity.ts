@@ -1,7 +1,17 @@
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import { deriveLinkFromHostedMetadata } from '@happier-dev/agents';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
 import { resolveExternalHistoryImportV1FromMetadata, resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
-import type { ExternalSessionsAgentId, ExternalSessionStorageStateV1 } from '@happier-dev/protocol';
+import type { ExternalSessionsAgentId, ExternalSessionsSource, ExternalSessionStorageStateV1 } from '@happier-dev/protocol';
+import { preservesExternalSessionSourceIdentity } from '@/session/external/sourceIdentity';
+
+type ExpectedNativeSessionIdentity = Readonly<{
+  machineId: string;
+  agentId: ExternalSessionsAgentId;
+  remoteSessionId: string;
+  source?: ExternalSessionsSource;
+}>;
 
 export type HostedExternalSessionIdentityProof =
   | Readonly<{ state: 'matched' | 'not_matched' }>
@@ -17,11 +27,7 @@ export function resolveHostedExternalSessionIdentityProof(params: Readonly<{
   metadata: Readonly<Record<string, unknown>>;
   currentStorageState: ExternalSessionStorageStateV1 | undefined;
   currentStorageStateWasOmitted: boolean;
-  expected: Readonly<{
-    machineId: string;
-    agentId: ExternalSessionsAgentId;
-    remoteSessionId: string;
-  }>;
+  expected: ExpectedNativeSessionIdentity;
 }>): HostedExternalSessionIdentityProof {
   const historyImport = resolveExternalHistoryImportV1FromMetadata(
     params.metadata,
@@ -39,12 +45,13 @@ export function resolveHostedExternalSessionIdentityProof(params: Readonly<{
       params.currentStorageStateWasOmitted
       && params.currentStorageState === undefined
     );
+  const swept = params.currentStorageState === 'machine_only';
+  const metadataAgentId = resolveAgentIdFromSessionMetadata(params.metadata);
   if (
-    !storageProvesHosted
+    (!storageProvesHosted && !swept)
     || historyImport.state === 'valid'
     || params.metadata.machineId !== params.expected.machineId
-    || resolveAgentIdFromSessionMetadata(params.metadata)
-      !== params.expected.agentId
+    || !metadataAgentId || !areSameAgentRoutingIdentity(metadataAgentId, params.expected.agentId)
     || resolveVendorResumeIdFromSessionMetadata(
       params.expected.agentId,
       params.metadata,
@@ -55,19 +62,20 @@ export function resolveHostedExternalSessionIdentityProof(params: Readonly<{
 
   const linked = resolveLinkedExternalSessionMetadataV1(params.metadata, 'stored');
   if (linked.ok) return { state: 'not_matched' };
-  if (linked.error === 'linked_session_not_found') return { state: 'matched' };
-  return { state: 'conflict', error: linked.error };
+  if (linked.error !== 'linked_session_not_found') return { state: 'conflict', error: linked.error };
+  if (!swept) return { state: 'matched' };
+  const exact = deriveLinkFromHostedMetadata(params.metadata, { requireExactSource: true });
+  return {
+    state: exact && params.expected.source && preservesExternalSessionSourceIdentity(exact.source, params.expected.source)
+      ? 'matched' : 'not_matched',
+  };
 }
 
 export function metadataProvesHostedExternalSessionIdentity(params: Readonly<{
   metadata: Readonly<Record<string, unknown>>;
   currentStorageState: ExternalSessionStorageStateV1 | undefined;
   currentStorageStateWasOmitted: boolean;
-  expected: Readonly<{
-    machineId: string;
-    agentId: ExternalSessionsAgentId;
-    remoteSessionId: string;
-  }>;
+  expected: ExpectedNativeSessionIdentity;
 }>): boolean {
   return resolveHostedExternalSessionIdentityProof(params).state === 'matched';
 }

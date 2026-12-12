@@ -28,7 +28,7 @@ function updateRuntimePublicationMetadata(
 export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   session: Pick<ApiSessionClient, 'sessionId' | 'updateMetadata'>;
   sessionState: Pick<SessionStateSyncEngine, 'writeHappierField'>;
-  runtime: Pick<RuntimeTurnOperations, 'readSessionIdentity' | 'subscribeRuntimeIdentityPublication'>;
+  runtime: Pick<RuntimeTurnOperations, 'readSessionIdentity' | 'describeExternalTranscriptSource' | 'subscribeRuntimeIdentityPublication'>;
   providerSessionMetadataKey?: string | null;
   /** Shared-editor runtimes retain runtime-local publications but cannot write owner metadata. */
   publishOwnerMetadata?: boolean;
@@ -38,7 +38,11 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   observeRuntimeEvent: RuntimeTurnMessageHandler;
   waitForProviderSessionIdPublication(providerSessionId: string | null, signal: AbortSignal): Promise<void>;
 }> {
-  let lastPublishedNativeIdentity: string | null = null;
+  let lastPublishedNativeIdentity: Readonly<{
+    providerSessionId: string;
+    nativeSessionLogPath: string | null;
+    nativeExternalTranscriptSource: ReturnType<NonNullable<RuntimeTurnOperations['describeExternalTranscriptSource']>> | undefined;
+  }> | null = null;
   let nativeIdentityPublication: Readonly<{
     providerSessionId: string;
     result: ReturnType<SessionStateSyncEngine['writeHappierField']>;
@@ -89,24 +93,25 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
     if (providerSessionId === null) {
       return;
     }
-    const nativeSessionLogPath = typeof rawNativeSessionLogPath === 'string'
-      ? rawNativeSessionLogPath.trim() || null
+    const previousPath = lastPublishedNativeIdentity?.providerSessionId === providerSessionId
+      ? lastPublishedNativeIdentity.nativeSessionLogPath
       : null;
-    // Dedupe on the matched PAIR, not the id alone. A runtime publishes its id
-    // as soon as it knows it and the path of that session's log only once the
-    // conversation materializes, so an id-keyed dedupe would suppress the very
-    // update that carries the path and the successor Agent would be offered no
-    // log to read.
-    const nativeIdentityKey = `${providerSessionId}\u0000${nativeSessionLogPath ?? ''}`;
-    if (lastPublishedNativeIdentity === nativeIdentityKey) {
-      return;
-    }
+    const nativeSessionLogPath = (typeof rawNativeSessionLogPath === 'string' && rawNativeSessionLogPath.trim()) || previousPath;
+    const nativeExternalTranscriptSource = params.publishOwnerMetadata === false ? undefined
+      : params.runtime.describeExternalTranscriptSource?.({ providerSessionId, nativeSessionLogPath });
+    const nativeIdentityKey = { providerSessionId, nativeSessionLogPath, nativeExternalTranscriptSource };
+    if (isDeepStrictEqual(lastPublishedNativeIdentity, nativeIdentityKey)) return;
     const previousNativeIdentity = lastPublishedNativeIdentity;
     lastPublishedNativeIdentity = nativeIdentityKey;
     const result = params.sessionState.writeHappierField({
       sessionId: params.session.sessionId,
       fieldId: 'identity.providerSessionId',
-      value: { metadataKey, value: providerSessionId, nativeSessionLogPath },
+      value: {
+        metadataKey,
+        value: providerSessionId,
+        nativeSessionLogPath,
+        ...(nativeExternalTranscriptSource === undefined ? {} : { nativeExternalTranscriptSource }),
+      },
       reason: 'reconciliation',
       metadataReason: 'runtime-provider-session-id',
       mirrorToProvider: false,
@@ -122,12 +127,6 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
       }
     });
   };
-
-  try {
-    publishProviderSessionId(params.runtime.readSessionIdentity().sessionId);
-  } catch {
-    // A later runtime event can still publish identity after cold-read failure.
-  }
 
   // The Session lifecycle feeds this observer from its canonical event watch.
   const observeRuntimeEvent: RuntimeTurnMessageHandler = (message) => {
@@ -206,6 +205,12 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
       ), 'runtimeFacets');
     },
   );
+
+  try {
+    publishProviderSessionId(params.runtime.readSessionIdentity().sessionId);
+  } catch {
+    // A later runtime event can still publish identity after cold-read failure.
+  }
 
   // The host hub replays its current capability and facet snapshots synchronously
   // on subscription. Commit those facts together before allowing live updates.

@@ -9,6 +9,19 @@ const context = {
 } as const;
 
 describe('presentTranscriptLoadIssue', () => {
+  it('distinguishes an unrecorded source from a missing transcript and shows the removal date', () => {
+    const unrecorded = presentTranscriptLoadIssue(
+      { kind: 'authority_unavailable', reason: 'native_source_not_recorded' }, context,
+    );
+    const missing = presentTranscriptLoadIssue(
+      { kind: 'authority_unavailable', reason: 'native_transcript_missing' },
+      { ...context, cloudCopyLeftDate: 'January 13, 2027' },
+    );
+    expect(unrecorded.body).not.toEqual(missing.body);
+    expect(missing.body).toContain('January 13, 2027');
+    expect(missing.retryable).toBe(false);
+  });
+
   it('names the Home a Happier transcript read could not reach, and says why once', () => {
     const presented = presentTranscriptLoadIssue(
       { kind: 'read_failed', errorCode: 'network_error' },
@@ -30,6 +43,16 @@ describe('presentTranscriptLoadIssue', () => {
         'NLDW6-3-11-20',
       );
     }
+  });
+
+  it('explains an unsupported Agent session format and offers no retry for it', () => {
+    const presented = presentTranscriptLoadIssue(
+      { kind: 'read_failed', errorCode: 'agent_format_unsupported' },
+      { ...context, agentName: 'Cursor' },
+    );
+    expect(presented.body).toContain('Cursor');
+    expect(presented.body).toContain('Update Happier');
+    expect(presented.retryable).toBe(false);
   });
 
   it('adds no echo of the title when the failure has no specific cause', () => {

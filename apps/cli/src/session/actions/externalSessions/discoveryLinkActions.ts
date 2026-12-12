@@ -14,7 +14,7 @@ import { readStoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
 import { logger } from '@/utils/logger';
 import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExternalSessionsInvocation';
-import { ExternalSessionProviderFailureError } from '@/session/external/providerOps';
+import { ExternalSessionProviderFailureError, isExternalSessionProviderFailureError } from '@/session/external/providerOps';
 import { readMemorySettingsFromDisk } from '@/settings/memorySettings';
 
 import { annotateExternalSessionCandidates } from './candidateAnnotations';
@@ -206,10 +206,20 @@ export async function executeExternalSessionLinkEnsureAction(
         signal?: AbortSignal;
         deadlineAtMs?: number;
         cloudRead?: ExternalSessionCloudReadScope;
+        admittedMachineId?: string;
     }> = {},
 ): Promise<ExternalSessionLinkEnsureResponse> {
     const parsed = ExternalSessionLinkEnsureRequestSchema.safeParse(raw);
     if (!parsed.success) return externalSessionsError('invalid_request') satisfies ExternalSessionLinkEnsureResponse;
+    const { retainedSessionId } = parsed.data;
+    if (retainedSessionId !== undefined
+        && (options.cloudRead || options.admittedMachineId !== parsed.data.machineId)) {
+        return externalSessionsError('invalid_request', 'machine_mismatch');
+    }
+    const retainedCredentials = retainedSessionId === undefined ? null : await readStoredCredentials().catch(() => null);
+    if (retainedSessionId !== undefined && !retainedCredentials) {
+        return externalSessionsError('agent_unavailable', 'not_authenticated');
+    }
     let validatedSource: Awaited<ReturnType<typeof validateExternalMachineSource>>;
     try {
         validatedSource = await validateExternalMachineSource({
@@ -217,6 +227,14 @@ export async function executeExternalSessionLinkEnsureAction(
             source: parsed.data.source,
             env: process.env,
             ...(options.cloudRead ? { cloudRead: options.cloudRead } : {}),
+            ...(retainedSessionId !== undefined && retainedCredentials ? { retainedNative: {
+                sessionId: retainedSessionId,
+                machineId: parsed.data.machineId,
+                remoteSessionId: parsed.data.remoteSessionId,
+                credentials: retainedCredentials,
+                signal: options.signal,
+                deadlineAtMs: options.deadlineAtMs,
+            } } : {}),
         });
     } catch (error) {
         if (parseActionExecuteFailure(error)) throw error;
@@ -232,7 +250,7 @@ export async function executeExternalSessionLinkEnsureAction(
         return externalSessionsError(validatedSource.errorCode ?? 'invalid_request', validatedSource.error) satisfies ExternalSessionLinkEnsureResponse;
     }
 
-    const credentials = options.cloudRead ? options.cloudRead.credentials : await readStoredCredentials().catch(() => null);
+    const credentials = retainedCredentials ?? options.cloudRead?.credentials ?? await readStoredCredentials().catch(() => null);
     if (!credentials) {
         return externalSessionsError('agent_unavailable', 'not_authenticated') satisfies ExternalSessionLinkEnsureResponse;
     }
@@ -242,6 +260,8 @@ export async function executeExternalSessionLinkEnsureAction(
             credentials,
             ...(options.cloudRead ? { accountEncryptionCurrentness: options.cloudRead.accountEncryptionCurrentness } : {}),
             machineId: parsed.data.machineId,
+            retainedSessionId,
+            retainedNativeSession: validatedSource.retainedNativeSession,
             agentId: parsed.data.agentId,
             remoteSessionId: parsed.data.remoteSessionId,
             linkData: parsed.data.linkData,
@@ -283,6 +303,10 @@ export async function executeExternalSessionLinkEnsureAction(
         return { ok: true, sessionId: res.sessionId, created: res.created } satisfies ExternalSessionLinkEnsureResponse;
     } catch (error) {
         if (parseActionExecuteFailure(error)) throw error;
+        if (parsed.data.retainedSessionId !== undefined && isExternalSessionProviderFailureError(error)
+            && error.code === 'candidate_not_found') {
+            return externalSessionsError('invalid_request', 'native_transcript_missing');
+        }
         const corridorFailure = mapExternalSessionCorridorFailureToExternalSessionsError(error);
         if (corridorFailure) return corridorFailure satisfies ExternalSessionLinkEnsureResponse;
         return internalErrorResponse(

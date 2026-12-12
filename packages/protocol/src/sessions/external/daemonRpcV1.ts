@@ -295,6 +295,7 @@ export type ExternalSessionSourceDatesV1 = z.infer<typeof ExternalSessionSourceD
 
 const ExternalSessionLinkEnsureCanonicalRequestSchema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.minLength(1)),
+  retainedSessionId: z.optional(z.string().check(z.minLength(1))),
   agentId: ExternalSessionsAgentIdSchema,
   remoteSessionId: NonBlankOpaqueIdentifierSchema.check(z.maxLength(2000)),
   titleHint: z.optional(z.string().check(z.minLength(1), z.maxLength(10_000))),
@@ -657,6 +658,7 @@ const ExternalSessionTranscriptPageCanonicalRequestSchema = lazyZodSchema(() => 
   agentId: ExternalSessionsAgentIdSchema,
   remoteSessionId: NonBlankOpaqueIdentifierSchema.check(z.maxLength(2000)),
   source: ExternalSessionsSourceSchema,
+  retainedSessionId: z.optional(NonBlankOpaqueIdentifierSchema),
   /** Selected preview item; safely ignorable and never a completeness claim. */
   sourceItemId: z.optional(ExternalSessionTranscriptItemIdV1Schema),
   direction: z.enum(['older', 'newer']),

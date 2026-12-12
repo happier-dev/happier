@@ -9,6 +9,7 @@ import type { ExternalSessionTranscriptPageResponse, ExternalSessionTranscriptRe
 import { validateExternalMachineSource } from '@/api/session/external/security/validateExternalMachineSource';
 import { collectTransientSessionMediaReadFiles } from '@/session/media/referencedPaths';
 import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExternalSessionsInvocation';
+import { readStoredCredentials } from '@/persistence';
 
 import type { ExternalSessionActionContext } from './externalSessionActionContext';
 import {
@@ -46,20 +47,40 @@ function logReadAfterDiscontinuity(result: ExternalSessionTranscriptReadAfter, c
 
 export async function executeExternalSessionTranscriptPageAction(
     raw: unknown,
-    context?: Pick<ExternalSessionActionContext, 'transientMediaReadAllowance'> & Readonly<{ cloudRead?: ExternalSessionCloudReadScope }>,
+    context?: Pick<ExternalSessionActionContext, 'transientMediaReadAllowance'> & Readonly<{
+        cloudRead?: ExternalSessionCloudReadScope;
+        admittedMachineId?: string;
+        signal?: AbortSignal;
+        deadlineAtMs?: number;
+    }>,
 ): Promise<ExternalSessionTranscriptPageResponse> {
     const parsed = ExternalSessionTranscriptPageRequestSchema.safeParse(raw);
     if (!parsed.success) {
         logExternalSessionTranscriptPageFailure('external_sessions_transcript_request_invalid');
         return externalSessionsError('invalid_request') satisfies ExternalSessionTranscriptPageResponse;
     }
+    const { retainedSessionId } = parsed.data;
+    if (retainedSessionId !== undefined && (context?.cloudRead || context?.admittedMachineId !== parsed.data.machineId)) {
+        return externalSessionsError('invalid_request', 'machine_mismatch');
+    }
     let validatedSource: Awaited<ReturnType<typeof validateExternalMachineSource>>;
     try {
+        const credentials = retainedSessionId === undefined ? null : await readStoredCredentials().catch(() => null);
+        if (retainedSessionId !== undefined && !credentials) return externalSessionsError('agent_unavailable', 'not_authenticated');
         validatedSource = await validateExternalMachineSource({
             agentId: parsed.data.agentId,
             source: parsed.data.source,
             env: process.env,
             ...(context?.cloudRead ? { cloudRead: context.cloudRead } : {}),
+            ...(retainedSessionId !== undefined && credentials ? { retainedNative: {
+                sessionId: retainedSessionId,
+                machineId: parsed.data.machineId,
+                remoteSessionId: parsed.data.remoteSessionId,
+                credentials,
+                requireLinked: true,
+                signal: context?.signal,
+                deadlineAtMs: context?.deadlineAtMs,
+            } } : {}),
         });
         if (validatedSource.ok && context?.cloudRead) {
             await requireRequesterLinkedExternalSession(context.cloudRead, parsed.data, validatedSource);
@@ -100,6 +121,8 @@ export async function executeExternalSessionTranscriptPageAction(
             cursor,
             maxBytes,
             maxItems,
+            ...(context?.signal ? { signal: context.signal } : {}),
+            ...(context?.deadlineAtMs === undefined ? {} : { deadlineAtMs: context.deadlineAtMs }),
         });
         if (res.truncated) logExternalSessionSourceDiscontinuity(res.diagnostics);
         else logExternalSessionUnsupportedTranscriptRecord(res.diagnostics);

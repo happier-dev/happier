@@ -29,6 +29,8 @@ export function readExternalSessionTranscriptStorageState(
 
 export type ExternalSessionTranscriptUnavailableReason =
     | 'machine_offline'
+    | 'native_source_not_recorded'
+    | 'native_transcript_missing'
     | 'initial_partial_not_permitted'
     | 'invalid_publication'
     | 'legacy_external_unknown'
@@ -75,6 +77,7 @@ export type ExternalSessionTranscriptAuthorityState = Readonly<{
 
 export type ExternalSessionTranscriptAuthorityInput = Readonly<{
     linked: boolean;
+    ownerMetadataAvailable?: boolean;
     /** `null` means reachability is not yet known and keeps the live read authoritative. */
     agentReachable: boolean | null;
     liveSourceKey: string | null;
@@ -299,6 +302,9 @@ function resolveAuthority(
     }
     if (input.currentStorageState === 'legacy_external_unknown') {
         return { kind: 'unavailable', reason: 'legacy_external_unknown' };
+    }
+    if (!input.linked && input.currentStorageState === 'machine_only' && input.ownerMetadataAvailable === true) {
+        return { kind: 'unavailable', reason: 'native_source_not_recorded' };
     }
     // Recipients have the Home's publication fields without the owner's machine link.
     if (!input.linked && (

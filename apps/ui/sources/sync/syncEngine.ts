@@ -57,6 +57,7 @@ import { shouldInferSessionLifecycleFromTranscript } from './engine/sessions/tas
 import Constants from 'expo-constants';
 import { t } from '@/text';
 import {
+    deriveLinkFromHostedMetadata,
     readExternalSessionOperationState,
 } from '@happier-dev/agents';
 import {
@@ -574,6 +575,7 @@ import { sessionRpcWithServerAccountScope } from '@/sync/runtime/orchestration/s
 import type { ExactSessionMachineTargetIdentity } from '@/sync/ops/sessionMachineTarget';
 import {
     externalSessionTranscriptReadAfterRequiresResyncV1,
+    machineExternalSessionLinkEnsure,
     machineExternalSessionTranscriptPage,
     machineExternalSessionTranscriptReadAfter,
     machineExternalSessionTranscriptRefreshReadAfter,
@@ -12218,6 +12220,8 @@ class Sync {
             : 'unknown';
         return resolveExternalSessionTranscriptAuthority({
             linked: externalSessionLink !== null,
+            ownerMetadataAvailable: !externalSessionLink && session.currentStorageState === 'machine_only'
+                && readSessionOwnerMetadataView(session) !== null,
             // Unknown presence keeps the live read path, whose RPC returns the typed availability outcome.
             agentReachable: machineReachability === 'unknown' ? null : machineReachability === 'reachable',
             liveSourceKey: externalSessionLink
@@ -12377,9 +12381,45 @@ class Sync {
                 if (!session || !areServerProfileIdentifiersEquivalent(session.serverId, sessionServerId)) return;
             }
         }
-        const externalSessionLink = readExternalSessionLink(
-            session ? readSessionOwnerMetadataView(session) : null,
-        );
+        let externalSessionLink = readExternalSessionLinkFromSession(session);
+        if (!externalSessionLink && session.currentStorageState === 'machine_only') {
+            const exact = deriveLinkFromHostedMetadata(readSessionOwnerMetadataView(session), { requireExactSource: true });
+            if (exact) {
+                const proposed = this.resolveTranscriptAuthority(session, exact);
+                if (proposed.kind === 'unavailable' && proposed.reason === 'machine_offline') {
+                    storage.getState().setSessionTranscriptLoadIssue(sessionId, { kind: 'authority_unavailable', reason: proposed.reason });
+                    return;
+                }
+                const serverId = this.getExternalSessionServerScope(sessionId);
+                if (!resolveSessionLiveConsumption(sessionId, serverId).isFullContentConsumer) return;
+                const admitted = await this.withSessionRequestLifetime(read.signal, signal => machineExternalSessionLinkEnsure({
+                    retainedSessionId: sessionId,
+                    machineId: exact.machineId,
+                    agentId: exact.agentId,
+                    remoteSessionId: exact.remoteSessionId,
+                    source: exact.source,
+                }, { serverId, signal }));
+                if (!read.pageOptions.isCurrent()) return;
+                if (!admitted.ok) {
+                    const issue = admitted.error === 'native_transcript_missing'
+                        ? { kind: 'authority_unavailable', reason: 'native_transcript_missing' } as const
+                        : { kind: 'read_failed', errorCode: admitted.errorCode } as const;
+                    storage.getState().setSessionTranscriptLoadIssue(sessionId, issue);
+                    return;
+                }
+                if (admitted.created || admitted.sessionId !== sessionId) {
+                    storage.getState().setSessionTranscriptLoadIssue(sessionId, { kind: 'read_failed', errorCode: 'invalid_response' });
+                    return;
+                }
+                await this.ensureSessionVisibleForMessageRoute(sessionId, {
+                    forceRefresh: true, hydrateMessages: false, serverId, signal: read.signal,
+                });
+                if (!read.pageOptions.isCurrent()) return;
+                session = storage.getState().sessions[sessionId] ?? null;
+                if (!session) return;
+                externalSessionLink = readExternalSessionLinkFromSession(session);
+            }
+        }
         if (!externalSessionLink && this.hasFetchedSessionsSnapshotForActiveServer && !read.isSessionKnown(sessionId)) {
             // Do not fetch messages when we cannot resolve the session to either the active server
             // or a locally known owner server. This avoids cross-server message fetches. A
@@ -12883,6 +12923,9 @@ class Sync {
           const serverScopeIsCurrent = this.createServerScopeGuard();
           const initialSession = storage.getState().sessions[sessionId] ?? null;
           if (!initialSession) return false;
+          const retainedSessionId = initialSession.currentStorageState === 'machine_only'
+              && deriveLinkFromHostedMetadata(readSessionOwnerMetadataView(initialSession), { requireExactSource: true })
+              ? sessionId : undefined;
           const expectedAuthorityKey = externalSessionTranscriptAuthorityKey(
               this.resolveTranscriptAuthority(initialSession, externalSessionLink),
           );
@@ -12928,6 +12971,7 @@ class Sync {
                       remoteSessionId: externalSessionLink.remoteSessionId,
                       source: externalSessionLink.source,
                       direction: 'older',
+                      ...(retainedSessionId ? { retainedSessionId } : {}),
                   }, { serverId: this.getExternalSessionServerScope(sessionId), linkedSessionId: sessionId, signal }));
                   if (!page.ok) {
                       if (shouldContinue()) {
@@ -13337,6 +13381,9 @@ class Sync {
                           source: externalSessionLink.source,
                           direction: 'older',
                           cursor,
+                          ...(session?.currentStorageState === 'machine_only'
+                              && deriveLinkFromHostedMetadata(readSessionOwnerMetadataView(session), { requireExactSource: true })
+                              ? { retainedSessionId: params.sessionId } : {}),
                           ...(requestedLimit !== null ? { maxItems: requestedLimit } : {}),
                       }, { serverId: this.getExternalSessionServerScope(params.sessionId), linkedSessionId: params.sessionId, signal }));
                       if (!shouldContinue()) {

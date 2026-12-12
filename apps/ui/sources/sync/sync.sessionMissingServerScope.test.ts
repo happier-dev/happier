@@ -75,6 +75,7 @@ const createEncryptionFromAuthCredentialsMock = vi.hoisted(() => vi.fn());
 // so cases that never open content through it still receive a real owner rather than an empty object.
 const createUnusedScopedEncryption = () => Encryption.create(new Uint8Array(32).fill(5));
 const machineExternalSessionTranscriptPageMock = vi.hoisted(() => vi.fn());
+const machineExternalSessionLinkEnsureMock = vi.hoisted(() => vi.fn());
 const machineExternalSessionTranscriptReadAfterMock = vi.hoisted(() => vi.fn());
 const machineExternalSessionTranscriptRefreshReadAfterMock = vi.hoisted(() => vi.fn());
 const resolvePreferredServerIdForSessionIdMock = vi.hoisted(() => vi.fn());
@@ -95,6 +96,7 @@ const appliedRuntimeAvailableOverride = vi.hoisted(() => ({ current: true }));
 vi.mock('@/sync/ops/machineExternalSessions', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/sync/ops/machineExternalSessions')>(),
     machineExternalSessionTranscriptPage: machineExternalSessionTranscriptPageMock,
+    machineExternalSessionLinkEnsure: machineExternalSessionLinkEnsureMock,
     machineExternalSessionTranscriptReadAfter: machineExternalSessionTranscriptReadAfterMock,
     machineExternalSessionTranscriptRefreshReadAfter: machineExternalSessionTranscriptRefreshReadAfterMock,
 }));
@@ -2800,6 +2802,44 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         machineExternalSessionTranscriptPageMock.mockResolvedValueOnce({ ok: true, items: [], nextCursor: null, hasMore: false, truncated: false });
         await sync.loadOlderMessages(sessionId);
         expect(machineExternalSessionTranscriptPageMock).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'original-older' }), expect.anything());
+    });
+
+    it('opens the exact source on the retained Session only after mounting its transcript', async () => {
+        const { deriveLinkFromHostedMetadata } = await import('@happier-dev/agents');
+        const { readSessionOwnerMetadataView } = await import('@/sync/domains/session/readSessionOwnerMetadataView');
+        const { resolveSessionLiveConsumption } = await import('@/sync/runtime/sessionLiveConsumption');
+        const sessionId = 'retained-native-source';
+        const serverId = getActiveServerSnapshot().serverId;
+        const session = createExternalSession(sessionId);
+        const { externalSessionV1: linked, ...metadata } = session.metadata!;
+        if (!linked) throw new Error('Expected the native source fixture');
+        const { machineId, remoteSessionId, source } = linked;
+        storage.getState().applySessions([{ ...session, serverId, metadata: {
+            ...metadata, flavor: 'codex', codexSessionId: remoteSessionId,
+            runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: {},
+                nativeExternalTranscriptSource: { machineId, remoteSessionId, source } },
+        } }]);
+        storage.getState().applyMachines([createMachine(machineId)], false);
+        expect(deriveLinkFromHostedMetadata(readSessionOwnerMetadataView(storage.getState().sessions[sessionId]!), { requireExactSource: true }))
+            .toMatchObject({ machineId, remoteSessionId, source });
+        machineExternalSessionLinkEnsureMock.mockReset();
+        resolvePreferredServerIdForSessionIdMock.mockReturnValue(serverId);
+        machineExternalSessionLinkEnsureMock.mockResolvedValue({ ok: false, errorCode: 'invalid_request', error: 'native_transcript_missing' });
+        const { sync } = await import('./sync');
+        const internals = sync as unknown as { fetchMessages: (id: string) => Promise<void>;
+            activeServerSessionIds: Set<string>; hasFetchedSessionsSnapshotForActiveServer: boolean };
+        internals.activeServerSessionIds = new Set([sessionId]);
+        internals.hasFetchedSessionsSnapshotForActiveServer = true;
+        await internals.fetchMessages(sessionId);
+        expect(machineExternalSessionLinkEnsureMock).not.toHaveBeenCalled();
+        markSessionSurfaceVisible(sessionId, serverId);
+        expect(resolveSessionLiveConsumption(sessionId, serverId).isFullContentConsumer).toBe(true);
+        await internals.fetchMessages(sessionId);
+        expect(machineExternalSessionLinkEnsureMock).toHaveBeenCalledWith({
+            retainedSessionId: sessionId, machineId, agentId: 'codex', remoteSessionId, source,
+        }, expect.objectContaining({ serverId }));
+        expect(storage.getState().sessionTranscriptLoadIssues[sessionId])
+            .toEqual({ kind: 'authority_unavailable', reason: 'native_transcript_missing' });
     });
 
     it('resumes only external transcripts with a current live-content consumer', async () => {

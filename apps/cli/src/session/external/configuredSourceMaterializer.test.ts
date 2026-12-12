@@ -15,6 +15,10 @@ import {
   type PluginAgentContributionV2,
 } from '@happier-dev/protocol';
 import type { AgentExternalSessionsContribution } from '@happier-dev/plugin-sdk/sessions/external';
+import { deriveLinkFromHostedMetadata } from '@happier-dev/agents';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { applyRuntimeDescriptorSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { QualifiedConnectedAccountPurposeBindingV1Schema } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import type { AgentRuntimeHandoffSurface, AgentSessionHostServices, AgentSessionRuntime, AgentSessionRuntimeContext, AgentTranscriptFileFollowHandle } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createPluginTranscriptFileFollowService } from '@/plugins/runtime/context/transcripts/fileFollow';
@@ -59,8 +63,12 @@ import { applyConnectedServiceStateSharingDescriptor } from '@/daemon/connectedS
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExternalSessionSourceSurface } from '@/session/actions/externalSessions/providerOpsResolution';
+import { validateExternalMachineSource } from '@/api/session/external/security/validateExternalMachineSource';
 import { loadLinkedExternalSessionFromRaw } from '@/api/session/external/takeover/loadLinkedExternalSession';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { ensureExternalSessionLink } from '@/api/session/external/linking/ensureExternalSessionLink';
+import axios from '@/api/client/credentialAxios';
+import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createCliRuntimeSessionStateBridge } from '@/agent/runtime/state/bridge';
 import { subscribeSessionRuntimePublicationToMetadata } from '@/agent/runtime/identity/metadata/subscription';
@@ -1442,8 +1450,18 @@ describe('configured external-session source materializer', () => {
     const operations = sdk.createClaudeAgentSdkTurnOperations({ ctx, directory: cwd, launchEnv: { CLAUDE_CONFIG_DIR: configDir },
       happierSessionId: 'claude-activity', permissionMode: 'default', enableSessionWorkState: true, enableSessionResumability: resumability });
     // Only host registration is substituted; native operations, source correlation and Activity publication remain real.
-    const context = { session: { services: { activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) } } } } as unknown as AgentSessionRuntimeContext;
-    runtime = native.createClaudeNativeSessionRuntimeFromOperations(operations, { kind: 'create', sessionId: 'claude-activity', cwd }, context);
+    const context = {
+      services: { exec: exec.service },
+      session: { services: { activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) } } },
+    } as unknown as AgentSessionRuntimeContext;
+    runtime = native.createClaudeNativeSessionRuntimeFromOperations(operations, {
+      kind: 'create',
+      sessionId: 'claude-activity',
+      cwd,
+      runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: { backendMode: 'agentSdk' } },
+      launchEnvironment: { values: { CLAUDE_CONFIG_DIR: configDir }, unset: [] },
+    }, context);
+    hostedMetadata = createTestMetadata(applyRuntimeDescriptorSessionMetadata(hostedMetadata, runtime.runtimeDescriptorV1 ?? null));
     const hostOperations = createNativeAgentSessionOperations(runtime, 'claude-activity',
       undefined, undefined, undefined, undefined, undefined, {
         context, cwd, connectedAccounts: [],
@@ -1521,6 +1539,110 @@ describe('configured external-session source materializer', () => {
         num_turns: 1, total_cost_usd: 0, duration_ms: 10, duration_api_ms: 8 });
       await operations.waitForProviderTurnCompletion();
       await vi.waitFor(async () => expect(await consumer.readLiveWork()).toMatchObject({ session: 'settled', input: 'settled' }));
+      if (sharedState && timing === 'existing' && longCwd) {
+        const duplicate = join(nativeConfigDir, 'projects', '-unrelated-project');
+        await mkdir(duplicate, { recursive: true });
+        await writeFile(join(duplicate, `${remoteSessionId}.jsonl`),
+          JSON.stringify({ type: 'user', uuid: 'unrelated', timestamp: new Date().toISOString(), message: { content: 'unrelated' } }) + '\n');
+
+        const credentials = { token: 'hosted-test-account', encryption: null };
+        const packed = buildSessionMetadataEnvelopeFields({
+          credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+          writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+          metadata: hostedMetadata, agentState: {},
+        });
+        let retained = {
+          ...createSessionNotificationContextFixture('claude-activity'),
+          encryptionMode: 'plain' as const, currentStorageState: 'machine_only' as const,
+          metadataLayoutVersion: 1, metadata: packed.sharedMetadata.ciphertext,
+          ownerMetadata: packed.ownerMetadata, agentState: packed.agentState,
+        };
+        const exact = deriveLinkFromHostedMetadata(hostedMetadata);
+        expect(exact).toMatchObject({
+          machineId: 'machine-1', agentId: 'claude', remoteSessionId,
+          source: { configDir, projectId: nativeProjectId },
+        });
+        if (!exact) throw new Error('Current native metadata lacks an exact External source');
+        const definition = readManifestAgentContribution(CLAUDE_PLUGIN_MANIFEST, 'claude');
+        const deps = {
+          resolveExternalSessionProviderOps: async () => ops,
+          resolveCurrentAgent: async () => ({ identity: { pluginId: CLAUDE_PLUGIN_MANIFEST.id, localId: 'claude' },
+            sourceKinds: ['claudeConfig'] }),
+          resolveSourceKeyOwner: (
+            agentId: Parameters<typeof createExternalSessionSourceKeyOwnerFromAgentProjection>[1],
+            source: Parameters<typeof createExternalSessionSourceKeyOwnerFromAgentProjection>[2],
+          ) => Promise.resolve(createExternalSessionSourceKeyOwnerFromAgentProjection({
+            agents: [{ id: 'claude', richDefinition: { provenance: 'first_party', definition } }],
+          }, agentId, source)),
+        };
+        const read = vi.spyOn(axios, 'get').mockImplementation(async url => {
+          expect(String(url)).toContain('/v2/sessions/claude-activity');
+          return { status: 200, data: { session: retained } };
+        });
+        const write = vi.spyOn(axios, 'patch').mockImplementation(async (url, body) => {
+          expect(new URL(String(url)).pathname).toBe('/v2/sessions/claude-activity');
+          const patch = SessionMetadataTuplePatchV1Schema.parse(body);
+          if (patch.mode !== 'owner') throw new Error('Expected owner metadata update');
+          retained = { ...retained, metadataVersion: retained.metadataVersion + 1,
+            metadata: patch.sharedMetadata.ciphertext, ownerMetadata: patch.ownerMetadata,
+            agentState: patch.agentState.ciphertext };
+          return { status: 200, data: { success: true, metadataLayoutVersion: 1,
+            sharedMetadata: { version: retained.metadataVersion }, agentState: { version: retained.agentStateVersion } } };
+        });
+        try {
+          const admission = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
+          try {
+            const input = { agentId: exact.agentId, source: exact.source, env: {} };
+            await expect(validateExternalMachineSource(input)).rejects.toMatchObject({ code: 'source_invalid' });
+            const retainedNative = {
+              credentials, sessionId: retained.id, machineId: exact.machineId, remoteSessionId,
+              accountEncryptionCurrentness: { mode: 'plain' as const, version: 1, updatedAt: 1,
+                signingKeyFingerprint: null, contentKeyFingerprint: null,
+                recipientEnvelopeReadiness: { status: 'unavailable' as const, reason: 'plain_account' as const } },
+            };
+            const validated = await validateExternalMachineSource({ ...input, retainedNative });
+            expect(validated).toMatchObject({ ok: true, source: exact.source });
+            if (!validated.ok) throw new Error(validated.error);
+            await expect(validateExternalMachineSource({ ...input, retainedNative: { ...retainedNative, machineId: 'other-machine' } }))
+              .resolves.toMatchObject({ ok: false, error: 'linked_session_identity_mismatch' });
+            await expect(validateExternalMachineSource({ ...input, source: { ...exact.source, projectId: '-unrelated-project' }, retainedNative }))
+              .resolves.toMatchObject({ ok: false, error: 'linked_session_identity_mismatch' });
+            await expect(validateExternalMachineSource({ ...input, retainedNative: { ...retainedNative, requireLinked: true } }))
+              .resolves.toMatchObject({ ok: false, error: 'linked_session_identity_mismatch' });
+            await expect(ensureExternalSessionLink({
+              ...exact, retainedSessionId: retained.id, credentials, source: validated.source,
+              retainedNativeSession: validated.retainedNativeSession,
+            }, deps)).resolves.toMatchObject({ sessionId: retained.id, created: false });
+            await expect(validateExternalMachineSource({ ...input, retainedNative: { ...retainedNative, requireLinked: true } }))
+              .resolves.toMatchObject({ ok: true, source: exact.source });
+            expect(write).toHaveBeenCalledOnce();
+          } finally {
+            await admission.dispose();
+          }
+        } finally {
+          read.mockRestore();
+          write.mockRestore();
+        }
+        const loaded = await loadLinkedExternalSessionFromRaw({
+          credentials, accountEncryptionMode: 'plain',
+          rawSession: retained, machineId: 'machine-1', expectedIdentity: exact,
+        }, { resolveExternalSessionProviderOps: deps.resolveExternalSessionProviderOps,
+          resolveExternalSessionSourceKeyOwner: deps.resolveSourceKeyOwner });
+        expect(loaded).toMatchObject({ ok: true, session: { rawSession: { id: retained.id } } });
+        if (!loaded.ok) throw new Error(loaded.error);
+        const page = await ops.pageTranscript!({
+          source: loaded.session.source, remoteSessionId: loaded.session.remoteSessionId,
+          direction: 'older', projection: 'terminal', maxItems: 200, maxBytes: 524_288,
+        });
+        expect(page.items.flatMap(item => item.localId ? [item.localId] : [])).toEqual([
+          'claude-jsonl:main:user:history',
+          'claude-jsonl:main:user:accepted-work',
+        ]);
+        await rm(transcriptPath);
+        await expect(ops.resolveLinkIdentity!({ source: loaded.session.source, remoteSessionId, runtimeDescriptor: null }))
+          .rejects.toMatchObject({ code: 'candidate_not_found' });
+      }
     } finally {
       unsubscribeIdentity(); unsubscribe(); await hostOperations.resetOrDisposeRuntime(); await follow.releaseActiveBindings(); activity.dispose();
       for (const handle of fileHandles) await handle.close();

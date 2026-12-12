@@ -20,10 +20,18 @@ export async function resolveExternalSessionLinkIdentityFromSurface(
     runtimeDescriptor?: RuntimeDescriptorV1 | null;
     metadata?: Record<string, unknown>;
     signal?: AbortSignal;
+    requireNativeProof?: boolean;
   }>,
   surface: ExternalSessionExecutionSurface | null,
 ): Promise<ExternalSessionLinkIdentity> {
   if (!surface?.resolveLinkIdentity) {
+    if (params.requireNativeProof) {
+      throw new ExternalSessionProviderFailureError({
+        code: 'agent_unavailable',
+        message: 'The Agent cannot resolve this native transcript source',
+        operation: 'resolveLinkIdentity',
+      });
+    }
     return {
       remoteSessionId: params.remoteSessionId,
       source: params.source,

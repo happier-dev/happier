@@ -291,6 +291,7 @@ export function createExternalSessionRpcActionExecutor(
     ExternalSessionExternalLinkedTakeoverPhaseRunner | null,
   takeoverAdmission: ExternalSessionTakeoverAdmissionActionExecutor | null,
   sessionHooks: PluginSessionHookManagementActionExecutor | null,
+  machineId?: string,
 ): RpcActionExecutor {
   const readTakeoverOperation = async (input: unknown, admission?: ExternalSessionOperationAccountAdmission) => {
     if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
@@ -345,13 +346,19 @@ export function createExternalSessionRpcActionExecutor(
           ok: true,
           result: await (await import('@/session/actions/externalSessions')).executeExternalSessionLinkEnsureAction(
             input,
-            { ...(executionContext?.signal ? { signal: executionContext.signal } : {}), ...(cloudRead ? { cloudRead } : {}) },
+            { admittedMachineId: machineId,
+              ...(executionContext?.signal ? { signal: executionContext.signal } : {}),
+              ...(executionContext?.deadlineAtMs === undefined ? {} : { deadlineAtMs: executionContext.deadlineAtMs }),
+              ...(cloudRead ? { cloudRead } : {}) },
           ),
         };
       case 'sessions.external.status.get':
         return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionStatusGetAction(input, context) };
       case 'sessions.external.transcript.page':
-        return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionTranscriptPageAction(input, cloudRead ? { ...context, cloudRead } : context) };
+        return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionTranscriptPageAction(input, {
+          ...context, admittedMachineId: machineId, signal: executionContext?.signal,
+          deadlineAtMs: executionContext?.deadlineAtMs, ...(cloudRead ? { cloudRead } : {}),
+        }) };
       case 'sessions.external.transcript.readAfter':
         return { ok: true, result: await (await import('@/session/actions/externalSessions')).executeExternalSessionTranscriptReadAfterAction(input, cloudRead ? { ...context, cloudRead } : context) };
       case 'sessions.external.takeover':
@@ -1123,6 +1130,7 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
       externalLinkedTakeoverPhaseRunner,
       takeoverAdmissionActionExecutor,
       sessionHookActionExecutor,
+      params.machineId,
     );
   const publicationFenceAwareActionExecutor: RpcActionExecutor = {
     execute: async (actionId, input, context) => {

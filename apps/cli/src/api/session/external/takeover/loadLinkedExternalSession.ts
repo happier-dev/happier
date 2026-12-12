@@ -3,6 +3,9 @@ import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessi
 import type { RuntimeDescriptorV1, ExternalSessionsAgentId, ExternalSessionsSource, PluginAgentExternalSessionLinkData, PluginAgentExternalLinkedTakeoverWriterSafetyV1 } from '@happier-dev/protocol';
 import { PluginAgentExternalSessionLinkDataSchema } from '@happier-dev/protocol/plugins/contributions/agentExternalSessions';
 import { applyRuntimeDescriptorSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { deriveLinkFromHostedMetadata } from '@happier-dev/agents';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
+import { isDeepStrictEqual } from 'node:util';
 
 import type { StoredCredentials } from '@/persistence';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
@@ -24,6 +27,7 @@ import {
 } from '@/session/external/resolveExternalSessionSourceKeyOwner';
 import type { ExternalSessionExecutionSurface } from '@/session/external/providerOps';
 import type { ExternalSessionSourceKeyOwner } from '@/plugins/projection/registry/externalSessionSources';
+import { preservesExternalSessionSourceIdentity } from '@/session/external/sourceIdentity';
 
 type LoadLinkedExternalSessionDeps = Readonly<{
   resolveExternalSessionProviderOps?: (
@@ -32,7 +36,7 @@ type LoadLinkedExternalSessionDeps = Readonly<{
   resolveExternalSessionSourceKeyOwner?: (
     agentId: ExternalSessionsAgentId,
     source: ExternalSessionsSource,
-  ) => Promise<ExternalSessionSourceKeyOwner | null>;
+  ) => Promise<Pick<ExternalSessionSourceKeyOwner, 'sourceKey' | 'resolveSourceKey'> | null>;
   admitPersistedSourceBeforeCanonicalization?: (input: Readonly<{
     agentId: ExternalSessionsAgentId;
     machineId: string;
@@ -294,6 +298,7 @@ export function readPersistedLinkedExternalSessionFromRaw(params: Readonly<{
 async function fetchSessionRecordWithEncryptionMode(params: Readonly<{
   credentials: StoredCredentials;
   sessionId: string;
+  accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
   signal?: AbortSignal;
   deadlineAtMs?: number;
 }>): Promise<
@@ -301,6 +306,7 @@ async function fetchSessionRecordWithEncryptionMode(params: Readonly<{
       ok: true;
       rawSession: RawSessionRecord;
       accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
+      accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
     }>
   | Readonly<{ ok: false; errorCode: 'invalid_request' | 'agent_unavailable'; error: string }>
 > {
@@ -317,7 +323,7 @@ async function fetchSessionRecordWithEncryptionMode(params: Readonly<{
           ? {}
           : { deadlineAtMs: params.deadlineAtMs }),
       }),
-      readAccountEncryptionCurrentnessForRead({
+      params.accountEncryptionCurrentness ?? readAccountEncryptionCurrentnessForRead({
         credentials: params.credentials, token: params.credentials.token,
         ...(params.signal ? { signal: params.signal } : {}),
       }),
@@ -340,7 +346,51 @@ async function fetchSessionRecordWithEncryptionMode(params: Readonly<{
     ok: true,
     rawSession,
     accountEncryptionMode: accountEncryptionCurrentness.mode,
+    accountEncryptionCurrentness,
   };
+}
+
+export type RetainedNativeExternalSession = Readonly<{
+  rawSession: RawSessionRecord;
+  accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
+  inspected: Extract<ReturnType<typeof inspectPersistedLinkedExternalSessionFromRaw>, { ok: true }>;
+  source: ExternalSessionsSource;
+}>;
+
+/** Use the owner-private record before a provider can see a retained source. */
+export async function readRetainedNativeExternalSession(params: Readonly<{
+  credentials: StoredCredentials;
+  sessionId: string;
+  expectedIdentity: ExpectedCurrentExternalSessionLinkIdentity;
+  accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
+  signal?: AbortSignal;
+  deadlineAtMs?: number;
+  requireLinked?: boolean;
+}>): Promise<Readonly<{ ok: true; session: RetainedNativeExternalSession }> | Exclude<PersistedLinkedExternalSessionReadResult, { ok: true }>> {
+  const fetched = await fetchSessionRecordWithEncryptionMode(params);
+  if (!fetched.ok) return fetched;
+  const inspected = inspectPersistedLinkedExternalSessionFromRaw({ ...fetched, credentials: params.credentials });
+  if (!inspected.ok) return inspected;
+  const { direct, metadata } = inspected;
+  const exact = deriveLinkFromHostedMetadata(metadata, { requireExactSource: true });
+  const expected = params.expectedIdentity;
+  if (fetched.rawSession.currentStorageState !== 'machine_only' || !exact
+      || exact.machineId !== expected.machineId || !areSameAgentRoutingIdentity(exact.agentId, expected.agentId)
+      || exact.remoteSessionId !== expected.remoteSessionId) {
+    return { ok: false, errorCode: 'invalid_request', error: 'linked_session_identity_mismatch' };
+  }
+  const linked = direct?.linkedAtMs === undefined ? null : direct;
+  if (linked && (linked.machineId !== exact.machineId || !areSameAgentRoutingIdentity(linked.agentId, exact.agentId)
+      || linked.remoteSessionId !== exact.remoteSessionId || !preservesExternalSessionSourceIdentity(exact.source, linked.source))) {
+    return { ok: false, errorCode: 'invalid_request', error: 'linked_session_identity_mismatch' };
+  }
+  const source = linked?.source ?? exact.source;
+  const requestedMatches = isDeepStrictEqual(expected.source, source)
+    || (!params.requireLinked && isDeepStrictEqual(expected.source, exact.source));
+  if ((params.requireLinked && !linked) || !requestedMatches) {
+    return { ok: false, errorCode: 'invalid_request', error: 'linked_session_identity_mismatch' };
+  }
+  return { ok: true, session: { ...fetched, inspected, source } };
 }
 
 /**
@@ -416,6 +466,7 @@ export async function loadPersistedLinkedExternalSession(params: Readonly<{
 export async function loadLinkedExternalSession(params: Readonly<{
   credentials: StoredCredentials;
   sessionId: string;
+  accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
   machineId?: string;
   expectedIdentity?: ExpectedCurrentExternalSessionLinkIdentity;
   signal?: AbortSignal;
@@ -431,6 +482,7 @@ export async function loadLinkedExternalSession(params: Readonly<{
     credentials: params.credentials,
     rawSession: fetched.rawSession,
     accountEncryptionMode: fetched.accountEncryptionMode,
+    ...(params.signal ? { signal: params.signal } : {}),
     ...(params.machineId ? { machineId: params.machineId } : {}),
     ...(params.expectedIdentity
       ? { expectedIdentity: params.expectedIdentity }
@@ -444,13 +496,17 @@ export async function loadLinkedExternalSessionFromRaw(params: Readonly<{
   accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
   machineId?: string;
   expectedIdentity?: ExpectedCurrentExternalSessionLinkIdentity;
+  signal?: AbortSignal;
   persistedSession?: PersistedLinkedExternalSession;
+  retainedNativeSession?: RetainedNativeExternalSession;
 }>, deps: LoadLinkedExternalSessionDeps = {}): Promise<
   | Readonly<{ ok: true; session: LoadedLinkedExternalSession }>
   | Readonly<{ ok: false; errorCode: 'invalid_request' | 'agent_unavailable'; error: string }>
 > {
   const rawSession = params.rawSession;
-  const inspected = params.persistedSession && params.persistedSession.rawSession === rawSession
+  const inspected = params.retainedNativeSession?.rawSession === rawSession
+    ? params.retainedNativeSession.inspected
+    : params.persistedSession && params.persistedSession.rawSession === rawSession
     ? {
         ok: true as const,
         metadata: params.persistedSession.metadata,
@@ -509,9 +565,16 @@ export async function loadLinkedExternalSessionFromRaw(params: Readonly<{
     // the linked normalizer below is only for an actual persisted link.
     const canonicalized = await resolveExternalSessionLinkIdentity({
       agentId: hostedIdentity.agentId,
-      metadata: parsedMetadata,
+      metadata: rawSession.currentStorageState === 'machine_only' && runtimeDescriptorV1
+        ? { ...parsedMetadata, linkData: { runtimeDescriptorV1 } }
+        : parsedMetadata,
       remoteSessionId: hostedIdentity.remoteSessionId,
       source: admitted?.source ?? hostedIdentity.source,
+      signal: params.signal,
+      ...(rawSession.currentStorageState === 'machine_only' ? {
+        runtimeDescriptor: runtimeDescriptorV1,
+        requireNativeProof: true,
+      } : {}),
     }, deps.resolveExternalSessionProviderOps
       ? { resolveExternalSessionProviderOps: deps.resolveExternalSessionProviderOps }
       : {});

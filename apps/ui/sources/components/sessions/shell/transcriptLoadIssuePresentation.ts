@@ -31,8 +31,15 @@ export function isTranscriptLoadIssueRetryable(
 function resolveTranscriptLoadIssueReason(
   issue: SessionTranscriptLoadIssue,
   agentName: string | null | undefined,
+  cloudCopyLeftDate: string | null | undefined,
 ): string | null {
   if (issue.kind === 'authority_unavailable') {
+    if (issue.reason === 'native_source_not_recorded') return t('externalSessions.retainedSessionSourceNotRecorded');
+    if (issue.reason === 'native_transcript_missing') {
+      return cloudCopyLeftDate
+        ? t('externalSessions.retainedSessionNativeTranscriptMissingSince', { date: cloudCopyLeftDate })
+        : t('externalSessions.retainedSessionNativeTranscriptMissing');
+    }
     return issue.reason === 'machine_offline'
       ? t('newSession.machineOfflineInlineBody')
       : t('externalSessions.sharingTranscriptUnavailable');
@@ -66,6 +73,7 @@ export function presentTranscriptLoadIssue(
     homeName: string | null;
     /** Catalog name of the Session's Agent, for failures that name it. */
     agentName?: string | null;
+    cloudCopyLeftDate?: string | null;
   }>,
 ): Readonly<{ title: string; body: string | undefined; retryable: boolean }> {
   if ('status' in issue) {
@@ -86,7 +94,7 @@ export function presentTranscriptLoadIssue(
       : source === 'home'
         ? context.homeName
         : null;
-  const reason = resolveTranscriptLoadIssueReason(issue, context.agentName);
+  const reason = resolveTranscriptLoadIssueReason(issue, context.agentName, context.cloudCopyLeftDate);
   const title = context.retainedTranscriptVisible
     ? t('externalSessions.transcriptRetainedRefreshFailedTitle')
     : place
