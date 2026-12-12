@@ -15,10 +15,14 @@ import { executeContributedAction } from './executeContributedAction';
 describe('hosted own-Account UI Artifact effects', () => {
     it.each([
         { caller: 'mounted UI', writes: true },
+        { caller: 'Machine-placed mounted UI', writes: true, machine: true },
+        { caller: 'Machine-placed mounted UI with explicit Ask', writes: false, machine: true, ask: true },
+        { caller: 'Machine-placed mounted UI from another plugin', writes: false, machine: true, foreign: true },
+        { caller: 'Machine-placed mounted UI on a shared Machine', writes: false, machine: true, shared: true },
         { caller: 'mounted UI with explicit Ask', writes: false, ask: true },
         { caller: 'mounted UI on a shared Machine', writes: false, shared: true },
         { caller: 'unattended agent', writes: false, unattended: true },
-    ])('preserves the approval policy for $caller', async ({ writes, ask, shared, unattended }) => {
+    ])('preserves the approval policy for $caller', async ({ writes, ask, shared, unattended, machine, foreign }) => {
         const pluginId = 'example.hosted-artifact';
         const localId = 'work/save';
         const occurrenceId = createPluginRuntimeOccurrenceId(pluginId);
@@ -61,7 +65,7 @@ describe('hosted own-Account UI Artifact effects', () => {
             }, { signal });
             await services.actions.execute('artifact.delete', { artifactId, expectedRevision: updated }, { signal });
         }, undefined, undefined, undefined, owners, 'writesRemote', undefined, {
-            localId, occurrenceId, executionTarget: 'account', surfaces: ['ui', 'agent'],
+            localId, occurrenceId, ...(machine ? {} : { executionTarget: 'account' }), surfaces: ['ui', 'agent'],
             placementBindings: ['detailsPanel'], confirmationWhen: { presentUserUi: false },
         });
         const surface = unattended ? 'agent' : 'ui';
@@ -78,7 +82,8 @@ describe('hosted own-Account UI Artifact effects', () => {
                     signExternalActionApprovalInputV1({ actionId, input, target, requesterConfirmation, sessionTargetsV1,
                         authorizationToken: authorization.token, privateKey: installation.secretKey }),
                 mountedHostedUiAction: true, actionCaller: {
-                    kind: 'plugin', pluginId, occurrenceId, contributionLocalId: 'design-page', originSurface: 'ui',
+                    kind: 'plugin', pluginId: foreign ? 'example.other-plugin' : pluginId,
+                    occurrenceId, contributionLocalId: 'design-page', originSurface: 'ui',
                 },
                 externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({
                     v: 1, token: 'home-verified-root', binding: {
@@ -91,7 +96,9 @@ describe('hosted own-Account UI Artifact effects', () => {
                 }),
             }),
         };
-        const requestCurrentIntent = vi.fn(async () => ({ status: 'deferred' as const, artifactId: approvalArtifactId }));
+        const requestCurrentIntent = vi.fn(async (request: { fingerprint: string }) => machine
+            ? { status: 'approved' as const, fingerprint: request.fingerprint }
+            : { status: 'deferred' as const, artifactId: approvalArtifactId });
         const result = await executeContributedAction({
             runtimeRegistry: runtime, actionId: `${pluginId}/${localId}`, input: {},
             approvalContext, context: { surface, invocationSurface: surface },
@@ -106,6 +113,7 @@ describe('hosted own-Account UI Artifact effects', () => {
             return;
         }
         expect(result, JSON.stringify({ result, approvals, effects })).toMatchObject({ matched: true, result: { ok: true } });
+        if (machine) expect(requestCurrentIntent).toHaveBeenCalledOnce();
         expect(effects).toEqual(writes ? ['artifact.create', 'artifact.update'] : []);
         expect(approvals).toEqual(writes ? ['artifact.delete'] : ['artifact.create', 'artifact.update', 'artifact.delete']);
     });

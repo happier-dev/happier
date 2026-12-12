@@ -1059,10 +1059,11 @@ export async function executeContributedAction(params: Readonly<{
       ? isHostAdmittedReviewedChildPolicyV1(admittedReviewOperation, contributedActionSettingsId, reviewedInput)
       : hasAdmittedReview;
     const declarationCaller = params.approvalContext?.actionCaller;
-    const mountedOwnUiAction = accountTarget && invocationSurface === 'ui'
+    const mountedOwnUiAction = invocationSurface === 'ui'
       && params.approvalContext?.mountedHostedUiAction
       && declarationCaller?.kind === 'plugin' && declarationCaller.pluginId === pluginId;
-    const declarationAuthority = mountedOwnUiAction ? 'present_user' : params.approvalContext?.authority ?? 'account_automation';
+    const declarationAuthority = accountTarget && mountedOwnUiAction
+      ? 'present_user' : params.approvalContext?.authority ?? 'account_automation';
     const binding = params.approvalContext?.externalActionExecutionAuthorization?.binding;
     const mountedHostedUiEffect = mountedOwnUiAction && !sharedRequester && !!binding
       && binding.accountId === binding.custodianAccountId;

@@ -66,9 +66,9 @@ function fail(code: string, message: string, details?: JsonValue): never {
     throw new PluginError({ code, message, ...(details === undefined ? {} : { details }) });
 }
 
-export function completed<T>(result: T) {
+export function completed<T>(result: T, approvalMessage = 'The Artifact operation needs approval.') {
     if (isPluginActionApprovalRequestCreated(result)) {
-        fail('design_artifact_approval_required', 'The Artifact operation needs approval.', result);
+        fail('design_artifact_approval_required', approvalMessage, result);
     }
     return result as Exclude<T, import('@happier-dev/plugin-sdk/actions').ActionApprovalRequestCreatedResult>;
 }
@@ -274,7 +274,7 @@ export async function saveDesignPackageContent(context: WorkActionContext, artif
     return completed(await context.services.actions.execute('artifact.update', {
         artifactId: artifact.artifactId, expectedRevision: artifact.revision, uploadHandle,
         header: { ...artifact.header, ...(title === undefined ? {} : { title }) },
-    }, options));
+    }, options), 'Your Design Work was unchanged. Review the Artifact update approval setting, then try again.');
 }
 
 export function saveDesignSnapshotContent(context: PluginAccountActionContext, artifact: OpenArtifactWork['artifact'], body: string, title?: string) {

@@ -1165,6 +1165,8 @@ export async function machinePluginStructuredMessageActionExecute(
         operation?: ActionOperationDeclarationV1;
         /** The mounted host is presenting this exact Environment request for a Person. */
         presentedByPerson?: true;
+        /** The active UI belongs to the invoked plugin and uses the signed mounted Action context. */
+        mountedHostedUiAction?: true;
     }>,
 ): Promise<MachinePluginStructuredMessageActionResult> {
     let issued = false;
@@ -1191,6 +1193,7 @@ export async function machinePluginStructuredMessageActionExecute(
             ? projectPrivateMountedDatabaseReadInputV1(actionInput) : undefined;
         const mounted = payload.invocation?.kind === 'mountedPluginSurface' || payload.invocation?.kind === 'clientPluginAction'
             ? payload.invocation : undefined;
+        const mountedHostedUiAction = opts.mountedHostedUiAction && mounted?.kind === 'mountedPluginSurface';
         // An Environment database Action is admitted by its Environment owner at Home's mint (P3 M7);
         // the raw Machine RPC carries no such decision, so it always takes the Home relay below.
         const admission = actionInput && !selectedRead
@@ -1204,7 +1207,7 @@ export async function machinePluginStructuredMessageActionExecute(
             || payload.messageActionReference !== undefined || (payload.invocation && payload.invocation.kind !== 'mountedPluginSurface'))) {
             return { supported: false, reason: 'error' };
         }
-        if (!machineRequest || !payload.invocation || selectedRead || environmentDatabase || environmentTelemetry) {
+        if (!machineRequest || !payload.invocation || mountedHostedUiAction || selectedRead || environmentDatabase || environmentTelemetry) {
             // A mounted selected database read requires the same Home admission as
             // an ordinary signed Action. A refused selection cannot fall through to Machine RPC.
             if (!actionInput || (selectedRead ? !mounted
@@ -1225,7 +1228,7 @@ export async function machinePluginStructuredMessageActionExecute(
                 const pluginInvocation = (environmentDatabase || environmentTelemetry) && opts.presentedByPerson ? undefined : mounted;
                 const authority = pluginInvocation ? 'account_automation' as const : 'present_user' as const;
                 const callerBinding = pluginInvocation?.kind === 'mountedPluginSurface' ? pluginInvocation.mountedBinding : pluginInvocation?.clientActionBinding;
-                const context = { surface: payload.executionSurface, authority,
+                const context: ActionExecutorContext = { surface: payload.executionSurface, authority,
                     actionCaller: callerBinding ? { kind: 'plugin' as const, pluginId: callerBinding.pluginId,
                         contributionLocalId: callerBinding.contributionLocalId, occurrenceId: callerBinding.occurrenceId,
                         ...(callerBinding.sourceCustody ? { sourceCustody: callerBinding.sourceCustody } : {}),
@@ -1233,10 +1236,14 @@ export async function machinePluginStructuredMessageActionExecute(
                     runtimeAccountId: account.accountId, serverId: account.serverId,
                     ...(payload.sessionId === undefined ? {} : { defaultSessionId: payload.sessionId }),
                     ...(account.serverIdentityId ? { serverIdentityId: account.serverIdentityId } : {}),
+                    ...(mountedHostedUiAction && account.credentialAuthorityKind === 'account' ? { mountedHostedUiAction: true } : {}),
                     externalActionTarget: target };
+                const confirmed = payload.presentUserIntent === 'confirmed'
+                    ? bindPresentUserActionConfirmation(ACTION_INVOKE_ACTION_ID_V1, actionInput, mountedHostedUiAction
+                        ? { ...context, authority: 'present_user', actionCaller: { kind: 'host' } } : context)
+                        .presentUserConfirmation : undefined;
                 const invocation = projectExternalActionRequesterInvocationV1({ actionId: ACTION_INVOKE_ACTION_ID_V1,
-                    context: payload.presentUserIntent === 'confirmed'
-                        ? bindPresentUserActionConfirmation(ACTION_INVOKE_ACTION_ID_V1, actionInput, context) : context,
+                    context: confirmed ? { ...context, presentUserConfirmation: confirmed } : context,
                     account, target });
                 if (mounted && !invocation) return {
                     supported: true, result: { ok: false, code: 'plugin_selected_action_input_unavailable' },

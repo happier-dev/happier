@@ -295,7 +295,7 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
             : { operationRequestId: input.inheritedInvocation.operationRequestId }),
           ...(input.observePluginExecution ? { observePluginExecution: input.observePluginExecution } : {}),
           surface,
-          invocationSurface: surface,
+          invocationSurface: context.mountedHostedUiAction ? 'ui' : surface,
           ...(readHostReviewedChildRootV1(approvalContext, formatQualifiedPluginActionId(action), actionInput)
             ? { admittedPluginActionSurface: 'plugin' as const } : {}),
           ...(mountedSelectedActionInput ? {

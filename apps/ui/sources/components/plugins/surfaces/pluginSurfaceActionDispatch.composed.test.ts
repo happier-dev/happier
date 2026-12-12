@@ -1122,6 +1122,65 @@ it('reuses the verified Workbench Action page during a signed invoke', async () 
         .toEqual({ describes: 0, projectionDecrypts: 0 });
 });
 
+it.each(['own active mount', 'foreign mount', 'inactive mount'] as const)(
+    'carries the mounted Machine Action effect only from its own active UI (%s)', async mount => {
+        const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const home = rpcHomes.get('server-client-action')!;
+        const lifetime = clientAccountLifetime();
+        const machineId = 'mounted-artifact-machine';
+        const installationId = 'mounted-artifact-installation';
+        const identity = { pluginId: CALLER_PLUGIN_ID, localId: 'save-work' };
+        const declaration = { ...resolveDaemonTargetAction(identity), scopes: ['global'] as const,
+            dangerLevel: 'writesRemote' as const, confirmationWhen: { presentUserUi: false } };
+        const caller = mountedCallerBinding({ machineId,
+            pluginId: mount === 'foreign mount' ? 'example.other-plugin' : identity.pluginId });
+        const mountedBinding = { ...caller, sourceCustody: TARGET_SOURCE_CUSTODY };
+        const response = { saved: true };
+        const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: home.serverUrl,
+            serverIdentityId: 'srv_client_action', accountId: lifetime.scope.accountId, machineId, installationId,
+            actionId: 'action.invoke', tokenEpoch: 0,
+            execute(input, context) {
+                expect(input).toMatchObject({ action: identity, expectedContributorOccurrenceId: declaration.occurrenceId });
+                expect(context.pluginInvocation).toEqual({ kind: 'mountedPluginSurface', mountedBinding });
+                expect(context.invocation).toMatchObject({ authority: 'account_automation', mountedHostedUiAction: true,
+                    presentUserConfirmation: { actionId: 'action.invoke', requestId: 'mounted-artifact-save',
+                        target: { kind: 'machine', machineId } } });
+                return response;
+            },
+        });
+        accountBrowserRelay.enabled = true;
+        onTestFinished(() => { accountBrowserRelay.enabled = false; });
+        network.setHttpResponder(async (url, init) => {
+            const request = new URL(String(url));
+            return await boundary.handle(request, init) ?? createEmptyAccountBootstrapHttpResponse(request.pathname, init);
+        });
+        await publishMachineInventoryForTest(lifetime.scope, [createHydratedPlainMachineFixture({
+            id: machineId, accountId: lifetime.scope.accountId, machine: {
+                activeAt: Date.now(), access: boundary.machine.access, installationId,
+                installationPublicKey: boundary.machine.installationPublicKey,
+            },
+        })]);
+        daemonRpc.mockImplementation(async request => {
+            if (request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ) {
+                return { ok: true, inputSchema: { type: 'object' }, outputSchema: { type: 'object' } };
+            }
+            if (request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) {
+                return { ok: true, result: { saved: false } };
+            }
+            throw new Error('Unexpected Machine RPC ' + request.method);
+        });
+        const outcome = await dispatchPluginSurfaceAction({ action: identity, input: {}, actionRequestId: 'mounted-artifact-save',
+            ...(mount === 'inactive mount' ? {} : { activeMountedUi: true }),
+            callerPluginId: caller.pluginId, callerContributionLocalId: caller.contributionLocalId, callerBinding: mountedBinding,
+            actionAccountLifetime: lifetime, contributedAction: { machineId, serverId: home.id, accountLifetime: lifetime },
+            resolveContributedAction: () => declaration,
+            requestCurrentIntent: async ({ fingerprint }) => ({ status: 'approved', fingerprint }),
+        });
+        expect(outcome).toEqual({ ok: true, result: { saved: mount === 'own active mount' } });
+    });
+
 it.each(['own', 'foreign', 'foreign cold', 'disabled', 'undeclared', 'enclosing-machine'] as const)(
   'settles a mounted Workbench Preview through the Action front door (%s)', async mount => {
     const [

@@ -8176,10 +8176,13 @@ materialization. Existing exact-daemon replay revalidates source custody and
 domain admission rather than borrowing host authority.
 
 An Action spec can declare a direct approval default for an admitted effect of
-the plugin's own mounted UI. Discussion creation uses it for a canvas Artifact
-anchor with no initial participants, invitations or Session mentions. An
-explicit Ask still applies. The Home checks the actual canvas source and
-disclosure in the Discussion create transaction.
+the plugin's own mounted UI. Account- and Machine-placed contributions use the
+signed Account invocation for that effect on an owned Machine. A Machine-placed
+contribution retains its declaration authority and the exact confirmation its
+host collected. An explicit Ask still applies. Discussion creation uses the
+default for a canvas Artifact anchor with no initial participants, invitations
+or Session mentions. The Home checks the actual source and disclosure in the
+Discussion create transaction.
 
 In 0.3 development source, the catalog control client preserves the daemon's
 typed refusal code even when the HTTP response is service-unavailable.

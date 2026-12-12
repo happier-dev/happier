@@ -1188,14 +1188,13 @@ function isContributedActionEnabled(
     );
 }
 
-function isActiveOwnMountedAccountAction(
+function isActiveOwnMountedAction(
     input: DispatchPluginSurfaceActionInput,
     identity: PluginContributionIdentityV1,
     context: ActionExecutorContext | undefined,
     action: PluginUiActionProjection,
 ): boolean {
-    return action.execution.target === 'account'
-        && action.confirmationWhen !== undefined && 'presentUserUi' in action.confirmationWhen
+    return action.confirmationWhen !== undefined && 'presentUserUi' in action.confirmationWhen
         && input.activeMountedUi === true
         && (input.invocationSurface ?? 'ui') === 'ui'
         && readActionOriginSurface(input) === 'ui'
@@ -1677,7 +1676,8 @@ async function executeClientContributedAction(
     // Browser Account Actions prefer an own Machine through the incumbent relay;
     // otherwise execution stays local, including native HTTP hosts.
     const hostContext = input.hostAction?.context;
-    const activeOwnMountedUi = isActiveOwnMountedAccountAction(input, identity, hostContext, projectedAction);
+    const activeOwnMountedUi = projectedAction.execution.target === 'account'
+        && isActiveOwnMountedAction(input, identity, hostContext, projectedAction);
     const hostTarget = hostContext?.externalActionTarget;
     const explicitMachine = input.contributedAction !== undefined || hostTarget?.kind === 'machine'
         || hostContext?.executionRunTargetMachineId !== undefined;
@@ -2815,7 +2815,7 @@ async function executeContributedAction(
                 input.onInvocationAdmitted?.();
                 const result = await executeAccountActionAtRuntimeHost({ accountScope, action: identity, execution,
                     input: value, sourceMachineId, readOnly,
-                    activeOwnHostedUi: isActiveOwnMountedAccountAction(input, identity, input.hostAction?.context, action),
+                    activeOwnHostedUi: isActiveOwnMountedAction(input, identity, input.hostAction?.context, action),
                     // A portable Account custody id is outside the admitting Machine's occurrence namespace.
                     expectedContributorOccurrenceId: portableMachinePlacement ? undefined : action.occurrenceId,
                     ...(portableMachinePlacement || isActionSessionReadSetV1(action.sessionTarget) ? { useSelectedHost: true as const } : {}),
@@ -2976,6 +2976,8 @@ async function executeContributedAction(
     const actionInput = normalizedInput;
     // The private host control preserves the Person who pressed it through Home admission.
     const presentedByPerson = isPresentedPluginSurfaceActionControl(input);
+    const mountedHostedUiAction = !input.requiredReadOnly && !input.readObservation && !settlement.relay
+        && !binding.messageActionReference && isActiveOwnMountedAction(input, identity, input.hostAction?.context, projectedAction);
     const projectionScope = {
         machineId: binding.machineId,
         serverId: binding.accountLifetime?.scope.serverId ?? binding.serverId ?? null,
@@ -2987,6 +2989,7 @@ async function executeContributedAction(
         ...(binding.onApprovalPending ? { onApprovalPending: binding.onApprovalPending } : {}),
         ...(admittedOperation ? { operation: admittedOperation } : {}),
         ...(presentedByPerson ? { presentedByPerson: true } : {}),
+        ...(mountedHostedUiAction ? { mountedHostedUiAction: true } : {}),
         // Local admission consumes the view's currentness. The finite result
         // belongs to its Account after this point, even if that view detaches.
         isCurrent: admittedOperation
