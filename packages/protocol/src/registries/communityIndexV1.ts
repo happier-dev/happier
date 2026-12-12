@@ -2,10 +2,11 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { PublicProfileHttpsUrlV1Schema } from '../account/publicProfile.js';
 import { RegistryItemPayloadV1Schema, RegistryItemSummaryV1Schema } from './registryItemsV1.js';
-import { RegistryKindV1Schema } from './registrySourcesV1.js';
+import { COMMUNITY_INDEX_HTTP_PATH_V1, RegistryKindV1Schema } from './registrySourcesV1.js';
 
-export { COMMUNITY_INDEX_HTTP_PATH_V1 } from './registrySourcesV1.js';
+export { COMMUNITY_INDEX_HTTP_PATH_V1 };
 export const COMMUNITY_INDEX_PUBLISHER_CREDENTIAL_HTTP_PATH_V1 = '/v1/account-directory/community-index/publisher-credential';
+export const COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1 = `${COMMUNITY_INDEX_HTTP_PATH_V1}/publisher-preview`;
 
 // String keys fit the shared MySQL indexed String representation. UUIDs are reserved for private Artifact packs.
 const indexedText = z.string().check(z.trim(), z.minLength(1), z.maxLength(191));
@@ -31,6 +32,17 @@ const listingMetadata = {
   license: indexedText,
   publisherByline: indexedText,
 };
+
+export const CommunityIndexPublisherPreviewQueryV1Schema = z.strictObject({ slug: z.optional(CommunityIndexSlugV1Schema) });
+export const CommunityIndexPublisherPreviewV1Schema = z.union([
+  z.strictObject({ publicByline: z.nullable(z.string()) }),
+  z.strictObject({ listing: z.strictObject({
+    title: listingMetadata.title,
+    summary: listingMetadata.summary,
+    license: listingMetadata.license,
+    publisherByline: listingMetadata.publisherByline,
+  }) }),
+]);
 
 export const CommunityIndexVersionInputV1Schema = lazyZodSchema(() => z.strictObject({
   version: CommunityIndexVersionV1Schema,

@@ -8,9 +8,11 @@ import {
 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import {
   COMMUNITY_INDEX_HTTP_PATH_V1,
+  COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1,
   CommunityIndexActionErrorV1Schema,
   CommunityIndexListingUpdateReceiptV1Schema,
   CommunityIndexMineV1Schema,
+  CommunityIndexPublisherPreviewV1Schema,
   CommunityIndexPublicReportInputV1Schema,
   CommunityIndexReportDetailsInputV1Schema,
   CommunityIndexReportReceiptV1Schema,
@@ -135,26 +137,26 @@ function projectPublisherFailure(status: number | undefined, body: unknown): Com
   return null;
 }
 
-export async function readMyCommunityListings(
+async function readPublisherEndpoint<T>(
   destination: StorePublishDestination,
+  path: string,
+  schema: z.ZodMiniType<T>,
   signal?: AbortSignal,
-): Promise<CommunityIndexPublisherResult<z.output<typeof CommunityIndexMineV1Schema>>> {
-  if (destination.kind === 'account_service') {
-    const response = await bindAccountServiceCommunityIndex(destination)({
-      path: `${COMMUNITY_INDEX_HTTP_PATH_V1}/mine`, method: 'GET', body: undefined,
-    }, signal);
-    if (!response.ok) return projectPublisherFailure(response.failure.httpStatus, response.failure.details)
-      ?? { ok: false, code: 'failed' };
-    const parsed = CommunityIndexMineV1Schema.safeParse(response.value);
-    return parsed.success ? { ok: true, value: parsed.data } : { ok: false, code: 'failed' };
-  }
+): Promise<CommunityIndexPublisherResult<T>> {
   let transport: Awaited<ReturnType<typeof captureActionAccountTransport>> | undefined;
   try {
+    if (destination.kind === 'account_service') {
+      const response = await bindAccountServiceCommunityIndex(destination)({ path, method: 'GET', body: undefined }, signal);
+      if (!response.ok) return projectPublisherFailure(response.failure.httpStatus, response.failure.details)
+        ?? { ok: false, code: 'failed' };
+      const parsed = schema.safeParse(response.value);
+      return parsed.success ? { ok: true, value: parsed.data } : { ok: false, code: 'failed' };
+    }
     transport = await captureActionAccountTransport(destination.scope, signal);
-    const response = await transport.request(`${COMMUNITY_INDEX_HTTP_PATH_V1}/mine`, { method: 'GET', signal });
+    const response = await transport.request(path, { method: 'GET', signal });
     if (!response.ok) return projectPublisherFailure(response.status, await response.json().catch(() => undefined))
       ?? { ok: false, code: 'failed' };
-    const parsed = CommunityIndexMineV1Schema.safeParse(await response.json());
+    const parsed = schema.safeParse(await response.json());
     return parsed.success
       ? { ok: true, value: parsed.data }
       : { ok: false, code: 'failed' };
@@ -163,6 +165,18 @@ export async function readMyCommunityListings(
   } finally {
     transport?.dispose();
   }
+}
+
+export function readMyCommunityListings(destination: StorePublishDestination, signal?: AbortSignal) {
+  return readPublisherEndpoint(destination, `${COMMUNITY_INDEX_HTTP_PATH_V1}/mine`, CommunityIndexMineV1Schema, signal);
+}
+
+export async function readCommunityIndexPublisherPreview(destination: StorePublishDestination, slug: string | undefined, signal: AbortSignal) {
+  const path = slug ? `${COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1}?slug=${encodeURIComponent(slug)}`
+    : COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1;
+  const result = await readPublisherEndpoint(destination, path, CommunityIndexPublisherPreviewV1Schema, signal);
+  if (result.ok && ('listing' in result.value) !== (slug !== undefined)) return { ok: false, code: 'failed' } as const;
+  return result;
 }
 
 type CommunityIndexActionId = typeof COMMUNITY_INDEX_ACTION_IDS_V1[keyof typeof COMMUNITY_INDEX_ACTION_IDS_V1];

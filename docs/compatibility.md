@@ -18084,6 +18084,14 @@ Index and Account profiles have no canonical official/verified publisher or
 listing fact. A Store surface may show `Verified` only after that fact has a
 canonical owner.
 
+Store publish confirmation reads `GET /v1/community-index/publisher-preview`
+on the selected Index using native Home or scoped publisher authentication.
+The response carries the currently disclosed public profile name, or `null`
+when the publisher can enter an alias. With `?slug=…` it carries the owned
+listing’s title, summary, licence and stored byline for version publication.
+The read is uncached. Creation and metadata updates still validate the
+byline at the Index when they write.
+
 ## Store Bot template lineage (unreleased 0.3)
 
 Store-imported Bot Artifact copies retain their existing `storeCopy.lineage`

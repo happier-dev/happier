@@ -44,9 +44,21 @@ async function admitPublisher(tx: Tx, accountId: string): Promise<void> {
     });
 }
 
-async function bylineMatches(tx: Tx, accountId: string, byline: string, env: NodeJS.ProcessEnv): Promise<boolean> {
+export async function readCommunityIndexPublisherPublicByline(accountId: string, env: NodeJS.ProcessEnv, tx?: Tx) {
     const profile = await readPublicProfileForAccount(accountId, env, publicProfileServerDependencies, tx);
-    return profile.kind !== 'published' || !profile.view.identity.name || profile.view.identity.name === byline;
+    return profile.kind === 'published' ? profile.view.identity.name ?? null : null;
+}
+
+export async function readOwnedCommunityIndexVersionPreview(accountId: string, slug: string) {
+    return inReadSnapshot(tx => tx.communityIndexListing.findUnique({
+        where: { slug, publisherAccountId: accountId },
+        select: { title: true, summary: true, license: true, publisherByline: true },
+    }));
+}
+
+async function bylineMatches(tx: Tx, accountId: string, byline: string, env: NodeJS.ProcessEnv): Promise<boolean> {
+    const publicByline = await readCommunityIndexPublisherPublicByline(accountId, env, tx);
+    return publicByline === null || publicByline === byline;
 }
 
 function prepareVersion(input: CommunityIndexVersionInputV1) {

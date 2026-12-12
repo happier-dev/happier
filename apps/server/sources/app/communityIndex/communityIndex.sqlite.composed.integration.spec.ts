@@ -8,11 +8,13 @@ import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfilePublishBodyV1Schema 
 import { deriveArtifactStoredKindV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { CommunityIndexListingReadV1Schema, CommunityIndexListingV1Schema, RegistryItemPayloadV1Schema } from '@happier-dev/protocol/registries';
+import { COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1, CommunityIndexListingReadV1Schema,
+    CommunityIndexListingV1Schema, CommunityIndexPublisherPreviewV1Schema, RegistryItemPayloadV1Schema } from '@happier-dev/protocol/registries';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import tweetnacl from 'tweetnacl';
 
-import { createApiCorsOptions, registerApiRoutes } from '@/app/api/api';
+import { registerCommunityIndexPublisherCredentialRoute } from '@/app/api/routes/communityIndex/registerCommunityIndexPublisherCredentialRoute';
+import { registerCommunityIndexRoutes } from '@/app/api/routes/communityIndex/registerCommunityIndexRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { enableApiRateLimits } from '@/app/api/utils/apiRateLimitPolicy';
 import { auth } from '@/app/auth/auth';
@@ -35,6 +37,7 @@ const publisherListingsPath = '/v1/community-index/mine';
 const moderationReportsPath = '/v1/community-index/operator/reports';
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
 const registerRoutes: Parameters<typeof withAuthenticatedTestApp>[0] = async app => {
+    const { createApiCorsOptions, registerApiRoutes } = await import('@/app/api/api');
     app.register(import('@fastify/cors'), createApiCorsOptions(process.env));
     await enableApiRateLimits(app, process.env);
     registerApiRoutes(app);
@@ -126,8 +129,23 @@ describe('Community Index through the server API', () => {
             listingId: listing.id, version: '1.0.0', payloadBytes: Buffer.from('{}'), byteSize: BigInt(2),
         } });
 
-        await withAuthenticatedTestApp(registerRoutes, async app => {
+        const directory = await auth.createToken(creator.id, undefined, { kind: 'account_directory', authority: 'present_user', signIn: 'new' });
+        const native = await auth.createToken(creator.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        await withAuthenticatedTestApp(app => {
+            registerCommunityIndexPublisherCredentialRoute(app);
+            registerCommunityIndexRoutes(app);
+        }, async app => {
             const path = '/v1/community-index/listings/creator-profile-listing';
+            const previewPath = COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1;
+            const mint = await app.inject({ method: 'POST', url: publisherCredentialPath, headers: bearer(directory) });
+            expect(mint.statusCode).toBe(200);
+            const publisher = mint.json().token;
+            for (const token of [native, publisher]) {
+                const preview = await app.inject({ url: previewPath, headers: bearer(token) });
+                expect(preview.statusCode).toBe(200);
+                expect(CommunityIndexPublisherPreviewV1Schema.parse(preview.json())).toEqual({ publicByline: 'Creator Profile' });
+            }
+            expect((await app.inject({ url: previewPath, headers: bearer(directory) })).statusCode).toBe(403);
             const defaultDetail = await app.inject(path);
             expect(defaultDetail.statusCode).toBe(200);
             expect(CommunityIndexListingV1Schema.parse(defaultDetail.json())).not.toHaveProperty('creatorProfile');
@@ -152,6 +170,17 @@ describe('Community Index through the server API', () => {
             expect(await pausePublicProfile(creator.id)).toMatchObject({ kind: 'updated' });
             const paused = await app.inject(`${path}?creatorProfile=1`);
             expect(paused.json()).not.toHaveProperty('creatorProfile');
+            const pausedPreview = await app.inject({ url: previewPath, headers: bearer(publisher) });
+            expect(pausedPreview.statusCode).toBe(200);
+            expect(CommunityIndexPublisherPreviewV1Schema.parse(pausedPreview.json())).toEqual({ publicByline: null });
+            const existing = await app.inject({ url: `${previewPath}?slug=creator-profile-listing`, headers: bearer(publisher) });
+            expect(existing.statusCode).toBe(200);
+            expect(CommunityIndexPublisherPreviewV1Schema.parse(existing.json())).toEqual({ listing: {
+                title: 'Creator profile listing', summary: '', license: 'CC0-1.0', publisherByline: 'Creator Profile',
+            } });
+            const other = await db.account.create({ data: { publicKey: 'community-other-creator-profile' } });
+            const otherNative = await auth.createToken(other.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+            expect((await app.inject({ url: `${previewPath}?slug=creator-profile-listing`, headers: bearer(otherNative) })).statusCode).toBe(404);
         }, { authentication: 'real' });
     });
 

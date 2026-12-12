@@ -3,6 +3,7 @@ import { COMMUNITY_INDEX_ACTION_IDS_V1 as action } from '@happier-dev/protocol/a
 import {
     COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1,
     COMMUNITY_INDEX_HTTP_PATH_V1,
+    COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1,
     CommunityIndexActionErrorV1Schema,
     CommunityIndexAdoptionReceiptV1Schema,
     CommunityIndexCreatorParamsV1Schema,
@@ -22,6 +23,8 @@ import {
     CommunityIndexPublicReportInputV1Schema,
     CommunityIndexPublishInputV1Schema,
     CommunityIndexPublishReceiptV1Schema,
+    CommunityIndexPublisherPreviewQueryV1Schema,
+    CommunityIndexPublisherPreviewV1Schema,
     CommunityIndexReportDetailsInputV1Schema,
     CommunityIndexReportParamsV1Schema,
     CommunityIndexReportReceiptV1Schema,
@@ -43,7 +46,8 @@ import { requirePresentUser } from '@/app/api/utils/requirePresentUser';
 import { recordCommunityIndexAdoption, setCommunityIndexCreatorFollow } from '@/app/communityIndex/adoption';
 import { moderateCommunityIndex, readCommunityIndexOperatorReports, submitCommunityIndexReport } from '@/app/communityIndex/moderation';
 import {
-    addCommunityIndexVersion, deleteCommunityIndexListing, publishCommunityIndexListing, readOwnedCommunityIndexListings,
+    addCommunityIndexVersion, deleteCommunityIndexListing, publishCommunityIndexListing, readCommunityIndexPublisherPublicByline,
+    readOwnedCommunityIndexListings, readOwnedCommunityIndexVersionPreview,
     updateCommunityIndexListing, withdrawCommunityIndexListing,
 } from '@/app/communityIndex/publish';
 import {
@@ -137,6 +141,18 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
         sendResult(reply, await deleteCommunityIndexListing(request.userId, request.params.slug)));
     app.get(`${root}/mine`, { ...publisher, schema: { response: { 200: CommunityIndexMineV1Schema } } }, async (request, reply) =>
         reply.header('Cache-Control', 'no-store').send(await readOwnedCommunityIndexListings(request.userId)));
+    app.get(COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1, { ...publisher, schema: {
+        querystring: CommunityIndexPublisherPreviewQueryV1Schema,
+        response: { 200: CommunityIndexPublisherPreviewV1Schema, 404: CommunityIndexActionErrorV1Schema },
+    } }, async (request, reply) => {
+        if (request.query.slug) {
+            const existing = await readOwnedCommunityIndexVersionPreview(request.userId, request.query.slug);
+            return existing ? sendResult(reply, { status: 200, body: { listing: existing } })
+                : sendResult(reply, { status: 404, body: { error: 'not_found' } });
+        }
+        const publicByline = await readCommunityIndexPublisherPublicByline(request.userId, await readRequestHomeEnv(request));
+        return sendResult(reply, { status: 200, body: { publicByline } });
+    });
 
     app.post(homeDomainActionPathForMethod(action.use, 'POST'), { ...native, schema: { params, response: { 200: CommunityIndexAdoptionReceiptV1Schema } } },
         async (request, reply) => sendResult(reply, await recordCommunityIndexAdoption(request.userId, request.params.slug, 'use')));

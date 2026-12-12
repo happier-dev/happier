@@ -43,11 +43,12 @@ afterEach(async () => {
   await standardCleanup();
 });
 
-async function open(answer: (request: ServedHomeRequest) => Response, onPublished?: () => Promise<boolean>) {
+async function open(answer: (request: ServedHomeRequest) => Response, onPublished?: () => Promise<boolean>, publicByline: string | null = null) {
   const posts: ServedHomeRequest[] = [];
   served = await serveActionHomes({
-    homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true }],
+    homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true, profile: { name: 'Private Home Name' } }],
     route: (request) => {
+      if (request.path === '/v1/community-index/publisher-preview') return Response.json({ publicByline });
       if (request.path !== '/v1/community-index/listings') return undefined;
       posts.push(request);
       return answer(request);
@@ -68,11 +69,31 @@ async function fillAndConsent(
 ) {
   screen.changeTextByTestId('store.publish.summary', 'Twelve calm line icons.');
   screen.changeTextByTestId('store.publish.tags', 'icons, line,  icons ');
+  await vi.waitFor(() => expect(screen.findByTestId('store.publish.byline')?.props.editable).toBe(true));
   screen.changeTextByTestId('store.publish.byline', 'Mika Tanaka');
   await screen.pressByTestIdAsync('store.publish.consent');
 }
 
 describe('Publish to Store', () => {
+  it('previews and submits the destination public profile name without asking the publisher to type it', async () => {
+    const { screen, posts } = await open(
+      () => Response.json({ slug: 'line-icons', version: '3' }, { status: 201 }),
+      undefined,
+      'Public Creator',
+    );
+    try {
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Public Creator'), { timeout: 5000 });
+      expect(screen.getTextContent()).not.toContain('Private Home Name');
+      expect(screen.findByTestId('store.publish.byline')?.props.value).toBe('Public Creator');
+      expect(screen.findByTestId('store.publish.byline')?.props.editable).toBe(false);
+      await screen.pressByTestIdAsync('store.publish.consent');
+      await screen.pressByTestIdAsync('store.publish.primary');
+      await vi.waitFor(() => expect(posts[0]?.body).toMatchObject({ publisherByline: 'Public Creator' }));
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('keeps the published receipt and retries saving its source link without publishing twice', async () => {
     let attempts = 0;
     const { screen, posts } = await open(
@@ -230,7 +251,7 @@ describe('Publish to Store', () => {
     const directoryToken = `header.${btoa(JSON.stringify({ sub: accountId }))}.sig`;
     const scopedPublisherToken = 'scoped-publisher-token-v1';
 
-    const cloudRequests: Array<{ path: string; method: string; auth: string | null; body: unknown }> = [];
+    const cloudRequests: Array<{ path: string; query: string; method: string; auth: string | null; body: unknown }> = [];
     const homePosts: ServedHomeRequest[] = [];
     served = await serveActionHomes({
       homes: [
@@ -241,6 +262,7 @@ describe('Publish to Store', () => {
         if (request.home === 'cloud') {
           cloudRequests.push({
             path: request.path,
+            query: request.url.search,
             method: request.method,
             auth: request.headers.get('authorization'),
             body: request.body,
@@ -248,10 +270,18 @@ describe('Publish to Store', () => {
           if (request.path === '/v1/account-directory/community-index/publisher-credential') {
             return Response.json({ token: scopedPublisherToken });
           }
+          if (request.path === '/v1/community-index/publisher-preview') {
+            return Response.json(republish ? { listing: {
+              title: 'The original Store listing', summary: 'A frozen collection', license: 'CC0', publisherByline: 'Original Byline',
+            } } : { publicByline: 'Community Creator' });
+          }
           if (request.path === (republish ? '/v1/community-index/listings/line-icons/versions' : '/v1/community-index/listings')) {
             return Response.json({ slug: 'line-icons', version: '3' }, { status: 201 });
           }
           return undefined;
+        }
+        if (request.path === '/v1/community-index/publisher-preview') {
+          return Response.json({ publicByline: 'Home Creator' });
         }
         if (request.path.startsWith('/v1/community-index/listings')) {
           homePosts.push(request);
@@ -285,19 +315,40 @@ describe('Publish to Store', () => {
     });
     const screen = await renderScreen(<ModalProvider />);
     try {
-      if (!republish) await screen.pressByTestIdAsync(`store.publish.destination:account-service:${cloudIdentityId}`);
-      await fillAndConsent(screen);
+      if (republish) {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Original Byline'));
+        expect(screen.getTextContent()).toContain('The original Store listing');
+        expect(screen.findByTestId('store.publish.byline')).toBeNull();
+        expect(screen.findByTestId('store.publish.title')).toBeNull();
+        await screen.pressByTestIdAsync('store.publish.consent');
+      } else {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Home Creator'));
+        await screen.pressByTestIdAsync('store.publish.consent');
+        await screen.pressByTestIdAsync(`store.publish.destination:account-service:${cloudIdentityId}`);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Community Creator'));
+        expect(screen.getTextContent()).not.toContain('Home Creator');
+        expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(true);
+        await screen.pressByTestIdAsync('store.publish.consent');
+      }
       await screen.pressByTestIdAsync('store.publish.primary');
 
       await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
       expect(homePosts).toHaveLength(0);
-      expect(cloudRequests).toHaveLength(2);
+      expect(cloudRequests).toHaveLength(4);
       expect(cloudRequests[0]!.path).toBe('/v1/account-directory/community-index/publisher-credential');
       expect(cloudRequests[0]!.method).toBe('POST');
       expect(cloudRequests[0]!.auth).toBe(`Bearer ${directoryToken}`);
-      expect(cloudRequests[1]!.path).toBe(republish ? '/v1/community-index/listings/line-icons/versions' : '/v1/community-index/listings');
-      expect(cloudRequests[1]!.method).toBe('POST');
-      expect(cloudRequests[1]!.auth).toBe(`Bearer ${scopedPublisherToken}`);
+      const publishRequest = cloudRequests.at(-1)!;
+      expect(publishRequest.path).toBe(republish ? '/v1/community-index/listings/line-icons/versions' : '/v1/community-index/listings');
+      expect(publishRequest.method).toBe('POST');
+      expect(publishRequest.auth).toBe(`Bearer ${scopedPublisherToken}`);
+      expect(cloudRequests[1]).toMatchObject({
+        path: '/v1/community-index/publisher-preview', query: republish ? '?slug=line-icons' : '',
+        method: 'GET', auth: `Bearer ${scopedPublisherToken}`,
+      });
+      if (!republish) {
+        expect(publishRequest.body).toMatchObject({ publisherByline: 'Community Creator' });
+      }
       expect(screen.getTextContent()).toContain('Happier Community (Cloud)');
     } finally {
       await screen.unmount();

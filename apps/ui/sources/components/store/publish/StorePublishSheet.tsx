@@ -20,10 +20,10 @@ import { Text } from '@/components/ui/text/Text';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import type { CustomModalInjectedProps } from '@/modal/types';
-import { useProfile } from '@/sync/store/hooks';
 import {
   publishCommunityListingToDestination,
   publishCommunityListingVersionToDestination,
+  readCommunityIndexPublisherPreview,
   storePublishDestinationIndexUrl,
   storePublishDestinationForListing,
   type CommunityIndexPublisherFailure,
@@ -69,7 +69,11 @@ type Phase =
   | Readonly<{ kind: 'draft'; failure: CommunityIndexPublisherFailure | null }>
   | Readonly<{ kind: 'publishing' }>
   | (Readonly<{ kind: 'published'; sourceLink: 'saving' | 'saved' | 'failed' }> & PublicationReceipt);
-
+type PublisherPreview = Readonly<{
+  destination: StorePublishDestination;
+  slug: string | undefined;
+  result: Awaited<ReturnType<typeof readCommunityIndexPublisherPreview>>;
+}>;
 
 /**
  * Publish to Store (Plan B FB1): a public, unencrypted copy of a private item. The kind's owner has already frozen the
@@ -84,7 +88,6 @@ export function StorePublishSheet(
   const phone = useDeviceType() === 'phone';
   const gutter = useFlowSheetGutterPx();
   const router = useRouter();
-  const profileName = useProfile((profile) => profile.name ?? null);
   const [draft, setDraft] = React.useState<StorePublishDraft>(() => ({
     title: props.name,
     summary: '',
@@ -93,7 +96,7 @@ export function StorePublishSheet(
     category: '',
     licence: 'ccBy',
     customLicence: '',
-    byline: profileName ?? '',
+    byline: '',
   }));
   const defaultDestination = React.useMemo<StorePublishDestination>(
     () => ({
@@ -117,6 +120,28 @@ export function StorePublishSheet(
     kind: 'draft',
     failure: null,
   });
+  const [previewState, setPreviewState] = React.useState<PublisherPreview | null>(null);
+  const [previewAttempt, retryPreview] = React.useReducer(attempt => attempt + 1, 0);
+  const listingSlug = props.publishedAs?.listingId;
+  React.useEffect(() => {
+    if (!selectedDestination) return;
+    const request = new AbortController();
+    void readCommunityIndexPublisherPreview(selectedDestination, listingSlug, request.signal).then(result => {
+      if (!request.signal.aborted) setPreviewState({ destination: selectedDestination, slug: listingSlug, result });
+    });
+    return () => request.abort();
+  }, [listingSlug, previewAttempt, selectedDestination]);
+  const activePreview = previewState && previewState.destination === selectedDestination && previewState.slug === listingSlug
+    ? previewState.result : undefined;
+  const publisherFacts = activePreview?.ok ? activePreview.value : undefined;
+  const publicByline = publisherFacts && 'publicByline' in publisherFacts ? publisherFacts.publicByline : null;
+  const existingListing = publisherFacts && 'listing' in publisherFacts ? publisherFacts.listing : undefined;
+  const refreshPreview = () => {
+    setConsent(false);
+    setPhase({ kind: 'draft', failure: null });
+    setPreviewState(null);
+    retryPreview();
+  };
   const update = React.useCallback(
     <K extends keyof StorePublishDraft>(key: K, value: StorePublishDraft[K]) => {
       // The confirmation names one byline: a new public name asks again.
@@ -127,8 +152,8 @@ export function StorePublishSheet(
     },
     [],
   );
-  const input = buildStorePublishInput(draft, props.publication);
-  const byline = draft.byline.trim();
+  const byline = existingListing?.publisherByline ?? publicByline ?? draft.byline.trim();
+  const input = publisherFacts && !listingSlug ? buildStorePublishInput({ ...draft, byline }, props.publication) : null;
   const { setChrome, onClose, publishedAs, onPublished, publication } = props;
 
   const saveSourceLink = React.useCallback(async (receipt: PublicationReceipt) => {
@@ -147,8 +172,7 @@ export function StorePublishSheet(
   }, [onPublished]);
 
   const publish = React.useCallback(async () => {
-    if (!consent || !selectedDestination) return;
-    if (!publishedAs && !input) return;
+    if (!consent || !selectedDestination || !(publishedAs ? existingListing : input)) return;
     setPhase({ kind: 'publishing' });
     const result = publishedAs
       ? await publishCommunityListingVersionToDestination(selectedDestination, publishedAs.listingId, {
@@ -158,13 +182,15 @@ export function StorePublishSheet(
       : await publishCommunityListingToDestination(selectedDestination, input!);
     if (result.ok) await saveSourceLink({ ...result.value, destination: selectedDestination });
     else setPhase({ kind: 'draft', failure: result });
-  }, [consent, input, publication.payload, publishedAs, saveSourceLink, selectedDestination]);
+  }, [consent, existingListing, input, publication.payload, publishedAs, saveSourceLink, selectedDestination]);
 
   const published = phase.kind === 'published';
   const publishedSlug = published ? phase.slug : null;
   const publishedDestinationId = published ? phase.destination.id : null;
-  const canPublish = phase.kind === 'draft' && consent && selectedDestination !== undefined && (publishedAs !== undefined || input !== null);
-  const title = draft.title.trim() || props.name;
+  const canPublish = phase.kind === 'draft' && consent && (existingListing !== undefined || input !== null);
+  const title = existingListing?.title ?? (draft.title.trim() || props.name);
+  const summary = existingListing?.summary ?? draft.summary.trim();
+  const license = existingListing?.license ?? (publishedAs ? '' : storePublishLicenceName(draft));
   React.useEffect(() => {
     setChrome?.({
       kind: 'card',
@@ -211,7 +237,7 @@ export function StorePublishSheet(
               label={byline
                 ? t('capabilities.store.community.publish.consentAs', { name: byline })
                 : t('capabilities.store.community.publish.consent')}
-              disabled={phase.kind === 'publishing'}
+              disabled={phase.kind === 'publishing' || !publisherFacts}
               onChange={setConsent}
             />
           }
@@ -239,6 +265,7 @@ export function StorePublishSheet(
     props.name,
     publish,
     published,
+    publisherFacts,
     publishedDestinationId,
     publishedSlug,
     router,
@@ -249,7 +276,7 @@ export function StorePublishSheet(
   const facts = [
     { label: t('capabilities.store.community.publish.visibility'), value: t('capabilities.store.community.publish.visibilityValue') },
     { label: t('capabilities.store.community.publish.byline'), value: byline },
-    { label: t('capabilities.store.community.publish.licence'), value: storePublishLicenceName(draft) },
+    { label: t('capabilities.store.community.publish.licence'), value: license },
     ...(published
       ? [
           { label: t('capabilities.store.community.publish.listedOn'), value: phase.destination.label },
@@ -279,9 +306,9 @@ export function StorePublishSheet(
           </Text>
         </View>
       </View>
-      {draft.summary.trim() ? (
+      {summary ? (
         <Text variant="body" style={styles.quiet} numberOfLines={3}>
-          {draft.summary.trim()}
+          {summary}
         </Text>
       ) : null}
     </View>
@@ -345,10 +372,12 @@ export function StorePublishSheet(
       : {}),
   }));
   const disabled = phase.kind === 'publishing';
+  const previewFailure = activePreview && !activePreview.ok ? activePreview : null;
+  const failure = phase.kind === 'draft' ? phase.failure ?? previewFailure : null;
   return (
     <CorePluginUiPresentationScope>
       <View style={[styles.grid(phone), { paddingHorizontal: gutter }]}>
-        <View style={styles.form}>
+        {!publishedAs ? <View style={styles.form}>
           {!publishedAs && destinations.length > 1 ? (
             <HappierField
               label={t('capabilities.store.community.publish.destinationLabel')}
@@ -365,7 +394,13 @@ export function StorePublishSheet(
                 accessibilityLabel={t('capabilities.store.community.publish.destinationLabel')}
                 value={selectedDestination?.id ?? null}
                 disabled={disabled}
-                onChange={setSelectedDestinationId}
+                onChange={(id) => {
+                  if (id === selectedDestination?.id) return;
+                  setConsent(false);
+                  setPhase({ kind: 'draft', failure: null });
+                  setPreviewState(null);
+                  setSelectedDestinationId(id);
+                }}
                 testIDPrefix="store.publish.destination"
               />
             </HappierField>
@@ -467,15 +502,15 @@ export function StorePublishSheet(
           >
             <HappierTextField
               label={t('capabilities.store.community.publish.bylineLabel')}
-              value={draft.byline}
-              disabled={disabled}
+              value={publicByline ?? draft.byline}
+              disabled={disabled || !publisherFacts || publicByline !== null}
               required
               onChangeText={(value) => update('byline', value)}
               theme={pluginTheme}
               testID="store.publish.byline"
             />
           </HappierField>
-        </View>
+        </View> : null}
         <View style={styles.aside(phone)}>
           <View style={styles.asideHead}>
             <Text variant="label" emphasis="semiBold">{t('capabilities.store.community.publish.previewTitle')}</Text>
@@ -505,12 +540,15 @@ export function StorePublishSheet(
               ))
             )}
           </View> : null}
-          {phase.kind === 'draft' && (phase.failure || !selectedDestination) ? (
+          {phase.kind === 'draft' && (failure || !selectedDestination) ? (
             <SurfaceStateCard
               kind="error"
               size="line"
               testID="store.publish.failure"
-              title={storePublishFailureMessage(phase.failure ?? { ok: false, code: 'not_found' })}
+              title={storePublishFailureMessage(failure ?? { ok: false, code: 'not_found' })}
+              action={previewFailure || failure?.code === 'byline_changed' ? {
+                label: t('common.retry'), testID: 'store.publish.preview.retry', onPress: refreshPreview,
+              } : undefined}
             />
           ) : null}
         </View>
