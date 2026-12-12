@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { buildRemoteExecCommand, resolveRemoteCommandPolicy } from './remote_commands.mjs';
-import { createRemoteStackControlPreparation } from './source_stack_control.mjs';
+import * as stackControl from './source_stack_control.mjs';
 import { defaultSpawnProcess } from './executor.mjs';
 import { inspectDependencyInputs, publishDependencyRefreshMarker } from '../proc/dependency_refresh.mjs';
 import { REVISION_DEPENDENCIES_MISMATCH_CODE } from '../../build/source_revision_install.mjs';
@@ -87,8 +87,9 @@ test('placed tooling refuses an absent exact publication, then holds the shared 
   const revision = (await git('rev-parse', 'HEAD')).stdout.trim();
   const target = { name: 'loopback', platform: 'posix', ssh: 'loopback', repoDir, cliHomeDir: fixture.path('state') };
   const env = { ...process.env, NODE_OPTIONS: '' };
-  const start = () => createRemoteStackControlPreparation({ repoDir, stackBaseDir: fixture.path('controller'),
-    stackName: 'disposable', revision, env, signal: new AbortController().signal }, {
+  const controlInput = { repoDir, stackBaseDir: fixture.path('controller'),
+    stackName: 'disposable', revision, env, signal: new AbortController().signal };
+  const transport = {
     async runProcess({ args }) {
       await execFileAsync('bash', ['-c', args.at(-1)], { cwd: fixture.root, env });
       return { code: 0 };
@@ -97,15 +98,25 @@ test('placed tooling refuses an absent exact publication, then holds the shared 
       return defaultSpawnProcess({ ...options, command: 'bash', args: ['-c', options.args.at(-1)], persistOutput: false });
     },
     async transferFile({ localPath, remotePath }) { await copyFile(localPath, remotePath); },
-  });
+  };
+  const start = () => stackControl.createRemoteStackControlPreparation(controlInput, transport);
   const identity = (await inspectDependencyInputs({ installDir: repoDir })).installIdentity;
   const refused = start();
   try {
-    await assert.rejects(refused.forTarget(target), { code: REVISION_DEPENDENCIES_MISMATCH_CODE,
-      dependencyIdentity: identity, reason: 'tooling_dependencies_unavailable' });
+    await assert.rejects(refused.forTarget(target), error => {
+      assert.equal(error.code, REVISION_DEPENDENCIES_MISMATCH_CODE);
+      assert.equal(error.dependencyIdentity, identity);
+      assert.equal(error.reason, 'tooling_dependencies_unavailable');
+      assert.match(error.nextAction, /source_stack_control\.mjs --publish-dependencies/);
+      assert.ok(error.nextAction.includes(identity));
+      return true;
+    });
   } finally { await refused.close(); }
 
   await publishDependencyRefreshMarker({ installDir: repoDir, identity });
+  const wrongIdentity = '0'.repeat(64);
+  await assert.rejects(stackControl.publishRemoteStackControlDependencies({ ...controlInput, target,
+    dependencyIdentity: wrongIdentity }, transport), { code: REVISION_DEPENDENCIES_MISMATCH_CODE, dependencyIdentity: identity });
   const preparation = start();
   const { resolveRemoteStackStatePaths } = await import('./remote_commands.mjs');
   const { retainPlacedStackControl, activatePreparedSourceRuntimeSelection, reclaimSourceBundles } = await import('../../build/build_source_runtime.mjs');
@@ -113,6 +124,10 @@ test('placed tooling refuses an absent exact publication, then holds the shared 
   const { readPlacedStackControl, recordSourceSelectionRollback, restoreSourceSelectionRollback,
     settleSourceSelectionRollback } = await import('../../runtime/shared/source_selection_rollback.mjs');
   const { stackBaseDir } = resolveRemoteStackStatePaths(target, { stackName: 'disposable', runtimeMode: 'source-snapshot' });
+  const installDir = await stackControl.publishRemoteStackControlDependencies({ ...controlInput, target,
+    dependencyIdentity: identity }, transport);
+  assert.equal(installDir.split('/').at(-1), identity);
+  assert.match(await readFile(join(installDir, dependencies), 'utf8'), /installed/);
   const pending = await beginPendingSourceStart({ stackBaseDir });
   let retained;
   try {

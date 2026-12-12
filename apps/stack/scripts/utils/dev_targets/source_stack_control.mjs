@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
 import { buildSshWorkerArgs, posixQuote, powershellNativeArgument, resolveRemoteStackStatePaths, wrapRemoteScript } from './remote_commands.mjs';
 import { resolveDevTargetSshConfigFile } from './mutagen_runtime.mjs';
 import { buildDevTargetControlLaunch, runDevTargetControlProcess } from './sync_project.mjs';
@@ -10,7 +12,7 @@ import { parseSourceReloadRefusalLine, sourceReloadRefusalPrefix } from '../../r
 import { redactFailureDiagnostic } from '../proc/proc.mjs';
 
 /** The native SSH worker can reach this bootstrap without loading the replica. */
-async function prepareControlArchive({ archivePath, toolingRoot, mirrorRoot, stackBaseDir, revision, nextAction, refusalPrefix }, extractRevision) {
+async function prepareControlArchive({ archivePath, toolingRoot, mirrorRoot, stackBaseDir, revision, expectedIdentity, publisherCommand, refusalPrefix }, extractRevision) {
   const { rm } = await import('node:fs/promises');
   const { join, relative } = await import('node:path');
   const { pathToFileURL } = await import('node:url');
@@ -29,21 +31,34 @@ async function prepareControlArchive({ archivePath, toolingRoot, mirrorRoot, sta
       .map(workspace => relative(toolingRoot, workspace.root)).filter(Boolean);
     let install;
     try {
+      if (expectedIdentity !== undefined) {
+        const { inspectDependencyInputs } = await fromTooling('apps/stack/scripts/utils/proc/dependency_refresh.mjs');
+        const { installIdentity } = await inspectDependencyInputs({ installDir: toolingRoot });
+        if (installIdentity !== expectedIdentity) {
+          throw Object.assign(new Error(`[source-tooling] expected dependency identity ${expectedIdentity}, found ${installIdentity}`),
+            { code: installOwner.REVISION_DEPENDENCIES_MISMATCH_CODE, dependencyIdentity: installIdentity });
+        }
+      }
       install = await installOwner.prepareRevisionInstall({ repoDir: mirrorRoot, baseDir: toolingRoot,
-        treesRoot: installOwner.sourceRevisionTreesRoot(stackBaseDir), workspaceDirs, snapshotOnly: true, pins });
+        treesRoot: installOwner.sourceRevisionTreesRoot(stackBaseDir), workspaceDirs,
+        snapshotOnly: expectedIdentity === undefined, pins });
     } catch (error) {
       if (error.code === installOwner.REVISION_DEPENDENCIES_MISMATCH_CODE) {
         process.stderr.write(refusalPrefix + JSON.stringify({ code: error.code,
-          entryGraph: 'stack-launcher', phase: 'preparing', reason: 'tooling_dependencies_unavailable',
-          dependencyIdentity: error.dependencyIdentity, nextAction, retryable: true }) + '\n');
+          entryGraph: 'stack-launcher', phase: 'preparing', dependencyIdentity: error.dependencyIdentity,
+          ...(expectedIdentity === undefined ? { reason: 'tooling_dependencies_unavailable', retryable: true,
+            nextAction: `${publisherCommand} --dependency-identity=${error.dependencyIdentity}` }
+            : { reason: 'tooling_dependency_identity_mismatch' }) }) + '\n');
       }
       throw error;
     }
-    await installOwner.mountRevisionWorkspaceDependencies({ sourceDir: install.dir, captureDir: toolingRoot,
-      workspaceDirs, workspaceLinks: await installOwner.readRevisionInstallWorkspaceLinks(install.dir), capturedOnly: true });
-    const { writeEmbeddedFeaturePolicies } = await fromTooling('packages/protocol/scripts/generate-embedded-feature-policies.mjs');
-    await writeEmbeddedFeaturePolicies({ repoRoot: toolingRoot,
-      env: { ...process.env, HAPPIER_REQUIRE_FEATURE_POLICY: '1' } });
+    if (expectedIdentity === undefined) {
+      await installOwner.mountRevisionWorkspaceDependencies({ sourceDir: install.dir, captureDir: toolingRoot,
+        workspaceDirs, workspaceLinks: await installOwner.readRevisionInstallWorkspaceLinks(install.dir), capturedOnly: true });
+      const { writeEmbeddedFeaturePolicies } = await fromTooling('packages/protocol/scripts/generate-embedded-feature-policies.mjs');
+      await writeEmbeddedFeaturePolicies({ repoRoot: toolingRoot,
+        env: { ...process.env, HAPPIER_REQUIRE_FEATURE_POLICY: '1' } });
+    }
     process.stdout.write(`HSTACK_STACK_CONTROL_READY=${JSON.stringify(install.dir)}\n`);
     await released;
   } finally {
@@ -115,7 +130,7 @@ async function startControlArchiveWorker({ input, target, env, signal, spawnProc
 
 /** Stage a finite committed control root before the placed worker evaluates its
  * entry, native command policy, or workspace module imports. */
-async function prepareRemoteStackControl({ target, archive, stackBaseDir, paths, revision,
+async function prepareRemoteStackControl({ target, archive, stackBaseDir, paths, revision, expectedIdentity,
   runProcess, spawnProcess, transferFile, env, signal }) {
   const toolingRoot = `${paths.stackStorageDir}/source-tooling-${randomUUID()}`;
   const archivePath = `${toolingRoot}/revision.tar.gz`;
@@ -133,9 +148,11 @@ async function prepareRemoteStackControl({ target, archive, stackBaseDir, paths,
     signal?.throwIfAborted();
     await transferFile({ target: { ...target, sshConfigFile }, direction: 'upload', localPath, remotePath: archivePath, signal });
     const { extractRevision } = await import('../../build/source_revision_install.mjs');
+    const publisherCommand = 'node --conditions=happier-source --import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs'
+      + ' ./apps/stack/scripts/utils/dev_targets/source_stack_control.mjs --publish-dependencies'
+      + ` --stack=${posixQuote(paths.stackName)} --target=${posixQuote(target.name)} --revision=${revision}`;
     const request = { archivePath, toolingRoot, mirrorRoot: target.repoDir, stackBaseDir: paths.stackBaseDir,
-      revision, refusalPrefix: sourceReloadRefusalPrefix,
-      nextAction: `On ${target.name}, synchronize the service mirror ${target.repoDir} to ${revision} and run from that directory: node ./apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --execution-placement=remote` };
+      revision, expectedIdentity, publisherCommand, refusalPrefix: sourceReloadRefusalPrefix };
     const worker = await startControlArchiveWorker({
       input: input(`await (${prepareControlArchive.toString()})(${JSON.stringify(request)}, (${extractRevision.toString()}));`),
       target, env, signal, spawnProcess,
@@ -156,7 +173,12 @@ async function prepareRemoteStackControl({ target, archive, stackBaseDir, paths,
 /** Reuse the same admitted control root for all preparation on one host. The
  * enclosing source reload owns cancellation and closes it after its workers. */
 export function createRemoteStackControlPreparation({ repoDir, stackBaseDir, stackName, revision, env, signal },
-  { runProcess = runDevTargetControlProcess, spawnProcess = defaultSpawnProcess, transferFile = transferRuntimeFile } = {}) {
+  dependencies) {
+  return createControlPreparation({ repoDir, stackBaseDir, stackName, revision, env, signal }, dependencies);
+}
+
+function createControlPreparation({ repoDir, stackBaseDir, stackName, revision, env, signal }, dependencies, expectedIdentity) {
+  const { runProcess = runDevTargetControlProcess, spawnProcess = defaultSpawnProcess, transferFile = transferRuntimeFile } = dependencies ?? {};
   const pending = new Map();
   let capturedArchive;
   const archive = () => capturedArchive ??= createSourceRevisionArchive({ repoDir, revision });
@@ -165,7 +187,7 @@ export function createRemoteStackControlPreparation({ repoDir, stackBaseDir, sta
       if (!pending.has(target.name)) {
         const paths = resolveRemoteStackStatePaths(target, { stackName, runtimeMode: 'source-snapshot' });
         pending.set(target.name, prepareRemoteStackControl({ target, archive, stackBaseDir, paths,
-          revision, env, signal, runProcess, spawnProcess, transferFile }));
+          revision, expectedIdentity, env, signal, runProcess, spawnProcess, transferFile }));
       }
       return (await pending.get(target.name)).stackControl;
     },
@@ -175,4 +197,33 @@ export function createRemoteStackControlPreparation({ repoDir, stackBaseDir, sta
       await capturedArchive?.then(captured => captured.close(), () => undefined);
     },
   };
+}
+
+/** Explicit operator action. Regular preparation only snapshots published dependencies. */
+export async function publishRemoteStackControlDependencies({ target, dependencyIdentity, ...input }, dependencies) {
+  if (!/^[a-f0-9]{64}$/.test(dependencyIdentity ?? '')) throw new Error('an exact dependency identity is required');
+  const operation = createControlPreparation(input, dependencies, dependencyIdentity);
+  try { return (await operation.forTarget(target)).dependencyRootDir; }
+  finally { await operation.close(); }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const { values } = parseArgs({ options: {
+    'publish-dependencies': { type: 'boolean' }, stack: { type: 'string' }, target: { type: 'string' },
+    revision: { type: 'string' }, 'dependency-identity': { type: 'string' },
+  } });
+  const { stack: stackName, target: targetName, revision, 'dependency-identity': dependencyIdentity } = values;
+  if (!values['publish-dependencies'] || !stackName || !targetName || !/^[a-f0-9]{40,64}$/.test(revision ?? '')
+    || !/^[a-f0-9]{64}$/.test(dependencyIdentity ?? '')) {
+    throw new Error('Usage: source_stack_control.mjs --publish-dependencies --stack=NAME --target=NAME --revision=SHA --dependency-identity=IDENTITY');
+  }
+  const repoDir = fileURLToPath(new URL('../../../../../', import.meta.url));
+  const { loadControlledRuntimeConfig } = await import('./service_placement.mjs');
+  const { authority, config } = await loadControlledRuntimeConfig({ stackName, sourceDir: repoDir,
+    initializeQaDaemonPlacement: false });
+  const target = config.targets.find(candidate => candidate.name === targetName);
+  if (!target) throw new Error(`[source-tooling] ${targetName} is not configured for ${stackName}`);
+  await publishRemoteStackControlDependencies({ repoDir, stackBaseDir: authority.producerStackBaseDir,
+    stackName, target, revision, dependencyIdentity, env: process.env });
+  process.stdout.write(JSON.stringify({ revision, dependencyIdentity, target: targetName }) + '\n');
 }

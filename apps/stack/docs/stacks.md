@@ -87,6 +87,12 @@ and provide the `S3_*` settings to use an external S3-compatible service.
 
 ## Run a stack
 
+In 0.3 development, controlled QA stacks (`HAPPIER_STACK_RUNTIME_MODE=source-snapshot`)
+keep starting Sessions from their captured daemon/runner closure until an explicit reload.
+Changes to the shared checkout's dependency publication are reported as capture drift;
+they do not refuse a QA launch. Moving-source development keeps its dependency checks.
+Daemon status reads report capture drift as information and remain available.
+
 Dev mode:
 
 ```bash
@@ -375,10 +381,8 @@ Stack. That derivation also writes each plugin package's ignored
 carries only the committed ones), so Plugin UI preparation finds every
 manifest; a change to the generator itself builds a new base. Each reload prepares a new tree beside the running one; `stack stop`
 (including a restart's stop) releases every tree except the selected one, and a
-base no Stack tree references is deleted (the newest base per host is kept).
-A default QA reload looks for a matching publication in the serving host's
-`source-bundles` store. A miss selects borrowed Expo and logs
-`reason=source_web_publication_missing`.
+base no Stack tree references is deleted (the newest base per host is kept). QA Stacks never build their own
+web export: they adopt the producer's shared export or use live Expo.
 
 Native runtime support (packaged Provider runtime binaries, process-custody
 helpers, the Iroh addon and Session holders) comes from the daemon support owner,
@@ -418,9 +422,8 @@ selected revision to each host's reload worker, which deletes it after use.
 
 App-only screen edits are served by borrowed Expo/Metro, which reads the live
 checkout; refresh the app or browser to replay them. A QA verdict on a revision
-uses that revision's shared web export. The first taker designated for the cut
-uses `--ui=export`. Later Stacks on the serving host adopt the matching
-revision and overlay on a default reload. On a source tree the export reads the
+uses that revision's shared web export (`--ui=export` builds it once; every Stack
+on the same revision and overlay adopts it). On a source tree the export reads the
 Stack's server tree, so commits and edits in the checkout while it waits for
 admission neither change nor refuse it; a base also keeps the UI's generated
 inputs (vendored `public/` assets).
@@ -501,7 +504,9 @@ A placed `--rev` preparation runs Stack tooling from the controller's committed
 revision. The `--rev` value selects the product source separately. Each execution
 host reuses the exact published dependency installation for the tooling revision.
 If it is missing, preparation reports the dependency identity and its publication
-command before cutover.
+command before cutover. Run that command from the controller checkout. It
+publishes the installation once on the selected execution host and checks the
+requested identity against the committed inputs before invoking the installer.
 The runtime selection retains that committed tooling with the server or daemon
 it started. A placed rollback uses the incumbent selection's tooling, and a
 named daemon start uses the selected daemon's tooling. Existing active and
@@ -640,7 +645,7 @@ they can load newer source through `/restart`.
 
 Source reload verification also reports `participants`: the default daemon and named CLI identities recorded by the Stack daemon lifecycle commands or observed running in its identity homes. Inactive homes without recorded lifecycle intent are omitted. Each running participant reports its loaded bundle identity and source-capture time. A different selected bundle yields `participant_source_stale`; missing bundle evidence yields `participant_source_unknown`; unavailable control yields `participant_unavailable`. These make the verdict `NOT_READY`. An identity deliberately stopped by its owner is exempt only when observed stopped; a still-running participant reports `daemon_stop_incomplete` with its loaded identity and source time. A refused stop retains its typed reason in the reload verdict.
 
-Refresh a named participant with the same command and `--identity=<name>`, then verify the Stack again. A standalone daemon started with a separate home outside Stack commands is not registered with the Stack; its QA owner must refresh it separately. The Stack does not discover external homes or assume their lifecycle ownership.
+Refresh a named participant with the same command and `--identity=<name>`, then verify the Stack again. In 0.3 development, named identity `start` and `restart` reuse the launch selected in the Stack runtime record, including with `--runtime=source`; a newer completed producer capture does not change that selection. The default daemon command continues to select a source capture. A standalone daemon started with a separate home outside Stack commands is not registered with the Stack; its QA owner must refresh it separately. The Stack does not discover external homes or assume their lifecycle ownership.
 
 For an exported-UI-only change, use `node ./apps/stack/scripts/repo_local.mjs stack build exp1 --web --runtime=source --json`. This follows the observed server host and replaces its served export through the existing publication owner, keeping the server and daemons running. Reload the browser after publication. These component commands report their own results; they do not run the full reload READY verification. `stack runtime activate --web|--server|--daemon` selects native artifact snapshots and does not restart running source components.
 
