@@ -1,3 +1,4 @@
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from "@happier-dev/protocol/connect/qualifiedConnectedAccountsV4";
 import Fastify, { type FastifyInstance } from "fastify";
 import { Readable } from "node:stream";
 import { brotliCompressSync, brotliDecompressSync, constants as zlibConstants, gunzipSync, gzipSync } from "node:zlib";
@@ -124,17 +125,19 @@ describe("W54-B network wire & compression wins", () => {
         });
 
         it.each([
-            "/v4/connect/qualified/provider-account-usage/batch",
-            "/v4/connect/qualified/provider-account-usage/history",
-        ] as const)("compresses finite V4 provider-account-usage NDJSON at %s with exact frame parity", async (url) => {
+            ["POST", PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH],
+            ["GET", "/v4/connect/qualified/provider-account-usage/history"],
+        ] as const)("compresses finite V4 provider-account-usage NDJSON on %s %s with exact frame parity", async (method, url) => {
             const lines = Array.from({ length: 60 }, (_, index) =>
                 JSON.stringify({ v: 1, dayIndex: index, providerId: "anthropic", inputTokens: 12000 + index, outputTokens: 4500 + index }) + "\n");
             const expected = lines.join("");
 
             await withCompressedApp(async (app) => {
-                app.post(url, (_req, reply) => reply.type("application/x-ndjson").send(Readable.from(lines)));
-                app.get(url, (_req, reply) => reply.type("application/x-ndjson").send(Readable.from(lines)));
-                const method = url.endsWith("/batch") ? "POST" : "GET";
+                app.route({ method, url, handler: (_req, reply) => reply.type("application/x-ndjson").send(Readable.from(lines)) });
+                const identity = await app.inject({ method, url, headers: { "accept-encoding": "identity" } });
+                expect(identity.statusCode).toBe(200);
+                expect(identity.headers["content-encoding"]).toBeUndefined();
+                expect(identity.body).toBe(expected);
 
                 const res = await app.inject({
                     method,
@@ -145,6 +148,44 @@ describe("W54-B network wire & compression wins", () => {
                 expect(res.headers["content-encoding"]).toBe("br");
                 expect(res.rawPayload.byteLength).toBeLessThan(Math.floor(Buffer.byteLength(expected, "utf8") / 5));
                 expect(brotliDecompressSync(res.rawPayload).toString("utf8")).toBe(expected);
+            });
+        });
+
+        it("delivers a compressed day-summary frame before the remaining batch work settles", async () => {
+            const first = '{"index":0,"kind":"source","value":null}\n';
+            const last = '{"index":1,"kind":"read_failed"}\n';
+            const remainingQuery = Promise.withResolvers<void>();
+            await withCompressedApp(async app => {
+                app.post(PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, (_req, reply) => {
+                    const frames = async function* () {
+                        yield first;
+                        await remainingQuery.promise;
+                        yield last;
+                    };
+                    return reply.type("application/x-ndjson").send(Readable.from(frames()));
+                });
+                const origin = await app.listen({ host: "127.0.0.1", port: 0 });
+                try {
+                    const response = await fetch(origin + PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, {
+                        method: "POST",
+                        headers: { "accept-encoding": "br" },
+                        signal: AbortSignal.timeout(2000),
+                    });
+                    expect(response.headers.get("content-encoding")).toBe("br");
+                    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+                    let body = "";
+                    while (!body.includes("\n")) {
+                        const chunk = await reader.read();
+                        expect(chunk.done).toBe(false);
+                        body += chunk.value;
+                    }
+                    expect(body).toBe(first);
+                    remainingQuery.resolve();
+                    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) body += chunk.value;
+                    expect(body).toBe(first + last);
+                } finally {
+                    remainingQuery.resolve();
+                }
             });
         });
     });

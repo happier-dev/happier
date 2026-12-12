@@ -1,3 +1,4 @@
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import compress from '@fastify/compress';
 import type { FastifyBaseLogger, FastifyInstance, RawReplyDefaultExpression, RawRequestDefaultExpression, RawServerDefault } from 'fastify';
 
@@ -14,7 +15,7 @@ const COMPRESSIBLE_PUBLIC_ROUTES = new Set<string>([
 const COMPRESSIBLE_FINITE_NDJSON_ROUTES = new Set<string>([
     '/v2/usage/query-batch',
     '/v2/usage/session-evidence',
-    '/v4/connect/qualified/provider-account-usage/batch',
+    PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH,
     '/v4/connect/qualified/provider-account-usage/history',
 ]);
 
@@ -35,6 +36,8 @@ export async function enableApiCompression<Logger extends FastifyBaseLogger>(
                 // Route options are normalized with plugin defaults, so carry
                 // the API encoding policy rather than enabling extra codecs.
                 encodings,
+                // Ready quota and history frames must arrive while other queries in this batch are still active.
+                ...(route.url === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH ? { flushOnIdle: true } : {}),
                 ...(typeof route.compress === 'object' ? route.compress : {}),
                 customTypes: /^application\/x-ndjson(?:\s*;|$)/i,
             };
