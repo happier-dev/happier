@@ -5602,10 +5602,12 @@ page-scoped current target/descendant facts and lifecycle binding at subsequent 
 boundaries. It does not reuse an old file identity, SCM fingerprint or protection verdict
 as effect authority. Suggestion reads observe Account declines once per candidate batch;
 person-facing suggestions do not read decline history.
-Batch Undo restores the container before its nested owners. Main-checkout removal
-remains unavailable at the current SCM owner: moving its common Git directory would
-invalidate retained registrations. Review exposes that specific lifecycle limitation;
-it does not make a Keep item Forbidden or recursively remove registered worktrees.
+Batch Undo restores the container before its nested owners. For a supported Git main
+checkout, Review reports observed loss facts and prepares its workspace references
+through the Project retirement owner. Trash moves the checkout and its common Git
+directory together. Dependent registrations remain intact and become usable when Undo
+restores the original path. Review exposes a typed limitation when checkout facts or
+the reference owner are unavailable.
 Existing `scm.worktree.remove` and `session.delete` keep their own policy and behavior.
 Storage Actions declare the shared approval-narrowing seam: a signed subset can remove operands,
 refresh `expect`, and reduce `emptyAfter`, but cannot rewrite immutable operands.
