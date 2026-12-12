@@ -1255,7 +1255,7 @@ jobs:
   advance_release_issues:
     name: Advance issues to the released channel
     continue-on-error: true
-    if: ${{ always() && needs.release_verify.result == 'success' && needs.release_status.result == 'success' && needs.snapshot_release_issues.outputs.eligible == 'true' }}
+    if: ${{ always() && inputs.environment != 'alpha' && needs.release_verify.result == 'success' && needs.release_status.result == 'success' && needs.snapshot_release_issues.outputs.eligible == 'true' }}
     needs:
       - snapshot_release_issues
       - release_verify
@@ -1284,7 +1284,7 @@ jobs:
           INCLUDE_PREVIEW_STAGE: ${{ inputs.environment == 'production' }}
           PREVIEW_ISSUES_JSON: ${{ needs.snapshot_release_issues.outputs.preview_issues_json }}
           SOURCE_ISSUES_JSON: ${{ needs.snapshot_release_issues.outputs.source_issues_json }}
-          TO_STAGE: ${{ inputs.environment == 'dev' && 'stage:dev' || inputs.environment == 'alpha' && 'stage:alpha' || 'stage:stable' }}
+          TO_STAGE: ${{ inputs.environment == 'dev' && 'stage:dev' || 'stage:stable' }}
         run: |
           set -euo pipefail
           node scripts/pipeline/github/reconcile-issue-stage.mjs advance \
@@ -1292,11 +1292,13 @@ jobs:
             --issues-json "$SOURCE_ISSUES_JSON" \
             --from-stage "stage:source" \
             --to-stage "$TO_STAGE"
-          node scripts/pipeline/github/reconcile-issue-stage.mjs advance \
-            --repo "$GITHUB_REPOSITORY" \
-            --issues-json "$DEV_ISSUES_JSON" \
-            --from-stage "stage:dev" \
-            --to-stage "$TO_STAGE"
+          if [ "$TO_STAGE" != "stage:dev" ]; then
+            node scripts/pipeline/github/reconcile-issue-stage.mjs advance \
+              --repo "$GITHUB_REPOSITORY" \
+              --issues-json "$DEV_ISSUES_JSON" \
+              --from-stage "stage:dev" \
+              --to-stage "$TO_STAGE"
+          fi
           if [ "$INCLUDE_PREVIEW_STAGE" = "true" ]; then
             node scripts/pipeline/github/reconcile-issue-stage.mjs advance \
               --repo "$GITHUB_REPOSITORY" \

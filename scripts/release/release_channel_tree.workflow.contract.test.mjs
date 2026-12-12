@@ -111,7 +111,7 @@ test('active channel issue advancement requires successful terminal evidence', a
   const step = advance.steps.find(step => step.env?.TO_STAGE);
   const good = { release_verify: { result: 'success' }, release_status: { result: 'success' },
     snapshot_release_issues: { outputs: { eligible: 'true' } } };
-  for (const [environment, stage] of [['dev', 'stage:dev'], ['alpha', 'stage:alpha'], ['production', 'stage:stable']]) {
+  for (const [environment, stage] of [['dev', 'stage:dev'], ['production', 'stage:stable']]) {
     assert.equal(evaluateCondition(advance.if, { environment }, good), true);
     assert.equal(evaluateCondition(step.env.TO_STAGE, { environment }, good), stage);
     for (const id of ['release_verify', 'release_status']) {

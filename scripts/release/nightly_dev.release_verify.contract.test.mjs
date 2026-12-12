@@ -96,6 +96,26 @@ test('issue advancement passes each snapshotted issue set to the canonical recon
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
+test('every channel advances issues only to a later stage', () => {
+  const channel = workflow('release-channel.yml');
+  const job = channel.jobs.advance_release_issues;
+  const step = job.steps.find(candidate => candidate.env?.SOURCE_ISSUES_JSON);
+  // Empty snapshots validate every transition in the real reconciler without any GitHub request.
+  for (const environment of ['dev', 'production']) {
+    const run = spawnSync('bash', ['-c', step.run], { encoding: 'utf8', cwd: new URL('../../', import.meta.url), env: { ...process.env,
+      GITHUB_REPOSITORY: 'happier-dev/happier', GITHUB_TOKEN: 'unused',
+      SOURCE_ISSUES_JSON: '[]', DEV_ISSUES_JSON: '[]', PREVIEW_ISSUES_JSON: '[]',
+      INCLUDE_PREVIEW_STAGE: String(evaluate(step.env.INCLUDE_PREVIEW_STAGE, { environment }, {})),
+      TO_STAGE: evaluate(step.env.TO_STAGE, { environment }, {}),
+    } });
+    assert.equal(run.status, 0, `${environment}: ${run.stderr}`);
+  }
+  assert.equal(Boolean(evaluate(job.if, { environment: 'alpha' }, {
+    snapshot_release_issues: { result: 'success', outputs: { eligible: 'true' } },
+    release_verify: { result: 'success' }, release_status: { result: 'success' },
+  })), false, 'alpha has no issue stage to advance to');
+});
+
 test('dev source decisions preserve exact HEAD, canonical manual CI, no-op and blocked CI outcomes', () => {
   const entry = workflow('release.yml');
   const selection = entry.jobs.prepare_release_candidate.steps.find(step => step.id === 'ci_evidence');
