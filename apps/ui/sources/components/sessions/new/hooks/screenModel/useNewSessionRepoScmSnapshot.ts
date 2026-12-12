@@ -8,7 +8,18 @@ import {
 } from '@/scm/scmRepositoryService';
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { pathBelongsToRepo } from '@/components/sessions/new/modules/worktreePathComparison';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { scheduleNewSessionAfterFirstPaint } from './newSessionPostPaint';
+
+/**
+ * A refresh that finds the same repository facts keeps the snapshot already published: every focus
+ * refetches, and the fetch stamp is a clock, not a fact the composer renders.
+ */
+function retainSnapshot(previous: ScmWorkingSnapshot | null, next: ScmWorkingSnapshot): ScmWorkingSnapshot {
+    if (!previous) return next;
+    const retained = retainDeep(previous, { ...next, fetchedAt: previous.fetchedAt });
+    return retained === previous ? previous : { ...retained, fetchedAt: next.fetchedAt };
+}
 
 /**
  * Fetches the SCM snapshot in TWO stages so the worktree picker chip can render
@@ -92,7 +103,7 @@ export function useNewSessionRepoScmSnapshot(input: Readonly<{
         // against flashing empty states for already-hydrated lists.)
         const applySeed = () => {
             setSnapshot((previous) => {
-                if (seededFromCache) return seededFromCache;
+                if (seededFromCache) return retainSnapshot(previous, seededFromCache);
                 if (previous && pathBelongsToRepo({
                     candidatePath: target.path,
                     repoRootPath: previous.repo.rootPath,
@@ -121,8 +132,12 @@ export function useNewSessionRepoScmSnapshot(input: Readonly<{
                     const visibleSnapshot = lightSnapshot && cachedEnrichment
                         ? mergeWorktreesEnrichmentIntoSnapshot(lightSnapshot, cachedEnrichment)
                         : lightSnapshot;
-                    setSnapshot(visibleSnapshot);
-                    setEnrichmentSource(visibleSnapshot ? { target, snapshot: visibleSnapshot } : null);
+                    setSnapshot(previous => visibleSnapshot ? retainSnapshot(previous, visibleSnapshot) : visibleSnapshot);
+                    setEnrichmentSource(previous => {
+                        if (!visibleSnapshot) return null;
+                        const retained = retainSnapshot(previous?.snapshot ?? null, visibleSnapshot);
+                        return previous?.target === target && previous.snapshot === retained ? previous : { target, snapshot: retained };
+                    });
                 } catch (_error) {
                     if (!cancelled) {
                         applySeed();

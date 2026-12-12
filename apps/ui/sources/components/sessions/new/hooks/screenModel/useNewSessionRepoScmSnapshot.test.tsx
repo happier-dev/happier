@@ -154,13 +154,41 @@ describe('useNewSessionRepoScmSnapshot', () => {
 
         expect(hook.getCurrent()).toEqual(cachedSnapshot);
 
-        const refreshedSnapshot = makeSnapshot({ fetchedAt: 2 });
+        const refreshedSnapshot = makeSnapshot({ fetchedAt: 2, branch: { head: 'next', upstream: 'origin/main', ahead: 0, behind: 0, detached: false } });
         await act(async () => {
             resolveFetch?.(refreshedSnapshot);
         });
         await flushHookEffects();
 
         expect(hook.getCurrent()).toEqual(refreshedSnapshot);
+        await hook.unmount();
+    });
+
+    it('keeps the published snapshot when a focus refresh finds the same repository facts', async () => {
+        const cachedSnapshot = makeSnapshot({ fetchedAt: 1 });
+        readCachedSnapshotForMachinePathMock.mockReturnValue(cachedSnapshot);
+        readCachedWorktreesEnrichmentMock.mockReturnValue(null);
+        // The service stamps every fetch with its own clock, so an unchanged repository is a new object.
+        fetchSnapshotForMachinePathMock.mockImplementation(async () => makeSnapshot({ fetchedAt: Date.now() }));
+        fetchWorktreesEnrichmentMock.mockResolvedValue(null);
+        let renders = 0;
+
+        const hook = await renderHook(() => {
+            renders += 1;
+            return useNewSessionRepoScmSnapshot({ machineId: 'machine-a', path: '/repo' });
+        });
+        await act(async () => { focusEffectRunnerState.callback?.(); });
+        await flushHookEffects();
+        const published = hook.getCurrent();
+        const rendersBeforeRefresh = renders;
+
+        for (let focus = 0; focus < 3; focus += 1) {
+            await act(async () => { focusEffectRunnerState.callback?.(); });
+            await flushHookEffects();
+        }
+
+        expect(hook.getCurrent()).toBe(published);
+        expect(renders).toBe(rendersBeforeRefresh);
         await hook.unmount();
     });
 
@@ -401,7 +429,7 @@ describe('useNewSessionRepoScmSnapshot', () => {
     it('refreshes the snapshot when the screen regains focus even if machine and path stay the same', async () => {
         let readCount = 0;
         const focusedSnapshot = makeSnapshot({ fetchedAt: 99 });
-        const refocusedSnapshot = makeSnapshot({ fetchedAt: 100 });
+        const refocusedSnapshot = makeSnapshot({ fetchedAt: 100, stashCount: 1 });
         readCachedSnapshotForMachinePathMock.mockImplementation(() => {
             readCount += 1;
             if (readCount >= 3) {
