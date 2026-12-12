@@ -8,6 +8,11 @@ import { useShareGrantRowPresentation } from '@/components/sharing/sharePresenta
 import type { PluginSurfaceActionControls } from './pluginSurfaceActionControls';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { subscribeAcknowledgedWorkspaceWrites } from '@/sync/domains/workspaces/files/workspaceFileAcknowledgements';
+import { subscribeWorkspaceRepositoryDirectoryRevision } from '@/sync/domains/workspaces/files/workspaceRepositoryDirectoryRevision';
+import { tryBuildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
+import { normalizeRelativeLocalPath } from '@/utils/path/resolvePathRelativeToRoot';
 import type { PluginSurfaceTarget } from '@happier-dev/plugin-sdk/ui';
 import type { WorkflowActionCallerContext } from '@/sync/domains/workflows/callWorkflowAction';
 import { PluginInlineActionControl } from './MountedPluginActionControls';
@@ -776,6 +781,7 @@ const PLUGIN_UI_PANE_HEADER_SCROLL = Object.freeze({
 export type PluginUiPrivatePresentationHost = Readonly<
     typeof PLUGIN_UI_PRIVATE_PRESENTATION_RENDERERS & {
         readMachineResourceRecovery?: PluginUiPresentationHost['readMachineResourceRecovery'];
+        subscribeProjectRepositoryCatalog?: PluginUiPresentationHost['subscribeProjectRepositoryCatalog'];
         renderActionPropertyList?: PluginUiPresentationHost['renderActionPropertyList'];
         renderActionIconButton?: PluginUiPresentationHost['renderActionIconButton'];
         renderActionForm?: PluginUiPresentationHost['renderActionForm'];
@@ -949,11 +955,37 @@ export function createPluginUiPrivatePresentationHost(
     });
     const pluginId = options?.pluginId;
     const automations = options?.automations;
+    const checkout = automations?.target.kind === 'project' ? automations.target.checkout : undefined;
+    const lifetime = automations?.accountLifetime;
     const markdownWorkspace = options?.markdownWorkspace;
     const openableSqliteTarget = options?.openableSqliteTarget;
     return Object.freeze({
         ...presentationRenderers,
         ...(options?.readMachineResourceRecovery ? { readMachineResourceRecovery: options.readMachineResourceRecovery } : {}),
+        ...(automations && checkout && lifetime && areServerProfileIdentifiersEquivalent(checkout.serverId, lifetime.scope.serverId) ? {
+            subscribeProjectRepositoryCatalog({ directory, manifest }, onChange) {
+                const isCurrent = () => lifetime.isCurrent() && automations.isCurrent();
+                if (!isCurrent()) return () => {};
+                const scope = { ...lifetime.scope, machineId: checkout.machineId, rootPath: checkout.rootPath };
+                const prefix = `${directory}/`;
+                const entry = (path: string) => path.startsWith(prefix) ? path.slice(prefix.length) : undefined;
+                const stopDirectories = subscribeWorkspaceRepositoryDirectoryRevision(tryBuildWorkspaceCacheKey(scope), ({ directoryPath }) => {
+                    const path = normalizeRelativeLocalPath(directoryPath ?? '').replace(/\/+$/, '');
+                    const subdirectory = entry(path);
+                    if (isCurrent() && (!path || path === '.' || path === directory || directory.startsWith(`${path}/`)
+                        || (subdirectory !== undefined && !subdirectory.includes('/')))) onChange();
+                });
+                const stopWrites = subscribeAcknowledgedWorkspaceWrites(scope, (paths) => {
+                    if (isCurrent() && paths.some(path => {
+                        const [folder, filename, ...tail] = entry(normalizeRelativeLocalPath(path))?.split('/') ?? [];
+                        return Boolean(folder) && filename === manifest && tail.length === 0;
+                    })) onChange();
+                });
+                const stop = () => { stopDirectories(); stopWrites(); };
+                const retirement = lifetime.onRetire(stop);
+                return () => { stop(); retirement.dispose(); };
+            },
+        } : {}),
         ...(automations ? {
             renderDeploymentInsights: input => <React.Suspense fallback={null}>
                 <LazyDeploymentInsights {...input} lifetime={automations.isCurrent() ? automations.accountLifetime : null} />

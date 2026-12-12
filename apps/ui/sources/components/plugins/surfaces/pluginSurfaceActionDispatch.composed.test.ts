@@ -18,7 +18,7 @@ import { readAutomationDatabaseSubjectV1 } from '@happier-dev/plugin-sdk/automat
 import { DatabaseConnectionTargetV1Schema } from '@happier-dev/plugin-sdk/database';
 
 import { createPluginUiHostApiClient } from '@happier-dev/plugin-sdk/ui/client';
-import { PluginError, isPluginError, definePlugin } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, PluginError, isPluginError, definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
 import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contributions';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
@@ -65,7 +65,7 @@ import {
 import { getPluginMachineExecutionOriginRef,
     type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { PluginClientApi } from '@happier-dev/plugin-sdk';
-import type { PluginClientActionHandler, PluginAccountActionHandler } from '@happier-dev/plugin-sdk/actions';
+import type { ActionExecutionOptions, ActionsService, PluginClientActionHandler, PluginAccountActionHandler } from '@happier-dev/plugin-sdk/actions';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
     defineProtocolLiteral,
@@ -6335,6 +6335,157 @@ describe('Account Action placement through the executable dispatcher', () => {
             expect(effects).toBe(1);
         } finally { await activation.composition.unload(); accountLifetime.retire(); }
     });
+});
+
+it('refreshes only the Project checkout named by a successful daemon file write', async () => {
+    const [{ createPluginUiPrivatePresentationHost }, { createPluginTestkit }, design, { DESIGN_WORK_ARTIFACT_KIND_V1 }] = await Promise.all([
+        import('./pluginUiPrivatePresentationHost'), import('@happier-dev/plugin-sdk/testing'),
+        import('@happier-dev/plugins-design'), import('@happier-dev/plugin-sdk/resources'),
+    ]);
+    const lifetime = clientAccountLifetime(resolveServerProfileScopeIdForIdentifier(rpcHomes.get('server-client-action')!.id));
+    const { serverId } = lifetime.scope;
+    const checkout = { id: 'launch-checkout', serverId, machineId: 'launch-machine', rootPath: '/launch', createdAtMs: 1 };
+    const neighbor = { ...checkout, id: 'neighbor-checkout', rootPath: '/neighbor' };
+    const otherMachine = { ...checkout, id: 'other-machine-checkout', machineId: 'other-machine' };
+    const previous = getStorage().getState();
+    getStorage().setState({ profileScope: lifetime.scope, projectAccountRows: {
+        scope: lifetime.scope, status: 'ready', coverage: 'complete', workspaceRefs: [checkout, neighbor, otherMachine],
+        relationships: [], organizations: [], revisionsByPhysicalKey: {},
+    } });
+    onTestFinished(() => getStorage().setState({ profileScope: previous.profileScope, projectAccountRows: previous.projectAccountRows }));
+    const changes: string[] = [];
+    for (const workspace of [checkout, neighbor, otherMachine]) {
+        const host = createPluginUiPrivatePresentationHost(undefined, { automations: {
+            accountLifetime: lifetime, target: { kind: 'project', projectKey: workspace.id, checkout: workspace },
+            isCurrent: lifetime.isCurrent,
+        } });
+        const stop = host.subscribeProjectRepositoryCatalog?.({ directory: '.happier/designs', manifest: 'work.json' }, () => changes.push(workspace.id));
+        expect(stop).toBeTypeOf('function');
+        onTestFinished(() => stop?.());
+    }
+    const action = { pluginId: design.manifest.id, localId: design.DESIGN_ACTION_IDS.repoCreate };
+    const publish = { path: '.happier/designs/launch/work.json', hash: '1'.repeat(64), workspaceId: checkout.id };
+    const ref = { kind: 'repo', workspaceId: checkout.id, machineId: checkout.machineId, path: publish.path } as const;
+    const actionInput = { ref, title: 'Launch', work: { v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1,
+        roots: [], nodes: {}, frames: {}, viewports: [], themeModes: [], assets: [] } };
+    let written: Uint8Array | undefined;
+    const kit = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+        worktreeEnvironment: { readDotenv: async () => undefined, listDotenv: async () => undefined,
+            admitCheckout: async ({ workspaceId, machineId, access }) => {
+                if (workspaceId !== checkout.id || machineId !== checkout.machineId || access !== 'write') return undefined;
+                return { readFiles: async paths => paths.map(path => path === ref.path ? written : undefined), listDirectory: async () => [],
+                    replaceFile: async ({ bytes }) => { written = bytes; return { success: true, hash: computeSha256HexDigest(bytes) }; } };
+            } },
+    } });
+    onTestFinished(() => kit.dispose());
+    const settle = (execute: PluginSurfaceContributedActionTransport) =>
+        dispatchPluginSurfaceAction({ action, input: actionInput,
+            invocationSurface: 'ui', resolveContributedAction: identity => ({ ...resolveDaemonTargetAction(identity),
+                scopes: ['global'], dangerLevel: 'writesLocal', readOnly: false }),
+            hostAction: { execute: vi.fn(), context: { authority: 'present_user' } },
+            requestCurrentIntent: async ({ fingerprint }) => ({ status: 'approved', fingerprint }),
+            contributedAction: { machineId: checkout.machineId, serverId, accountLifetime: lifetime, execute } });
+    const daemonTransport: PluginSurfaceContributedActionTransport = async () => {
+        try {
+            const result = await kit.invokeAction(action.localId, actionInput, { surface: 'plugin' });
+            return { supported: true, result: { ok: true, result } };
+        } catch (error) {
+            if (!isPluginError(error)) throw error;
+            return { supported: true, result: { ok: false, code: error.code } };
+        }
+    };
+    const reported = (result: { workspaceFileWrite?: typeof publish }): PluginSurfaceContributedActionTransport =>
+        async () => ({ supported: true, result: { ok: true, result } });
+
+    const saved = await settle(daemonTransport);
+    expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true });
+    expect(await settle(reported({ workspaceFileWrite: { ...publish, workspaceId: neighbor.id } }))).toMatchObject({ ok: true });
+    expect(await settle(reported({ workspaceFileWrite: { ...publish, workspaceId: otherMachine.id } }))).toMatchObject({ ok: true });
+    expect(await settle(reported({}))).toMatchObject({ ok: true });
+    expect(await settle(daemonTransport)).toMatchObject({ ok: false, reason: 'version_mismatch' });
+    expect(changes).toEqual([checkout.id]);
+});
+
+it('refreshes the destination Project when an Account copy returns from its runtime Machine', async () => {
+    const [{ createPluginUiPrivatePresentationHost }, { createPluginTestkit }, design, { DESIGN_WORK_ARTIFACT_KIND_V1 },
+        { createExternalActionAccountHttpBoundary }, { publishCommittedAppShellPluginUiProjection }, module] = await Promise.all([
+        import('./pluginUiPrivatePresentationHost'), import('@happier-dev/plugin-sdk/testing'), import('@happier-dev/plugins-design'),
+        import('@happier-dev/plugin-sdk/resources'), import('@/dev/testkit/harness/externalActionAccountHttpBoundary'),
+        import('@/components/appShell/plugins/committedPluginUiProjection'), import('@happier-dev/plugins-design/manifest'),
+    ]);
+    const lifetime = clientAccountLifetime();
+    const { serverId, accountId } = lifetime.scope;
+    const identity = { pluginId: design.manifest.id, localId: design.DESIGN_ACTION_IDS.copyToRepo };
+    const artifact = { serverId, artifactId: 'source' };
+    const target = { kind: 'repo', machineId: 'checkout-machine', workspaceId: 'destination', path: '.happier/designs/copied/work.json' } as const;
+    const checkout = { id: target.workspaceId, serverId, machineId: target.machineId, rootPath: '/destination', createdAtMs: 1 };
+    const other = { ...checkout, id: 'neighbor', rootPath: '/neighbor' };
+    const previous = getStorage().getState();
+    getStorage().setState({ profileScope: lifetime.scope, projectAccountRows: {
+        scope: lifetime.scope, status: 'ready', coverage: 'complete', workspaceRefs: [checkout, other],
+        relationships: [], organizations: [], revisionsByPhysicalKey: {},
+    } });
+    onTestFinished(() => getStorage().setState({ profileScope: previous.profileScope, projectAccountRows: previous.projectAccountRows }));
+    const changes: string[] = [];
+    for (const workspace of [checkout, other]) {
+        const host = createPluginUiPrivatePresentationHost(undefined, { automations: {
+            accountLifetime: lifetime, target: { kind: 'project', projectKey: workspace.id, checkout: workspace },
+            isCurrent: lifetime.isCurrent,
+        } });
+        const stop = host.subscribeProjectRepositoryCatalog?.({ directory: '.happier/designs', manifest: 'work.json' }, () => changes.push(workspace.id));
+        expect(stop).toBeTypeOf('function');
+        onTestFinished(() => stop?.());
+    }
+    let bytes: Uint8Array | undefined;
+    const emptyWork = { v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: [], nodes: {}, frames: {}, viewports: [], themeModes: [], assets: [] };
+    const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+        actions: { async execute() { return { artifact: { artifactId: artifact.artifactId, revision: { headerVersion: 1, bodyVersion: 1 },
+            header: { kind: emptyWork.kind, title: 'Source' }, body: JSON.stringify(emptyWork) } }; } } as ActionsService,
+        worktreeEnvironment: { readDotenv: async () => undefined, listDotenv: async () => undefined,
+            admitCheckout: async ({ machineId, workspaceId, access }) => {
+                if (machineId !== target.machineId || workspaceId !== target.workspaceId || access !== 'write') return;
+                return { readFiles: async paths => paths.map(path => path === target.path ? bytes : undefined), listDirectory: async () => [],
+                    replaceFile: async request => { bytes = request.bytes; return { success: true, hash: computeSha256HexDigest(bytes) }; } };
+            } },
+    } });
+    const account = await createPluginTestkit({ manifest: design.manifest, module, services: {
+        actions: { async execute(id: string | { localId: string }, input: JsonValue, options?: ActionExecutionOptions) {
+            expect(id).toEqual({ pluginId: identity.pluginId, localId: design.DESIGN_ACTION_IDS.repoCreate });
+            expect(options?.machineId).toBe(target.machineId);
+            return daemon.invokeAction(design.DESIGN_ACTION_IDS.repoCreate, input, { surface: 'plugin', requesterAccount: { accountId } });
+        } } as ActionsService,
+    } });
+    onTestFinished(async () => { await account.dispose(); await daemon.dispose(); lifetime.retire(); });
+    const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://server-client-action',
+        serverIdentityId: 'srv_client_action', accountId, machineId: CLIENT_ACTION_HOST_ORIGIN.machineId,
+        actionId: 'action.invoke', tokenEpoch: 0, execute: async () => account.invokeAction(identity.localId,
+            { ref: artifact, target }, { surface: 'ui', accountScope: lifetime.scope }) });
+    const action = { ...createClientTargetAction({ identity, accountPlacement: true, dangerLevel: 'writesRemote' }),
+        placementBindings: ['commandPalette'] as const,
+        hostOrigin: { ...CLIENT_ACTION_HOST_ORIGIN, executionOrigin: clientActionExecutionOrigin(identity.pluginId) } };
+    const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1, actionsById: {
+        [buildQualifiedPluginContributionKey(identity)]: action,
+    }, installedPackagesById: { [identity.pluginId]: PluginProjectionInstalledPackageV2Schema.parse({
+        id: identity.pluginId, displayName: 'Design', version: '1.2.3', enabled: true, source: { kind: 'localPath', locator: identity.pluginId },
+    }) } };
+    const release = publishCommittedAppShellPluginUiProjection(() => projection);
+    accountBrowserRelay.enabled = true;
+    onTestFinished(() => { release(); accountBrowserRelay.enabled = false; });
+    network.setHttpResponder(async (url, init) => await boundary.handle(new URL(String(url)), init)
+        ?? createEmptyAccountBootstrapHttpResponse(new URL(String(url)).pathname, init));
+    const port = createCurrentUiContextVoiceToolPort({ invocationSurface: 'ui', readProjection: () => projection,
+        readNavigationBinding: () => null,
+        reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} },
+        hostAction: { execute: async () => { throw new Error('No local Action effect'); },
+            context: { serverId, expectedAccountId: accountId, runtimeAccountId: accountId, surface: 'ui', authority: 'present_user',
+                externalActionTarget: { kind: 'machine', machineId: boundary.machine.id } } },
+    });
+    const outcome = await port.invokeAction!({ action: identity, input: { ref: artifact, target }, signal: new AbortController().signal });
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({
+        ok: true, result: { ref: target, workspaceFileWrite: { workspaceId: target.workspaceId, path: target.path } },
+    });
+    expect(bytes).toBeDefined();
+    expect(changes).toEqual([target.workspaceId]);
 });
 
 /** Test-only raw projection producer for pre-existing daemon-arm cases. */

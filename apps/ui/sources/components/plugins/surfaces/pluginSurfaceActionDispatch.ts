@@ -1,6 +1,8 @@
 import { resolveEnvironmentDatabaseSurfaceActionTarget, type EnvironmentDatabaseSurfaceTarget } from './environmentDatabaseSurfaceCarrier';
 import { isArtifactLocalBinaryTransferActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { isSocialScheduledPostActionIdV1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
+import { isPortableRelativePath } from '@happier-dev/protocol/filesystem/portablePathSegment';
+import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { fingerprintPluginAccountActionConfirmation, readPluginActionError } from '@happier-dev/protocol/plugins/actions/invocation';
 import { getActionSpec, isPluginActionCallerPolicySatisfied, PluginInvocableActionIdSchema, type PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, createPluginActionInvocation, createPluginActionPresentUserGate, pluginActionRequiresPresentUserIntent, type PluginActionCurrentIntentRequest, type PluginActionCurrentIntentResult } from '@happier-dev/protocol/plugins/actions/invocation';
@@ -121,6 +123,9 @@ import { createPluginRevealSessionInputHandler } from './pluginRevealSessionInpu
 
 import { resolveActionsSettingsV1FromState } from '@/sync/domains/settings/actionsSettings';
 import { getStorage } from '@/sync/domains/state/storageStore';
+import { acknowledgeWorkspaceFileWrites } from '@/sync/domains/workspaces/files/workspaceFileAcknowledgements';
+import { readCurrentProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
+import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
 import { randomUUID } from '@/platform/randomUUID';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
@@ -203,6 +208,32 @@ export type PluginSurfaceActionMountedBinding = DaemonPluginStructuredMessageAct
 
 function isPluginActionInputRecord(value: unknown): value is Readonly<Record<string, unknown>> {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Route the writer's successful receipt to the checkout named by the admitted operands. */
+function acknowledgeActionWorkspaceFileWrite(
+    scope: ServerAccountScope | undefined,
+    input: unknown,
+    result: unknown,
+    boundDaemonMachineId?: string,
+    daemonAction?: PluginUiActionProjection,
+) {
+    if (!scope || !isPluginActionInputRecord(result) || !isPluginActionInputRecord(result.workspaceFileWrite)
+        || !isPluginActionInputRecord(input)) return;
+    if (daemonAction && pluginActionDeclarationIsReadOnlyForInput(daemonAction, input)) return;
+    const ref = boundDaemonMachineId ? input.ref : input.target;
+    if (!isPluginActionInputRecord(ref)
+        || (boundDaemonMachineId ? ref.machineId !== boundDaemonMachineId : !pluginJsonValuesEqual(ref, result.ref))) return;
+    const { workspaceId, path, hash } = result.workspaceFileWrite;
+    const { machineId } = ref;
+    if (typeof machineId !== 'string' || typeof workspaceId !== 'string' || workspaceId !== ref.workspaceId
+        || typeof path !== 'string' || !isPortableRelativePath(path)
+        || typeof hash !== 'string' || !/^[a-f0-9]{64}$/u.test(hash)) return;
+    const rows = readCurrentProjectAccountRows(getStorage().getState());
+    if (!rows || !areServerAccountScopesEqual(scope, rows.scope)) return;
+    const checkout = resolveWorkspaceRefById(rows.workspaceRefs, workspaceId, scope.serverId);
+    if (checkout.kind !== 'resolved' || isManagedWorkspaceRefV2(checkout.ref) || checkout.ref.machineId !== machineId) return;
+    acknowledgeWorkspaceFileWrites({ ...scope, machineId, rootPath: checkout.ref.rootPath }, [{ path, hash }]);
 }
 
 /** A host control may carry current Composer/Message intent, never a mount binding. */
@@ -2287,6 +2318,11 @@ async function executeClientContributedAction(
     });
     admittedAccountLifetimeRetirement?.dispose();
     admittedAccountInvocationLifetime?.dispose();
+    const accountLifetime = initial.registration.accountLifetime;
+    if (invocationResult.status === 'executed' && !preparedInput.isReadOnly
+        && initial.action.execution.target === 'account' && accountLifetime?.isCurrent()) {
+        acknowledgeActionWorkspaceFileWrite(accountLifetime.scope, normalizedInput, invocationResult.value);
+    }
     const result = redactAccountResult ? projectTargetActionFailure(invocationResult, redactAccountResult) : invocationResult;
     const outcome: PluginSurfaceActionDispatchOutcome = result.status === 'executed'
         ? { ok: true, result: result.value as PluginUiJsonValueV1 }
@@ -2787,6 +2823,10 @@ async function executeContributedAction(
                     context: { ...context, surface: input.invocationSurface ?? 'ui',
                         ...(context.actionCaller?.kind === 'plugin' ? {} : { authority }) },
                     executeLocal: () => { throw new PluginError({ code: 'plugin_surface_account_action_unavailable' }); } });
+                const lifetime = input.actionAccountLifetime ?? input.contributedAction?.accountLifetime;
+                if (!readOnly && lifetime?.isCurrent() !== false) {
+                    acknowledgeActionWorkspaceFileWrite(accountScope, value, result);
+                }
                 return { ok: true, result: result as PluginUiJsonValueV1 };
             } catch (error) { return clientActionPreparationFailure(error); }
         };
@@ -3013,6 +3053,9 @@ async function executeContributedAction(
         // The daemon response is the canonical action settlement. Once it reports
         // success, a later local abort or generation observation must not hide an
         // outward result already known — that would invite a blind mutation retry.
+        if (binding.accountLifetime?.isCurrent()) {
+            acknowledgeActionWorkspaceFileWrite(binding.accountLifetime.scope, actionInput, result.result.result, binding.machineId, projectedAction);
+        }
         return { ok: true, result: result.result.result as PluginUiJsonValueV1 };
     }
     const metadata = projectPluginActionFailure({ ...result.result, requestId: result.result.requestId ?? input.actionRequestId });
