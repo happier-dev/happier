@@ -24,6 +24,7 @@ import { updateSettings } from '@/persistence';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { releaseUnretainedRequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { executeExternalAction } from './executeExternalAction';
@@ -80,7 +81,10 @@ it.each(['declared Service', 'incomplete native declaration'] as const)('handles
   await writeFile(join(rootPath, '.happier', 'project.json'), JSON.stringify({ version: 1, services: { checked: {
     source: { kind: 'command', command: `${JSON.stringify(process.execPath)} -e \"setInterval(() => {}, 1000)\"` },
   } } }));
-  const instances = () => h.plugin.registry.projectManagedServices.listProjectServices().filter(service => service.kind === 'workspace');
+  const projectServices = h.plugin.registry.projectManagedServices;
+  const existingInstances = new Set(projectServices.listProjectServices().map(service => service.instanceId));
+  const instances = () => projectServices.listProjectServices().filter(service =>
+    service.kind === 'workspace' && !existingInstances.has(service.instanceId));
   onTestFinished(async () => { await Promise.all(instances().map(service => service.stop())); });
   const authority = { happyHomeDir: h.f.directory, publicReleaseRing: configuration.publicReleaseRing };
   const bridge = await publishAgentRuntimeDaemonServiceAuthority({ ...authority,
@@ -132,7 +136,7 @@ it.each(['declared Service', 'incomplete native declaration'] as const)('handles
     if ((args[0] === '[ActionApproval] origin phase' || args[0] === '[ProjectService] launch phase')
       && args[1] && typeof args[1] === 'object') phases.push(args[1]);
   });
-  let artifact: Record<string, unknown> | undefined;
+  let artifact: { id: string } & Record<string, unknown> | undefined;
   const installationPublicKey = Buffer.from(h.f.installation.publicKey, 'base64url').toString('base64');
   vi.mocked(axios.get).mockImplementation(async (...args) => {
     const path = new URL(String(args[0])).pathname;
@@ -155,6 +159,7 @@ it.each(['declared Service', 'incomplete native declaration'] as const)('handles
   });
   vi.mocked(axios.post).mockImplementation(async (...args) => {
     const path = new URL(String(args[0])).pathname;
+    if (path === '/v1/artifacts/read') return artifactReadResponse(args[1], id => artifact?.id === id ? artifact : null);
     if (path === `${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`) return { status: 200, data: { status: 'absent' } };
     if (path === `/v2/sessions/${h.sessionId}/pending`) return { status: 200, data: { didWrite: true,
       message: { localId: args[1] && typeof args[1] === 'object' ? Reflect.get(args[1], 'localId') : undefined } } };
@@ -162,8 +167,10 @@ it.each(['declared Service', 'incomplete native declaration'] as const)('handles
       return { status: 200, data: { ok: true } };
     if (path === '/v1/artifacts' || artifact && path === '/v1/artifacts/' + artifact.id) {
       const mutation = readCarrierMutation(args[1]);
+      const id = mutation.id ?? artifact?.id;
+      if (typeof id !== 'string') throw new Error('Artifact write has no id');
       const version = Number(artifact?.bodyVersion ?? 0) + 1;
-      artifact = { ...artifact, ...mutation, ownerAccountId: 'requester', access: 'owner', publicAudience: 'none',
+      artifact = { ...artifact, ...mutation, id, ownerAccountId: 'requester', access: 'owner', publicAudience: 'none',
         encryptionMode: 'plain', headerVersion: version, bodyVersion: version, seq: version, createdAt: 1, updatedAt: version };
       return { status: 200, data: { id: artifact.id, success: true, headerVersion: version, bodyVersion: version } };
     }
