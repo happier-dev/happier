@@ -12,6 +12,9 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { parseToken } from '@/utils/auth/parseToken';
+import type { SessionAgentPickerSelection } from '@/components/sessions/agentPicker/buildSessionAgentPickerDetailContent';
+import { resolveSessionAgentPickerSelectionFields } from '@/components/sessions/agentPicker/sessionAgentPickerSelectionFields';
+import { sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 
 // Socket/HTTP and native platform leaves only. Picker, inventory Actions, native
 // preflight readers and Provider projection owners run without internal mocks.
@@ -60,6 +63,20 @@ function ControlsDetail({ hosted = false }: { hosted?: boolean }) {
     const option = controls.agentPickerOptions?.find(candidate => candidate.id === carrier.backendTargetKey);
     if (!option?.renderDetailContent) throw new Error('Carrier Agent detail missing');
     return option.renderDetailContent({ onRequestClose: ignore });
+}
+const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
+const { buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contribution-identity');
+const cursor = getResolvedBackendCatalogEntries({ enabledAgentIds: ['cursor'] }).find(entry => entry.agentId.includes('cursor'))!;
+function SelectableCloudDetail() {
+    const [chosen, setChosen] = React.useState<SessionAgentPickerSelection>(
+        { modelId: 'default', modelSelection: null, sessionModeId: null, configOverrides: {} });
+    const interaction = buildNewSessionAgentPickerOptionInteractions({ entry: cursor, disabled: false,
+        preferredPlacement: 'cloud', selectedMachineId: machineId, capabilityServerId: serverId, selectedPath: '/repo',
+        runtimeDescriptorV1: { v: 1, agentId: buildQualifiedPluginContributionKey(cursor.agentCatalogEntry.identity!), agent: { source: 'cloud' } },
+        connectedServices: null, getEngineSelectionForTargetKey: () => chosen, selectBackendTarget: ignore,
+        selectEngineSelection: (entry, selection) => setChosen({ ...selection,
+            modelSelection: resolveSessionAgentPickerSelectionFields({ agentTarget: entry.backendTargetKey, selection, updatedAt: 1 }).modelSelection }) });
+    return interaction.renderDetailContent?.({ onRequestClose: ignore }) ?? null;
 }
 function ProjectionDetail({ open }: { open: boolean }) {
     const projection = useProviderModelProjection({ enabled: true, machineId, serverId,
@@ -152,6 +169,27 @@ it('does not present native choices when opening the selected API-native Cloud A
     expect(screen.getTextContent()).not.toContain('Native probe effort');
     expect(nativeRequests()).toEqual([]);
     expect(receivedModels).toBe(1);
+});
+
+it('keeps the hosted model list after choosing one of its models', async () => {
+    await restoreAccount(true);
+    const hostedModels = [{ id: 'hosted-luna-high', name: 'Hosted Luna High', searchRank: 0 },
+        { id: 'hosted-composer', name: 'Hosted Composer', searchRank: 1 }];
+    await answerExternalActionAccountForHome(account.home, serverId, {
+        actionId: 'agents.models.list', machineId, tokenEpoch: 0, requesterInvocation: 'required',
+        custodian: { accountId: 'installed-custodian', displayName: 'Shared Machine' }, sharedMachineRole: 'use',
+        execute: () => ({ items: hostedModels.map(model => ({ id: model.id, label: model.name, searchRank: model.searchRank })), source: 'dynamic',
+            probeObservation: AgentModelsProbeObservationSchema.parse({ agentId: cursor.agentId, source: 'dynamic',
+                availableModels: hostedModels, supportsFreeform: false, runtimeDescriptorV1Accepted: true }) }),
+    });
+    const screen = await renderScreen(<SelectableCloudDetail />);
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Hosted Luna High'));
+    const luna = sessionModelSelectionKey({ agentTargetKey: cursor.backendTargetKey, providerConnectionId: null, modelId: 'hosted-luna-high' });
+    await screen.pressByTestIdAsync(`model-picker-overlay-option:${luna}`);
+    await waitForHomeGovernance(() => expect(screen.findByTestId(`model-picker-overlay-option-selected-indicator:${luna}`),
+        screen.getTextContent()).toBeTruthy());
+    expect(screen.getTextContent()).toContain('Hosted Composer');
+    expect(screen.getTextContent()).not.toContain('Unavailable');
 });
 
 it('opening detail reuses the screen projection without repeating its Provider request; Account sources are one separate read', async () => {
