@@ -39,7 +39,7 @@ import type {
 import { MachineStorageCategoryListResultV1Schema, PileApplyResultV1Schema, PileReviewV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { MachineStorageDeleteNowInputV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { resolveApprovalRequestExecutionInput, settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
-import { MachineGuardActivityListV1Schema } from '@happier-dev/protocol/machines/guard/activityV1';
+import { MachineGuardActivityWatchInputV1Schema, MachineGuardActivityWatchResultV1Schema } from '@happier-dev/protocol/machines/guard/guardRpcV1';
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import tweetnacl from 'tweetnacl';
 import { createMachineGuardViewFixture } from '@/sync/domains/machines/guard/guardViewFixtures';
@@ -273,6 +273,12 @@ const calls = (method: string) =>
   daemonRpc.mock.calls
     .map(([call]) => call)
     .filter((call) => call.method === method);
+const isActivitySnapshot = (call: Parameters<typeof daemonRpc>[0]) =>
+  call.method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH
+    && MachineGuardActivityWatchInputV1Schema.parse(call.payload).since === undefined;
+const activitySnapshots = () => calls(RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH).filter(isActivitySnapshot);
+const activitySnapshot = (list: unknown) =>
+  MachineGuardActivityWatchResultV1Schema.parse({ changed: true, since: 1, list });
 
 async function render(request: ApprovalRequestV2, seedFirst = true, artifactId = 'approval-1') {
   if (seedFirst) await seed(request, artifactId);
@@ -388,9 +394,10 @@ describe('resource proposal card', () => {
           return { status: 'started' };
         case RPC_METHODS.MACHINES_GUARD_GET:
           return createMachineGuardViewFixture();
-        case RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST:
-          return MachineGuardActivityListV1Schema.parse({ entries: [], counts: { stopped: 0, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: 1 });
         case RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH:
+          if (isActivitySnapshot(call)) {
+            return activitySnapshot({ entries: [], counts: { stopped: 0, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: 1 });
+          }
           return new Promise(resolve => {
             if (call.signal?.aborted) resolve({ changed: false });
             else call.signal?.addEventListener('abort', () => resolve({ changed: false }), { once: true });
@@ -698,9 +705,9 @@ describe('resource proposal card', () => {
       if (call.method === RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST) return MachineStorageCategoryListResultV1Schema.parse({
         revision: 1, sizedAt: 1, categoryId: 'trash', items: [], trashEntries: [],
       });
-      if (call.method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST) {
+      if (isActivitySnapshot(call)) {
         if (!activityAvailable) throw new Error('Activity unavailable');
-        return MachineGuardActivityListV1Schema.parse({ entries: [{ v: 1, id: `${entryId}-trash_moved`, kind: 'trash_moved',
+        return activitySnapshot({ entries: [{ v: 1, id: `${entryId}-trash_moved`, kind: 'trash_moved',
           at: 1, undoneAt: 4, rule: 'approved_proposal', outcome: 'done', attribution: { kind: 'unknown' } }],
           counts: { stopped: 0, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: 5 });
       }
@@ -710,7 +717,7 @@ describe('resource proposal card', () => {
     await vi.waitFor(() => expect(screen.findByTestId('resource-proposal-receipt-unavailable')).toBeTruthy());
     // Unavailable must be the settled failed read, not the credential owner's
     // initial resolving phase; otherwise reopening races the first real read.
-    expect(calls(RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST)).toHaveLength(1);
+    expect(activitySnapshots()).toHaveLength(1);
     activityAvailable = true;
     const reopen = () => act(async () => screen.update(<ApprovalPromptCard
         artifact={{ id: 'approval-1', header: { title: null, serverId: homeId } }}
@@ -718,12 +725,12 @@ describe('resource proposal card', () => {
       />));
     // The exact-Home artifact reader fetches a new snapshot on focus without remounting the retained page.
     await reopen();
-    await vi.waitFor(() => expect(calls(RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST)).toHaveLength(2));
+    await vi.waitFor(() => expect(activitySnapshots()).toHaveLength(2));
     await vi.waitFor(() => expect(screen.findByTestId('resource-proposal-restored')).toBeTruthy());
-    expect(calls(RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST)).toHaveLength(2);
+    expect(activitySnapshots()).toHaveLength(2);
     await reopen();
     expect(screen.findByTestId('resource-proposal-restored')).toBeTruthy();
-    expect(calls(RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST)).toHaveLength(2);
+    expect(activitySnapshots()).toHaveLength(2);
   });
 
   it.each(['emptied', 'restored', 'mixed', 'mixed_closed', 'expired', 'older', 'page_failure', 'activity_failure'] as const)(
@@ -747,13 +754,13 @@ describe('resource proposal card', () => {
               originalPath: '/cache/current', title: 'Cache', size: size(GB), movedAt: 1,
               movedBy: { accountId: 'account-1', kind: 'agent' }, emptiesAt: null, restorable: true })) });
         }
-        if (call.method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST) {
+        if (isActivitySnapshot(call)) {
           if (state === 'activity_failure') throw new Error('Activity unavailable');
           const deleted = state === 'emptied' ? entryIds : state === 'mixed' ? entryIds.slice(0, 2)
             : state === 'mixed_closed' ? entryIds.slice(0, 3) : [];
           const restored = state === 'restored' ? entryIds : state === 'mixed' ? [entryIds[2]!]
             : state === 'mixed_closed' ? entryIds.slice(3) : [];
-          return MachineGuardActivityListV1Schema.parse({ entries: [
+          return activitySnapshot({ entries: [
             ...deleted.map(entryId => ({ v: 1, id: `${entryId}-trash_emptied`, kind: 'trash_emptied', at: 4,
               rule: 'approved_proposal', outcome: 'done', attribution: { kind: 'unknown' }, freedBytes: GB / 2 })),
             ...restored.map(entryId => ({ v: 1, id: `${entryId}-trash_moved`, kind: 'trash_moved', at: 1, undoneAt: 4,
@@ -766,10 +773,10 @@ describe('resource proposal card', () => {
       });
       // Each mount gets the same durable approval, with no local follow-up state.
       const first = await render(request);
-      await vi.waitFor(() => expect(calls(RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST)).toHaveLength(1));
+      await vi.waitFor(() => expect(activitySnapshots()).toHaveLength(1));
       await first.unmount();
       const screen = await render(request, false);
-      await vi.waitFor(() => expect(calls(RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST)).toHaveLength(2));
+      await vi.waitFor(() => expect(activitySnapshots()).toHaveLength(2));
       if (state === 'emptied') {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('machineStorage.pile.freed(amount=2.5 GB)'));
         expect(screen.getTextContent()).not.toContain('machineStorage.pile.inTrash');
@@ -797,7 +804,7 @@ describe('resource proposal card', () => {
         expect(screen.findByTestId('machine-storage-pile-undo')).toBeNull();
         expect(screen.findByTestId('machine-storage-pile-empty')).toBeNull();
       }
-      expect(calls(RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST)[0]?.payload).toMatchObject({ range: '30d', filter: 'all' });
+      expect(activitySnapshots()[0]?.payload).toMatchObject({ range: '30d', filter: 'all' });
     },
   );
 
@@ -938,7 +945,7 @@ describe('resource proposal card', () => {
             movedBy: { accountId: 'account-1', kind: 'agent' }, emptiesAt: null, restorable: true,
           })) });
       }
-      if (call.method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST) return MachineGuardActivityListV1Schema.parse({
+      if (isActivitySnapshot(call)) return activitySnapshot({
         entries: call.machineId === otherMachine ? [] : activity,
         counts: { stopped: 0, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: activity.length + 1,
       });
@@ -958,7 +965,8 @@ describe('resource proposal card', () => {
       }
       return original(call);
     });
-    const reads = (method: string, machineId: string) => calls(method).filter(call => call.machineId === machineId).length;
+    const reads = (machineId: string) => [calls(RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST), activitySnapshots()]
+      .map(requests => requests.filter(call => call.machineId === machineId).length);
     const a = await render(first);
     const a2 = await render(second, true, 'approval-2');
     const b = await render(third, true, 'approval-b');
@@ -967,20 +975,17 @@ describe('resource proposal card', () => {
       expect(a2.getTextContent()).toContain('machineStorage.pile.inTrash(count=1)');
       expect(b.getTextContent()).toContain('machineStorage.pile.inTrash(count=1)');
     });
-    for (const method of [RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST, RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST]) {
-      expect(reads(method, MACHINE)).toBe(1);
-      expect(reads(method, otherMachine)).toBe(1);
-    }
-    const otherReads = [reads(RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST, otherMachine), reads(RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST, otherMachine)];
+    expect(reads(MACHINE)).toEqual([1, 1]);
+    expect(reads(otherMachine)).toEqual([1, 1]);
     await a.pressByTestIdAsync('machine-storage-pile-empty');
     await vi.waitFor(() => expect(a.getTextContent()).toContain('machineStorage.pile.inTrash(count=2)'));
     await a.pressByTestIdAsync('machine-storage-pile-undo');
     await vi.waitFor(() => expect(a.getTextContent()).toContain('machineStorage.pile.inTrash(count=1)'));
-    expect([reads(RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST, otherMachine), reads(RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST, otherMachine)]).toEqual(otherReads);
+    expect(reads(otherMachine)).toEqual([1, 1]);
     await a.unmount();
     await a2.unmount();
     await b.unmount();
-    const before = [reads(RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST, MACHINE), reads(RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST, MACHINE)];
+    const before = reads(MACHINE);
     const reopened = await render(first, false);
     const reopened2 = await render(second, false, 'approval-2');
     const reopenedB = await render(third, false, 'approval-b');
@@ -991,8 +996,7 @@ describe('resource proposal card', () => {
       expect(reopened2.getTextContent()).toContain('machineStorage.pile.inTrash(count=1)');
       expect(reopenedB.getTextContent()).toContain('machineStorage.pile.inTrash(count=1)');
     });
-    expect(reads(RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST, MACHINE) - before[0]!).toBe(1);
-    expect(reads(RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST, MACHINE) - before[1]!).toBe(1);
+    expect(reads(MACHINE).map((count, index) => count - before[index]!)).toEqual([1, 1]);
     await reopened.unmount();
     await reopened2.unmount();
     await reopenedB.unmount();
@@ -1002,16 +1006,16 @@ describe('resource proposal card', () => {
     const screen = await render(proposal({
       status: 'rejected', updatedAtMs: 2, decision: { kind: 'reject', decidedAtMs: 2 },
     }));
-    await vi.waitFor(() => expect(screen.findByTestId('resource-proposal-declined')).toBeTruthy());
+    await waitForHomeGovernance(() => expect(screen.findByTestId('resource-proposal-declined')).toBeTruthy());
     await screen.pressByTestIdAsync('resource-proposal-reopen');
-    await vi.waitFor(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK)).toHaveLength(1));
-    await vi.waitFor(() => expect(screen.findByTestId('resource-proposal-run')).toBeTruthy());
+    await waitForHomeGovernance(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK)).toHaveLength(1));
+    await waitForHomeGovernance(() => expect(screen.findByTestId('resource-proposal-run')).toBeTruthy());
     await screen.pressByTestIdAsync('resource-proposal-item-old-wt');
     await screen.pressByTestIdAsync('resource-proposal-run');
-    await vi.waitFor(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE)).toHaveLength(1));
+    await waitForHomeGovernance(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE)).toHaveLength(1));
     const moved = (calls(RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE)[0]!.payload as { items: Array<{ ref: { itemId: string } }> }).items;
     expect(moved.map((item) => item.ref.itemId)).toEqual(ids.slice(0, 5));
-    await vi.waitFor(() => expect(screen.getTextContent()).toContain('machineStorage.pile.inTrash'));
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('machineStorage.pile.inTrash'));
     expect(readApproval().status).toBe('rejected');
     expect(calls(RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED)).toHaveLength(0);
   });
@@ -1101,22 +1105,22 @@ describe('resource proposal card', () => {
       decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user', narrowedInput: StrictJsonValueSchema.parse(proposalArgs) },
       execution: { executedAtMs: 3, ok: true, result },
     }));
-    await vi.waitFor(() => expect(screen.findByTestId('resource-proposal-retry-old-wt')).toBeTruthy());
+    await waitForHomeGovernance(() => expect(screen.findByTestId('resource-proposal-retry-old-wt')).toBeTruthy());
     await screen.pressByTestIdAsync('resource-proposal-retry-old-wt');
-    await vi.waitFor(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE)).toHaveLength(1));
+    await waitForHomeGovernance(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE)).toHaveLength(1));
     const moved = (calls(RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE)[0]!.payload as { items: Array<{ ref: { itemId: string } }> }).items;
     expect(moved.map((item) => item.ref.itemId)).toEqual(['old-wt']);
-    await vi.waitFor(() => expect(screen.findByTestId('resource-proposal-retry-old-wt')).toBeNull());
+    await waitForHomeGovernance(() => expect(screen.findByTestId('resource-proposal-retry-old-wt')).toBeNull());
     // The retry has its own receipt, from its own settled result and batch.
-    await vi.waitFor(() => expect(screen.findByTestId('resource-proposal-retry-receipt-batch-ui')).toBeTruthy());
-    await vi.waitFor(() => expect(findAllHostTestInstances(
+    await waitForHomeGovernance(() => expect(screen.findByTestId('resource-proposal-retry-receipt-batch-ui')).toBeTruthy());
+    await waitForHomeGovernance(() => expect(findAllHostTestInstances(
       screen.findByTestId('resource-proposal-retry-receipt-batch-ui')!,
       node => node.props.testID === 'machine-storage-pile-undo',
     )).toHaveLength(1));
     const retryReceipt = screen.findByTestId('resource-proposal-retry-receipt-batch-ui')!;
     const undoButton = findAllHostTestInstances(retryReceipt, node => node.props.testID === 'machine-storage-pile-undo')[0];
     await pressTestInstanceAsync(undoButton, 'retry batch Undo');
-    await vi.waitFor(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_TRASH_RESTORE)).toHaveLength(1));
+    await waitForHomeGovernance(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_TRASH_RESTORE)).toHaveLength(1));
     expect(calls(RPC_METHODS.DAEMON_STORAGE_TRASH_RESTORE)[0]!.payload).toMatchObject({ entryIds: ['entry-ui-old-wt'] });
   });
 
@@ -1150,8 +1154,8 @@ describe('resource proposal card', () => {
       if (emptied && call.method === RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST) {
         return MachineStorageCategoryListResultV1Schema.parse({ revision: 2, sizedAt: 4, categoryId: 'trash', items: [], trashEntries: [] });
       }
-      if (emptied && call.method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST) {
-        return MachineGuardActivityListV1Schema.parse({ entries: ids.slice(0, 4).map(id => ({ v: 1,
+      if (emptied && isActivitySnapshot(call)) {
+        return activitySnapshot({ entries: ids.slice(0, 4).map(id => ({ v: 1,
           id: `entry-${id}-trash_emptied`, kind: 'trash_emptied', at: 4, rule: 'approved_proposal',
           outcome: 'done', attribution: { kind: 'unknown' }, freedBytes: GB })),
           counts: { stopped: 0, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: 4 });
@@ -1165,34 +1169,35 @@ describe('resource proposal card', () => {
     });
     const first = await render(request);
     if (mode === 'trash') {
-      await vi.waitFor(() => expect(first.findByTestId('machine-storage-pile-empty')).toBeTruthy());
+      await waitForHomeGovernance(() => expect(first.findByTestId('machine-storage-pile-empty')).toBeTruthy());
       await first.pressByTestIdAsync('machine-storage-pile-empty');
     }
-    await vi.waitFor(() => expect(first.getTextContent()).toContain('machineStorage.pile.freed(amount=4 GB)'));
+    await waitForHomeGovernance(() => expect(first.getTextContent()).toContain('machineStorage.pile.freed(amount=4 GB)'));
     expect(first.findByTestId('resource-proposal-retry-old-wt')).not.toBeNull();
     await first.unmount();
     const screen = await render(request, false);
-    await vi.waitFor(() => expect(screen.getTextContent()).toContain('machineStorage.pile.freed(amount=4 GB)'));
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('machineStorage.pile.freed(amount=4 GB)'));
     checkExpect = itemId => `current-${itemId}`;
+    const confirm = vi.mocked(Modal.confirm);
+    confirm.mockClear().mockResolvedValueOnce(false);
     await screen.pressByTestIdAsync('resource-proposal-retry-old-wt');
-    // Explicit Ask first creates a fresh approval Artifact through the Action owner.
-    await vi.waitFor(() => expect(home.artifacts(homeId).list().filter(row => row.id !== 'approval-1')).toHaveLength(1));
-    const retryApprovalId = home.artifacts(homeId).list().find(row => row.id !== 'approval-1')!.id;
-    expect(ApprovalRequestSchema.parse(JSON.parse(home.artifacts(homeId).readPlainBody(retryApprovalId)!))).toMatchObject({
-      status: 'open', actionId, actionArgs: { items: [{ ref: { itemId: 'old-wt' }, expect: 'current-old-wt' }] },
-    });
+    // The person is already present on this surface. Ask uses the native confirmation.
+    await waitForHomeGovernance(() => expect(confirm).toHaveBeenCalledTimes(1));
     expect(calls(method)).toHaveLength(0);
+    expect(home.artifacts(homeId).list().map(row => row.id)).toEqual(['approval-1']);
+    expect(screen.findByTestId('resource-proposal-retry-old-wt')).not.toBeNull();
     // A subsequent UI invocation obeys the newly selected Allowed preference as well.
     home.answer(homeId, '/v2/account/settings', { body: { content: { t: 'plain', v: {
       actionsSettingsV1: setActionApprovalOverride({ settings: normalizeActionsSettingsV1(null), actionId,
         surface: 'ui', approvalRequired: false }),
     } }, version: 2 } });
     await screen.pressByTestIdAsync('resource-proposal-retry-old-wt');
-    await vi.waitFor(() => expect(calls(method)).toHaveLength(1));
+    await waitForHomeGovernance(() => expect(calls(method)).toHaveLength(1));
+    expect(confirm).toHaveBeenCalledTimes(1);
     expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK).at(-1)?.payload).toMatchObject({ refs: [{ itemId: 'old-wt', path: ref('old-wt').path }] });
     const input = calls(method)[0]!.payload as { items: Array<{ ref: { itemId: string }; expect: string }> };
     expect(input.items.map(item => ({ itemId: item.ref.itemId, expect: item.expect }))).toEqual([{ itemId: 'old-wt', expect: 'current-old-wt' }]);
-    await vi.waitFor(() => expect(screen.findByTestId('resource-proposal-retry-old-wt')).toBeNull());
+    await waitForHomeGovernance(() => expect(screen.findByTestId('resource-proposal-retry-old-wt')).toBeNull());
     expect(screen.findByTestId('resource-proposal-retry-playwright')).not.toBeNull();
     expect(calls(RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED)).toHaveLength(0);
     await screen.unmount();
@@ -1249,8 +1254,8 @@ describe('resource proposal card', () => {
             title: 'Old worktree', size: size(GB), movedAt: 4,
             movedBy: { accountId: 'account-1', kind: 'person' }, emptiesAt: null, restorable: true }] : [] });
       }
-      if (call.method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST) {
-        return MachineGuardActivityListV1Schema.parse({ entries: moved ? [{ v: 1,
+      if (isActivitySnapshot(call)) {
+        return activitySnapshot({ entries: moved ? [{ v: 1,
           id: 'entry-retry-trash_moved', kind: 'trash_moved', at: 4, rule: 'approved_proposal',
           outcome: 'done', inTrashBytes: GB, freedBytes: 0, attribution: { kind: 'unknown' },
           ...(restored ? { undoneAt: 5 } : {}) }] : [],
@@ -1308,8 +1313,8 @@ describe('resource proposal card', () => {
             originalPath: ref(entry.itemId).path, title: entry.itemId, size: size(GB), movedAt: 1,
             movedBy: { accountId: 'account-1', kind: 'person' }, emptiesAt: null, restorable: true })) });
       }
-      if (call.method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST) {
-        return MachineGuardActivityListV1Schema.parse({ entries: [...restored].map(entryId => ({ v: 1,
+      if (isActivitySnapshot(call)) {
+        return activitySnapshot({ entries: [...restored].map(entryId => ({ v: 1,
           id: `${entryId}-trash_moved`, kind: 'trash_moved', at: 1, rule: 'approved_proposal', outcome: 'done',
           inTrashBytes: GB, freedBytes: 0, attribution: { kind: 'unknown' }, undoneAt: 5 })),
           counts: { stopped: 0, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: 5 });
