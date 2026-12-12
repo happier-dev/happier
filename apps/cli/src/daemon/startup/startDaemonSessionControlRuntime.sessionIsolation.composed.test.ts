@@ -8,6 +8,8 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createMachineProvisionerSpecializedPreparationAuthorFixture } from '../../../../../packages/plugin-sdk/fixtures/authoring-inference/machineProvisioners';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { AccountProfileSchema, AccountSettingsSchema, createActionExecutor, normalizeActionsSettingsV1, type ActionExecutorContext } from '@happier-dev/protocol';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -75,11 +77,11 @@ const authority = createManagedProviderOperationAuthority({ purposeBindingOwner:
 }) });
 
     it.each(['supported', 'deferred-clone', 'failed', 'approved-own-account', 'approved-admitted-own-account',
-        'shared-busy', 'enrolled-on', 'enrolled-off', 'enrolled-unsupported', 'lima-background'] as const)(
+        'shared-busy', 'enrolled-on', 'enrolled-off', 'enrolled-unsupported', 'lima-background', 'lima-approved-prepare'] as const)(
       'joins primary daemon Session isolation acquisition before Session birth (%s)', async nativeSandbox => {
         const enrolled = nativeSandbox.startsWith('enrolled-');
         const sharedBusy = nativeSandbox === 'shared-busy';
-        const lima = nativeSandbox === 'lima-background';
+        const lima = nativeSandbox === 'lima-background' || nativeSandbox === 'lima-approved-prepare';
         const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'account', tokenEpoch: 0,
             provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
         const accountCredentials = { token, encryption: null };
@@ -181,7 +183,9 @@ const authority = createManagedProviderOperationAuthority({ purposeBindingOwner:
             if (lima && (request.method ?? 'GET').toUpperCase() === 'POST') return axios.post(String(request.url), request.data, request);
             throw new Error(`Unexpected isolation Home request ${String(request.url)}`);
         });
+        let replayArtifact: Record<string, unknown> | undefined;
         vi.spyOn(axios, 'get').mockImplementation(async url => {
+            if (new URL(String(url)).pathname === '/v1/artifacts/approved-prepare' && replayArtifact) return { status: 200, data: replayArtifact };
             if (lima) homeCalls.push(`GET ${new URL(String(url)).pathname}`);
             if (new URL(String(url)).pathname.endsWith('/connected-accounts/purposes')) return { status: 200,
                 data: { status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes',
@@ -212,6 +216,12 @@ const authority = createManagedProviderOperationAuthority({ purposeBindingOwner:
         const prepareReceipts: { operationId: string }[] = [];
         vi.spyOn(axios, 'post').mockImplementation(async (url, body, requestConfig) => {
             const path = new URL(String(url)).pathname;
+            if (path === '/v1/artifacts/approved-prepare' && replayArtifact) {
+                const mutation = body as { header: string; body: string };
+                replayArtifact = { ...replayArtifact, ...mutation, headerVersion: Number(replayArtifact.headerVersion) + 1,
+                    bodyVersion: Number(replayArtifact.bodyVersion) + 1 };
+                return { status: 200, data: { success: true, headerVersion: replayArtifact.headerVersion, bodyVersion: replayArtifact.bodyVersion } };
+            }
             if (lima) homeCalls.push(`POST ${path}`);
             if (lima && path === '/v1/plugins/availability/intents/read') return { status: 200,
                 data: PluginAvailabilityIntentReadActionOutputV1Schema.parse({ availabilityCursor: 0,
@@ -455,6 +465,45 @@ const authority = createManagedProviderOperationAuthority({ purposeBindingOwner:
             isApprovalExecutionOriginCurrent,
             prepareApprovalExecutionAuthorization,
             runActionOperation: request => operations.runActionOperation(request) });
+        if (nativeSandbox === 'lima-approved-prepare') {
+            const actionId = MACHINE_PRESET_PREPARE_ACTION_ID_V1;
+            const input = { homeId: 'srv_home', machineId: 'controller', id: preset.id, expectedRevision: preset.revision };
+            const authorization = await prepareExternalActionRequesterAccountAuthorization({ actionId, input,
+                requestId: 'approved-prepare', target: { kind: 'machine', machineId: 'controller' }, machineId: 'controller',
+                accountId: 'account', accountEncryptionMode: 'plain', tokenEpochHint: 0, token, serverId: configuration.activeServerId,
+                serverIdentityId: 'srv_home', serverHttpBaseUrl: serverUrl, installationId: controller.installationId,
+                privateKey: fixture.installation.privateKey });
+            if (!authorization) throw new Error('Home did not admit preset preparation');
+            const context: ActionExecutorContext = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+                runtimeAccountId: 'account', serverId: configuration.activeServerId, serverIdentityId: 'srv_home',
+                actionRequestId: 'approved-prepare', externalActionExecutionAuthorization: authorization,
+                externalActionTarget: authorization.binding.target,
+                originalActionEnvelope: { v: 1, requestId: 'approved-prepare', target: authorization.binding.target, input },
+                signExternalActionApprovalInput: request => signExternalActionApprovalInputV1({ ...request,
+                    authorizationToken: authorization.token, privateKey: fixture.installation!.privateKey }) };
+            approval = ApprovalRequestV2Schema.parse({ v: 2, status: 'approved', createdAtMs: 1, updatedAtMs: 2,
+                createdBy: { surface: 'cli' }, requestedSurface: 'cli', actionId, actionArgs: input,
+                summary: 'Prepare preset', decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user' },
+                executionOriginV1: buildApprovalExecutionOriginV1({ actionId, input, context, targetSessionId: null }) });
+            releaseAcquire();
+            supplier.resolve();
+            replayArtifact = { id: 'approved-prepare', ownerAccountId: 'account', access: 'owner', encryptionMode: 'plain',
+                publicAudience: 'none', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                header: encodePlainArtifactStoredContent(buildApprovalRequestArtifactHeaderV1(approval)),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify(approval) }),
+                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 2 };
+            const replay = fixture.runtime.externalActionIngressOwner?.executor;
+            if (!replay?.replayApprovedApprovalRequest) throw new Error('Missing installed approval replay');
+            const result = await replay.replayApprovedApprovalRequest({ artifactId: 'approved-prepare', callerAuthority: 'present_user',
+                currentAccount: { accountId: 'account', serverId: configuration.activeServerId, serverIdentityId: 'srv_home',
+                    actionsSettings: actionsSettingsProvider.getActionsSettings() } });
+            expect(result, JSON.stringify({ result, roles, homeCalls })).toMatchObject({ ok: true,
+                result: { status: 'executed', execution: { ok: true } } });
+            expect(presetReads).toBeGreaterThan(0);
+            await vi.waitFor(() => expect(openManagedMachinePresetContentV1({ presetId: preset.id, mode: 'plain', content: preset.content })?.prepared)
+                .toMatchObject({ status: 'ready' }));
+            return;
+        }
         const input = SessionSpawnNewInputV2Schema.parse({ creationKey: 'isolation-spawn',
             executionTarget: { serverId: configuration.activeServerId, machineId: 'controller' }, directory: { kind: 'path', path: '/tmp' },
             ...(nativeSandbox === 'deferred-clone' ? { sessionPlacement: { kind: 'machine',
