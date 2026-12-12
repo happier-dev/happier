@@ -424,6 +424,26 @@ it('opens a disposition row into its Source → Match → Decision → Effect ch
   expect(screen.findByTestId(`${rowId('filtered')}-chain`)).toBeNull();
 });
 
+it('shows a quiet check from its summary without opening the Run body', async () => {
+  const run = createWorkflowRunSummaryFixture({
+    id: 'run-quiet', ownerAccountId: 'account-a', state: 'skipped', skippedReason: 'no_work',
+    origin: { kind: 'automation', automationId: 'hourly' },
+  });
+  home.answer(serverId, route, { body: { runs: [run], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+
+  await waitForHomeGovernance(() =>
+    expect(screen.findByTestId('workflow-run-row:run-quiet')).not.toBeNull(),
+  );
+  await flushHookEffects({ cycles: 4 });
+  expect(home.requestsFor(route).map(request => request.input)).toEqual([
+    expect.objectContaining({ operation: 'list' }),
+  ]);
+  expect(screen.getTextContent()).toContain('Nothing to do');
+  await screen.pressByTestIdAsync('workflow-run-row:run-quiet');
+  expect(routerPush).toHaveBeenCalledWith(createWorkflowRunRoute({ kind: 'occurrence', automationId: 'hourly', runId: 'run-quiet' }, serverId));
+});
+
 it('presents quiet Run dispositions even when private event content is locked', async () => {
   const reasons = ['unchanged', 'stale', 'abstain'] as const;
   answerDispositions(reasons.map(reason => ({
