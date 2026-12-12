@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { PressableSurface } from '@/components/ui/interaction/PressableSurface';
 import { useUnistyles } from 'react-native-unistyles';
+import { useDesktopWindowChromePolicy } from '@/hooks/ui/useDesktopWindowChromePolicy';
 import { ConnectionStatusControl } from '@/components/navigation/ConnectionStatusControl';
 import { useDesktopWindowDragMouseProps } from '@/components/navigation/desktopWindowChrome/DesktopWindowDragRegion';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
@@ -45,7 +46,8 @@ type DesktopSidebarChromeProps = Readonly<{
 export const DesktopSidebarChrome = React.memo((props: DesktopSidebarChromeProps) => {
     const styles = desktopSidebarChromeStyles;
     const { theme } = useUnistyles();
-    const hasDesktopWindowControls = props.desktopWindowControls != null;
+    const { strategy } = useDesktopWindowChromePolicy();
+    const hasDesktopTopStrip = props.desktopWindowControls != null || strategy === 'native-windows-frame';
     const topStripDragProps = useDesktopWindowDragMouseProps();
     const canNavigateBack = props.canNavigateBack ?? true;
     const canNavigateForward = props.canNavigateForward ?? true;
@@ -58,17 +60,17 @@ export const DesktopSidebarChrome = React.memo((props: DesktopSidebarChromeProps
         [topUtilityActions],
     );
     const contentHeaderActions = React.useMemo(() => {
-        if (hasDesktopWindowControls) {
+        if (hasDesktopTopStrip) {
             return props.headerActions.filter((action) => !topUtilityActionIds.has(action.id));
         }
 
         return props.headerActions;
-    }, [hasDesktopWindowControls, props.headerActions, topUtilityActionIds]);
+    }, [hasDesktopTopStrip, props.headerActions, topUtilityActionIds]);
     const compactContentActionIds = React.useMemo(() => {
-        return hasDesktopWindowControls
+        return hasDesktopTopStrip
             ? ['projects', 'newSession']
             : ['projects', 'settings', 'newSession'];
-    }, [hasDesktopWindowControls]);
+    }, [hasDesktopTopStrip]);
 
     const renderTopUtilityAction = React.useCallback((action: ItemAction) => {
         const color = action.color ?? theme.colors.chrome.header.foreground;
@@ -106,7 +108,7 @@ export const DesktopSidebarChrome = React.memo((props: DesktopSidebarChromeProps
                     <View style={styles.inlineUtilityRow}>
                         {/* Without a desktop top rail, Updates joins this icon row; it leads so the
                             icons after it stay put when it appears. */}
-                        {hasDesktopWindowControls ? null : (
+                        {hasDesktopTopStrip ? null : (
                             <UpdatesEntry
                                 variant="icon"
                                 buttonSize={32}
@@ -159,7 +161,7 @@ export const DesktopSidebarChrome = React.memo((props: DesktopSidebarChromeProps
 
     return (
         <View testID="desktop-sidebar-chrome" style={styles.header}>
-            {hasDesktopWindowControls ? (
+            {hasDesktopTopStrip ? (
                 <View
                     {...topStripDragProps}
                     testID="desktop-sidebar-chrome-controls-row"
@@ -240,7 +242,7 @@ export const DesktopSidebarChrome = React.memo((props: DesktopSidebarChromeProps
                 testID="desktop-sidebar-chrome-content-row"
                 style={[
                     styles.contentRow,
-                    hasDesktopWindowControls ? styles.compactContentRow : { minHeight: props.headerHeightPx },
+                    hasDesktopTopStrip ? styles.compactContentRow : { minHeight: props.headerHeightPx },
                 ]}
             >
                 <View testID="desktop-sidebar-chrome-brand-group" style={styles.brandGroup}>
