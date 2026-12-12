@@ -309,10 +309,11 @@ function CommunityReportsQueue(
   }>,
 ) {
   const { context } = props;
-  const { snapshot, refresh } = useHomeAdministrationRead(
+  const { snapshot: readSnapshot, refresh } = useHomeAdministrationRead(
     homeCommunityReportsRead,
     context.scope,
   );
+  const snapshot = readSnapshot ?? homeCommunityReportsRead.initial;
   const [openId, setOpenId] = React.useState<string | null>(
     props.reportId ?? null,
   );
