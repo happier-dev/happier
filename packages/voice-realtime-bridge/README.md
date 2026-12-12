@@ -46,8 +46,35 @@ Configure `HAPPIER_VOICE_PACKS__CONFIG` on Home to offer one-time Polar Packs
 through the hosted web app. Home uses `POLAR_ACCESS_TOKEN`,
 `POLAR_WEBHOOK_SECRET`, and `POLAR_SERVER` to reconcile paid orders, refunds,
 and chargebacks by order ID. Voice uses the monthly allowance before spending
-Pack credits. On grace or cancellation, existing Pack credits remain spendable.
-Without configured offers, the balance reports `canPurchaseTopUp: false`.
+Pack credits. Existing Pack credits remain spendable during scheduled
+cancellation and after a clean plan lapse (including retention grace), and pause
+while payment is overdue (`past_due`) without forfeiting unused credit. Without
+configured offers, the balance reports `canPurchaseTopUp: false`.
+
+## Wiring and troubleshooting
+
+- **Use `wss://` behind TLS for HTTPS clients.** Set `VOICE_BRIDGE_WS_URL` to a
+  `wss://.../v1/realtime` URL whenever the web app loads over HTTPS; browsers
+  block mixed-content `ws://` upgrades. Plain `ws://127.0.0.1:<port>/v1/realtime`
+  works only on loopback or plain-HTTP development origins.
+- **`503 misconfigured` on lease mint:** Home fails closed on `POST /v1/voice/token`
+  and `POST /v1/voice/lease/mint` until `VOICE_BRIDGE_INTERNAL_PORT` is set and
+  bound. Check Home startup logs for bind failures.
+- **`404` on lease claim/heartbeat/close:** `VOICE_BRIDGE_SERVER_INTERNAL_URL`
+  must point to Home's private `VOICE_BRIDGE_INTERNAL_PORT` listener, never
+  Home's public API port (internal lease routes are not registered on public
+  listeners).
+- **`502` on signed WebSocket upgrade behind a proxy:** Verify `GET /healthz`
+  returns `200 {"ok":true}` on both the raw bridge port and the TLS reverse
+  proxy, and confirm an unauthenticated upgrade to `/v1/realtime` returns `401`.
+- **`429 too_many_sessions` on sequential conversation → dictation:** With
+  `VOICE_MAX_CONCURRENT_SESSIONS=1`, wait for the prior lease to close/settle
+  (`/v1/voice/session/complete`) before minting a new lease on the same account.
+- **Measuring interruption (barge-in) latency:** Separate bridge cancel time
+  (`response.cancel` or speech-start event → `output_audio_buffer.cleared`,
+  typically a few milliseconds) from upstream STT speech-onset detection and the
+  client's speakerphone echo-confirmation gate when diagnosing total perceived
+  interruption time.
 
 ## Limits
 
