@@ -9,9 +9,9 @@ import { dirname, join } from 'node:path';
 import { act } from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { computeSha256HexDigest, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { ArtifactActionInputSchemasV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import type { ActionExecutionOptions, ActionsService, ProjectsListOutputV1 } from '@happier-dev/plugin-sdk/actions';
-import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
+import { decodeBase64, encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { PluginHostedWebArtifactBinaryOperationV1 } from '@happier-dev/plugin-sdk/ui';
@@ -21,12 +21,13 @@ import { openLocalWorktreeCheckout } from '../../../../../apps/cli/src/rpc/handl
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import { copyDesignWorkToRepo } from '../actions/designRepoWork.js';
 import {
+  decodeDesignPackageV1,
   DESIGN_PACKAGE_MIME_V1,
   encodeDesignPackageV1,
 } from '../artifacts/designPackageV1.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { decodeDesignRepoManifest } from '../artifacts/designRepoFormat.js';
-import { DesignLayerEditBatchV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
+import { DesignLayerEditBatchV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
 import * as design from '../manifest.js';
 import { blendDesignSystem } from '../sources/blendDesignSystem.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
@@ -43,6 +44,10 @@ type StudioScenario = Readonly<{
   projects?: ProjectsListOutputV1['items'];
   replaceTo?: (subPath: string) => string;
   workAction?: (id: string, input: unknown) => Promise<unknown>;
+  artifactUpload?: {
+    stage(operation: Extract<PluginHostedWebArtifactBinaryOperationV1, { operation: 'artifact.blob.stage' }>): string;
+    create(input: unknown): Promise<unknown>;
+  };
   comments?: (work: ReturnType<typeof createPricingWork>) => unknown;
   pickExpression?: () => Promise<Readonly<{ kind: 'unicode'; emoji: string }> | null>;
   fileViewer?: { owner: 'session' | 'project'; checkout?: { workspaceId: string; machineId: string; path: string } };
@@ -95,6 +100,8 @@ async function mountStudio(scenario: StudioScenario = {}) {
   let opened: string | undefined;
   const binaryRequest = vi.fn(
     async (operation: PluginHostedWebArtifactBinaryOperationV1) => {
+      if (operation.operation === 'artifact.blob.stage' && scenario.artifactUpload)
+        return { kind: 'data', value: scenario.artifactUpload.stage(operation) };
       if (operation.operation !== 'artifact.blob.read')
         return { kind: 'data', value: 'released' };
       if (opened !== operation.arguments[0].artifactId)
@@ -139,7 +146,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
           input as Parameters<typeof blendDesignSystem>[0] & typeof input,
         );
       if (id === 'artifact.create')
-        return {
+        return scenario.artifactUpload?.create(input) ?? {
           artifactId: 'imported',
           revision: { headerVersion: 1, bodyVersion: 1 },
         };
@@ -369,6 +376,63 @@ function button(root: HTMLElement, label: string) {
   expect(match, label).toBeDefined();
   return match!;
 }
+
+it('imports Home images as one populated Design Work and leaves no Work for an invalid batch', async () => {
+  let staged: Extract<PluginHostedWebArtifactBinaryOperationV1, { operation: 'artifact.blob.stage' }>['arguments'][0] | undefined;
+  let bytes: Uint8Array | undefined;
+  const persist = vi.fn(async (value: unknown) => {
+    const request = ArtifactActionInputSchemasV1['artifact.create'].parse(value);
+    expect(request).toMatchObject({ artifactId: staged?.artifactId, uploadHandle: staged?.uploadHandle });
+    expect(Object.keys(request)).toEqual(expect.arrayContaining(['artifactId', 'header', 'uploadHandle']));
+    expect(JSON.stringify(request).length).toBeLessThan(1024);
+    expect(staged?.expectedRevision).toBeUndefined();
+    bytes = staged ? decodeBase64(staged.base64) : undefined;
+    return { artifactId: 'scratch', revision: { headerVersion: 1, bodyVersion: 1 } };
+  });
+  const { root, replacePageLocation } = await mountStudio({ subPath: 'import', launchInput: { starter: 'assets' },
+    artifactUpload: {
+      stage(operation) {
+        staged = operation.arguments[0];
+        return staged.uploadHandle;
+      },
+      create: persist,
+    },
+  });
+  const imageInput = root.querySelector<HTMLInputElement>('input[aria-label="Import assets"]')!;
+  const file = (name: string, data: Uint8Array<ArrayBuffer>, type = 'image/png') => {
+    const image = new File([], name, { type });
+    Object.defineProperty(image, 'arrayBuffer', { value: async () => data.buffer });
+    return image;
+  };
+  const svg = (color: string) => new TextEncoder().encode(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1" fill="${color}"/><!--${' '.repeat(38 * 1024 * 1024)}--></svg>`,
+  );
+  const hero = file('hero.png', Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10));
+  const select = async (files: readonly File[]) => {
+    Object.defineProperty(imageInput, 'files', { value: files, configurable: true });
+    await act(async () => imageInput.dispatchEvent(new Event('change', { bubbles: true })));
+  };
+  await select([hero, file('corrupt.png', Uint8Array.of(1, 2))]);
+  expect(root.querySelector('[role=alert]')?.textContent).toContain('does not match its file type');
+  expect(persist).not.toHaveBeenCalled();
+  expect(staged).toBeUndefined();
+  const first = svg('red');
+  const second = svg('blue');
+  // Base64 alone would exceed the external Action route's 100 MiB JSON cap.
+  expect([first, second].reduce((length, asset) => length + 4 * Math.ceil(asset.length / 3), 0))
+    .toBeGreaterThan(100 * 1024 * 1024);
+  await select([file('hero.svg', first, 'image/svg+xml'), file('logo.svg', second, 'image/svg+xml')]);
+  expect(persist).toHaveBeenCalledOnce();
+  const content = decodeDesignPackageV1(bytes!);
+  const saved = DesignWorkV1Schema.parse(JSON.parse(content.snapshot));
+  expect(Object.values(saved.frames).flatMap(frame => Object.values(frame.layerTree.nodes))).toEqual([
+    expect.objectContaining({ tag: 'img', attributes: expect.objectContaining({ alt: 'hero.svg' }), assetId: saved.assets[0] }),
+    expect.objectContaining({ tag: 'img', attributes: expect.objectContaining({ alt: 'logo.svg' }), assetId: saved.assets[1] }),
+  ]);
+  expect(content.assets.get(saved.assets[0]!)?.bytes.byteLength).toBe(first.length);
+  expect(content.assets.get(saved.assets[1]!)?.bytes.byteLength).toBe(second.length);
+  expect(replacePageLocation).toHaveBeenCalledWith('work/scratch', expect.objectContaining({ signal: expect.anything() }));
+});
 
 const REPO = { kind: 'repo', workspaceId: 'ws', machineId: 'desktop', path: '.happier/designs/pricing/work.json' } as const;
 const REPO_PATH = `repo-work/ws/desktop/${encodeURIComponent(REPO.path)}`;

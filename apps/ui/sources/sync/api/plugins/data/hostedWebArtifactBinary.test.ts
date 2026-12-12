@@ -1,10 +1,43 @@
 import { describe, expect, it } from 'vitest';
+import { PluginHostedWebArtifactBinaryOperationV1Schema } from '@happier-dev/protocol/plugins/data/hostedWebAccountDataBridgeV1';
 
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 
 import { createHostedWebArtifactBinary } from './hostedWebArtifactBinary';
 
 describe('hosted Artifact staged package custody', () => {
+    it('passes a new document package once to create without opening an existing revision', async () => {
+        const accountLifetime = {
+            scope: { serverId: 'home', accountId: 'account' },
+            isCurrent: () => true,
+            onRetire: () => ({ dispose() {} }),
+        };
+        const binary = createHostedWebArtifactBinary({ pluginId: 'example.design', accountLifetime });
+        const caller = {
+            surface: 'plugin' as const, serverId: 'home', expectedAccountId: 'account',
+            actionCaller: { kind: 'plugin' as const, pluginId: 'example.design', occurrenceId: 'installed', contributionLocalId: 'editor' },
+        };
+        const mount = binary.mount();
+        const destination = { artifactId: 'new-document' };
+        const uploadHandle = '82b84c66-28d0-41bd-b5ac-e64ccfb7d2bb';
+        try {
+            const stage = PluginHostedWebArtifactBinaryOperationV1Schema.parse({
+                kind: 'data', operation: 'artifact.blob.stage',
+                arguments: [{ ...destination, uploadHandle, mime: 'application/octet-stream', base64: 'AQID' }],
+            });
+            await expect(mount.handle(stage)).resolves.toBe(uploadHandle);
+            expect(() => binary.consume(uploadHandle, { ...destination, expectedRevision: { bodyVersion: 1, headerVersion: 1 } }, caller))
+                .toThrow(expect.objectContaining({ code: 'artifact_blob_stage_unavailable' }));
+            expect(binary.consume(uploadHandle, destination, caller)).toMatchObject({
+                bytes: Uint8Array.of(1, 2, 3), mime: 'application/octet-stream',
+            });
+            expect(() => binary.consume(uploadHandle, destination, caller))
+                .toThrow(expect.objectContaining({ code: 'artifact_blob_stage_unavailable' }));
+        } finally {
+            mount.dispose();
+        }
+    });
+
     it('releases the previous guest demand as soon as the guest selects another Artifact', async () => {
         const accountLifetime = {
             scope: { serverId: 'home', accountId: 'account' },

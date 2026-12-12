@@ -174,7 +174,7 @@ export const PluginHostedWebArtifactBinaryOperationV1Schema = lazyZodSchema(() =
     kind: z.literal('data'), operation: z.literal('artifact.blob.stage'),
     arguments: z.tuple([z.strictObject({
       artifactId: z.string().check(z.minLength(1)),
-      expectedRevision: ArtifactRevisionV1Schema,
+      expectedRevision: z.optional(ArtifactRevisionV1Schema),
       uploadHandle: z.uuid(),
       mime: z.string().check(z.minLength(1)),
       base64: z.base64(),

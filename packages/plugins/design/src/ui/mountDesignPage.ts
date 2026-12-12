@@ -691,7 +691,7 @@ export async function mountDesignPage(context: RenderContext) {
         } else if (starter === 'assets') {
             showStudioView({
                 kind: 'import-assets',
-                serverId,
+                ...(binary ? { binary } : {}),
                 ...(studioProject?.projectKey ? { projectKey: studioProject.projectKey } : {}),
                 ...projectSource,
                 onBack: goHome,

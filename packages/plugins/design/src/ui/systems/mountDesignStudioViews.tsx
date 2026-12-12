@@ -13,10 +13,13 @@ import {
 } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
-import { ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import { designWorkDocument, prepareDesignImageWork } from '../../artifacts/designWorkCreation.js';
 import { DESIGN_IMAGE_MIME_TYPES } from '../../artifacts/designMediaImport.js';
+import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../../artifacts/designPackageV1.js';
 import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
 import { extractDesignEvidence } from '../../sources/extractDesignEvidence.js';
 import {
@@ -390,14 +393,14 @@ function ImportAssets({
   executeAction,
   signal,
   appearance,
-  serverId,
+  binary,
   projectKey,
   projectSourceId,
   onBack,
   onImported,
 }: StudioViewBase &
   Readonly<{
-    serverId: string;
+    binary?: Pick<HostedWebArtifactBinaryClient, 'withStagedUpload'>;
     projectKey?: string;
     projectSourceId?: string;
     onImported(artifactId: string): void;
@@ -410,52 +413,33 @@ function ImportAssets({
     setBusy(true);
     setError(undefined);
     try {
-      for (const item of selectedFiles) {
-        if (!DESIGN_IMAGE_MIME_TYPES.some((type) => type === item.type)) {
+      if (!binary) throw new Error('Artifact transfer is unavailable on this surface.');
+      const inputs = selectedFiles.map(item => {
+        const mime = DESIGN_IMAGE_MIME_TYPES.find(type => type === item.type);
+        if (!mime) {
           throw new Error('Choose PNG, JPEG, WebP, GIF, or SVG images.');
         }
-      }
+        return { item, mime };
+      });
       const title = selectedFiles.length === 1
         ? selectedFiles[0]!.name.replace(/\.[^.]+$/u, '') || 'Imported assets'
         : 'Imported assets';
-      const created = await executeAction(
-        DESIGN_ACTION_IDS.create,
-        {
-          title,
-          ...(projectKey ? { projectKey } : {}),
-          ...(projectSourceId ? { projectSourceId } : {}),
-        },
-        { signal },
-      );
+      const images = await Promise.all(inputs.map(async ({ item, mime }) => ({
+        mime, label: item.name, bytes: new Uint8Array(await item.arrayBuffer()),
+      })));
+      signal.throwIfAborted();
+      const { work, media } = prepareDesignImageWork(title, images);
+      const { header, snapshot } = designWorkDocument({ title, projectKey, projectSourceId, work });
+      const bytes = encodeDesignPackageV1({ snapshot, assets: [...media.assets.values()], fontFaces: media.fontFaces });
+      const artifactId = globalThis.crypto.randomUUID();
+      const created = await binary.withStagedUpload({ artifactId, mime: DESIGN_PACKAGE_MIME_V1, bytes },
+        uploadHandle => executeAction('artifact.create', { artifactId, header, uploadHandle }, { signal }), { signal });
       if (signal.aborted) return;
       if (isPluginActionApprovalRequestCreated(created)) {
-        throw new Error('Approve the request to finish creating your design.');
+        throw new Error('Approve the request to finish importing assets.');
       }
       if (!isRecord(created) || typeof created.artifactId !== 'string') {
         throw new Error('Design work could not be created.');
-      }
-      const parsedRevision = ArtifactRevisionV1Schema.safeParse(created.revision);
-      let expectedRevision = parsedRevision.success ? parsedRevision.data : { headerVersion: 1, bodyVersion: 1 };
-      for (const item of selectedFiles) {
-        const bytes = new Uint8Array(await item.arrayBuffer());
-        if (signal.aborted) return;
-        const added = await executeAction(
-          DESIGN_ACTION_IDS.assetsAdd,
-          {
-            ref: { serverId, artifactId: created.artifactId },
-            expectedRevision,
-            mime: item.type,
-            data: encodeBase64(bytes),
-            ...(item.type === 'image/svg+xml' ? { svgMode: 'keep-original' } : {}),
-          },
-          { signal },
-        );
-        if (signal.aborted) return;
-        if (isPluginActionApprovalRequestCreated(added)) {
-          throw new Error('Approve the request to finish importing assets.');
-        }
-        const nextRevision = isRecord(added) ? ArtifactRevisionV1Schema.safeParse(added.revision) : { success: false as const };
-        if (nextRevision.success) expectedRevision = nextRevision.data;
       }
       onImported(created.artifactId);
     } catch (reason) {
@@ -541,7 +525,7 @@ export type DesignStudioView =
     }>
   | Readonly<{
       kind: 'import-assets';
-      serverId: string;
+      binary?: Pick<HostedWebArtifactBinaryClient, 'withStagedUpload'>;
       projectKey?: string;
       projectSourceId?: string;
       onBack(): void;

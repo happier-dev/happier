@@ -20,6 +20,7 @@ import {
 import { DesignPreferencesSchema, readOpenedDesignBreakpoints } from './designWorkBreakpoints.js';
 import { designId } from '../artifacts/designMarkup.js';
 import { decodeDesignImageAsset, DesignUploadedImageV1Schema } from '../artifacts/designMediaImport.js';
+import { designWorkDocument, prepareDesignImageWork, type DesignWorkCreation } from '../artifacts/designWorkCreation.js';
 import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1, includeDesignWorkAssetIds, mergeDesignWorkMedia, type DesignPackageReadOptionsV1 } from '../artifacts/designPackageV1.js';
 import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js';
 import { openPinnedStoreDesign } from '../artifacts/publishedDesignContentV1.js';
@@ -59,9 +60,7 @@ export const designCodeFrameAddress = { ...frameAddress, revision: z.optional(re
 const frameMutation = { ...mutation, frameId: designId, expectedFrameRevision: positive };
 const settingsKey = 'design-preferences';
 const accountStorageId = 'design-account-storage';
-export const emptyWork = {
-    v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: [], nodes: {}, frames: {}, viewports: [], themeModes: [], assets: [],
-} satisfies DesignWorkV1;
+export { emptyWork } from '../artifacts/designWorkCreation.js';
 
 function fail(code: string, message: string, details?: JsonValue): never {
     throw new PluginError({ code, message, ...(details === undefined ? {} : { details }) });
@@ -472,15 +471,12 @@ export const designAccountStorageAccess = {
     scope: { enabled: true },
 } as const;
 
-export function createDesignWork(context: PluginAccountActionContext, input: {
-    title: string; projectKey?: string; projectSourceId?: string; work?: DesignWorkV1;
-    media?: DesignParameterMedia;
-}) {
-    const { title, projectKey, projectSourceId, work = emptyWork, media } = input;
-    const header = { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title, ...(projectKey ? { projectKey } : {}),
-        ...(projectSourceId ? { projectSourceId } : {}) };
-    return createDesignSnapshotArtifact(context, header, JSON.stringify(restoreDesignWork(emptyWork, work, 1)), media);
+
+export function createDesignWork(context: PluginAccountActionContext, input: DesignWorkCreation & { media?: DesignParameterMedia }) {
+    const { header, snapshot } = designWorkDocument(input);
+    return createDesignSnapshotArtifact(context, header, snapshot, input.media);
 }
+
 
 export function createDesignSnapshotArtifact(context: PluginAccountActionContext, header: Record<string, unknown>,
     snapshot: string, media?: DesignParameterMedia, id?: string) {
@@ -494,6 +490,9 @@ export function createDesignSnapshotArtifact(context: PluginAccountActionContext
         { signal: context.signal }).then(completed);
 }
 
+const workCreation = { title: z.string().min(1), projectKey: z.optional(designId), projectSourceId: z.optional(designId) };
+const imageUpload = DesignUploadedImageV1Schema.extend({ label: z.string().min(1) });
+
 export const designActions = {
     [ids.list]: action(ids.list, 'List Design work', z.strictObject({
         projectKey: z.optional(designId), cursor: z.optional(designId),
@@ -505,10 +504,16 @@ export const designActions = {
     }), false, async ({ cursor }, context) => completed(await context.services.actions.execute('artifact.list', {
         kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, ...(cursor ? { cursor } : {}),
     }, { signal: context.signal }))),
-    [ids.create]: action(ids.create, 'Create Design work', z.strictObject({
-        title: z.string().min(1), projectKey: z.optional(designId), projectSourceId: z.optional(designId),
-        work: DesignWorkV1Schema.optional(),
-    }), true, (input, context) => createDesignWork(context, input)),
+    [ids.create]: action(ids.create, 'Create Design work', z.union([
+        z.strictObject({ ...workCreation, work: DesignWorkV1Schema.optional() }),
+        z.strictObject({ ...workCreation, images: z.array(imageUpload).min(1) }),
+    ]), true, (input, context) => {
+        if (!('images' in input)) return createDesignWork(context, input);
+        const { images, ...placement } = input;
+        return createDesignWork(context, { ...placement,
+            ...prepareDesignImageWork(placement.title, images.map(({ data, ...item }) => ({ ...item, bytes: decodeBase64(data) }))),
+        });
+    }),
     [ids.storeAdopt]: action(ids.storeAdopt, 'Use published Design', z.strictObject(storeDesign), true, async ({ kind, source }, context) => {
         const result = completed(await context.services.actions.execute(REGISTRY_ITEMS_READ_ACTION_ID_V1, { kind, ...source },
             { signal: context.signal }));

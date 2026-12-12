@@ -302,9 +302,10 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     const args = ArtifactActionInputSchemasV1[actionId].parse(input);
                     let body: Parameters<LazyActionAccountContext['createArtifactDocument']>[0]['body'];
                     if ('uploadHandle' in args) {
-                        const binary = context.artifactBinaryTransfer?.consume?.(args);
+                        const binary = context.artifactBinaryTransfer?.consume?.(args)
+                            ?? options?.hostedArtifactBinary?.consume(args.uploadHandle, args, { ...context, signal });
                         if (!binary) return { ok: false, errorCode: 'artifact_blob_stage_unavailable', error: 'artifact_blob_stage_unavailable' };
-                        body = binary;
+                        body = { bytes: binary.bytes, mime: binary.mime };
                     } else {
                         body = 'uploadPath' in args ? await readUpload(context, args, signal) : args.body;
                     }

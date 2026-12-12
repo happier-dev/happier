@@ -11,7 +11,7 @@ import type { ArtifactBinaryReadContinuation } from '@/sync/engine/artifacts/syn
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 
-type ArtifactDestination = Readonly<{ artifactId: string; expectedRevision: ArtifactRevisionV1 }>;
+type ArtifactDestination = Readonly<{ artifactId: string; expectedRevision?: ArtifactRevisionV1 }>;
 type Caller = Extract<NonNullable<ActionExecutorContext['actionCaller']>, { kind: 'plugin' }>;
 type WriteBasis = Readonly<{ artifactId: string; revision: ArtifactRevisionV1; access: DecryptedArtifact['access']; caller: Caller }>;
 
@@ -30,7 +30,7 @@ const matches = (left: ArtifactRevisionV1, right: ArtifactRevisionV1) =>
 const readKey = (artifactId: string, revision: ArtifactRevisionV1) =>
     JSON.stringify([artifactId, revision.headerVersion, revision.bodyVersion]);
 
-/** Bridges only the exact opened revision and staged bytes of one trusted frame. */
+/** Transfers a new package or updates the exact opened revision of one trusted frame. */
 export function createHostedWebArtifactBinary(input: Readonly<{
     accountLifetime: ServerAccountScopeLifetime;
     pluginId: string;
@@ -45,7 +45,7 @@ export function createHostedWebArtifactBinary(input: Readonly<{
         const reads = new Map<string, ArtifactBinaryReadContinuation>();
         const staged = new Map<string, Readonly<{
             destination: ArtifactDestination;
-            caller: Caller;
+            caller?: Caller;
             bytes: Uint8Array;
             mime: string;
             release(): void;
@@ -90,15 +90,16 @@ export function createHostedWebArtifactBinary(input: Readonly<{
                 assertCurrent(signal);
                 const stage = staged.get(uploadHandle);
                 if (!stage || stage.destination.artifactId !== destination.artifactId
-                    || stage.destination.expectedRevision.headerVersion !== destination.expectedRevision.headerVersion
-                    || stage.destination.expectedRevision.bodyVersion !== destination.expectedRevision.bodyVersion
-                    || stage.caller.pluginId !== caller.pluginId
-                    || stage.caller.occurrenceId !== caller.occurrenceId
-                    || stage.caller.contributionLocalId !== caller.contributionLocalId) throw unavailable();
+                    || (stage.destination.expectedRevision
+                        ? !destination.expectedRevision || !matches(stage.destination.expectedRevision, destination.expectedRevision)
+                        : destination.expectedRevision !== undefined)
+                    || (stage.caller && (stage.caller.pluginId !== caller.pluginId
+                        || stage.caller.occurrenceId !== caller.occurrenceId
+                        || stage.caller.contributionLocalId !== caller.contributionLocalId))) throw unavailable();
                 stage.release();
                 const entry = current;
                 return { bytes: stage.bytes, mime: stage.mime, committed(revision: ArtifactRevisionV1) {
-                    if (entry && current === entry && matches(entry.revision, destination.expectedRevision)) {
+                    if (entry && current === entry && destination.expectedRevision && matches(entry.revision, destination.expectedRevision)) {
                         current = { ...entry, revision };
                     }
                 } };
@@ -136,10 +137,14 @@ export function createHostedWebArtifactBinary(input: Readonly<{
                     return address.artifactId;
                 }
                 const { base64, mime, uploadHandle: id, ...destination } = operation.arguments[0];
-                if (!current || current.artifactId !== destination.artifactId || !matches(current.revision, destination.expectedRevision)) throw unavailable();
-                const { access, caller } = current;
-                if (!access || access === 'view') {
-                    throw new PluginError({ code: 'forbidden', message: 'The Artifact is view-only.' });
+                let caller: Caller | undefined;
+                if (destination.expectedRevision) {
+                    if (!current || current.artifactId !== destination.artifactId
+                        || !matches(current.revision, destination.expectedRevision)) throw unavailable();
+                    if (!current.access || current.access === 'view') {
+                        throw new PluginError({ code: 'forbidden', message: 'The Artifact is view-only.' });
+                    }
+                    caller = current.caller;
                 }
                 if (staged.has(id)) throw unavailable();
                 const release = () => {
