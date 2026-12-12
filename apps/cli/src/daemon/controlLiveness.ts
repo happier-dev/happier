@@ -66,7 +66,7 @@ export async function probeDaemonAuthenticatedControl(input: Readonly<{
 }
 
 export type DaemonPublicationPresenceInspection = Readonly<
-  | { status: 'running'; hiddenPid: boolean }
+  | { status: 'running'; hiddenPid: boolean; controlVerified: boolean }
   | { status: 'not_running' | 'unverified' }
 >;
 
@@ -81,11 +81,11 @@ export async function inspectDaemonPublicationPresence(input: Readonly<{
   let pidUnverified = false;
   const pidAlive = isPidAliveBySignal(input.pid, () => { pidUnverified = true; });
   if (pidUnverified) return { status: 'unverified' };
-  if (pidAlive && input.verifyVisiblePid === false) return { status: 'running', hiddenPid: false };
+  if (pidAlive && input.verifyVisiblePid === false) return { status: 'running', hiddenPid: false, controlVerified: false };
 
   if (input.controlToken) {
     const liveness = await probeDaemonAuthenticatedControl({ ...input, controlToken: input.controlToken });
-    if (liveness === 'running') return { status: 'running', hiddenPid: !pidAlive };
+    if (liveness === 'running') return { status: 'running', hiddenPid: !pidAlive, controlVerified: true };
     if (liveness === 'unreachable') return { status: 'unverified' };
     if (liveness === 'unauthorized') return { status: 'not_running' };
   }
@@ -95,5 +95,5 @@ export async function inspectDaemonPublicationPresence(input: Readonly<{
   const owner = await classifyDaemonLifecycleProcessByPid(input.pid)
     .catch(() => ({ kind: 'unknown' as const }));
   if (owner.kind === 'not_daemon') return { status: 'not_running' };
-  return input.controlToken ? { status: 'unverified' } : { status: 'running', hiddenPid: false };
+  return input.controlToken ? { status: 'unverified' } : { status: 'running', hiddenPid: false, controlVerified: false };
 }

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
-import { reserveEphemeralPort } from '@/testkit/http/portUtils';
+import { reserveEphemeralPort, waitForHttpReady } from '@/testkit/http/portUtils';
+import { spawnStoppableHttpDaemon } from './testkit/fakeDaemonLifecycle.testkit';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDirSync, removeTempDirSync } from '@/testkit/fs/tempDir';
 import { mockCurrentProcessAsDaemonLifecycleOwner } from '@/testkit/process/daemonLifecycleOwner';
@@ -120,18 +121,37 @@ describe.sequential('daemon control client PID safety', () => {
       const [
         { configuration },
         { inspectDaemonRunningStateAndCleanupStaleState },
-        { acquireDaemonLock },
+        { acquireDaemonLock, readCredentials, releaseDaemonLock },
+        { acquireDaemonStartupLock },
+        { waitForInitialCredentials },
       ] = await Promise.all([
         import('@/configuration'),
         import('./controlClient'),
         import('@/persistence'),
+        import('./startup/acquireDaemonStartupLock'),
+        import('./startup/waitForInitialCredentials'),
       ]);
 
+      writeFileSync(configuration.daemonLockFile, String(child.pid), 'utf-8');
+      await expect(waitForInitialCredentials({
+        isInteractive: false,
+        waitForAuthEnabled: true,
+        waitForAuthTimeoutMs: 2000,
+        credentialsPath: configuration.privateKeyFile,
+        readCredentials,
+        acquireDaemonLock: acquireDaemonStartupLock,
+        releaseDaemonLock,
+        resolvesWhenShutdownRequested: new Promise(() => {}),
+        logger: { debug: () => {} },
+        daemonLockHandle: null,
+      })).rejects.toThrow('Unable to verify the existing daemon lock owner');
+
+      const httpPort = await reserveEphemeralPort();
       writeDaemonStateFixture(
         configuration.daemonStateFile,
         JSON.stringify({
           pid: child.pid,
-          httpPort: await reserveEphemeralPort(),
+          httpPort,
           startedAt: Date.now() - 60_000,
           lastHeartbeatAt: Date.now() - 60_000,
           startedWithCliVersion: '0.2.10',
@@ -139,13 +159,22 @@ describe.sequential('daemon control client PID safety', () => {
         }),
         'utf-8',
       );
-      writeFileSync(configuration.daemonLockFile, String(child.pid), 'utf-8');
 
       await expect(inspectDaemonRunningStateAndCleanupStaleState()).resolves.toEqual({ status: 'not-running' });
       await expect(acquireDaemonLock(2, 1)).resolves.toBeNull();
+      await expect(acquireDaemonStartupLock()).rejects.toThrow('Unable to verify the existing daemon lock owner');
       expect(readFileSync(configuration.daemonLockFile, 'utf8')).toBe(String(child.pid));
       expect(() => process.kill(child.pid!, 0)).not.toThrow();
       expect(existsSync(configuration.daemonStateFile)).toBe(true);
+
+      const incumbent = spawnStoppableHttpDaemon(httpPort, 200, { controlToken: 'stale-token' });
+      try {
+        expect(await waitForHttpReady(httpPort)).toBe(true);
+        await expect(acquireDaemonStartupLock()).resolves.toBeNull();
+        expect(readFileSync(configuration.daemonLockFile, 'utf8')).toBe(String(child.pid));
+      } finally {
+        await incumbent.kill();
+      }
     } finally {
       removeTempDirSync(homeDir);
     }

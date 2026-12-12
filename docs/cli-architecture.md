@@ -624,7 +624,8 @@ probe failures as inconclusive, preserving live ownership. Startup bypasses Stop
 incumbent is absent and proceeds to acquire the lifecycle lock. A mismatched publication still
 uses the confirmed Stop path, including when its presence is unverified. A live local PID on a
 legacy lock may refer to a different process than its owner. Acquisition preserves the lock even
-if the PID belongs to an unrelated process or its endpoint refuses connections. If the PID is
+if the PID belongs to an unrelated process or its endpoint refuses connections. An unverified
+incumbent blocks startup with a nonzero exit. If the PID is
 absent, acquisition checks matching published control before reclaiming and verifies the observed
 lock still owns its path. An unreachable control request leaves ownership unresolved. Forced Stop requires
 local daemon identity before sending a signal. For a PID hidden by a namespace,

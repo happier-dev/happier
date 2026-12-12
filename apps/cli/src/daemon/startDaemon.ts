@@ -261,6 +261,7 @@ import { serializeDaemonInitialGoalForEnv, HAPPIER_DAEMON_INITIAL_GOAL_ENV_KEY }
 import { resolveExistingSessionAttachContext } from './sessionEncryption/resolveExistingSessionAttachContext';
 import { resolveWaitForAuthConfig } from './startup/waitForAuthConfig';
 import { ensureSessionDirectory } from './startup/ensureSessionDirectory';
+import { acquireDaemonStartupLock } from './startup/acquireDaemonStartupLock';
 import { waitForInitialCredentials } from './startup/waitForInitialCredentials';
 import { resolveDaemonDiagnosticSubsystemGates } from './startup/diagnosticSubsystemGates';
 import { createDaemonEventLoopStallMonitor } from './diagnostics/daemonEventLoopStallMonitor';
@@ -1701,7 +1702,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
       credentialsPath: configuration.privateKeyFile,
       refresh: () => reloadConfiguration(),
       readCredentials,
-      acquireDaemonLock: () => acquireDaemonLock(5, 200),
+      acquireDaemonLock: acquireDaemonStartupLock,
       releaseDaemonLock,
       resolvesWhenShutdownRequested,
       logger,
@@ -1803,9 +1804,9 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
       }
     }
 
-    // Acquire exclusive lock (proves daemon is running)
+    // Acquire exclusive local ownership before starting the daemon.
     if (!daemonLockHandle) {
-      daemonLockHandle = await acquireDaemonLock(5, 200);
+      daemonLockHandle = await acquireDaemonStartupLock();
     }
     if (!daemonLockHandle) {
       logger.debug('[DAEMON RUN] Daemon lock file already held, another daemon is running');

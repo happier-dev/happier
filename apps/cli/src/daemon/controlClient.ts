@@ -8,6 +8,7 @@ import { parseDaemonLockPid, readDaemonState, reclaimDeadDaemonPublication } fro
 import { Metadata } from '@/api/types';
 import { existsSync, readFileSync, statSync } from 'fs';
 import { configuration } from '@/configuration';
+import { daemonProcessMatchesCurrentScope } from './ownership/daemonProcessScopeIdentity';
 import { inspectDaemonPublicationPresence, probeDaemonAuthenticatedControl, type DaemonPublicationPresenceInspection } from './controlLiveness';
 import type { SpawnDaemonSessionRequest } from '@/rpc/handlers/spawnSessionOptionsContract';
 import { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } from '@/daemon/spawn/waitForSessionWebhook';
@@ -203,7 +204,10 @@ export type DaemonRunningInspection =
   | { status: 'starting'; pid: number }
   | { status: 'running'; state: DaemonPersistedState };
 
-export async function inspectDaemonLockStartupProgress(lockFile = configuration.daemonLockFile, options: Readonly<{ unobservablePidIsUnverified?: boolean }> = {}): Promise<Readonly<{ status: 'starting' | 'unverified'; pid: number }> | null> {
+export async function inspectDaemonLockStartupProgress(
+  lockFile = configuration.daemonLockFile,
+  options: Readonly<{ unobservablePidIsUnverified?: boolean; requireConfirmedOwner?: boolean }> = {},
+): Promise<Readonly<{ status: 'starting' | 'unverified'; pid: number }> | null> {
   const lockPid = readDaemonLockPid(lockFile);
   if (!lockPid) return null;
 
@@ -216,6 +220,11 @@ export async function inspectDaemonLockStartupProgress(lockFile = configuration.
 
   const ownerProcess = await classifyDaemonLifecycleProcessByPid(lockPid)
     .catch(() => ({ kind: 'unknown' as const }));
+  if (options.requireConfirmedOwner) {
+    return ownerProcess.kind === 'daemon' && daemonProcessMatchesCurrentScope(ownerProcess.process, { requireScopeIdentity: true })
+      ? { status: 'starting', pid: lockPid }
+      : { status: 'unverified', pid: lockPid };
+  }
   if (ownerProcess.kind !== 'daemon') {
     if (ownerProcess.kind === 'not_daemon') {
       admittedDaemonStartupLocks.delete(lockPid);

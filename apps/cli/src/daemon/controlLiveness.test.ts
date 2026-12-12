@@ -18,7 +18,7 @@ describe('probeDaemonAuthenticatedControl', () => {
       controlToken: 'token-123',
       timeoutMs: 1_000,
       verifyVisiblePid: false,
-    })).resolves.toEqual({ status: 'running', hiddenPid: false });
+    })).resolves.toEqual({ status: 'running', hiddenPid: false, controlVerified: false });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
