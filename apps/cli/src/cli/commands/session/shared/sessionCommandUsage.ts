@@ -8,6 +8,7 @@ const SESSION_CREATE_HELP = [
   '  [--path <path>] [--agent <agent-id>]',
   '  [--title <text>]',
   '  [<prompt>|--prompt <text>|--message <text>]',
+  '  [--startup-instructions-json <json>] [--agent-args-json <json-array>]',
   '  [--model <model-id> [--provider-connection <connection-id>]]',
   `  [--permission-mode <${BUNDLED_CLI_HELP_FACTS.permissionIntents.join('|')}>] [--mode <agent-mode-id>]`,
   '    Aliases include read_only, ro, safe, full-access, accept-edits, and bypass-permissions.',

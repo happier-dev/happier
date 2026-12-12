@@ -347,6 +347,8 @@ export async function normalizeSessionCreateSpawnRequest(
       : {}),
     ...(title ? { title } : {}),
     ...(initialInputText ? { initialInput: { text: initialInputText } } : {}),
+    ...(request.agentSessionStartupInstructionsV1 ? { agentSessionStartupInstructionsV1: request.agentSessionStartupInstructionsV1 } : {}),
+    ...(request.agentArgs !== undefined ? { agentArgs: request.agentArgs } : {}),
     ...(permissionMode ? { permissionMode } : {}),
     ...(agentModeId ? { agentModeId } : {}),
     ...(configuration ? { configuration } : {}),

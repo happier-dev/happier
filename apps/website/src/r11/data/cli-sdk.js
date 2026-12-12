@@ -67,6 +67,7 @@ const CONSOLE = [
       '<strong>One JSON envelope.</strong> <code>--json</code> for one record, <code>--follow --jsonl</code> for a stream.',
       '<strong>Exit codes you can trust.</strong> <code>0</code> success, <code>1</code> expected failure, <code>2</code> unexpected fault.',
       '<strong>Exact targets.</strong> <code>--machine-id</code> never falls back to another machine.',
+      '<strong>Per-session launch options in 0.3 development.</strong> Set standing instructions when you spawn a Session.',
     ],
     docs: `${DOCS}/apps/cli`,
     docsLabel: 'CLI reference',

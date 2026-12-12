@@ -1180,6 +1180,15 @@ Use `hdev spawn` to create a session from the top-level CLI. With
 `--follow --jsonl`, its first line is the normal `session_create` envelope
 containing `data.session.id`; later lines are compact transcript rows.
 
+In 0.3 development, use `--startup-instructions-json` for standing instructions for the new session. The instructions are separate from the first user message.
+
+```bash
+hdev spawn --machine-id <machine-id> --path /path/to/repo --agent claude \
+  --startup-instructions-json '{"v":1,"id":"review-rules","revision":1,"instructions":"Flag any change to the public API."}'
+```
+
+`--agent-args-json` submits native Agent arguments in the spawn request. Supply a JSON array with one string per argument. Using Claude Code's `--settings` hooks through this flag still requires support from the Claude runtime.
+
 ### Send messages
 
 ```bash

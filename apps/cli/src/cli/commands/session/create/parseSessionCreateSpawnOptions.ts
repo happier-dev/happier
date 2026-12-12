@@ -3,6 +3,7 @@ import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/c
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import type { SessionCapabilitySelectionV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { SessionMcpSelectionAuthoringV1Schema } from '@happier-dev/protocol/mcp/servers/sessionSelectionV1';
+import { SessionSpawnNewInputV2BaseSchema, type SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { AcpConfigOptionOverridesV1, ConnectedServiceBindingsV2, SpawnConfigOptionValue } from '@happier-dev/protocol';
 
 import { readCommandPositionals, readFlagValue, readRawFlagValue, hasFlag } from '@/cli/commands/shared/argvFlags';
@@ -24,6 +25,8 @@ export type SessionCreateSpawnRequest = Readonly<{
   backendTargetKey: string | null;
   title?: string;
   initialInput?: Readonly<{ text: string }>;
+  agentSessionStartupInstructionsV1?: SessionSpawnNewInputV2['agentSessionStartupInstructionsV1'];
+  agentArgs?: SessionSpawnNewInputV2['agentArgs'];
   modelId?: string;
   providerConnectionId?: string | null;
   permissionMode?: string;
@@ -199,7 +202,7 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
       '--config-option', '--reasoning-effort', '--config-overrides-json', '--env', '--auth',
       '--connected-services', '--auth-json', '--connected-services-json', '--mcp-selection-json',
       '--terminal-json',
-      '--skill', '--no-skill', '--mcp', '--no-mcp',
+      '--skill', '--no-skill', '--mcp', '--no-mcp', '--startup-instructions-json', '--agent-args-json',
     ],
     maxPositionals: 1,
     inlineValueFlags: [
@@ -208,6 +211,7 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
       '--machine-id', '--server-id', '--spawn-attempt-id', '--transcript-storage', '--timeout',
       '--reasoning-effort', '--config-overrides-json', '--auth', '--connected-services', '--auth-json',
       '--connected-services-json', '--mcp-selection-json', '--terminal-json',
+      '--startup-instructions-json', '--agent-args-json',
     ],
   });
   if (readFlagValue(argv, '--timeout') !== null && !hasFlag(argv, '--wait')) {
@@ -223,7 +227,7 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
       '--config-option', '--reasoning-effort', '--config-overrides-json', '--env', '--auth',
       '--connected-services', '--auth-json', '--connected-services-json', '--mcp-selection-json',
       '--terminal-json',
-      '--skill', '--no-skill', '--mcp', '--no-mcp',
+      '--skill', '--no-skill', '--mcp', '--no-mcp', '--startup-instructions-json', '--agent-args-json',
     ],
   });
   const path = resolveRequestedSessionDirectory({
@@ -235,6 +239,10 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
     throw new Error('Choose only one of a positional prompt, --message, or --prompt.');
   }
   const initialPrompt = flagInitialPrompt || positionalInitialPrompt;
+  const agentSessionStartupInstructionsV1 = readParsedJsonFlag(argv, '--startup-instructions-json',
+    value => SessionSpawnNewInputV2BaseSchema.shape.agentSessionStartupInstructionsV1.parse(value));
+  const agentArgs = readParsedJsonFlag(argv, '--agent-args-json',
+    value => SessionSpawnNewInputV2BaseSchema.shape.agentArgs.parse(value));
   const backendRaw = (readFlagValue(argv, '--backend') ?? readFlagValue(argv, '--agent') ?? '').trim();
   const backendTargetKeys = normalizeBackendTargetKeysFromCsv(backendRaw);
   const backendTargetKey = backendTargetKeys.length === 1 ? backendTargetKeys[0] : null;
@@ -321,6 +329,8 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
       backendTargetKey,
       ...(title ? { title } : {}),
       ...(initialPrompt ? { initialInput: { text: initialPrompt } } : {}),
+      ...(agentSessionStartupInstructionsV1 ? { agentSessionStartupInstructionsV1 } : {}),
+      ...(agentArgs !== null && agentArgs !== undefined ? { agentArgs } : {}),
       ...(modelId ? { modelId } : {}),
       ...(providerConnectionId !== undefined ? { providerConnectionId } : {}),
       ...(permissionMode ? { permissionMode } : {}),
