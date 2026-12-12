@@ -355,17 +355,39 @@ describe('the mounted unified list feed', () => {
         expect(home.requestsFor(route)).toEqual([]);
     });
 
-    it('uses the same FIN Run window and filter for Board membership, preserving paged incompleteness', async () => {
-        readPage.mockResolvedValue({ runs: [
+    // Board membership reads the Run window completely (readMode 'complete', 5c38f996844), so it follows the
+    // cursor to the end and publishes the answered relation, never a page prefix. A mock answering every read with
+    // one cursor would be a server that never ends its list.
+    it('uses the same FIN Run window and filter for Board membership, draining every page', async () => {
+        readPage.mockResolvedValueOnce({ runs: [
             runFixture({ id: 'user-run', startedBy: 'user' }),
             runFixture({ id: 'trigger-run', startedBy: 'trigger' }),
             runFixture({ id: 'attention-run', startedBy: 'trigger', attentionRequired: true }),
         ], nextCursor: 'page-2' });
+        readPage.mockResolvedValue({ runs: [
+            runFixture({ id: 'page-2-user-run', startedBy: 'user' }),
+            runFixture({ id: 'page-2-trigger-run', startedBy: 'trigger' }),
+        ] });
         const board = { ...createWorkBoardV1({ id: 'board-1', name: 'Runs' }), source: { filter: filter(), picked: [] } };
         const homes = { activeServerId: serverId, mountedServerIds: [serverId], isHomeMounted: (id: string) => id === serverId };
         const hook = await renderHook(() => useBoardMembership(board, homes));
         await flushHookEffects();
-        expect(hook.getCurrent().members.map((member) => member.ref.qualifiedId.id)).toEqual(['user-run', 'attention-run']);
+        expect(hook.getCurrent().members.map((member) => member.ref.qualifiedId.id).sort())
+            .toEqual(['attention-run', 'page-2-user-run', 'user-run']);
+        expect(hook.getCurrent().complete).toBe(true);
+    });
+
+    it('publishes no page prefix for a Board when a later page of the Run window cannot be read', async () => {
+        readPage.mockResolvedValueOnce({ runs: [
+            runFixture({ id: 'user-run', startedBy: 'user' }),
+            runFixture({ id: 'attention-run', startedBy: 'trigger', attentionRequired: true }),
+        ], nextCursor: 'page-2' });
+        readPage.mockResolvedValue({ runs: [], unavailable: true });
+        const board = { ...createWorkBoardV1({ id: 'board-1', name: 'Runs' }), source: { filter: filter(), picked: [] } };
+        const homes = { activeServerId: serverId, mountedServerIds: [serverId], isHomeMounted: (id: string) => id === serverId };
+        const hook = await renderHook(() => useBoardMembership(board, homes));
+        await flushHookEffects();
+        expect(hook.getCurrent().members).toEqual([]);
         expect(hook.getCurrent().complete).toBe(false);
     });
 
