@@ -100,9 +100,7 @@ describe('plan facts', () => {
     it('says who every Happier Cloud plan is for, so a new catalog plan cannot ship without its line', async () => {
         const { HAPPIER_CLOUD_PLANS_CONFIG_V1: config, HAPPIER_CLOUD_FREE_LIMITS_V1 } = await import('@happier-dev/protocol/plans/happierCloudPlansCatalog');
         const { planAudienceLine } = await import('./planSurfaceCopy');
-        // Lite left the ladder on 2026-12-12; the catalog change that removes it removes this filter.
-        const plans = config.plans.filter((entry) => String(entry.id) !== 'lite');
-        const ladder = buildPlanLadder({ baseLimits: HAPPIER_CLOUD_FREE_LIMITS_V1, plans, currentPlanId: null });
+        const ladder = buildPlanLadder({ baseLimits: HAPPIER_CLOUD_FREE_LIMITS_V1, plans: config.plans, currentPlanId: null });
         const lines = ladder.map(planAudienceLine);
         expect(lines.every((line) => typeof line === 'string' && line.length > 0)).toBe(true);
         expect(new Set(lines).size).toBe(lines.length);
