@@ -4,10 +4,11 @@ import { Platform, View } from 'react-native';
 import type { StyleProp, ViewStyle } from 'react-native';
 
 import { HugeiconsIcon } from '@hugeicons/react-native';
+import Svg, { G, Path } from 'react-native-svg';
 
 import type { IconName } from './iconRegistry.generated';
 import { isKnownIconName } from './iconNames';
-import { resolveHugeIconGlyph } from './resolveHugeIconGlyph';
+import { resolveBootFilledIconPaths, resolveHugeIconGlyph } from './resolveHugeIconGlyph';
 export { resolveHugeIconGlyph } from './resolveHugeIconGlyph';
 import { resolvePhosphorIconGlyph, usePhosphorIconRegistry } from './resolvePhosphorIconGlyph';
 import { useIconFamily, useIconStrokeWidth } from './iconFamily';
@@ -140,12 +141,17 @@ export const Icon = React.memo((props: IconProps) => {
     const color = useGlassBackedInk()(props.color ?? theme.colors.text.secondary);
 
     const hugeGlyph = resolveHugeIconGlyph(props.name, props.weight, family);
-    const known = hugeGlyph !== undefined || isKnownIconName(props.name);
-    const needsPhosphor = hugeGlyph === undefined && known;
+    const effectiveWeight = props.weight ?? ICON_DEFAULT_WEIGHT[props.name] ?? 'regular';
+    const bootFilledPaths = hugeGlyph === undefined
+        ? resolveBootFilledIconPaths(props.name, effectiveWeight)
+        : undefined;
+    const known = hugeGlyph !== undefined || bootFilledPaths !== undefined || isKnownIconName(props.name);
+    const needsPhosphor = hugeGlyph === undefined && bootFilledPaths === undefined && known;
     const phosphorRegistry = usePhosphorIconRegistry(needsPhosphor);
     const Glyph = needsPhosphor ? (phosphorRegistry?.[props.name] ?? resolvePhosphorIconGlyph(props.name)) : undefined;
     const nominal = props.size ?? DEFAULT_SIZE_PX;
     const scale = ICON_INK_SCALE[props.name] ?? 1;
+    const renderedSize = Math.round(nominal * scale);
     const accessibilityProps = props.accessibilityLabel
         ? Platform.OS === 'web'
             ? { 'aria-label': props.accessibilityLabel, role: 'img' as const }
@@ -166,14 +172,40 @@ export const Icon = React.memo((props: IconProps) => {
             <View style={props.style}>
             <HugeiconsIcon
                 icon={hugeGlyph}
-                size={Math.round(nominal * scale)}
+                size={renderedSize}
                 color={color}
-                strokeWidth={hugeStrokeUnitsForSize(strokeWidth, Math.round(nominal * scale))}
+                strokeWidth={hugeStrokeUnitsForSize(strokeWidth, renderedSize)}
                 testID={props.testID}
                 {...accessibilityProps}
             />
             </View>
         );
+    }
+
+    if (bootFilledPaths) {
+        const rotation = ICON_ROTATION_DEG[props.name];
+        const svgStyle = rotation !== undefined
+            ? { transform: [{ rotate: `${rotation}deg` }, ...(props.mirrored ? [{ scaleX: -1 }] : [])] }
+            : props.mirrored
+                ? [props.style, { transform: [{ scaleX: -1 }] }]
+                : props.style;
+        const glyph = (
+            <Svg
+                viewBox="0 0 256 256"
+                width={renderedSize}
+                height={renderedSize}
+                color={color}
+                fill="currentColor"
+                style={svgStyle}
+                testID={props.testID}
+                {...accessibilityProps}
+            >
+                <G fill={color}>
+                    {bootFilledPaths.map((d, index) => <Path key={index} d={d} />)}
+                </G>
+            </Svg>
+        );
+        return rotation === undefined ? glyph : <View style={props.style}>{glyph}</View>;
     }
 
     // The registry is an allowlist, and not every name reaching it is a literal the compiler checked:
@@ -195,9 +227,9 @@ export const Icon = React.memo((props: IconProps) => {
     const rotation = ICON_ROTATION_DEG[props.name];
     const glyph = (
         <Glyph
-            size={Math.round(nominal * scale)}
+            size={renderedSize}
             color={color}
-            weight={props.weight ?? ICON_DEFAULT_WEIGHT[props.name] ?? 'regular'}
+            weight={effectiveWeight}
             mirrored={props.mirrored}
             style={rotation === undefined ? props.style : { transform: [{ rotate: `${rotation}deg` }] }}
             testID={props.testID}

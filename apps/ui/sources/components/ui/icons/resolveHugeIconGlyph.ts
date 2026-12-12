@@ -1,5 +1,10 @@
 import type { IconName, IconWeight } from './Icon';
-import { HUGE_ICON_REGISTRY, type HugeIconName } from './iconRegistryHuge.generated';
+import {
+    BOOT_FILLED_ICON_PATHS,
+    HUGE_ICON_REGISTRY,
+    type BootFilledIconName,
+    type HugeIconName,
+} from './iconRegistryHuge.generated';
 
 type HugeIconRegistry = typeof HUGE_ICON_REGISTRY;
 type HugeGlyphElement = readonly [string, Readonly<Record<string, string>>];
@@ -107,4 +112,19 @@ const PHOSPHOR_PINNED = new Set<IconName>([
 export function resolveHugeIconGlyph(name: IconName, weight: IconWeight | undefined, family: string) {
     if (family !== 'hugeicons' || weight === 'fill' || PHOSPHOR_PINNED.has(name)) return undefined;
     return getPreparedHugeIconGlyph(name as HugeIconName);
+}
+
+/**
+ * Exact Phosphor fill SVG paths (viewBox 0 0 256 256) bundled for boot-critical chrome (active
+ * AppRail destinations and the title-strip theme toggle) so they render identically without
+ * loading the ~903 kB Phosphor fallback chunk.
+ */
+export function resolveBootFilledIconPaths(
+    name: IconName,
+    weight: IconWeight | undefined,
+): readonly string[] | undefined {
+    if (weight !== 'fill') return undefined;
+    return Object.prototype.hasOwnProperty.call(BOOT_FILLED_ICON_PATHS, name)
+        ? BOOT_FILLED_ICON_PATHS[name as BootFilledIconName]
+        : undefined;
 }
