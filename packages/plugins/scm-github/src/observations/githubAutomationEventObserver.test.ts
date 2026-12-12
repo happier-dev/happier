@@ -881,35 +881,39 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
       runId: '81', sourceInstanceId: durable.sourceInstanceId }, controller.signal);
     try {
       await vi.advanceTimersByTimeAsync(0);
-      expect(http.request).toHaveBeenCalledTimes(3);
+      expect(http.request.mock.calls.map(([request]) => new URL(request.url).pathname)).toEqual([
+        '/repos/acme/widgets/actions/runs', '/repos/acme/widgets/actions/runs/81/pending_deployments',
+      ]);
       expect(send).toHaveBeenCalledTimes(2);
       await vi.advanceTimersByTimeAsync(10_000);
       routeReady = true;
       const early = wake();
       await vi.advanceTimersByTimeAsync(0);
       expect(await early).toBe('accepted');
-      expect(http.request).toHaveBeenCalledTimes(5);
+      expect(http.request.mock.calls.slice(2).map(([request]) => new URL(request.url).pathname)).toEqual([
+        '/repos/acme/widgets/actions/runs/81', '/repos/acme/widgets/actions/runs/81/pending_deployments',
+      ]);
       expect(send).toHaveBeenCalledTimes(2);
       await vi.advanceTimersByTimeAsync(10_000);
       rateLimited = true;
       const limited = expect(wake()).rejects.toThrow();
       await vi.advanceTimersByTimeAsync(0);
       await limited;
-      expect(http.request).toHaveBeenCalledTimes(6);
+      expect(http.request).toHaveBeenCalledTimes(5);
       rateLimited = false;
       const blocked = expect(wake()).rejects.toThrow();
       await vi.advanceTimersByTimeAsync(0);
       await blocked;
-      expect(http.request).toHaveBeenCalledTimes(6);
+      expect(http.request).toHaveBeenCalledTimes(5);
       await vi.advanceTimersByTimeAsync(119_999);
-      expect(http.request).toHaveBeenCalledTimes(6);
+      expect(http.request).toHaveBeenCalledTimes(5);
       await vi.advanceTimersByTimeAsync(1);
-      expect(http.request).toHaveBeenCalledTimes(7);
+      expect(http.request).toHaveBeenCalledTimes(6);
       expect(http.request.mock.calls.at(-1)?.[0].headers?.['If-None-Match']).toBe('mixed-waiting');
       await vi.advanceTimersByTimeAsync(59_999);
-      expect(http.request).toHaveBeenCalledTimes(7);
+      expect(http.request).toHaveBeenCalledTimes(6);
       await vi.advanceTimersByTimeAsync(1);
-      expect(http.request).toHaveBeenCalledTimes(8);
+      expect(http.request).toHaveBeenCalledTimes(7);
       expect(send).toHaveBeenCalledTimes(2);
     } finally { controller.abort(); await running; vi.useRealTimers(); }
   });
@@ -960,7 +964,11 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
         sourceInstanceId: durable.sourceInstanceId, runId }, controller.signal);
       expect(await Promise.all([receive('81'), receive('82')])).toEqual(['accepted', 'accepted']);
       await vi.waitFor(() => expect(delays).toHaveLength(2));
-      expect(http.request).toHaveBeenCalledTimes(7);
+      expect(http.request.mock.calls.map(([request]) => new URL(request.url).pathname).sort()).toEqual([
+        '/repos/acme/widgets/actions/runs', '/repos/acme/widgets/actions/runs/81',
+        '/repos/acme/widgets/actions/runs/81/pending_deployments', '/repos/acme/widgets/actions/runs/81/pending_deployments',
+        '/repos/acme/widgets/actions/runs/82', '/repos/acme/widgets/actions/runs/82/pending_deployments',
+      ]);
       expect(delays[1]).toBe(60_000);
     } finally { controller.abort(); await running; }
   });
@@ -1153,7 +1161,10 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
 
     expect(http.request.mock.calls.filter(([request]) => request.url.includes('?'))).toHaveLength(1);
     expect(http.request.mock.calls[0]?.[0].headers?.['If-None-Match']).toBeUndefined();
-    expect(http.request).toHaveBeenCalledTimes(5);
+    expect(http.request.mock.calls.map(([request]) => new URL(request.url).pathname).sort()).toEqual([
+      '/repos/acme/widgets/actions/runs', '/repos/acme/widgets/actions/runs/81',
+      '/repos/acme/widgets/actions/runs/81/pending_deployments', '/repos/acme/widgets/actions/runs/82/pending_deployments',
+    ]);
     expect(send).toHaveBeenCalledTimes(2);
     expect(checkpoints.rowCount()).toBe(2);
     expect(checkpoints.read(row.id)).toMatchObject({ value: { payload: { cursor: { pending: [...pending, newPending] } } } });
@@ -1238,12 +1249,16 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
       expect(send).toHaveBeenCalledTimes(pageCount);
       const puts = checkpoints.put.mock.calls.length;
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(http.request).toHaveBeenCalledTimes(3 * pageCount);
+      const baselineReads = http.request.mock.calls.map(([request]) => new URL(request.url));
+      expect(baselineReads.filter(url => url.searchParams.get('status') === 'waiting')).toHaveLength(pageCount);
+      expect(baselineReads.filter(url => url.pathname.endsWith('/pending_deployments'))).toHaveLength(pageCount);
+      expect(baselineReads).toHaveLength(2 * pageCount);
       for (let repeat = 0; repeat < 4; repeat++) await vi.advanceTimersByTimeAsync(repeat === 0 ? 60_000 : 120_000);
       expect(send).toHaveBeenCalledTimes(pageCount);
       expect(checkpoints.put).toHaveBeenCalledTimes(puts);
-      expect(http.request).toHaveBeenCalledTimes(7 * pageCount);
-      for (const [request] of http.request.mock.calls.slice(3 * pageCount)) {
+      expect(http.request).toHaveBeenCalledTimes(6 * pageCount);
+      for (const [request] of http.request.mock.calls.slice(baselineReads.length)) {
+        expect(new URL(request.url).searchParams.get('status')).toBe('waiting');
         if (etags) expect(request.headers?.['If-None-Match']).toMatch(/^waiting-pending-[12]$/u);
         else expect(request.headers?.['If-None-Match']).toBeUndefined();
       }
@@ -1314,18 +1329,20 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
       await observer.runCycle(sourceAttemptContext(observer, observerBackgroundContext({ actions, collection: checkpoints.collection, http, notifications: { send } })));
     };
     await run();
-    expect(send).toHaveBeenCalledOnce();
+    const noticeKeys = () => send.mock.calls.map(([request]) => request.clientRequestId);
+    const initialKeys = noticeKeys();
+    expect(initialKeys).toHaveLength(2);
+    expect(new Set(initialKeys).size).toBe(2);
     expect(admitted.size).toBe(2);
     now += 60000;
     await run();
-    expect(send).toHaveBeenCalledTimes(3);
-    expect(new Set(send.mock.calls.map(([request]) => request.clientRequestId)).size).toBe(2);
+    expect(noticeKeys().slice(initialKeys.length).sort()).toEqual([...initialKeys].sort());
     expect(admitted.size).toBe(2);
     expect(checkpoints.rowCount()).toBe(1);
     const puts = checkpoints.put.mock.calls.length;
     now += 60000;
     await run();
-    expect(send).toHaveBeenCalledTimes(3);
+    expect(send).toHaveBeenCalledTimes(2 * initialKeys.length);
     expect(checkpoints.put).toHaveBeenCalledTimes(puts);
   });
 
