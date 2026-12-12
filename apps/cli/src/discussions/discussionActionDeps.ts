@@ -174,7 +174,7 @@ export function createDiscussionActionDeps(options: Readonly<{
 
   function projectMessage(key: ResourceDataKey, discussionId: string, input: unknown) {
     const stored = DiscussionMessageV1Schema.parse(input);
-    const { content, ...row } = stored;
+    const { content, reactions: _reactions, ...row } = stored;
     const opened = DiscussionMessageContentV1StoredSchema.safeParse(openPayload(cryptoContext(key), content));
     return DiscussionOpenedMessageV1Schema.parse({
       ...row, content: opened.success ? opened.data : null,
@@ -407,7 +407,8 @@ export function createDiscussionActionDeps(options: Readonly<{
           path: DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1,
           body: projectDiscussionSecondOpinionPreviewInputV1(args) }));
       }
-      const envelope = { v: 1 as const, serverId };
+      // Results name the canonical Home, as message refs do; a local profile alias is not portable.
+      const envelope = { v: 1 as const, serverId: discussionHomeId };
       let actionInput: unknown = parsed.data;
       let taskThread: DiscussionSummaryV1 | null = null;
       if (actionId !== 'discussion.list' && 'anchorTask' in parsed.data && parsed.data.anchorTask) {

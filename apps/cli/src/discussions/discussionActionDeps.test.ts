@@ -39,6 +39,7 @@ import {
 import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
+import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 
 const { axiosRequest, axiosGet, axiosPost } = vi.hoisted(() => ({ axiosRequest: vi.fn(), axiosGet: vi.fn(), axiosPost: vi.fn() }));
 // The credential transport reads Axios defaults before issuing a request.
@@ -851,6 +852,15 @@ describe('Home Discussion resource transport', () => {
     });
   });
 
+  it('names the canonical Home identity, never the local profile alias, on Discussion results', async () => {
+    // W23-A: an SDK discussion.list returned the daemon's profile alias instead of srv_...
+    vi.stubEnv('HAPPIER_BUILD_FEATURES_DENY', '');
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    axiosRequest.mockResolvedValueOnce({ status: 200, data: { discussions: [], nextCursor: null } });
+    expect(await action({ serverIdentityId: 'srv_home' })({ actionId: 'discussion.list', input: {}, context }))
+      .toMatchObject({ v: 1, serverId: 'srv_home', discussions: [] });
+  });
+
   it.each(['snapshot', 'http'] as const)('keeps hosted Session discussion policy isolated with %s feature input', async source => {
     vi.stubEnv('HAPPIER_BUILD_FEATURES_DENY', '');
     const featureHttp = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(features.features));
@@ -1151,6 +1161,27 @@ describe('Home Discussion resource transport', () => {
     axiosRequest.mockResolvedValueOnce({ status: 200, data: { discussions: [summary], nextCursor: null } });
     expect(await reader({ actionId: 'discussion.list', input: {}, context })).not.toHaveProperty('discussions.0.firstMessage');
     expect(axiosRequest.mock.calls.map(([request]) => new URL(request.url).pathname)).toEqual(Array(3).fill('/v1/discussions'));
+  });
+
+  it('opens a canvas Discussion first message carrying an encrypted stored reaction', async () => {
+    const key = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials, mode: 'e2ee' });
+    const crypto: SessionStoredContentCryptoContext = { mode: 'e2ee', ctx: { encryptionKey: key.dataKey!, encryptionVariant: 'dataKey' } };
+    const message = wireMessage(crypto);
+    const reaction = { kind: 'unicode', emoji: '👍' } as const;
+    const identity = { targetKind: 'discussion_message', targetId: message.id, actorId: 'account-1' } as const;
+    const stored = { ...wireSummary(crypto, key.dataEncryptionKey), anchor: {
+      kind: 'canvas', canvas: { ref: { serverId: 'server-1', artifactId: 'work' }, revision: { headerVersion: 1, bodyVersion: 1 } },
+    }, firstMessage: { ...message, reactions: [{
+      ...identity,
+      equalityToken: deriveMessageReactionEqualityTokenV1(identity, reaction, key.dataKey),
+      encryptedPayload: sealSessionStoredContent({ ...crypto, payload: reaction }),
+    }] } };
+    axiosRequest.mockResolvedValue({ status: 200, data: { discussions: [stored], nextCursor: null } });
+
+    const result = await action({ credentials })({ actionId: 'discussion.list', input: { anchorCanvasArtifactId: 'work' }, context });
+
+    expect(result).toMatchObject({ incomplete: false, discussions: [{ firstMessage: { id: message.id, content } }] });
+    expect(result).not.toHaveProperty('discussions.0.firstMessage.reactions');
   });
 
   it('keeps unavailable latest content null and incomplete without treating older omitted content as a failure', async () => {
