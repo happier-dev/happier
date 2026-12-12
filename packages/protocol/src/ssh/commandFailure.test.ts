@@ -52,7 +52,7 @@ describe('guest enrollment diagnostics at Action settlement', () => {
     expect(json).not.toContain('private_token');
   });
 
-  it('retains closed managedNative details on remote_command_failed enrollment errors and drops untrusted details', () => {
+  it('retains valid managedNative details on remote_command_failed enrollment errors and drops malformed details', () => {
     const message = 'Remote Home enrollment failed during auth request (exit 127).';
     const validDetails = {
       kind: 'managedNative' as const,

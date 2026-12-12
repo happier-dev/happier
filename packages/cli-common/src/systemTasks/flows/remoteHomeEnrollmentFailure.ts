@@ -18,7 +18,7 @@ export function projectRemoteEnrollmentNativeFailureDetails(params: Readonly<{
 }>): ManagedNativeFailureDetailsV1 | undefined {
   if (params.exitStatus === undefined) return undefined;
   const library = typeof params.stderr === 'string'
-    ? /error while loading shared libraries:\s*([A-Za-z0-9_.+-]+):/u.exec(params.stderr)?.[1]
+    ? /: error while loading shared libraries: ([A-Za-z0-9_+-][A-Za-z0-9_.+-]{0,250}\.so(?:\.[0-9]+)*): cannot open shared object file/u.exec(params.stderr)?.[1]
     : undefined;
   return {
     kind: 'managedNative',

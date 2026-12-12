@@ -793,6 +793,24 @@ describe('runRemoteHomeEnrollmentFlow', () => {
     expect(approvePairingRequest).not.toHaveBeenCalled();
   });
 
+  it.each(['buffered', 'streaming'] as const)('omits a loader diagnostic token without a shared library suffix over %s IO', async processIO => {
+    const failure = await runRemoteHomeEnrollmentFlow({
+      processIO,
+      homeTargetInput: { kind: 'descriptor', descriptor, authority: 'trusted_enrollment' },
+      executor: {
+        runHappierJson: async () => { throw new Error('not used'); },
+        runHappierText: async () => ({ status: 127, stdout: '',
+          stderr: 'happier: error while loading shared libraries: SECRET_TOKEN_12345: cannot open shared object file' }),
+      },
+      approvePairingRequest: async () => undefined,
+    }).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ code: 'remote_command_failed',
+      details: { kind: 'managedNative', nativeCause: { exitCode: 127 } } });
+    if (!(failure instanceof SystemTaskExecutionError) || failure.details?.kind !== 'managedNative') throw failure;
+    expect(failure.details.nativeCause).not.toHaveProperty('stderr');
+    expect(JSON.stringify(failure)).not.toContain('SECRET_TOKEN_12345');
+  });
+
   it.each(['buffered', 'streaming'] as const)('projects a missing native shared library loader failure over %s IO without disclosing raw stderr', async processIO => {
     const loaderFailure = await runRemoteHomeEnrollmentFlow({
       processIO,

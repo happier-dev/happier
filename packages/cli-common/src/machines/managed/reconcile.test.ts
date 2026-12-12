@@ -616,6 +616,37 @@ describe('portable managed reconciliation', () => {
         expect(run.read().enrolledMachineId).toBeUndefined();
     });
 
+    it('omits free-form guest command output from the shared bootstrap observation', async () => {
+        const run = boundary({ ...machine, allocation: 'bound', resource });
+        const nativeCause = {
+            localCause: 'native_command_failed' as const,
+            command: 'run' as const,
+            exitCode: 1,
+            failureCause: {
+                phase: 'guest_cli.daemon.start',
+                errorClass: 'Error' as const,
+                errorCode: 'cli_command_failed',
+                nativeErrorCode: 'AUTH_WAIT_FAILED',
+                httpStatus: null,
+            },
+            stderr: 'free-form output',
+            stderrTruncated: true as const,
+        };
+        const failure = new SystemTaskExecutionError('cli_command_failed', 'Guest command failed.', {
+            details: { kind: 'managedNative', nativeCause },
+        });
+        await expect(reconcileManagedMachine({ ...run.input, bootstrap: { ...run.input.bootstrap,
+            enroll: async () => { throw failure; },
+        } })).rejects.toBe(failure);
+        expect(run.read().observation?.nativeCause).toEqual({
+            localCause: nativeCause.localCause,
+            command: nativeCause.command,
+            exitCode: nativeCause.exitCode,
+            failureCause: nativeCause.failureCause,
+        });
+        expect(failure.details).toEqual({ kind: 'managedNative', nativeCause });
+    });
+
     it('retains a SystemTaskExecutionError managedNative cause on the reported bootstrap observation', async () => {
         const run = boundary({ ...machine, allocation: 'bound', resource });
         const nativeCause = {
