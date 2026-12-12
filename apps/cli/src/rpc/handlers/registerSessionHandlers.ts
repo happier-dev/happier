@@ -235,12 +235,12 @@ export type SpawnSessionResult =
     | { type: 'error'; errorCode: SpawnSessionErrorCode; errorMessage: string; errorDetail?: SpawnSessionErrorDetail };
 
 /**
- * In-process-only acceptance hook for handoff custody. The canonical daemon spawn
- * owner invokes it after ruling out adoption, while still inside spawn
- * serialization, and before any runner launch can become observable.
+ * In-process effects owned by the request. The daemon runs them under spawn
+ * serialization after deciding whether to launch or adopt a runner.
  */
 export type SpawnSessionRunnerAcceptanceHooks = Readonly<{
     onBeforeRunnerLaunchAccepted: () => Promise<void>;
+    onBeforeExistingRunnerAccepted?: () => Promise<void>;
 }>;
 
 export type SessionHandlersRegistration = Readonly<{

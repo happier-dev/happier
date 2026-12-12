@@ -101,6 +101,36 @@ describe('registerMachineFileBrowserHandlers', () => {
     });
   });
 
+  it.skipIf(process.platform === 'win32')('lists the literal directory when a trimmed sibling also exists', async () => {
+    const root = realpathSync(createTempDirectory());
+    const ordinary = join(root, 'folder');
+    const spaced = join(root, 'folder ');
+    mkdirSync(join(ordinary, 'ordinary-child'), { recursive: true });
+    mkdirSync(join(spaced, 'literal-child'), { recursive: true });
+    const { handlers, registrar } = createRegistrar();
+
+    registerMachineFileBrowserHandlers({
+      rpcHandlerManager: registrar,
+      accessPolicy: { kind: 'restrictedRoots', roots: [root] },
+    });
+
+    const listDirectory = handlers.get(RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY);
+    if (!listDirectory) throw new Error('expected machine file browser directory handler to be registered');
+
+    await expect(listDirectory({ path: root, includeFiles: false })).resolves.toMatchObject({
+      ok: true,
+      entries: [
+        { name: 'folder', path: ordinary, type: 'directory' },
+        { name: 'folder ', path: spaced, type: 'directory' },
+      ],
+    });
+    await expect(listDirectory({ path: spaced, includeFiles: false })).resolves.toMatchObject({
+      ok: true,
+      path: spaced,
+      entries: [{ name: 'literal-child', path: join(spaced, 'literal-child'), type: 'directory' }],
+    });
+  });
+
   it('uses the injected platform consistently for both roots and directory browsing', async () => {
     const { handlers, registrar } = createRegistrar();
     const seenPlatforms: Array<NodeJS.Platform | undefined> = [];

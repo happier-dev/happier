@@ -10,6 +10,16 @@ import {
 import { normalizeSpawnSessionResult } from './_shared';
 
 describe('normalizeSpawnSessionResult errorDetail carry-through (D2)', () => {
+    it('keeps the path-free workspace failure detail and the existing error code', () => {
+        const result = {
+            type: 'error',
+            errorCode: SPAWN_SESSION_ERROR_CODES.DIRECTORY_CREATE_FAILED,
+            errorMessage: 'Choose a working directory on this machine.',
+            errorDetail: { kind: 'workspace_path_platform_mismatch' },
+        };
+        expect(normalizeSpawnSessionResult(result)).toEqual(result);
+    });
+
     it('carries a structured connected-service resume-unreachable detail from the daemon payload', () => {
         const result = normalizeSpawnSessionResult({
             type: 'error',

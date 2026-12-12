@@ -501,17 +501,18 @@ describe('sessions ops server-scoped routing', () => {
         }));
     });
 
-    it('uses the requested machine target for resumeSession when explicitly requested', async () => {
+    it('sends the exact requested workspace when resuming on an explicitly selected target', async () => {
         machineRpcWithServerScopeMock.mockResolvedValueOnce({ type: 'success' });
         readMachineTargetForSessionMock.mockReturnValueOnce({ machineId: 'reachable-machine', basePath: '/base' });
         const { resumeSession } = await sessionsModulePromise;
         const result = await resumeSession({
             sessionId: 'session-1',
             machineId: 'requested-machine',
-            directory: '/requested-path',
+            directory: '/requested-path ',
             backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
             serverId: 'server-b',
             preferRequestedMachineTarget: true,
+            approvedNewDirectoryCreation: false,
         } as any);
 
         expect(result).toEqual({ type: 'success' });
@@ -520,7 +521,8 @@ describe('sessions ops server-scoped routing', () => {
             method: 'spawn-happy-session',
             serverId: 'server-b',
             payload: expect.objectContaining({
-                directory: '/requested-path',
+                directory: '/requested-path ',
+                approvedNewDirectoryCreation: false,
             }),
         }));
     });

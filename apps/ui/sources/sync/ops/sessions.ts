@@ -50,6 +50,7 @@ import {
 } from '@happier-dev/protocol';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { prepareAccountSettingsForDaemonSpawnIfNeeded } from './accountSettingsDaemonSpawnPreparation';
+import { readNonBlankPath } from '@/utils/path/pathUtils';
 import { normalizeSpawnSessionResult } from './_shared';
 import { isAccountSettingsScopeChangedDuringSpawnPreparationError } from '@/sync/engine/settings/accountSettingsSpawnPreparationError';
 import { isSocketIoAckTimeoutError } from '@happier-dev/protocol/rpcErrors';
@@ -136,6 +137,7 @@ export interface ResumeSessionOptions {
     machineId: string;
     /** The directory where the session was running */
     directory: string;
+    approvedNewDirectoryCreation?: boolean;
     /** The backend target to resume */
     backendTarget: import('@happier-dev/protocol').BackendTargetRefV1;
     /** Optional vendor resume id (e.g. Claude/Codex session id). */
@@ -251,6 +253,7 @@ async function runResumeSession(
             sessionId,
             machineId: rawMachineId,
             directory: rawDirectory,
+            approvedNewDirectoryCreation,
             backendTarget,
             resume,
             environmentVariables,
@@ -277,7 +280,8 @@ async function runResumeSession(
 
         const machineTarget = readMachineControlTargetForSession(sessionId);
         const machineId = preferRequestedMachineTarget ? rawMachineId.trim() : machineTarget?.machineId ?? rawMachineId.trim();
-        const directory = preferRequestedMachineTarget ? rawDirectory.trim() : machineTarget?.basePath ?? rawDirectory.trim();
+        const requestedDirectory = readNonBlankPath(rawDirectory);
+        const directory = preferRequestedMachineTarget ? requestedDirectory : machineTarget?.basePath ?? requestedDirectory;
         if (!machineId || !directory) {
             if (shouldPresentAsResuming) {
                 storage.getState().clearSessionResuming(sessionId);
@@ -299,6 +303,7 @@ async function runResumeSession(
             sessionId,
             directory,
             backendTarget,
+            ...(approvedNewDirectoryCreation === undefined ? {} : { approvedNewDirectoryCreation }),
             ...(terminal ? { terminal } : {}),
             ...(resume ? { resume } : {}),
             ...(environmentVariables ? { environmentVariables } : {}),
@@ -336,10 +341,10 @@ async function runResumeSession(
         });
         const normalizedResult = normalizeSpawnSessionResult(result);
         if (shouldPresentAsResuming) {
-            if (normalizedResult.type === 'error') {
-                storage.getState().clearSessionResuming(sessionId);
-            } else {
+            if (normalizedResult.type === 'success') {
                 storage.getState().armSessionResumingFallback(sessionId);
+            } else {
+                storage.getState().clearSessionResuming(sessionId);
             }
         }
         return normalizedResult;

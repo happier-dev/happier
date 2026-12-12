@@ -1,10 +1,14 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SessionHandoffPrepareTargetResultGetResponseSchema, SessionHandoffStartResponseSchema } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { RpcHandlerManager } from '../rpc/RpcHandlerManager';
+import type { SpawnSessionOptions } from '@/rpc/handlers/registerSessionHandlers';
+import { createApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { createProviderCliFixture } from '@/testkit/process/providerCliFixture';
 import { openSqliteDatabaseSync } from '@/utils/sqlite/sqliteSync';
 
 afterEach(() => { vi.doUnmock('@/configuration'); vi.unstubAllEnvs(); vi.resetModules(); });
@@ -24,7 +28,7 @@ async function createFixture(root: string) {
   const sourcePath = join(root, 'code');
   const targetPath = join(sourcePath, 'my-app');
   await mkdir(targetPath, { recursive: true });
-  const transcript = '{"type":"user","message":{"role":"user","content":"keep this history"}}\n';
+  const transcript = '{"type":"user","sessionId":"native-session","message":{"role":"user","content":"keep this history"}}\n';
   const transcriptPath = join(root, 'source.jsonl');
   await writeFile(transcriptPath, transcript);
   const registered = new Map<string, (raw: unknown) => unknown>();
@@ -40,6 +44,7 @@ async function createFixture(root: string) {
   let running = true;
   let stopCount = 0;
   let launchedDirectory: string | undefined;
+  let beforeSpawn: ((options: SpawnSessionOptions) => Promise<void>) | undefined;
   const metadata: Record<string, unknown> = { machineId: 'local', path: sourcePath, flavor: 'claude', claudeSessionId: 'native-session', claudeTranscriptPath: transcriptPath };
   const { registerMachineSessionHandoffRpcHandlers } = await import('./rpcHandlers.sessionHandoff');
   registerMachineSessionHandoffRpcHandlers({
@@ -49,6 +54,7 @@ async function createFixture(root: string) {
     stopSessionForHandoff: async () => { stopCount++; const result = running ? 'stopped' : 'already_inactive'; running = false; return result; },
     spawnSessionForHandoff: async (options, hooks) => {
       await hooks.onBeforeRunnerLaunchAccepted?.();
+      await beforeSpawn?.(options);
       running = true;
       launchedDirectory = options.directory;
       return { type: 'success', sessionId: 'session', runnerAcceptance: 'newly_accepted' };
@@ -77,7 +83,9 @@ async function createFixture(root: string) {
     }, { timeout: 5000, interval: 10 });
     return { started, prepared };
   };
-  return { root, metadata, call, startRequest, startAndPrepare, targetPath, sourcePath, transcript, state: () => ({ running, stopCount, launchedDirectory }) };
+  return { root, metadata, call, startRequest, startAndPrepare, targetPath, sourcePath, transcript,
+    observeSpawn: (observer: NonNullable<typeof beforeSpawn>) => { beforeSpawn = observer; },
+    state: () => ({ running, stopCount, launchedDirectory }) };
 }
 
 describe('same-machine session handoff', () => {
@@ -143,6 +151,87 @@ describe('same-machine session handoff', () => {
       expect(await readFile(join(source.configDir, 'projects', source.projectId, 'native-session.jsonl'), 'utf8')).toBe(fixture.transcript);
       await expect(fixture.call(RPC_METHODS.DAEMON_SESSION_HANDOFF_ABORT_V2, { handoffId: started.handoffId, sessionId: 'session', reason: 'late-cancel' })).resolves.toMatchObject({ status: { status: 'completed' } });
       expect(fixture.state().running).toBe(true);
+    });
+  });
+
+  it('uses the imported Claude transcript during target startup and a later persisted resume', async () => {
+    await withLocalHandoff(async (fixture) => {
+      const { HAPPIER_CLAUDE_PATH } = await createProviderCliFixture(['claude']);
+      vi.stubEnv('HAPPIER_CLAUDE_PATH', HAPPIER_CLAUDE_PATH);
+      const [{ Session }, { MessageQueue2 }, { resolveSpawnChildEnvironment }, { getProjectPath },
+        { buildSessionHandoffTargetMetadata }, { resolveClaudeNativeSessionLogPath }] = await Promise.all([
+        import('@/backends/claude/session'),
+        import('@/agent/runtime/modeMessageQueue'),
+        import('@/daemon/spawn/resolveSpawnChildEnvironment'),
+        import('@/backends/claude/utils/path'),
+        import('@/session/handoff/orchestration/sessionHandoffTargetBinding'),
+        import('@/backends/claude/utils/resolveClaudeNativeSessionLogPath'),
+      ]);
+      const configDir = join(fixture.root, 'claude');
+      const sessionId = 'native-session';
+      const sourceProject = getProjectPath(fixture.sourcePath, configDir);
+      await mkdir(sourceProject, { recursive: true });
+      const sourceTranscript = join(sourceProject, `${sessionId}.jsonl`);
+      await writeFile(sourceTranscript, fixture.transcript);
+      Object.assign(fixture.metadata, {
+        claudeTranscriptPath: sourceTranscript,
+        claudeLastAssistantUuid: 'source-assistant',
+        claudeLastCheckpointId: 'source-checkpoint',
+        directSessionV1: {
+          v: 1, providerId: 'claude', machineId: 'local', remoteSessionId: sessionId, linkedAtMs: 1,
+          source: { kind: 'claudeConfig', configDir, projectId: basename(sourceProject) },
+        },
+      });
+      const { started, prepared } = await fixture.startAndPrepare({ targetSessionStorageMode: 'persisted' });
+      const targetTranscript = await realpath(join(getProjectPath(fixture.targetPath, configDir), `${sessionId}.jsonl`));
+      const startupIdentities: ReturnType<InstanceType<typeof Session>['getResumableSessionIdentity']>[] = [];
+
+      fixture.observeSpawn(async (options) => {
+        const childEnv = await resolveSpawnChildEnvironment({
+          options,
+          profileEnvironmentVariables: options.environmentVariables ?? {},
+          daemonSpawnHooks: null,
+          processEnv: process.env,
+          logDebug: () => {}, logInfo: () => {}, logWarn: () => {},
+        });
+        if (!childEnv.ok) throw new Error(childEnv.errorMessage);
+        for (const [key, value] of Object.entries(childEnv.extraEnvForChild)) vi.stubEnv(key, value);
+        const session = new Session({
+          client: createApiSessionClientFixture({ metadata: createTestMetadata(fixture.metadata) }),
+          path: options.directory,
+          logPath: join(fixture.root, 'log'),
+          sessionId: options.resume ?? null,
+          messageQueue: new MessageQueue2(() => ''),
+          onModeChange: () => {},
+          hookSettingsPath: join(fixture.root, 'hooks.json'),
+          startedBy: 'daemon',
+        });
+        try {
+          await session.prepareRecordedResumeTranscript();
+          startupIdentities.push(session.getResumableSessionIdentity());
+        } finally {
+          session.cleanup();
+        }
+      });
+
+      const attempt = { handoffId: started.handoffId, sessionId: 'session', attemptId: 'claude-transcript-resume' };
+      await expect(fixture.call(RPC_METHODS.DAEMON_SESSION_HANDOFF_TARGET_RESUME_V2, attempt))
+        .resolves.toMatchObject({ disposition: 'started_for_handoff' });
+      expect(startupIdentities).toEqual([{ sessionId, transcriptPath: targetTranscript }]);
+      expect(await readFile(sourceTranscript, 'utf8')).toBe(fixture.transcript);
+      expect(fixture.metadata.claudeTranscriptPath).toBe(sourceTranscript);
+
+      const boundMetadata = buildSessionHandoffTargetMetadata({
+        metadata: fixture.metadata,
+        request: { sessionId: 'session', sourceMachineId: 'local', targetMachineId: 'local', sessionStorageMode: 'persisted' },
+        started,
+        prepared,
+        completedAtMs: 1,
+      });
+      await expect(resolveClaudeNativeSessionLogPath({ vendorResumeId: sessionId, metadata: boundMetadata }))
+        .resolves.toBe(targetTranscript);
+      expect(boundMetadata).not.toHaveProperty('claudeLastAssistantUuid');
+      expect(boundMetadata).not.toHaveProperty('claudeLastCheckpointId');
     });
   });
 

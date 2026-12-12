@@ -25,7 +25,7 @@ import {
     unmarkSessionScmCommitSelectionPaths,
     upsertSessionScmCommitSelectionPatch,
 } from './projectScmSelectionState';
-import { resolveProjectMachineScopeId } from './projectKeyIdentity';
+import { resolveSessionProjectKey } from './projectKeyIdentity';
 
 /**
  * Unique project identifier based on machine ID and path
@@ -178,15 +178,8 @@ class ProjectManager {
      * Add or update a session in the project system
      */
     addSession(session: Session, machineMetadata?: MachineMetadata | null): void {
-        // Session must have metadata path (machine id may be absent for legacy/terminal sessions).
-        if (!session.metadata?.path) {
-            return;
-        }
-
-        const projectKey: ProjectKey = {
-            machineId: resolveProjectMachineScopeId(session.metadata),
-            path: session.metadata.path
-        };
+        const projectKey = resolveSessionProjectKey(session.metadata);
+        if (!projectKey) return;
 
         const project = this.getOrCreateProject(projectKey, machineMetadata);
 

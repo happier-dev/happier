@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { resolveClaudeProjectId } from '../utils/path';
+import { CLAUDE_HANDOFF_IMPORTED_PROJECT_ID_ENV } from '../utils/resolveClaudeNativeSessionLogPath';
 import { resolveExistingClaudeSessionHandoffState } from '../sessionHandoff/resolveExistingSessionHandoffState';
 import { exportClaudeSessionBundle } from './exportClaudeSessionBundle';
 import { importClaudeSessionBundle } from './importClaudeSessionBundle';
@@ -257,6 +258,7 @@ describe('claude session handoff bundle', () => {
       resume: 'claude_session_1',
       environmentVariables: {
         CLAUDE_CONFIG_DIR: join(root, '.claude-target'),
+        [CLAUDE_HANDOFF_IMPORTED_PROJECT_ID_ENV]: projectId,
       },
       transcriptStorage: 'direct',
       approvedNewDirectoryCreation: true,
@@ -355,6 +357,7 @@ describe('claude session handoff bundle', () => {
         resume: 'claude_session_happier_override',
         environmentVariables: {
           CLAUDE_CONFIG_DIR: configDir,
+          [CLAUDE_HANDOFF_IMPORTED_PROJECT_ID_ENV]: resolveClaudeProjectId(targetPath),
         },
         transcriptStorage: 'direct',
         approvedNewDirectoryCreation: true,
@@ -388,7 +391,7 @@ describe('claude session handoff bundle', () => {
         configDir: join(root, '.claude'),
         projectId: resolveClaudeProjectId(targetPath),
       });
-      expect(result.resume.environmentVariables).toEqual({});
+      expect(result.resume.environmentVariables).not.toHaveProperty('CLAUDE_CONFIG_DIR');
 
       const projectId = resolveClaudeProjectId(targetPath);
       const importedPath = join(root, '.claude', 'projects', projectId, 'claude_session_home_fallback.jsonl');

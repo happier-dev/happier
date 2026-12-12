@@ -6,8 +6,6 @@ describe('buildClaudeAgentSdkHooks', () => {
   it('preserves authoritative SessionStart source evidence for runtime-activity startup', async () => {
     const onSessionFound = vi.fn();
     const { hooks } = buildClaudeAgentSdkHooks({
-      cwd: '/tmp/project',
-      claudeConfigDir: null,
       onSessionFound,
       onSessionHook: () => {},
     });
@@ -26,13 +24,14 @@ describe('buildClaudeAgentSdkHooks', () => {
       hook_event_name: 'SessionStart',
       source: 'startup',
     });
+
+    await sessionStart[0]!.hooks[0]!({ session_id: 'claude-new', source: 'resume' });
+    expect(onSessionFound).toHaveBeenLastCalledWith('claude-new', { source: 'resume' });
   });
 
   it('registers direct Runtime Activity hooks and forwards their exact inputs', async () => {
     const onSessionHook = vi.fn();
     const { hooks } = buildClaudeAgentSdkHooks({
-      cwd: '/tmp/project',
-      claudeConfigDir: null,
       onSessionFound: () => {},
       onSessionHook,
     });

@@ -119,7 +119,7 @@ describe('applyReachableTargetsToSessionListRenderables', () => {
     it('keeps an active worktree session renderable on the session path instead of the linked project path', () => {
         const sessionId = 'session-1';
         const machineId = 'machine-1';
-        const worktreePath = '/Users/tester/repo/.dev/worktree/gentle-meadow';
+        const worktreePath = '/Users/tester/repo/.dev/worktree/gentle-meadow ';
         const projectPath = '/Users/tester/repo';
 
         const result = applyReachableTargetsToSessionListRenderables({

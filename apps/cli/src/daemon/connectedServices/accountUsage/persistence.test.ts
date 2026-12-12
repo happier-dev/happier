@@ -274,7 +274,7 @@ describe('provider account usage persistence', () => {
     });
     const onPersisted = vi.fn();
     try {
-      await expect(scheduler.recordInBandSnapshot(createSnapshot(), { onPersisted }))
+      await expect(scheduler.recordInBandSnapshot(createSnapshot(), { confirmationSessionId: 'session-a', onPersisted }))
         .resolves.toEqual({ status: 'enqueued', enqueue: 'accepted' });
       await vi.waitFor(() => expect(serverWrite.accept).not.toBeNull());
       expect(onPersisted).not.toHaveBeenCalled();
@@ -283,6 +283,49 @@ describe('provider account usage persistence', () => {
       await scheduler.flush(1_000);
       expect(onPersisted).toHaveBeenCalledOnce();
     } finally {
+      scheduler.dispose();
+    }
+  });
+
+  it('coalesces repeated confirmations for one session while preserving other sessions', async () => {
+    const { createProviderAccountUsagePersistenceScheduler } = await import('./persistence');
+    let acceptWrite!: () => void;
+    const writeGate = new Promise<void>((resolve) => { acceptWrite = resolve; });
+    const scheduler = createProviderAccountUsagePersistenceScheduler({
+      api: {
+        getAccountEncryptionMode: async () => 'plain',
+        registerProviderAccountUsageSnapshotPlain: async () => await writeGate,
+      },
+      now: () => 1_000,
+      fingerprintKey: new Uint8Array(32).fill(9),
+    });
+    const snapshot = createSnapshot();
+    const first = vi.fn();
+    const latest = vi.fn();
+    const otherSession = vi.fn();
+    const register = (confirmationSessionId: string, onPersisted: () => void) =>
+      scheduler.recordInBandSnapshot(snapshot, { confirmationSessionId, onPersisted });
+    try {
+      await register('session-a', first);
+      for (let observation = 0; observation < 300; observation += 1) {
+        await expect(register('session-a', latest)).resolves.toEqual({
+          status: 'enqueued',
+          enqueue: 'coalesced',
+        });
+      }
+      await register('session-b', otherSession);
+      expect(first).not.toHaveBeenCalled();
+      expect(latest).not.toHaveBeenCalled();
+      expect(otherSession).not.toHaveBeenCalled();
+
+      acceptWrite();
+      await scheduler.flush(1_000);
+
+      expect(first).not.toHaveBeenCalled();
+      expect(latest).toHaveBeenCalledOnce();
+      expect(otherSession).toHaveBeenCalledOnce();
+    } finally {
+      acceptWrite();
       scheduler.dispose();
     }
   });
@@ -304,7 +347,7 @@ describe('provider account usage persistence', () => {
     });
     const onPersisted = vi.fn();
     try {
-      await scheduler.recordInBandSnapshot(createSnapshot(), { onPersisted });
+      await scheduler.recordInBandSnapshot(createSnapshot(), { confirmationSessionId: 'session-a', onPersisted });
       await vi.waitFor(async () => {
         await scheduler.flush(1_000);
         expect(attempts).toBeGreaterThanOrEqual(2);
@@ -332,7 +375,7 @@ describe('provider account usage persistence', () => {
     const current = { ...createSnapshot(), fetchedAtMs: 10_000, observedAtMs: 10_000 };
     try {
       await expect(scheduler.recordInBandSnapshot(future)).resolves.toEqual({
-        status: 'already_persisted',
+        status: 'not_persisted',
         reason: 'future',
       });
       await expect(scheduler.recordInBandSnapshot(current)).resolves.toEqual({

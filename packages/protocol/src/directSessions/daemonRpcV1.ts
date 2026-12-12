@@ -484,6 +484,7 @@ export const DirectSessionTakeoverRequestSchema = lazySchema(() => z
     forceStop: z.boolean().optional(),
     requestId: z.string().trim().min(1).optional(),
     terminal: SpawnSessionTerminalSchema.optional(),
+    workspaceDirectory: z.string().refine((path) => path.trim().length > 0).optional(),
   })
   .passthrough());
 export type DirectSessionTakeoverRequest = z.infer<typeof DirectSessionTakeoverRequestSchema>;
@@ -500,15 +501,7 @@ export const DirectSessionTakeoverResponseSchema = lazySchema(() => z.union([
 ]));
 export type DirectSessionTakeoverResponse = z.infer<typeof DirectSessionTakeoverResponseSchema>;
 
-export const DirectSessionTakeoverPersistRequestSchema = lazySchema(() => z
-  .object({
-    machineId: z.string().min(1),
-    sessionId: z.string().min(1),
-    forceStop: z.boolean().optional(),
-    requestId: z.string().trim().min(1).optional(),
-    terminal: SpawnSessionTerminalSchema.optional(),
-  })
-  .passthrough());
+export const DirectSessionTakeoverPersistRequestSchema = DirectSessionTakeoverRequestSchema;
 export type DirectSessionTakeoverPersistRequest = z.infer<typeof DirectSessionTakeoverPersistRequestSchema>;
 
 export const DirectSessionTakeoverPersistResponseSchema = lazySchema(() => z.union([

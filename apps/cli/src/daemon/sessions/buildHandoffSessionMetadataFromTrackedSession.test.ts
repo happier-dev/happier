@@ -82,6 +82,24 @@ describe('buildHandoffSessionMetadataFromTrackedSession', () => {
     }));
   });
 
+  it('preserves the tracked workspace in handoff metadata before a runner reports', () => {
+    const metadata = buildHandoffSessionMetadataFromTrackedSession({
+      trackedSession: {
+        startedBy: 'daemon',
+        pid: 126,
+        happySessionId: 'sess_handoff_fallback',
+        spawnOptions: {
+          directory: '/repo-source ',
+          backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        },
+      },
+      machineId: 'machine-source',
+      fallbackHomeDir: '/Users/source',
+    });
+
+    expect(metadata?.exportMetadata).toMatchObject({ path: '/repo-source ' });
+  });
+
   it('builds OpenCode runtime-local resume metadata through the provider handoff hook', () => {
     const metadata = buildHandoffSessionMetadataFromTrackedSession({
       trackedSession: {

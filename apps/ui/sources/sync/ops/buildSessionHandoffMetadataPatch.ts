@@ -40,12 +40,7 @@ export function buildSessionHandoffMetadataPatch(input: Readonly<{
     );
     const targetWorkspaceRootPath = normalizeWorkspaceRootPath(input.targetPath);
 
-    // Handoff moves the SAME Agent to another machine, so its current
-    // projections stay true and are carried. The projector remains the single
-    // owner of the identity rewrite: it drops every other Agent's stale flat
-    // resume key before writing the target's. A handoff-local writer cannot do
-    // that without becoming a second identity mutator, and a Session left
-    // holding two flat keys cannot be resumed from its own committed metadata.
+    // The shared projector moves the native identity and clears source placement evidence.
     const next: MetadataRecord = projectCurrentAgentSessionView({
         metadata: {
             ...input.metadata,
@@ -54,7 +49,7 @@ export function buildSessionHandoffMetadataPatch(input: Readonly<{
         },
         target: { agentId: input.providerId, updatedAtMs: input.completedAtMs },
         nativeResumeId: input.targetRemoteSessionId,
-        agentScopedCurrentState: 'carry',
+        agentScopedCurrentState: 'handoff',
     }) as MetadataRecord;
 
     const providerPatch = getAgentBehavior(input.providerId).sessionHandoff?.buildProviderPatch?.({

@@ -293,20 +293,20 @@ describe('MachinePathBrowserModal', () => {
         listMachineFileBrowserDirectoryEntriesMock.mockResolvedValueOnce({
             ok: true as const,
             entries: [
-                { name: 'apps', path: '/repo/apps', type: 'directory' as const },
+                { name: 'apps', path: '/repo /apps', type: 'directory' as const },
             ],
             truncated: false,
         });
         machineRipgrepMock.mockResolvedValueOnce({
             success: true,
             exitCode: 0,
-            stdout: 'apps/ui/README.md\napps/ui/src/index.ts\n',
+            stdout: 'apps/ui/README.md \napps/ui/src/index.ts\n',
         });
 
         const screen = await renderScreen(
             <MachinePathBrowserView
                 machineId="machine-1"
-                rootDirectoryPath="/repo"
+                rootDirectoryPath="/repo "
                 includeFiles
                 selectionMode="file"
                 variant="popover"
@@ -327,14 +327,14 @@ describe('MachinePathBrowserModal', () => {
         expect(machineRipgrepMock).toHaveBeenCalledWith(
             'machine-1',
             expect.arrayContaining(['--files']),
-            '/repo',
+            '/repo ',
             expect.anything(),
         );
 
-        await waitForTestId(screen, getPathBrowserRowTestId('/repo/apps/ui/README.md'));
-        await screen.pressByTestIdAsync(getPathBrowserRowTestId('/repo/apps/ui/README.md'));
+        await waitForTestId(screen, getPathBrowserRowTestId('/repo /apps/ui/README.md '));
+        await screen.pressByTestIdAsync(getPathBrowserRowTestId('/repo /apps/ui/README.md '));
 
-        expect(onPickPath).toHaveBeenCalledWith('/repo/apps/ui/README.md');
+        expect(onPickPath).toHaveBeenCalledWith('/repo /apps/ui/README.md ');
         vi.useRealTimers();
     });
 
@@ -356,7 +356,7 @@ describe('MachinePathBrowserModal', () => {
         machineRipgrepMock.mockResolvedValueOnce({
             success: true,
             exitCode: 0,
-            stdout: 'leeroy/.ssh/config\n',
+            stdout: ' leeroy/.ssh /config\n',
         });
 
         const screen = await renderScreen(
@@ -390,11 +390,11 @@ describe('MachinePathBrowserModal', () => {
             expect.anything(),
         );
 
-        await waitForTestId(screen, getPathBrowserRowTestId('/Users/leeroy/.ssh'));
-        await screen.pressByTestIdAsync(getPathBrowserRowTestId('/Users/leeroy/.ssh'));
+        await waitForTestId(screen, getPathBrowserRowTestId('/Users/ leeroy/.ssh '));
+        await screen.pressByTestIdAsync(getPathBrowserRowTestId('/Users/ leeroy/.ssh '));
         await screen.pressByTestIdAsync(PATH_BROWSER_CONFIRM_TEST_ID);
 
-        expect(onPickPath).toHaveBeenCalledWith('/Users/leeroy/.ssh');
+        expect(onPickPath).toHaveBeenCalledWith('/Users/ leeroy/.ssh ');
         vi.useRealTimers();
     });
 
@@ -424,6 +424,38 @@ describe('MachinePathBrowserModal', () => {
             })],
         ]));
         expect(screen.findByTestId(getPathBrowserRowTestId('/Users/leeroy'))).toBeTruthy();
+    });
+
+    it('expands a literal directory row without browsing its trimmed sibling', async () => {
+        const { MachinePathBrowserView } = await import('./MachinePathBrowserModal');
+        const onPickPath = vi.fn();
+        const path = '/repo/folder ';
+        const childPath = '/repo/folder /literal-child';
+        listMachineFileBrowserDirectoryEntriesMock.mockImplementation(async ({ directoryPath }) => ({
+            ok: true,
+            entries: directoryPath === '/repo'
+                ? [{ name: 'folder', path: '/repo/folder', type: 'directory' }, { name: 'folder ', path, type: 'directory' }]
+                : directoryPath === path
+                    ? [{ name: 'literal-child', path: childPath, type: 'directory' }]
+                    : [],
+            truncated: false,
+        }));
+
+        try {
+            const screen = await renderScreen(
+                <MachinePathBrowserView machineId="machine-1" rootDirectoryPath="/repo" onPickPath={onPickPath} />,
+            );
+
+            await waitForTestId(screen, getPathBrowserToggleTestId(path));
+            await screen.pressByTestIdAsync(getPathBrowserToggleTestId(path));
+            expect(await waitForTestId(screen, getPathBrowserRowTestId(childPath))).toBeTruthy();
+
+            await screen.pressByTestIdAsync(getPathBrowserRowTestId(path));
+            await screen.pressByTestIdAsync(PATH_BROWSER_CONFIRM_TEST_ID);
+            expect(onPickPath).toHaveBeenCalledWith(path);
+        } finally {
+            listMachineFileBrowserDirectoryEntriesMock.mockReset();
+        }
     });
 
     it('stops web toggle events from bubbling to the row while expanding the directory', async () => {
@@ -457,33 +489,46 @@ describe('MachinePathBrowserModal', () => {
 
     it('pre-expands and preselects the current directory path so the user can navigate up or elsewhere', async () => {
         const onResolve = vi.fn();
+        listMachineFileBrowserDirectoryEntriesMock.mockImplementation(async ({ directoryPath }) => ({
+            ok: true,
+            entries: directoryPath === '/'
+                ? [{ name: 'Users ', path: '/Users ', type: 'directory' }]
+                : directoryPath === '/Users '
+                    ? [{ name: 'leeroy ', path: '/Users /leeroy ', type: 'directory' }]
+                    : [],
+            truncated: false,
+        }));
         const { MachinePathBrowserModal } = await import('./MachinePathBrowserModal');
 
-        const screen = await renderScreen(<MachinePathBrowserModal
+        try {
+            const screen = await renderScreen(<MachinePathBrowserModal
                     machineId="machine-1"
-                    initialPath="/Users/leeroy"
+                    initialPath="/Users /leeroy "
                     onResolve={onResolve}
                     onClose={vi.fn()}
                 />);
 
-        let confirmButton = await waitForTestId(screen, PATH_BROWSER_CONFIRM_TEST_ID);
-        for (let index = 0; index < 8 && confirmButton?.props?.disabled !== false; index += 1) {
-            await flushHookEffects({ cycles: 1, turns: 1 });
+            let confirmButton = await waitForTestId(screen, PATH_BROWSER_CONFIRM_TEST_ID);
+            for (let index = 0; index < 8 && confirmButton?.props?.disabled !== false; index += 1) {
+                await flushHookEffects({ cycles: 1, turns: 1 });
+                confirmButton = screen.findByTestId(PATH_BROWSER_CONFIRM_TEST_ID);
+            }
+
+            expect(listMachineFileBrowserDirectoryEntriesMock.mock.calls).toEqual(expect.arrayContaining([
+                [expect.objectContaining({ directoryPath: '/', includeFiles: false })],
+                [expect.objectContaining({ directoryPath: '/Users ', includeFiles: false })],
+            ]));
+            expect(screen.findByTestId(getPathBrowserRowTestId('/Users /leeroy '))).toBeTruthy();
+
             confirmButton = screen.findByTestId(PATH_BROWSER_CONFIRM_TEST_ID);
+            expect(confirmButton?.props.disabled).toBe(false);
+
+            await screen.pressByTestIdAsync(PATH_BROWSER_CONFIRM_TEST_ID);
+
+            expect(onResolve).toHaveBeenCalledWith('/Users /leeroy ');
+        } finally {
+            listMachineFileBrowserDirectoryEntriesMock.mockReset();
         }
-
-        expect(listMachineFileBrowserDirectoryEntriesMock.mock.calls).toEqual(expect.arrayContaining([
-            [expect.objectContaining({ directoryPath: '/', includeFiles: false })],
-            [expect.objectContaining({ directoryPath: '/Users', includeFiles: false })],
-        ]));
-        expect(screen.findByTestId(getPathBrowserRowTestId('/Users/leeroy'))).toBeTruthy();
-
-        confirmButton = screen.findByTestId(PATH_BROWSER_CONFIRM_TEST_ID);
-        expect(confirmButton?.props.disabled).toBe(false);
-
-        await screen.pressByTestIdAsync(PATH_BROWSER_CONFIRM_TEST_ID);
-
-        expect(onResolve).toHaveBeenCalledWith('/Users/leeroy');
     });
 
     it('shows the initial path chain while the root listing is still pending', async () => {

@@ -146,12 +146,12 @@ describe('buildResumeSessionBaseOptionsFromSession', () => {
             resumeCapabilityOptions: { accountSettings: { codexBackendMode: 'acp' } },
             resumeTargetOverride: {
                 machineId: 'm-target',
-                directory: '/tmp/target',
+                directory: '/tmp/target ',
             },
         })).toEqual({
             sessionId: 's1',
             machineId: 'm-target',
-            directory: '/tmp/target',
+            directory: '/tmp/target ',
             backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
             resume: 'x1',
         });
@@ -192,7 +192,7 @@ describe('buildResumeSessionBaseOptionsFromSession', () => {
                     ? {
                         key: {
                             machineId: 'm-target',
-                            path: '/tmp/target',
+                            path: '/tmp/target ',
                         },
                     }
                     : null,
@@ -205,7 +205,7 @@ describe('buildResumeSessionBaseOptionsFromSession', () => {
         })).toEqual({
             sessionId: 's1',
             machineId: 'm-target',
-            directory: '/tmp/target',
+            directory: '/tmp/target ',
             backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
             resume: 'x1',
         });

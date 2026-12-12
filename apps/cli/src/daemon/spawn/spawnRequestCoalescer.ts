@@ -127,7 +127,7 @@ function buildSpawnSemanticFingerprint(options: SpawnSessionOptions): Json {
     directory,
     backendTarget,
     runtimeDescriptor: normalizeRuntimeDescriptorForFingerprint(options.agentRuntimeDescriptorV1),
-    approvedNewDirectoryCreation: options.approvedNewDirectoryCreation === true,
+    approvedNewDirectoryCreation: options.approvedNewDirectoryCreation ?? null,
     profileId,
     terminal: toStableJson(terminal, new WeakSet()),
     windowsRemoteSessionLaunchMode: normalizeNonEmptyString(options.windowsRemoteSessionLaunchMode),
@@ -164,17 +164,19 @@ export type DaemonSpawnRequestKey =
   | Readonly<{ kind: 'existing'; key: string; serializationKey: string; authorizationKey?: string }>
   | Readonly<{ kind: 'new'; key: string }>;
 
-export function computeDaemonSpawnRequestKey(options: SpawnSessionOptions): DaemonSpawnRequestKey {
+export function computeDaemonSpawnRequestKey(
+  options: SpawnSessionOptions,
+  runnerAcceptanceId?: string,
+): DaemonSpawnRequestKey {
   const existingSessionId = normalizeNonEmptyString(options.existingSessionId);
   if (existingSessionId) {
     const serializationKey = `existing:${existingSessionId}`;
     const executionAuthorization = options.executionAuthorization;
-    const requestKey = executionAuthorization
-      ? `:request:${sha256Hex(stableJsonStringify({
-        executionAuthorization,
-        spawnSemantics: buildSpawnSemanticFingerprint(options),
-      }))}`
-      : '';
+    const requestKey = `:request:${sha256Hex(stableJsonStringify({
+      ...(executionAuthorization ? { executionAuthorization } : {}),
+      ...(runnerAcceptanceId ? { runnerAcceptanceId } : {}),
+      spawnSemantics: buildSpawnSemanticFingerprint(options),
+    }))}`;
     return {
       kind: 'existing',
       key: `${serializationKey}${requestKey}`,

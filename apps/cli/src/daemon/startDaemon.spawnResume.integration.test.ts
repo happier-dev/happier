@@ -5526,6 +5526,14 @@ describe('startDaemon spawn resume wiring (integration)', () => {
   });
 
   it('refreshes persisted runtime state before status reads and already-running resume requests', async () => {
+    const childExitModule = await import('./sessions/onChildExited');
+    const createChildExit = vi.mocked(childExitModule.createOnChildExited);
+    const originalCreateChildExit = createChildExit.getMockImplementation();
+    let observeChildExit: ReturnType<typeof actualChildExitOwner.createOnChildExited> | undefined;
+    createChildExit.mockImplementation((params) => {
+      observeChildExit = actualChildExitOwner.createOnChildExited(params);
+      return observeChildExit;
+    });
     const explicitRecoveryCheckSpy = vi.spyOn(UsageLimitRecoveryScheduler.prototype, 'checkNow')
       .mockRejectedValueOnce(new Error('recovery check temporarily unavailable'));
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
@@ -5715,6 +5723,82 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       }));
       expect(materializeNextPendingQueueV2MessageViaHttp).not.toHaveBeenCalled();
 
+      const reportedDirectory = `${tmpdir()}/.`;
+      trackedSessionCapture.current.set(12345, {
+        pid: 12345,
+        startedBy: 'happy directly - likely by user from terminal',
+        happySessionId: 'sess_already_running',
+        happySessionMetadataFromLocalWebhook: {
+          path: reportedDirectory,
+          host: 'terminal-host',
+          homeDir: tmpdir(),
+          happyHomeDir: tmpdir(),
+          happyLibDir: tmpdir(),
+          happyToolsDir: tmpdir(),
+          flavor: 'codex',
+        },
+      });
+      const acceptExistingRunner = vi.fn(async () => {});
+      const beforeLaunch = vi.fn(async () => { throw new Error('an existing runner is already tracked'); });
+      const resumeOptions = (directory: string) => ({
+        directory,
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+        existingSessionId: 'sess_already_running',
+        approvedNewDirectoryCreation: false,
+        attachMetadataIdentityPolicy: 'replace_with_runtime_identity',
+      } as const);
+      const resumeIn = (directory: string) => spawnSession(resumeOptions(directory), {
+        onBeforeRunnerLaunchAccepted: beforeLaunch,
+        onBeforeExistingRunnerAccepted: acceptExistingRunner,
+      });
+      await expect(resumeIn(process.cwd())).resolves.toMatchObject({
+        type: 'error',
+        errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+      });
+      expect(acceptExistingRunner).not.toHaveBeenCalled();
+      // Older takeover callers send no nonce. Its history import must still run
+      // when an equivalent resume without an acceptance hook is already in flight.
+      const overlappingResumes = await Promise.all([spawnSession(resumeOptions(tmpdir())), resumeIn(tmpdir())]);
+      const adopted = {
+        type: 'success',
+        sessionId: 'sess_already_running',
+        runnerAcceptance: 'preexisting_or_adopted',
+      };
+      expect(overlappingResumes).toMatchObject([adopted, adopted]);
+      expect(acceptExistingRunner).toHaveBeenCalledOnce();
+      expect(beforeLaunch).not.toHaveBeenCalled();
+      expect(trackedSessionCapture.current.get(12345)?.spawnOptions?.directory).toBe(reportedDirectory);
+      const wrapper = trackedSessionCapture.current.get(12345);
+      if (!wrapper || !observeChildExit) throw new Error('Expected the tracked wrapper and daemon exit handler');
+      const runnerPid = 23456;
+      const kill = process.kill;
+      vi.spyOn(process, 'kill').mockImplementation((pid, signal) =>
+        pid === runnerPid && signal === 0 ? true : kill(pid, signal));
+      wrapper.sessionRunnerPid = runnerPid;
+      wrapper.spawnOptions = undefined;
+      wrapper.reportMarkerCustody = { pending: Promise.resolve(), retiring: false };
+      const exitWrapper = observeChildExit;
+      acceptExistingRunner.mockImplementationOnce(async () => {
+        await exitWrapper(wrapper.pid, { reason: 'process-exited', code: 0, signal: null });
+        expect(trackedSessionCapture.current?.has(wrapper.pid)).toBe(false);
+        expect(trackedSessionCapture.current?.get(runnerPid)?.happySessionId).toBe('sess_already_running');
+      });
+      await expect(resumeIn(tmpdir())).resolves.toMatchObject({
+        type: 'success',
+        sessionId: 'sess_already_running',
+        runnerAcceptance: 'preexisting_or_adopted',
+      });
+      expect(trackedSessionCapture.current.get(runnerPid)?.spawnOptions?.directory).toBe(reportedDirectory);
+      acceptExistingRunner.mockImplementationOnce(async () => {
+        sessionRunnerActivityBoundaryMocks.readProcessRunState.mockResolvedValue('dead');
+      });
+      await expect(resumeIn(tmpdir())).resolves.toMatchObject({
+        type: 'error',
+        errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+      });
+      expect(acceptExistingRunner).toHaveBeenCalledTimes(3);
+      expect(spawnHappyCLI).not.toHaveBeenCalled();
+
       harness.requestShutdown('happier-cli');
       await run;
       run = null;
@@ -5725,6 +5809,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       }
       const onHappySessionWebhookModule = await import('./sessions/onHappySessionWebhook');
       vi.mocked(onHappySessionWebhookModule.createOnHappySessionWebhook).mockImplementation(() => vi.fn());
+      if (originalCreateChildExit) createChildExit.mockImplementation(originalCreateChildExit);
       if (refreshEnvOriginal === undefined) {
         delete process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED;
       } else {

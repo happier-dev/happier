@@ -1,5 +1,6 @@
 import type { Metadata } from '@/api/types';
 import { CATALOG_AGENT_IDS } from '@/backends/types';
+import { readNonBlankDirectory } from '@/agent/runtime/resolveRequestedSessionDirectory';
 import {
     createSessionHandoffMetadataSplit,
     pickSessionHandoffRuntimeLocalMetadata,
@@ -21,10 +22,7 @@ function resolveTrackedSessionFallbackMetadata(params: Readonly<{
     machineId?: string;
     fallbackHomeDir?: string;
 }>): Record<string, unknown> | null {
-    const sourcePath =
-        typeof params.trackedSession.spawnOptions?.directory === 'string'
-            ? params.trackedSession.spawnOptions.directory.trim()
-            : '';
+    const sourcePath = readNonBlankDirectory(params.trackedSession.spawnOptions?.directory);
     const machineId = typeof params.machineId === 'string' ? params.machineId.trim() : '';
     const fallbackHomeDir = typeof params.fallbackHomeDir === 'string' ? params.fallbackHomeDir.trim() : '';
     const environmentVariables = params.trackedSession.spawnOptions?.environmentVariables;
