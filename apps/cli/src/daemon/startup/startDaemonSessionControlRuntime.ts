@@ -9645,6 +9645,11 @@ export async function startDaemonSessionControlRuntime(
   const extensionBridge =
     params.extensionBridge ??
     createExtensionCdpControlTransport({
+      readMachineLabel: () => {
+        const snapshot = params.getApiMachineForSessions()?.getMachineMetadataSnapshot();
+        return (snapshot?.status === 'ready' && (snapshot.metadata.displayName?.trim() || snapshot.metadata.host))
+          || params.currentMachineHost;
+      },
       ...(extensionBridgeCustodianAccountId
         ? { custodianAccountId: extensionBridgeCustodianAccountId }
         : {}),

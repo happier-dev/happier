@@ -145,6 +145,7 @@ type BridgeConnection = {
 
 export type ExtensionCdpControlTransport = Omit<BrowserSidecarCdpEventCapableTransport, 'openPage'> & Readonly<{
   isConnected(): boolean;
+  readMachineLabel(): string | undefined;
   readBrowserName(): BridgeConnection['browserName'];
   readAttachedTabs(): ReadonlyMap<string, ExtensionBridgeTabGroupMembership | undefined> | undefined;
   waitForConnection(timeoutMs?: number): Promise<void>;
@@ -188,6 +189,7 @@ function parseTabGroup(value: unknown): ExtensionBridgeTabGroupMembership | unde
 
 export function createExtensionCdpControlTransport(options?: Readonly<{
   custodianAccountId?: string;
+  readMachineLabel?: () => string | null | undefined;
 }>): ExtensionCdpControlTransport {
   const pending = createPendingCdpRequests<string>();
   const cdpEventListeners = new Set<BrowserSidecarCdpEventSubscriber>();
@@ -485,6 +487,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
   return {
     closed,
     isConnected: () => !disposed && activeConnection !== null,
+    readMachineLabel: () => options?.readMachineLabel?.()?.trim() || undefined,
     readBrowserName: () => activeConnection?.browserName,
     readAttachedTabs: () => activeConnection?.attachedTabs,
     async waitForConnection(timeoutMs = 5_000): Promise<void> {
@@ -697,7 +700,7 @@ export function registerExtensionBridgeControlRoutes(
       };
       request.raw.once('close', onClose);
       reply.raw.once('close', onClose);
-      reply.raw.write(`${JSON.stringify({ kind: 'bridge_ready' })}\n`);
+      reply.raw.write(`${JSON.stringify({ kind: 'bridge_ready', machineLabel: options.bridge.readMachineLabel() })}\n`);
     },
   );
 

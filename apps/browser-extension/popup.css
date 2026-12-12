@@ -543,7 +543,7 @@ select:focus-visible {
 .xp-stp {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-height: 44px;
   padding: 4px 0;
   border-top: 1px solid var(--p-divider);
@@ -858,6 +858,7 @@ select:focus-visible {
 .xp-ft-link {
   color: var(--text);
   font-weight: 600;
+  text-decoration: none;
   white-space: nowrap;
   flex: none;
 }

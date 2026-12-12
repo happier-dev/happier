@@ -1,7 +1,7 @@
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { PassThrough } from 'node:stream';
 import fastify from 'fastify';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createDaemonControlAuthGuard } from '../../controlAuth';
 import { createBrowserDaemonControlBroker } from '../control/broker';
@@ -33,6 +33,7 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     const app = fastify({ logger: false });
     const bridge = createExtensionCdpControlTransport({
       custodianAccountId: 'acct-alice',
+      readMachineLabel: () => 'Studio Mac',
     });
     registerExtensionBridgeControlRoutes(app, {
       requireAuth: createDaemonControlAuthGuard(controlToken),
@@ -221,6 +222,7 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     // Wait briefly for connected status
     await bridge.waitForConnection(2000);
     expect(bridge.isConnected()).toBe(true);
+    await vi.waitFor(() => expect(receivedFromDaemon).toContainEqual({ kind: 'bridge_ready', machineLabel: 'Studio Mac' }));
 
     // 1. Open sandbox tab (mine = true)
     const handle = await bridge.openPage({

@@ -568,7 +568,7 @@ async function initPopup() {
     setMenuOpen(false);
     try {
       await chrome.runtime.sendMessage({ kind: 'popup_disconnect' });
-      setFeedback('Disconnected.');
+      setFeedback('');
       await refreshStatus();
     } catch {
       setFeedback('Could not disconnect.', true);

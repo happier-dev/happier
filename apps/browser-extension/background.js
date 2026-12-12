@@ -242,6 +242,7 @@ export function createExtensionController(chromeApi) {
   let nativePort = null;
   let connected = false;
   let connectionErrorCode;
+  let machineLabel;
   let explicitlyConnected = false;
   let initialized = false;
   const popupPorts = new Set();
@@ -338,10 +339,11 @@ export function createExtensionController(chromeApi) {
     }
   }
 
-  function setConnectionStatus(nextConnected, errorCode) {
-    if (connected === nextConnected && connectionErrorCode === errorCode) return;
+  function setConnectionStatus(nextConnected, errorCode, nextMachineLabel) {
+    if (connected === nextConnected && connectionErrorCode === errorCode && machineLabel === nextMachineLabel) return;
     connected = nextConnected;
     connectionErrorCode = errorCode;
+    machineLabel = nextMachineLabel;
     if (popupPorts.size === 0) return;
     const status = readPopupStatus();
     for (const port of popupPorts) {
@@ -704,7 +706,7 @@ export function createExtensionController(chromeApi) {
   async function handleNativeMessage(message) {
     if (!message || typeof message !== 'object') return;
     if (message.kind === 'bridge_ready') {
-      setConnectionStatus(true);
+      setConnectionStatus(true, undefined, typeof message.machineLabel === 'string' ? message.machineLabel : undefined);
       return;
     }
     if (message.kind === 'bridge_error') {
@@ -1275,6 +1277,7 @@ export function createExtensionController(chromeApi) {
     const paused = pausedTabs.values().next().value;
     return {
       connected,
+      ...(machineLabel ? { machineLabel } : {}),
       ...(connectionErrorCode ? { errorCode: connectionErrorCode } : {}),
       supportsCdpAutomation,
       attachedCount: attachedTabs.size,

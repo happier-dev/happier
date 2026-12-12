@@ -484,6 +484,20 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     expect(html).toMatch(/<a\b[^>]*\bid="openHappierBtn"[^>]*\bhref="happier:\/\/\/"[^>]*>/);
   });
 
+  it('shows the connected Machine in the popup and clears its label on disconnect', async () => {
+    const mock = createMockChrome();
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const { derivePopupViewModel } = await import('../../../../../browser-extension/popup.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+    await mock.sendPopupMessage({ kind: 'popup_connect' });
+    await controller.handleNativeMessage({ kind: 'bridge_ready', machineLabel: 'Studio Mac' });
+    const view = derivePopupViewModel(await mock.sendPopupMessage({ kind: 'popup_status' }), {});
+    expect(view.connectionText).toContain('Studio Mac');
+    await mock.sendPopupMessage({ kind: 'popup_disconnect' });
+    expect(await mock.sendPopupMessage({ kind: 'popup_status' })).not.toHaveProperty('machineLabel');
+  });
+
   it('chunks outbound native messages by UTF-8 byte length rather than UTF-16 char length', async () => {
     const mock = createMockChrome();
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
