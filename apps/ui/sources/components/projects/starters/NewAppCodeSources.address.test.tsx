@@ -38,6 +38,8 @@ vi.mock('socket.io-client', async (importOriginal) =>
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { NewAppCodeSources } = await import('./NewAppCodeSources');
+const { persistPastedRepositorySource } = await import('@/components/projects/sources/persistPastedRepositorySource');
+const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { storage } = await import('@/sync/domains/state/storage');
 afterEach(async () => {
   await standardCleanup();
@@ -177,7 +179,6 @@ it.each([
         expect.objectContaining({
           repository: { nameWithOwner: 'acme/ops-tools' },
         }),
-        expect.any(Function),
       );
   } finally {
     await screen.unmount();
@@ -298,16 +299,16 @@ it('reads a pasted link as it lands, without Enter, and never asks a Machine abo
     await act(async () => { field().props.onChangeText('ops tools'); });
     await act(async () => { field().props.onChangeText('https://github.com/acme/ops-tools'); });
     await waitForHomeGovernance(() => expect(onChooseRepository).toHaveBeenCalledWith(
-      expect.objectContaining({ repository: { nameWithOwner: 'acme/ops-tools' } }), expect.any(Function)));
+      expect.objectContaining({ repository: { nameWithOwner: 'acme/ops-tools' } })));
     expect(asked).toEqual(['https://github.com/acme/ops-tools']);
   } finally {
     await screen.unmount();
   }
 });
 
-// The pasted repository IS the deploy source (O-DEPLOY 17:33Z): the host's Continue keeps it through the Sources' own
-// writer, never a second one, and gets the saved Source to open its new Environment.
-it('keeps a pasted repository as a Source through the Sources writer when the host asks', async () => {
+// P30-R21: NewAppCodeSources only carries the pasted repository as a draft operand; final reviewed creation persists it
+// through the canonical Sources writer, never on Continue before Where.
+it('persists a pasted repository as a Source through the Sources writer at final review', async () => {
   const { serverId } = await homeWithAddressReader('https://deploy-your-code-save.test', 'h');
   const created: unknown[] = [];
   homes.answer(serverId, 'POST /v1/projects/sources', { select: (input) => {
@@ -315,31 +316,22 @@ it('keeps a pasted repository as a Source through the Sources writer when the ho
     return { body: { ok: true, canManage: true, source: { id: 'source-ops-tools', revision: 1, name: 'ops-tools',
       repository: selectorFor('acme/ops-tools'), audience: [], createdByAccountId: 'account-owner' } } };
   } });
-  const onChooseRepository = vi.fn();
-  const screen = await renderAccountScreen(
-    <SearchHost scope={{ serverId, accountId: 'account-owner' }} value={null} onChange={vi.fn()}
-      onChooseRepository={onChooseRepository} chosenRepository={null} columns={2} />,
-  );
+  const account = await captureLazyActionAccountContext(serverId);
   try {
-    const field = () => screen.root.findAll((node) =>
-      node.props.testID === 'newApp.code.address' && typeof node.props.onChangeText === 'function')[0]!;
-    await waitForHomeGovernance(() => expect(field()).toBeTruthy());
-    await act(async () => { field().props.onChangeText('https://github.com/acme/ops-tools'); });
-    await act(async () => { field().props.onSubmitEditing(); });
-    await waitForHomeGovernance(() => expect(onChooseRepository).toHaveBeenCalledOnce());
     expect(created).toEqual([]);
-    const save = onChooseRepository.mock.calls[0]![1] as () => Promise<{ id: string } | undefined>;
-    let saved: { id: string } | undefined;
-    await act(async () => { saved = await save(); });
-    expect(saved).toMatchObject({ id: 'source-ops-tools' });
-    expect(created).toEqual([expect.objectContaining({ serverId, name: 'ops-tools',
+    const persisted = await persistPastedRepositorySource({
+      lifetime: account.accountLifetime,
+      selector: selectorFor('acme/ops-tools'),
+    });
+    expect(persisted).toEqual({ ok: true, source: expect.objectContaining({ id: 'source-ops-tools' }) });
+    expect(created).toEqual([expect.objectContaining({ serverId: account.accountLifetime.scope.serverId, name: 'ops-tools',
       repository: expect.objectContaining({ repository: { nameWithOwner: 'acme/ops-tools' } }) })]);
   } finally {
-    await screen.unmount();
+    account.dispose();
   }
 });
 
-it('keeps a pasted repository on the empty Project that opened Deploy an app', async () => {
+it('attaches a pasted repository to the empty Project that opened Deploy an app at final review', async () => {
   const { serverId } = await homeWithAddressReader('https://deploy-your-code-in-project.test', 'i');
   await homes.setActionPolicy(serverId, 'projects.sources.update', 'ui', 'allowed');
   const source = { id: 'existing-project', revision: 4, name: 'Field Notes',
@@ -354,28 +346,21 @@ it('keeps a pasted repository on the empty Project that opened Deploy an app', a
   homes.answer(serverId, 'PATCH /v1/projects/sources/existing-project', {
     select: writes,
   });
-  const onChooseRepository = vi.fn();
-  const screen = await renderAccountScreen(
-    <SearchHost scope={{ serverId, accountId: 'account-owner' }} projectSourceId={source.id}
-      value={source.id} onChange={vi.fn()} onChooseRepository={onChooseRepository}
-      chosenRepository={null} columns={2} />,
-  );
+  const account = await captureLazyActionAccountContext(serverId);
   try {
-    const field = () => screen.root.findAll(node =>
-      node.props.testID === 'newApp.code.address' && typeof node.props.onChangeText === 'function')[0]!;
-    await waitForHomeGovernance(() => expect(field()).toBeTruthy());
-    await act(async () => { field().props.onChangeText('https://github.com/acme/ops-tools'); });
-    await waitForHomeGovernance(() => expect(onChooseRepository).toHaveBeenCalledOnce());
-    let saved: unknown;
-    await act(async () => { saved = await onChooseRepository.mock.calls[0]![1](); });
+    const persisted = await persistPastedRepositorySource({
+      lifetime: account.accountLifetime,
+      selector: repository,
+      attachProjectSourceId: source.id,
+    });
     expect(reads).toHaveBeenCalledOnce();
-    expect(saved, screen.getTextContent()).toMatchObject({ id: source.id, name: source.name, repository });
+    expect(persisted).toEqual({ ok: true, source: expect.objectContaining({ id: source.id, name: source.name, repository }) });
     expect(writes.mock.calls.map(([input]) => input)).toEqual([expect.objectContaining({ expectedRevision: source.revision,
       patch: { repository },
     })]);
     expect(homes.requestsFor('/v1/projects/sources').filter(request => request.method === 'POST')).toHaveLength(0);
   } finally {
-    await screen.unmount();
+    account.dispose();
   }
 });
 

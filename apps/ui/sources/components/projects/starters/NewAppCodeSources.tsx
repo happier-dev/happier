@@ -17,17 +17,13 @@ import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThem
 import { useProjectSourceAddress } from '@/components/projects/sources/useProjectSourceAddress';
 import { ProjectSourceAddressRefusalRow } from '@/components/projects/sources/ProjectSourceAddressRefusalRow';
 import { useProjectSources } from '@/components/projects/sources/useProjectSources';
-import { presentProjectSourceIssue } from '@/components/projects/sources/projectSourceIssue';
 import { isRepositoryAddressCandidate } from '@/components/projects/sources/projectSourceAddress';
 import { presentProjectSourceAddressReading } from '@/components/projects/sources/resolveProjectSourceAddress';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
-import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { describeCodeSource } from './codeSourcePresentation';
 import type { NewAppProjectCheckoutContext } from './newAppPresentation';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SelectionListFilterChips } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { SelectionListPaginationFooter } from '@/components/ui/selectionList/SelectionListPaginationFooter';
 import type { SelectionListFilter } from '@/components/ui/selectionList/_types';
@@ -77,8 +73,8 @@ export function NewAppCodeSources(
     chosenRepository: ProjectSourceRepositorySelectorV1 | null;
     /** The page already says no Machine is online (with Add a Machine): an address that waits for one says nothing more (R10 D12). */
     machineMissingSaid?: boolean;
-    /** `save` keeps it as a Source through the Sources' own writer; resolves to the Source, or nothing when refused. */
-    onChooseRepository: (selector: ProjectSourceRepositorySelectorV1, save: () => Promise<ProjectSourceV1 | undefined>) => void;
+    /** Carries an unseen pasted repository as a draft operand; final reviewed creation persists the Source (P30-R21). */
+    onChooseRepository: (selector: ProjectSourceRepositorySelectorV1) => void;
     /** The step's one search (owned by the host): narrows these repositories, the starters and the catalog alike. */
     query: string;
     onQueryChange: (query: string) => void;
@@ -91,8 +87,7 @@ export function NewAppCodeSources(
 ): React.ReactNode {
   const { theme } = useUnistyles();
   const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
-  const { state, controller, repositoryFacts } = useProjectSources(props.scope, { repositoryFacts: true });
-  const [saveIssue, setSaveIssue] = React.useState<string | null>(null);
+  const { state, repositoryFacts } = useProjectSources(props.scope, { repositoryFacts: true });
   const [sourceFilter, setSourceFilter] = React.useState<'all' | 'projects' | 'repositories'>('all');
   const [visibleLimit, setVisibleLimit] = React.useState(SHOWN);
   const rows = state.rows ?? NO_ROWS;
@@ -108,27 +103,7 @@ export function NewAppCodeSources(
       setQuery('');
       props.onChange(project);
     } else {
-      setSaveIssue(null);
-      props.onChooseRepository(selector, async () => {
-        if (props.projectSourceId) {
-          await controller.select(props.projectSourceId);
-          const { current, detailStatus, issue } = controller.getSnapshot();
-          if (detailStatus !== 'ready' || current?.id !== props.projectSourceId) {
-            setSaveIssue(issue ?? 'source_unavailable');
-            return undefined;
-          }
-          if (!current.repository) {
-            const updated = await controller.updateSource({ repository: selector }, current);
-            setSaveIssue(updated?.ok ? null : updated?.error ?? controller.getSnapshot().issue ?? 'source_save_failed');
-            return updated?.ok ? updated.source : undefined;
-          }
-          if (sameScmHostingRepositoryIdentity(identityOf(current.repository), identity)) return current;
-        }
-        controller.beginCreate({ repository: selector });
-        const source = await controller.save();
-        setSaveIssue(source ? null : controller.getSnapshot().issue ?? 'source_save_failed');
-        return source ?? undefined;
-      });
+      props.onChooseRepository(selector);
     }
   });
   const askedMachineId = address.resolution.kind === 'resolving' || address.resolution.kind === 'unavailable'
@@ -148,8 +123,6 @@ export function NewAppCodeSources(
     ? address.refusal
     : null;
   const reading = presentProjectSourceAddressReading(address.resolution, () => askedMachine ?? '');
-  const saveBanner = saveIssue && props.chosenRepository ? presentProjectSourceIssue(saveIssue,
-    resolveHomeDisplayLabel(getServerProfileById(props.scope.serverId), props.scope.serverId)) : null;
   // A link is read, not searched for: the repositories stay listed while it is checked.
   const needle = isRepositoryAddressCandidate(query) ? '' : query.trim().toLowerCase();
   const matching = React.useMemo(() => needle
@@ -297,9 +270,6 @@ export function NewAppCodeSources(
             machineName={() => askedMachine ?? ''}
             onRetry={query.trim() ? () => { void address.resolve(query.trim()); } : undefined}
           />
-        ) : null}
-        {saveBanner ? (
-          <SurfaceStateCard testID="newApp.code.saveIssue" size="line" kind="error" title={saveBanner.title} />
         ) : null}
       </View>
       </ItemGroup>

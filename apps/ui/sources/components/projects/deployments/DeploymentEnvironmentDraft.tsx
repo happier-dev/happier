@@ -49,7 +49,10 @@ import { readDeployReviewNews, type DeployReviewFact } from './deploymentSetupDe
 import { useEnvironmentRecord } from './useEnvironmentName';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import { projectSourceRepositoryFacts } from '@/components/projects/sources/projectSourceRepositoryFacts';
+import { persistPastedRepositorySource } from '@/components/projects/sources/persistPastedRepositorySource';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
+import type { ProjectSourceRepositorySelectorV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { readScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
 import { SelectionTiles, type SelectionTile } from '@/components/ui/forms/SelectionTiles';
 import { PluginMark } from '@/components/settings/plugins/PluginMark';
@@ -372,6 +375,8 @@ export const DeploymentEnvironmentDraft = React.memo(
       initialMachineId?: string | null;
       /** Pre-selected folder checkout when Publish opens from a Project without a saved Source. */
       initialFolder?: Readonly<{ machineId: string; path: string }> | null;
+      /** Unseen pasted repository carried as a draft operand; persisted as a Source only on final reviewed creation (P30-R21). */
+      pastedRepository?: Readonly<{ selector: ProjectSourceRepositorySelectorV1; attachProjectSourceId?: string | null }> | null;
       prepareRailpack?: DeploymentRailpackPreparation;
       /**
        * Hosted as steps (Deploy an app): Where, then Configure, then Review, each framed by the host (title, summary,
@@ -389,13 +394,24 @@ export const DeploymentEnvironmentDraft = React.memo(
       alwaysOnSlot?: React.ReactNode;
     }>,
   ) {
+    const [savedPastedSource, setSavedPastedSource] = React.useState<ProjectSourceV1 | null>(null);
+    const savedPastedSourceRef = React.useRef<ProjectSourceV1 | null>(null);
+    React.useEffect(() => {
+      savedPastedSourceRef.current = null;
+      setSavedPastedSource(null);
+    }, [props.pastedRepository?.selector]);
     const projectSelection = props.projectChoice?.selection;
-    const sourceId = props.projectChoice ? (projectSelection && 'projectSourceId' in projectSelection ? projectSelection.projectSourceId : null) : props.sourceId;
+    const sourceId = props.projectChoice ? (projectSelection && 'projectSourceId' in projectSelection ? projectSelection.projectSourceId : null)
+      : (savedPastedSource?.id ?? props.sourceId);
     const { theme } = useUnistyles();
     const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
     const mapFieldStyle = useMapFieldStyle();
-    const projectSourceRead = useProjectSource(props.source ? null : props.lifetime, props.source ? null : sourceId);
-    const source = props.source ?? projectSourceRead.source?.source ?? null;
+    const projectSourceRead = useProjectSource(props.source || savedPastedSource ? null : props.lifetime, props.source || savedPastedSource ? null : sourceId);
+    const source = props.source ?? savedPastedSource ?? projectSourceRead.source?.source ?? null;
+    const effectiveRepository = source?.repository ?? props.pastedRepository?.selector ?? null;
+    const pastedRepositoryName = props.pastedRepository
+      ? props.pastedRepository.selector.repository.nameWithOwner.split('/').at(-1) ?? props.pastedRepository.selector.repository.nameWithOwner
+      : null;
     const resolveSource = projectSourceRead.resolveSource;
     const allMachines = useMachineListForServer(
       props.lifetime?.scope.serverId ?? '', props.lifetime?.isCurrent() === true,
@@ -603,7 +619,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       machines.find((machine) => machine.id === preferredId && deploysHere(machine)) ?? machines.find(deploysHere) ?? null;
     const chosenPresence = chosen ? presence.get(chosen.id) : undefined;
     const folderPath = folderSelection && folderSelection.machineId === chosen?.id ? folderSelection.path : null;
-    const defaultBranch = source?.defaultRef ?? source?.repository?.repository.defaultBranch ?? null;
+    const defaultBranch = source?.defaultRef ?? effectiveRepository?.repository.defaultBranch ?? null;
     const branch = ref ?? defaultBranch;
     // A repository-free Project has only stored definitions; a door may also ask for one in any Project.
     const definitionKind = props.definitionKind ?? (source !== null && source.repository === undefined ? 'compose' : null);
@@ -685,7 +701,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       scope: props.lifetime?.scope, caretakerMachines, enabled: machineLookAfterDemanded, testID: 'project-deployments.draft' });
     const setupProviderNotice = onPlatform && platformTarget ? platformProvider?.reviewNotice : null;
     const railpack = !onPlatform && repositoryBuild === 'railpack' && !storedDefinition && !props.copyFrom && !hasCatalogApp
-      && source?.repository != null;
+      && effectiveRepository != null;
     const steppedRailpack = stepped && railpack;
     const railpackBuilder = railpack ? machines.find(machine => machine.id === (railpackBuilderId ?? chosen?.id)) ?? null : null;
     const railpackDraft = readDeploymentRailpackDraft(railpackFields);
@@ -822,14 +838,32 @@ export const DeploymentEnvironmentDraft = React.memo(
       let createdEnvironment: SavedEnvironment | null = retryLink?.saved ?? null;
       let attemptedLink: PlatformLinkInput | undefined;
       let run = prepared?.run ?? null;
+      let resolvedPastedSource: ProjectSourceV1 | null = savedPastedSourceRef.current;
       wizardAbortRef.current?.abort();
       const wizardAbort = new AbortController();
       wizardAbortRef.current = wizardAbort;
       try {
         if (!retryLink && !run) {
-          if (stepped && sourceId && !props.copyFrom) {
+          if (props.pastedRepository && !resolvedPastedSource) {
+            const persisted = await persistPastedRepositorySource({
+              lifetime: props.lifetime,
+              selector: props.pastedRepository.selector,
+              attachProjectSourceId: props.pastedRepository.attachProjectSourceId,
+            });
+            if (!persisted.ok) {
+              setRefusal({ kind: 'refused', reason: 'other', code: persisted.code });
+              return;
+            }
+            resolvedPastedSource = persisted.source;
+            savedPastedSourceRef.current = persisted.source;
+            setSavedPastedSource(persisted.source);
+          }
+          const resolvedSourceId = resolvedPastedSource?.id ?? sourceId;
+          const sourceExistedBeforeSave = sourceId !== null
+            || (props.pastedRepository?.attachProjectSourceId != null && resolvedSourceId === props.pastedRepository.attachProjectSourceId);
+          if (stepped && resolvedSourceId && sourceExistedBeforeSave && !props.copyFrom) {
             const existing = await findWizardEnvironment(props.lifetime, {
-              projectSourceId: sourceId, name: name.trim(), protection: production ? 'production' : 'nonProduction',
+              projectSourceId: resolvedSourceId, name: name.trim(), protection: production ? 'production' : 'nonProduction',
               machineId: controllerMachineId, platform: onPlatform ? platformTarget : null,
             }, { signal: wizardAbort.signal });
             if (existing) {
@@ -840,9 +874,9 @@ export const DeploymentEnvironmentDraft = React.memo(
             }
           }
           const hostedCreate = actions.createHosted;
-          if (place.kind === 'home' && sourceId && branch && hostedCreate) {
+          if (place.kind === 'home' && resolvedSourceId && branch && hostedCreate) {
             // The Home places the repository Environment with no Machine; that shape carries no Review to prepare.
-            const input = { projectSourceId: sourceId, controllerMachineId: null, purpose: 'standard' as const, name: name.trim(),
+            const input = { projectSourceId: resolvedSourceId, controllerMachineId: null, purpose: 'standard' as const, name: name.trim(),
               protection: production ? 'production' as const : 'nonProduction' as const, deployerMode, deployerPrincipals: [...deployerPrincipals],
               definition: { from: 'repository' as const, ref: branch },
               ...(platformTarget ? { intendedPlatform: { pluginId: platformTarget.pluginId, localId: platformTarget.targetId } } : {}) };
@@ -853,12 +887,14 @@ export const DeploymentEnvironmentDraft = React.memo(
             ? await openDeploymentFolderWorkspace(props.lifetime, { machineId: place.machine.id, path: folderPath }) : null;
           const next = await actions.prepareCreate({
             ...(projectSelection && 'newProject' in projectSelection ? { newProject: projectSelection.newProject }
-              : projectSelection ? { projectSourceId: projectSelection.projectSourceId } : {}),
+              : projectSelection ? { projectSourceId: projectSelection.projectSourceId }
+              : resolvedSourceId ? { projectSourceId: resolvedSourceId } : {}),
             name: name.trim(),
             ...(props.copyFrom && copyChoices ? { copyFrom: {
               environmentId: props.copyFrom.environment.id, expectedRevision: props.copyFrom.environment.revision,
-              choices: { ...copyChoices, data: copyChoices.data.map(choice => choice.kind === 'createEmpty'
-                ? { targetLinkId: choice.targetLinkId, kind: 'createEmpty' as const, provision: provisionDrafts[choice.targetLinkId]! } : choice) },
+              choices: { ...copyChoices, data: [...copyChoices.data.map(choice => choice.kind === 'createEmpty'
+                ? { targetLinkId: choice.targetLinkId, kind: 'createEmpty' as const, provision: provisionDrafts[choice.targetLinkId]! } : choice),
+                ...nativeData.flatMap(row => nativeRestores[row.service] ? [nativeRestores[row.service]!] : [])] },
             } } : { definition: props.catalogApp ? { from: 'catalogApp', templateRef: props.catalogApp.templateRef }
               : definitionKind === 'image' ? {
               from: 'image', image: imageName.trim(), port: imagePortNumber,
@@ -906,7 +942,8 @@ export const DeploymentEnvironmentDraft = React.memo(
             setRefusal(readDeploymentActionResult(created, 'refused'));
             return;
           }
-          createdEnvironment = { environmentId: created.environmentId, revision: created.revision, projectSourceId: created.projectSourceId ?? sourceId ?? undefined };
+          createdEnvironment = { environmentId: created.environmentId, revision: created.revision,
+            projectSourceId: created.projectSourceId ?? resolvedPastedSource?.id ?? sourceId ?? undefined };
           runtimeTargetLinkId = created.runtimeTargetLinkId ?? null;
         }
         let createdPlatformResourceName: string | undefined;
@@ -964,7 +1001,8 @@ export const DeploymentEnvironmentDraft = React.memo(
                 ...(preparedProviderAccountId ? { providerAccountId: preparedProviderAccountId } : {}),
               },
             } : {}) };
-          const deployed = await deployCreatedEnvironment({ lifetime: props.lifetime, deploy: actions.deploy, resolveSource,
+          const deployed = await deployCreatedEnvironment({ lifetime: props.lifetime, deploy: actions.deploy,
+            resolveSource: () => resolvedPastedSource ? Promise.resolve(resolvedPastedSource) : resolveSource(),
             environmentId: createdEnvironment.environmentId, targetLinkId: runtimeTargetLinkId, ref: deployRef,
             projectSourceId: createdEnvironment.projectSourceId, targetLinkRevision: runtimeTargetLinkRevision,
             controllerMachineId, platform: onPlatform, sourceMethod,
@@ -1262,8 +1300,8 @@ export const DeploymentEnvironmentDraft = React.memo(
       setPrepared(null);
       setFormStep('where');
     });
-    const sourceTitle = source ? source.name : props.catalogApp?.title ?? null;
-    const appName = source?.name ?? (projectSelection && 'newProject' in projectSelection ? projectSelection.newProject.name.trim() || null : null);
+    const sourceTitle = source ? source.name : props.catalogApp?.title ?? pastedRepositoryName ?? null;
+    const appName = source?.name ?? pastedRepositoryName ?? (projectSelection && 'newProject' in projectSelection ? projectSelection.newProject.name.trim() || null : null);
     const resultWhat = branch ?? appName ?? sourceTitle ?? '';
     // What Setup's one press does with the prepared link: its heading, press and result line say it once (R3 D1, D7).
     const platformSetup = onPlatform && platformTarget
@@ -1302,8 +1340,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     // A catalog app has no saved Source yet; the summary names the app and where it comes from (journey-deploy catWhere).
     // A repository Source says where its code lives (jdF-where's quiet note after the name); the name already says which.
     const sourceNote = !source && props.catalogApp ? t('newApp.deploy.catalogSourceNote')
-      : source?.repository?.provider.displayName ?? null;
-    const sourceIsRepository = source?.repository != null;
+      : effectiveRepository?.provider.displayName ?? null;
+    const sourceIsRepository = effectiveRepository != null;
     const platformAccountRef = onPlatform ? readPreparedPlatformAccount(platformProvider) : null;
     const platformAccountProfile = useStorage((state) => {
       if (!platformAccountRef) return null;
@@ -1749,7 +1787,9 @@ export const DeploymentEnvironmentDraft = React.memo(
     // The Home deploys only through the platform's Git integration (nothing is uploaded from a Machine).
     const deliveryMethods = homeDeploys ? HOME_SOURCE_METHODS : onPlatform && platformTarget ? platformTarget.sourceMethods : NO_SOURCE_METHODS;
     const defaultDelivery: DeploymentSourceMethodV1 = resolveDeploymentCreateSourceMethod({
-      repository: readProjectRepositoryIdentityV1({ source }) ?? undefined });
+      repository: (source ? readProjectRepositoryIdentityV1({ source }) : effectiveRepository
+        ? readScmHostingRepositoryIdentity({ ...effectiveRepository.provider, nameWithOwner: effectiveRepository.repository.nameWithOwner })
+        : null) ?? undefined });
     const delivery = deliveryMethods.length === 0 ? undefined
       : [pickedDelivery, defaultDelivery].find((method): method is DeploymentSourceMethodV1 => method != null && deliveryMethods.includes(method))
         ?? deliveryMethods[0];
@@ -1917,7 +1957,7 @@ export const DeploymentEnvironmentDraft = React.memo(
             <SteppedRailpackBuildFields
               lifetime={props.lifetime}
               sourceId={sourceId ?? ''}
-              repository={source?.repository?.repository.nameWithOwner ?? null}
+              repository={effectiveRepository?.repository.nameWithOwner ?? null}
               value={railpackFields}
               hint={props.prepareRailpack?.recognized ?? null}
               onChange={setRailpackFields}
@@ -1958,7 +1998,7 @@ export const DeploymentEnvironmentDraft = React.memo(
               compact={props.phone && !stepped}
               onChange={setRef}
             />
-            {!onPlatform && source?.repository ? <SegmentedChoiceItem
+            {!onPlatform && effectiveRepository ? <SegmentedChoiceItem
               title={t('projects.deployments.preparation.railpack.buildStrategy')}
               testIDPrefix="project-deployments.draft.buildStrategy" value={repositoryBuild} onChange={setRepositoryBuild}
               options={[{ id: 'compose', label: t('projects.deployments.compose') }, { id: 'railpack', label: 'Railpack' }]} /> : null}
@@ -1967,7 +2007,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                 serverId={props.lifetime?.scope.serverId ?? ''} machines={machines} machineId={railpackBuilder?.id ?? null}
                 onSelectMachine={machine => setRailpackBuilderId(machine.id)} disabled={saving} />
               <DeploymentRailpackAuthorFields lifetime={props.lifetime} sourceId={sourceId ?? ''}
-                repository={source?.repository?.repository.nameWithOwner ?? null}
+                repository={effectiveRepository?.repository.nameWithOwner ?? null}
                 value={railpackFields} hint={props.prepareRailpack?.recognized ?? null}
                 onChange={setRailpackFields} disabled={saving} invalidField={railpackDraft.invalidField} />
               {railpackBuilder && props.lifetime ? <Item title={t('projects.deployments.preparation.railpack.reviewSetup')}
@@ -2221,14 +2261,14 @@ export const DeploymentEnvironmentDraft = React.memo(
     // and where it releases (Machine/Platform, Restarts, Environment, Who may deploy, Production, and SESSION6-ALWAYS-ON
     // slot) directly below — no side-by-side 2-card map and no hidden More settings drawer.
     const placeTitle = onPlatform && platformTarget ? platformTarget.title : t('projects.deployments.platformLink.onMachine');
-    const hasCodeSection = Boolean(source?.repository) || catalogDomains?.length !== 0 || Boolean(delivery) || codeMachine;
+    const hasCodeSection = Boolean(effectiveRepository) || catalogDomains?.length !== 0 || Boolean(delivery) || codeMachine;
     const codeSection = hasCodeSection ? (
           <View key="code" testID="project-deployments.draft.map.code" style={styles.setupSection}>
             <FieldCardRowsContext.Provider value>
-            {source?.repository && !steppedRailpack ? (
+            {effectiveRepository && !steppedRailpack ? (
               <View style={mapFieldStyle}>
                 <FieldLayout label={t('projects.sources.repositoryTitle')} columns={false}>
-                  <FieldValue value={source.repository.repository.nameWithOwner} />
+                  <FieldValue value={effectiveRepository.repository.nameWithOwner} />
                 </FieldLayout>
               </View>
             ) : null}

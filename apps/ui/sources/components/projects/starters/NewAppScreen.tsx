@@ -248,9 +248,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const registrySearch = React.useMemo(() => createAdvancedDebounce(setSearch,
     { delay: REGISTRY_SEARCH_PAUSE_MS, immediateCount: 0 }), []);
   React.useEffect(() => registrySearch.cancel, [registrySearch]);
-  // Your code → a pasted link to a repository that is not a Project here yet (owner ruling 20:50Z).
-  const [pastedRepository, setPastedRepository] = React.useState<Readonly<{ selector: ProjectSourceRepositorySelectorV1;
-    save: () => Promise<ProjectSourceV1 | undefined> }> | null>(null);
+  // Your code → a pasted link to a repository that is not a Project here yet (P30-R21: carried as a draft operand until final review).
+  const [pastedRepository, setPastedRepository] = React.useState<ProjectSourceRepositorySelectorV1 | null>(null);
   const changeQuery = React.useCallback((next: string) => {
     userInteractedRef.current = true;
     setQuery(next);
@@ -299,8 +298,6 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   );
   // Already built and From the catalog (lab f1src): a way that continues outside this dialog, chosen like the others.
   const [door, setDoor] = React.useState<Door | null>(initialSessionDraft?.door ?? null);
-  // Saving the pasted repository as this Home's Source, on Continue; the step stays until it is kept.
-  const [savingSource, setSavingSource] = React.useState(false);
   // What the deploy steps deploy, once the source step is answered; the draft frames each of its steps here.
   const [deploySource, setDeploySource] = React.useState<NewAppDeploySource | null>(() => props.prepareRailpack && props.projectSourceId
     ? { kind: 'repository', projectSourceId: props.projectSourceId, prepareRailpack: props.prepareRailpack } : null);
@@ -355,10 +352,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       setPastedRepository(null);
     }
   }, []);
-  const choosePastedRepository = React.useCallback((selector: ProjectSourceRepositorySelectorV1,
-    save: () => Promise<ProjectSourceV1 | undefined>) => {
+  const choosePastedRepository = React.useCallback((selector: ProjectSourceRepositorySelectorV1) => {
     userInteractedRef.current = true;
-    setPastedRepository({ selector, save });
+    setPastedRepository(selector);
     setProjectCheckoutSelected(false);
     setPickedStarter(null);
     setAppliedSuggestion(null);
@@ -811,15 +807,14 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       : step === 'start'
       ? {
           title: t('common.continue'),
-          disabled: savingSource || (!starter && codeSourceId === null && !(projectCheckoutSelected && scopedCheckout) && door === null && pastedRepository === null),
+          disabled: !starter && codeSourceId === null && !(projectCheckoutSelected && scopedCheckout) && door === null && pastedRepository === null,
           onPress: () => {
             if (pastedRepository !== null && scope) {
-              // The pasted repository is the deploy source: kept as this Home's Source, then its deploy steps here.
-              setSavingSource(true);
-              void pastedRepository.save().then((source) => {
-                setSavingSource(false);
-                if (source) startDeploy({ kind: 'repository', projectSourceId: source.id,
-                  ...(source.id === props.projectSourceId ? { projectName: source.name } : { createdProjectName: source.name }) });
+              // Carry the pasted repository as a draft operand; final reviewed creation persists the Source once (P30-R21).
+              startDeploy({
+                kind: 'pastedRepository',
+                repository: pastedRepository,
+                ...(props.projectSourceId ? { attachProjectSourceId: props.projectSourceId } : {}),
               });
               return;
             }
@@ -988,7 +983,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
               projectCheckout={scopedCheckout} checkoutSelected={projectCheckoutSelected}
               onSelectCheckout={chooseProjectCheckout}
               value={codeSourceId} onChange={chooseCode} columns={columns}
-              chosenRepository={pastedRepository?.selector ?? null} onChooseRepository={choosePastedRepository}
+              chosenRepository={pastedRepository} onChooseRepository={choosePastedRepository}
               query={query} onQueryChange={changeQuery} machineMissingSaid={starterState === 'needsMachine'}
               onConnectGithub={connectGithub} />
           </View>

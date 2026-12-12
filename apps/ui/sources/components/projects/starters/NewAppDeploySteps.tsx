@@ -30,6 +30,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { readStoreAppTemplate } from '@/components/store/presets/storePresetDoor';
 import { useRegistryItem } from '@/registries/useRegistryItem';
 import type { QualifiedMachineV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import type { ProjectSourceRepositorySelectorV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -43,6 +44,7 @@ import type { DeploymentRailpackPreparation } from '../deployments/DeploymentRai
 export type NewAppDeploySource =
   | Readonly<{ kind: 'repository'; projectSourceId: string; projectName?: string; createdProjectName?: string;
       prepareRailpack?: DeploymentRailpackPreparation }>
+  | Readonly<{ kind: 'pastedRepository'; repository: ProjectSourceRepositorySelectorV1; attachProjectSourceId?: string | null }>
   | Readonly<{
       kind: 'definition';
       definitionKind: DeploymentNewDefinitionKind;
@@ -103,6 +105,18 @@ export function NewAppDeploySteps(
       projectSourceId={props.source.projectSourceId}
       prepareRailpack={props.source.prepareRailpack}
     />
+  ) : props.source.kind === 'pastedRepository' ? (
+    <RepositoryDeploy
+      key={`${binding.scope.serverId}:${binding.scope.accountId}`}
+      {...props}
+      machineId={machineId}
+      lifetime={binding}
+      projectSourceId={null}
+      pastedRepository={{
+        selector: props.source.repository,
+        attachProjectSourceId: props.source.attachProjectSourceId ?? null,
+      }}
+    />
   ) : props.source.kind === 'catalogApp' ? (
     <CatalogAppDeploy
       key={`${binding.scope.serverId}:${binding.scope.accountId}`}
@@ -159,15 +173,20 @@ function useDeployExits(props: BoundProps) {
 }
 
 function RepositoryDeploy(
-  props: BoundProps & Readonly<{ projectSourceId: string; prepareRailpack?: React.ComponentProps<typeof DeploymentEnvironmentDraft>['prepareRailpack'] }>,
+  props: BoundProps & Readonly<{
+    projectSourceId: string | null;
+    pastedRepository?: React.ComponentProps<typeof DeploymentEnvironmentDraft>['pastedRepository'];
+    prepareRailpack?: React.ComponentProps<typeof DeploymentEnvironmentDraft>['prepareRailpack'];
+  }>,
 ) {
-  const { lifetime, projectSourceId } = props;
-  const actions = useDeployActions(lifetime, projectSourceId);
+  const { lifetime, projectSourceId, pastedRepository } = props;
+  const actions = useDeployActions(lifetime, projectSourceId ?? undefined);
   const { onSaved, onApprovalRequested } = useDeployExits(props);
   return (
     <DeploymentEnvironmentDraft
       lifetime={lifetime}
       sourceId={projectSourceId}
+      pastedRepository={pastedRepository ?? null}
       phone={props.phone}
       actions={actions}
       platformAvailable
