@@ -320,8 +320,8 @@ importers:
         specifier: ^0.35.5
         version: 0.35.5(@types/node@25.0.10)
       shiki:
-        specifier: 4.5.0
-        version: 4.5.0
+        specifier: 4.6.1
+        version: 4.6.1
       tar:
         specifier: 8.1.5
         version: 8.1.5
@@ -955,8 +955,8 @@ importers:
         specifier: 18.0.10
         version: 18.0.10
       fake-indexeddb:
-        specifier: ^6.2.5
-        version: 6.2.5
+        specifier: ^6.2.9
+        version: 6.2.9
       openai:
         specifier: 7.71.0
         version: 7.71.0(@aws-sdk/credential-provider-node@3.972.72)(@smithy/signature-v4@5.6.10)(google-auth-library@10.9.1(supports-color@8.1.1))(undici@6.27.0)(ws@8.21.1)(zod@4.6.7)
@@ -5155,8 +5155,8 @@ importers:
         specifier: 4.0.0
         version: 4.0.0
       fuse.js:
-        specifier: ^7.1.0
-        version: 7.1.0
+        specifier: ^7.5.0
+        version: 7.5.0
       parse5:
         specifier: ^7.2.1
         version: 7.3.0
@@ -13924,10 +13924,6 @@ packages:
   extend@3.0.2:
     resolution: {integrity: sha512-fjquC59cD7CyW6urNXK0FBufkZcoiGG80wTuPujX590cB5Ttln20E2UB4S/WARVqhXffZl2LNgS+gQdPIIim/g==}
 
-  fake-indexeddb@6.2.5:
-    resolution: {integrity: sha512-CGnyrvbhPlWYMngksqrSSUT1BAVP49dZocrHuK0SvtR0D5TMs5wP0o3j7jexDJW01KSadjBp1M/71o/KR3nD1w==}
-    engines: {node: '>=18'}
-
   fake-indexeddb@6.2.9:
     resolution: {integrity: sha512-riYRHgdGy2MzV5yqahreP5RmPUFNSQqQvJo1NfJri+p3OjBE9x1wF4xx1Ibvr47AZEjHOsBUVSLl5ihaGkmEWg==}
     engines: {node: '>=18'}
@@ -14339,10 +14335,6 @@ packages:
 
   functions-have-names@1.2.3:
     resolution: {integrity: sha512-xckBUXyTIqT97tq2x2AMb+g163b5JFysYk0x4qxNFwbfQkmNZoiRHb6sPzI9/QV33WeuvVYBUIiD4NzNIyqaRQ==}
-
-  fuse.js@7.1.0:
-    resolution: {integrity: sha512-trLf4SzuuUxfusZADLINj+dE8clK1frKdmqiJNb1Es75fmI5oY6X2mxLVUciLLjxqw/xr72Dhy+lER6dGd02FQ==}
-    engines: {node: '>=10'}
 
   fuse.js@7.5.0:
     resolution: {integrity: sha512-sQtrEfA+ez/3G0cCZecF70oqpCRttCexYUG4mUrtWL49ULUzUyxokt5kyqwtKzj1270RaKih+hcP3qLcumccow==}
@@ -28269,8 +28261,6 @@ snapshots:
 
   extend@3.0.2: {}
 
-  fake-indexeddb@6.2.5: {}
-
   fake-indexeddb@6.2.9: {}
 
   fast-check@3.23.2:
@@ -28683,8 +28673,6 @@ snapshots:
       is-callable: 1.2.7
 
   functions-have-names@1.2.3: {}
-
-  fuse.js@7.1.0: {}
 
   fuse.js@7.5.0: {}
 

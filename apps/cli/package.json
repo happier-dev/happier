@@ -500,7 +500,7 @@
     "@types/ws": "^8.18.1",
     "cross-env": "^10.1.0",
     "dotenv": "18.0.10",
-    "fake-indexeddb": "^6.2.5",
+    "fake-indexeddb": "^6.2.9",
     "openai": "7.71.0",
     "pkgroll": "^2.27.0",
     "release-it": "21.2.0",
