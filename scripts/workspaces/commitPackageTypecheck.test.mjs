@@ -240,10 +240,8 @@ test('the rolling HEAD typecheck coalesces commits, bisects only when red, and a
   assert.match(posts[0], new RegExp(c2.slice(0, 11)));
   assert.match(posts[0], /Rolling typecheck.*packages\/leaf\/src\/index\.ts/u);
   assert.match(posts[0], /TS2322 Type number is not assignable to type string\./u);
-  // Coalesced: c0 (cached from the first pass) is not recompiled; c4 once; the bisect probes c2 (and c1 or c3), never every commit.
-  assert.ok(!compiled.includes('c0'), `baseline recompiled: ${compiled}`);
-  assert.equal(compiled.filter(label => label === 'c4').length, 1);
-  assert.ok(compiled.length <= 3, `compiled ${compiled}`);
+  // The native bisect checks both endpoints and only the necessary interior commits.
+  assert.deepEqual(compiled, ['c4', 'c4', 'c0', 'c2', 'c1']);
   // HEAD did not move: nothing to compile, nothing to post; the known error is the new baseline.
   compiled.length = 0;
   const idle = await rollingHeadTypecheckPass(options);
@@ -374,7 +372,7 @@ test('a judged HEAD fix prunes a pending range without probing history', async t
   assert.equal(existsSync(pending), false);
 });
 
-test('a red range of a single commit is handed to attribution without another compile', async t => {
+test('a red range of a single commit is attributed after native endpoint confirmation', async t => {
   const { repo } = await workspace(t);
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
   const state = await mkdtemp(join(tmpdir(), 'happier-rolling-typecheck-'));
@@ -403,7 +401,7 @@ test('a red range of a single commit is handed to attribution without another co
   assert.match(posts[0], /attribution pending/u);
   const attributed = await attributeRollingRange(options);
   assert.deepEqual(attributed.attributions.map(entry => entry.commit), [c1]);
-  assert.deepEqual(compiled, ['c1'], 'attribution can reuse both sides for an adjacent pair');
+  assert.deepEqual(compiled, ['c1', 'c1', 'c0'], 'native confirmation checks the exact pair');
   assert.match(posts[1], new RegExp(`URGENT — new type errors from ${c1.slice(0, 11)}`, 'u'));
 });
 
@@ -3646,20 +3644,44 @@ test('rolling HEAD records a red batch before bounded attribution and leaves the
   const treeOf = sha => git('rev-parse', sha + '^{tree}');
   const calls = [];
   const leaf = { file: 'packages/leaf/src/index.ts', line: 1, column: 7, code: 2322, text: 'wrong leaf type' };
-  const remote = async (tree, dirs) => {
-    calls.push(tree);
+  const remote = async (tree, dirs, _side, selection) => {
+    calls.push({ tree, compiler: selection?.compiler });
     return new Map(dirs.map(dir => [dir, dir === 'packages/leaf' && [head, culprit].map(treeOf).includes(tree) ? [leaf] : []]));
   };
   assert.equal(await runRollingHeadBatches({ repo, env, post, log, remoteForScope: () => remote }), 10);
-  assert.deepEqual(calls, [treeOf(head)]);
+  assert.deepEqual(calls, [{ tree: treeOf(head), compiler: undefined }]);
   assert.equal(git('rev-parse', 'refs/happier/verified/v0.3'), baseline);
   assert.match(await readFile(join(state, 'verdicts.log'), 'utf8'), new RegExp(`ROLLING-HEAD status=RED base=${baseline} head=${head}`, 'u'));
   assert.ok(!posts.some(text => text.includes('LEAF-OWNER')));
 
   await attributeRollingRange({ repo, env, post, log, remote });
-  assert.ok(calls.slice(1).length > 0);
-  assert.ok(calls.slice(1).every(tree => [first, culprit].map(treeOf).includes(tree)));
+  assert.deepEqual(new Set(calls.slice(1).map(call => call.tree)), new Set([baseline, first, culprit, head].map(treeOf)));
+  assert.ok(calls.slice(1).every(call => call.compiler === 'microsoft'));
   assert.match(posts.find(text => text.includes('LEAF-OWNER')) ?? '', /LEAF-OWNER .* — ASK — .*fix forward/iu);
+});
+
+test('rolling attribution names a commit only for diagnostics confirmed by Microsoft', async t => {
+  const { repo, commit } = await workspace(t);
+  const state = await mkdtemp(join(tmpdir(), 'happier-rolling-native-confirmation-'));
+  t.after(() => rm(state, { recursive: true, force: true }));
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const base = git('rev-parse', 'HEAD');
+  const file = 'packages/leaf/src/index.ts';
+  const head = await commit(file, 'export const one: number = "wrong";\nexport const two = "valid";\n',
+    'introduce a type error\n\nLane: LEAF-OWNER');
+  const headTree = git('rev-parse', head + '^{tree}');
+  const confirmed = { file, line: 1, column: 14, code: 2322, text: 'wrong assignment' };
+  const rustOnly = { ...confirmed, line: 2, text: 'Rust-only row' };
+  const post = [];
+  const remote = async (tree, dirs, _side, selection) => new Map(dirs.map(dir =>
+    [dir, tree !== headTree ? [] : selection?.compiler === 'microsoft' ? [confirmed] : [confirmed, rustOnly]]));
+  const result = await rollingHeadTypecheckPass({ repo, env, remote, log: () => {},
+    post: entry => post.push(entry), pending: { base, head, packages: ['packages/leaf'], batch: true } });
+  assert.equal(result.fresh, 1);
+  assert.deepEqual(result.attributions, [{ commit: head, rows: [{ ...confirmed, package: 'packages/leaf' }] }]);
+  assert.match(post.join('\n'), /LEAF-OWNER/u);
+  assert.doesNotMatch(post.join('\n'), /Rust-only row/u);
 });
 
 test('the first combined rolling verdict covers the outstanding legacy package and app batches', async t => {

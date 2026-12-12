@@ -402,10 +402,11 @@ const compileScope = (worktree, dir, env) => (isAppScope(dir) ? compileApp : com
 // cached package rows may contain resulting diagnostics, so they cannot be used for attribution.
 // The Server and UI programs can both resolve the installed Prisma types.
 // Discard rows recorded before schema-only moves refreshed those inputs.
-const resultCachePath = (state, treeId, dir) => {
+const resultCachePath = (state, treeId, dir, env = process.env) => {
   const suffix = dir === 'apps/server' || dir === 'apps/ui' ? '.prepared-prisma'
     : isAppScope(dir) ? '' : '.prepared-declarations';
-  return join(state, 'results', treeId, `${dir.replaceAll('/', '__')}${suffix}.json`);
+  const compiler = env?.HAPPIER_TYPESCRIPT_COMPILER === 'microsoft' ? '.microsoft' : '';
+  return join(state, 'results', treeId, `${dir.replaceAll('/', '__')}${suffix}${compiler}.json`);
 };
 
 // Preparation verifies generated outputs even when the dependency installation is current.
@@ -670,7 +671,7 @@ export function treeTypechecker({ repo, state, env, log, compile = compileScope,
   };
   const readCachedRows = (treeId, dir, side) => {
     try {
-      const { rows } = JSON.parse(readFileSync(resultCachePath(state, treeId, dir), 'utf8'));
+      const { rows } = JSON.parse(readFileSync(resultCachePath(state, treeId, dir, env), 'utf8'));
       return judgeRows(treeId, rows, side, dir);
     } catch (error) {
       if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
@@ -690,7 +691,7 @@ export function treeTypechecker({ repo, state, env, log, compile = compileScope,
     return { treeId, side, rows, missing };
   };
   const store = (treeId, dir, { rows, ms }) => {
-    const path = resultCachePath(state, treeId, dir);
+    const path = resultCachePath(state, treeId, dir, env);
     mkdirSync(resolve(path, '..'), { recursive: true });
     const temporary = `${path}.${process.pid}.tmp`;
     writeFileSync(temporary, JSON.stringify({ tree: treeId, package: dir, rows, ms }));
@@ -991,7 +992,7 @@ export function commitPackageTypecheckCached({ repo, base, tree, env = process.e
   return [base, tree].every(rev => {
     const treeId = git(['rev-parse', `${rev}^{tree}`]).trim();
     const manifests = readBlobs(repo, packages.map(dir => `${treeId}:${dir}/package.json`));
-    return packages.every((dir, index) => manifests[index] === undefined || existsSync(resultCachePath(state, treeId, dir)));
+    return packages.every((dir, index) => manifests[index] === undefined || existsSync(resultCachePath(state, treeId, dir, env)));
   });
 }
 
@@ -1801,8 +1802,13 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
   const treeOf = commit => git(['rev-parse', `${commit}^{tree}`]).trim();
   // Rows come from a worker (P03-INFRA-SWEEP 2026-11-17: ~16 GiB rolling compiles on the agent host); `remote: null`
   // compiles in this process.
-  const { rowsAt, rowsAtMany } = treeTypechecker({ repo, state, env, log, compile, bootstrap,
-    remote: remote === undefined ? workerTreeRows({ repo, state, env, log, scope, signal, pinned, lane: pending ? ATTRIBUTION_LANE : '' }) : remote });
+  // Rust can identify a range for confirmation. Attribute rows using the
+  // Microsoft compiler at both endpoints and all probes in that range.
+  const comparisonEnv = pending ? { ...env, HAPPIER_TYPESCRIPT_COMPILER: 'microsoft' } : env;
+  const { rowsAt, rowsAtMany } = treeTypechecker({ repo, state, env: comparisonEnv, log, compile, bootstrap,
+    remote: remote === undefined
+      ? workerTreeRows({ repo, state, env: comparisonEnv, log, scope, signal, pinned, lane: pending ? ATTRIBUTION_LANE : '' })
+      : remote && (pending ? (...args) => remote(...args, { compiler: 'microsoft' }) : remote) });
   let usedProbe = false;
   const rowsForAttribution = async (tree, dirs, side) => {
     if (oneProbe) {
@@ -1968,7 +1974,7 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
     return result;
   }
   const baseTree = treeOf(pending.batch ? base : rollingEvidenceBase(state, scope, base));
-  const baseRows = pending.baseGreen ? new Map(packages.map(dir => [dir, []])) : await readSide(baseTree, 'base');
+  const baseRows = await readSide(baseTree, 'base');
   const compared = freshBetween(git, baseTree, headTree, packages, baseRows, headRows);
   result.incomplete = compared.incomplete;
   result.unavailable = compared.unavailable;
@@ -2029,9 +2035,12 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
     record('ATTRIBUTED');
     return result;
   }
+  // Current HEAD observations retain their rolling compiler and can suppress
+  // fixed rows without waiting for another confirmation run.
+  const currentEvidence = treeTypechecker({ repo, state, env, log });
   const current = new Set((await survivingRollingDiagnostics({
     repo, state, scope, rangeHead: head, rangeTree: headTree, items: compared.fresh,
-    rangeRows: headRows, rowsAtMany, log,
+    rangeRows: headRows, rowsAtMany: currentEvidence.rowsAtMany, log,
   })).map(({ dir, row }) => JSON.stringify([dir, row.file, row.line, row.column, row.code, row.text])));
   for (const entry of result.attributions) {
     for (const row of entry.rows) log(`[rolling-head-typecheck] ${scope} attributed commit=${entry.commit} ${row.package} ${formatRollingDiagnostic(row)}`);
@@ -3824,13 +3833,13 @@ async function judgeRollingBatch({ repo, state, env, revision, verified, baselin
       if (absent.length) {
         for (const { file } of absent) mismatches.add(file);
         // Discard rejected ordinary rows so the same SHA can be checked again.
-        if (diagnostics) rmSync(resultCachePath(state, tree, dir), { force: true });
+        if (diagnostics) rmSync(resultCachePath(state, tree, dir, env), { force: true });
         continue;
       }
       if (offTree.length) {
         lockfile ??= git(['rev-parse', `${tree}:pnpm-lock.yaml`]).trim();
         if (offTree.some(row => row.installedLockfile !== lockfile)) {
-          if (diagnostics) rmSync(resultCachePath(state, tree, dir), { force: true });
+          if (diagnostics) rmSync(resultCachePath(state, tree, dir, env), { force: true });
           failures.push(`${dir}: installed-lockfile-mismatch (expected pnpm-lock.yaml ${lockfile})`);
           continue;
         }
