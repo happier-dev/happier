@@ -2335,8 +2335,8 @@ it('stops a led child through the real requester RPC receiver and preserves rece
           pluginActionExecutionOwner: 'current_process',
           readCredentials: async () => await admitted.isCurrent() ? admitted.credentials : null,
           savedSecretOperationContext: admitted.savedSecretOperationContext,
-          actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(admitted.accountSettingsContext.settings.actionsSettingsV1),
-            getAccountSettings: () => admitted.accountSettingsContext.settings },
+          actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(admitted.accountSettingsContext!.settings.actionsSettingsV1),
+            getAccountSettings: () => admitted.accountSettingsContext!.settings },
           externalActionMachineRequestPrivateKey: installation.secretKey,
           externalActionMachineInstallationId: storage.state.installationId,
           // Use the installed Machine transport, rather than replacing the

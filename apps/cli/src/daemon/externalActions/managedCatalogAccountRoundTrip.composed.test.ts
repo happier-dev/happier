@@ -2638,8 +2638,8 @@ describe('managed catalog original Account transport', () => {
       serverApiUrl: serverUrl, serverIdentityId: homeId,
       externalActionMachineRequestPrivateKey: installation.secretKey, externalActionMachineInstallationId: installationId,
       actionsSettingsProvider: { getActionsSettings: () => admitted
-        ? normalizeActionsSettingsV1(admitted.accountSettingsContext.settings.actionsSettingsV1) : settings,
-        getAccountSettings: () => admitted?.accountSettingsContext.settings ?? accountSettingsParse({ actionsSettingsV1: settings }) },
+        ? normalizeActionsSettingsV1(admitted.accountSettingsContext!.settings.actionsSettingsV1) : settings,
+        getAccountSettings: () => admitted?.accountSettingsContext!.settings ?? accountSettingsParse({ actionsSettingsV1: settings }) },
       runtimeActionExecute, runActionOperation: operations.runActionOperation,
     });
     const app = Fastify().withTypeProvider<ZodTypeProvider>();
@@ -2896,8 +2896,8 @@ describe('managed catalog original Account transport', () => {
           mode: mode === 'plain' ? 'plain' : 'dataKey', ctx: mode === 'plain' ? null : machineKey,
           sessionId: 'cli-global', serverId: target.serverId, serverHttpBaseUrl: serverUrl,
           actionsSettingsProvider: {
-            getActionsSettings: () => normalizeActionsSettingsV1(admitted?.accountSettingsContext.settings.actionsSettingsV1),
-            ...(admitted ? { getAccountSettings: () => admitted.accountSettingsContext.settings } : {}),
+            getActionsSettings: () => normalizeActionsSettingsV1(admitted?.accountSettingsContext!.settings.actionsSettingsV1),
+            ...(admitted ? { getAccountSettings: () => admitted.accountSettingsContext!.settings } : {}),
           }, machineActionDirectTargetTransport: { machineId: target.machineId, machineServiceAction: runtime.execute,
             invoke: async () => { throw new Error('Account logs must use the local service owner'); } },
         }, { runActionOperation: operations.runActionOperation,
@@ -3564,8 +3564,8 @@ describe('managed catalog original Account transport', () => {
       credentials: installedCredentials, readCredentials: async () => installedCredentials, machineId: controller.machineId, serverId: configuration.activeServerId,
       serverApiUrl: serverUrl, serverIdentityId: homeId, managedMachineAction: native, machineRecipesRead,
       pluginActionExecutionOwner: 'current_process',
-      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(admitted?.accountSettingsContext.settings.actionsSettingsV1),
-        ...(admitted ? { getAccountSettings: () => admitted.accountSettingsContext.settings } : {}) },
+      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(admitted?.accountSettingsContext!.settings.actionsSettingsV1),
+        ...(admitted ? { getAccountSettings: () => admitted.accountSettingsContext!.settings } : {}) },
     });
     const app = Fastify().withTypeProvider<ZodTypeProvider>();
     app.setValidatorCompiler(validatorCompiler);
@@ -3912,8 +3912,8 @@ describe('managed catalog original Account transport', () => {
         machineId: controller.machineId, serverId: configuration.activeServerId, serverBaseUrl: serverUrl,
         resolveCurrentMachineExecutionOriginContext: resolveOrigin, requesterAccountContext: admitted,
         prepareRequesterAccountContext: prepareRequesterContext, daemonWorkSignal: new AbortController().signal }),
-      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(admitted?.accountSettingsContext.settings.actionsSettingsV1 ?? policy),
-        getAccountSettings: () => admitted?.accountSettingsContext.settings ?? AccountSettingsSchema.parse({ actionsSettingsV1: policy }) } });
+      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(admitted?.accountSettingsContext!.settings.actionsSettingsV1 ?? policy),
+        getAccountSettings: () => admitted?.accountSettingsContext!.settings ?? AccountSettingsSchema.parse({ actionsSettingsV1: policy }) } });
     registerApprovalRpcHandlers({ rpcHandlerManager: controllerRpc, actionExecutor: daemonExecutor() });
     const rpcFailures: string[] = [];
     // Loopback substitutes authenticated Home delivery. Both endpoints retain
@@ -4240,8 +4240,8 @@ describe('managed catalog original Account transport', () => {
       machineId: controller.machineId, serverId: configuration.activeServerId, serverApiUrl: serverUrl, serverIdentityId: homeId,
       externalActionMachineRequestPrivateKey: installation.secretKey, externalActionMachineInstallationId: controller.installationId,
       managedMachineAction: native,
-      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(admitted?.accountSettingsContext.settings.actionsSettingsV1 ?? controllerPolicy),
-        getAccountSettings: () => admitted?.accountSettingsContext.settings ?? AccountSettingsSchema.parse({ actionsSettingsV1: controllerPolicy }) } });
+      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(admitted?.accountSettingsContext!.settings.actionsSettingsV1 ?? controllerPolicy),
+        getAccountSettings: () => admitted?.accountSettingsContext!.settings ?? AccountSettingsSchema.parse({ actionsSettingsV1: controllerPolicy }) } });
     registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({ io: channel.server, forwardRpc: async request => {
       const { ExternalActionDaemonDispatchRequestSchema } = await import('@happier-dev/protocol/actions');
       const admitted = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);

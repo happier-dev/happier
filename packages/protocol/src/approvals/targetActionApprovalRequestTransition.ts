@@ -1,3 +1,4 @@
+import { settleApprovalExecutionOriginReplayInputsV1 } from './approvalRequestV1.js';
 import type { TargetActionApprovalRequestV1 } from './targetActionApprovalRequestV1.js';
 import { preservesApprovalAutomaticChecksV1 } from './approvalRequestTransition.js';
 import { isApprovalRequestExecutionApproved } from './approvalAutomaticChecks.js';
@@ -15,10 +16,7 @@ export function settleTargetActionApprovalReplayInputs(
     const { narrowedInput: _input, ...receipt } = decision;
     return receipt;
   };
-  const originReceipt = request.executionOriginV1 ? (() => {
-    const { originalActionEnvelope: _envelope, ...receipt } = request.executionOriginV1;
-    return receipt;
-  })() : undefined;
+  const originReceipt = request.executionOriginV1 ? settleApprovalExecutionOriginReplayInputsV1(request.executionOriginV1) : undefined;
   return { ...request, input: null,
     ...(request.decision ? { decision: withoutInput(request.decision) } : {}),
     ...(request.automaticChecks?.humanDecision ? { automaticChecks: { ...request.automaticChecks,

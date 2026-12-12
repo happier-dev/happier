@@ -1,3 +1,4 @@
+import type { ExternalActionInvocationMaterialV2 } from '../../actions/externalActionEncryption.js';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
 import { RotatedAccountContentCredentialV1Schema } from '../../account/encryptionMode.js';
 import { computeMachineInstallationKeyFingerprintV1 } from '../../machines/identity/installationKeySchemas.js';
@@ -60,6 +61,11 @@ import { MACHINE_SERVICE_FRONTDOOR_ACTION_IDS } from '../../local/services/actio
 import { isPresentUserHostInvocation, isPluginActionInvokeConfirmationV1 } from '../../actions/invocationAuthority.js';
 import { ActionRequestAttributionV1Schema, materializeActionRequestAttributionV1, type ActionRequestAttributionV1 } from '../../actions/actionRequestAttributionV1.js';
 import type { ActionExecutorContext } from '../../actions/executor/types.js';
+import { resolveActionSurfaceAvailability } from '../../actions/actionSurfaceAvailability.js';
+import { resolveActionApprovalRouting } from '../../actions/actionApprovalPolicy.js';
+import { resolveProfiledActionsSettingsV1 } from '../../actions/approvalProfiles.js';
+import type { ActionsSettingsV1 } from '../../actions/actionSettings.js';
+import type { ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import { readHostReviewedParentV1, readHostReviewedChildPresentUserApprovalV1 } from '../../actions/executor/deploymentRoleChild.js';
 import { ManagedSessionDefaultsContextV1Schema } from '../../teams/managedDefaults.js';
 import { SessionPlacementSelectionV1Schema } from './sessionPlacementSelectionV1.js';
@@ -164,6 +170,11 @@ type ExternalActionRequesterInvocationV1Shape = {
       sessionPlacement: z.ZodMiniOptional<typeof SessionPlacementSelectionV1Schema>;
     }, z.core.$strict>;
   }, z.core.$strict>>;
+  requesterPolicy: z.ZodMiniOptional<z.ZodMiniObject<{
+    actionId: typeof ActionIdSchema;
+    requestId: z.ZodMiniString;
+    approvalRequired: z.ZodMiniBoolean;
+  }, z.core.$strict>>;
   reviewedParent: z.ZodMiniOptional<typeof WorkflowApprovedOperationParentV1Schema>;
   presentUserConfirmation: z.ZodMiniOptional<z.ZodMiniObject<{
     actionId: typeof ActionIdSchema;
@@ -205,6 +216,12 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
       agentTarget: z.optional(SessionSpawnNewInputV2Schema.shape.agentTarget),
       sessionPlacement: z.optional(SessionPlacementSelectionV1Schema),
     }),
+  })),
+  /** Only the requester Account's decision for this signed root travels. */
+  requesterPolicy: z.optional(z.strictObject({
+    actionId: ActionIdSchema,
+    requestId: z.string().check(z.minLength(1)),
+    approvalRequired: z.boolean(),
   })),
   /** Admitted host operation facts; the receiving issuer still matches the declared child plan. */
   reviewedParent: z.optional(WorkflowApprovedOperationParentV1Schema),
@@ -265,14 +282,54 @@ export function projectExternalActionRequesterInvocationContextV1(
   return parsed.success ? parsed.data : null;
 }
 
-/** Preserve the host's admitted caller and exact review across Account transport. */
-export function projectExternalActionRequesterInvocationV1(args: Readonly<{
+type RequesterInvocationProjection = Readonly<{
   actionId: string;
   context: ActionExecutorContext;
   account: Readonly<{ accountId: string; serverId: string; serverIdentityId?: string }>;
   target: NonNullable<ActionExecutorContext['externalActionTarget']>;
   authentication?: Readonly<{ kind: 'account' | 'terminal' }>;
-}>): ExternalActionRequesterInvocationV1 | null {
+}>;
+type RequesterPolicyProjection = Readonly<{
+  requestId: string;
+  input: unknown;
+  settings: ActionsSettingsV1;
+  invocation?: ExternalActionRequesterInvocationV1;
+}>;
+
+/** Preserve the host's admitted caller and exact review across Account transport. */
+export function projectExternalActionRequesterInvocationV1(args: RequesterInvocationProjection):
+  ExternalActionRequesterInvocationV1 | null;
+export function projectExternalActionRequesterInvocationV1(args: RequesterInvocationProjection & {
+  requesterPolicy: RequesterPolicyProjection;
+}): ExternalActionRequesterInvocationV1 | ActionExecuteFailure | null;
+export function projectExternalActionRequesterInvocationV1(args: RequesterInvocationProjection & {
+  requesterPolicy?: RequesterPolicyProjection;
+}): ExternalActionRequesterInvocationV1 | ActionExecuteFailure | null {
+  const projection = projectRequesterInvocation(args.requesterPolicy && args.context.actionCaller?.kind === 'workflowRun'
+    ? { ...args, context: { ...args.context, actionCaller: { kind: 'host' } } }
+    : args);
+  if (!projection || !args.requesterPolicy) return projection;
+  const { requestId, input, settings, invocation = projection } = args.requesterPolicy;
+  const actionId = ActionIdSchema.safeParse(args.actionId);
+  if (!actionId.success) return null;
+  const spec = getActionSpec(actionId.data);
+  const context = { ...args.context, surface: invocation.surface, authority: invocation.authority,
+    actionCaller: args.context.actionCaller ?? invocation.caller, presentUserConfirmation: invocation.presentUserConfirmation };
+  const effective = resolveProfiledActionsSettingsV1(settings, context.approvalProfileId, {
+    actionId: actionId.data, boundProfile: context.approvalProfile,
+    approvalProfileTeamOrGroupDerived: context.approvalProfileTeamOrGroupDerived, context,
+  }).settings;
+  const availability = resolveActionSurfaceAvailability({ actionId: actionId.data, definition: spec,
+    surface: context.surface, callerSurface: context.callerSurface, placement: context.placement, settings: effective });
+  if (!availability.available) return {
+    ok: false, errorCode: 'action_disabled', error: 'action_disabled', details: availability, effectAttempted: false,
+  };
+  const approval = resolveActionApprovalRouting({ actionId: actionId.data, spec, input, context, settings });
+  return { ...invocation, requesterPolicy: { actionId: actionId.data, requestId,
+    approvalRequired: approval.required || approval.uiConfirmationRequired === true } };
+}
+
+function projectRequesterInvocation(args: RequesterInvocationProjection): ExternalActionRequesterInvocationV1 | null {
   const childReview = readHostReviewedChildPresentUserApprovalV1(args.context, args.actionId);
   const review = childReview ?? args.context.presentUserApproval;
   if (review?.actionId === args.actionId && review.decidingAccountId !== undefined
@@ -332,6 +389,15 @@ const RequesterAccountContextPlaintextV1Schema = lazyZodSchema(() => z.strictObj
   invocation: z.optional(ExternalActionRequesterInvocationV1Schema),
 }).check(z.refine(({ authorization }) => !readRestrictedRequesterAccountRefusalV1(authorization.binding, 'account_credentials'),
   { message: 'This Action binding cannot carry requester Account credentials' })));
+const ExternalActionInvocationTransportKeyV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1), kind: z.literal('external_action_invocation_key'),
+  binding: z.strictObject({
+    serverIdentityId: z.string(), accountId: z.string(), machineId: z.string(), installationId: z.string(),
+    requestId: z.string(), requestEnvelopeDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
+    workflowRunId: z.optional(z.string()),
+  }),
+  transportKey: z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32)),
+}));
 const RestrictedSessionBirthV1Schema = lazyZodSchema(() => z.strictObject({
   ownerMetadata: SessionOwnerMetadataEnvelopeV1Schema.check(z.refine(value => value.t === 'encrypted')),
   dataEncryptionKey: z.string().check(z.refine(value => readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG)),
@@ -584,12 +650,15 @@ export function openManagedCreationActionCodecV1(input: OpenManagedCreationActio
 }
 
 function openInstallationSealedContext(sealed: z.infer<typeof SessionRequesterInstallationSealedBootstrapV1Schema>, privateKey: Uint8Array) {
+  const plaintext = InstallationContextPlaintextV1Schema.safeParse(openInstallationSealedValue(sealed, privateKey));
+  return plaintext.success ? plaintext.data : null;
+}
+
+function openInstallationSealedValue(sealed: z.infer<typeof SessionRequesterInstallationSealedBootstrapV1Schema>, privateKey: Uint8Array): unknown {
   if (privateKey.length !== ED25519_SECRET_KEY_BYTES) return null;
   const bytes = openBoxBundleWithSecretKey({ bundle: decodeBase64(sealed.ciphertext, 'base64url'),
     recipientSecretKey: ed25519.utils.toMontgomerySecret(privateKey.subarray(0, 32)) });
-  if (!bytes) return null;
-  const plaintext = InstallationContextPlaintextV1Schema.safeParse(JSON.parse(new TextDecoder().decode(bytes)));
-  return plaintext.success ? plaintext.data : null;
+  return bytes ? JSON.parse(new TextDecoder().decode(bytes)) : null;
 }
 
 /** A Home-admitted finite Setup leaf needs only its existing invocation codec. */
@@ -743,7 +812,8 @@ export function sealManagedControllerActionCodecV1(input: Readonly<{
  * plain Accounts are server-readable by contract.
  */
 function sealInstallationContext(input: Readonly<{
-  plaintext: z.infer<typeof InstallationContextPlaintextV1Schema>; installationId: string;
+  plaintext: z.infer<typeof InstallationContextPlaintextV1Schema> | z.infer<typeof ExternalActionInvocationTransportKeyV1Schema>;
+  installationId: string;
   installationPublicKey: Uint8Array; randomBytes(length: number): Uint8Array;
   machineId: string; accountEncryptionMode: 'plain' | 'e2ee' | undefined; executorKeyPin?: InstallationKeyPinV1 | null | undefined;
   unboundMessage?: string;
@@ -798,6 +868,7 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   credentials: z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema>;
   invocation?: ExternalActionRequesterInvocationV1;
+  transportMaterial?: ExternalActionInvocationMaterialV2;
   purpose: ExternalActionRequesterAccountContextPurposeV1;
   installationPublicKey: Uint8Array;
   /** The recipient Machine's key pin from content this Account opened. Required for rotated custody. */
@@ -844,8 +915,16 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
     ...(plaintext.credentials.rotatedContent
       ? { unboundMessage: "Restart the Machine's daemon, then retry." } : {}),
   });
+  const invocationTransportKey = input.transportMaterial ? (() => {
+    const binding = readInvocationTransportKeyBinding(authorization);
+    if (!binding || input.purpose.kind !== 'external_action') throw new Error('invocation_transport_scope_mismatch');
+    const key = ExternalActionInvocationTransportKeyV1Schema.parse({ v: 1, kind: 'external_action_invocation_key',
+      binding, transportKey: encodeBase64(input.transportMaterial.machineKey) });
+    return sealInstallationContext({ ...input, plaintext: key, installationId: binding.installationId,
+      machineId: binding.machineId, accountEncryptionMode: 'e2ee' });
+  })() : undefined;
   return wake ? { ...authorization, managedFiniteWake: { ...wake, requesterAccountContext: sealed } }
-    : { ...authorization, requesterAccountContext: sealed };
+    : { ...authorization, requesterAccountContext: sealed, ...(invocationTransportKey ? { invocationTransportKey } : {}) };
 }
 
 /** Authority is verified by ingress first; opening can only recover this exact root's private custody. */
@@ -858,13 +937,39 @@ type OpenRequesterAccountContextInput = Readonly<{
   installationPrivateKey: Uint8Array;
 }>;
 export function openExternalActionRequesterAccountContextV1(input: OpenRequesterAccountContextInput & Readonly<{ includeInvocation: true }>):
-  Readonly<{ credentials: z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema>; invocation?: ExternalActionRequesterInvocationV1 }> | null;
+  Readonly<{ credentials: z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema>; invocation?: ExternalActionRequesterInvocationV1;
+  }> | null;
 export function openExternalActionRequesterAccountContextV1(input: OpenRequesterAccountContextInput): z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema> | null;
 export function openExternalActionRequesterAccountContextV1(input: OpenRequesterAccountContextInput & Readonly<{ includeInvocation?: boolean }>) {
   const plaintext = openInstallationContext(input);
   if (!plaintext || !('credentials' in plaintext)) return null;
   return input.includeInvocation ? { credentials: plaintext.credentials,
-    ...(plaintext.invocation ? { invocation: plaintext.invocation } : {}) } : plaintext.credentials;
+    ...(plaintext.invocation ? { invocation: plaintext.invocation } : {}),
+  } : plaintext.credentials;
+}
+
+function readInvocationTransportKeyBinding(authorization: ExternalActionExecutionAuthorizationV1) {
+  const { binding } = authorization;
+  if (!('authentication' in binding) || binding.accountEncryptionMode !== 'e2ee'
+    || !binding.custodianAccountId || binding.accountId === binding.custodianAccountId) return null;
+  const { serverIdentityId, accountId, machineId, installationId, requestId, requestEnvelopeDigest } = binding;
+  return { serverIdentityId, accountId, machineId, installationId, requestId, requestEnvelopeDigest,
+    ...(binding.workflowActionOrigin ? { workflowRunId: binding.workflowActionOrigin.runId } : {}) };
+}
+
+/** Called by the daemon's reviewed-envelope reader after it verifies the exact signed root. */
+export function openExternalActionInvocationTransportKeyV1(input: Omit<OpenRequesterAccountContextInput, 'purpose' | 'authorization'> & Readonly<{
+  authorization: ExternalActionExecutionAuthorizationV1;
+}>): ExternalActionInvocationMaterialV2 | null {
+  const binding = readInvocationTransportKeyBinding(input.authorization);
+  const sealed = input.authorization.invocationTransportKey;
+  if (!binding || !sealed || sealed.installationId !== input.installationId || binding.installationId !== input.installationId
+    || binding.machineId !== input.machineId || binding.serverIdentityId !== input.serverIdentityId) return null;
+  try {
+    const opened = ExternalActionInvocationTransportKeyV1Schema.safeParse(openInstallationSealedValue(sealed, input.installationPrivateKey));
+    if (!opened.success || createCanonicalJsonSigningInput(opened.data.binding) !== createCanonicalJsonSigningInput(binding)) return null;
+    return { type: 'dataKey', machineKey: decodeBase64(opened.data.transportKey) };
+  } catch { return null; }
 }
 
 /** The collector can recover its exact Environment Artifact key, with no Account credentials. */

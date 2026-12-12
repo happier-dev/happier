@@ -5,9 +5,9 @@ import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/a
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DeploymentChildRpcV1Schema, readDeploymentChildRpcV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { invokeHostAdmittedSignedReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readReviewedDeploymentChildRoot } from '@/api/externalActionExecutionAuthorization';
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import type { StoredCredentials } from '@/persistence';
@@ -158,6 +158,18 @@ export function registerDaemonDeploymentChildRpcHandler(registrar: RpcHandlerReg
                 acquirePluginRuntimeRegistryLease: host.acquirePluginRuntimeRegistryLease, assertInstalledCurrent,
                 ...(host.signal ? { signal: host.signal } : {}) }) });
         const previewDomain = job.kind === 'prepare' && job.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 ? job.previewDomain : undefined;
+        if (ingress.homeVerifiedDeploymentChild) {
+            if (!sameStrictJsonValue(ingress.homeVerifiedDeploymentChild, job)) {
+                return deploymentAuthorizationFailure('child_root_derivation_refused');
+            }
+            const childContext = previewDomain ? { ...context, invocationServices: { deploymentPreviewDomain: previewDomain } } : context;
+            const reviewedChild = packet.externalActionExecution.reviewedChild;
+            return reviewedChild ? invokeHostAdmittedSignedReviewedChildV1({
+                context: childContext, receivingAdmission: admission,
+                child: { ...reviewedChild, input: projectNativeJsonValueForTransport(job.input) },
+                execute: (_input, issued) => deps.deploymentChild(job, issued, ingress.homeVerifiedDeploymentChild),
+            }) : deps.deploymentChild(job, childContext, ingress.homeVerifiedDeploymentChild);
+        }
         if (authority.binding.actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 && job.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1) {
             const parent = await readReviewedDeploymentChildRoot({ authorization: requesterRuntime.accountAuthorization,
                 envelope: ingress.originalActionEnvelope, actionId: job.actionId, machineId: host.machineId,

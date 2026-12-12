@@ -1,3 +1,4 @@
+import { readExternalActionRequesterPolicy } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { randomUUID } from 'node:crypto';
 import { logger } from '@/ui/logger';
 import { StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, isUnansweredSessionSecretTargetFailureV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -463,7 +464,7 @@ export function createCliActionExecutorHarness(
       ...(accountSettings ? { managedMachineCreationEnabled: accountSettings.managedMachineCreationEnabled } : {}),
       ...(params.serverId ? { serverId: params.serverId } : {}),
       ...(params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}),
-      ...(params.actionsSettingsProvider
+      ...(params.actionsSettingsProvider && !readExternalActionRequesterPolicy(actionId, context)
         ? { actionsSettings: actionId && context && hasAcceptedReservationPolicy(actionId, context)
           // Retain accepted invitation restrictions. The executor binds the
           // current opened Artifact separately at this new Action admission.

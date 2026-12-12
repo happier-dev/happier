@@ -5003,7 +5003,7 @@ export class ApiMachineClient {
             operationId: input.operationId, accountServerId: serverId, sourceMachineId: source.machineId,
             sourceRootPath: input.sourceWorkspace.rootPath, originalActionEnvelope: envelope.data,
             sourceContext: { ...projectWorkspaceSyncPhysicalContextFromActionContext(context), machineAdmission: source } });
-        const requesterResolveEncryption = !preparation && envelope.data.v === 2
+        const requesterResolveEncryption = !preparation && envelope.data.v === 2 && !authorization.invocationTransportKey
             && authorization.binding.accountId !== authorization.binding.custodianAccountId
             && authorization.binding.target.kind === 'machine'
             ? readRequesterAccountActionTransportContext(authorization)?.resolveEncryption

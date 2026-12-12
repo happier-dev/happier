@@ -49,7 +49,9 @@ import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/o
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { CallerInputConstraintsV1Schema } from '@happier-dev/protocol/auth/callerInputConstraintsV1';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
-import { openExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { isExternalActionInvocationTransportFrameV2, openExternalActionRequestV2, usesRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { computeExternalActionSocketRpcRequestDigestV1, isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { isHandoffFiniteExportServerOrigin, isSocketRpcLocalServicesPreviewAdmissionServerOriginAuthorizationContext } from '@happier-dev/protocol/socketRpc';
@@ -66,12 +68,12 @@ import { doesWorkspaceSyncSourceRootMatchRouting, doesWorkspaceSyncSourceWriterT
     doesWorkspaceSyncTargetPrepareMatchAdmittedAction, markTrustedMachineRpcStruct } from '@/api/machine/machineRpcAuthorization';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
-import { resolveExternalActionRootInvocationAuthority, isReviewedMachineRpcChild } from '@/api/externalActionExecutionAuthorization';
+import { resolveExternalActionRootInvocationAuthority, isReviewedMachineRpcChild, readReviewedExternalActionInput, requiresDeploymentChildSourceProof } from '@/api/externalActionExecutionAuthorization';
 import { doesWorkspaceSyncCopyRetirementRootMatchV1, WorkspaceSyncCommittedCopyTargetV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
 import { openRetainedCheckoutTeardownV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { deploymentOperationForRootActionV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentReferenceServiceListEnvironmentIdV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
-import { readDeploymentChildRpcV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
+import { readDeploymentChildRpcV1, doesDeploymentChildInputMatchRootV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import { projectDeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
 import { readDeploymentArchiveRpcEffectV1 } from '@happier-dev/protocol/deployments/deploymentArchiveRpcV1';
 import { invokeHostAdmittedSignedReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
@@ -1177,9 +1179,9 @@ export class RpcHandlerManager {
                 // Machine below, so it refuses rather than skipping the comparison.
                 const authorization = parsedInputAuthorization.data;
                 const binding = authorization.binding;
-                const source = workspaceSyncSourceWriterTargetRouting?.success
+                const sourcePacket = workspaceSyncSourceWriterTargetRouting?.success
                     ? workspaceSyncSourceWriterTargetRouting.data.source : undefined;
-                const retainedEnvelope = source?.originalActionEnvelope ?? (originalActionEnvelope?.success ? originalActionEnvelope.data : undefined);
+                const retainedEnvelope = sourcePacket?.originalActionEnvelope ?? (originalActionEnvelope?.success ? originalActionEnvelope.data : undefined);
                 const parsedEnvelope = ExternalActionRequestEnvelopeSchema.safeParse(retainedEnvelope ?? { v: 1,
                     requestId: binding.requestId, target: binding.target, input: decryptedParams });
                 if (!parsedEnvelope.success) {
@@ -1187,7 +1189,12 @@ export class RpcHandlerManager {
                 }
                 const envelope = parsedEnvelope.data;
                 let originalInput: unknown = envelope.v === 1 ? envelope.input : undefined;
-                if (envelope.v === 2) {
+                if (envelope.v === 2 && authorization.invocationTransportKey) {
+                    if (source !== 'authenticated_home_socket' || this.scopePrefix !== binding.machineId || !machineAdmission?.success
+                        || machineAdmission.data.installationId !== binding.installationId) return await deny('project_envelope');
+                    const admitted = retainVerifiedExternalActionRequester({ authorization, isCurrent: async () => !controller.signal.aborted });
+                    originalInput = await readReviewedExternalActionInput({ authorization: admitted, envelope, signal: controller.signal });
+                } else if (envelope.v === 2) {
                     const encryption = await this.resolveExternalActionEncryption?.(controller.signal, authorization).catch(() => null);
                     if (encryption?.serverIdentityId === binding.serverIdentityId) {
                         originalInput = openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, material: encryption.material, binding: {
@@ -1202,11 +1209,11 @@ export class RpcHandlerManager {
                 const opened = OpenProjectInputV1Schema.safeParse(originalInput);
                 const targetPrepare = targetMethod === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE
                     ? WorkspaceSyncTargetBootstrapPrepareV1Schema.safeParse(decryptedParams) : undefined;
-                const body = source ? undefined : OpenProjectInputV1Schema.safeParse(decryptedParams);
+                const body = sourcePacket ? undefined : OpenProjectInputV1Schema.safeParse(decryptedParams);
                 const matches = isExternalActionAuthorizationBoundToEnvelope(binding,
                     { actionId: 'projects.open', machineId: this.scopePrefix, envelope }) && opened.success
-                    && (source && workspaceSyncSourceWriterTargetRouting?.success
-                        ? doesWorkspaceSyncProjectSourceRequestMatchRouting(opened.data, authorization, source)
+                    && (sourcePacket && workspaceSyncSourceWriterTargetRouting?.success
+                        ? doesWorkspaceSyncProjectSourceRequestMatchRouting(opened.data, authorization, sourcePacket)
                             && opened.data.materialization.kind === 'sync'
                             && opened.data.materialization.targetPath === workspaceSyncSourceWriterTargetRouting.data.target.targetRootPath
                             // The SOURCE writer names the definition; D's signed Open names the choice.
@@ -1337,6 +1344,7 @@ export class RpcHandlerManager {
                 requesterInvocation = prepared.invocation;
             }
 
+            let homeVerifiedDeploymentChild: RpcHandlerContext['homeVerifiedDeploymentChild'];
             if (serviceMoveChild && childFamily !== null && childFamily !== 'service_move') {
                 if (!callerInputAuthorization || !originalActionEnvelope?.success || !workspaceSyncSourceExecution?.success) {
                     return await deny('caller_input_authorization');
@@ -1347,7 +1355,35 @@ export class RpcHandlerManager {
                     return await deny('caller_input_authorization');
                 }
                 const execution = workspaceSyncSourceExecution.data.externalActionExecution;
-                if (!await isReviewedMachineRpcChild(childFamily, { authorization: callerInputAuthorization,
+                const requester = readRequesterAccountActionContext(callerInputAuthorization);
+                const currentness = requester?.accountEncryptionCurrentness;
+                if (deploymentChild && requester && currentness && requiresDeploymentChildSourceProof({
+                    binding: callerInputAuthorization.binding, child: deploymentChild,
+                }) && usesRecipientSealedExternalActionTransportV2({ foreignCustodian: true, writePolicy: admitAccountWritePolicy({
+                    mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null,
+                }) })) {
+                    // Home verified the source's inner request id and signature. The
+                    // receiving socket uses a separate relay id for cancellation.
+                    if (source !== 'authenticated_home_socket' || !await requester.isCurrent()
+                        || originalActionEnvelope.data.v !== 2 || !isExternalActionInvocationTransportFrameV2(originalActionEnvelope.data.payload.c)
+                        || execution.authorization.invocationTransportKey || callerInputAuthorization.invocationTransportKey
+                        || !isExternalActionAuthorizationBoundToEnvelope(callerInputAuthorization.binding, {
+                            actionId: callerInputAuthorization.binding.actionId, machineId: callerInputAuthorization.binding.machineId,
+                            envelope: originalActionEnvelope.data,
+                        })) return await deny('caller_input_authorization');
+                    const binding = callerInputAuthorization.binding;
+                    if (binding.actionId === 'deployments.environments.create' && deploymentChild.actionId === 'deployments.deploy') {
+                        const derived = execution.reviewedChild ? doesDeploymentChildInputMatchRootV1({
+                            rootActionId: binding.actionId, rootInput: undefined, child: deploymentChild, rootBinding: binding,
+                            rootReviewedChildPlan: binding.deploymentReviewedChildPlan, rootPreparationAdmission: binding.deploymentPreparationAdmission,
+                            reviewedChild: execution.reviewedChild,
+                        }) : (deploymentChild.kind === 'prepare' || deploymentChild.kind === 'review')
+                            && deploymentChild.input.serverId === binding.serverIdentityId
+                            && deploymentChild.input.requestKey === binding.requestId;
+                        if (!derived) return await deny('caller_input_authorization');
+                    }
+                    homeVerifiedDeploymentChild = deploymentChild;
+                } else if (!await isReviewedMachineRpcChild(childFamily, { authorization: callerInputAuthorization,
                     envelope: originalActionEnvelope.data, signal: controller.signal,
                     actionId: childFamily === 'deployment' && deploymentChild ? deploymentChild.actionId : execution.effectActionId,
                     machineId: this.scopePrefix, params: decryptedParams, method: targetMethod,
@@ -1444,6 +1480,7 @@ export class RpcHandlerManager {
                 ...(sessionActionOrigin?.success ? { sessionActionOrigin: sessionActionOrigin.data } : {}),
                 ...(workspaceSyncSourceRouting?.success ? { workspaceSyncSourceRouting: workspaceSyncSourceRouting.data } : {}),
                 ...(workspaceSyncSourceExecution?.success ? { workspaceSyncSourceExecution: workspaceSyncSourceExecution.data } : {}),
+                ...(homeVerifiedDeploymentChild ? { homeVerifiedDeploymentChild } : {}),
                 ...(originalActionEnvelope?.success && (serviceMoveChild || machineInputAuthorizationMatchesRequest)
                     ? { originalActionEnvelope: originalActionEnvelope.data } : {}),
                 ...(admittedTargetRouting ? { workspaceSyncTargetRouting: admittedTargetRouting } : {}),

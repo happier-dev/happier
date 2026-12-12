@@ -1,14 +1,23 @@
 import { expect, it, vi } from 'vitest';
-import axios from 'axios';
+import axios, { AxiosHeaders } from 'axios';
+import { resolveAdmittedRequesterAccountReadRuntime } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { registerDaemonDeploymentChildRpcHandler } from '@/deployments/daemonDeploymentChildRpc';
 import { createDeploymentChildRequesterHarness } from '@/testkit/backends/deploymentChildRequesterHarness';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { RpcHandlerManager } from './RpcHandlerManager';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import {
+  ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+} from '@happier-dev/protocol/actions/externalActionApi';
 import { DeploymentChildRpcV1Schema } from '@happier-dev/protocol';
-import { createDeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  createDeploymentChildExecutionProofV1, decodeDeploymentChildExecutionV1, signExternalActionMachineRpcRequestV1,
+  verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionAutomationHttpPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
@@ -53,7 +62,7 @@ it.each([
         return { selectedDeploymentId: DeploymentChildRpcV1Schema.parse(input).kind === 'member' ? 'retained' : null,
           authority: context?.callerAuthority };
       });
-      const request = { method: h.packet.method, requestId: h.packet.requestId, params: h.packet.params,
+      const request = { method: h.packet.method, requestId: 'rpc_independent_home_relay_id', params: h.packet.params,
         originalActionEnvelope: h.envelope, workspaceSyncSourceExecution: h.packet,
         callerInputAuthorization: h.sealed, callerAuthority: authority,
         machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'receiver-owner', machineId: 'receiver',
@@ -72,6 +81,119 @@ it.each([
       expect(activations).toBe(1);
     } finally { await channel.close(); vi.restoreAllMocks(); }
   });
+
+it('runs a switched foreign Environment Create Deploy child from the exact Home-verified installation', async () => {
+  const channel = await createRequesterCurrentnessSocketHarness();
+  try {
+    const input = { serverId: 'srv_archive_home', environmentId: 'environment', targetLinkId: 'link',
+      expectedRevision: 1, expectedTargetLinkRevision: 1, requestKey: 'deploy-call',
+      contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1 };
+    const h = await createDeploymentChildRequesterHarness({ encryptionMode: 'e2ee', switchedRoot: true,
+      rootActionId: 'deployments.environments.create',
+      rootInput: { serverId: input.serverId, projectSourceId: 'source', requestKey: 'allocate-environment',
+        name: 'Catalog app', protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+        definition: { from: 'catalogApp', templateRef: { sourceId: 'catalog', itemId: 'app', version: '1',
+          ref: { kind: 'content', digest: `sha256:${'c'.repeat(64)}` } } } },
+      reviewedChild: { actionId: 'deployments.deploy', role: 'template.deploy', input },
+      job: DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'build', actionId: 'deployments.deploy', machineId: 'receiver',
+        installationId: 'receiver-installation', deploymentId: 'deployment', actionOperationId: 'operation', input }) });
+    const requesterReads = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (String(url).endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
+      if (String(url).endsWith('/v2/account/settings')) return { status: 200, data: { content: h.settingsContent, version: 1 } };
+      if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: h.currentness };
+      throw new Error('Unexpected requester HTTP read');
+    });
+    const receiptRequests: Parameters<typeof axios.request>[0][] = [];
+    vi.spyOn(axios, 'request').mockImplementation(async request => {
+      receiptRequests.push(request);
+      return { status: 404, data: {} };
+    });
+    let current = true;
+    const signedFields = (packet: typeof h.packet) => ({
+      authorizationToken: packet.externalActionExecution.authorization.token,
+      requesterAccountContext: packet.externalActionExecution.authorization.requesterAccountContext,
+      target: packet.externalActionExecution.target,
+      effectActionId: packet.externalActionExecution.effectActionId,
+      installationId: packet.externalActionExecution.installationId,
+      deploymentChildRouting: packet.externalActionExecution.deploymentChildRouting,
+      reviewedChild: packet.externalActionExecution.reviewedChild,
+      event: SOCKET_RPC_EVENTS.CALL, method: packet.method, requestId: packet.requestId, params: packet.params,
+    } as const);
+    // The test transport substitutes Home's database lookup, with the real
+    // installation signature and exact request-digest verification at ingress.
+    const rpc = new RpcHandlerManager({ scopePrefix: 'receiver', localMachineId: 'receiver',
+      ...h.receiverEncryption, logger: () => {},
+      authorizeRequest: async ({ workspaceSyncSourceExecution }) => {
+        const packet = workspaceSyncSourceExecution as typeof h.packet | undefined;
+        return current && packet && computeExternalActionRequestEnvelopeDigestV1(packet.originalActionEnvelope) === h.root.binding.requestEnvelopeDigest
+          && verifyExternalActionMachineRpcRequestV1({ ...signedFields(packet), publicKey: h.controller.publicKey,
+            signature: packet.externalActionExecution.machineSignature })
+          ? { ok: true } : { ok: false, error: 'forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN };
+      },
+      prepareRequesterAccountContext: () => h.prepare(),
+    });
+    registerDaemonDeploymentChildRpcHandler(rpc, {
+      machineId: h.job.machineId,
+      resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
+      resolveRequesterRuntime: ingress => resolveAdmittedRequesterAccountReadRuntime({ ingress,
+        machineId: h.job.machineId, serverId: h.profileId, installationId: h.installed.installationId,
+        isInstalledCurrent: () => current }),
+      resolveInstalledRuntime: async () => ({ serverId: h.profileId, machineId: h.job.machineId,
+        accountId: 'receiver-owner', credentials: h.ann, serverHttpBaseUrl: h.serverHttpBaseUrl,
+        isCurrent: async () => current }),
+      acquirePluginRuntimeRegistryLease: async () => { throw new Error('A missing receipt cannot start native work'); },
+    });
+    const request = { method: h.packet.method, requestId: 'rpc_independent_home_relay_id', params: h.packet.params,
+      originalActionEnvelope: h.envelope, workspaceSyncSourceExecution: h.packet,
+      callerInputAuthorization: h.sealed, callerAuthority: 'present_user' as const,
+      machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'receiver-owner', machineId: 'receiver',
+        installationId: 'receiver-installation', role: 'use' as const, encryptionMode: 'e2ee' as const } };
+    const run = async (value: typeof request) => {
+      const result = await rpc.handleRequest(value, undefined, 'authenticated_home_socket');
+      return typeof result === 'string' ? socketRpcCodec.decodeResult(h.receiverContent,
+        { ok: true, result }, '71'.repeat(16)) : result;
+    };
+    // The real Deploy handler reaches its exact signed receipt read. The
+    // simulated Home has no receipt, so no native effect may start.
+    const result = await run(request);
+    expect(requesterReads.mock.calls.some(([url]) => String(url).endsWith('/v2/account/settings'))).toBe(false);
+    expect(receiptRequests.map(request => request.url)).toEqual([
+      `${h.serverHttpBaseUrl}/v1/deployments/receipts/deployment?serverId=${input.serverId}&environmentId=${input.environmentId}`,
+      `${h.serverHttpBaseUrl}/v1/deployments/environments/${input.environmentId}?serverId=${input.serverId}`,
+    ]);
+    for (const request of receiptRequests) {
+      const address = new URL(request.url!);
+      const headers = new AxiosHeaders(Object.fromEntries(Object.entries(request.headers ?? {})));
+      const packed = headers.get(EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER);
+      const signature = headers.get(EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER);
+      if (typeof packed !== 'string' || typeof signature !== 'string') throw new Error('Missing signed Deploy read');
+      const proof = decodeDeploymentChildExecutionV1(packed, h.root.token);
+      if (!proof) throw new Error('Invalid signed Deploy read');
+      expect(proof).toEqual(createDeploymentChildExecutionProofV1(h.packet));
+      expect(proof.externalActionExecution.authorization).not.toHaveProperty('invocationTransportKey');
+      expect(verifyExternalActionMachineRequestV1({ authorizationToken: h.root.token,
+        effectActionId: h.job.actionId, target: h.root.binding.target, installationId: h.installed.installationId,
+        requestId: h.root.binding.requestId, deploymentChildExecution: proof, method: 'GET',
+        path: address.pathname + address.search, publicKey: h.receiver.publicKey, signature })).toBe(true);
+    }
+    expect(result).toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+    const changed = await socketRpcCodec.encodeParams(h.receiverContent, { ...h.job, actionOperationId: 'other' },
+      { method: h.packet.method, callId: '71'.repeat(16) });
+    const alteredParams = StrictJsonValueSchema.parse(changed);
+    for (const invalid of [
+      { ...request, workspaceSyncSourceExecution: { ...h.packet, externalActionExecution: { ...h.packet.externalActionExecution,
+        machineSignature: signExternalActionMachineRpcRequestV1({ ...signedFields(h.packet), privateKey: h.receiver.secretKey }) } } },
+      { ...request, params: alteredParams, workspaceSyncSourceExecution: { ...h.packet, params: alteredParams } },
+      { ...request, machineAdmission: { ...request.machineAdmission, actorAccountId: 'other-person' } },
+      { ...request, machineAdmission: { ...request.machineAdmission, installationId: 'retired' } },
+      { ...request, originalActionEnvelope: { ...h.envelope, requestId: 'other-root' },
+        workspaceSyncSourceExecution: { ...h.packet, originalActionEnvelope: { ...h.envelope, requestId: 'other-root' } } },
+    ]) expect(await run(invalid)).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+    current = false;
+    expect(await run(request)).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+    expect(receiptRequests).toHaveLength(2);
+  } finally { await channel.close(); vi.restoreAllMocks(); }
+});
 
 it('preserves signed Workflow Role writes without admitting report-copy configuration transport', async () => {
   const rpc = new RpcHandlerManager({ scopePrefix: 'lead', localMachineId: 'run-machine', encryptionMode: 'plain', logger: () => {},
@@ -398,7 +520,7 @@ it.each(['plain', 'e2ee'] as const)(
         effects += 1;
         return { selectedDeploymentId: DeploymentChildRpcV1Schema.parse(input).kind === 'member' ? 'predecessor' : null };
       });
-      const request = { method: h.packet.method, requestId: h.packet.requestId, params: h.packet.params,
+      const request = { method: h.packet.method, requestId: 'rpc_independent_home_relay_id', params: h.packet.params,
         originalActionEnvelope: h.envelope, workspaceSyncSourceExecution: h.packet,
         callerInputAuthorization: h.sealed, callerAuthority: 'account_automation' as const,
         machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'receiver-owner', machineId: 'receiver',

@@ -181,7 +181,7 @@ describe('admitted requester Action projection', () => {
     let prepared: Awaited<ReturnType<typeof prepareRequesterSessionBootstrap>> | undefined;
     try {
       prepared = await prepareRequesterSessionBootstrap(input);
-      expect(prepared?.admitted.accountSettingsContext.settingsVersion).toBe(7);
+      expect(prepared?.admitted.accountSettingsContext!.settingsVersion).toBe(7);
       expect(reads).toEqual([]);
     } finally {
       await prepared?.cleanupOnFailure();
@@ -398,7 +398,7 @@ describe('admitted requester Action projection', () => {
     } finally {
       releaseProfile();
       const admitted = await pending;
-      try { expect(admitted?.accountSettingsContext.settingsVersion).toBe(2); }
+      try { expect(admitted?.accountSettingsContext!.settingsVersion).toBe(2); }
       finally { await admitted?.dispose(); }
     }
     settingsReads = 0;
@@ -925,8 +925,8 @@ describe('admitted requester Action projection', () => {
       expect(phases).not.toContain('requester_origin_unavailable');
       expect(Boolean(prepared)).toBe(true);
       const custody = requesterAccountOwner.readRequesterAccountActionContext(prepared?.authorization);
-      expect(custody?.accountSettingsContext.source).toBe('network');
-      expect(custody?.accountSettingsContext.settings.experiments).toBe(true);
+      expect(custody?.accountSettingsContext!.source).toBe('network');
+      expect(custody?.accountSettingsContext!.settings.experiments).toBe(true);
       expect(prepared?.authorization.requesterAccountProjection?.accountEncryptionMode).toBe('e2ee');
       expect(await custody?.isCurrent()).toBe(true);
       const result = await executeExternalAction({ actionId: binding.actionId, envelope,
@@ -1705,7 +1705,7 @@ describe('admitted requester Action projection', () => {
     const admitted = requesterAccountOwner.readRequesterAccountActionContext(prepared?.authorization);
     if (!admitted) throw new Error('Missing real private custody');
     try {
-      expect(prepared?.actionsSettings).toEqual(admitted.accountSettingsContext.settings.actionsSettingsV1);
+      expect(prepared?.actionsSettings).toEqual(admitted.accountSettingsContext!.settings.actionsSettingsV1);
       expect(prepared?.actionsSettings).toMatchObject(actionsSettingsV1);
       expect(reads.mock.calls.filter(([url]) => String(url).endsWith('/v1/account/profile'))).toHaveLength(0);
       // One admission decision opens this operation's custody. Constructing
@@ -1930,7 +1930,7 @@ describe('admitted requester Action projection', () => {
     try {
       const admitted = requesterAccountOwner.readRequesterAccountActionContext(prepared?.authorization);
       expect(admitted?.credentials.token).toBe('requester-bob');
-      expect(admitted?.accountSettingsContext.settings.workDepthLimit).toBe(3);
+      expect(admitted?.accountSettingsContext!.settings.workDepthLimit).toBe(3);
       const receivingEncryption = await prepared?.resolveEncryption?.();
       expect(receivingEncryption && openExternalActionRequestV2({ envelope, binding, material: receivingEncryption.material,
         projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })).toMatchObject({ input: spawn });
@@ -2518,7 +2518,7 @@ describe('admitted requester Action projection', () => {
     try {
       expect(context?.authorization.requesterAccountProjection?.accountId).toBe('bob');
       expect(reads.mock.calls.filter(([url]) => String(url).endsWith('/v1/account/encryption/currentness'))).toHaveLength(1);
-      expect(context?.accountSettingsContext.source).toBe('network');
+      expect(context?.accountSettingsContext!.source).toBe('network');
       if (!context?.authorization.requesterAccountProjection) throw new Error('Missing admitted requester projection');
       const readContext = Reflect.get(requesterAccountOwner, 'readRequesterAccountActionContext');
       expect(typeof readContext).toBe('function');
@@ -3024,9 +3024,9 @@ describe('admitted requester Action projection', () => {
     expect(cold).not.toBeNull();
     try {
       expect(reads.filter(p => p === '/v2/account/settings')).toHaveLength(1);
-      expect(cold!.accountSettingsContext.source).toBe('network');
-      expect(cold!.accountSettingsContext.settingsVersion).toBe(4);
-      expect(cold!.accountSettingsContext.settings.actionsSettingsV1?.actions['projects.execution.output.read']?.enabled).toBe(false);
+      expect(cold!.accountSettingsContext!.source).toBe('network');
+      expect(cold!.accountSettingsContext!.settingsVersion).toBe(4);
+      expect(cold!.accountSettingsContext!.settings.actionsSettingsV1?.actions['projects.execution.output.read']?.enabled).toBe(false);
     } finally {
       await cold?.dispose();
     }
@@ -3043,9 +3043,9 @@ describe('admitted requester Action projection', () => {
     expect(warm).not.toBeNull();
     try {
       expect(reads).toEqual(['/v1/account/profile', '/v1/account/encryption/currentness']);
-      expect(warm!.accountSettingsContext.source).toBe('network');
-      expect(warm!.accountSettingsContext.settingsVersion).toBe(4);
-      expect(warm!.accountSettingsContext.settings.actionsSettingsV1?.actions['projects.execution.output.read']?.enabled).toBe(false);
+      expect(warm!.accountSettingsContext!.source).toBe('network');
+      expect(warm!.accountSettingsContext!.settingsVersion).toBe(4);
+      expect(warm!.accountSettingsContext!.settings.actionsSettingsV1?.actions['projects.execution.output.read']?.enabled).toBe(false);
     } finally {
       await warm?.dispose();
     }
@@ -3064,9 +3064,9 @@ describe('admitted requester Action projection', () => {
     expect(refreshed).not.toBeNull();
     try {
       expect(reads.filter(p => p === '/v2/account/settings')).toHaveLength(1);
-      expect(refreshed!.accountSettingsContext.source).toBe('network');
-      expect(refreshed!.accountSettingsContext.settingsVersion).toBe(5);
-      expect(refreshed!.accountSettingsContext.settings.actionsSettingsV1?.actions['projects.execution.output.read']?.enabled).toBe(true);
+      expect(refreshed!.accountSettingsContext!.source).toBe('network');
+      expect(refreshed!.accountSettingsContext!.settingsVersion).toBe(5);
+      expect(refreshed!.accountSettingsContext!.settings.actionsSettingsV1?.actions['projects.execution.output.read']?.enabled).toBe(true);
     } finally {
       await refreshed?.dispose();
     }
@@ -3116,7 +3116,7 @@ describe('admitted requester Action projection', () => {
     releaseCurrentness();
     const admitted = await pending;
     try {
-      expect(admitted?.accountSettingsContext.settingsVersion).toBe(5);
+      expect(admitted?.accountSettingsContext!.settingsVersion).toBe(5);
       expect(settingsCalls).toBe(2);
     } finally {
       await admitted?.dispose();

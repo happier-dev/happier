@@ -283,7 +283,8 @@ resolveServerFeaturesSnapshot?: () =>
         // The private opener already admitted this exact invocation at Home.
         // Keep its local custody live; Home admits the next invocation.
         if (!await trace('daemon.requester_currentness', () => (requesterAccountContext.isCustodyCurrent ?? requesterAccountContext.isCurrent)())
-          || !await trace('daemon.requester_settings', () => requesterAccountContext.refreshAccountSettings(context?.signal ?? replay?.signal))) {
+          || requesterAccountContext.accountSettingsContext !== null
+          && !await trace('daemon.requester_settings', () => requesterAccountContext.refreshAccountSettings(context?.signal ?? replay?.signal))) {
           const code = (context?.signal ?? replay?.signal)?.aborted ? 'cancelled' : 'not_authenticated';
           return { ok: false, errorCode: code, error: code };
         }

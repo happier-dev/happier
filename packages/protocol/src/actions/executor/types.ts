@@ -1333,6 +1333,8 @@ export type ActionExecutorContext = Readonly<{
    * Live action settings for this invocation. Passing the concrete settings lets
    * execute-time availability report the same disabled reason as spec discovery.
    */
+  /** Local projection of the requester's policy from an admitted installation box. */
+  externalRequesterPolicy?: Readonly<{ actionId: ActionId; requestId: string; approvalRequired: boolean }>;
   actionsSettings?: ActionsSettingsV1 | null;
   /** Host-bound reference from the invoking Session/Run/step; resolved once at Action admission. */
   approvalProfileId?: string | null;

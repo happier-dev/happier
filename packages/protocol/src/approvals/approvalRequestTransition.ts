@@ -6,7 +6,7 @@ import { getActionSpec } from '../actions/actionSpecs.js';
 import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
 import { readPluginInstallApprovalPendingReview } from '../actions/actionApprovalPresentation.js';
 import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
-import { ApprovalRequestUpdateSchema, ApprovalRequestV2Schema, isHistoricalPublishApprovalRequestV2, isUnansweredSessionSecretTargetFailureV1, type ApprovalRequest, type ApprovalRequestV2, type CurrentApprovalRequest, type StoredApprovalRequestV2 } from './approvalRequestV1.js';
+import { ApprovalRequestUpdateSchema, ApprovalRequestV2Schema, isHistoricalPublishApprovalRequestV2, isUnansweredSessionSecretTargetFailureV1, settleApprovalExecutionOriginReplayInputsV1, type ApprovalRequest, type ApprovalRequestV2, type CurrentApprovalRequest, type StoredApprovalRequestV2 } from './approvalRequestV1.js';
 import { RPC_ERROR_CODES } from '../rpc/errors.js';
 import { isMachineRequestReachabilityFailureV1 } from '../machines/machineReachabilityV1.js';
 import type { SessionInputAdmissionResultV1 } from '../sessions/messages/sessionInputAdmission.js';
@@ -127,7 +127,7 @@ export function settleApprovalRequestReplayInputs(request: ApprovalRequest, exec
   const settledReceiptV1 = projectApprovalReceiptFacts(request, execution);
   const requestInputDigest = request.requestInputDigest
     ?? computeActionInputApprovalDigestV1(request.actionId, request.actionArgs);
-  const { originalActionEnvelope: _envelope, ...executionOriginV1 } = request.executionOriginV1;
+  const executionOriginV1 = settleApprovalExecutionOriginReplayInputsV1(request.executionOriginV1);
   const automaticChecks = request.automaticChecks;
   const humanDecision = automaticChecks?.humanDecision;
   return { ...settled, requestInputDigest, executionOriginV1,

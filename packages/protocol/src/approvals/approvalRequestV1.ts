@@ -396,6 +396,13 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
   }
   if (authorization) {
     const binding = authorization.binding;
+    if (authorization.invocationTransportKey && (value.originalActionEnvelope?.v !== 2
+      || authorization.invocationTransportKey.installationId !== binding.installationId
+      || authorization.requesterAccountContext || !('authentication' in binding)
+      || binding.accountEncryptionMode !== 'e2ee' || binding.accountId === binding.custodianAccountId)) {
+      ctx.addIssue({ code: 'custom', path: ['externalActionExecutionAuthorization', 'invocationTransportKey'],
+        message: 'Invocation transport custody requires the exact encrypted root without requester credentials' });
+    }
     // A Workflow leaf has its own correlation ID while retaining the exact
     // Home-admitted Run root. The active Run/invocation reader owns admission.
     const retainedWorkflowRoot = value.caller.kind === 'workflowRun'
@@ -498,6 +505,14 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
   }
 })));
 export type ApprovalExecutionOriginV1 = z.infer<typeof ApprovalExecutionOriginV1Schema>;
+
+/** Retire exact replay inputs when the approval becomes a receipt. */
+export function settleApprovalExecutionOriginReplayInputsV1(origin: ApprovalExecutionOriginV1): ApprovalExecutionOriginV1 {
+  const { originalActionEnvelope: _envelope, externalActionExecutionAuthorization, ...receipt } = origin;
+  if (!externalActionExecutionAuthorization) return receipt;
+  const { invocationTransportKey: _key, ...authorization } = externalActionExecutionAuthorization;
+  return { ...receipt, externalActionExecutionAuthorization: authorization };
+}
 
 export function buildApprovalRequesterConfirmationV1(params: Readonly<{
   context: ActionExecutorContext; actionId: ActionId; input: unknown;

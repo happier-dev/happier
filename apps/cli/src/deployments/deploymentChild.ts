@@ -4,11 +4,12 @@ import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/action
 import { deploymentAuthorizationFailure } from './deploymentAuthorizationFailure';
 import { isDeepStrictEqual } from 'node:util';
 import { DeploymentChildRpcV1Schema } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
-import { DeploymentReceiptGetResultV1Schema, DeploymentReceiptResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentDeployIntentInputV1Schema, DeploymentReceiptGetResultV1Schema, DeploymentReceiptResultV1Schema,
+    hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentChildRpcV1, ActionExecutorContext, ActionExecutorDeps, DeploymentPromoteInputV1 } from '@happier-dev/protocol';
 import { createActionExecuteFailureError, ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DEPLOYMENT_TEARDOWN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
 import { DeploymentOwnServerContentV1Schema, type DeploymentContentV1 } from '@happier-dev/deployments/contracts/v1';
@@ -75,11 +76,13 @@ export function createDaemonDeploymentChildExecutor(host: OwnServerDeploymentTar
         }
         return opened.content;
     }
-    return async function deploymentChild(raw: DeploymentChildRpcV1, context: ActionExecutorContext) {
+    return async function deploymentChild(raw: DeploymentChildRpcV1, context: ActionExecutorContext,
+        homeVerifiedChild?: DeploymentChildRpcV1) {
         try {
             const parsed = DeploymentChildRpcV1Schema.safeParse(raw);
             if (!parsed.success) return failure('invalid_parameters');
             const job = parsed.data;
+            if (homeVerifiedChild && !sameStrictJsonValue(homeVerifiedChild, job)) return deploymentAuthorizationFailure('child_root_derivation_refused');
             if (job.input.serverId !== host.serverId || job.machineId !== host.machineId) return failure('target_mismatch');
             await assertCurrent(context);
             if (job.kind === 'snapshot') return ports.snapshot ? await ports.snapshot(job, context) : failure('unsupported_action');
@@ -94,14 +97,20 @@ export function createDaemonDeploymentChildExecutor(host: OwnServerDeploymentTar
             const templateRoot = authorization?.binding.actionId === 'deployments.templates.instantiate';
             const createRoot = authorization?.binding.actionId === 'deployments.environments.create'
                 && readHostReviewedChildOperationV1(context, job.actionId, job.input)?.parent.actionId === 'deployments.environments.create';
-            if (templateRoot && !await isReviewedDeploymentChild({ authorization,
+            if (templateRoot && !homeVerifiedChild && !await isReviewedDeploymentChild({ authorization,
                 envelope: context.originalActionEnvelope, actionId: job.actionId, machineId: job.machineId, params: job,
                 ...(context.signal ? { signal: context.signal } : {}) })) return context.signal?.aborted ? failure('cancelled') : deploymentAuthorizationFailure('child_root_not_reviewed');
-            const root = job.actionId === 'deployments.deploy' && authorization && !templateRoot && !createRoot
-                ? await readReviewedDeploymentDeployInput({ authorization, envelope: context.originalActionEnvelope,
-                    ...(context.signal ? { signal: context.signal } : {}) }) : undefined;
-            if (job.actionId === 'deployments.deploy' && authorization && !templateRoot && !createRoot && !root) return context.signal?.aborted ? failure('cancelled') : deploymentAuthorizationFailure('child_root_not_reviewed');
-            const semanticRoot = root && !('contentArtifactId' in root) && !('hostedCredential' in root) ? root : undefined;
+            const readsDeployRoot = job.actionId === 'deployments.deploy' && authorization && !templateRoot && !createRoot && !homeVerifiedChild;
+            const root = readsDeployRoot ? await readReviewedDeploymentDeployInput({ authorization, envelope: context.originalActionEnvelope,
+                ...(context.signal ? { signal: context.signal } : {}) }) : undefined;
+            if (readsDeployRoot && !root) return context.signal?.aborted ? failure('cancelled') : deploymentAuthorizationFailure('child_root_not_reviewed');
+            // Prepare still has the full private semantic operands in the
+            // derived child. Issued jobs instead prove the stored candidate.
+            const preparedIntent = homeVerifiedChild?.kind === 'prepare'
+                && homeVerifiedChild.actionId === 'deployments.deploy' && authorization?.binding.actionId === 'deployments.deploy'
+                ? DeploymentDeployIntentInputV1Schema.safeParse(job.input) : undefined;
+            const semanticRoot = preparedIntent?.success ? preparedIntent.data
+                : root && !('contentArtifactId' in root) && !('hostedCredential' in root) ? root : undefined;
             const admitSource = async (content: DeploymentContentV1, issued: boolean,
                 suppliedEnvironment?: Awaited<ReturnType<typeof host.readEnvironment>>) => {
                 if (!semanticRoot) return;

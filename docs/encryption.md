@@ -3470,8 +3470,24 @@ observed revision.
 
 The encrypted External Action wire envelope is still version 2. Account-bound
 request seals select their inner frame from the Home's Account write policy.
-The SDK reads currentness with its API token when it seals using Account
-custody. Machine, Runner and independent invocation keys keep their existing
+A switched encrypted Account sending to a foreign installation uses a fresh
+Action invocation key in the existing invocation frame. The installation sealer
+binds the key to the Home, requester, Machine, installation, request and exact
+signed envelope digest. The key box holds only that binding and invocation key.
+The requester keeps its Account content root. Credentials follow the existing
+requester box and the ordinary approval record drops that box. The approval
+keeps the sealed invocation key with the signed envelope until settlement. Only
+the original installation can reopen it for the checked native child or approval
+replay. The original installation checks a cross-installation Deploy child
+before it signs. Home verifies the signed requester, original request, child
+bytes and destination. The receiving installation uses that packet and checks
+current placement, the candidate and operation. The requester device resolves
+Action availability and approval policy and seals the decision for the exact
+signed request. The foreign custodian uses the admitted decision and verifies
+its own execution requirements. Actions that need the requester's C2 Settings
+or saved secrets return a typed refusal when that material is unavailable.
+Same-Account Actions continue to use the Account's current frame. The SDK reads currentness
+with its API token when it seals using Account custody. Machine, Runner and independent invocation keys keep their existing
 frame. The receiver opens historical Account requests when it holds the
 predecessor key. A reply authenticates the exact request ciphertext digest and
 uses the request's inner frame. When predecessor custody is read-only, the

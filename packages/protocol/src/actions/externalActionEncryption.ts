@@ -11,6 +11,7 @@ import {
 } from '../crypto/accountScopedCipher.js';
 import {
   ACCOUNT_SCOPED_BLOB_V1_PREFIX_BYTES, ACCOUNT_SCOPED_BLOB_V2_PREFIX, ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES, ACCOUNT_SCOPED_SECRETBOX_OVERHEAD_BYTES,
+  getAccountScopedBlobKindByte, readAccountScopedCiphertextKindByte,
 } from '../crypto/accountScopedCipherEnvelope.js';
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
@@ -103,6 +104,24 @@ const ResponseSchema = lazyZodSchema(() => z.union([
 export type ExternalActionEncryptionMaterialV2 = Extract<AccountScopedContentCryptoMaterial, Readonly<{ type: 'dataKey' | 'contentRoot' }>>;
 type Material = ExternalActionEncryptionMaterialV2;
 
+export type ExternalActionInvocationMaterialV2 = Readonly<{ type: 'dataKey'; machineKey: Uint8Array }>;
+
+/** Switched foreign Actions use the existing invocation frame and an installation-sealed key. */
+export function usesRecipientSealedExternalActionTransportV2(input: Readonly<{
+  foreignCustodian: boolean;
+  writePolicy: AdmittedAccountWritePolicy;
+}>): boolean {
+  return input.foreignCustodian && input.writePolicy.writeRule === 'current';
+}
+
+export function prepareRecipientSealedExternalActionTransportV2(
+  input: Parameters<typeof usesRecipientSealedExternalActionTransportV2>[0],
+  randomBytes: (length: number) => Uint8Array,
+): Readonly<{ material: ExternalActionInvocationMaterialV2; writePolicy: 'invocation' }> | undefined {
+  if (!usesRecipientSealedExternalActionTransportV2(input)) return undefined;
+  return { material: { type: 'dataKey', machineKey: randomBytes(32) }, writePolicy: 'invocation' };
+}
+
 /** Projects admitted Account material onto the transport: a legacy credential seals with its Account data key. */
 export function projectExternalActionAccountMaterialV2(material: AccountScopedContentCryptoMaterial): ExternalActionEncryptionMaterialV2 {
   if (material.type !== 'legacy') return material;
@@ -132,6 +151,11 @@ function matches(actual: ExternalActionEncryptionBindingV2, expected: ExternalAc
 
 function frameOf(ciphertext: string): AccountScopedWriteRule {
   return ciphertext.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX) ? 'current' : 'predecessor';
+}
+
+export function isExternalActionInvocationTransportFrameV2(ciphertext: string): boolean {
+  return frameOf(ciphertext) === 'predecessor'
+    && readAccountScopedCiphertextKindByte(ciphertext, 'canonical') === getAccountScopedBlobKindByte(kind);
 }
 
 /** After a successful request open, check that its authenticated frame can also carry a reply. */

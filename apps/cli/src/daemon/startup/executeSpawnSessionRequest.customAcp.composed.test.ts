@@ -2221,7 +2221,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
             externalActionMachineInstallationId: installation.installationId,
             externalActionMachineRequestPrivateKey: installation.privateKey,
             actionsSettingsProvider: createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKey(storage.credentials),
-              getAccountSettings: () => readRequesterAccountActionContext(admitted.authorization)?.accountSettingsContext.settings ?? null }),
+              getAccountSettings: () => readRequesterAccountActionContext(admitted.authorization)?.accountSettingsContext?.settings ?? null }),
             machineActionDirectTargetTransport: { machineId: 'df38-machine', invoke: async (_method, request, options) => {
               if (outcome === 'manager-reassigned-resume') row = { ...row, manager: { sessionId: 'cfixlive22othermanager00001' } };
               if (outcome === 'manager-shared-child-resume' || outcome === 'manager-member-unowned-resume') row = { ...row,

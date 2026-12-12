@@ -51,6 +51,8 @@ import {
   createExternalActionSourceMachineRpcExecution,
   readExternalActionSourceMachineRpcSigner,
   isReviewedMachineRpcChild,
+  readReviewedDeploymentChildRoot,
+  requiresDeploymentChildSourceProof,
   isReviewedSessionActionCreationChild,
   dispatchOriginalAccountAction,
   readExternalActionRequesterInvocation,
@@ -628,6 +630,26 @@ export async function callExactMachineRpc(params: Readonly<{
         if (!execution) throw new Error('External Action Machine RPC authorization is unavailable');
         return execution;
       } : undefined;
+    const originalEnvelope = externalAction?.context.originalActionEnvelope;
+    const sourceProvesDeploymentChild = Boolean(deploymentChild && moveAuthorization?.invocationTransportKey && requiresDeploymentChildSourceProof({
+      binding: moveAuthorization.binding, child: deploymentChild,
+    }));
+    if (sourceProvesDeploymentChild && deploymentChild && moveAuthorization) {
+      // The clear Machine lookup packet is signed too. Prove the derivation
+      // before releasing either signature, while the root key is still local.
+      if (!externalAction || !isOriginalRequesterSource(externalAction)) {
+        throw new MachineRpcTargetNotCurrentError(machineId, 'child_not_derived', 'root_custody_unavailable');
+      }
+      const requester = readRequesterAccountActionTransportContext(moveAuthorization);
+      if (!requester) throw new MachineRpcTargetNotCurrentError(machineId, 'requester_unavailable');
+      if (requester.credentials.token !== params.credentials.token) throw new MachineRpcTargetNotCurrentError(machineId, 'requester_credentials_mismatch');
+      let refusal: DeploymentChildDerivationRefusal | undefined;
+      if (!await readReviewedDeploymentChildRoot({ authorization: moveAuthorization, envelope: originalEnvelope,
+        actionId: deploymentChild.actionId, method: params.method, machineId, params: deploymentChild, signal, reviewedChild,
+        onRefused: reason => { refusal = reason; } })) {
+        throw new MachineRpcTargetNotCurrentError(machineId, 'child_not_derived', refusal);
+      }
+    }
     let deploymentChildRequestId: string | undefined;
     let deploymentSetupExecution: WorkspaceSyncSourceExecutionV1 | undefined;
     if (deploymentChild) {
@@ -753,10 +775,10 @@ export async function callExactMachineRpc(params: Readonly<{
         if (requester.credentials.token !== params.credentials.token) throw new MachineRpcTargetNotCurrentError(machineId, 'requester_credentials_mismatch');
         if (!await requester.isCurrent()) throw new MachineRpcTargetNotCurrentError(machineId, 'requester_not_current');
         let derivationReason: DeploymentChildDerivationRefusal | undefined;
-        if (!childFamily || !await isReviewedMachineRpcChild(childFamily, { authorization: reviewedMove,
+        if (!sourceProvesDeploymentChild && (!childFamily || !await isReviewedMachineRpcChild(childFamily, { authorization: reviewedMove,
           envelope: params.externalAction.context.originalActionEnvelope, signal,
           actionId: params.externalAction.effectActionId, machineId, params: params.request, method: params.method,
-          target: stopChildTarget, reviewedChild, onRefused: reason => { derivationReason = reason; } })) {
+          target: stopChildTarget, reviewedChild, onRefused: reason => { derivationReason = reason; } }))) {
           throw new MachineRpcTargetNotCurrentError(machineId, 'child_not_derived', derivationReason);
         }
       }
@@ -867,6 +889,9 @@ export async function callExactMachineRpc(params: Readonly<{
             transportAuthorization = sealed;
           }
           if (!accountRpc && moveChild && needsPrivateCustody && !seal) throw new Error('Requester Account custody unavailable');
+          if (sourceProvesDeploymentChild && !sameStrictJsonValue(request, deploymentChild)) {
+            throw new MachineRpcTargetNotCurrentError(machineId, 'child_not_derived', 'child_input_mismatch');
+          }
           const createExternalActionExecution = accountRpc ? undefined : createExecution(transportAuthorization);
           return await callSocketRpc({
             origin: cliRequestOrigin(params.requestOrigin),

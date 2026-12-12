@@ -25,6 +25,18 @@ import { isPresentUserHostInvocation } from '../invocationAuthority.js';
 import { isDaemonIndependentSessionRead } from '../originalExecution.js';
 import { isMachinePresetFiniteOperationActionIdV1 } from '../../machines/managed/machinePresetActionIdsV1.js';
 
+/** The retained leaf reuses its installation signature for the admitted Run caller. */
+export function bindApprovalWorkflowCallerToInputV1(
+  input: unknown,
+  authorization: ApprovalExecutionOriginV1['externalActionExecutionAuthorization'],
+  caller: ApprovalExecutionOriginCallerV1,
+  callerPermissionMode: ApprovalExecutionOriginV1['callerPermissionMode'],
+): unknown {
+  return authorization?.invocationTransportKey && authorization.binding.workflowActionOrigin
+    ? { input, workflowCaller: caller, callerPermissionMode: callerPermissionMode ?? null }
+    : input;
+}
+
 /** A signed reviewer may use the same Account reads as the local deciding person. */
 export function isPresentUserApprovalDecisionForOrigin(input: Readonly<{
   context: ActionExecutorContext;
@@ -219,7 +231,13 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     || (recipient.kind === 'execution_run' ? normalizeId(recipient.runId) : '')
     || normalizeId(inputRecord.runId);
   const externalCredential = params.context.externalActionCredential;
-  const externalAuthorization = params.context.externalActionExecutionAuthorization;
+  const inputAuthorization = params.context.externalActionExecutionAuthorization;
+  const keepExactEnvelope = inputAuthorization?.binding.actionId === params.actionId && Boolean(params.context.originalActionEnvelope);
+  let externalAuthorization = inputAuthorization;
+  if (inputAuthorization?.invocationTransportKey && !keepExactEnvelope) {
+    const { invocationTransportKey: _key, ...authorization } = inputAuthorization;
+    externalAuthorization = authorization;
+  }
   if (externalCredential && !externalAuthorization) return refuse('external_action_execution_authorization');
   // Preserve the Home-admitted principal family, rather than turning genuine
   // Account/UI or Session automation into descriptive PAT provenance.
@@ -243,13 +261,20 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
           : requestedSurface === 'cli' && caller.kind === 'host' ? 'cli' as const : 'ui' as const
       : 'api' as const
     : requestedSurface;
+  const rawCallerPermissionMode = params.context.callerPermissionMode;
+  const callerPermissionMode = typeof rawCallerPermissionMode === 'string'
+    ? parseAgentPermissionIntentV1Alias(rawCallerPermissionMode)
+    : rawCallerPermissionMode;
+  if (typeof rawCallerPermissionMode === 'string' && callerPermissionMode === null) return refuse('caller_permission_mode');
   let externalActionInputSignature: string | undefined;
   if (externalAuthorization) {
     if (!params.context.signExternalActionApprovalInput) return refuse('approval_input_signer');
     try {
       externalActionInputSignature = params.context.signExternalActionApprovalInput({
         actionId: params.actionId, authorization: externalAuthorization,
-        input: projectNativeJsonValueForTransport(bindPluginPermissionGrantCallerToApprovalInputV1(params.input, grantCallerMaterialization)),
+        input: projectNativeJsonValueForTransport(bindApprovalWorkflowCallerToInputV1(
+          bindPluginPermissionGrantCallerToApprovalInputV1(params.input, grantCallerMaterialization),
+          externalAuthorization, caller, callerPermissionMode ?? undefined)),
         target: params.context.externalActionTarget ?? externalAuthorization.binding.target,
         ...(params.requesterConfirmation ? { requesterConfirmation: params.requesterConfirmation } : {}),
         ...(params.context.sessionTargetsV1 ? { sessionTargetsV1: params.context.sessionTargetsV1 } : {}),
@@ -281,11 +306,6 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     && observedServerIdentityId
     && observedServerIdentityId !== externalAuthorization.binding.serverIdentityId
   ) return refuse('server_identity_id');
-  const rawCallerPermissionMode = params.context.callerPermissionMode;
-  const callerPermissionMode = typeof rawCallerPermissionMode === 'string'
-    ? parseAgentPermissionIntentV1Alias(rawCallerPermissionMode)
-    : rawCallerPermissionMode;
-  if (typeof rawCallerPermissionMode === 'string' && callerPermissionMode === null) return refuse('caller_permission_mode');
   const spawnPolicy = isAgentCaller(params.context)
     ? SessionAgentSpawnPolicyV1StrictSchema.safeParse(params.context.sessionAgentSpawnPolicyV1 ?? {})
     : null;

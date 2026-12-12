@@ -6,7 +6,7 @@ import type { ExternalActionExecutionAuthorizationV1, ExternalActionRequesterAcc
 import type { ExternalActionRequesterAccountContextPurposeV1, ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { StoredCredentials } from '@/persistence';
 import type { AccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
-import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { createRequesterSettingsUnavailableError, createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createRequesterAccountSettingsPublication } from '@/settings/accountSettings/requesterAccountSettingsPublication';
 import { projectExternalActionAccountMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { AccountEncryptionCurrentnessUnavailableError } from '@/api/client/accountEncryptionCurrentness';
@@ -33,7 +33,7 @@ export type RequesterAccountActionContext = Readonly<{
   deploymentChild?: import('@happier-dev/protocol').DeploymentChildRpcV1;
   credentials: StoredCredentials;
   accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
-  accountSettingsContext: AccountSettingsContext;
+  accountSettingsContext: AccountSettingsContext | null;
   savedSecretOperationContext: SavedSecretOperationContextV1;
   authorization: ExternalActionExecutionAuthorizationV1;
   /** Invocation-local native catalog admission; never serialized or retained as Run custody. */
@@ -107,7 +107,9 @@ export function resolveRequesterSavedSecretActionCustody(input: Readonly<{
   credentials: StoredCredentials;
   operationContext?: SavedSecretOperationContextV1;
 }>): Readonly<{ credentials: StoredCredentials; operation: SavedSecretOperationContextV1 | undefined }> {
-  const operation = readRequesterAccountActionContext(input.authorization)?.savedSecretOperationContext
+  const requester = readRequesterAccountActionContext(input.authorization);
+  if (requester && !requester.accountSettingsContext) throw createRequesterSettingsUnavailableError('saved_secret');
+  const operation = requester?.savedSecretOperationContext
     ?? (input.authorization ? undefined : input.operationContext);
   if (input.authorization && !operation) throw Object.assign(createActionExecuteFailureError({ ok: false,
     errorCode: 'client_required', error: 'client_required' }), { message: 'Saved Secret requester custody is unavailable' });
@@ -170,9 +172,9 @@ export function createAdmittedRequesterAccountActionContext(params: Readonly<{
   }>;
   authorization: ExternalActionExecutionAuthorizationV1;
   currentness: AccountEncryptionCurrentnessResponse;
-  accountSettingsContext: AccountSettingsContext;
+  accountSettingsContext: AccountSettingsContext | null;
   savedSecretOperationContext: SavedSecretOperationContextV1;
-  settingsPublication: ReturnType<typeof createRequesterAccountSettingsPublication>;
+  settingsPublication?: ReturnType<typeof createRequesterAccountSettingsPublication>;
   observation: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness>;
   onRetire(): Promise<void>;
 }>): RequesterAccountActionContext {
@@ -189,7 +191,7 @@ export function createAdmittedRequesterAccountActionContext(params: Readonly<{
     let released = false;
     return async () => { if (!released) { released = true; await release(); } };
   };
-  const refreshAccountSettings = settingsPublication.ensureCurrent;
+  const refreshAccountSettings = settingsPublication?.ensureCurrent ?? authorization.requesterAccountProjection!.isCurrent;
   const resolveEncryption = createRequesterEncryptionResolver(input.credentials, input.serverIdentityId,
     authorization.requesterAccountProjection!.isCurrent);
   const retainCustodyFrom = (source: SavedSecretOperationContextV1): (signal?: AbortSignal) => RetainedRequesterAccountCustody => (signal?: AbortSignal) => {
@@ -238,7 +240,9 @@ export function createAdmittedRequesterAccountActionContext(params: Readonly<{
     ...Object.getOwnPropertyDescriptors(authorization),
     requesterAccountProjection: { value: projection, enumerable: false },
   });
-  const context: RequesterAccountActionContext = Object.freeze({ credentials: input.credentials, accountEncryptionCurrentness: currentness, accountSettingsContext, savedSecretOperationContext,
+  const context: RequesterAccountActionContext = Object.freeze({ credentials: input.credentials, accountEncryptionCurrentness: currentness,
+    accountSettingsContext,
+    savedSecretOperationContext,
     ...(input.deploymentChildExecution ? { deploymentChildExecution: input.deploymentChildExecution } : {}),
     ...(input.deploymentChild ? { deploymentChild: input.deploymentChild } : {}),
     ...(input.invocation ? { invocation: input.invocation } : {}),
@@ -254,7 +258,7 @@ export function createAdmittedRequesterAccountActionContext(params: Readonly<{
         && await input.isCurrent() && await authorization.requesterAccountProjection!.isCurrent()
       : authorization.requesterAccountProjection!.isCurrent,
     ...(input.isCustodyCurrent && !sourcePreparation ? { isCustodyCurrent: authorization.requesterAccountProjection!.isCurrent } : {}),
-    ...(input.isRetainedCustodyCurrent ? { retainCustody: retainCustodyFrom(savedSecretOperationContext) } : {}),
+    ...(accountSettingsContext && input.isRetainedCustodyCurrent ? { retainCustody: retainCustodyFrom(savedSecretOperationContext) } : {}),
     retain,
     dispose: async () => { if (!ingressReleased) { ingressReleased = true; await release(); } },
   });

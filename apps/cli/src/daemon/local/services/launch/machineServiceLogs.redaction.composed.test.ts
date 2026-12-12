@@ -177,8 +177,8 @@ it.each([
                     machineId: target.machineId, installationId: 'installation', installationPrivateKey: installation.secretKey,
                     serverId: target.serverId, serverIdentityId: target.serverId, serverHttpBaseUrl: profile.serverUrl,
                     isCurrent: async () => true, createExecutor: admitted => createExecutor(admitted.credentials, {
-                        getActionsSettings: () => normalizeActionsSettingsV1(admitted.accountSettingsContext.settings.actionsSettingsV1),
-                        getAccountSettings: () => admitted.accountSettingsContext.settings,
+                        getActionsSettings: () => normalizeActionsSettingsV1(admitted.accountSettingsContext!.settings.actionsSettingsV1),
+                        getAccountSettings: () => admitted.accountSettingsContext!.settings,
                     }),
                     ...(request.signal ? { signal: request.signal } : {}),
                 }),

@@ -227,7 +227,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext):
         const result = await executeOriginalAccountMachineAction({ account, actionId, machineId,
             requestId, input,
             ...(context.externalActionTarget?.kind === 'machine' ? { machineTarget: context.externalActionTarget } : {}),
-            actionCaller: context.actionCaller, authority: context.authority,
+            actionCaller: context.actionCaller, authority: context.authority, requesterContext,
             ...(invocation ? { invocation } : {}), signal: context.signal,
             onTransportIssued: context.onTransportIssued });
         return recoverUiDeploymentActionResult({ account, actionId, input, machineId, requestId, context, execution: result });

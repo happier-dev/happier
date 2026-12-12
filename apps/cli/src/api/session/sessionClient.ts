@@ -1874,8 +1874,8 @@ export class ApiSessionClient extends EventEmitter {
                         externalActionMachineRequestPrivateKey: installation.privateKey,
                         readCredentials: async () => await admitted.isCurrent() ? admitted.credentials : null,
                         actionsSettingsProvider: {
-                            getActionsSettings: () => admitted.accountSettingsContext.settings.actionsSettingsV1,
-                            getAccountSettings: () => admitted.accountSettingsContext.settings,
+                            getActionsSettings: () => admitted.accountSettingsContext!.settings.actionsSettingsV1,
+                            getAccountSettings: () => admitted.accountSettingsContext?.settings ?? null,
                         },
                     }),
                 });

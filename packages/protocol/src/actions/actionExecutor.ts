@@ -421,7 +421,7 @@ import { parseInputTypeOptionsSourceId } from '../inputs/inputTypes.js';
 import { readInputFieldOptionsSourceId } from '../inputs/inputTypeRuntime.js';
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '../machines/managed/machinePresetActionIdsV1.js';
 import { readUnattendedPresetPreparationEvidenceV1 } from './managedPresetPreparationApproval.js';
-import { isSharedRequesterActionV1, isSignedCliMachineGrantReviewInvocationV1, readActionApprovalDeciderRequirement, readSideChatUiApprovalRoute, resolveActionApprovalRouting, type ActionApprovalPolicyScopeV1, type ActionApprovalRoutingDecision } from './actionApprovalPolicy.js';
+import { isSharedRequesterActionV1, isSignedCliMachineGrantReviewInvocationV1, readActionApprovalDeciderRequirement, readSideChatUiApprovalRoute, readExternalActionRequesterPolicy, resolveActionApprovalRouting, type ActionApprovalPolicyScopeV1, type ActionApprovalRoutingDecision } from './actionApprovalPolicy.js';
 import { readActionCallerLedSubtreeSessionIds } from './executor/sessionLedSubtree.js';
 import { resolveApprovalRequestApproveAdmission, readPluginInstallApprovalPendingReview } from './actionApprovalPresentation.js';
 import { resolveRequestedSessionModeId } from './sessionModeIds.js';
@@ -3104,6 +3104,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // Session selects the target and does not supply approval policy.
     const accountOnly = (ctx.surface === 'ui' || ctx.surface === 'cli') && isPresentUserHostInvocation(ctx)
       && ctx.approvalProfileId === undefined && ctx.approvalProfile === undefined;
+    const admittedRequesterPolicy = readExternalActionRequesterPolicy(actionId, ctx);
     let accountSettings: { settings: ReturnType<typeof readHostActionsSettings> } | undefined;
     // Workflow and Automation discovery may use a different policy surface than their own read admission.
     const discoverySettings = actionId === 'action.spec.search'
@@ -3111,6 +3112,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ?? new Map<ActionExecutorContext['surface'], ReturnType<typeof readHostActionsSettings>>()
       : undefined;
     const readInvocationSettings = (caller: ActionExecutorContext) => {
+      if (admittedRequesterPolicy) return null;
       if (discoverySettings) {
         if (!discoverySettings.has(caller.surface)) {
           discoverySettings.set(caller.surface, readHostActionsSettings(caller));
@@ -4478,6 +4480,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         deciderRequirement: creatorDeciderRequirement,
         ...(childrenPreparation.deciderRequirement === 'person' ? { requiresPreparedPersonDecision: true } : {}),
         settings: approvalSettings ?? readInvocationSettings(context),
+        ...(admittedRequesterPolicy ? { externalRequesterPolicy: admittedRequesterPolicy } : {}),
         ...(actionId === MACHINE_PRESET_PREPARE_ACTION_ID_V1 ? {
           unattendedPresetPreparation: readUnattendedPresetPreparationEvidenceV1(context.externalActionExecutionAuthorization),
         } : {}),

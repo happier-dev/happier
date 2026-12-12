@@ -685,8 +685,8 @@ it.each(['plain', 'e2ee'] as const)('admits arbitrary %s requester custody throu
           serverApiUrl: 'https://bob-home.test', serverIdentityId: 'home', machineId: 'machine',
           externalActionMachineInstallationId: 'installation', externalActionMachineRequestPrivateKey: installation.secretKey,
           readCredentials: async () => await admitted.isCurrent() ? admitted.credentials : null,
-          actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(admitted.accountSettingsContext.settings.actionsSettingsV1),
-            getAccountSettings: () => admitted.accountSettingsContext.settings },
+          actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(admitted.accountSettingsContext!.settings.actionsSettingsV1),
+            getAccountSettings: () => admitted.accountSettingsContext!.settings },
           // Native managed provider delivery is the external boundary; real policy and custody stay active.
           managedMachineAction: async request => {
             expect(request.context.externalActionExecutionAuthorization?.requesterAccountProjection?.accountId).toBe('bob');

@@ -60,7 +60,11 @@ import { isExternalActionManagedResourceAction, readExternalActionManagedAcquire
     readExternalActionManagedControlAdmission, readExternalActionManagedRecoveryAdmission } from '@/app/auth/externalActionManagedAdmission';
 import { timeWebLatencyPhase } from '@/utils/webLatencyTrace';
 import { usesManagedControllerExternalActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { readAccountScopedWritesRejectionInTx } from '@/app/encryption/accountScopedWritePolicy';
+import { areAccountScopedWritesAllowedForFence, readAccountScopedWritesRejectionInTx } from '@/app/encryption/accountScopedWritePolicy';
+import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
+import { acquireAccountSessionOwnerMetadataFencesInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { isExternalActionInvocationTransportFrameV2, usesRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { inTx } from '@/storage/inTx';
 import { readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { ExternalActionSubmittedUnknownCauseV1Schema, type ExternalActionSubmittedUnknownCauseV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -478,10 +482,33 @@ async function resolveMachineFromServer(params: Parameters<ResolveMachine>[0]): 
     return "available";
 }
 
-async function isAccountActionTransportCiphertextAllowed(accountId: string, ciphertext: string): Promise<boolean> {
-    return await inTx(async tx => !await readAccountScopedWritesRejectionInTx(tx, accountId, [{
-        kind: 'external_action_transport', ciphertext,
-    }]), { transactionClass: 'external-action.account-transport-admission' });
+async function isAccountActionTransportCiphertextAllowed(
+    accountId: string, authorization: ExternalActionExecutionAuthorizationV1, ciphertext: string,
+): Promise<boolean> {
+    return await inTx(async tx => {
+        const { binding, requesterAccountContext, invocationTransportKey } = authorization;
+        const write = { kind: 'external_action_transport', ciphertext } as const;
+        const foreignRequester = 'authentication' in binding && binding.accountEncryptionMode === 'e2ee'
+            && binding.accountId !== binding.custodianAccountId;
+        if (!foreignRequester) return !await readAccountScopedWritesRejectionInTx(tx, accountId, [write]);
+        if (accountId !== binding.accountId) {
+            await acquireAccountSessionOwnerMetadataFencesInTx(tx, [binding.accountId, accountId], 'content');
+        }
+        const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, binding.accountId, 'content');
+        if (fence.status !== 'ready') return false;
+        const { currentness: { encryptionMode: mode }, accountScopedWriteV2At } = fence.account;
+        if (mode !== 'e2ee') return false;
+        if (usesRecipientSealedExternalActionTransportV2({
+            foreignCustodian: foreignRequester, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At }),
+        })) {
+            return requesterAccountContext?.installationId === binding.installationId
+                && invocationTransportKey?.installationId === binding.installationId
+                && isExternalActionInvocationTransportFrameV2(ciphertext);
+        }
+        return accountId === binding.accountId
+            ? areAccountScopedWritesAllowedForFence(tx, accountId, fence, [write])
+            : !await readAccountScopedWritesRejectionInTx(tx, accountId, [write]);
+    }, { transactionClass: 'external-action.account-transport-admission' });
 }
 
 function readAccountActionTransportOwner(authorization: ExternalActionExecutionAuthorizationV1,
@@ -761,7 +788,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         const isCurrentRequest = async (authorization: ExternalActionExecutionAuthorizationV1): Promise<boolean> => {
             if (request.envelope.v !== 2) return true;
             const ownerAccountId = readAccountActionTransportOwner(authorization, request.envelope, runnerAdmission);
-            return ownerAccountId === null || await isAccountActionTransportCiphertextAllowed(ownerAccountId, request.envelope.payload.c);
+            return ownerAccountId === null || await isAccountActionTransportCiphertextAllowed(ownerAccountId, authorization, request.envelope.payload.c);
         };
         const invalidEncryptedRequest = (): ExternalActionDaemonDispatchResult => ({
             kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope', requestId: request.envelope.requestId,
@@ -1035,7 +1062,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         if (accountTransportOwner !== null && request.envelope.v === 2) {
             const ciphertext = request.envelope.payload.c;
             const admission = await runDispatchPhase('account_transport_admission', machineId,
-                () => isAccountActionTransportCiphertextAllowed(accountTransportOwner, ciphertext), request.envelope.requestId);
+                () => isAccountActionTransportCiphertextAllowed(accountTransportOwner, currentAuthorization, ciphertext), request.envelope.requestId);
             if (admission.kind === 'failed') emitDispatchPhaseWitness(admission, machineId, { refusalBranch: 'phase_exception',
                 requestId: request.envelope.requestId });
             if (admission.kind === 'failed' || !admission.value) return invalidEncryptedRequest();
@@ -1214,7 +1241,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         const response = result?.kind === 'response' ? result.prepared.response : undefined;
         if (accountTransportOwner !== null && response?.v === 2) {
             const admission = await runDispatchPhase('account_transport_response_admission', machineId,
-                () => isAccountActionTransportCiphertextAllowed(accountTransportOwner, response.payload.c), response.requestId);
+                () => isAccountActionTransportCiphertextAllowed(accountTransportOwner, currentAuthorization, response.payload.c), response.requestId);
             if (admission.kind === 'failed') emitDispatchPhaseWitness(admission, machineId, { refusalBranch: 'phase_exception',
                 requestId: response.requestId });
             if (admission.kind === 'failed' || !admission.value) {

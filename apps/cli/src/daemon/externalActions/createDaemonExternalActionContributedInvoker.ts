@@ -147,7 +147,9 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
     }
     return prepared;
   };
-  const prepareRequesterSource = async (authorization: ActionExecutorContext['externalActionExecutionAuthorization'], signal?: AbortSignal) => {
+  const prepareRequesterSource = async ({ externalActionExecutionAuthorization: authorization, originalActionEnvelope }:
+    Pick<NonNullable<TargetActionApprovalRequestV1['executionOriginV1']>, 'externalActionExecutionAuthorization' | 'originalActionEnvelope'>,
+    signal?: AbortSignal) => {
     if (!authorization || !input.prepareApprovalExecutionAuthorization) return undefined;
     const binding = authorization.binding;
     // Ordinary Account currentness uses the reopened requester. Session and
@@ -155,12 +157,13 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
     if (!('authentication' in binding)
       || (binding.authentication.kind !== 'account' && binding.authentication.kind !== 'terminal')
       || binding.sessionActionOrigin || binding.workflowActionOrigin) return undefined;
-    return await prepareExactRequester({ authorization, ...(signal ? { signal } : {}) });
+    return await prepareExactRequester({ authorization, ...(originalActionEnvelope ? { originalActionEnvelope } : {}),
+      ...(signal ? { signal } : {}) });
   };
   const isRequesterSourceCurrent = async (request: TargetActionApprovalRequestV1, signal?: AbortSignal): Promise<boolean> => {
     const projected = projectTargetApprovalRequest(request);
     if (!projected) return false;
-    const prepared = await prepareRequesterSource(projected.executionOriginV1.externalActionExecutionAuthorization, signal);
+    const prepared = await prepareRequesterSource(projected.executionOriginV1, signal);
     if (prepared === null) return false;
     try {
       const currentness = prepared ? input.resolvePreparedApprovalExecutionOriginCurrentness?.(prepared.authorization)
@@ -206,7 +209,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
       let admittedWorkflowRequester: AdmittedWorkflowApprovalRequester | undefined;
       const currentness = await classifyApprovalExecutionOriginCurrentness({
         check: async reportStale => {
-          preparedSource = await prepareRequesterSource(originalAuthorization, signal);
+          preparedSource = await prepareRequesterSource(origin, signal);
           if (preparedSource === null) { reportStale('credential_changed'); return false; }
           const checkCurrentness = preparedSource
             ? input.resolvePreparedApprovalExecutionOriginCurrentness?.(preparedSource.authorization)
@@ -219,6 +222,13 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
             onWorkflowRequesterAdmitted: requester => { admittedWorkflowRequester = requester; },
             ...(signal ? { signal } : {}),
           })) return false;
+          // Home verified the original switched leaf. Replay can now open its
+          // invocation on this installation, without consulting the Run's custody.
+          if (originalAuthorization?.invocationTransportKey && originalAuthorization.binding.workflowActionOrigin) {
+            preparedSource = await prepareExactRequester({ authorization: originalAuthorization,
+              originalActionEnvelope: origin.originalActionEnvelope, ...(signal ? { signal } : {}) });
+            if (!preparedSource) { reportStale('credential_changed'); return false; }
+          }
           // PAT currentness verifies the retained root. Its original envelope
           // can then reopen the requester's private Account ports for the effect.
           if (originalAuthorization && 'credentialId' in originalAuthorization.binding

@@ -559,8 +559,8 @@ describe('createCliActionDeps workflow boundary', () => {
           serverId, serverApiUrl: admitted.serverHttpBaseUrl, serverIdentityId: 'srv_cli_person', machineId: 'machine-1',
           externalActionMachineRequestPrivateKey: installationPrivateKey, externalActionMachineInstallationId: identity.installationId,
           pluginActionExecutionOwner: 'current_process', resolveServerFeaturesSnapshot: () => enabledFeatures,
-          actionsSettingsProvider: { getActionsSettings: () => admitted.accountSettingsContext.settings.actionsSettingsV1,
-            getAccountSettings: () => admitted.accountSettingsContext.settings },
+          actionsSettingsProvider: { getActionsSettings: () => admitted.accountSettingsContext!.settings.actionsSettingsV1,
+            getAccountSettings: () => admitted.accountSettingsContext!.settings },
           });
         },
       }),

@@ -479,6 +479,7 @@ async function runResumeSession(
                     requestId: params.executionAuthorization?.requestId ?? params.spawnNonce ?? randomUUID(),
                     machineId, foreignTargetOnly: true,
                     input: { serverId: account.serverId, sessionId, intent: 'resume', resumeRequest: params },
+                    ...(options.actionContext ? { requesterContext: options.actionContext } : {}),
                     ...(cancellation.signal ? { signal: cancellation.signal } : {}),
                     });
                 } finally { account.dispose(); }

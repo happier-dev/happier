@@ -1148,7 +1148,7 @@ describe('requester Session lifecycle custody', () => {
     const admitted = await pending;
     try {
       expect(reads).toBe(1);
-      expect(admitted.every(value => value?.admitted.accountSettingsContext.source === 'network')).toBe(true);
+      expect(admitted.every(value => value?.admitted.accountSettingsContext!.source === 'network')).toBe(true);
       expect(new Set(admitted.map(value => value?.admitted.savedSecretOperationContext)).size).toBe(16);
       const next = await prepare();
       expect(next).not.toBeNull();

@@ -220,7 +220,7 @@ it.each([
                         recoverPendingDeployment: () => deps.readPendingDeploymentRecovery(operation.input, operation.context) }),
                 });
                 const unconfirmed = await executor.execute('deployments.deploy', compactInput, { ...context, surface: 'ui',
-                    actionsSettings: requester.accountSettingsContext.settings.actionsSettingsV1 });
+                    actionsSettings: requester.accountSettingsContext!.settings.actionsSettingsV1 });
                 expect(unconfirmed).toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
                 expect(runtime.store.get({ accountId, machineId }, operationId)).toBe(firstProjection);
                 expect(writes).toHaveLength(1);
@@ -240,7 +240,7 @@ it.each([
                 if (!retryRequester) throw new Error('Fresh requester policy custody unavailable');
                 const retryContext: ActionExecutorContext = { ...context, surface: 'ui',
                     externalActionExecutionAuthorization: retryCustody.authorization,
-                    actionsSettings: retryRequester.accountSettingsContext.settings.actionsSettingsV1 };
+                    actionsSettings: retryRequester.accountSettingsContext!.settings.actionsSettingsV1 };
                 const retried = await executor.execute('deployments.deploy', compactInput, retryContext);
                 const diagnostic = JSON.stringify({ ok: retried.ok,
                     ...(!retried.ok ? { errorCode: retried.errorCode } : {}),

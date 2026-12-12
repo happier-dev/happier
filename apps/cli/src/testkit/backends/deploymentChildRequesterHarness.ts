@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { prepareRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { selectDeploymentReviewedChildPlanV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import nacl from 'tweetnacl';
@@ -42,6 +43,7 @@ export async function createDeploymentChildRequesterHarness(options: Readonly<{
     rootActionId?: 'deployments.templates.instantiate' | 'deployments.environments.create' | 'deployments.deploy';
     reviewedChild?: Readonly<{ actionId: string; role: string; input: unknown }>;
     rootInput?: unknown;
+    switchedRoot?: true;
     source?: Readonly<{ id: string; revision: number }>;
     receivingIdentity?: Readonly<{ machineId: string; installationId: string; homeIdentityId: string }>;
 }> = {}) {
@@ -77,10 +79,15 @@ export async function createDeploymentChildRequesterHarness(options: Readonly<{
         serverIdentityId: homeIdentityId, actionId: options.rootActionId ?? job.actionId, requestId: 'private-deployment-request',
         target: { kind: 'machine' as const, machineId: sourceMachineId } };
     const rootInput = getActionSpec(binding.actionId).inputSchema.parse(options.rootInput ?? job.input);
+    const e2eeWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: options.switchedRoot ? 27 : null });
+    const switched = options.switchedRoot
+        ? prepareRecipientSealedExternalActionTransportV2({ foreignCustodian: true, writePolicy: e2eeWritePolicy }, nacl.randomBytes)
+        : null;
     const envelope = encryptionMode === 'plain'
         ? ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: binding.requestId, target: binding.target, input: rootInput })
-        : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: rootInput,
-            material: { type: 'dataKey', machineKey }, randomBytes: nacl.randomBytes });
+        : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            binding, input: rootInput, randomBytes: nacl.randomBytes,
+            ...(switched ?? { writePolicy: e2eeWritePolicy, material: { type: 'dataKey', machineKey } }) });
     const requestEnvelopeDigest = computeExternalActionRequestEnvelopeDigestV1(envelope);
     const deploymentPreparationAdmission = projectDeploymentPreparationAdmissionV1(binding.actionId, rootInput);
     const nativeAdmission = projectDeploymentNativeAdmissionV1(binding.actionId, rootInput);
@@ -89,6 +96,7 @@ export async function createDeploymentChildRequesterHarness(options: Readonly<{
     const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'private-deployment-root', binding: {
         ...binding, custodianAccountId: 'controller-owner', accountEncryptionMode: encryptionMode, machineId: sourceMachineId,
         installationId: sourceInstallationId, requestEnvelopeDigest,
+        ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
         ...(isDeploymentChildRootActionIdV1(binding.actionId, deploymentPreparationAdmission) ? { deploymentChildRoot: true } : {}),
         ...(reviewedChildPlan ? { deploymentReviewedChildPlan: reviewedChildPlan } : {}),
         ...(isDeploymentDomainNativeAdmissionV1(nativeAdmission) || isDeploymentDomainDnsNativeAdmissionV1(nativeAdmission) || nativeAdmission?.kind === 'restore'
@@ -143,10 +151,12 @@ export async function createDeploymentChildRequesterHarness(options: Readonly<{
         originalActionEnvelope: envelope, externalActionExecution: execution };
     const currentness = { mode: encryptionMode, version: 1, signingKeyFingerprint: encryptionMode === 'plain' ? null : 'bob-signing',
         contentKeyFingerprint: encryptionMode === 'plain' ? null : computeAccountEncryptionMigrateKeyFingerprintV1(
-            nacl.box.keyPair.fromSecretKey(machineKey).publicKey), updatedAt: 1 };
+            nacl.box.keyPair.fromSecretKey(machineKey).publicKey), updatedAt: 1,
+        ...(options.switchedRoot ? { accountScopedWriteV2At: 27 } : {}) };
     const settingsContent = encryptionMode === 'plain' ? { t: 'plain' as const, v: {} }
-        : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
-            material: { type: 'legacy', secret }, payload: {}, randomBytes: nacl.randomBytes }) };
+        : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: e2eeWritePolicy, kind: 'account_settings',
+            material: options.switchedRoot ? { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(75) }
+                : { type: 'legacy', secret }, payload: {}, randomBytes: nacl.randomBytes }) };
     let current = true;
     return { bob, ann, receiver, controller, installed, secret, machineKey, job, root, envelope, purpose, sealed, packet,
         receiverEncryption, receiverContent,

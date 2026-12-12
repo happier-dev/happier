@@ -565,7 +565,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
     if (!admitted) throw new Error('Missing real requester admission');
     admitted.admitted.bindRuntimeMachineAdmissionCurrentness(async () => current);
     // Admission captures the real settings/cache lifetime after daemon startup.
-    expect(admitted.admitted.accountSettingsContext.scopeKey).toBe(resolveAccountSettingsScopeKey(admitted.admitted.credentials));
+    expect(admitted.admitted.accountSettingsContext!.scopeKey).toBe(resolveAccountSettingsScopeKey(admitted.admitted.credentials));
     const sharedUsageStore = host.runtime.resolveProviderAccountUsageStore(admitted.admitted.attribution);
     const runtimeInput = { bootstrap: admitted.admitted,
       ...{ providerAccountUsageStore: sharedUsageStore },

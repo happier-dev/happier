@@ -3,7 +3,7 @@ import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/pro
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
+import { projectExternalActionRequesterHttpAuthorization, readReviewedExternalActionInput } from '@/api/externalActionExecutionAuthorization';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
@@ -144,7 +144,11 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
       // this installed receiver's ordinary filesystem custody.
       if (!installation || installation.installationId !== binding.installationId
         || binding.machineId !== input.machineId || origin?.machineId !== binding.machineId
-        || origin.serverIdentityId !== binding.serverIdentityId) return prepared;
+        || origin.serverIdentityId !== binding.serverIdentityId) {
+        if (!authorization.invocationTransportKey) return prepared;
+        await prepared.dispose?.();
+        return null;
+      }
       const isCurrent = async () => {
         if (request.signal?.aborted || input.daemonWorkSignal.aborted
           || readInstallationIdentityIfExistsSync()?.installationId !== installation.installationId) return false;
@@ -166,17 +170,22 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
         if (!projected) { await prepared.dispose?.(); return null; }
         authorization = projected;
       }
-      const actionsSettings = readRequesterAccountActionContext(authorization)
-        ?.savedSecretOperationContext.readSnapshot()?.settings.actionsSettingsV1
-        ?? prepared.actionsSettings
-        ?? await input.readAdmittedRequesterActionsSettings?.({ ...request, authorization });
+      authorization = retainVerifiedExternalActionRequester({ authorization, isCurrent });
+      if (authorization.invocationTransportKey && await readReviewedExternalActionInput({ authorization,
+        envelope: request.originalActionEnvelope, ...(request.signal ? { signal: request.signal } : {}) }) == null) {
+        await prepared.dispose?.();
+        return null;
+      }
+      const actionsSettings = authorization.invocationTransportKey ? undefined
+        : readRequesterAccountActionContext(authorization)?.savedSecretOperationContext.readSnapshot()?.settings.actionsSettingsV1
+          ?? prepared.actionsSettings ?? await input.readAdmittedRequesterActionsSettings?.({ ...request, authorization });
       return { ...prepared, ...(actionsSettings ? { actionsSettings } : {}),
         signExternalActionApprovalInput: ({ actionId, input: approvedInput, target, requesterConfirmation, sessionTargetsV1 }) =>
           signExternalActionApprovalInputV1({ authorizationToken: authorization.token,
             actionId, input: approvedInput, target, privateKey: installation.privateKey,
             ...(requesterConfirmation ? { requesterConfirmation } : {}),
             ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}) }),
-        authorization: retainVerifiedExternalActionRequester({ authorization, isCurrent }) };
+        authorization };
     } catch (error) {
       await prepared.dispose?.();
       throw error;

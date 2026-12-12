@@ -546,11 +546,11 @@ it('uses only the admitted requester Connected Account to browse Cursor Cloud se
       },
       createExecutor: () => ({ ...restricted, execute: async (id, value, context) => {
         if (id === modelsActionId) {
-          expect(admittedMcp?.accountSettingsContext.settings.actionsSettingsV1.approvalWaivedSurfaces?.[modelsActionId])
+          expect(admittedMcp?.accountSettingsContext!.settings.actionsSettingsV1.approvalWaivedSurfaces?.[modelsActionId])
             .toEqual(['mcp']);
           const actionsSettingsProvider = createActionSettingsProvider({
             scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
-            getAccountSettings: () => admittedMcp?.accountSettingsContext.settings ?? null,
+            getAccountSettings: () => admittedMcp?.accountSettingsContext!.settings ?? null,
             allowEnvironmentOverride: false,
           });
           const requesterInventory = createCliActionExecutorFromCredentials({ credentials, actionsSettingsProvider,

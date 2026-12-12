@@ -192,7 +192,7 @@ it('retains the signed allocated-Source refusal and partial creation through tem
             vi.spyOn(console, 'error').mockImplementation(() => undefined);
             const context = { authority: resolveExternalActionRootInvocationAuthority(authorization), runtimeAccountId: 'owner', serverId,
                 serverIdentityId: homeId, defaultSessionMachineId: machineId, externalActionTarget: target,
-                actionsSettings: admitted.accountSettingsContext.settings.actionsSettingsV1,
+                actionsSettings: admitted.accountSettingsContext!.settings.actionsSettingsV1,
                 signExternalActionApprovalInput: (request: Parameters<NonNullable<ActionExecutorContext['signExternalActionApprovalInput']>>[0]) =>
                     signExternalActionApprovalInputV1({ ...request, authorizationToken: request.authorization.token, privateKey: keys.secretKey }),
                 actionCaller: { kind: 'host' as const } };

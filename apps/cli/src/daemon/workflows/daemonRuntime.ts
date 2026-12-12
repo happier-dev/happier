@@ -893,7 +893,7 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
   }
   const brokerCredentials = requester ? requester.credentials : params.installedCredentials;
   let accountSettingsSnapshot = (requester
-    ? requester.savedSecretOperationContext.readSnapshot() ?? requester.accountSettingsContext.snapshot
+    ? requester.savedSecretOperationContext.readSnapshot() ?? requester.accountSettingsContext?.snapshot
     : params.installedSavedSecretOperationContext?.readSnapshot()) ?? null;
   if (!accountSettingsSnapshot) {
     if (requester) {

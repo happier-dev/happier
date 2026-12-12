@@ -22,6 +22,7 @@ import type {
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { assertNonEscalatingPermissionMode, resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { getActionSpec, resolveActionExecutionPlacementForInput, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
+import { bindApprovalWorkflowCallerToInputV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { bindPluginPermissionGrantCallerToApprovalInputV1 } from '@happier-dev/protocol/plugins/permissions/actions';
 import { ApprovalExecutionOriginV1Schema, isHistoricalPublishApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -219,16 +220,19 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
         // than introducing a second human-only interpretation during replay.
         const principalMatches = ApprovalExecutionOriginV1Schema.safeParse(origin).success;
         const retainedWorkflow = principalMatches && origin.caller.kind === 'workflowRun';
+        const switchedForeignWorkflow = principalMatches && Boolean(externalAuthorization.invocationTransportKey
+          && binding.workflowActionOrigin && origin.originalActionEnvelope);
         if (
           (request ? request.v !== 2 : actionInput === undefined)
           || !origin.externalActionInputSignature
           || !origin.target
           || !input.externalActionMachinePublicKey
-          || (!retainedWorkflow && !input.verifyExternalExecutionAuthorization)
+          || ((!retainedWorkflow || switchedForeignWorkflow) && !input.verifyExternalExecutionAuthorization)
           || !principalMatches
           || (!acceptedSession && !retainedWorkflow && origin.caller.kind !== 'host' && origin.caller.kind !== 'plugin')
           || origin.serverIdentityId !== externalAuthorization.binding.serverIdentityId
-          || origin.accountId !== input.accountId
+          || (origin.accountId !== input.accountId
+            && !(switchedForeignWorkflow && binding.custodianAccountId === input.accountId))
           || origin.accountId !== externalAuthorization.binding.accountId
           || origin.machineId !== input.machineId
           || origin.machineId !== externalAuthorization.binding.machineId
@@ -236,8 +240,10 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
             authorizationToken: externalAuthorization.token,
             actionId: origin.actionId,
             target: origin.target,
-            input: bindPluginPermissionGrantCallerToApprovalInputV1(request ? request.actionArgs : actionInput,
-              origin.pluginPermissionGrantCallerMaterializationV1),
+            input: bindApprovalWorkflowCallerToInputV1(
+              bindPluginPermissionGrantCallerToApprovalInputV1(request ? request.actionArgs : actionInput,
+                origin.pluginPermissionGrantCallerMaterializationV1),
+              externalAuthorization, origin.caller, origin.callerPermissionMode),
             ...(request?.v === 2 && request.requesterConfirmation ? { requesterConfirmation: request.requesterConfirmation } : {}),
             ...(origin.sessionTargetsV1 ? { sessionTargetsV1: origin.sessionTargetsV1 } : {}),
             publicKey: input.externalActionMachinePublicKey,
@@ -246,7 +252,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
         ) return stale('credential_changed');
         const target = origin.target;
         let authorizationStaleReason: DaemonApprovalExecutionOriginStaleReason = 'credential_changed';
-        if (!retainedWorkflow && !await phase('external_authorization', () => input.verifyExternalExecutionAuthorization!({
+        if ((!retainedWorkflow || switchedForeignWorkflow) && !await phase('external_authorization', () => input.verifyExternalExecutionAuthorization!({
           authorization: externalAuthorization,
           // Account currentness verifies the retained root; the installation
           // signature above binds its exact approved effect. PAT currentness
@@ -278,6 +284,9 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
         // Home admitted the exact original turn. Accepted Session work still
         // passes the ordinary current Session/permission/Account checks below;
         // naturally ending the old turn is not itself a revocation.
+        // The signed caller freezes the accepted leaf permission. Home just
+        // verified that the original Run is still live on its admitted Account.
+        if (switchedForeignWorkflow) return current();
         if (!acceptedSession) {
           const workflow = binding.workflowActionOrigin;
           const retainedCaller = retainedWorkflow && origin.caller.kind === 'workflowRun' ? origin.caller : undefined;

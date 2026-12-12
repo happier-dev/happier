@@ -31,7 +31,8 @@ import { projectPrivateMountedDatabaseReadInputV1, readDeploymentReadAdmissionHo
 import { projectDeploymentPreparationAdmissionV1, projectDeploymentNativeAdmissionV1, isDeploymentBackupNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { MACHINE_REBOOT_ACTION_IDS } from '@happier-dev/protocol/machines/rebootActionIdsV1';
-import { assertExternalActionResponseSealMaterialV2, openExternalActionRequestV2, prepareExternalActionResponseV2, type ExternalActionEncryptionMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { assertExternalActionResponseSealMaterialV2, openExternalActionRequestV2,
+  prepareExternalActionResponseV2, type ExternalActionEncryptionMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { SIGNED_ROOT_ACTION_OUTPUT_SCHEMAS, PublicActionIdSchema, SignedRootActionIdSchema, isPluginProvenanceOnlyActionId } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecuteResult, ActionExecutorContext, ExternalActionRequestEnvelope, ExternalActionResponseEnvelopeV1, ExternalActionTargetV1, PreparedExternalActionResponseEnvelope, ExternalActionEncryptionBindingV2, ExternalActionExecutionAuthorizationV1, ExternalActionServerPrincipalV1, SignedRootActionId } from '@happier-dev/protocol/actions';
 import type { ExternalActionPreOpenFailureCode } from '@happier-dev/protocol/actions/externalActionHttpError';
@@ -50,7 +51,7 @@ import { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema }
 import { reconcileExternalActionTarget } from './reconcileExternalActionTarget';
 import { SESSION_RUNTIME_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SessionRunnerRuntimeRefreshActionInputV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
-import { projectExternalActionRequesterHttpAuthorization, resolveExternalActionAccountInvocationSurface,
+import { projectExternalActionRequesterHttpAuthorization, readReviewedExternalActionInput, resolveExternalActionAccountInvocationSurface,
   resolveExternalActionRootInvocationAuthority, withScopedExternalActionAuthorizationVerification } from '@/api/externalActionExecutionAuthorization';
 import { admitExternalActionRequesterInvocationAttributionV1, usesManagedControllerExternalActionCodecV1, openManagedControllerActionCodecV1, openManagedCreationActionCodecV1,
   type ExternalActionRequesterAccountContextPurposeV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -171,6 +172,8 @@ export type PrepareExternalActionRequesterAccountContext = (input: Readonly<{
   executor: ExternalActionExecutor;
   /** Verified HTTP PAT captured only for this live request and its original waiter. */
   resolveEncryption: ResolveExternalActionEncryption;
+  /** Only the original request and its response use this installation-sealed material. */
+  recipientTransport?: Parameters<typeof readReviewedExternalActionInput>[1];
   /** Admitted policy from this requester holder for reviewed-child approval replay. */
   actionsSettings?: NonNullable<ActionExecutorContext['actionsSettings']>;
   /** Target reads use the same privately admitted Account as the effect. */
@@ -562,9 +565,20 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     if (!request.target) {
       return { kind: 'invalid_request', errorCode: 'target_required', requestId: request.requestId };
     }
-    const resolveEncryption: ResolveExternalActionEncryption | undefined = envelopeCodecMaterial && executionAuthorization?.success
-      ? async () => ({ serverIdentityId: executionAuthorization.data.binding.serverIdentityId, material: envelopeCodecMaterial! })
-      : requesterContext?.resolveEncryption ?? input.resolveEncryption;
+    const recipientTransport = requesterContext?.recipientTransport;
+    let resolveEncryption: ResolveExternalActionEncryption | undefined;
+    if (envelopeCodecMaterial && executionAuthorization?.success) {
+      const material = envelopeCodecMaterial;
+      resolveEncryption = async () => ({ serverIdentityId: executionAuthorization.data.binding.serverIdentityId, material });
+    } else if (executionAuthorization?.success && (recipientTransport || executionAuthorization.data.invocationTransportKey)) {
+      const material = recipientTransport ? await readReviewedExternalActionInput({ authorization: executionAuthorization.data,
+        envelope: request, ...(input.signal ? { signal: input.signal } : {}) }, recipientTransport) : null;
+      if (input.signal?.aborted) return cancelledBeforeOpen();
+      if (!material) return { kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope', requestId: request.requestId };
+      resolveEncryption = async () => ({ serverIdentityId: executionAuthorization.data.binding.serverIdentityId, material });
+    } else {
+      resolveEncryption = requesterContext?.resolveEncryption ?? input.resolveEncryption;
+    }
     if (!resolveEncryption) return {
       kind: 'invalid_request', errorCode: 'encrypted_action_unsupported', requestId: request.requestId,
     };
@@ -1282,6 +1296,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       ...(ownInvocation?.defaultSessionId ? { defaultSessionId: ownInvocation.defaultSessionId } : {}),
       ...(sessionCreationDefaults ? { sessionCreationDefaults } : {}),
     } : {}),
+    ...(requesterContext?.recipientTransport && requesterContext.invocation?.requesterPolicy
+      ? { externalRequesterPolicy: requesterContext.invocation.requesterPolicy } : {}),
     ...(admittedAuthorization ? projectExternalActionWorkflowSessionLeafContextV1(admittedAuthorization) : {}),
     ...(sessionActionOrigin ? {
       defaultSessionId: sessionActionOrigin.caller.sessionId,
@@ -1313,7 +1329,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
           externalActionExecutionAuthorization: admittedAuthorization!,
           ...(actionId.data === WORKFLOW_RUN_START_ACTION_ID_V1 && decodedWorkflowPreparation
             ? { workflowPreparation: decodedWorkflowPreparation } : {}),
-          ...(hasProtectedTokenContentAccess || hasProtectedLogsOperands || isSessionAgentReadinessRootActionIdV1(actionId.data) || actionId.data === 'projects.open'
+          ...(executionAuthorization.data.invocationTransportKey || hasProtectedTokenContentAccess || hasProtectedLogsOperands || isSessionAgentReadinessRootActionIdV1(actionId.data) || actionId.data === 'projects.open'
             || actionId.data === SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1
             || actionId.data === WORKFLOW_RUN_START_ACTION_ID_V1
             || actionId.data === 'machines.managed.acquire'

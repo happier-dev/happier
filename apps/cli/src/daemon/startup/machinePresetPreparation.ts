@@ -1,3 +1,4 @@
+import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveRetainedMachineProvisioner } from '@happier-dev/cli-common/machines/managed/provisioners';
 import axios from 'axios';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
@@ -59,6 +60,7 @@ export async function prepareMachinePresetOnHost(request: PrepareRequest, host: 
     const { signal: _operationSignal, ...admittedContext } = context;
     const headers = createExternalActionRequesterServerRequestHeaders(admittedContext);
     if (!headers) throw new ManagedMachineControllerError('credential_unavailable');
+    if (!requester.accountSettingsContext) throw createRequesterSettingsUnavailableError('requester_account_settings');
     const actionsSettings = context.actionsSettings
         ?? normalizeActionsSettingsV1(requester.accountSettingsContext.settings.actionsSettingsV1);
     const post = async (verb: 'get' | 'update', body: unknown) => {

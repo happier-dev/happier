@@ -12,6 +12,7 @@ import { readApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCu
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
+import { isExternalActionInvocationTransportFrameV2, usesRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ACTION_INVOKE_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { TELEMETRY_FUNNEL_READ_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -51,9 +52,9 @@ import { createCliAccountScopedCryptoMaterialSnapshot, resolveCliAccountScopedPr
 import { resolveCliAccountContentStorageContext, resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import type { PrepareExternalActionRequesterAccountContext } from '../externalActions/executeExternalAction';
-import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
+import { createRequesterSettingsUnavailableError, createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { createRequesterAccountSettingsPublication } from '@/settings/accountSettings/requesterAccountSettingsPublication';
-import { projectExternalActionRequesterHttpAuthorization, readExternalActionInstalledMachine, readOwnInstalledExecutorKeyPin } from '@/api/externalActionExecutionAuthorization';
+import { projectExternalActionRequesterHttpAuthorization, readExternalActionInstalledMachine, readOwnInstalledExecutorKeyPin, requiresDeploymentChildSourceProof } from '@/api/externalActionExecutionAuthorization';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { decodeBase64 } from '@/api/encryption';
@@ -894,7 +895,16 @@ async function admitRequesterAccountActionContextForAccount(
       : null;
     const hasWarmSettingsCandidate = expectedSettingsBaseKey !== null
       && hasWarmVerifiedRequesterAccountSettings(expectedSettingsBaseKey);
-    const canPrefetchSettingsInParallel = !hasWarmSettingsCandidate
+    const invocationRoot = parsed.data.binding;
+    const foreignInvocation = input.purpose?.kind === 'external_action' && parsed.data.invocationTransportKey !== undefined
+      && invocationRoot.accountId !== invocationRoot.custodianAccountId && expectedMode === 'e2ee';
+    const childRootEnvelope = input.deploymentChildExecution?.originalActionEnvelope;
+    // The verified Deploy child carries the source's admission. The receiver
+    // has neither the source invocation key nor authority to read its Settings.
+    const foreignDeploymentChild = input.deploymentChild !== undefined
+      && requiresDeploymentChildSourceProof({ binding: invocationRoot, child: input.deploymentChild })
+      && childRootEnvelope?.v === 2 && isExternalActionInvocationTransportFrameV2(childRootEnvelope.payload.c);
+    const canPrefetchSettingsInParallel = !foreignInvocation && !foreignDeploymentChild && !hasWarmSettingsCandidate
       && expectedMode !== undefined
       && (expectedMode === 'plain' ? credentials.encryption === null : credentials.encryption !== null);
     // The guest's Machine RPC can come online ahead of its Account observation.
@@ -970,8 +980,19 @@ async function admitRequesterAccountActionContextForAccount(
     const cachedAccountSettings = attestedSettingsVersion !== null
       ? readVerifiedRequesterAccountSettings(verifiedSettingsBaseKey, attestedSettingsVersion)
       : null;
-    let accountSettingsContext: AccountSettingsContext;
-    if (cachedAccountSettings) {
+    let accountSettingsContext: AccountSettingsContext | null;
+    if (foreignInvocation) {
+      const policy = input.invocation?.requesterPolicy;
+      if (policy?.actionId !== invocationRoot.actionId || policy.requestId !== invocationRoot.requestId) {
+        throw createRequesterSettingsUnavailableError('requester_actions_policy');
+      }
+      accountSettingsContext = null;
+    } else if (foreignDeploymentChild && usesRecipientSealedExternalActionTransportV2({
+      foreignCustodian: true,
+      writePolicy: admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null }),
+    })) {
+      accountSettingsContext = null;
+    } else if (cachedAccountSettings) {
       assertAccountEncryptionModeAllowedByEffectiveClientRequirement(currentness.mode, cachedAccountSettings.settings);
       accountSettingsContext = cachedAccountSettings;
     } else if (canPrefetchSettingsInParallel) {
@@ -1002,10 +1023,10 @@ async function admitRequesterAccountActionContextForAccount(
       const { requesterAccountContext: _controllerSealed, ...facts } = managedFiniteWake;
       return facts;
     })() : undefined;
-    // A Workflow Ask reopens this original receiver box after persistence;
-    // its signed origin cannot borrow the deciding Account's credential custody.
+    // Predecessor Workflow approvals reopen the original box. Switched foreign
+    // approvals retain only their installation-sealed invocation key.
     const wire = { ...root, ...(wakeFacts ? { managedFiniteWake: wakeFacts } : {}),
-      ...(root.binding.workflowActionOrigin && parsed.data.requesterAccountContext
+      ...(root.binding.workflowActionOrigin && !root.invocationTransportKey && parsed.data.requesterAccountContext
         ? { requesterAccountContext: parsed.data.requesterAccountContext } : {}) };
     phase = 'requester_account_projection';
     const authorization = await trace('requester.account_projection', () => projectAdmittedAccountCustody({ authorization: wire,
@@ -1030,7 +1051,9 @@ async function admitRequesterAccountActionContextForAccount(
       isCurrent: authorization.requesterAccountProjection!.isCurrent,
       captureLaunchCatalogRead: observation.captureLaunchCatalogRead });
     savedSecrets = savedSecretOperationContext;
-    settingsPublication = createRequesterAccountSettingsPublication({ observation, currentness, operationContext: savedSecretOperationContext });
+    if (accountSettingsContext) {
+      settingsPublication = createRequesterAccountSettingsPublication({ observation, currentness, operationContext: savedSecretOperationContext });
+    }
     const context = createAdmittedRequesterAccountActionContext({ input: { ...input, credentials }, authorization, currentness,
       accountSettingsContext, savedSecretOperationContext, settingsPublication, observation,
       onRetire: async () => { live = false;
@@ -1425,8 +1448,18 @@ async function prepareRequesterAccountActionContextWithCustody(
       const prepared = await prepareAuthorization(Object.freeze({ ...admitted,
         ...(retainForOperation ? { retainForOperation } : {}) }), input.signal);
       if (!prepared) { await admitted.dispose(); return refused(phase); }
+      const { mode, accountScopedWriteV2At } = admitted.accountEncryptionCurrentness;
+      const recipientTransport = hasBox && input.purpose.kind === 'external_action'
+        && usesRecipientSealedExternalActionTransportV2({
+          foreignCustodian: root.data.binding.accountId !== root.data.binding.custodianAccountId,
+          writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: accountScopedWriteV2At ?? null }),
+        });
       return { ...prepared, dispose: admitted.dispose, resolveEncryption: admitted.resolveEncryption,
-        actionsSettings: admitted.accountSettingsContext.settings.actionsSettingsV1,
+        ...(recipientTransport ? { recipientTransport: {
+          machineId: input.machineId, installationId: input.installationId, serverIdentityId: input.serverIdentityId,
+          installationPrivateKey: input.installationPrivateKey, isCurrent: admitted.isCurrent,
+        } } : {}),
+        actionsSettings: admitted.accountSettingsContext?.settings.actionsSettingsV1,
         ...(encoded?.invocation ? { invocation: encoded.invocation } : {}) };
     } catch (error) { await admitted.dispose(); rethrowRequesterHomeReadFailure(error); return refused(phase, error); }
   } finally { if (!custodyTransferred) await custody?.release(); }

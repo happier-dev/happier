@@ -1117,8 +1117,8 @@ describe('executeExternalAction', () => {
           return createCliActionExecutorFromCredentials({ credentials: admitted.credentials,
             readCredentials: async () => await admitted.isCurrent() ? admitted.credentials : null,
             serverId: 'profile', serverApiUrl: admitted.serverHttpBaseUrl, serverIdentityId: 'srv_home', machineId: target.machineId,
-            actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(admitted.accountSettingsContext.settings.actionsSettingsV1),
-              getAccountSettings: () => admitted.accountSettingsContext.settings },
+            actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(admitted.accountSettingsContext!.settings.actionsSettingsV1),
+              getAccountSettings: () => admitted.accountSettingsContext!.settings },
             managedMachineAction: async ({ context }) => { effects++; servedContext = context; return { machines: [] }; },
           });
         },
@@ -1290,8 +1290,8 @@ describe('executeExternalAction', () => {
             serverId, serverIdentityId: serverId, serverApiUrl: serverHttpBaseUrl, machineId: installed.machineId,
             externalActionMachineRequestPrivateKey: installation.secretKey, externalActionMachineInstallationId: installed.installationId,
             runActionOperation: operations.runActionOperation,
-            ...native, actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(admitted.accountSettingsContext.settings.actionsSettingsV1),
-              getAccountSettings: () => admitted.accountSettingsContext.settings } }),
+            ...native, actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(admitted.accountSettingsContext!.settings.actionsSettingsV1),
+              getAccountSettings: () => admitted.accountSettingsContext!.settings } }),
         }),
       });
       expect(result, JSON.stringify({ kind: result.kind, ...(result.kind === 'invalid_request'
@@ -1377,8 +1377,8 @@ describe('executeExternalAction', () => {
           createExecutor: admitted => createCliActionExecutorFromCredentials({ credentials: admitted.credentials,
             serverId: 'profile', serverApiUrl: admitted.serverHttpBaseUrl, serverIdentityId: 'srv_home', machineId: target.machineId,
             externalActionMachineRequestPrivateKey: installation.secretKey, externalActionMachineInstallationId: 'installation',
-            actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(admitted.accountSettingsContext.settings.actionsSettingsV1),
-              getAccountSettings: () => admitted.accountSettingsContext.settings },
+            actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(admitted.accountSettingsContext!.settings.actionsSettingsV1),
+              getAccountSettings: () => admitted.accountSettingsContext!.settings },
           }),
         }),
       });
@@ -1530,8 +1530,8 @@ describe('executeExternalAction', () => {
             readCredentials: async () => await admitted.isCurrent() ? admitted.credentials : null,
             serverId: 'profile', serverApiUrl: admitted.serverHttpBaseUrl, serverIdentityId: 'srv_home', machineId: target.machineId,
             externalActionMachineRequestPrivateKey: installation.secretKey, externalActionMachineInstallationId: 'alice-installation',
-            actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(admitted.accountSettingsContext.settings.actionsSettingsV1),
-              getAccountSettings: () => admitted.accountSettingsContext.settings },
+            actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(admitted.accountSettingsContext!.settings.actionsSettingsV1),
+              getAccountSettings: () => admitted.accountSettingsContext!.settings },
             managedMachineAction: async () => { effects++; return { managedId: 'retained' }; },
           }),
         }),

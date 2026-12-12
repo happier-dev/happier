@@ -1,3 +1,4 @@
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isDeepStrictEqual } from 'node:util';
 
 import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
@@ -67,22 +68,27 @@ function captureInvocationSecretMaterial(
     ? { ...resource, resourceDataKey: new Uint8Array(resource.resourceDataKey) } : resource) };
 }
 
+export function createRequesterSettingsUnavailableError(requirement: 'requester_actions_policy' | 'requester_account_settings' | 'saved_secret') {
+  return createActionExecuteFailureError({ ok: false, errorCode: 'requester_account_material_unavailable',
+    error: 'requester_account_material_unavailable', details: { requirement }, effectAttempted: false });
+}
+
 export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
   machineAdmission?: SavedSecretOperationContextV1['machineAdmission'] | null;
   secretSources?: TargetSecretSourcesV1;
   credentials: StoredCredentials;
-  snapshot: ActiveAccountSettingsSnapshot;
+  snapshot: ActiveAccountSettingsSnapshot | null;
   captureLaunchCatalogRead?: LaunchCatalogCapture;
   /** A long-lived Session refreshes source observations without replacing an in-flight reader. */
   readSourceSnapshot?: () => ActiveAccountSettingsSnapshot | null;
   serverHttpBaseUrl: string;
   isCurrent(signal?: AbortSignal): Promise<boolean>;
 }>): SavedSecretOperationContextV1 {
-  const scopeKey = input.snapshot.scopeKey;
-  if (!scopeKey || scopeKey !== resolveAccountSettingsScopeKeyForToken(input.credentials.token)) {
+  const scopeKey = input.snapshot?.scopeKey;
+  if (input.snapshot && (!scopeKey || scopeKey !== resolveAccountSettingsScopeKeyForToken(input.credentials.token))) {
     throw new Error('saved_secret_account_snapshot_unavailable');
   }
-  let snapshot: ActiveAccountSettingsSnapshot | null = captureInvocationSecretMaterial(input.snapshot);
+  let snapshot: ActiveAccountSettingsSnapshot | null = input.snapshot ? captureInvocationSecretMaterial(input.snapshot) : null;
   let mcpLaunchRead: LaunchCatalogRead | undefined;
   let skillRulesLaunchRead: LaunchCatalogRead | undefined;
   const settingsListeners = new Set<ActiveAccountSettingsSnapshotListener>();
@@ -97,9 +103,9 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
     }
   };
   let sourceSnapshot = input.snapshot;
-  let acpRevision = snapshot.acpCatalog && 'revision' in snapshot.acpCatalog && typeof snapshot.acpCatalog.revision === 'number'
+  let acpRevision = snapshot?.acpCatalog && 'revision' in snapshot.acpCatalog && typeof snapshot.acpCatalog.revision === 'number'
     ? snapshot.acpCatalog.revision : undefined;
-  let mcpRevision = snapshot.mcpServerCatalog?.status === 'ready' && typeof snapshot.mcpServerCatalog.revision === 'number'
+  let mcpRevision = snapshot?.mcpServerCatalog?.status === 'ready' && typeof snapshot.mcpServerCatalog.revision === 'number'
     ? snapshot.mcpServerCatalog.revision : undefined;
   const readLaunchCatalogRevisions = (): RequesterLaunchCatalogRevisions => {
     const current = readSnapshot();
@@ -137,7 +143,7 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
     }
     if (next !== sourceSnapshot) {
       const refreshed = captureInvocationSecretMaterial(
-        preserveAccountCatalogsInSnapshot(snapshot, next, sourceSnapshot), snapshot.savedSecretResources);
+        preserveAccountCatalogsInSnapshot(snapshot, next, sourceSnapshot ?? undefined), snapshot.savedSecretResources);
       const admission = refreshed.acpCatalog ? resolveAcpCatalogRevisionAdmission({ catalog: refreshed.acpCatalog,
         retainedRevision: acpRevision, settingsVersion: refreshed.settingsVersion }) : null;
       sourceSnapshot = next;
@@ -152,6 +158,7 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
   };
   const isCurrent = async (signal?: AbortSignal) => {
     signal?.throwIfAborted();
+    if (!input.snapshot) return await input.isCurrent(signal);
     if (!readSnapshot()) return false;
     // A failed observation grants no access, but also proves no revocation.
     // Preserve its typed cause and allow the same captured custody to recover.
@@ -177,7 +184,7 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
     ...(input.secretSources ? { secretSources: input.secretSources } : {}),
     credentials: input.credentials,
     serverHttpBaseUrl: input.serverHttpBaseUrl,
-    readSnapshot,
+    readSnapshot: input.snapshot ? readSnapshot : () => { throw createRequesterSettingsUnavailableError('requester_account_settings'); },
     ...(input.captureLaunchCatalogRead ? { captureLaunchCatalogRead: input.captureLaunchCatalogRead, readLaunchCatalogRevisions } : {}),
     subscribeAccountSettings,
     isCurrent,

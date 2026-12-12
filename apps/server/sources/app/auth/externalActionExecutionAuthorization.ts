@@ -7288,6 +7288,8 @@ export async function verifyExternalActionMachineRpcExecution(
         const envelope = ExternalActionRequestEnvelopeSchema.safeParse(request.originalActionEnvelope);
         const effect = deploymentChildEffectActionIdForRootV1(binding.actionId, binding.deploymentPreparationAdmission, execution.effectActionId);
         if (!routing.success || !digestOnly && !envelope.success || !(binding.deploymentChildRoot === true)
+            || execution.authorization.invocationTransportKey
+                && (digestOnly || routing.data.machineId !== binding.machineId || routing.data.installationId !== binding.installationId)
             || !digestOnly && (request.paramsPresent !== undefined || request.paramsDigest !== undefined)
             || execution.effectActionId !== effect || routing.data.actionId !== execution.effectActionId
             || request.method !== `${routing.data.machineId}:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`

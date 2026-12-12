@@ -1,3 +1,11 @@
+import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { ApprovalExecutionOriginV1Schema, ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { projectDeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
+import { prepareRecipientSealedExternalActionTransportV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import fastify from 'fastify';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -52,18 +60,18 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionHttpBodyV1, EXTERNAL_ACTION_HTTP_BODY_HEADER_V1,
-  verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+  signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { deriveWorkspaceSyncRelationshipId, projectWorkspaceSyncAdmissionInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
-import { EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionExecutionAuthorizationVerifyRequestV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema, projectExternalActionDeploymentPreparationEnvelopeAdmissionV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionExecutionAuthorizationV1Schema, createDeploymentCandidatePublicationV1, ExternalActionExecutionAuthorizationVerifyRequestV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema, projectExternalActionDeploymentPreparationEnvelopeAdmissionV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ActionIdSchema, DeploymentPrepareInputV1Schema, ExternalActionRequestEnvelopeSchema, type ActionExecuteResult, type ActionId } from '@happier-dev/protocol';
-import { openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1, openManagedCreationActionCodecV1,
+import { openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1, openManagedCreationActionCodecV1, sealExternalActionRequesterAccountContextV1,
   type RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
 import { projectExternalActionContributedActionEnvelopeV1, projectExternalActionManagedAdmissionV1, projectExternalActionTeamQuotaEnvelopeResourceIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { dispatchManagedSessionStart, dispatchOriginalAccountAction, readExternalActionRequesterInvocation, requiresOriginalAccountMachineActionProof } from './externalActionExecutionAuthorization';
+import { createExternalActionSourceMachineRpcExecution, dispatchManagedSessionStart, dispatchOriginalAccountAction, readExternalActionRequesterInvocation, readReviewedDeploymentChildRoot, requiresOriginalAccountMachineActionProof } from './externalActionExecutionAuthorization';
 import { resolvePluginActionCaller } from '@/plugins/runtime/invocation/services/actionCaller';
 import { PluginMachineMaterializationRefV1Schema } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import { encodeRequesterCredentials, encodeStoredCredentials, updateSettings, readStoredCredentialsForServerId, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
@@ -99,7 +107,6 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import axios from 'axios';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { getActionSpec, PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
-import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExternalActionRequesterHttpAuthorization, resolveExternalActionServerRequestHeaders } from './externalActionExecutionAuthorization';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createDaemonDeploymentActionDeps } from '@/deployments/createDaemonDeploymentActionDeps';
@@ -337,6 +344,125 @@ it('seals requester credentials for shared service logs with no consent step', a
       .toMatchObject({ credentials: { token: credentials.token }, invocation: { surface } });
     expect(events).toContain('dispatch');
   });
+it('uses the foreign installation transport after the requester Account switches its writes', async () => {
+  const { computeAccountEncryptionMigrateKeyFingerprintV1 } = await import('@happier-dev/protocol/account/encryptionKeyFingerprintV1');
+  const { default: nacl } = await import('tweetnacl');
+  const secret = new Uint8Array(32).fill(23);
+  const predecessorKey = deriveAccountMachineKeyFromRecoverySecret(secret);
+  const contentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(nacl.box.keyPair.fromSecretKey(predecessorKey).publicKey);
+  const target = await home('e2ee', [], { originalOwnAction: 'agents.models.list', switchedRequesterFingerprint: contentKeyFingerprint });
+  const result = await dispatchOriginalAccountAction({ actionId: 'agents.models.list', input: ownMachineInput,
+    requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' },
+    credentials: { token: token(), credentialProvenance: 'stored_session', encryption: { type: 'legacy', secret } },
+    serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user' });
+  expect(result).toEqual({ ok: true, result: ownMachineResult });
+  const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+  const opened = openExternalActionRequesterAccountContextV1({ authorization: delivered.executionAuthorization, includeInvocation: true,
+    purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
+    installationPrivateKey: target.privateKey, serverIdentityId: homeIdentityId });
+  expect(opened).not.toBeNull();
+  expect(opened?.credentials.encryption).not.toHaveProperty('contentRoot');
+  const { requesterAccountContext: _transient, ...retainedAuthorization } = delivered.executionAuthorization;
+  const replay = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(JSON.stringify({
+    ...delivered, executionAuthorization: retainedAuthorization,
+  })));
+  expect(replay.executionAuthorization).toHaveProperty('invocationTransportKey', {
+    kind: 'installation_sealed_v1', installationId: 'alice-installation', ciphertext: expect.any(String),
+  });
+  expect(JSON.stringify(replay)).not.toContain(token());
+  expect(JSON.stringify(replay)).not.toContain(encodeBase64(predecessorKey));
+  expect(JSON.stringify(replay)).not.toContain('contentRoot');
+});
+
+it('reopens a switched foreign Deploy approval and signed native child on the original installation', async () => {
+  const machineId = 'alice-machine';
+  const serverId = 'home';
+  const actionId = 'deployments.deploy';
+  const target = { kind: 'machine', machineId } as const;
+  const actionInput = { serverId: homeIdentityId, environmentId: 'staging', targetLinkId: 'runtime',
+    expectedRevision: 1, expectedTargetLinkRevision: 1, requestKey: 'deploy-request',
+    contentArtifactId: 'candidate-private-sentinel', contentHeaderVersion: 1, contentBodyVersion: 1 };
+  const binding = { serverIdentityId: homeIdentityId, accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 },
+    actionId, requestId: actionInput.requestKey, target } as const;
+  const randomBytes = (size: number) => crypto.getRandomValues(new Uint8Array(size));
+  const transport = prepareRecipientSealedExternalActionTransportV2({ foreignCustodian: true,
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 27 }) }, randomBytes);
+  if (!transport) throw new Error('Expected switched invocation framing');
+  const envelope = sealExternalActionRequestV2({ binding, ...transport, input: actionInput, randomBytes,
+    projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+  await withConfiguredDaemonTestHome({ prefix: 'foreign-deploy-replay-' }, async () => {
+    const installation = await readOrCreateInstallationIdentity();
+    const requestEnvelopeDigest = computeExternalActionRequestEnvelopeDigestV1(envelope);
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-deploy-root', binding: {
+      ...binding, deploymentChildRoot: true, machineId, installationId: installation.installationId,
+      custodianAccountId: 'alice', admittedMachineRole: 'manage', accountEncryptionMode: 'e2ee',
+      requestEnvelopeDigest, environmentId: actionInput.environmentId,
+      deploymentCandidatePublication: createDeploymentCandidatePublicationV1({ ...binding, requestEnvelopeDigest,
+        environmentId: actionInput.environmentId, source: { id: 'source', revision: 1 } }),
+      ...(envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
+    } });
+    const credentials = encodeRequesterCredentials({ token: token(), encryption: { type: 'legacy', secret: new Uint8Array(32).fill(23) } });
+    const sealed = sealExternalActionRequesterAccountContextV1({ authorization, credentials, randomBytes,
+      installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), purpose: { kind: 'external_action' },
+      transportMaterial: transport.material });
+    const { requesterAccountContext: _transient, ...root } = sealed;
+    const approvalOrigin = buildApprovalExecutionOriginV1({ actionId, input: actionInput, admittedInput: actionInput, targetSessionId: null,
+      context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        serverId, serverIdentityId: homeIdentityId, runtimeAccountId: 'bob', actionRequestId: envelope.requestId,
+        externalActionTarget: target, externalActionExecutionAuthorization: root, originalActionEnvelope: envelope,
+        signExternalActionApprovalInput: ({ actionId, input, target, authorization }) => signExternalActionApprovalInputV1({
+          authorizationToken: authorization.token, actionId, input, target, privateKey: installation.privateKey }),
+      } });
+    if (!approvalOrigin) throw new Error('Expected the signed Deploy origin to persist');
+    const encodedOrigin = JSON.stringify(approvalOrigin);
+    expect(encodedOrigin).not.toContain(credentials.token);
+    expect(encodedOrigin).not.toContain('contentRoot');
+    expect(encodedOrigin).not.toContain(actionInput.contentArtifactId);
+    expect(encodedOrigin).not.toContain(encodeBase64(transport.material.machineKey));
+    const persisted = ApprovalExecutionOriginV1Schema.parse(JSON.parse(encodedOrigin));
+    expect(persisted.externalActionExecutionAuthorization).toHaveProperty('invocationTransportKey');
+    const durableRoot = persisted.externalActionExecutionAuthorization!;
+    const prepare = createDaemonApprovalExecutionAuthorizationPreparer({ machineId, serverId,
+      serverBaseUrl: 'https://fixture.home.test', daemonWorkSignal: new AbortController().signal,
+      resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: homeIdentityId }),
+    });
+    const prepared = await prepare({ authorization: durableRoot, originalActionEnvelope: persisted.originalActionEnvelope });
+    expect(prepared).not.toBeNull();
+    if (!prepared) throw new Error('Expected cold approval to reopen the admitted encrypted Deploy');
+    const child = { v: 1, kind: 'build', actionId, machineId,
+      installationId: installation.installationId, deploymentId: 'deploy', actionOperationId: 'operation', input: actionInput } as const;
+    const routing = projectDeploymentChildRoutingV1(child);
+    const method = `${machineId}:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`;
+    const rpc = createExternalActionSourceMachineRpcExecution({ authorization: prepared.authorization, target,
+      effectActionId: actionId, sourceMachineId: machineId, sourceInstallationId: installation.installationId,
+      method, requestId: 'child-rpc', params: child, deploymentChildRouting: routing, privateKey: installation.privateKey });
+    expect(rpc).not.toBeNull();
+    if (!rpc) throw new Error('Expected signed build child');
+    expect(verifyExternalActionMachineRpcRequestV1({ authorizationToken: rpc.authorization.token, effectActionId: rpc.effectActionId,
+      installationId: rpc.installationId, target, method, params: child, deploymentChildRouting: routing,
+      requestId: 'child-rpc', event: SOCKET_RPC_EVENTS.CALL, publicKey: installation.publicKey, signature: rpc.machineSignature })).toBe(true);
+    const reviewed = { authorization: prepared.authorization, envelope: persisted.originalActionEnvelope,
+      actionId, machineId, params: child };
+    await expect(readReviewedDeploymentChildRoot(reviewed)).resolves.toEqual({ actionId, input: actionInput });
+    const onRefused = vi.fn();
+    await expect(readReviewedDeploymentChildRoot({ ...reviewed, onRefused,
+      envelope: { ...envelope, payload: { ...envelope.payload, c: `${envelope.payload.c}x` } } })).resolves.toBeNull();
+    expect(onRefused).toHaveBeenLastCalledWith('root_binding_mismatch');
+    await withConfiguredDaemonTestHome({ prefix: 'foreign-deploy-wrong-installation-' }, async () => {
+      await readOrCreateInstallationIdentity();
+      const authenticated = retainVerifiedExternalActionRequester({ authorization: durableRoot, isCurrent: async () => true });
+      await expect(readReviewedDeploymentChildRoot({ ...reviewed, authorization: authenticated, onRefused })).resolves.toBeNull();
+      expect(onRefused).toHaveBeenLastCalledWith('root_encryption_unavailable');
+    });
+    const approval = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface: 'system' }, actionId, actionArgs: actionInput, summary: 'Deploy', executionOriginV1: persisted });
+    const settled = settleApprovalRequestReplayInputs(approval);
+    expect(settled.executionOriginV1).not.toHaveProperty('originalActionEnvelope');
+    expect(settled.executionOriginV1.externalActionExecutionAuthorization).not.toHaveProperty('invocationTransportKey');
+    await prepared.dispose?.();
+  });
+});
+
 // No consent step is not admission: the ordinary access owner still refuses
 // the next request once the custodian withdraws the member's grant.
 it('seals for a Use member with a current grant and refuses the next request after the grant is withdrawn', async () => {
@@ -821,6 +947,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   artifacts?: ReturnType<typeof fastify>;
   /** The key the target daemon publishes in its own E2EE content; defaults to the key Home delivers. */
   machineContentInstallationPublicKey?: Uint8Array;
+  switchedRequesterFingerprint?: string;
   /** Serve the full published Machine row (versioned metadata and daemon state) an own-Account reader opens. */
   publishedMachineContent?: boolean;
 } = {}) {
@@ -907,8 +1034,11 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     if (options.launchProfile && request.url?.endsWith('/connected-metadata/presentation')) {
       return respond({ status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, entries: [] } } });
     }
-    if (request.url === '/v1/account/encryption/currentness') return respond({ ...createAccountEncryptionCurrentnessFixture({ mode, settingsVersion: 0 }),
-      ...(options.encryptedBirth ? { accountScopedWriteV2At: 1, contentKeyFingerprint: options.encryptedBirth.requesterFingerprint } : {}) });
+    if (request.url === '/v1/account/encryption/currentness') {
+      const contentKeyFingerprint = options.encryptedBirth?.requesterFingerprint ?? options.switchedRequesterFingerprint;
+      return respond({ ...createAccountEncryptionCurrentnessFixture({ mode, settingsVersion: 0 }),
+        ...(contentKeyFingerprint ? { accountScopedWriteV2At: 1, contentKeyFingerprint } : {}) });
+    }
     if (request.url === '/v1/account/encryption') {
       await options.beforeEncryptionRead?.();
       if (options.passiveReadDelayMs) await new Promise(resolve => setTimeout(resolve, options.passiveReadDelayMs));
@@ -1178,6 +1308,22 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       : options.ownExecution ?? (options.originalOwnAction === 'agents.models.list'
       ? { ok: true, result: ownMachineResult }
       : { ok: false, errorCode: 'fixture_receipt', error: 'fixture_receipt' });
+    if (options.switchedRequesterFingerprint && dispatched.data.envelope.v === 2) {
+      const { envelope, executionAuthorization } = dispatched.data;
+      const binding = { serverIdentityId: homeIdentityId, accountId: 'bob', authentication: { kind: 'account' as const, tokenEpoch: 7 },
+        actionId, requestId: envelope.requestId, target: { kind: 'machine' as const, machineId: machine.id } };
+      const material = openExternalActionInvocationTransportKeyV1({ authorization: executionAuthorization, machineId: machine.id,
+        installationId: machine.installationId, serverIdentityId: homeIdentityId, installationPrivateKey: new Uint8Array([...seed, ...publicKey]) });
+      const decoded = material && openExternalActionRequestV2({ envelope, binding, material,
+        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+      if (!decoded || !material) {
+        response.statusCode = 400;
+        return respond({ error: 'invalid_request', code: 'invalid_encrypted_envelope', requestId: envelope.requestId });
+      }
+      expect(decoded.input).toEqual(ownMachineInput);
+      return respond(prepareExternalActionResponseV2({ request: envelope, binding, material, executedMachineId: machine.id,
+        randomBytes: length => new Uint8Array(length).fill(6), execution }).response);
+    }
     const codec = openManagedControllerActionCodecV1({ authorization: dispatched.data.executionAuthorization,
       machineId: machine.id, installationId: machine.installationId, serverIdentityId: homeIdentityId,
       installationPrivateKey: new Uint8Array([...seed, ...publicKey]) });

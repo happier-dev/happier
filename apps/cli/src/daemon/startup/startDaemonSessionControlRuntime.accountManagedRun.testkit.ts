@@ -287,7 +287,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
           verifyMachineAdmissionCurrent: async () => machineAdmissionCurrent } });
       if (!admission) throw new Error('Expected actual requester bootstrap admission');
       if (!input.coldProviderCatalog && (!catalog || !await admission.admitted.savedSecretOperationContext.commitProviderConnectionsCatalog({
-        expectedSettingsVersion: admission.admitted.accountSettingsContext.settingsVersion, catalog,
+        expectedSettingsVersion: admission.admitted.accountSettingsContext!.settingsVersion, catalog,
       }))) throw new Error('Expected owned Provider catalog admission');
       preparationPhase = 'requester runtime';
       requester = await createRequesterSessionRuntimeContext({ bootstrap: admission.admitted,

@@ -289,8 +289,8 @@ async function runAdmittedSwitch(variant: Variant) {
             serverId: 'profile', serverApiUrl: homeUrl, serverIdentityId: homeId, machineId,
             externalActionMachineRequestPrivateKey: installation.secretKey, externalActionMachineInstallationId: installationId,
             machineAdmissionTransport: (request, options) => machine.enqueueSessionPendingByMachine(request, options),
-            actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(admittedRequester.accountSettingsContext.settings.actionsSettingsV1),
-              getAccountSettings: () => admittedRequester.accountSettingsContext.settings },
+            actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(admittedRequester.accountSettingsContext!.settings.actionsSettingsV1),
+              getAccountSettings: () => admittedRequester.accountSettingsContext!.settings },
           }),
         }) }),
       });

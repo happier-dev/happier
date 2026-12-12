@@ -127,6 +127,8 @@ export type RpcHandlerContext = Readonly<{
     originalActionEnvelope?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionRequestEnvelope;
     /** Home-retained original installed chosen-child packet for closed Project SOURCE. */
     workspaceSyncSourceExecution?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceExecutionV1;
+    /** Exact Deploy child admitted through the authenticated Home's source-installation proof. */
+    homeVerifiedDeploymentChild?: import('@happier-dev/protocol/deployments/deploymentChildRpcV1').DeploymentChildRpcV1;
     /** Validated transport correlation; authenticated relays replace caller values before dispatch. */
     transportRequestId?: string;
     sendHostResourceWatchFrame?: (frame: unknown) => Promise<unknown>;

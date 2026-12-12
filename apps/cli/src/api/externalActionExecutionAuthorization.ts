@@ -104,8 +104,8 @@ import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionExecutionAuthorizati
 import { SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { HandoffFiniteCarrierClaimV1Schema, OwnedHandoffFiniteCarrierClaimV1Schema } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { AdmittedFiniteTransferCarrierV1Schema, HandoffFiniteExportPreparedV1Schema } from '@happier-dev/protocol/socketRpc';
-import { openExternalActionRequestV2, openExternalActionResponseV2, projectExternalActionAccountMaterialV2, projectExternalActionEncryptionBindingV2, sealExternalActionRequestV2,
-  type ExternalActionEncryptionBindingV2, type ExternalActionEncryptionMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { openExternalActionRequestV2, openExternalActionResponseV2, prepareRecipientSealedExternalActionTransportV2, projectExternalActionAccountMaterialV2, projectExternalActionEncryptionBindingV2, sealExternalActionRequestV2,
+  isExternalActionInvocationTransportFrameV2, type ExternalActionEncryptionBindingV2, type ExternalActionEncryptionMaterialV2, type ExternalActionInvocationMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ProjectServiceRelocateInputV1Schema, isAdmittedProjectServiceMoveChildInputV1, readProjectServiceMoveChildEffectV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
@@ -141,7 +141,7 @@ import { AUTHORITY_CEILING_HEADER_V1, resolveInvocationAuthority } from '@happie
 import { z } from 'zod/mini';
 import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { projectExternalActionRequesterInvocationContextV1, readRequesterAccountContextTargetOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1, sealManagedCreationActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { projectExternalActionRequesterInvocationV1, projectExternalActionRequesterInvocationContextV1, readRequesterAccountContextTargetOwnerAccountIdV1, openExternalActionInvocationTransportKeyV1, sealExternalActionRequesterAccountContextV1, sealManagedCreationActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { encodeRequesterCredentials, encodeStoredCredentials, readAccountE2eeCustody } from '@/persistence';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
@@ -184,6 +184,7 @@ import { DEPLOYMENT_PENDING_OPERATION_CANCEL_HTTP_PATH_V1 } from '@happier-dev/p
 import { BOT_TEMPLATE_ACTION_IDS_V1, BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
 import { BotTemplateInstantiateInputV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionSchemasV1';
 import { logger } from '@/ui/logger';
+import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 
 export type ExternalActionMachineRequestSigningKey = string | Uint8Array;
@@ -194,11 +195,20 @@ export type DeploymentChildDerivationRefusal = 'child_invalid' | 'child_input_mi
   | 'root_envelope_invalid' | 'root_custody_unavailable' | 'root_cancelled'
   | 'root_binding_mismatch' | 'root_encryption_unavailable' | `root_open_${RootOpenFailurePhase}`;
 
-/** A retained root is opened only with its admitted requester's material. */
-export async function readReviewedExternalActionInput(input: Readonly<{
+type ReviewedExternalActionInput = Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1; envelope: unknown; signal?: AbortSignal;
   onRefused?: (reason: DeploymentChildDerivationRefusal) => void;
-}>): Promise<unknown> {
+}>;
+type ReviewedExternalActionRecipient = Readonly<{
+  machineId: string; installationId: string; serverIdentityId: string; installationPrivateKey: Uint8Array;
+  isCurrent(): Promise<boolean>;
+}>;
+
+/** A retained root is opened only with its admitted requester or exact installation. */
+export function readReviewedExternalActionInput(input: ReviewedExternalActionInput): Promise<unknown>;
+export function readReviewedExternalActionInput(input: ReviewedExternalActionInput, recipient: ReviewedExternalActionRecipient): Promise<ExternalActionInvocationMaterialV2 | null>;
+export async function readReviewedExternalActionInput(input: ReviewedExternalActionInput,
+  ingressRecipient?: ReviewedExternalActionRecipient): Promise<unknown> {
   const refuse = (reason: DeploymentChildDerivationRefusal) => { input.onRefused?.(reason); return null; };
   const binding = input.authorization.binding;
   const envelope = ExternalActionRequestEnvelopeSchema.safeParse(input.envelope);
@@ -207,7 +217,22 @@ export async function readReviewedExternalActionInput(input: Readonly<{
   if (input.signal?.aborted) return refuse('root_cancelled');
   if (!isExternalActionAuthorizationBoundToEnvelope(binding,
     { actionId: binding.actionId, machineId: binding.machineId, envelope: envelope.data })) return refuse('root_binding_mismatch');
-  if (!requester) {
+  let invocationMaterial: ExternalActionInvocationMaterialV2 | null = null;
+  if (ingressRecipient || input.authorization.invocationTransportKey) {
+    if (envelope.data.v !== 2 || !isExternalActionInvocationTransportFrameV2(envelope.data.payload.c)) return refuse('root_envelope_invalid');
+    const installed = ingressRecipient ? null : readInstallationIdentityIfExistsSync();
+    const isCurrent = requester?.isCurrent ?? readRetainedVerifiedExternalActionRequester(input.authorization)?.isCurrent;
+    const recipient = ingressRecipient ?? (installed && isCurrent ? {
+      machineId: binding.machineId, serverIdentityId: binding.serverIdentityId, installationId: installed.installationId,
+      installationPrivateKey: decodeBase64(installed.privateKey, 'base64url'), isCurrent,
+    } : undefined);
+    if (!recipient || !await recipient.isCurrent()) return refuse('root_custody_unavailable');
+    if (input.signal?.aborted) return refuse('root_cancelled');
+    invocationMaterial = openExternalActionInvocationTransportKeyV1({ ...recipient, authorization: input.authorization });
+    if (!invocationMaterial) return refuse('root_encryption_unavailable');
+    if (ingressRecipient) return invocationMaterial;
+  }
+  if (!requester && !invocationMaterial) {
     const root = readRetainedVerifiedExternalActionRequester(input.authorization);
     if (root?.openedCiDeploymentRoot === undefined || !await root.isCurrent()
       || !await input.authorization.requesterAccountProjection?.isCurrent()) return refuse('root_custody_unavailable');
@@ -215,7 +240,8 @@ export async function readReviewedExternalActionInput(input: Readonly<{
   }
   let value: unknown = envelope.data.v === 1 ? envelope.data.input : undefined;
   if (envelope.data.v === 2) {
-    const encryption = await requester.resolveEncryption(input.signal);
+    const encryption = invocationMaterial ? { serverIdentityId: binding.serverIdentityId, material: invocationMaterial }
+      : await requester?.resolveEncryption(input.signal);
     if (!encryption || encryption.serverIdentityId !== binding.serverIdentityId) return refuse('root_encryption_unavailable');
     value = openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: envelope.data, material: encryption.material, binding: {
       serverIdentityId: binding.serverIdentityId, accountId: binding.accountId, actionId: binding.actionId,
@@ -310,6 +336,18 @@ export async function readReviewedActionOperationCancelAddress(input: Readonly<{
   if (!parsed.success || parsed.data.machineId !== binding.machineId
     || !await isServerProfileHomeIdentity(parsed.data.serverId, binding.serverIdentityId)) return null;
   return !input.signal?.aborted ? parsed.data : null;
+}
+
+/** Select the ordinary foreign Deploy corridor where switched roots need a source proof. */
+export function requiresDeploymentChildSourceProof(input: Readonly<{
+  binding: ExternalActionExecutionAuthorizationV1['binding'];
+  child: Pick<DeploymentChildRoutingV1, 'machineId' | 'installationId'>;
+}>): boolean {
+  const { binding, child } = input;
+  return binding.deploymentChildRoot === true && 'authentication' in binding
+    && binding.accountEncryptionMode === 'e2ee' && binding.accountId !== binding.custodianAccountId
+    && !binding.managedAdmission && !binding.managedContinuation && !binding.managedAccountExecutor
+    && (child.machineId !== binding.machineId || child.installationId !== binding.installationId);
 }
 
 /** Transport admission only; the receiver separately binds private candidate/receipt source before native work. */
@@ -1639,11 +1677,31 @@ async function prepareOriginalAccountAction(
         ? { stepApprovalArtifactId: stepReplay.artifactId } : {}),
       ...(workflowCaller.authorization.reviewedChild ? { reviewedChild: workflowCaller.authorization.reviewedChild } : {}) }
     : undefined;
+  const actionId = ExternalActionActionIdV1Schema.parse(input.actionId);
+  let workflowRecipient: Readonly<{
+    installed: NonNullable<Awaited<ReturnType<typeof readInstalledPublication>>>;
+    installationPublicKey: string;
+    custodianAccountId: string;
+  }> | undefined;
+  if (workflow && workflowActionOrigin
+    && ((isDeploymentActionIdV1(actionId) || actionId === VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1)
+      && doesExternalActionConsumeRequesterAccountContentV1({ actionId, input: input.input, target: input.target })
+      || actionId === 'machines.setup.apply' && MachineSetupApplyInputV1Schema.safeParse(input.input).success)) {
+    // Leaf delivery needs this exact installation before selecting its envelope framing.
+    if (workflowBinding && !('authentication' in workflowBinding)) return fail('admission_unavailable', 'dispatch.workflow_authentication');
+    if (publisherAccountId !== accountId) return fail('requester_credential_disclosure_required');
+    if (input.target.kind !== 'machine') return fail('admission_unavailable', 'dispatch.workflow_target');
+    const installed = await readInstalledPublication(input.target.machineId);
+    if (!installed?.installationPublicKey || installed.access?.accessState !== 'ready'
+      || !await isCurrent()) return fail('admission_unavailable', 'dispatch.workflow_installation');
+    workflowRecipient = { installed, installationPublicKey: installed.installationPublicKey, custodianAccountId: installed.access.custodian.accountId };
+  }
   const controllerMaterial = (telemetryRead || encryptedRestrictedSpawn || foreign && isManagedControllerCodecActionV1({ actionId: input.actionId, managedAdmission })
     || workflowActionOrigin && isReviewedMachineSetupCodecV1({ actionId: input.actionId, workflowActionOrigin }))
     ? { type: 'dataKey' as const, machineKey: randomBytes(32) } : undefined;
   let actionCrypto: Readonly<{ material: ExternalActionEncryptionMaterialV2; writePolicy: AdmittedAccountWritePolicy | 'invocation' }> | undefined;
   let material: ExternalActionEncryptionMaterialV2 | undefined = controllerMaterial;
+  let transportMaterial: ExternalActionInvocationMaterialV2 | undefined;
   if (controllerMaterial) actionCrypto = { material: controllerMaterial, writePolicy: 'invocation' };
   if (mode.mode === 'e2ee') {
     if (!input.serverIdentityId) return homeIdentityUnavailable('dispatch.home_identity');
@@ -1657,13 +1715,43 @@ async function prepareOriginalAccountAction(
         } else {
           const account = await phase('account_write_currentness', readAccountStorage);
           if (account.mode !== 'e2ee' || !await isCurrent()) return fail('content_unavailable');
-          material = projectExternalActionAccountMaterialV2(account.material);
-          actionCrypto = { material, writePolicy: account.admittedWritePolicy };
+          const recipientTransport = prepareRecipientSealedExternalActionTransportV2({
+            foreignCustodian: workflowRecipient ? workflowRecipient.custodianAccountId !== accountId : foreign,
+            writePolicy: account.admittedWritePolicy,
+          }, randomBytes);
+          transportMaterial = recipientTransport?.material;
+          material = transportMaterial ?? projectExternalActionAccountMaterialV2(account.material);
+          actionCrypto = recipientTransport ?? { material, writePolicy: account.admittedWritePolicy };
         }
       } catch (error) { return parseActionExecuteFailure(error) ?? fail('content_unavailable'); }
     }
   }
-  const actionId = ExternalActionActionIdV1Schema.parse(input.actionId);
+  if (transportMaterial && !input.invocation?.requesterPolicy) {
+    try {
+      const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
+      const snapshot = await phase('requester_policy', () => runWithServerHttpBaseUrl(homeUrl, () =>
+        bootstrapAccountSettingsContext({ credentials: input.credentials, refresh: 'force', publication: 'invocation',
+          mode: 'blocking', allowCacheFallback: false, expectedAccountEncryptionMode: 'e2ee',
+          honorAccountSettingsModeEnv: false, ...(input.signal ? { signal: input.signal } : {}) })));
+      if (snapshot.source !== 'network' || !await isCurrent()) return fail('requester_account_material_unavailable');
+      const invocation = projectExternalActionRequesterInvocationV1({ actionId,
+        account: { accountId, serverId: input.serverIdentityId! }, target: input.target, authentication: authentication.data,
+        context: input.installedWorkflow?.context ?? {
+          actionCaller: input.invocation?.caller ?? { kind: 'host' },
+          surface: input.invocation?.surface ?? 'cli',
+          authority: input.invocation?.authority ?? (pendingSessionResume ? 'account_automation' : 'present_user'),
+        },
+        requesterPolicy: { requestId: input.requestId, input: input.input,
+          settings: snapshot.settings.actionsSettingsV1, invocation: input.invocation },
+      });
+      if (!invocation) return fail('admission_unavailable', 'dispatch.requester_policy');
+      if ('ok' in invocation) return invocation;
+      input = { ...input, invocation };
+    } catch (error) {
+      input.signal?.throwIfAborted();
+      return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable', 'dispatch.requester_policy');
+    }
+  }
   const requestId = input.requestId;
   const binding = (mode.mode === 'e2ee' || telemetryRead) && material ? { serverIdentityId: input.serverIdentityId!, accountId,
     ...(usageToken ? { credentialId: usageToken.credentialId }
@@ -1745,24 +1833,10 @@ async function prepareOriginalAccountAction(
         payload: { version: 1, accountId: publisherAccountId, machineId: workflow.machineId, installationId: workflow.installationId,
           externalActionOrigin: { homeId: input.serverIdentityId!, actionId, requestId: input.requestId,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin: workflowActionOrigin } } }) });
-    const setupApply = actionId === 'machines.setup.apply' ? MachineSetupApplyInputV1Schema.safeParse(input.input) : null;
-    // These Workflow leaves open the requester's Account content on their receiver.
-    // The Action spec owns the demand and the existing requester box supplies custody.
-    if ((isDeploymentActionIdV1(actionId) || actionId === VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1)
-      && doesExternalActionConsumeRequesterAccountContentV1({ actionId, input: input.input, target: input.target })
-      || setupApply?.success) {
-      // PAT authority never becomes the publisher's Account credential custody.
-      if (workflowBinding && !('authentication' in workflowBinding)) return fail('admission_unavailable', 'dispatch.workflow_authentication');
-      if (publisherAccountId !== accountId) return fail('requester_credential_disclosure_required');
-      if (input.target.kind !== 'machine') return fail('admission_unavailable', 'dispatch.workflow_target');
-      // A Workflow leaf is not an original own-Account invocation. Mint its
-      // exact admitted root, then use the existing requester box; the receiver
-      // must never borrow its custodian's ordinary credentials for this origin.
+    if (workflowRecipient && input.target.kind === 'machine') {
+      // Install the exact requester box. A Workflow may not borrow the receiver's Account custody.
       const proposal = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-      const installed = await readInstalledPublication(input.target.machineId);
-      if (!installed?.installationPublicKey || installed.access?.accessState !== 'ready'
-        || !await isCurrent()) return fail('admission_unavailable', 'dispatch.workflow_installation');
-      const custodianAccountId = installed.access.custodian.accountId;
+      const { installed, custodianAccountId } = workflowRecipient;
       const foreignLeaf = custodianAccountId !== accountId;
       if (foreignLeaf) {
         const refusal = foreignSealRefusal();
@@ -1793,7 +1867,7 @@ async function prepareOriginalAccountAction(
       try {
         // Own-Account target: the sealer checks Home's key against its own content. A foreign
         // custodian's content is not ours to open; its delivered key stays Home-vouched (docs/encryption.md).
-        const installationPublicKey = decodeBase64(installed.installationPublicKey);
+        const installationPublicKey = decodeBase64(workflowRecipient.installationPublicKey);
         const credentials = controllerMaterial ? undefined : encodeRequesterCredentials(input.credentials, {
           requesterAccountId: root.accountId, targetOwnerAccountId: root.custodianAccountId,
         });
@@ -1802,7 +1876,7 @@ async function prepareOriginalAccountAction(
             machineId: root.machineId, installationId: root.installationId, installationPublicKey } : undefined);
         const authorization = credentials
           ? sealExternalActionRequesterAccountContextV1({ authorization: minted.authorization, executorKeyPin, credentials,
-              purpose: { kind: 'external_action' }, installationPublicKey, randomBytes })
+              purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}), installationPublicKey, randomBytes })
           : sealManagedControllerActionCodecV1({ authorization: minted.authorization, material: controllerMaterial!, executorKeyPin,
               ...(input.invocation ? { invocation: input.invocation } : {}), installationPublicKey, randomBytes });
         if (!await isCurrent()) return fail('target_unavailable', 'dispatch.workflow_authorization.currentness');
@@ -1846,6 +1920,7 @@ async function prepareOriginalAccountAction(
       : 'authentication' in root && root.authentication.kind === authentication.data.kind
         && root.authentication.tokenEpoch === authentication.data.tokenEpoch;
     if (!matchesRequester || root.accountId !== accountId
+      || (transportMaterial && root.custodianAccountId === root.accountId)
       || root.serverIdentityId !== input.serverIdentityId || root.machineId !== destinationId
       || (telemetryRead ? !root.telemetryCollectorCodec || !root.deploymentTelemetryRead || !sameStrictJsonValue(root.deploymentReadAdmission, telemetryRead)
         : linkCarrierDispatch ? !sameStrictJsonValue(root.deploymentReadAdmission, deploymentReadCarrier)
@@ -1946,7 +2021,8 @@ async function prepareOriginalAccountAction(
               credentials.rotatedContent ? { homeId: serverIdentityId, accountId, machineId: root.machineId,
                 installationId: root.installationId, installationPublicKey } : undefined);
           authorization = sealExternalActionRequesterAccountContextV1({ authorization, executorKeyPin,
-            credentials, purpose: { kind: 'external_action' }, ...(invocation ? { invocation } : {}),
+            credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}),
+            ...(invocation ? { invocation } : {}),
             installationPublicKey, randomBytes });
         }
         const wake = authorization.managedFiniteWake;
@@ -2215,9 +2291,13 @@ export function createExternalActionMachineRpcExecution(input: Readonly<{
   const reviewedChild = admittedChild?.actionId === effectActionId
     || readDeploymentReferenceServiceListEnvironmentIdV1(authorization.binding, effectActionId, admittedChild)
     ? admittedChild : undefined;
+  const root = authorization.binding;
+  const { invocationTransportKey, ...forwardableAuthorization } = authorization;
+  const exactInstallation = input.installationId === root.installationId && input.method.startsWith(`${root.machineId}:`)
+    && (!input.deploymentChildRouting || input.deploymentChildRouting.installationId === root.installationId);
   return {
     v: 1,
-    authorization,
+    authorization: invocationTransportKey && !exactInstallation ? forwardableAuthorization : authorization,
     effectActionId,
     target,
     installationId: input.installationId,

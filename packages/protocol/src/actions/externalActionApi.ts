@@ -2134,6 +2134,7 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
         signature: z.ZodMiniString<string>;
     }, z.core.$strict>>;
     requesterAccountContext: z.ZodMiniOptional<typeof SessionRequesterInstallationSealedBootstrapV1Schema>;
+    invocationTransportKey: z.ZodMiniOptional<typeof SessionRequesterInstallationSealedBootstrapV1Schema>;
     requesterOperationReadInstallationPublicKey: z.ZodMiniOptional<typeof MachineInstallationPublicKeySchema>;
     sessionSpawnInstallation: z.ZodMiniOptional<z.ZodMiniObject<{
         installationId: typeof ExternalActionTargetIdV1Schema;
@@ -2161,6 +2162,8 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
   })),
   /** Private installed-key custody on this same carrier; never principal authority. */
   requesterAccountContext: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),
+  /** Credential-free key for reopening this exact envelope on its signed installation. */
+  invocationTransportKey: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),
   /** Public recipient key for the invocation codec. Never a Machine content key. */
   requesterOperationReadInstallationPublicKey: z.optional(MachineInstallationPublicKeySchema),
   sessionSpawnInstallation: z.optional(z.strictObject({

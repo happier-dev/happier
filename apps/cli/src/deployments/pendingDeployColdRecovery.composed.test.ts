@@ -161,7 +161,7 @@ it('re-admits an encrypted cold pending intent through compact Deploy and clears
                 recoverPendingDeployment: () => deps.readPendingDeploymentRecovery(operation.input, operation.context) }) });
         const context: ActionExecutorContext = { authority: 'present_user', actionCaller: { kind: 'ui' }, surface: 'ui', serverId,
             externalActionExecutionAuthorization: fresh.authorization, originalActionEnvelope: fixture.envelope,
-            actionsSettings: requester.accountSettingsContext.settings.actionsSettingsV1 };
+            actionsSettings: requester.accountSettingsContext!.settings.actionsSettingsV1 };
         expect(operations.store.get(scope, operationId)).toBeNull();
         const result = await executor.execute('deployments.deploy', input, context);
         expect(result, JSON.stringify({ ok: result.ok, ...(!result.ok ? { code: result.errorCode } : {}), unmatched: [...unmatched], httpCalls }))

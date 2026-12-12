@@ -480,7 +480,7 @@ function fixture(options: Readonly<{ isCredentialCurrent?: () => boolean; signal
           machineId: workspace.machineId, invoke: (method, request, options) => native.invokeLocal(method, request, options),
         } }) });
       const ingress = { machineAdmission, verifyMachineAdmissionCurrent: async () => current };
-      return { authorization: carrier, envelope, receiver, ingress, accountSettings: admitted.accountSettingsContext.settings,
+      return { authorization: carrier, envelope, receiver, ingress, accountSettings: admitted.accountSettingsContext!.settings,
         approveAndReplay: async (options: Readonly<{ retainIngress?: boolean; replayAs?: 'differentApproval' | 'differentAccount' }> = {}) => {
           // Artifact persistence and Home HTTP/socket/OS adapters are boundaries.
           // Keep policy, approve/CAS, origin verification, private-port reopening,
@@ -567,7 +567,7 @@ function fixture(options: Readonly<{ isCredentialCurrent?: () => boolean; signal
           const result = await runWithServerHttpBaseUrl('https://prepare-home.test', () => createActionExecutor(receiver).execute('deployments.prepare', next,
         { ...ingress, surface: 'ui', authority: 'present_user', serverId: workspace.serverId, runtimeAccountId: 'prepare-account',
           actionCaller: { kind: 'host' }, actionRequestId: 'prepare-request',
-          actionsSettings: admitted.accountSettingsContext.settings.actionsSettingsV1, originalActionEnvelope: envelope,
+          actionsSettings: admitted.accountSettingsContext!.settings.actionsSettingsV1, originalActionEnvelope: envelope,
           externalActionTarget: { kind: 'machine', machineId: workspace.machineId },
           externalActionExecutionAuthorization: carrier }));
           return result.ok ? result.result : result;

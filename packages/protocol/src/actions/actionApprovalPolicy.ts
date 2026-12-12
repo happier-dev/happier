@@ -106,6 +106,14 @@ export function isSignedCliMachineGrantReviewInvocationV1(actionId: ActionId, ct
     && isHomeAdmittedPresentUserHostInvocation(ctx, actionId);
 }
 
+/** Consume only the admitted requester's decision for this signed foreign root. */
+export function readExternalActionRequesterPolicy(actionId: string | undefined, context?: ActionExecutorContext) {
+  const policy = context?.externalRequesterPolicy;
+  const root = context?.externalActionExecutionAuthorization?.binding;
+  return root && policy && policy.actionId === actionId && root.actionId === actionId && policy.requestId === root.requestId
+    && root.accountId !== root.custodianAccountId ? policy : undefined;
+}
+
 export type ResolveActionApprovalRoutingArgs = Readonly<{
   actionId: ActionId;
   /** Resolved contributed identity when the host Action delegates classification and Settings policy. */
@@ -118,6 +126,8 @@ export type ResolveActionApprovalRoutingArgs = Readonly<{
   /** Already admitted by the target owner; identity and scope come from this invocation. */
   targetApproval?: Pick<ActionTargetApprovalV1, 'databaseAgentLevel'>;
   context?: ApprovalInvocationContext & Pick<ActionExecutorContext, 'bypassApprovals' | 'defaultSessionId' | 'isPluginSettingsIntentCurrent' | 'machineServiceLogsResource' | 'approvalProfileId' | 'approvalProfile' | 'approvalProfileTeamOrGroupDerived' | 'approvalProfileChange' | 'workflowTriggerMutationAdmission' | 'workflowAutomationCause' | 'actionsSettings' | 'sessionApprovalConsents' | 'sessionAttentionProjectId'> | null;
+  /** Availability and Account policy were already resolved by the authenticated requester. */
+  externalRequesterPolicy?: Pick<NonNullable<ActionExecutorContext['externalRequesterPolicy']>, 'approvalRequired'>;
   requiredByPolicy?: boolean;
   /** A replay consumes the recorded decision instead of resolving a fresh Ask. */
   approvalReplay?: boolean;
@@ -561,7 +571,8 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     || args.actionId === ACCOUNT_DELETE_ACTION_ID_V1 && args.context?.surface === 'ui');
   const uiConfirmationRequired = !deciderRequirement && !args.inputRequired && directReviewInvocation && (preparedReviewRequired
     || !args.reviewAdmitted && !args.context?.bypassApprovals
-    && (args.requiredByPolicy === true || args.childReviewRequired || profileControlRequired || explicitPreference === true
+    && (args.requiredByPolicy === true || args.childReviewRequired || profileControlRequired
+      || args.externalRequesterPolicy?.approvalRequired === true || explicitPreference === true
       // A legacy marker answers only the default; exact admitted consent answers Ask above.
       || explicitPreference !== false && args.context?.presentUserConfirmation?.actionId !== args.actionId
       && (args.defaultUiConfirmation ?? policy?.uiConfirmationForInput?.(args.input)
@@ -583,6 +594,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     : args.defaultConfirmation === true
     ? hasPolicyContext ? isApprovalRequiredByActionsSettings(policyActionId, settings ?? { v: 1, actions: {} }, args.context,
       args.defaultSafety, args.defaultConfirmation, args.input, args.defaultUiConfirmation, true, args.approvedOperation, args.approvalScope) : true
+    : args.externalRequesterPolicy?.approvalRequired === true ? true
     : typeof args.requiredByPolicy === 'boolean'
     ? args.requiredByPolicy
     : args.approvalOwner === 'receiver'

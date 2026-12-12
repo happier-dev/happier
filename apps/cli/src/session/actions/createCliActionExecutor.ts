@@ -1,3 +1,4 @@
+import { readExternalActionRequesterPolicy } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { createSessionFollowActionDeps } from '@/api/sessionFollowActionDeps';
 import type { CliReceivingMachineSetupPlan } from './cliActionDeps/types';
 import { createSessionReadStateActionDeps } from '@/api/sessionReadStateActionDeps';
@@ -754,6 +755,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
           actionId, input, target, privateKey, ...(requesterConfirmation ? { requesterConfirmation } : {}),
           ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}) });
       } : undefined);
+    const requesterPolicy = readExternalActionRequesterPolicy(invocation?.actionId, context);
     return ({
     ...(context ?? {}),
     ...(authorization ? { externalActionExecutionAuthorization: authorization } : {}),
@@ -768,10 +770,9 @@ export function createCliActionHost(params: CliActionExecutorParams):
     // shared harness stamps credentialed hosts; Session-only MCP has no such credentials.
     ...(!params.credentials && surface !== 'rpc' && !context?.machineAdmission
       && context?.runtimeAccountId === undefined && runtimeAccountId ? { runtimeAccountId } : {}),
-    actionsSettings: actionSettingsProvider.getActionsSettings(),
-    sessionAgentSpawnPolicyV1:
-      context?.sessionAgentSpawnPolicyV1
-      ?? actionSettingsProvider.getAccountSettings?.()?.sessionAgentSpawnPolicyV1,
+    ...(!requesterPolicy ? { actionsSettings: actionSettingsProvider.getActionsSettings() } : {}),
+    sessionAgentSpawnPolicyV1: context?.sessionAgentSpawnPolicyV1
+      ?? (!requesterPolicy ? actionSettingsProvider.getAccountSettings?.()?.sessionAgentSpawnPolicyV1 : undefined),
     });
   };
   return { ...harness, executor: {

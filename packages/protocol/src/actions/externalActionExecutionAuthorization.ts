@@ -178,9 +178,10 @@ export function projectDeploymentChildExecutionProofV1(value: WorkspaceSyncSourc
   if (!packet.originalActionEnvelope) {
     throw new TypeError('Deployment HTTP custody requires its exact original child packet');
   }
+  const { invocationTransportKey: _installedKey, ...authorization } = packet.externalActionExecution.authorization;
   return DeploymentChildExecutionProofV1Schema.parse({ method: packet.method, requestId: packet.requestId,
     paramsPresent: packet.params !== undefined, paramsDigest: computeExternalActionMachineRpcParamsDigestV1(packet.params),
-    externalActionExecution: packet.externalActionExecution });
+    externalActionExecution: { ...packet.externalActionExecution, authorization } });
 }
 
 /** Only the receiver adds this value-free claim; Home must prove its immutable lineage. */
