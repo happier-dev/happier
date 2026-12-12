@@ -609,3 +609,27 @@ test('resolveStackHappierPassthroughEntrypoint prefers the stack-pinned repo wra
     source: 'stack-repo-wrapper',
   });
 });
+
+test('placed CLI passthrough reaches its committed wrapper when the mirror wrapper is invalid', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-pinned-passthrough-' });
+  const committedRepo = fixture.path('committed');
+  const mirror = fixture.path('mirror');
+  const rootDir = join(committedRepo, 'apps', 'stack');
+  const committedWrapper = join(rootDir, 'bin', 'happier.mjs');
+  const movingWrapper = join(mirror, 'apps', 'stack', 'bin', 'happier.mjs');
+  await Promise.all(['ui', 'cli', 'server'].map(async name => {
+    const component = join(mirror, 'apps', name);
+    await mkdir(component, { recursive: true });
+    await writeFile(join(component, 'package.json'), '{}');
+  }));
+  await mkdir(dirname(committedWrapper), { recursive: true });
+  await mkdir(dirname(movingWrapper), { recursive: true });
+  await writeFile(committedWrapper, 'console.log("committed auth wrapper ran");\n');
+  await writeFile(movingWrapper, 'const = brokenMovingWrapper;\n');
+
+  const env = { ...process.env, HAPPIER_STACK_REPO_DIR: mirror, HAPPIER_STACK_COMMITTED_TOOLING_REPO: committedRepo };
+  const { entrypoint } = stackHappierPassthrough.resolveStackHappierPassthroughEntrypoint({ rootDir, env });
+  const result = await runNodeCapture([entrypoint], { env });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.stdout.trim(), 'committed auth wrapper ran');
+});

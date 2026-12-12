@@ -117,7 +117,8 @@ export function resolveStackHappierCliHome({ env = process.env, stackBaseDir }) 
 
 export function resolveStackHappierPassthroughEntrypoint({ rootDir, env = process.env } = {}) {
   const launcherRoot = String(rootDir ?? '').trim();
-  const repoRoot = coerceHappyMonorepoRootFromPath(env?.HAPPIER_STACK_REPO_DIR) || '';
+  const repoRoot = env?.HAPPIER_STACK_COMMITTED_TOOLING_REPO
+    || coerceHappyMonorepoRootFromPath(env?.HAPPIER_STACK_REPO_DIR);
   if (repoRoot) {
     const stackRoot = join(repoRoot, 'apps', 'stack');
     const stackWrapperEntrypoint = join(stackRoot, 'bin', 'happier.mjs');
