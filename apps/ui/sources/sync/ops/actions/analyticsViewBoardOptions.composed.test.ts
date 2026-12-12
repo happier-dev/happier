@@ -18,13 +18,13 @@ import { widgetInstalledPackage } from '@/dev/testkit/fixtures/pluginWidgetProje
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { normalizePluginInstalledUiDeclarations } from '@/sync/domains/plugins/ui/projection';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { ANALYTICS_VIEW_WIDGET_ID, ANALYTICS_VIEWS_PLUGIN_ID } from '../../../../../../packages/plugins/analytics-views/src/actionIds';
-import { defineAnalyticsViewsPlugin } from '../../../../../../packages/plugins/analytics-views/src/defineAnalyticsViewsPlugin';
 
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 
-it('lists and validates saved Analytics Views from a Board on a Home with no Machine', async () => {
+it('lists and validates saved Analytics Views from the bundled Board picker on a Home with no Machine', async () => {
     const viewer = 'board-viewer';
     const artifactId = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
     const secondViewId = '411341b3-0dd1-4860-947a-a7756a713cad';
@@ -50,8 +50,9 @@ it('lists and validates saved Analytics Views from a Board on a Home with no Mac
             return artifactStore.handle(`${pathname}${search}`, init) ?? http.request(url, init);
         } });
     const pluginId = ANALYTICS_VIEWS_PLUGIN_ID;
-    const manifest = PluginPortableReleaseManifestV1Schema.parse(defineAnalyticsViewsPlugin(
-        { pluginId: 'acme.query-source', localId: 'read' }, { pluginId: 'acme.query-source', localId: 'list' }).manifest);
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(readIndexedBundledDeclarationManifest(
+        new URL('../../../../../cli/assets/bundled-plugin-manifests/analytics-views.json', import.meta.url),
+    ));
     const projection = normalizePluginInstalledUiDeclarations(projectPluginPortableUiDeclarationsV1(manifest), 'web',
         widgetInstalledPackage(pluginId, manifest.displayName));
     const unpublish = publishCommittedAppShellPluginUiProjection(() => projection);
