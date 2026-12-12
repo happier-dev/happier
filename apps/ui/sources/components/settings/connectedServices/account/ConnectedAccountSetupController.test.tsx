@@ -129,7 +129,7 @@ import { QualifiedConnectedAccountGroupMemberMutationV4Schema, QualifiedConnecte
 const platform = vi.hoisted(() => ({
     os: 'web' as 'web' | 'ios',
     params: {} as Record<string, string | undefined>,
-    confirm: vi.fn(async () => true),
+    confirm: vi.fn<typeof Modal.confirm>(async () => true),
     navigate: vi.fn(),
     replace: vi.fn(),
     dismissTo: vi.fn(),
@@ -158,7 +158,9 @@ vi.mock('expo-router', async () => {
 });
 vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
-vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: { confirm: platform.confirm }, renderCustomModals: true }).module);
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
+    spies: { confirm: (...args) => platform.confirm(...args) }, renderCustomModals: true,
+}).module);
 // Account authentication executes its real compiled artifact through native asset IO.
 vi.mock('@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts', () => ({
     get BUNDLED_PLUGIN_UI_APP_ARTIFACTS() { return packaged.artifacts; },
@@ -1249,15 +1251,14 @@ describe('ConnectedAccountSetupController real ownership', () => {
         // IndexedDB is the genuine browser persistence boundary; domain record owners remain real.
         vi.stubGlobal('indexedDB', indexedDB);
         vi.stubGlobal('IDBKeyRange', IDBKeyRange);
-        onConnected.mockClear();
-        onCancel.mockClear();
+        onConnected.mockReset();
+        onCancel.mockReset();
         platform.os = 'web';
         platform.params = {};
         platform.navigate.mockClear();
         platform.replace.mockClear();
         platform.dismissTo.mockClear();
         platform.confirm.mockReset().mockResolvedValue(true);
-        vi.mocked(Modal.confirm).mockImplementation(platform.confirm);
         // restoreAllMocks retires each case's presentation spy; observe the real modal boundary anew.
         vi.spyOn(Modal, 'show');
         authenticationCommands.length = 0;
