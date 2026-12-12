@@ -3,6 +3,8 @@ import { afterEach, expect, it } from 'vitest';
 import { act } from 'react-test-renderer';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui/components';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { WidgetFrameBodyIdentityContext, type WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { t } from '@/text';
 import { UsageWidgetFirstRead } from './usageWidgetFirstRead';
 import { UsageBodyReadingRoom } from './usageBodyReadingRoom';
 
@@ -83,8 +85,14 @@ it('holds the by-hour bars, pending, on a body too narrow for the weekday × hou
 });
 
 it('leaves a Rhythm Style that draws its own body to that body', async () => {
-  const screen = await renderScreen(presentAt(483, <UsageWidgetFirstRead id="usage_rhythm" input={{ style: 'sky' }} query={periodOf(90)} testID="card.rhythm.loading" />));
+  let identity: WidgetFrameBodyIdentity | null = null;
+  const screen = await renderScreen(presentAt(483,
+    <WidgetFrameBodyIdentityContext.Provider value={value => { identity = value; }}>
+      <UsageWidgetFirstRead id="usage_rhythm" input={{ style: 'sky' }} query={periodOf(90)} testID="card.rhythm.loading" />
+    </WidgetFrameBodyIdentityContext.Provider>,
+  ));
   expect(screen.findAllByType(UsageBodyReadingRoom)).toEqual([]);
+  expect(identity).toEqual({ title: t('usage.board.charts.inputSky') });
 });
 
 // Night shift without chosen hours settles to its one hours line; Your planet settles to its portrait (L15).

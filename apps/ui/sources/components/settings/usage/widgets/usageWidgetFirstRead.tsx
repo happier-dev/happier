@@ -3,6 +3,7 @@ import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
+import { useWidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import {
@@ -12,7 +13,18 @@ import {
   type UsageBodyReadingShape,
 } from './usageBodyReadingRoom';
 import { UsageCostFactsReading } from './UsageCostFactsReading';
-import { isUsageRhythmOriginalStyle } from './usageRhythmStyle';
+import { isUsageRhythmOriginalStyle, usageRhythmStyleName } from './usageRhythmStyle';
+import { usageSeriesTitle } from './usageChartLabels';
+
+export function useUsageReadingIdentity(title: string | null) {
+  const identity = React.useMemo(() => title === null ? null : { title }, [title]);
+  useWidgetFrameBodyIdentity(identity);
+}
+
+function UsageReadingIdentity({ title }: Readonly<{ title: string }>) {
+  useUsageReadingIdentity(title);
+  return null;
+}
 
 /** A sized Coach outside its full view presents findings from the compact facts. */
 export function isUsageCoachGlance(
@@ -121,9 +133,10 @@ export function UsageWidgetFirstRead(
                       : props.id === 'usage_session_value'
                         ? RANKED_TILE
                         : undefined;
-  if (shape)
-    return <UsageBodyReadingRoom testID={props.testID} shape={shape} />;
-  return (
+  const rhythmName = props.id === 'usage_rhythm' ? usageRhythmStyleName(style) : null;
+  const title = props.id === 'usage_daily' && props.query ? usageSeriesTitle(props.query.granularity)
+    : rhythmName === null ? null : t(rhythmName);
+  const room = shape ? <UsageBodyReadingRoom testID={props.testID} shape={shape} /> : (
     <ItemLoadStateRows
       testID={props.testID}
       state={LOADING}
@@ -133,6 +146,7 @@ export function UsageWidgetFirstRead(
       accessibilityLabel={t('usage.board.page.loading')}
     />
   );
+  return title === null ? room : <><UsageReadingIdentity title={title} />{room}</>;
 }
 
 const LOADING = Object.freeze({ kind: 'loading' as const });

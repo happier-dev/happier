@@ -1,9 +1,9 @@
 import * as React from 'react';
 import { useUsageAgentRecordingBuckets } from './usageWidgetBatch';
-import { dailyShowsPeak, useUsageDailyChartShape } from './usageWidgetFirstRead';
+import { dailyShowsPeak, useUsageDailyChartShape, useUsageReadingIdentity } from './usageWidgetFirstRead';
 export { useUsageDailyChartShape };
 import { View } from 'react-native';
-import { UsageAccountingMetricSchema, getUsageQueryKey, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { UsageAccountingMetricSchema, getUsageQueryKey } from '@happier-dev/protocol/inputs/usageQuery';
 import { useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { resolveUsageCalendarInstant } from '@happier-dev/protocol/usage/usageCalendar';
@@ -11,7 +11,7 @@ import {
   UsageDailyChart,
   type HappierSeries,
 } from '@happier-dev/plugin-ui/presentation';
-import { useWidgetFrameBodyCaption, useWidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { useWidgetFrameBodySpareRoom } from '@/components/widgets/frame/widgetFrameBody';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
@@ -45,27 +45,9 @@ import {
   useUsagePluginTheme,
   type UsageBodyProps,
   UsageBodyNoUsage,
-  UsageBodyReading,
   joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 
-
-/**
- * The card's name for the bars its period draws ("Hourly usage" for Today, "Daily usage" for days, "Weekly usage" for a
- * year): from the read's own range once it answers, and from the query's period before then, so the title the first
- * read shows is the one that settles (USAGE-DESIGN-PASS-57 #7). One rule for the first read and the drawn chart.
- */
-function useUsageSeriesIdentity(granularity: UsageQuery['granularity'] | undefined) {
-  const identity = React.useMemo(() => granularity !== undefined ? { title: usageSeriesTitle(granularity) } : null, [granularity]);
-  useWidgetFrameBodyIdentity(identity);
-  return identity;
-}
-
-/** Daily's first read: the settled chart's room, under the name its bars will have. */
-export function UsageDailyReading(props: Readonly<{ query: UsageQuery; testID: string }>) {
-  useUsageSeriesIdentity(props.query.granularity);
-  return <UsageBodyReading testID={props.testID} shape={useUsageDailyChartShape()} />;
-}
 
 /**
  * "Daily usage": the period's buckets stacked by Agent when per-Agent tokens are known, otherwise one
@@ -235,7 +217,8 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   // The card is named for the bars it draws ("Weekly usage" for a year, "Hourly usage" for Today, "Daily usage" for
   // days), never a bucket it does not draw (USAGE-ACCEPT 1121 #16, N1, J-B78); before the read the catalog's
   // bucket-neutral name stands. A name the person gave the widget still wins at the frame.
-  const seriesIdentity = useUsageSeriesIdentity(range?.granularity ?? props.query.granularity);
+  const seriesTitle = usageSeriesTitle(range?.granularity ?? props.query.granularity);
+  useUsageReadingIdentity(seriesTitle);
   // The frame's subtitle is the same from the first paint: whether the bars split by agent is only known once the
   // read answers, and the legend says it then. The chart's own label (for assistive technology) names the split.
   const shown = useUsageCardCaptionFacts(props.query);
@@ -287,7 +270,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
     <View testID={`${props.testID}.drawn`} style={fill > 0 ? { marginBottom: -fill } : undefined}>
     <UsageDailyChart theme={chartTheme} gap={theme.space.s10} testID={props.testID} chart={{
         ...details,
-        label: seriesIdentity ? `${seriesIdentity.title} · ${caption}` : caption,
+        label: `${seriesTitle} · ${caption}`,
         series: drawnSeries,
         size: compact ? 'tile' : 'full',
         viewportHeight: height,

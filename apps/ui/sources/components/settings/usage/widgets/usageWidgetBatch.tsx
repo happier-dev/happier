@@ -110,6 +110,7 @@ export type UsageWidgetBodyBatch = Readonly<{
   register(id: string, registration: BoundRegistration): () => void;
   resource: UsageWidgetBodyResource;
 }>;
+const UsageWidgetBodyPresentationReadyContext = React.createContext(true);
 const NO_WIDGET_QUERIES: readonly Registration[] = Object.freeze([]);
 
 type UsageWidgetBatch = Readonly<{
@@ -275,12 +276,19 @@ export function UsageWidgetBatchProvider(
   // Bodies already own their registration. Only batch admission changes their shared Resource.
   const bodyBatch = React.useMemo(() => ({ clauses: props.clauses, register, resource: { entry, lifetime } }),
     [props.clauses, register, entry, lifetime]);
+  const subscribe = useUsageWidgetResourceSubscription(entry);
+  const readPresentationReady = React.useCallback(
+    () => !inventoryCollecting && entry?.isPresentationReady() !== false, [entry, inventoryCollecting],
+  );
+  const presentationReady = React.useSyncExternalStore(subscribe, readPresentationReady, readPresentationReady);
   return (
     <UsageWidgetBatchContext.Provider value={value}>
       <UsageWidgetBodyBatchContext.Provider value={bodyBatch}>
         <WidgetFrameDemandContext.Provider value={demand}>
           <UsageWidgetQueryDemandHostContext.Provider value={UsageWidgetPageDemandHost}>
-            {props.children}
+            <UsageWidgetBodyPresentationReadyContext.Provider value={presentationReady}>
+              {props.children}
+            </UsageWidgetBodyPresentationReadyContext.Provider>
           </UsageWidgetQueryDemandHostContext.Provider>
         </WidgetFrameDemandContext.Provider>
       </UsageWidgetBodyBatchContext.Provider>
@@ -485,7 +493,8 @@ export function useUsageWidgetDemand(
 
 const UsageWidgetPageDemandHost = React.memo(function UsageWidgetPageDemandHost(props: UsageWidgetQueryDemandHostProps) {
   const demand = useUsageWidgetDemand(props.input, props.id);
-  return props.children(demand);
+  const presentationReady = React.useContext(UsageWidgetBodyPresentationReadyContext);
+  return props.children(demand, presentationReady || !demand.registration?.query.includeAccounting);
 });
 
 export function useUsageWidgetDemandModel(demand: UsageWidgetDemand): UsageWidgetBodyModel {

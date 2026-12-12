@@ -2475,13 +2475,17 @@ describe('mounted Usage page scope commands', () => {
         expect(frames).toEqual(frames.map(() => 'cost'));
     });
 
-    it.each(['native control', 'web with body chunk held'] as const)('defers never-near widgets and keeps admitted content mounted through partial visibility and scroll return (%s)', async platform => {
+    it.each(['native control', 'web with body chunk held', 'web with cached body'] as const)('defers never-near widgets and keeps admitted content mounted through partial visibility and scroll return (%s)', async platform => {
         // Change viewport demand without also advancing the accounting period's end.
         const observedAt = Date.UTC(2026, 10, 7, 12);
         vi.spyOn(Date, 'now').mockReturnValue(observedAt);
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
         let layoutArtifactId: string | undefined;
         const layoutReads: Array<{ startedAt: number; endedAt: number }> = [];
+        const holdAccounting = createDeferred<void>();
+        onTestFinished(() => holdAccounting.resolve());
+        const cachedBody = platform === 'web with cached body';
+        const startupOrder: Array<'dispatch' | 'body'> = [];
         let firstBatchAt: number | undefined;
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-viewport.test', accountId: 'account-a' }],
             route: async request => {
@@ -2490,7 +2494,11 @@ describe('mounted Usage page scope commands', () => {
                 if (request.path === '/v1/kv/bulk') return Response.json({ values: [] });
                 if (request.path === '/v2/usage/query') return Response.json(accounting);
                 if (request.path === '/v2/usage/query-batch') {
+                    if (firstBatchAt === undefined) {
+                        startupOrder.push('dispatch');
+                    }
                     firstBatchAt ??= performance.now();
+                    if (cachedBody) await holdAccounting.promise;
                     return undefined;
                 }
                 const selectedLayoutRead = layoutArtifactId !== undefined
@@ -2535,10 +2543,13 @@ describe('mounted Usage page scope commands', () => {
         let pageCommittedAt: number | undefined;
         let firstFrameCommittedAt: number | undefined;
         const bodyChunk = createDeferred<void>();
-        const web = platform === 'web with body chunk held';
+        const coldBody = platform === 'web with body chunk held';
         let bodyChunkRequested = false;
-        if (web) {
+        if (platform !== 'native control') {
             usageBodyPlatform.web = (await import('./widgets/UsageWidgetBodyHost.web')).UsageWidgetBody;
+            onTestFinished(() => { usageBodyPlatform.web = null; });
+        }
+        if (coldBody) {
             vi.doMock('./widgets/UsageWidgetBody', async importOriginal => {
                 bodyChunkRequested = true;
                 await bodyChunk.promise;
@@ -2547,8 +2558,16 @@ describe('mounted Usage page scope commands', () => {
             onTestFinished(() => {
                 bodyChunk.resolve();
                 vi.doUnmock('./widgets/UsageWidgetBody');
-                usageBodyPlatform.web = null;
             });
+        }
+        const Body = cachedBody ? (await import('./widgets/UsageWidgetBody')).UsageWidgetBody : undefined;
+        if (Body) {
+            const WebBody = usageBodyPlatform.web!;
+            const warm = await renderScreen(<InjectedAuthProvider credentials={null}>
+                <WebBody id="usage_rhythm" input={{}} serverId={server.id} testID="warm-usage-code" />
+            </InjectedAuthProvider>);
+            await waitForHomeGovernance(() => expect(warm.findAllByType(Body)).toHaveLength(1));
+            await act(async () => warm.unmount());
         }
         let preFrameRenderMs = 0;
         const screen = await renderScreen(<React.Profiler id="usage-scroll" onRender={(_, __, actualDuration) => {
@@ -2576,6 +2595,11 @@ describe('mounted Usage page scope commands', () => {
         });
         const { sync } = await import('@/sync/sync');
         await sync.awaitBootstrapForegroundAcquisition();
+        if (Body) {
+            observeContent = () => {
+                if (!startupOrder.includes('body') && screen.findAllByType(Body).length) startupOrder.push('body');
+            };
+        }
         const scroller = () => screen.findByTestId('usage-page')!;
         expect(home!.httpRequests.filter(request => request.path === '/v2/usage/query-batch'),
             'cold admission waits for the physical viewport').toHaveLength(0);
@@ -2585,7 +2609,7 @@ describe('mounted Usage page scope commands', () => {
         const ids = [...positions.keys()];
         await vi.waitFor(() => expect(bodies()).toEqual(ids.slice(0, 4).map(id => `${id}.body`)));
         const batches = () => home!.httpRequests.filter(request => request.path === '/v2/usage/query-batch');
-        if (web) {
+        if (coldBody) {
             try {
                 await waitForHomeGovernance(() => expect(bodyChunkRequested).toBe(true));
                 await waitForHomeGovernance(() =>
@@ -2593,6 +2617,15 @@ describe('mounted Usage page scope commands', () => {
                 expect(screen.findAllByType(UsageRhythmWidget)).toHaveLength(0);
             } finally {
                 await act(async () => { bodyChunk.resolve(); });
+            }
+        }
+        if (cachedBody) {
+            try {
+                await waitForHomeGovernance(() => expect(startupOrder).toContain('body'));
+                expect(startupOrder, 'issue the physical batch before committing the cached body while the response stays held')
+                    .toEqual(['dispatch', 'body']);
+            } finally {
+                await act(async () => holdAccounting.resolve());
             }
         }
         const firstBody = screen.root.findAllByType(WidgetSurface)[0]!;
@@ -2612,6 +2645,8 @@ describe('mounted Usage page scope commands', () => {
         recordPresentation();
         expect(batches(), 'cold visible widgets and inventory share one mount batch').toHaveLength(1);
         expect(memberSets.size, 'cold admission publishes one exact Resource member set').toBe(1);
+        expect(normalizeUsageQueryBatchInput(JSON.parse([...memberSets][0]!)).queries, 'four far frames add no cold demand')
+            .toHaveLength(4);
         console.info('Usage cold batch bytes', JSON.stringify({ resource: [...memberSets][0], http: batches()[0]!.body }));
         expect(layoutReads, 'cold admission reads the selected layout once').toHaveLength(1);
         const layoutRead = layoutReads[0]!;

@@ -6,30 +6,41 @@ import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 
 import type { UsageWidgetBodyInput } from './UsageWidgetBody';
-import { UsageWidgetQueryDemandHostContext } from './usageWidgetQueryDemandHost';
+import { UsageWidgetQueryDemandHostContext, type UsageWidgetDemand } from './usageWidgetQueryDemandHost';
 import { UsageWidgetFirstRead } from './usageWidgetFirstRead';
 import { usageBodyOccurrence, useUsageBodyRememberedHeight } from './usageBodyHeightMemory';
 
-// Keep the widget catalog lightweight until an actual Usage occurrence mounts.
-const Content = retryableLazy(async () => ({
-    default: (await import('./UsageWidgetBody')).UsageWidgetBody,
-}));
+type UsageWidgetBodyChunkProps = UsageWidgetBodyInput & Readonly<{ queryDemand?: UsageWidgetDemand }>;
+
+// Start the existing lazy load with the measured frame and keep its failure/retry boundary.
+const Content = retryableLazy<UsageWidgetBodyChunkProps & Readonly<{ showBody: boolean; room: React.ReactElement }>>(async () => {
+    const { UsageWidgetBody: Body } = await import('./UsageWidgetBody');
+    return { default: function UsageWidgetLoadedBody({ showBody, room, ...props }) {
+        return showBody ? <Body {...props} /> : room;
+    } };
+});
 
 export const UsageWidgetBody = React.memo((props: UsageWidgetBodyInput) => {
     const DemandHost = React.useContext(UsageWidgetQueryDemandHostContext);
-    // The frame has been measured and the binder has resolved the widget. Commit
-    // its query outside Suspense so the lazy visual chunk cannot hold the batch.
+    // The measured frame and the widget binder already supplied this demand.
+    // Commit it before building the accounting body, even if its chunk is warm.
     if (DemandHost && props.id !== 'usage_sources' && !props.facts) {
         return <DemandHost id={props.id} input={props.input}>
-            {queryDemand => <UsageWidgetBodyChunk {...props} queryDemand={queryDemand} />}
+            {(queryDemand, presentationReady) => <UsageWidgetBodyChunk {...props} queryDemand={queryDemand} presentationReady={presentationReady} />}
         </DemandHost>;
     }
     return <UsageWidgetBodyChunk {...props} />;
 });
 
-function UsageWidgetBodyChunk(props: React.ComponentProps<typeof Content>) {
-    return <React.Suspense fallback={<UsageBodyLoadingRoom id={props.id} input={props.input} query={props.queryDemand?.registration?.query ?? null} serverId={props.serverId} testID={props.testID} />}>
-        <Content {...props} />
+function UsageWidgetBodyChunk({ presentationReady = true, ...props }: UsageWidgetBodyChunkProps & Readonly<{ presentationReady?: boolean }>) {
+    const presented = React.useRef(false);
+    React.useLayoutEffect(() => {
+        if (presentationReady) presented.current = true;
+    }, [presentationReady]);
+    const room = <UsageBodyLoadingRoom id={props.id} input={props.input} query={props.queryDemand?.registration?.query ?? null} serverId={props.serverId} testID={props.testID} />;
+    // Subsequent Resource admissions retain the mounted body's existing continuity and controls.
+    return <React.Suspense fallback={room}>
+        <Content {...props} showBody={presentationReady || presented.current} room={room} />
     </React.Suspense>;
 }
 

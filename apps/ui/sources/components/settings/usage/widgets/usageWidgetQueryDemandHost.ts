@@ -8,7 +8,7 @@ export type UsageWidgetDemand = ReturnType<typeof useUsageWidgetDemand>;
 export type UsageWidgetQueryDemandHostProps = Readonly<{
     id: UsageQueryWidgetId;
     input: Readonly<Record<string, JsonValue>>;
-    children: (demand: UsageWidgetDemand) => React.ReactNode;
+    children: (demand: UsageWidgetDemand, presentationReady: boolean) => React.ReactNode;
 }>;
 
 /** The Usage page supplies admission without importing its Resource into generic widget hosts. */

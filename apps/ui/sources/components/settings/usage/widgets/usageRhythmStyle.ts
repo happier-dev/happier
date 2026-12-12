@@ -9,6 +9,29 @@ export type UsageCalendarArtStyle =
   | 'daysOnSurface'
   | 'ringedStreaks'
   | 'aroundPeriod';
+
+export const USAGE_RHYTHM_CHART_STYLE_NAME = {
+  sky: 'usage.board.charts.inputSky',
+  weekTide: 'usage.board.charts.inputWeekTide',
+  daylight: 'usage.board.charts.inputDaylight',
+} as const;
+
+export const CALENDAR_STYLE_NAME = {
+  ninetyPlanets: 'usage.board.charts.inputPlanets',
+  streakThread: 'usage.board.charts.inputThread',
+  weeksSkyline: 'usage.board.charts.inputSkyline',
+  daysOnSurface: 'usage.board.charts.inputSurface',
+  ringedStreaks: 'usage.board.charts.inputRings',
+  aroundPeriod: 'usage.board.charts.inputPeriodOrbit',
+} as const satisfies Record<UsageCalendarArtStyle, string>;
+
+export function usageRhythmStyleName(style: string | undefined) {
+  if (style === undefined) return null;
+  if (Object.hasOwn(USAGE_RHYTHM_CHART_STYLE_NAME, style)) {
+    return USAGE_RHYTHM_CHART_STYLE_NAME[style as keyof typeof USAGE_RHYTHM_CHART_STYLE_NAME];
+  }
+  return isUsageCalendarArtStyle(style) ? CALENDAR_STYLE_NAME[style] : null;
+}
 export const USAGE_CALENDAR_ART_STYLES: readonly UsageCalendarArtStyle[] = [
   'ninetyPlanets',
   'streakThread',

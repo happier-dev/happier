@@ -35,6 +35,7 @@ import {
 import { readUsageChartSources } from './usageSourceSelection';
 import { readUsageWorkOutcomesEvidence } from './usageWorkPresentation';
 import { UsageWorkPendingNotice, UsageWorkReading, usageWorkLinksNotice, usageWorkPageEmptyLine } from './UsageWorkParts';
+import { USAGE_RHYTHM_CHART_STYLE_NAME } from './usageRhythmStyle';
 
 export type UsageChartStyleBodyProps = UsageBodyProps;
 
@@ -111,13 +112,6 @@ export function useRhythmStyleName(style: string, detail: string | null) {
 }
 
 /* ═════ Rhythm · Sky of days | Week tide | Daylight ═════ */
-
-/** Each chart Style's own name, shared by its body and by the frame while its first read is in flight. */
-export const USAGE_RHYTHM_CHART_STYLE_NAME = {
-  sky: 'usage.board.charts.inputSky',
-  weekTide: 'usage.board.charts.inputWeekTide',
-  daylight: 'usage.board.charts.inputDaylight',
-} as const;
 
 export function UsageSkyStyleBody(props: UsageChartStyleBodyProps) {
   const host = useUsageChartHost(props.serverId);

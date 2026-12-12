@@ -16,7 +16,7 @@ import { t } from '@/text';
 import { type UsageBodyProps, joinUsageCaption, useUsageCardCaptionFacts } from './usageBodyKit';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { usageActiveDayBasis, useUsageChartHost } from './usageChartHost';
-import type { UsageCalendarArtStyle } from './usageRhythmStyle';
+import { CALENDAR_STYLE_NAME, type UsageCalendarArtStyle } from './usageRhythmStyle';
 import {
   usageAtmosphereLabels,
   usageCalendarLabels,
@@ -37,16 +37,6 @@ import {
  * The app's side of the calendar and planet-family bodies: one private producer (`projectUsagePlanetFamilyModels`)
  * feeds the shared bodies with the app's Agent identities, Brand planet and wording.
  */
-
-/** The Style's own name, shared with its option in the Style input. */
-export const CALENDAR_STYLE_NAME = {
-  ninetyPlanets: 'usage.board.charts.inputPlanets',
-  streakThread: 'usage.board.charts.inputThread',
-  weeksSkyline: 'usage.board.charts.inputSkyline',
-  daysOnSurface: 'usage.board.charts.inputSurface',
-  ringedStreaks: 'usage.board.charts.inputRings',
-  aroundPeriod: 'usage.board.charts.inputPeriodOrbit',
-} as const satisfies Record<UsageCalendarArtStyle, string>;
 
 function usePlanetFamilyModels(props: UsageBodyProps) {
   const calendar = props.slice.howYouWork?.agentCalendar ?? null;

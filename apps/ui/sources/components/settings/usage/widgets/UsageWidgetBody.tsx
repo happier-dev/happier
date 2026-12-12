@@ -14,7 +14,7 @@ import { UsageExactHistoryDemandContext } from './usageMountedControls';
 import { useUsageWidgetModel, useUsageWidgetDemandModel } from './usageWidgetBatch';
 import type { UsageQueryWidgetId, UsageWidgetDemand } from './usageWidgetQueryDemandHost';
 import { useUsageQueryActions } from './useUsageQueryActions';
-import { UsageDailyReading, UsageDailyWidget } from './UsageDailyWidget';
+import { UsageDailyWidget } from './UsageDailyWidget';
 import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -33,7 +33,7 @@ import { UsageProjectLedgerWidget } from './UsageProjectLedgerWidget';
 import { UsageSessionValueWidget } from './UsageSessionValueWidget';
 import { UsageOutcomesWidget } from './UsageOutcomesWidget';
 import { UsageCoachWidget } from './UsageCoachWidget';
-import { UsageRhythmStyleIdentity, UsageRhythmWidget } from './UsageRhythmWidget';
+import { UsageRhythmWidget } from './UsageRhythmWidget';
 import { UsageParallelWidget } from './UsageParallelWidget';
 import { UsageHumanLoopWidget } from './UsageHumanLoopWidget';
 import { UsageNightShiftWidget } from './UsageNightShiftWidget';
@@ -256,14 +256,7 @@ const UsageQueryWidgetContent = React.memo(function UsageQueryWidgetContent(prop
         />
       );
     // Pending is never zero: the rows' space is held until the first facts arrive.
-    // Daily holds its chart's room under the name its bars will have, so neither moves when the facts arrive.
-    if (props.id === 'usage_daily') return <UsageDailyReading query={query} testID={`${props.testID}.loading`} />;
-    return (
-      <>
-        {props.id === 'usage_rhythm' ? <UsageRhythmStyleIdentity style={style} /> : null}
-        <UsageWidgetFirstRead id={props.id} input={props.input} query={query} testID={`${props.testID}.loading`} />
-      </>
-    );
+    return <UsageWidgetFirstRead id={props.id} input={props.input} query={query} testID={`${props.testID}.loading`} />;
   }
   return (
     <View

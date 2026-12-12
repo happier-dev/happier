@@ -5,7 +5,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { UsageRhythmChart, USAGE_RHYTHM_MATRIX_MIN_WIDTH_PX } from '@happier-dev/plugin-ui/presentation';
 import { Text } from '@/components/ui/text/Text';
-import { useWidgetFrameBodyCaption, useWidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { getPreferredLanguage, t } from '@/text';
 import { usageSignatureAccent } from '../usageAccent';
 import { resolveUsageShownCalendarRange } from '@/sync/domains/usage/usageCalendarPresentation';
@@ -32,26 +32,11 @@ import {
   joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 import { useUsageAgentRecordingBuckets, useUsageWidgetPageNothingRecorded } from './usageWidgetBatch';
-import { UsageSkyStyleBody, UsageWeekTideStyleBody, UsageDaylightStyleBody, USAGE_RHYTHM_CHART_STYLE_NAME } from './UsageChartStyleBodies';
-import { CALENDAR_STYLE_NAME, UsageCalendarArtStyleBody } from './UsagePlanetFamilyBodies';
+import { UsageSkyStyleBody, UsageWeekTideStyleBody, UsageDaylightStyleBody } from './UsageChartStyleBodies';
+import { UsageCalendarArtStyleBody } from './UsagePlanetFamilyBodies';
 import { usageActiveDayBasis, usageChartValuesLabels } from './usageChartHost';
 import { USAGE_RHYTHM_HOURS_CHART, usageRhythmSpacing, usageRhythmStyles } from './usageBodyReadingRoom';
 import { isUsageCalendarArtStyle, isUsageRhythmOriginalStyle } from './usageRhythmStyle';
-
-/**
- * The frame's name for a Rhythm Style while its first read is in flight: the same name its body lends once it mounts,
- * so the card never arrives as "Rhythm" and turns into "Sky of days" (review 77B V17).
- */
-export function UsageRhythmStyleIdentity(props: Readonly<{ style: string | undefined }>) {
-  const style = props.style;
-  const key = style === undefined ? null : Object.hasOwn(USAGE_RHYTHM_CHART_STYLE_NAME, style)
-    ? USAGE_RHYTHM_CHART_STYLE_NAME[style as keyof typeof USAGE_RHYTHM_CHART_STYLE_NAME]
-    : isUsageCalendarArtStyle(style) ? CALENDAR_STYLE_NAME[style] : null;
-  const title = key === null ? null : t(key);
-  const identity = React.useMemo(() => title === null ? null : { title }, [title]);
-  useWidgetFrameBodyIdentity(identity);
-  return null;
-}
 
 /** One body per widget: its Style own-input picks the encoding of the same question. */
 export function UsageRhythmWidget(props: UsageBodyProps) {
