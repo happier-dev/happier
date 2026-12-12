@@ -46,7 +46,7 @@ export function createStorageWorktreeOperations(deps: Readonly<{ happyHomeDir: s
         let preparation: Promise<ProjectCheckoutRemoval> | undefined;
         const liveRemoval = operation !== 'reinstate' && (!target.retainedSourcePath
             || canonicalAbsolutePathsEqual(target.retainedSourcePath, target.worktreePath));
-        const beforeFilesystemMutation: NonNullable<BackendRuntimeContext['beforeFilesystemMutation']> = async missingWorktree => {
+        const runBeforeFilesystemMutation: NonNullable<BackendRuntimeContext['beforeFilesystemMutation']> = async missingWorktree => {
             try {
                 await target.beforeEffect?.();
                 if (liveRemoval && deps.resolveProjectRuntime) {
@@ -63,6 +63,9 @@ export function createStorageWorktreeOperations(deps: Readonly<{ happyHomeDir: s
             }
             catch (error) { guardFailed = true; guardError = error; throw error; }
         };
+        // A no-op callback must never stand in for the Trash owner's recovery guard.
+        const beforeFilesystemMutation = target.beforeEffect || (liveRemoval && deps.resolveProjectRuntime)
+            ? runBeforeFilesystemMutation : undefined;
         const result = await runWithScmBackendRegistryLease(deps.registry, registry => runScmRoute<
             { cwd: string }, ScmWorktreeRemoveResponse
         >({
