@@ -484,7 +484,12 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             HAPPIER_FEATURE_TEAMS__ENABLED: "1",
         };
         for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
-        const fetchPolar = vi.fn<typeof fetch>();
+        const fetchPolar = vi.fn<typeof fetch>(async input => {
+            const url = new URL(String(input));
+            expect(url.pathname).toBe("/v1/subscriptions/");
+            expect(url.searchParams.get("metadata[team_id]")).toBe(team.id);
+            return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
+        });
         const polar = createPolarClient({ accessToken: env.POLAR_ACCESS_TOKEN, webhookSecret: null, baseUrl: "https://api.polar.sh" }, fetchPolar);
         const app = createComposedParityApp();
         registerTeamRoutes(app, env);
@@ -533,7 +538,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                     expect(await call("teams_usage_get", { teamId: team.id })).toMatchObject({ errorCode: "team_forbidden" });
                 }
             }
-            expect(fetchPolar).not.toHaveBeenCalled();
+            expect(fetchPolar).toHaveBeenCalledTimes(1);
         } finally {
             await app.close();
         }
