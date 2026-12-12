@@ -220,7 +220,7 @@ describe('KeepOrLetGoSheet', () => {
         // The foot reads its dismissal through the same owner the sheet writes to.
         const serverId = getActiveServerSnapshot().serverId;
         const dismissal = await renderHook(() => useLeavingFootDismissal(serverId));
-        expect(dismissal.getCurrent()?.leavingThrough).toBe((leavingPayload as { newestLeavesAt: number }).newestLeavesAt);
+        await vi.waitFor(() => expect(dismissal.getCurrent()?.leavingThrough).toBe((leavingPayload as { newestLeavesAt: number }).newestLeavesAt));
         await dismissal.unmount();
         expect(onClose).toHaveBeenCalledTimes(1);
         expect(serverWrites()).toHaveLength(1);

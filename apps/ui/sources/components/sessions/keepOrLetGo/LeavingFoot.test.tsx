@@ -1,8 +1,14 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createRootLayoutFeaturesResponse, renderScreen } from '@/dev/testkit';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { createPlainAccountActionAdmissionHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
@@ -43,6 +49,7 @@ describe('LeavingFoot', () => {
     let reads: Reads;
     let leavingResponse: () => Response | Promise<Response>;
     let featuresPayload: unknown;
+    let disposeAccount: (() => Promise<void>) | undefined;
 
     beforeEach(async () => {
         resetLeavingSessionsResourceForTests();
@@ -65,18 +72,48 @@ describe('LeavingFoot', () => {
                 });
             }
             if (url.endsWith('/health')) return new Response('{}', { status: 200 });
+            const pathname = new URL(url).pathname;
+            if (pathname === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+            const admission = createPlainAccountActionAdmissionHttpResponse(pathname);
+            if (admission) return admission;
             reads.other += 1;
             return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
         });
         await upsertAndActivateServer({ serverUrl: `http://leaving-${++homeNumber}.example.test` });
     });
 
-    afterEach(() => {
+    afterEach(async () => {
+        await disposeAccount?.();
+        disposeAccount = undefined;
         resetRuntimeFetch();
         resetLeavingSessionsResourceForTests();
     });
 
+    async function signInForDismissal() {
+        const locks = installWebLockManagerMock();
+        disposeAccount = async () => locks.restore();
+        const { serverId, serverUrl } = getActiveServerSnapshot();
+        const accountId = 'leaving-foot-account';
+        const stored = await TokenStorage.setCredentialsForServerUrlWithRollback(serverUrl, { serverId }, {
+            token: createAccountTokenForTests(accountId, { currentAccount: true }),
+        });
+        expect(stored).not.toBeNull();
+        const binding = await activateStorageAccountScope({ accountId, serverId });
+        const previousSettingsScope = storage.getState().settingsScope;
+        storage.setState({ settingsScope: { accountId, serverId } });
+        disposeAccount = async () => {
+            binding.dispose();
+            storage.setState({ settingsScope: previousSettingsScope });
+            try {
+                await stored?.rollback();
+            } finally {
+                locks.restore();
+            }
+        };
+    }
+
     it('keeps a dismissal across a reload on this device and shows again for a newer batch', async () => {
+        await signInForDismissal();
         const screen = await renderScreen(<LeavingSessionsProvider enabled><LeavingFoot /></LeavingSessionsProvider>);
         await flush();
         expect(screen.findByTestId('leaving-foot')).not.toBeNull();
@@ -84,7 +121,7 @@ describe('LeavingFoot', () => {
         await act(async () => {
             screen.pressByTestId('leaving-foot-dismiss');
         });
-        expect(screen.findByTestId('leaving-foot')).toBeNull();
+        await vi.waitFor(() => expect(screen.findByTestId('leaving-foot')).toBeNull());
         await screen.unmount();
 
         // Reload: memory starts empty and is rebuilt from this device's persisted local settings.
@@ -206,6 +243,7 @@ describe('LeavingFoot', () => {
             };
         };
 
+        if (!keepForever) await signInForDismissal();
         featuresPayload = withRetention(NOW + 30 * DAY_MS);
         expect((await getServerFeaturesSnapshot()).status).toBe('ready');
         const featureReadsBefore = reads.features;
@@ -217,7 +255,13 @@ describe('LeavingFoot', () => {
         } else {
             expect(screen.findByTestId('leaving-foot-policy')).not.toBeNull();
             expect(screen.getTextContent()).toContain('60 days');
-            await act(async () => screen.pressByTestId('leaving-foot-policy-dismiss'));
+            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+            const executor = createDefaultActionExecutor();
+            const context = { surface: 'ui', serverId: getActiveServerSnapshot().serverId } as const;
+            await act(async () => {
+                expect(await executor.execute(SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1,
+                    { policyStartsAt: NOW + 30 * DAY_MS }, context)).toMatchObject({ ok: true, result: { dismissed: true } });
+            });
             expect(screen.findByTestId('leaving-foot-policy')).toBeNull();
         }
         expect(reads.features).toBe(featureReadsBefore);

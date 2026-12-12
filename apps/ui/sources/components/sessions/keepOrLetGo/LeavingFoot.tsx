@@ -17,7 +17,7 @@ import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { useServerFeaturesRuntimeSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useLeavingSessionsValue, type LeavingSessionsEntry } from '@/sync/domains/session/retention/leavingSessionsResource';
-import { useLeavingFootDismissal, writeLeavingFootDismissal } from '@/sync/domains/session/retention/leavingFootDismissal';
+import { useLeavingFootDismissal } from '@/sync/domains/session/retention/leavingFootDismissal';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useMachineListForServerSelection } from '@/sync/store/hooks';
 import { t } from '@/text';
@@ -25,6 +25,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
 
 import { formatLeavingDate } from './keepOrLetGoCopy';
+import { dismissLeavingNotice } from './keepOrLetGoActions';
 import { showKeepOrLetGoSheet } from './KeepOrLetGoSheet';
 import { useLeavingSessionsView } from './leavingSessionsView';
 
@@ -150,14 +151,38 @@ export const LeavingFoot = React.memo(function LeavingFoot() {
                     iconName="x"
                     size={24}
                     accessibilityLabel={dismissLabel}
-                    onPress={() => writeLeavingFootDismissal(serverId, { leavingThrough: newestLeavesAt })}
+                    onPress={() => dismissLeavingNotice(serverId, { through: newestLeavesAt })}
                     testID="leaving-foot-dismiss"
                 />
             </FootArrival>
         );
     }
 
-    return <LocalHistoryLeavingFoot serverId={activeServer.serverId} />;
+    if (policyStartsAt !== undefined && nowMs < policyStartsAt && policy?.sessions.mode === 'remove_cloud_copy') {
+        const isCloud = isHappierCloudServerUrl(activeServer.serverUrl);
+        const serverName = isCloud ? 'Happier Cloud' : getServerProfileById(serverId)?.name || activeServer.serverUrl;
+        return (
+            <FootArrival key={`policy:${policyStartsAt}`} testID="leaving-foot-policy" style={styles.well}>
+                <View style={styles.text}>
+                    <Text style={styles.detail}>
+                        {t('keepOrLetGo.policyFoot', {
+                            date: formatLeavingDate(policyStartsAt, nowMs),
+                            days: accountRetentionDays ?? policy.sessions.inactivityDays,
+                            serverName,
+                        })}
+                    </Text>
+                </View>
+                {isCloud ? <RoundButton size="small" display="inverted" title={t('keepOrLetGo.learnMore')}
+                    onPress={() => fireAndForget(openExternalUrl(HAPPIER_TERMS_OF_SALE_URL), { tag: 'LeavingFoot.learnMore' })}
+                    testID="leaving-foot-learn-more" /> : null}
+                <IconButton variant="plain" iconName="x" size={24} accessibilityLabel={dismissLabel}
+                    onPress={() => dismissLeavingNotice(serverId, { policyStartsAt })}
+                    testID="leaving-foot-policy-dismiss" />
+            </FootArrival>
+        );
+    }
+
+    return <LocalHistoryLeavingFoot serverId={serverId} />;
 });
 
 function renderMachineFoot(count: number | null, machineName: string | null, onReview?: () => void, onRetry?: () => void) {

@@ -1,3 +1,4 @@
+import { SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1 } from '../actionIds.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -61,7 +62,10 @@ const SupporterProfileUpdateInputSchema = z.strictObject({
 const SupporterRingSetInputSchema = z.strictObject({ visible: z.boolean() });
 const SupporterAskCloseInputSchema = z.strictObject({ ask: z.enum(['star', 'supporter_prompt']) });
 const AppIconSetInputSchema = z.strictObject({ iconId: trimmed });
-const SessionRetentionLeavingDismissInputSchema = z.strictObject({ through: natural });
+const SessionRetentionLeavingDismissInputSchema = z.union([
+  z.strictObject({ through: natural }),
+  z.strictObject({ policyStartsAt: natural }),
+]);
 const SessionExportInputSchema = z.strictObject({
   sessionId: z.optional(nonEmpty),
   all: z.optional(z.literal(true)),
@@ -666,9 +670,9 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     inputHints: { title: 'List sessions leaving', fields: [] },
   },
   {
-    id: 'session.retention.leaving.dismiss',
+    id: SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1,
     title: 'Dismiss leaving notice',
-    description: 'Hide the sessions-leaving notice on this device until the given time.',
+    description: 'Hide a batch of sessions leaving or the scheduled retention policy notice on this device.',
     safety: 'safe',
     sideEffectClass: 'write',
     approval: { result: 'none' },
@@ -682,7 +686,10 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     inputSchema: SessionRetentionLeavingDismissInputSchema,
     inputHints: {
       title: 'Dismiss leaving notice',
-      fields: [{ path: 'through', title: 'Dismiss through (epoch ms)', widget: 'text', required: true }],
+      fields: [
+        { path: 'through', title: 'Latest departure in the batch (epoch ms)', widget: 'text' },
+        { path: 'policyStartsAt', title: 'Policy start (epoch ms)', widget: 'text' },
+      ],
     },
   },
   {

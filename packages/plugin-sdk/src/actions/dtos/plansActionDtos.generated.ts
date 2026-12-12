@@ -165,9 +165,11 @@ export type PlansActionInputById = {
         clientId?: string | undefined;
     };
     readonly "session.retention.leaving.list": ActionDtoShape_68e32215229391a8;
-    readonly "session.retention.leaving.dismiss": {
+    readonly "session.retention.leaving.dismiss": ({
+        policyStartsAt: number;
+    } | {
         through: number;
-    } & {
+    }) & {
         clientId?: string | undefined;
     };
     readonly "session.retention.summary.get": ActionDtoShape_68e32215229391a8;

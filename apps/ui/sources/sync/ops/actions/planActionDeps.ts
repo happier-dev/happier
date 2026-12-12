@@ -1,4 +1,5 @@
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
+import { SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1, BILLING_REFRESH_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/teams';
@@ -203,9 +204,11 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
             await postSupporterAskClose(input.ask, signal, account.request);
             return { ok: true };
         }),
-        'session.retention.leaving.dismiss': async ({ input }) => {
+        [SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1]: async ({ input }) => {
             account.assertCurrent();
-            writeLeavingFootDismissal(account.serverId, { leavingThrough: input.through });
+            writeLeavingFootDismissal(account.serverId, 'through' in input
+                ? { leavingThrough: input.through }
+                : { policyStartsAt: input.policyStartsAt });
             return { dismissed: true };
         },
         'session.retention.leaving.list': ({ context }) => withActionAccountRequestSignal(account, context.signal, (signal) =>

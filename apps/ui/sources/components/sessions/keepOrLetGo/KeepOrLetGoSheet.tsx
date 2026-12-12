@@ -22,7 +22,6 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
 import { Modal } from '@/modal';
 import { ModalCardFrame } from '@/modal/components/card/ModalCardFrame';
 import type { CustomModalInjectedProps } from '@/modal/types';
-import { writeLeavingFootDismissal } from '@/sync/domains/session/retention/leavingFootDismissal';
 import {
     getLeavingSessionsEntry,
     refreshLeavingSessions,
@@ -39,7 +38,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { KeepStack, type KeepStackItem, type KeepStackLabels, type KeepStackOutcome } from './KeepStack';
 import { formatAllSetSummary, formatLeavingCardLine, formatLeavingDate, type LeavingLocalCopy } from './keepOrLetGoCopy';
-import { keepLeavingSession } from './keepOrLetGoActions';
+import { dismissLeavingNotice, keepLeavingSession } from './keepOrLetGoActions';
 import {
     projectLeavingSessionsView,
     selectPinnedLeavingKey,
@@ -397,7 +396,7 @@ export function KeepOrLetGoSheet(props: KeepOrLetGoSheetProps) {
     }, [navigateToSession, onClose, view]);
 
     const handleDone = React.useCallback(() => {
-        if (view && !preview) writeLeavingFootDismissal(view.serverId, { leavingThrough: view.newestLeavesAt });
+        if (view && !preview) dismissLeavingNotice(view.serverId, { through: view.newestLeavesAt });
         onClose();
     }, [onClose, preview, view]);
 

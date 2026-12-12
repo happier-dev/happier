@@ -1,9 +1,21 @@
+import { SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_PIN_LIMIT_EXCEEDED_ERROR_CODE_V1 } from '@happier-dev/protocol/sessions/organization/batch';
 
+import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { sessionOrganizationActions } from '@/sync/ops/sessionOrganization/sessionOrganizationActions';
 import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import type { KeepStackKeepResult } from './KeepStack';
+
+const execute = createFrontDoorActionExecute();
+
+export function dismissLeavingNotice(serverId: string, input: { through: number } | { policyStartsAt: number }): void {
+  const actionId = SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1;
+  fireAndForget(execute(actionId, input, { surface: 'ui', serverId }).then(result => requireActionSuccess(result, actionId)), {
+    tag: 'retention.dismissLeavingNotice',
+  });
+}
 
 /**
  * Keep = pin, through the one pin Action an agent reaches too. At the limit the owner's own message
