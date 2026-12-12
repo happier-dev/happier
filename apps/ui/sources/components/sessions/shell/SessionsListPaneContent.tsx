@@ -76,15 +76,10 @@ const stylesheet = StyleSheet.create(() => ({
         flexGrow: 1,
     },
     emptyStateContainer: {
-        flex: 1,
-        flexBasis: 0,
-        flexGrow: 1,
         flexDirection: 'column',
     },
     emptyStateContentContainer: {
-        flex: 1,
-        flexBasis: 0,
-        flexGrow: 1,
+        flexShrink: 0,
     },
 }));
 
@@ -156,7 +151,7 @@ function SessionsListPaneEmptyState(props: Pick<SessionsListPaneContentViewProps
     // same Home the desktop main pane shows, with its Get set up first step; Home draws the tab shell's line.
     if (showsHome) {
         return (
-            <View style={styles.emptyStateContainer}>
+            <View style={styles.loadingContainerWrapper}>
                 <React.Suspense fallback={<HomeHubLoading testID="home-hub.loading" />}>
                     <LazyHomeHub />
                 </React.Suspense>

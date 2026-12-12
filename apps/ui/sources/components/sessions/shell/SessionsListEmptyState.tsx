@@ -5,7 +5,7 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { ItemList } from '@/components/ui/lists/ItemList';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SessionGettingStartedSummary } from '@/components/sessions/guidance/SessionGettingStartedSummary';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useActiveMachineFacts, useActiveServerAccountScope } from '@/sync/domains/state/storage';
@@ -62,9 +62,10 @@ export function SessionsListEmptyState(props: SessionsListEmptyStateProps) {
     const handleOpenSetup = React.useCallback(() => {
         router.push(buildMachineAddHref({ path: 'thisComputer' }) as never);
     }, [router]);
+    const handleBrowse = React.useCallback(() => router.push('/external/browse'), [router]);
     if (props.kind === 'connect_machine') {
         return (
-            <ItemList presentation="grouped" testID="sessions-empty-state-list" containerStyle={{ paddingTop: theme.space.s12 }}>
+            <View testID="sessions-empty-state-list" style={{ paddingTop: theme.space.s12 }}>
                 <View testID={`session-getting-started-kind-${props.kind}`} style={{ width: 0, height: 0, overflow: 'hidden' }} />
                 <SurfaceStateCard
                     testID="sessions-empty-state-first-run"
@@ -78,13 +79,18 @@ export function SessionsListEmptyState(props: SessionsListEmptyStateProps) {
                         label: t('commandPalette.commands.newSessionTitle'),
                         onPress: startNewSession,
                     }}
+                    secondaryAction={{
+                        testID: 'sessions-empty-state-earlier-sessions',
+                        label: t('externalSessions.browseOpenExisting'),
+                        onPress: handleBrowse,
+                    }}
                 />
-            </ItemList>
+            </View>
         );
     }
 
     return (
-        <ItemList presentation="grouped" testID="sessions-empty-state-list" containerStyle={{ paddingTop: theme.space.s12 }}>
+        <View testID="sessions-empty-state-list" style={{ paddingTop: theme.space.s12 }}>
             <View testID={`session-getting-started-kind-${props.kind}`} style={{ width: 0, height: 0, overflow: 'hidden' }} />
             {props.surface === 'sidebar' ? (
                 <SessionGettingStartedSummary
@@ -105,6 +111,10 @@ export function SessionsListEmptyState(props: SessionsListEmptyStateProps) {
                 />
             )}
 
+            <View style={{ alignItems: 'center', gap: theme.space.s8 }}>
+                <RoundButton testID="sessions-empty-state-new-session" size="small" display="ghost" title={t('commandPalette.commands.newSessionTitle')} onPress={startNewSession} />
+                <RoundButton testID="sessions-empty-state-earlier-sessions" size="small" display="inverted" title={t('externalSessions.browseOpenExisting')} onPress={handleBrowse} />
+            </View>
             {props.kind === 'create_session' && machines.length > 0 ? (
                 <ItemGroup title={t('sessionsList.emptyState.actionsTitle')}>
                     {machines.map((machine) => {
@@ -134,6 +144,6 @@ export function SessionsListEmptyState(props: SessionsListEmptyStateProps) {
                     />
                 </ItemGroup>
             ) : null}
-        </ItemList>
+        </View>
     );
 }

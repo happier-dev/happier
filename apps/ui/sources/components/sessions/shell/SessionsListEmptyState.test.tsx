@@ -1,7 +1,7 @@
-import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
+import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import * as React from 'react';
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -15,9 +15,13 @@ import { readNewSessionDraftProjectionFromRepository } from '@/components/sessio
 
 const routerPushSpy = vi.hoisted(() => vi.fn());
 
+const account = createProviderSettingsAccountHarness();
+afterEach(async () => { standardCleanup(); await account.reset(); });
+
 let machinesMock: Machine[] = [];
 
 vi.mock('react-native', async () => {
+    const React = await import('react');
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock({
         View: React.forwardRef((props: any, ref: any) => React.createElement('View', { ...props, ref }, props.children)),
@@ -53,10 +57,6 @@ vi.mock('expo-router', async () => {
         },
     }).module;
 });
-
-vi.mock('@/hooks/server/useActiveServerSnapshot', () => ({
-    useActiveServerSnapshot: () => ({ serverId: 'server-1' }),
-}));
 
 // Device persistence is the boundary; Machine selection and the draft repository stay real.
 vi.mock('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage', () => {
@@ -118,36 +118,31 @@ function flattenTextValue(value: unknown): string {
 }
 
 async function renderSessions(element: React.ReactElement) {
-    const { storage } = await import('@/sync/domains/state/storage');
-    storage.setState({ profileScope: { serverId: 'server-1', accountId: 'account-1' },
-        machines: Object.fromEntries(machinesMock.map(machine => [machine.id, machine])),
-        machineListByServerId: { 'server-1': machinesMock } });
-    const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
-    publishAppliedActiveServerSnapshot({ serverId: 'server-1', serverUrl: 'https://home.test', generation: 0 });
-    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-    expect(captureActiveServerAccountScopeLifetime()?.isCurrent()).toBe(true);
+    await account.publishMachines(account.serverId, machinesMock);
     return renderScreen(element);
 }
 
 function selectedDraft() {
     const route = routerPushSpy.mock.lastCall?.[0] as { params: { draftId: string } };
     return readNewSessionDraftProjectionFromRepository({
-        scope: { serverId: 'server-1', accountId: 'account-1' }, draftId: route.params.draftId,
+        scope: { serverId: account.serverId, accountId: 'account-1' }, draftId: route.params.draftId,
     })?.draft;
 }
 
 describe('SessionsListEmptyState', () => {
+    it('keeps empty guidance in the parent scroller and opens earlier sessions', async () => {
+        const { SessionsListEmptyState } = await import('./SessionsListEmptyState');
+        const { ItemList } = await import('@/components/ui/lists/ItemList');
+        const screen = await renderSessions(<SessionsListEmptyState kind="connect_machine" targetLabel="Computer" surface="sidebar" />);
+        expect(screen.findAllByType(ItemList)).toHaveLength(0);
+        await screen.pressByTestIdAsync('sessions-empty-state-earlier-sessions');
+        expect(routerPushSpy.mock.lastCall?.[0]).toBe('/external/browse');
+    });
     beforeEach(async () => {
         standardCleanup();
         routerPushSpy.mockReset();
         machinesMock = [];
-        const { configureSessionDraftRepository, resetSessionDraftRepositoryForTests } =
-            await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
-        const { createSessionDraftCipher } = await import('@/sync/encryption/sessionDraftEncryption');
-        resetSessionDraftRepositoryForTests();
-        configureSessionDraftRepository({ scope: { serverId: 'server-1', accountId: 'account-1' }, syncEnabled: false,
-            cipher: createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
-                getSessionContext: () => { throw new Error('A new-session draft has no Session'); }, randomBytes: size => new Uint8Array(size) }) });
+        await account.restore({ accountId: 'account-1' });
     });
 
     it('opens machine setup through the Home tab that owns the pressed empty state', async () => {
@@ -165,8 +160,8 @@ describe('SessionsListEmptyState', () => {
             && typeof node.props.onPress === 'function');
         expect(actions).toHaveLength(2);
         await act(async () => { actions.forEach((node) => node.props.onPress()); });
-        expect(pushes[0]).toHaveBeenCalledWith(buildMachineAddHref({ path: 'thisComputer' }));
-        expect(pushes[1]).toHaveBeenCalledWith(buildMachineAddHref({ path: 'thisComputer' }));
+        expect(pushes[0].mock.lastCall?.[0]).toBe(buildMachineAddHref({ path: 'thisComputer' }));
+        expect(pushes[1].mock.lastCall?.[0]).toBe(buildMachineAddHref({ path: 'thisComputer' }));
         expect(routerPushSpy).not.toHaveBeenCalled();
     });
 
@@ -205,13 +200,13 @@ describe('SessionsListEmptyState', () => {
 
         await screen.pressByTestIdAsync('sessions-empty-state-machine:m-online');
 
-        expect(routerPushSpy).toHaveBeenCalledWith({
+        await expect.poll(() => routerPushSpy.mock.lastCall?.[0]).toEqual({
             pathname: '/new',
             params: {
                 draftId: expect.any(String),
             },
         });
-        expect(selectedDraft()).toMatchObject({ selectedMachineId: 'm-online', targetServerId: 'server-1' });
+        expect(selectedDraft()).toMatchObject({ selectedMachineId: 'm-online', targetServerId: account.serverId });
     });
 
     it('offers every online same-name Machine with a distinguishable label', async () => {
@@ -227,7 +222,8 @@ describe('SessionsListEmptyState', () => {
                 { id: 'sessions-empty-state-machine:f874-machine', title: 'sessionsList.emptyState.startSessionOnMachine:same-host · f874' },
             ]);
         await screen.pressByTestIdAsync('sessions-empty-state-machine:f874-machine');
-        expect(selectedDraft()).toMatchObject({ selectedMachineId: 'f874-machine', targetServerId: 'server-1' });
+        await expect.poll(() => routerPushSpy.mock.lastCall?.[0]).toBeTruthy();
+        expect(selectedDraft()).toMatchObject({ selectedMachineId: 'f874-machine', targetServerId: account.serverId });
     });
 
     it.each(['default', 'sidebar'] as const)('shows the first-run scene and New session on the %s surface', async (surface) => {
@@ -258,7 +254,7 @@ describe('SessionsListEmptyState', () => {
 
         await screen.pressByTestIdAsync('sessions-empty-state-open-setup');
 
-        expect(routerPushSpy).toHaveBeenCalledWith(buildMachineAddHref({ path: 'thisComputer' }));
+        expect(routerPushSpy.mock.lastCall?.[0]).toBe(buildMachineAddHref({ path: 'thisComputer' }));
     });
 
     it('renders select-session as the browse-style summary without setup actions', async () => {

@@ -9383,8 +9383,8 @@ export const ru: TranslationStructure = {
     newFolderDefaultName: "Новая папка",},
 
   directSessions: {
-    browseTitle: "Просмотр внешних сессий",
-    browseOpenExisting: "Просмотр внешних сессий",
+    browseTitle: "Импортировать предыдущие сессии",
+    browseOpenExisting: "Импортировать предыдущие сессии",
     browseActionSubtitle: "Выберите машину, агента и сессию, чтобы открыть её здесь.",
     browseFiltersTitle: "Выберите источник",
     browseMachines: "Машины",
@@ -22670,8 +22670,8 @@ settingsSession: {
         followStatusMachineOffline: "Машина не в сети — фоновая синхронизация продолжится после подключения",
         followStatusUnsupported: "Этот агент не поддерживает фоновую синхронизацию",
         followUpdateFailed: "Не удалось обновить фоновую синхронизацию этой сессии. Повторите попытку.",
-    browseTitle: "Просмотр внешних сессий",
-    browseOpenExisting: "Просмотр внешних сессий",
+    browseTitle: "Импортировать предыдущие сессии",
+    browseOpenExisting: "Импортировать предыдущие сессии",
     browseActionSubtitle: "Выберите машину, агента и сессию, чтобы открыть её здесь.",
     emptyStateTitle: "Откройте существующую сессию",
     emptyStateDescription: "Открывайте сессии Claude, Codex и OpenCode с ваших подключённых машин.",

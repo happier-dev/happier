@@ -10867,8 +10867,8 @@ export const zhHans: TranslationStructure = {
     newFolderDefaultName: "新建文件夹",},
 
   directSessions: {
-    browseTitle: "浏览外部会话",
-    browseOpenExisting: "浏览外部会话",
+    browseTitle: "导入以前的会话",
+    browseOpenExisting: "导入以前的会话",
     browseActionSubtitle: "选择一台机器、一个智能体和一个会话，以便在这里打开。",
     browseFiltersTitle: "选择来源",
     browseMachines: "机器",
@@ -22331,8 +22331,8 @@ settingsSession: {
     followStatusMachineOffline: "机器离线；重新连接后将恢复后台同步",
     followStatusUnsupported: "此 Agent 不支持后台同步",
     followUpdateFailed: "Happier 无法更新此会话的后台同步设置，请重试。",
-    browseTitle: "浏览外部会话",
-    browseOpenExisting: "浏览外部会话",
+    browseTitle: "导入以前的会话",
+    browseOpenExisting: "导入以前的会话",
     browseActionSubtitle: "选择一台机器、一个智能体和一个会话，以便在这里打开。",
     emptyStateTitle: "浏览现有会话",
     emptyStateDescription: "从你已连接的机器中打开 Claude、Codex 和 OpenCode 会话。",

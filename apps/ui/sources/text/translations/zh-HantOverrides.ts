@@ -9166,8 +9166,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
 
   directSessions: {
-        browseTitle: "瀏覽外部工作階段",
-        browseOpenExisting: "瀏覽外部工作階段",
+        browseTitle: "匯入先前的工作階段",
+        browseOpenExisting: "匯入先前的工作階段",
         browseActionSubtitle: "選擇機器、代理與工作階段，以便在這裡開啟。",
         browseFiltersTitle: "選擇來源",
         browseMachines: "機器",
@@ -16980,8 +16980,8 @@ settingsSession: {
         followStatusMachineOffline: "機器離線；重新連線後將恢復背景同步",
         followStatusUnsupported: "此 Agent 不支援背景同步",
         followUpdateFailed: "Happier 無法更新此工作階段的背景同步設定，請再試一次。",
-        browseTitle: "瀏覽外部工作階段",
-        browseOpenExisting: "瀏覽外部工作階段",
+        browseTitle: "匯入先前的工作階段",
+        browseOpenExisting: "匯入先前的工作階段",
         browseActionSubtitle: "選擇機器、代理與工作階段，以便在這裡開啟。",
         emptyStateTitle: "瀏覽現有工作階段",
         emptyStateDescription: "從你已連線的機器開啟 Claude、Codex 與 OpenCode 工作階段。",

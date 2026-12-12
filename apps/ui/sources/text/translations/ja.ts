@@ -11503,8 +11503,8 @@ localTailscale: {
     newFolderDefaultName: "新しいフォルダー",},
 
   directSessions: {
-    browseTitle: "外部セッションを参照",
-    browseOpenExisting: "外部セッションを参照",
+    browseTitle: "以前のセッションを取り込む",
+    browseOpenExisting: "以前のセッションを取り込む",
     browseActionSubtitle: "ここで開くマシン、エージェント、セッションを選択します。",
     browseFiltersTitle: "ソースを選択",
     browseMachines: "マシン",
@@ -22625,8 +22625,8 @@ settingsSession: {
         followStatusMachineOffline: "マシンはオフラインです。再接続するとバックグラウンド同期が再開します",
         followStatusUnsupported: "このエージェントはバックグラウンド同期に対応していません",
         followUpdateFailed: "このセッションのバックグラウンド同期を更新できませんでした。もう一度お試しください。",
-    browseTitle: "外部セッションを参照",
-    browseOpenExisting: "外部セッションを参照",
+    browseTitle: "以前のセッションを取り込む",
+    browseOpenExisting: "以前のセッションを取り込む",
     browseActionSubtitle: "ここで開くマシン、エージェント、セッションを選択します。",
     emptyStateTitle: "既存のセッションを参照",
     emptyStateDescription: "接続済みのマシンから Claude、Codex、OpenCode のセッションを開きます。",

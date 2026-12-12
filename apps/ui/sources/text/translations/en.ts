@@ -12249,8 +12249,8 @@ const enSessionsList = {
 };
 
 const enDirectSessions = {
-  browseTitle: 'Browse external sessions',
-  browseOpenExisting: 'Browse external sessions',
+  browseTitle: 'Bring in earlier sessions',
+  browseOpenExisting: 'Bring in earlier sessions',
   browseActionSubtitle: 'Choose a machine, Agent, and session to open it here.',
   browseFiltersTitle: 'Select source',
   browseMachines: 'Machines',
@@ -25655,8 +25655,8 @@ const enExternalSessions = {
   followStatusUnsupported: 'Background sync is not supported for this Agent',
   followUpdateFailed:
     'Happier could not update background sync for this session. Try again.',
-  browseTitle: 'Browse external sessions',
-  browseOpenExisting: 'Browse external sessions',
+  browseTitle: 'Bring in earlier sessions',
+  browseOpenExisting: 'Bring in earlier sessions',
   browseActionSubtitle: 'Choose a machine, Agent, and session to open it here.',
   emptyStateTitle: 'Browse an existing session',
   emptyStateDescription:
