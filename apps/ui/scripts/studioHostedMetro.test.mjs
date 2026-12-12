@@ -29,9 +29,13 @@ async function buildDesignArtifact(fixture) {
             import { readFile, writeFile } from 'node:fs/promises';
             import { join } from 'node:path';
             import { PLUGIN_MANIFEST } from './packages/plugins/design/src/manifest.ts';
+            import { DESIGN_STUDIO_ID } from './packages/plugins/design/src/ui/designPage.ts';
+            import { createPricingWork } from './packages/plugins/design/src/testkit/pricingWork.ts';
+            import { createSurfaceContextFixture } from './packages/plugin-sdk/src/ui/surfaceContext.fixture.ts';
+            import { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
             import { buildUniversalPluginUiArtifacts } from './packages/plugin-sdk/src/ui/build/buildUniversalUiArtifacts.ts';
             import { createHostedWebAssetNativePolicyTableV1, deriveGeneratedHostedWebAssetPolicyV1 } from '@happier-dev/protocol/plugins/ui';
-            const [manifestPath, outputDir, bundlePath] = process.argv.slice(1);
+            const [manifestPath, outputDir, bundlePath, workPath] = process.argv.slice(1);
             await writeFile(manifestPath, JSON.stringify(PLUGIN_MANIFEST));
             const { artifactsRoot, manifest } = await buildUniversalPluginUiArtifacts('./packages/plugins/design', manifestPath, {
                 outputDir, exportConditions: ['happier-source', 'import', 'default'],
@@ -53,7 +57,25 @@ async function buildDesignArtifact(fixture) {
             await writeFile(bundlePath, JSON.stringify({
                 v: 1, entrypoint: policy.entryPath.slice(policy.assetRootId.length + 1), files,
             }));
-        `, fixture.path('design.json'), fixture.path('artifacts'), bundlePath,
+            const work = createPricingWork();
+            const authorPlugin = { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version };
+            const destination = { pluginId: authorPlugin.id, localId: DESIGN_STUDIO_ID };
+            const surface = createSurfaceContextFixture({
+                mount: { kind: 'destination', container: 'appPage', destination },
+                target: { kind: 'app' },
+                accountScope: { serverId: 'home', accountId: 'owner' },
+                targetedContributions: undefined,
+            });
+            const body = JSON.stringify(work);
+            const artifact = ArtifactDocumentV1Schema.parse({
+                artifactId: 'pricing-work',
+                header: { kind: work.kind, title: 'Pricing page refresh' },
+                ownerAccountId: 'owner', access: 'view', publicAudience: 'none', body,
+                storedSizeBytes: Buffer.byteLength(body),
+                revision: { headerVersion: 1, bodyVersion: 1 }, seq: 1, createdAt: 1, updatedAt: 1,
+            });
+            await writeFile(workPath, JSON.stringify({ authorPlugin, surface, artifact }));
+        `, fixture.path('design.json'), fixture.path('artifacts'), bundlePath, fixture.path('work.json'),
     ], { cwd: workspaceRoot });
     return readFile(bundlePath);
 }
@@ -96,21 +118,79 @@ async function createNarrowMetro(fixture, expoEntry = false) {
 test('narrow Expo Metro opens the built Design Studio through the hosted HTML loader', async t => {
     const fixture = await createTempFixture(t, { prefix: 'happier-studio-hosted-metro-' });
     const artifact = await buildDesignArtifact(fixture);
+    const work = await readFile(fixture.path('work.json'));
+    const sandbox = await readFile(join(uiRoot, 'public/mcp-app-sandbox.html'));
 
     const entryFile = fixture.path('entry.js');
     const loader = join(uiRoot, 'sources/components/plugins/hostedWeb/buildHostedHtmlDocument');
     await writeFile(entryFile, `
         import { buildHostedHtmlDocument } from ${JSON.stringify(loader)};
+        import { PLUGIN_UI_HOST_API_BASE_VERSION_V1, PLUGIN_UI_HOST_API_VERSION_V1 } from '@happier-dev/protocol/plugins/ui/client';
         (async () => {
             try {
-                const artifact = await (await fetch('/studio.json')).json();
-                const html = await buildHostedHtmlDocument(artifact, undefined, {
+                const [bundle, { authorPlugin, surface, artifact }] = await Promise.all(
+                    ['/studio.json', '/work.json'].map(async url => (await fetch(url)).json()),
+                );
+                const identity = { instanceId: 'studio-regression', mountNonce: 'studio-regression' };
+                const html = await buildHostedHtmlDocument(bundle, { identity, frameOrigin: 'null', hostOrigin: location.origin }, {
                     pluginAuthored: true, generatedArtifactNonce: 'studio-regression',
                 });
+                let port;
+                // Stand in for the authenticated host's context and Artifact service at its wire boundary.
+                // The hosted loader, guest bootstrap, opaque iframe, and Design editor all run their real code.
+                const context = { surface, activity: { active: true } };
+                const version = PLUGIN_UI_HOST_API_VERSION_V1;
+                function dispatch({ data }) {
+                    const base = { version: 1, identity };
+                    const reply = (kind, payload) =>
+                        port.postMessage({ ...base, sequence: data.sequence, requestSequence: data.sequence, kind, payload });
+                    if (data.kind === 'ready') {
+                        port.postMessage({ ...base, sequence: 1, direction: 'hostToFrame', origin: 'null', kind: 'bootstrap',
+                            payload: { apiVersion: PLUGIN_UI_HOST_API_BASE_VERSION_V1, wireVersion: 1, identity, authorPlugin,
+                                subPath: 'work/' + artifact.artifactId, launchInput: { signedInLink: true } } });
+                        reply('ack', { accepted: true, capabilities: { accountData: false } });
+                        return;
+                    }
+                    if (data.kind !== 'hostApi') {
+                        reply('ack', { accepted: true });
+                        return;
+                    }
+                    const request = data.payload;
+                    const wire = { wireVersion: 1, identity };
+                    if (request.kind === 'negotiate') {
+                        reply('result', { ...wire, kind: 'negotiated', apiVersion: version, methods: ['context', 'executeAction'] });
+                        return;
+                    }
+                    if (request.kind !== 'request') return;
+                    const { method, requestId, payload } = request;
+                    if (method === 'context') {
+                        reply('result', { ...wire, kind: 'result', method, requestId, result: context });
+                    } else if (method === 'executeAction' && payload?.action === 'artifact.get'
+                        && payload.input?.artifactId === artifact.artifactId) {
+                        reply('result', { ...wire, kind: 'result', method, requestId, result: { artifact } });
+                    } else {
+                        document.querySelector('#loader-error').textContent = 'Unexpected fixture request: ' + JSON.stringify(request);
+                    }
+                }
                 const frame = document.createElement('iframe');
                 frame.id = 'studio';
                 frame.sandbox = 'allow-scripts';
-                frame.srcdoc = html;
+                frame.style.cssText = 'border:0;width:100vw;height:100vh';
+                frame.src = '/mcp-app-sandbox.html#hostOrigin=' + encodeURIComponent(location.origin);
+                addEventListener('message', event => {
+                    if (event.source !== frame.contentWindow || event.origin !== 'null') return;
+                    if (event.data?.method === 'ui/notifications/sandbox-proxy-ready') {
+                        frame.contentWindow.postMessage({
+                            jsonrpc: '2.0',
+                            method: 'ui/notifications/sandbox-resource-ready',
+                            params: { mode: 'hosted-html', sandbox: 'allow-scripts', title: 'Design', html },
+                        }, '*');
+                    } else if (!port && event.ports[0]) {
+                        port = event.ports[0];
+                        port.onmessage = dispatch;
+                        void dispatch(event);
+                    }
+                });
                 document.body.append(frame);
             } catch (error) {
                 document.querySelector('#loader-error').textContent = [error.stack, JSON.stringify(error.issues)].filter(Boolean).join('\\n');
@@ -140,6 +220,14 @@ test('narrow Expo Metro opens the built Design Studio through the hosted HTML lo
                 response.writeHead(200, { 'Content-Type': 'application/json' });
                 response.end(artifact);
                 break;
+            case '/work.json':
+                response.writeHead(200, { 'Content-Type': 'application/json' });
+                response.end(work);
+                break;
+            case '/mcp-app-sandbox.html':
+                response.writeHead(200, { 'Content-Type': 'text/html', 'Content-Security-Policy': "frame-ancestors 'self'" });
+                response.end(sandbox);
+                break;
             default:
                 response.writeHead(404).end();
         }
@@ -151,17 +239,23 @@ test('narrow Expo Metro opens the built Design Studio through the hosted HTML lo
         env: { ...process.env, TMPDIR: '/tmp' },
     });
     t.after(() => browser.close());
-    const page = await browser.newPage();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const pageErrors = [];
+    page.on('pageerror', error => pageErrors.push((error.stack ?? error.message).replace(/data:[^\s)]+/gu, '<hosted module>')));
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.waitForFunction(() => document.querySelector('#studio') || document.querySelector('#loader-error').textContent);
     assert.equal(await page.locator('#loader-error').textContent(), '');
-    const guest = page.frameLocator('#studio');
+    const guest = page.frameLocator('#studio').frameLocator('iframe');
     assert.equal(await guest.locator('title').textContent(), 'Design');
-    // The guest has no authenticated bridge in this harness. Its own refusal
-    // proves that the Studio module survived rewriting and ran in the frame.
-    const alert = guest.locator('#status[role="alert"]');
-    await alert.waitFor();
-    assert.match(await alert.textContent(), /outside a Happier hosted-web surface/);
+    const canvas = guest.getByLabel('Design canvas', { exact: true });
+    try {
+        await canvas.waitFor({ timeout: 15_000 });
+    } catch (error) {
+        const status = await guest.locator('#status').textContent();
+        const hostError = await page.locator('#loader-error').textContent();
+        assert.fail([status, hostError, ...pageErrors, String(error)].filter(Boolean).join('\n'));
+    }
+    assert.equal(await canvas.getAttribute('data-readonly'), '');
 });
 
 test('the application Metro graph honors installed private dependency versions', async t => {

@@ -17,6 +17,7 @@ import { PluginContributesV2Schema } from './v2.js';
 import { createPluginManifestJsonSchemaV2 } from '../manifest/jsonSchema.js';
 import { PluginManifestV2Schema } from '../manifest/v2.js';
 import { compileProtocolJsonSchema } from '../actions/jsonSchemaCompiler.js';
+import { HAPPIER_HOSTED_VOICE_CONTRIBUTION } from '../../voice/settings/hostedConversation.js';
 
 const credential = Object.freeze({
   slot: {
@@ -90,6 +91,11 @@ const hostOperation = Object.freeze({
 });
 
 describe('canonical Voice provider declarations', () => {
+  it('admits the built-in hosted voice declaration without changing its source values', () => {
+    const { declaration } = HAPPIER_HOSTED_VOICE_CONTRIBUTION;
+    expect(VoiceProviderContributionSchema.parse(declaration)).toEqual(declaration);
+  });
+
   it('accepts an optional localized conversation description without opening the executable declaration', () => {
     const declaration = {
       id: 'conversation', title: 'Conversation', kind: 'conversation',

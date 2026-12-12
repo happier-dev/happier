@@ -1,5 +1,5 @@
 import { buildQualifiedPluginContributionKey, createPluginContributionIdentity } from '../../plugins/contributionIdentity.js';
-import { normalizeVoiceProviderContribution, type VoiceProviderSettingField } from '../../plugins/contributions/voiceProviders.js';
+import type { VoiceProviderContribution, VoiceProviderSettingField } from '../../plugins/contributions/voiceProviders.js';
 
 export const HAPPIER_HOSTED_VOICE_IDENTITY = createPluginContributionIdentity({
   pluginId: 'happier.voice.builtin',
@@ -76,7 +76,9 @@ export const HAPPIER_HOSTED_VOICE_SELECTION = Object.freeze({
   subtitleKey: 'settingsVoice.mode.happierSubtitle',
 });
 
-const declaration = normalizeVoiceProviderContribution({
+// This built-in declaration also ships in sandboxed browser guests. Manifest
+// admission can compile JSON Schemas, but importing these source facts cannot.
+const declaration: Extract<VoiceProviderContribution, { kind: 'conversation' }> = {
   id: HAPPIER_HOSTED_VOICE_IDENTITY.localId,
   kind: 'conversation',
   title: { key: HAPPIER_HOSTED_VOICE_SELECTION.titleKey, fallback: 'Happier Voice' },
@@ -87,11 +89,10 @@ const declaration = normalizeVoiceProviderContribution({
   client: { artifactId: 'voice-runtime-web', exportName: 'activate' },
   settings: {
     schemaVersion: 1,
-    fields: OPENAI_REALTIME_VOICE_ENGINE_FIELDS,
+    fields: [...OPENAI_REALTIME_VOICE_ENGINE_FIELDS],
     privacyDisclosure: 'Happier Voice sends audio and conversation content to the Happier voice bridge and its speech and model providers. Those providers can process the content outside Happier’s end-to-end encryption. Enabled Voice context, tool definitions, and tool results may also be shared with these processors.',
   },
-});
-if (declaration.kind !== 'conversation') throw new Error('invalid_hosted_voice_declaration');
+};
 
 export const HAPPIER_HOSTED_VOICE_CONTRIBUTION = Object.freeze({
   ...HAPPIER_HOSTED_VOICE_IDENTITY,
