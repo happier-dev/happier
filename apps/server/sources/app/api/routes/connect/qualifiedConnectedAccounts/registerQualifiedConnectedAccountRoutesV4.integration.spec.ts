@@ -305,10 +305,11 @@ describe("qualified Connected Account V4 route family (integration)", () => {
                 } });
                 expect(result.statusCode, result.body).toBe(200);
             };
-            const countReads = (sql: readonly string[], table: string, column?: string) =>
-                sql.filter(query => /^\s*SELECT\b/i.test(query)
-                    && (query.includes(`FROM main.${table}`) || query.includes(`FROM ${table}`))
+            const countReads = (sql: readonly string[], table: string, column?: string) => {
+                const tableReference = new RegExp(`\\b(?:FROM|JOIN)\\s+(?:"?main"?\\.)?"?${table}\\b`, 'i');
+                return sql.filter(query => /^\s*SELECT\b/i.test(query) && tableReference.test(query)
                     && (!column || query.includes(column))).length;
+            };
             const writeSql: string[] = [];
             const parseWrite = vi.spyOn(UpsertProviderAccountUsageRecordSchema, 'parse');
             const parseCanonicalWrite = vi.spyOn(ProviderAccountUsageRecordWriteV1Schema, 'parse');
@@ -467,7 +468,7 @@ describe("qualified Connected Account V4 route family (integration)", () => {
             expect(exact.statusCode, exact.body).toBe(200);
             expect(exact.json().entries[0]).toMatchObject({ id: witness.id, observedAtMs: witness.observedAtMs, record: { content: { t: 'plain', v: first } } });
             await db.providerAccountUsageRecord.update({ where: { accountId_recordId: { accountId: account.id, recordId: first.recordId } },
-                data: { metadata: { pageProjection: { ...projection, content: { t: 'encrypted', c: 'opaque' } } } } });
+                data: { pageProjection: { ...projection, content: { t: 'encrypted', c: 'opaque' } } } });
             expect((await read()).statusCode).toBe(409);
             expect((await app.inject({ method: 'GET', url: documentUrl,
                 headers: { ...headers, 'if-none-match': String(changed.headers.etag) } })).statusCode).toBe(409);
@@ -480,7 +481,7 @@ describe("qualified Connected Account V4 route family (integration)", () => {
                 credentialReads: countReads(writeSql, 'ServiceAccountToken'),
                 recordReads: countReads(writeSql, 'ProviderAccountUsageRecord', 'snapshot'),
                 writeParses,
-                projectionRecordReads: countReads(projectionSql, 'ProviderAccountUsageRecord', 'snapshot'),
+                projectionRecordReads: countReads(projectionSql, 'ProviderAccountUsageRecord'),
             };
             console.info('QUOTA_V4_SQL', JSON.stringify(counts));
             expect(counts).toEqual({ credentialReads: 1, recordReads: 1, writeParses: 1, projectionRecordReads: 1 });
