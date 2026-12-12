@@ -515,6 +515,47 @@ it('retains the edited question, reviewers and explicit placement across withdra
   }
 });
 
+it('retires the unsent form when its Account signs out instead of keeping it shown read-only', async () => {
+  const { getServerProfileById, resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+  const { t } = await import('@/text');
+  const { screen, serverId } = await mount({ pane: true });
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:reviewer-session')).not.toBeNull());
+    const draft = 'A question only this Account may see';
+    await act(async () => screen.changeTextByTestId('second-opinion.question', draft));
+    const profile = getServerProfileById(serverId)!;
+    await act(async () => {
+      await TokenStorage.removeCredentialsForServerUrl(profile.serverUrl, { serverId: resolveServerProfileScopeIdForIdentifier(profile.id) });
+    });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('session.collaboration.discussion.bindingUnavailable')));
+    expect(screen.findByTestId('second-opinion.question')).toBeNull();
+    expect(screen.getTextContent()).not.toContain(draft);
+  } finally { await screen.unmount(); }
+});
+
+it('never shows one Account\'s unsent question to a different Account, during the recheck or after it', async () => {
+  const { screen, serverId } = await mount({ pane: true });
+  const release = createDeferred<void>();
+  const originalRead = TokenStorage.getCredentialsForServerUrl.bind(TokenStorage);
+  const reader = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (...args) => {
+    if (args[1]?.serverId === serverId) await release.promise;
+    return originalRead(...args);
+  });
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:reviewer-session')).not.toBeNull());
+    const draft = 'A question only the first Account may see';
+    await act(async () => screen.changeTextByTestId('second-opinion.question', draft));
+    await act(async () => { void boundary.switchAccount(serverId, 'another-account'); });
+    await act(async () => release.resolve());
+    await vi.waitFor(() => expect(boundary.accountId(serverId)).toBe('another-account'));
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.question')).not.toBeNull());
+    expect(screen.findByTestId('second-opinion.question')?.props.value).not.toBe(draft);
+    expect(screen.getTextContent()).not.toContain(draft);
+  } finally {
+    release.resolve(); reader.mockRestore(); await screen.unmount();
+  }
+});
+
 it('withdraws hidden detail work on Session and Machine arrivals and reopens with current choices and the draft', async () => {
   const { screen, serverId, previewPath, setActive, commits } = await mount({ pane: true });
   await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:reviewer-session')).not.toBeNull());

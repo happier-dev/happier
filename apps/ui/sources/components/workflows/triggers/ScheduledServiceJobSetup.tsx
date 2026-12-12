@@ -12,7 +12,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover } from '@/components/ui/popover';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 
 import { NewAccountTriggerPopover } from './AccountTriggersSection';
@@ -31,10 +31,11 @@ export type ScheduledServiceJobSetupProps = Readonly<{
 /** Service selection supplies identity only. The existing trigger editor owns the
  * command, schedule, approval and eventual Save; opening this picker writes nothing. */
 export function ScheduledServiceJobSetup(props: ScheduledServiceJobSetupProps): React.ReactElement {
-    const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
+    // The command editor below keeps its Home through a same-Account credential recheck, as the Account Triggers list does.
+    const { displayBinding } = useServerCredentialAccountScopeDisplayBinding(props.serverId);
     const [actionTargets, setActionTargets] = React.useState<readonly TriggerTargetV1[] | null>(null);
     if (actionTargets) return <NewAccountTriggerPopover anchorRef={props.anchorRef} onRequestClose={props.onRequestClose}
-        accountLifetime={binding} initialProject={props.project} initialActionTargets={actionTargets} />;
+        accountLifetime={displayBinding} initialProject={props.project} initialActionTargets={actionTargets} />;
     return <ServicePicker {...props} onSelect={target => setActionTargets([target])} />;
 }
 

@@ -184,8 +184,10 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
         showTextComparison({ oldText: current.yaml, newText: editor.current?.getValue() ?? yaml, filePath: path,
             subtitle: t('workflows.destination.repository.compareFileSubtitle') });
     };
+    // The route lends a non-current lifetime only while the same Account's credential is being rechecked, so
+    // `!authorized` means resolving here, never refused.
     const authorized = lifetime.isCurrent();
-    if (!authorized && !baseline) return <SurfaceStateCard kind="empty" title={t('common.unavailable')} />;
+    if (!authorized && !baseline) return <SurfaceStateCard kind="loading" title={t('common.loading')} />;
     const disabled = pending || !authorized;
     const location = [machineName,
         formatPathRelativeToHome(scm?.repo.rootPath ?? scope.rootPath, machineHomeDir), scm?.branch.head, path].filter(Boolean).join(' · ');
@@ -196,7 +198,7 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
         setFailure(null);
         retry();
     };
-    const notice = !authorized ? <SurfaceStateCard size="line" kind="warning" title={t('common.unavailable')} />
+    const notice = !authorized ? <SurfaceStateCard size="line" kind="loading" title={t('common.loading')} />
         : failure ? <SurfaceStateCard size="line" kind="error" title={failure.title} reason={failure.message}
         action={{ label: t('common.refresh'), onPress: () => { void reload(); } }} />
         : baseline ? <SurfaceStateCard kind={baseline.consent === 'trusted' ? 'success' : 'warning'} size="line"

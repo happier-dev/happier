@@ -437,6 +437,43 @@ it('opens a scheduled Environment service job through the subject starter', () =
     } finally { await screen.unmount(); }
 }));
 
+it('keeps the scheduled Environment job editor on its Home while the same Account\'s credential is rechecked', () => withPopoverWebGlobals(async () => {
+    const environmentId = 'production';
+    homes.answer(serverId, 'POST /v3/automations/query', { body: { automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0 } });
+    const executable = service('Worker', { environmentId });
+    answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [executable] }));
+    const { ScheduledServiceJobSetup } = await import('@/components/workflows/triggers/ScheduledServiceJobSetup');
+    const { TriggerPopover } = await import('@/components/workflows/triggers/TriggerPopover');
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const screen = await renderScreen(<ScheduledServiceJobSetup anchorRef={{ current: null }} onRequestClose={() => {}}
+        serverId={serverId} machineId={machineId} environmentId={environmentId} project={{ machineId, directory: '~' }} />);
+    const release = createDeferred<void>();
+    const originalRead = TokenStorage.getCredentialsForServerUrl.bind(TokenStorage);
+    const reader = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (...args) => {
+        if (args[1]?.serverId === serverId) await release.promise;
+        return originalRead(...args);
+    });
+    try {
+        await act(async () => reportPopoverContentLayout(screen.tree, { width: 500, height: 600 }));
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(screen.findHostByTestId(`scheduled-service-job-service-${executable.serviceId}`)).not.toBeNull();
+        });
+        await screen.pressByTestIdAsync(`scheduled-service-job-service-${executable.serviceId}`);
+        await vi.waitFor(() => expect(screen.findAllByType(TriggerPopover)).toHaveLength(1));
+        const home = screen.findByType(TriggerPopover).props.serverId;
+        expect(home).toBeTruthy();
+        // A credential recheck withdraws authority; the open editor keeps naming its own Home, not the focused one.
+        await act(async () => { void homes.switchAccount(serverId, accountId); });
+        expect(screen.findByType(TriggerPopover).props.serverId).toBe(home);
+        await act(async () => release.resolve());
+        await vi.waitFor(() => expect(screen.findByType(TriggerPopover).props.accountLifetime?.isCurrent()).toBe(true));
+        expect(screen.findByType(TriggerPopover).props.serverId).toBe(home);
+    } finally {
+        release.resolve(); reader.mockRestore(); await screen.unmount();
+    }
+}));
+
 describe('MachineServicesTab rendered production wiring', () => {
     it('classifies a changed Services result once and reuses its order when toggling disclosure', async () => {
         const environmentId = 'performance-environment';

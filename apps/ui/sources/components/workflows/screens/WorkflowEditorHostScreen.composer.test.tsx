@@ -726,6 +726,7 @@ describe('editor workflow composer', () => {
         const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
+        const { t } = await import('@/text');
         const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
         const { WorkflowRepositoryEditorRoute } = await import('./WorkflowRepositoryEditor');
         const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
@@ -767,6 +768,10 @@ describe('editor workflow composer', () => {
             await act(async () => body.props.onChange(draft));
             await act(async () => retireActiveServerAccountScopeLifetime());
             await screen.update(render(lifetime));
+            // The withdrawn lifetime is a recheck in progress: the editor reads as loading, never as refused.
+            const cards = screen.root.findAllByType(SurfaceStateCard);
+            expect(cards.filter(card => card.props.title === t('common.unavailable'))).toHaveLength(0);
+            expect(cards.some(card => card.props.kind === 'loading')).toBe(true);
             const renewed = captureActiveServerAccountScopeLifetime();
             if (!renewed || renewed === lifetime) throw new Error('Expected fresh Account authority');
             await screen.update(render(renewed));

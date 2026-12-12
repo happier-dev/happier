@@ -23,8 +23,8 @@ import { DetailsTabHeader } from '@/components/appShell/panes/details/header/Det
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useSessionCollaborationAvailabilityState } from '@/hooks/session/useSessionCollaborationAvailability';
-import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import {
@@ -77,8 +77,6 @@ export function DiscussionSecondOpinionPane(props: Omit<SheetProps, 'presentatio
   );
 }
 
-const NO_SERVER_IDS: readonly string[] = [];
-
 function sheetTitle(intent: DiscussionSecondOpinionIntent): string {
   return intent === 'discuss'
     ? t('session.collaboration.discussion.secondOpinion.discussTitle')
@@ -87,16 +85,9 @@ function sheetTitle(intent: DiscussionSecondOpinionIntent): string {
 
 function DiscussionSecondOpinionForm(props: SheetProps) {
   const serverId = props.source.message.session.serverId;
-  const serverIds = React.useMemo(() => [serverId], [serverId]);
-  const bindings = useServerCredentialAccountScopeBindings(
-    serverId ? serverIds : NO_SERVER_IDS,
-  );
-  const binding = [...bindings.values()][0] ?? null;
-  // Renewal withdraws execution authority without replacing the editable form. A different
-  // Account gets its own form/controller below; a retained binding is display identity only.
-  const [retainedBinding, setRetainedBinding] = React.useState(binding);
-  if (binding && binding !== retainedBinding) setRetainedBinding(binding);
-  const displayBinding = binding ?? retainedBinding;
+  // Renewal withdraws execution authority without replacing the editable form; the shared owner decides how long
+  // the withdrawn lifetime stays shown. A different Account gets its own form/controller below.
+  const { binding, displayBinding } = useServerCredentialAccountScopeDisplayBinding(serverId);
   if (!displayBinding) {
     return (
       <SheetFrame intent={props.intent} subtitle={null} onClose={props.onClose} presentation={props.presentation}>
@@ -114,7 +105,7 @@ function DiscussionSecondOpinionForm(props: SheetProps) {
 
 function BoundForm(
   props: SheetProps &
-    Readonly<{ binding: ServerCredentialAccountScopeBinding; credentialsAvailable: boolean }>,
+    Readonly<{ binding: ServerAccountScopeLifetime; credentialsAvailable: boolean }>,
 ) {
   const { theme } = useUnistyles();
   const { binding } = props;
