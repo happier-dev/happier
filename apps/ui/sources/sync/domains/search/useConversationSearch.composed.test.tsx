@@ -9,6 +9,7 @@ import { MemoryStatusV1Schema } from '@happier-dev/protocol/memory/memoryStatus'
 import { ExternalSessionsCandidatesListRequestSchema, ExternalSessionsCandidatesListResponseSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { act, createDeferred, renderHook } from '@/dev/testkit';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installSessionActionFixture, installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -73,7 +74,10 @@ beforeEach(async () => {
     installHomeGovernanceBoundaries(homes);
     const lifetime = captureActiveServerAccountScopeLifetime();
     expect(lifetime?.isCurrent()).toBe(true);
-    storage.setState({ machineListByServerId: { [lifetime!.scope.serverId]: rows.map(row => createMachineFixture({ id: row.id, activeAt: Date.now() })) } });
+    // A Machine row answers presence only when its Home publishes it; an unanswered row is "unknown" and not eligible.
+    const machines = rows.map(row => createMachineFixture({ id: row.id, activeAt: Date.now() }));
+    publishMachineActivityForTest(machines);
+    storage.setState({ machineListByServerId: { [lifetime!.scope.serverId]: machines } });
     scans.length = 0;
     indexedPages.length = 0;
     memoryEnabled = false;
@@ -92,9 +96,11 @@ afterEach(async () => {
 });
 async function changeInventory(change: (rows: NonNullable<ReturnType<typeof storage.getState>['machineListByServerId'][string]>) => ReturnType<typeof storage.getState>['machineListByServerId'][string]) {
     const serverId = input.accountLifetime!.scope.serverId;
-    await act(async () => storage.setState(state => ({ machineListByServerId: {
-        ...state.machineListByServerId, [serverId]: change(state.machineListByServerId[serverId]!),
-    } })));
+    await act(async () => {
+        const next = change(storage.getState().machineListByServerId[serverId]!);
+        publishMachineActivityForTest(next);
+        storage.setState(state => ({ machineListByServerId: { ...state.machineListByServerId, [serverId]: next } }));
+    });
 }
 async function start() {
     hook = await renderHook(useConversationSearch, { initialProps: input });
@@ -133,7 +139,9 @@ describe('conversation search through real Account/store wiring', () => {
                 { machineId: 'selected', status: 'offline' },
             ]));
             await act(async () => { recordMachineRequestSucceeded(observation); });
-            expect(isMachineReachable(scope, createMachineFixture({ id: 'selected', activeAt: Date.now() }))).toBe(true);
+            const selected = createMachineFixture({ id: 'selected', activeAt: Date.now() });
+            publishMachineActivityForTest([selected]);
+            expect(isMachineReachable(scope, selected)).toBe(true);
             await vi.waitFor(() => expect(hook!.getCurrent().result?.machines).toMatchObject([
                 { machineId: 'selected', standardSearchEnabled: true },
             ]));
@@ -227,9 +235,18 @@ describe('conversation search through real Account/store wiring', () => {
         });
         expect(hook!.getCurrent().result!.machines[0].documents).toBe('ready');
     });
-    it.each([true, false])('retains the indexed producer cursor after a failed memory page and resumes the same index (readiness available: %s)', async available => {
+    it('sends no index search to a Machine whose memory readiness cannot be read and never reports it ready', async () => {
         memoryEnabled = true;
-        memoryStatusAvailable = available;
+        memoryStatusAvailable = false;
+        input = { ...input, mode: 'indexed', source: undefined, query: { ...input.query, corpora: ['sessions'] } };
+        hook = await renderHook(useConversationSearch, { initialProps: input });
+        await vi.waitFor(() => expect(hook!.getCurrent().loading).toBe(false));
+        expect(hook!.getCurrent().result!.machines).toHaveLength(1);
+        expect(hook!.getCurrent().result!.machines[0].status).not.toBe('ok');
+        expect(indexedPages).toHaveLength(0);
+    });
+    it('retains the indexed producer cursor after a failed memory page and resumes the same index', async () => {
+        memoryEnabled = true;
         input = { ...input, mode: 'indexed', source: undefined, query: { ...input.query, corpora: ['sessions'] } };
         hook = await renderHook(useConversationSearch, { initialProps: input });
         await vi.waitFor(() => expect(indexedPages).toHaveLength(1));
