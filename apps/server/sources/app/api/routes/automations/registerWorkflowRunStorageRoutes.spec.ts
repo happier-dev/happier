@@ -49,6 +49,23 @@ describe("registerWorkflowRunStorageRoutes", () => {
         expect(schema.safeParse({ ...operation, discussionRound: { ...operation.discussionRound, answerCount: -1 } }).success).toBe(false);
         expect(schema.safeParse({ operation: "get", runId: "run-1", discussionRound: operation.discussionRound }).success).toBe(false);
     });
+    it("accepts a cleanup allocation from the current worker after Cancel", () => {
+        const path = "/v3/automations/runs/workflow-storage";
+        const route = createRouteTestBuilder({ method: "POST", path,
+            registerRoutes(app) { registerWorkflowRunStorageRoutes(app as never); } });
+        const schema = (getRouteEntry(route.app, "POST", path).opts.schema as {
+            body: { safeParse(value: unknown): { success: boolean } } }).body;
+        const allocation = {
+            operation: "invocations.admit", publisherMachineId: "machine-1", runId: "run-1",
+            parentAttempt: 1, expectedRevision: 4, cancelCleanup: true,
+            accountCurrentness: { mode: "plain", version: 1, contentKeyFingerprint: null },
+            checkpointEnvelope: "opaque",
+            invocations: [{ id: "793a359f-2457-49ca-b68f-39439903304d", sequence: "2", parentRecordId: "group",
+                memberOrdinal: "1", lifecycle: "pending", contentEnvelope: "opaque" }],
+        };
+        expect(schema.safeParse(allocation).success).toBe(true);
+        expect(schema.safeParse({ ...allocation, publisherMachineId: undefined }).success).toBe(false);
+    });
     it("rejects a workflow persistence request without an exact machine publisher proof", async () => {
         const verifyPublisher = vi.fn(async () => null);
         const route = createRouteTestBuilder({
