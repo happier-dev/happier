@@ -1,11 +1,12 @@
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
 import type { Socket } from 'node:net';
 
 import axios from 'axios';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { createDirectHttpAgents } from './agents';
+import { createDirectHttpAgents, getHttpsProxyAgent } from './agents';
 
 describe('direct HTTP agent idle lifetime', () => {
   it('retires a free socket before the server idle close and succeeds on a fresh connection', async () => {
@@ -53,4 +54,24 @@ describe('direct HTTP agent idle lifetime', () => {
       await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     }
   });
+});
+
+it('keeps proxy credentials out of the agent construction diagnostics', () => {
+  const require = createRequire(import.meta.url);
+  const requireFromAgent = createRequire(require.resolve('https-proxy-agent'));
+  const debug: { enable(namespaces: string): void; disable(): string } = requireFromAgent('debug');
+  const previousNamespaces = debug.disable();
+  debug.enable('https-proxy-agent');
+  const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+
+  try {
+    getHttpsProxyAgent('http://:test-proxy-password@proxy.local:3128');
+    const output = stderr.mock.calls.map(([chunk]) => String(chunk)).join('');
+
+    expect(output).toContain('proxy.local:3128');
+    expect(output).not.toContain('test-proxy-password');
+  } finally {
+    stderr.mockRestore();
+    debug.enable(previousNamespaces);
+  }
 });

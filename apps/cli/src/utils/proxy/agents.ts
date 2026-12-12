@@ -63,7 +63,18 @@ function createHttpAgentPool() {
     proxy(url: string) {
       const existing = proxies.get(url);
       if (existing) return existing;
-      const agent = new HttpsProxyAgent(url, clientKeepAliveAgentOptions);
+
+      // The agent logs the proxy URL in debug mode. Send credentials only in the CONNECT headers.
+      const proxy = new URL(url);
+      const headers: Record<string, string> = {};
+      if (proxy.username || proxy.password) {
+        const credentials = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`;
+        headers['Proxy-Authorization'] = `Basic ${Buffer.from(credentials).toString('base64')}`;
+        proxy.username = '';
+        proxy.password = '';
+      }
+
+      const agent = new HttpsProxyAgent(proxy, { ...clientKeepAliveAgentOptions, headers });
       proxies.set(url, agent);
       return agent;
     },
