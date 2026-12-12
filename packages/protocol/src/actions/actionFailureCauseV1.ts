@@ -1,7 +1,7 @@
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
-import { RPC_ERROR_CODES } from '../rpc/errorIdentity.js';
+import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '../rpc/errorIdentity.js';
 import { isNodeTlsCertificateErrorCode } from '../connectivity/nodeTlsCertificateErrorCode.js';
 import { ActionErrorClassV1Schema, readActionErrorCodeV1, type ActionErrorClassV1 } from './actionErrorClassV1.js';
 import { ActionIdSchema } from './actionIds.js';
@@ -137,6 +137,7 @@ export function readUnexpectedActionErrorDiagnosticV1(error: unknown): Readonly<
         'session_detail_invalid_response', 'session_detail_projection_unavailable', 'not_authenticated', 'client-upgrade-required',
         'database_transaction_conflict_exhausted', 'database_transaction_timeout', 'database_connection_unavailable',
         'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE', 'socket_connect_timeout', 'socket_disconnected_before_connect', 'socket_destroyed',
+        MACHINE_RPC_TIMEOUT_ERROR_CODE,
         'workspace_sync_child_unavailable',
         'route_conflict', 'invalid_provider_output',
       ].includes(code) || isNodeTlsCertificateErrorCode(code) || Object.values(RPC_ERROR_CODES).some(known => known === code)

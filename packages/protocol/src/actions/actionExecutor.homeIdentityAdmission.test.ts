@@ -3,6 +3,7 @@ import { createActionExecutor } from './actionExecutor.js';
 import { markSessionListQueryResultV1 } from '../sessions/awareness/action.js';
 import { SessionSummarySchema } from '../sessions/control/listResult.js';
 import { createUsageSourceActionPort } from './executor/usageSourceActions.js';
+import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '../rpc/errorIdentity.js';
 
 const context = { surface: 'ui' as const, authority: 'present_user' as const,
   serverId: 'local-profile', serverIdentityId: 'canonical-home' };
@@ -132,5 +133,14 @@ describe('Home identity admission through Action transports', () => {
     expect(await executor.execute('workflow.events.list', { serverId: 'foreign-home', machineId: 'machine' }, context))
       .toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
     expect(reads).toEqual(['canonical-home']);
+  });
+
+  it('retains the Machine RPC deadline code when the Workflow catalog does not answer', async () => {
+    const executor = createActionExecutor({ workflowEventsList: async () => {
+      throw Object.assign(new Error('Machine RPC call timeout'), { code: MACHINE_RPC_TIMEOUT_ERROR_CODE });
+    } });
+    expect(await executor.execute('workflow.events.list', { serverId: 'canonical-home', machineId: 'machine' }, context))
+      .toMatchObject({ ok: false, errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE,
+        failureCause: { phase: 'dispatch', errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE } });
   });
 });
