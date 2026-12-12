@@ -2864,24 +2864,42 @@ export class ApiSessionClient extends EventEmitter {
         }
     }
 
+    private readSessionSnapshotMetadataAuthority(): SessionMetadataAuthority['kind'] {
+        const credentials = this.ownerCredentials;
+        const scope = credentials?.requesterSessionCredentialScope;
+        // The admitted Session host can converge its shared snapshot with the
+        // Session key even when its launch deliberately withheld the Account root.
+        if (scope?.requesterSession?.sessionId === this.sessionId
+            && scope.serverId === this.serverBinding.serverId
+            && scope.serverHttpBaseUrl === this.serverBinding.serverUrl
+            && credentials?.token === this.token
+            && credentials.encryption?.type === 'dataKey'
+            && !credentials.encryption.contentRoot) {
+            return 'shared_editor';
+        }
+        return this.metadataAuthorityKind;
+    }
+
     private syncSessionSnapshotFromServer(opts: { reason: SessionSnapshotRefreshReason }): Promise<boolean> {
         if (this.closed) return Promise.resolve(false);
         if (this.snapshotSyncInFlight) return this.snapshotSyncInFlight;
 
         const p = (async (): Promise<boolean> => {
             try {
-                const credentials = this.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
-                    ? await this.readCurrentOwnerCredentials()
-                    : this.ownerCredentials;
+                const metadataAuthority = this.readSessionSnapshotMetadataAuthority();
+                const credentials = metadataAuthority !== 'owner' ? null
+                    : this.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
+                        ? await this.readCurrentOwnerCredentials()
+                        : this.ownerCredentials;
                 // Read-only snapshot: the held witness opens stored content; writes re-read fresh.
-                const accountEncryptionCurrentness = this.hasOwnerMetadataAuthority()
+                const accountEncryptionCurrentness = metadataAuthority === 'owner'
                     ? await this.runSessionRequest(() => this.readAccountEncryptionCurrentnessForRead())
                     : null;
                 return await this.runSessionRequest(async () => syncSessionSnapshotFromServer({
                     token: this.token,
                     sessionId: this.sessionId,
                     credentials,
-                    metadataAuthority: this.metadataAuthorityKind,
+                    metadataAuthority,
                     accountEncryptionCurrentness,
                     ...this.storedContentCrypto,
                     appliedOwnerTuple: this.appliedOwnerTuple,

@@ -10,6 +10,7 @@ import { createSessionScopedSocket, createSessionScopedSocketConnection } from '
 import { ApiSessionClient } from './sessionClient';
 import { publishServerHttpRuntimeOrigin, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
+import type { StoredCredentials } from '@/persistence';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { createInitialHostRuntimeActivityMutation } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
@@ -109,6 +110,55 @@ describe('ApiSessionClient injected transport', () => {
             await expect(consumer.waitForNextInput({ abortSignal: lifetime.signal }))
                 .resolves.toMatchObject({ message: 'retained pending input', mode: 'startup' });
         } finally { lifetime.abort(); }
+    });
+
+    it.each(['exact Session', 'another Session'] as const)('reads protected startup Pending only under exact Session custody (%s)', async scope => {
+        const sessionId = 'startup-protected-session';
+        const token = 'startup-protected-token';
+        const machineId = 'startup-machine';
+        const serverId = 'startup-home';
+        const serverUrl = 'https://startup-home.example.test';
+        const encryptionKey = new Uint8Array(32).fill(17);
+        const encryption = { type: 'dataKey' as const, publicKey: new Uint8Array(32).fill(1), machineKey: new Uint8Array(32).fill(2) };
+        const credentials: StoredCredentials = { token, encryption, requesterSessionCredentialScope: {
+            serverId, serverHttpBaseUrl: serverUrl, requesterSession: {
+                sessionId: scope === 'exact Session' ? sessionId : 'different-protected-session',
+                attribution: { accountId: 'startup-account', serverId, machineId, installationId: 'startup-installation' },
+            },
+        } };
+        const fields = buildSessionMetadataEnvelopeFields({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+            credentials: { token, encryption: { ...encryption, contentRoot: new Uint8Array(32).fill(3) } },
+            accountEncryptionMode: 'e2ee', metadata: createTestMetadata({ path: '/private-owner-workspace' }), agentState: null,
+            storedContentMode: 'e2ee', encryptionKey, encryptionVariant: 'dataKey',
+        });
+        vi.mocked(axios.get).mockImplementation(async url => String(url).includes(`/v2/sessions/${sessionId}`)
+            ? { status: 200, data: { session: createSessionRecordFixture({ id: sessionId, encryptionMode: 'e2ee',
+                metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,
+                agentState: null, share: null, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 }) } }
+            : { status: 404, data: {} });
+        const socket = createApiSessionSocketStub();
+        const getAccountEncryptionCurrentness = vi.fn(async () => createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }));
+        client = new ApiSessionClient(token, createMockSession({ id: sessionId, encryptionMode: 'e2ee', encryptionKey,
+            encryptionVariant: 'dataKey', metadataLayoutVersion: 1, metadata: { v: 1 }, pendingCount: 0, pendingVersion: 0,
+        }), {
+            metadataAuthority: { kind: 'owner', credentials }, localMachineId: machineId, getAccountEncryptionCurrentness,
+            durableMutationDeliveryInitiallyActive: false,
+            transport: { serverId, serverUrl,
+                createSessionSocketTransport: () => ({ socket: socket as never, transport: createSocketTransportAdapter(socket as never) }) },
+        });
+
+        const refresh = client.refreshSessionSnapshotFromServerRequired({ reason: 'startup-drain' });
+        if (scope === 'another Session') {
+            await expect(refresh).rejects.toMatchObject({ code: 'metadata_privacy_upgrade_required' });
+            expect(client.getPendingQueueState().pendingCount).toBe(0);
+            return;
+        }
+        await refresh;
+        expect(client.getPendingQueueState()).toMatchObject({ pendingCount: 1, pendingVersion: 1 });
+        expect(client.getMetadataSnapshot()?.path).toBeUndefined();
+        expect(getAccountEncryptionCurrentness).not.toHaveBeenCalled();
+        expect(readStoredCredentials).not.toHaveBeenCalled();
     });
 
     it('does not refetch an empty Pending queue already observed on the live Session socket', async () => {
