@@ -1,6 +1,7 @@
 import { z } from 'zod/mini';
 import { SessionOrganizationPlacementV1Schema } from '@happier-dev/protocol';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectSessionSharedMetadataV1, SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import { decodeBase64, encodeBase64, encrypt } from '@/api/encryption';
@@ -48,7 +49,7 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
   if (mode === 'plain') {
     const plain = buildSessionMetadataEnvelopeCreateFields({
       credentials: { token, encryption: null }, accountEncryptionMode: 'plain', storedContentMode: 'plain',
-      metadata, agentState,
+      metadata, agentState, writePolicy: admitAccountWritePolicy({ mode }),
     });
     fields = { ...plain, dataEncryptionKey: null };
   } else if (mode === 'e2ee' && binding.restrictedSessionSpawnCodec) {

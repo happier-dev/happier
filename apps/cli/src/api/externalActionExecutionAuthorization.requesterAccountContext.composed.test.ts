@@ -1995,6 +1995,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     { selection: 'empty', triggerSelection: [] },
   ])('publishes the accepted Restricted E2EE Session with an evaluated $selection Before-Action selection', async ({ triggerSelection }) => {
     const { randomBytes } = await import('node:crypto');
+    const { ACCOUNT_SCOPED_BLOB_V2_PREFIX } = await import('@happier-dev/protocol/crypto/accountScopedCipherEnvelope');
     const { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
     const { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
     const { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } = await import('@happier-dev/protocol/crypto/accountPqEnrollment');
@@ -2037,6 +2038,10 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           incumbentSignature: encodeBase64(nacl.sign.detached(createAccountPqEnrollmentSigningInput(accountBinding), custodianKey.secretKey), 'base64url'),
           possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(accountBinding), signingSeed, randomBytes), 'base64url') } } },
         observeBirth: birth => {
+          expect(birth.ownerMetadata).toMatchObject({
+            t: 'encrypted',
+            c: expect.stringMatching(new RegExp(`^${ACCOUNT_SCOPED_BLOB_V2_PREFIX}`)),
+          });
           dataKey = decodeBase64(birth.sessionDataKey);
           expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(birth.dataEncryptionKey), contentRoot, purpose: 'session' })).toEqual(dataKey);
         },

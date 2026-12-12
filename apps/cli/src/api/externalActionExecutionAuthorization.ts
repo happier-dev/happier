@@ -1964,7 +1964,8 @@ async function prepareOriginalAccountAction(
         const key = await resolveSessionEncryptionContext(input.credentials, 'session');
         const { ownerMetadata } = buildSessionMetadataEnvelopeCreateFields({
           credentials: input.credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
-          metadata: applyInitialSessionCreationFactsToMetadata({}, sessionInput.data), agentState: null, ...account.writePolicy,
+          metadata: applyInitialSessionCreationFactsToMetadata({}, sessionInput.data), agentState: null,
+          writePolicy: account.admittedWritePolicy,
           encryptionKey: key.encryptionKey, encryptionVariant: key.encryptionVariant,
         });
         if (ownerMetadata.t !== 'encrypted' || !key.dataEncryptionKey) return fail('requester_account_material_unavailable');
