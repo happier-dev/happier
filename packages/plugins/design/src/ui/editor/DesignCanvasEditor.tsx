@@ -1580,7 +1580,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {exportBody()}
         </DesignSheet> : null}
         {sheet === 'history' && props.history ? <DesignSheet label="History" detent="fit" onClose={() => setSheet(null)}>
-          <DesignWorkHistory actions={props.history} onRestored={() => setSheet(null)} />
+          <DesignWorkHistory actions={props.history} frameId={activeFrameId} modeId={modeId} onRestored={() => setSheet(null)} />
         </DesignSheet> : null}
         {threadOpen ? <DesignSheet label="Comment thread" detent="fit" onClose={() => setThread(null)}>{threadPopover}</DesignSheet> : null}
         {sheet === 'layers' ? <DesignSheet label="Layers" detent="large" onClose={() => setSheet(null)}>{layersBody}</DesignSheet> : null}
@@ -1847,7 +1847,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {threadPopover}
           {historyOpen && props.history ? <div className="dce-flt dce-thread dce-history-popover" role="dialog" aria-label="History">
             <button type="button" className="dce-ib" aria-label="Close History" onClick={() => setHistoryOpen(false)}><DesignIcon name="x" /></button>
-            <DesignWorkHistory actions={props.history} onRestored={() => setHistoryOpen(false)} />
+            <DesignWorkHistory actions={props.history} frameId={activeFrameId} modeId={modeId} onRestored={() => setHistoryOpen(false)} />
           </div> : null}
           {focus ? (
             <button

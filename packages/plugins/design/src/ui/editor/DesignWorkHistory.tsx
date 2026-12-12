@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
 import type { PluginError } from '@happier-dev/plugin-sdk';
 import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+import { DesignFramePreview, type DesignPanelPreview } from '../designPanelCard.js';
+
+type RetainedDesignWork = Readonly<{ title: string; preview: DesignPanelPreview }>;
 
 type DesignHistoryRestoreResult =
     | { kind: 'restored' }
@@ -10,13 +13,18 @@ type DesignHistoryRestoreResult =
 
 export type DesignHistoryActions = Readonly<{
     list(signal: AbortSignal): Promise<{ current: ArtifactRevisionV1; versions: readonly number[] }>;
-    read(revision: ArtifactRevisionV1): Promise<{ title: string; frames: number }>;
+    read(revision: ArtifactRevisionV1): Promise<RetainedDesignWork>;
     restore(expectedRevision: ArtifactRevisionV1, bodyVersion: number): Promise<DesignHistoryRestoreResult>;
 }>;
 
-export function DesignWorkHistory({ actions, onRestored }: { actions: DesignHistoryActions; onRestored(): void }) {
+export function DesignWorkHistory({ actions, frameId, modeId, onRestored }: {
+    actions: DesignHistoryActions;
+    frameId: string | null;
+    modeId: string | null;
+    onRestored(): void;
+}) {
     const [history, setHistory] = useState<Awaited<ReturnType<DesignHistoryActions['list']>>>();
-    const [selected, setSelected] = useState<{ version: number; title: string; frames: number }>();
+    const [selected, setSelected] = useState<RetainedDesignWork & { version: number }>();
     const [busy, setBusy] = useState(false);
     const [failure, setFailure] = useState<string>();
     const [restoreResult, setRestoreResult] = useState<DesignHistoryRestoreResult>();
@@ -36,6 +44,7 @@ export function DesignWorkHistory({ actions, onRestored }: { actions: DesignHist
         setBusy(true);
         setFailure(undefined);
         setSelected(undefined);
+        setRestoreResult(undefined);
         try {
             const snapshot = await actions.read({ ...history.current, bodyVersion: version });
             setSelected({ version, ...snapshot });
@@ -69,6 +78,8 @@ export function DesignWorkHistory({ actions, onRestored }: { actions: DesignHist
         ? restoreResult.error instanceof Error ? restoreResult.error.message : 'This version could not be restored.'
         : undefined;
     const showRetry = restoreResult?.kind === 'conflict' && restoreResult.current !== undefined;
+    const retainedFrames = selected ? Object.keys(selected.preview.work.frames) : [];
+    const retainedFrameId = frameId && retainedFrames.includes(frameId) ? frameId : retainedFrames[0];
 
     return <section className="dce-history" aria-busy={busy}>
         <strong>Version history</strong>
@@ -80,7 +91,13 @@ export function DesignWorkHistory({ actions, onRestored }: { actions: DesignHist
         {history?.versions.map(version => <button key={version} type="button" className="dce-btn ghost"
             disabled={busy} aria-pressed={selected?.version === version} onClick={() => void read(version)}>Version {version}</button>)}
         {selected ? <div className="dce-history-selection">
-            <span>{selected.title} · {selected.frames} {selected.frames === 1 ? 'frame' : 'frames'}</span>
+            <span>{selected.title} · {retainedFrames.length} {retainedFrames.length === 1 ? 'frame' : 'frames'}</span>
+            {retainedFrameId ? <DesignFramePreview {...selected.preview} frameId={retainedFrameId} modeId={modeId}
+                height={240} fit="content" /> : null}
+            <button type="button" className="dce-btn ghost" disabled={busy} onClick={() => {
+                setSelected(undefined);
+                setRestoreResult(undefined);
+            }}>Back to current</button>
             <button type="button" className="dce-btn primary"
                 disabled={busy || (restoreResult?.kind === 'conflict' && !restoreResult.current)}
                 onClick={() => void restore()}>{showRetry ? 'Retry restore' : `Restore version ${selected.version}`}</button>

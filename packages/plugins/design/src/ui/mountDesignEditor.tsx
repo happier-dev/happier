@@ -153,6 +153,7 @@ export type DesignEditorMountInput = Readonly<{
   initialBreakpointProjection?: Promise<DesignBreakpointProjection>;
   readProjectLibrary?(signal: AbortSignal): Promise<string | undefined>;
   reopen?(): Promise<DesignArtifactEditorOpened>;
+  readHistoricalWork?(revision: ArtifactRevisionV1): Promise<DesignArtifactEditorOpened>;
   chrome: DesignEditorChrome;
   mountedRender?: NonNullable<ReturnType<typeof connectMountedDesignRender>>;
   onStatus: (message: string) => void;
@@ -264,8 +265,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let displayRepoTokenModes: typeof repoTokenModes;
   let displayWork = work;
   const resolveAsset = designImageResolver(() => media?.assets);
-  const readFonts = () => media?.fontFaces.flatMap(face => {
-    const asset = media?.assets.get(face.assetId);
+  const readFonts = (source = media) => source?.fontFaces.flatMap(face => {
+    const asset = source.assets.get(face.assetId);
     return asset ? [{ ...face, bytes: asset.bytes }] : [];
   });
   let fonts = readFonts();
@@ -1496,12 +1497,25 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       return { current, versions };
     },
     async read(selected) {
+      if (input.readHistoricalWork) {
+        const historical = await input.readHistoricalWork(selected);
+        return {
+          title: historical.title,
+          preview: {
+            work: designWorkWithEffectiveViewports(historical.work, historical.breakpointProjection),
+            ...(historical.media ? {
+              resolveAsset: designImageResolver(() => historical.media?.assets),
+              fonts: readFonts(historical.media),
+            } : {}),
+          },
+        };
+      }
       const { ref } = artifactBasis();
       const result = await input.executeAction(DESIGN_ACTION_IDS.read, { ref, revision: selected }, options);
       if (!isRecord(result) || !isRecord(result.header)) throw new Error('This Design version is unavailable.');
       const snapshot = DesignWorkV1Schema.parse(result.work);
       return { title: typeof result.header.title === 'string' ? result.header.title : input.opened.title,
-        frames: Object.keys(snapshot.frames).length };
+        preview: { work: snapshot } };
     },
     async restore(expectedRevision, bodyVersion) {
       let outcome: Awaited<ReturnType<DesignHistoryActions['restore']>> = {

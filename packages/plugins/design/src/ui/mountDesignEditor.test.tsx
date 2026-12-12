@@ -1501,6 +1501,12 @@ describe('hosted Studio parity', () => {
         await act(async () => button('Version 1', history).click());
         expect(history.textContent).toContain('Original pricing');
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.read, { ref, revision: prior }, expect.anything());
+        const retainedCanvas = () => history.querySelector('.dpc-preview');
+        expect(retainedCanvas()?.querySelector('.dpc-host')?.shadowRoot?.textContent).toContain('Start a Team');
+        await act(async () => button('Back to current', history).click());
+        expect(retainedCanvas()).toBeNull();
+        expect(host.querySelector('[data-dce-placement]')?.shadowRoot?.textContent).toContain('Start a Team');
+        await act(async () => button('Version 1', history).click());
         await act(async () => button('Restore version 1', history).click());
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.restore,
             { ref, expectedRevision: revision, bodyVersion: 1 }, expect.anything());

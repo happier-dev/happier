@@ -469,6 +469,11 @@ export async function mountDesignPage(context: RenderContext) {
                 } } : {}),
                 ...(frozen ? { readOnly: true, frozenPreview: true } : revision || signedInLink ? { readOnly: true } : {
                     reopen,
+                    async readHistoricalWork(selected: ArtifactRevisionV1) {
+                        const historical = await readWork(artifactId, selected);
+                        return openedWork(historical, historical.breakpointProjection
+                            ? await untilReadRetires(historical.breakpointProjection, signal) : undefined);
+                    },
                     openWork: (id: string) => open(id, { followLocation: true }),
                     onCreatedWork: (id: string) => open(id, { followLocation: true }),
                     onStoreReplace: recover,
