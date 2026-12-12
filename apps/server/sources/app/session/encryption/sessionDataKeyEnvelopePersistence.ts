@@ -348,7 +348,7 @@ export async function writeNewbornSessionDataKeyEnvelopesInTx(
     tx: Tx,
     params: Readonly<{
         sessionId: string;
-        entries: readonly Readonly<{ recipientAccountId: string; encryptedDataKey: Uint8Array }>[];
+        entries: readonly Readonly<{ recipientAccountId: string; encryptedDataKey: Uint8Array; recipientContentPublicKeyFingerprint?: string }>[];
         suite?: 'self' | 'other';
     }>,
 ): Promise<SessionDataKeyEnvelopeWriteResult> {
@@ -356,16 +356,18 @@ export async function writeNewbornSessionDataKeyEnvelopesInTx(
     const expectedTag = params.suite === 'self' ? ENCRYPTED_DATA_KEY_SELF_TAG
         : params.suite === 'other' ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG;
     for (const entry of params.entries) {
-        if (readEncryptedDataKeyEnvelopeV1Tag(entry.encryptedDataKey) !== expectedTag) {
+        if (readEncryptedDataKeyEnvelopeV1Tag(entry.encryptedDataKey) !== expectedTag
+            || (Boolean(entry.recipientContentPublicKeyFingerprint) !== (params.suite === 'other'))) {
             return { ok: false, error: "invalid_envelope" };
         }
     }
-    for (const chunk of portableQueryChunks({ values: params.entries, bindingsPerValue: 3, fixedBindings: 0 })) {
+    for (const chunk of portableQueryChunks({ values: params.entries, bindingsPerValue: params.suite === 'other' ? 4 : 3, fixedBindings: 0 })) {
         await tx.sessionDataKeyEnvelope.createMany({
             data: chunk.map((entry) => ({
                 sessionId: params.sessionId,
                 recipientAccountId: entry.recipientAccountId,
                 encryptedDataKey: Buffer.from(entry.encryptedDataKey),
+                ...(params.suite === 'other' ? { recipientContentPublicKeyFingerprint: entry.recipientContentPublicKeyFingerprint } : {}),
             })),
         });
     }

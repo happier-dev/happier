@@ -41,7 +41,6 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { sealSessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeEncryptedDataKeyEnvelopeV1Base64 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { hasSessionInitialAccessAudienceV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import { buildRequesterSessionCreationContext } from './requesterSessionSpawnPreparation';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 
@@ -128,8 +127,7 @@ export async function createUiPreparedSessionBirthV1(
     const ownContentRootTarget = machine.access?.custodian.accountId === account.accountId
         && machine.access.resourceMode === 'e2ee' && machine.kind === 'persistent' && !machine.managedMachineRef && !machine.deploymentApp;
     const writesSessionSelf = accountMode === 'e2ee'
-        && accountEncryption.pqEnrollmentAvailable === true && ownContentRootTarget
-        && !hasSessionInitialAccessAudienceV1(input);
+        && accountEncryption.pqEnrollmentAvailable === true && ownContentRootTarget;
     const nativeSandbox = await resolvePreparedBirthNativeSandbox(account, input, machine, accountEncryption, args.signal);
     const modelSelection = readAuthoredSessionModelSelection(input) ?? undefined;
     const modelBinding = modelSelection?.v === 2 && modelSelection.ref.source === 'team_resource'
@@ -183,7 +181,8 @@ export async function createUiPreparedSessionBirthV1(
                 accountOwnerContent,
                 tag: correspondence.sessionCreationTag, metadata, randomBytes,
                 recordAssociationKey: correspondence.recipe.recordAssociationKey,
-                ...(writesSessionSelf ? { selfBirthTarget: { machineId: machine.id, installationId } } : {}),
+                ...(writesSessionSelf ? { selfBirthTarget: { machineId: machine.id, installationId },
+                    protectedRecipientHomeId: account.serverIdentityId } : {}),
                 organizationPlacement: correspondence.recipe.organization, initialAccess: input.initialAccess,
                 primaryTeamId: input.primaryTeamId, teamCredentialBindings,
                 manager: input.manager,

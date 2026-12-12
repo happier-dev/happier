@@ -23,6 +23,7 @@ import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXW
 import { decodeBase64, encodeBase64 } from "@happier-dev/protocol/crypto/base64";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/artifactStoredContent";
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
+import { PrepareSessionGrantRecipientResponseV1Schema } from "@happier-dev/protocol/sessions/access/sessionAccessOperationsV1";
 import { createXWingDraft11Recipient, loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { computeMachineOwnerEnvelopeFingerprintV1 } from "@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1";
 import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint";
@@ -40,6 +41,7 @@ import { accountEncryptionCurrentnessSelect, projectAccountEncryptionCurrentness
 import { admitAccountPqEnrollmentInTx, readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { commitMachineRecipientKeyEnvelopesInTx, setMachineAccessGrantInTx } from "@/app/machines/machineAccess";
 import { resolveEffectiveSessionAccess } from "@/app/session/access/sessionAccess";
+import { applyInitialSessionAccessInTx } from "@/app/session/access/sessionAccessGrantService";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { registerAccountEncryptionRoutes } from "@/app/api/routes/account/registerAccountEncryptionRoutes";
 import { registerSessionAccessGrantRoutes } from "@/app/api/routes/session/registerSessionAccessGrantRoutes";
@@ -79,6 +81,104 @@ describe("protected Session share", () => {
         } });
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
+
+    it("only prepares a current signed initial recipient for an eligible Session creator", async () => {
+        const owner = await createRotatedE2eeAccount({ seed: 51 });
+        const recipient = await createRotatedE2eeAccount({ seed: 52 });
+        const stranger = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(tweetnacl.box.keyPair().publicKey), encryptionMode: "e2ee",
+        } });
+        await db.userRelationship.create({ data: {
+            fromUserId: owner.accountId, toUserId: recipient.accountId, status: "friend",
+        } });
+
+        await withAuthenticatedTestApp(registerSessionAccessGrantRoutes, async app => {
+            const prepare = (actorAccountId: string) => app.inject({
+                method: "POST",
+                url: "/v2/sessions/access-grants/prepare-initial-recipient",
+                headers: { "x-test-user-id": actorAccountId, "x-happier-account-stored-content-protocol": "2" },
+                payload: { recipientAccountId: recipient.accountId },
+            });
+            const admitted = await prepare(owner.accountId);
+            expect(admitted.statusCode, admitted.body).toBe(200);
+            const proof = PrepareSessionGrantRecipientResponseV1Schema.parse(admitted.json());
+            expect(proof.recipientAccountId).toBe(recipient.accountId);
+            const verified = await verifyAccountPqCurrentBinding(proof.pqEnrollment, {
+                homeId: await getOrCreateServerIdentityId(), accountId: recipient.accountId,
+                ed25519Pk: proof.recipientEd25519Pk,
+            });
+            expect(verified?.binding.xWingDraft11Pk).toBe(encodeBase64(recipient.currentRecipient.publicKey, "base64url"));
+            const unrelated = await prepare(stranger.id);
+            expect(unrelated.statusCode).toBe(400);
+            expect(unrelated.json()).toEqual({ error: "session_access_subject_ineligible" });
+            expect(await db.session.count({ where: { accountId: owner.accountId } })).toBe(0);
+        });
+    });
+
+    it("only commits an initial direct grant with the signed current recipient of the protected birth", async () => {
+        const owner = await createRotatedE2eeAccount({ seed: 53 });
+        const dataKey = tweetnacl.randomBytes(32);
+        const kem = await loadXWingDraft11();
+        const prepareEnvelope = async (accountId: string) => {
+            const current = await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [accountId]));
+            const verifiedRecipient = current.get(accountId)?.recipient;
+            if (!verifiedRecipient) throw new Error("Expected a verified current recipient");
+            return prepareVerifiedOtherResourceRecipientEnvelopeV1({
+                recipient: verifiedRecipient, dataKey, kem, purpose: "session", randomBytes,
+            });
+        };
+        let beforeRotation: Awaited<ReturnType<typeof prepareEnvelope>> | undefined;
+        const recipient = await createRotatedE2eeAccount({ seed: 54, beforeRotation: async accountId => {
+            beforeRotation = await prepareEnvelope(accountId);
+        } });
+        if (!beforeRotation) throw new Error("Expected the outgoing signed recipient");
+        await db.userRelationship.create({ data: {
+            fromUserId: owner.accountId, toUserId: recipient.accountId, status: "friend",
+        } });
+        const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({
+            suite: "self", purpose: "session", dataKey, contentRoot: owner.rotatedRoot, randomBytes,
+        });
+        const envelope = await prepareEnvelope(recipient.accountId);
+        const team = await db.team.create({ data: { name: "Initial direct grant team" } });
+        await db.teamMembership.create({ data: { accountId: owner.accountId, teamId: team.id, role: "owner" } });
+
+        const commit = (tag: string, wrap: Awaited<ReturnType<typeof prepareEnvelope>>, includeCollectiveGrant: boolean) => inTx(async tx => {
+            const session = await tx.session.create({ data: {
+                accountId: owner.accountId, tag, metadata: "{}", encryptionMode: "e2ee", currentStorageState: "hosted",
+            } });
+            const ownerWrite = await writeSessionDataKeyEnvelopeInTx(tx, {
+                sessionId: session.id, recipientAccountId: owner.accountId, suite: "self", encryptedDataKey: ownerEnvelope,
+                markRecipientChanged: false,
+            });
+            expect(ownerWrite.ok).toBe(true);
+            const admission = await applyInitialSessionAccessInTx(tx, {
+                creatorAccountId: owner.accountId, sessionId: session.id,
+                authentication: createPresentUserSessionAccessAuthentication(),
+                initialAccess: { grants: [{
+                    subject: { kind: "account", accountId: recipient.accountId }, accessLevel: "view", canApprovePermissions: false,
+                    accountEnvelopeInput: { v: 1, encryptedDataKey: wrap.encryptedDataKey,
+                        recipientContentPublicKeyFingerprint: wrap.recipientContentPublicKeyFingerprint },
+                }, ...(includeCollectiveGrant ? [{
+                    subject: { kind: "team" as const, teamId: team.id }, accessLevel: "view" as const, canApprovePermissions: false,
+                }] : [])] },
+            });
+            if (!admission.ok) throw new Error(admission.error);
+            return session.id;
+        });
+        await expect(commit("stale-direct-at-birth", beforeRotation, false)).rejects.toThrow("recipient_changed");
+        expect(await db.session.count({ where: { accountId: owner.accountId } })).toBe(0);
+
+        const sessionId = await commit("current-direct-and-team-at-birth", envelope, true);
+        const stored = await db.sessionDataKeyEnvelope.findUniqueOrThrow({ where: {
+            sessionId_recipientAccountId: { sessionId, recipientAccountId: recipient.accountId },
+        } });
+        expect(stored.recipientContentPublicKeyFingerprint).toBe(envelope.recipientContentPublicKeyFingerprint);
+        expect(openEncryptedDataKeyEnvelopeV1({ envelope: stored.encryptedDataKey, purpose: "session", kem,
+            recipient: recipient.currentRecipient })).toEqual(dataKey);
+        expect(await db.sessionGrant.findFirst({ where: { sessionId, accountId: recipient.accountId } })).toMatchObject({
+            accessLevel: "view", canApprovePermissions: false,
+        });
+    });
 
     it("commits an admitted Account OTHER tuple with access and requires the current binding on regrant", async () => {
         const ownerClassicalKeys = tweetnacl.box.keyPair();

@@ -34,7 +34,7 @@ import { pickSessionCreateOriginFields } from '@/session/shared/sessionCreateOri
 import { SessionBirthLaunchWitnessV1Schema } from '@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1';
 import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { postSessionCreationRequest } from '@/session/transport/http/sessionsHttp';
-import { hasSessionInitialAccessAudienceV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
+import { hasDirectAccountSessionInitialAccessV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PROVIDER_BROKER_MODEL_CATALOG_AUTHORIZE_HTTP_PATH_V1, PROVIDER_BROKER_READINESS_AUTHORIZE_HTTP_PATH_V1, PROVIDER_BROKER_REQUEST_ADMISSION_HTTP_PATH_V1, ProviderBrokerModelCatalogAuthorizationV1Schema, ProviderBrokerModelCatalogAuthorizationResponseV1Schema, ProviderBrokerRequestAdmissionV1Schema, ProviderBrokerRequestAdmissionResponseV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import type { ProviderBrokerOpenRequestV1, ProviderBrokerOpenResponseV1, ProviderBrokerModelCatalogAuthorizationV1, ProviderBrokerModelCatalogAuthorizationResponseV1, ProviderBrokerRequestAdmissionV1, ProviderBrokerRequestAdmissionResponseV1 } from '@happier-dev/protocol';
@@ -139,6 +139,7 @@ import {
   buildSessionInitialAccessCreateFields,
   materializeSessionInitialAccessCreateFields,
   prepareSessionInitialAccessDataKeyEnvelopes,
+  SessionInitialAccessUpdateRequiredError,
   readSessionInitialAccessServerError,
 } from './session/sessionCreationInitialAccess';
 import {
@@ -705,7 +706,6 @@ export class ApiClient {
       && !this.credential.requesterSessionCredentialScope && !opts.creationAuthorization;
     const writesSessionSelf = desiredSessionEncryptionMode === 'e2ee'
       && accountEncryptionCurrentness.pqEnrollmentAvailable === true
-      && !hasSessionInitialAccessAudienceV1(initialAccessCreateFields)
       && !managedCreation && (usesLocalMachineAccountRoot || usesRequesterAccountRoot);
     const launchInstallationId = writesSessionSelf ? readInstallationIdentityIfExistsSync()?.installationId : undefined;
     if (writesSessionSelf && !launchInstallationId) {
@@ -724,7 +724,11 @@ export class ApiClient {
       : null;
     const submittedDataEncryptionKey = encryptionContext?.dataEncryptionKey
       ? encodeBase64(encryptionContext.dataEncryptionKey) : null;
+    const preparesProtectedGrants = writesSessionSelf && hasDirectAccountSessionInitialAccessV1(initialAccessCreateFields);
+    const protectedHomeId = preparesProtectedGrants ? readServerIdentityIdFromFeaturesSnapshot(serverFeaturesSnapshot) : null;
+    if (preparesProtectedGrants && !protectedHomeId) throw new SessionInitialAccessUpdateRequiredError('server');
     const materializedInitialAccessCreateFields = await materializeSessionInitialAccessCreateFields({
+      ...(protectedHomeId ? { protectedHomeId } : {}),
       fields: initialAccessCreateFields,
       sessionEncryptionMode: desiredSessionEncryptionMode,
       sessionDataKey: encryptionContext?.encryptionVariant === 'dataKey'

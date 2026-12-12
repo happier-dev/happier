@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,7 +19,7 @@ import { AccountPqEnrollmentMutationResponseV1Schema, enrollAccountFromRecoveryS
 import { openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -32,6 +32,7 @@ import { PluginAccountSettingsReadResponseV1Schema } from '@happier-dev/protocol
 import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles/profileActionsV1';
 import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
+import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { TEAM_CREDENTIAL_CREATE_ACTION_ID_V1, TEAM_CREDENTIAL_GET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
 import { TeamCredentialResourceSummaryV1Schema, teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -44,6 +45,7 @@ import { acquireRequesterAccountEncryptionCurrentness, sameRequesterAccountEncry
 import { readQualifiedConnectedAccountCredentialV4, readQualifiedProviderAccountUsageDaySummariesV4, readQualifiedProviderAccountUsageHistoryV4, readQualifiedProviderAccountUsageRecordV4 } from '../../../../apps/cli/src/api/client/qualifiedConnectedAccountApi';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '../../../../apps/cli/src/api/clientCompatibility/cliClientCompatibility';
+import { openResourceDataKeyEnvelope } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
 import { openCliPrivateLabelForAccount } from '../../../../apps/cli/src/api/privateLabels';
 import { storeConnectedServiceCredentialForAccount } from '../../../../apps/cli/src/cloud/connectedServices/storeConnectedServiceCredentialForAccount';
 import { resolveCliHomeStoragePaths } from '../../../../apps/cli/src/configuration/homeStoragePaths';
@@ -70,6 +72,7 @@ import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaud
 import { claimTestHomeOwner } from '../../src/testkit/homeOwner';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2, fetchSessionsV2 } from '../../src/testkit/sessions';
+import { addFriend, fetchAccountId, setUsername } from '../../src/testkit/socialFriends';
 import { waitFor } from '../../src/testkit/timing';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 
@@ -93,6 +96,8 @@ async function startRotatedMachine() {
       serverEnv: {
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
         HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee',
+        HAPPIER_FEATURE_SOCIAL_FRIENDS__ENABLED: '1',
+        HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: '1',
         HAPPIER_FEATURE_CONNECTED_SERVICES_QUOTAS__ENABLED: '1',
         HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1',
         HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
@@ -193,14 +198,17 @@ async function startRotatedMachine() {
       launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true }, acceptedExitCodes: [1],
       args,
     });
-    const invoke = async (actionId: ActionId, input: unknown, target?: 'machine') => {
-      const result = await cli(actionId, ['actions', 'invoke', actionId, '--input-json', JSON.stringify(input), '--server-id', repaired.serverId,
+    const invokeCliAction = (actionId: ActionId, input: unknown, target?: 'machine') =>
+      cli(actionId, ['actions', 'invoke', actionId, '--input-json', JSON.stringify(input), '--server-id', repaired.serverId,
         ...(target ? ['--machine-id', repaired.machineId, '--project-directory', workspace] : []), '--yes', '--json']);
+    const invoke = async (actionId: ActionId, input: unknown, target?: 'machine') => {
+      const result = await invokeCliAction(actionId, input, target);
       expect(result, actionId).toMatchObject({ ok: true });
       return result.data;
     };
     const installation = MachineInstallationIdentityV1Schema.parse(JSON.parse(await readFile(join(cliHomeDir, 'installation-identity.json'), 'utf8')));
-    return { accountId, accountXWingPk, baseUrl, bearer, cli, installation, invoke, originalMachine, repaired, repairedCredential,
+    return { accountId, accountXWingPk, baseUrl, bearer, cli, createAccount: home.createAccount,
+      installation, invoke, invokeCliAction, originalMachine, repaired, repairedCredential,
       request, serverId, workspace, close };
   } catch (error) {
     try { await close(); }
@@ -229,8 +237,8 @@ describe('real Machine re-pair after Account recovery rotation', () => {
   beforeAll(async () => { fixture = await startRotatedMachine(); }, 420_000);
   afterAll(async () => { await fixture?.close(); });
 
-  it('creates and reopens a protected Session', async () => {
-    const { accountXWingPk, baseUrl, bearer, cli, installation, originalMachine, repaired, repairedCredential, request, workspace } = fixture;
+  async function waitForMachineContentRoot() {
+    const { accountXWingPk, installation, repaired, repairedCredential, request } = fixture;
     const path = buildMachineContentRootUpgradePathV1(repaired.machineId);
     await waitFor(async () => {
       const proof = signPluginInstallationPublisherHeader({ identity: installation, machineId: repaired.machineId, path, body: null, method: 'GET' });
@@ -242,6 +250,11 @@ describe('real Machine re-pair after Account recovery rotation', () => {
       expect(slot.acknowledgement).toMatchObject({ accountXWingPk, source: 'paired' });
       return true;
     }, { context: 're-paired Machine acknowledges the rotated Account key' });
+  }
+
+  it('creates and reopens a protected Session', async () => {
+    const { baseUrl, bearer, cli, originalMachine, repaired, repairedCredential, workspace } = fixture;
+    await waitForMachineContentRoot();
     const created = await cli('session-create-after-rotation', ['session', 'create', '--path', workspace, '--agent', 'claude',
       '--permission-mode', 'read-only', '--terminal-json', '{"mode":"plain"}', '--json']);
     expect(created).toMatchObject({ ok: true, kind: 'session_create', data: { session: { id: expect.any(String) } } });
@@ -263,6 +276,71 @@ describe('real Machine re-pair after Account recovery rotation', () => {
     expect(readback).toMatchObject({ presentation: { content: { mode: 'e2ee', keyState: 'opened' } },
       ownerMetadata: { machineId: repaired.machineId, path: workspace } });
     expect(readSessionMetadataViews({ credentials: originalMachine, accountEncryptionMode: 'e2ee', rawSession }).ownerMetadata).toBeNull();
+  });
+
+  it('seals Direct initial access at signed own-Machine birth', async () => {
+    const { accountId, baseUrl, bearer, createAccount, invokeCliAction, repaired, repairedCredential, serverId, workspace } = fixture;
+    await waitForMachineContentRoot();
+    const { auth: recipient, credentials: recipientCredentials } = await createAccount('initial-access-recipient');
+    const recipientId = await fetchAccountId(baseUrl, recipient.token);
+    await setUsername(baseUrl, bearer, 'birth-owner');
+    await setUsername(baseUrl, recipient.token, 'birth-recipient');
+    await addFriend(baseUrl, bearer, recipientId);
+    await addFriend(baseUrl, recipient.token, accountId);
+
+    const now = Date.now();
+    const spawn = await invokeCliAction('session.spawn_new', {
+      executionTarget: { serverId, machineId: repaired.machineId },
+      directory: { kind: 'path', path: workspace },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      permissionMode: 'read-only',
+      approvalProfileId: null,
+      configuration: { mode: { value: null, updatedAtMs: now },
+        model: { value: null, updatedAtMs: now, selectionSource: 'explicit' },
+        permissionIntent: { value: 'read-only', updatedAtMs: now }, options: {} },
+      connectedServices: { v: 2, bindingsByServiceId: {} },
+      terminal: { mode: 'plain' },
+      initialAccess: { grants: [
+        { subject: { kind: 'account', accountId: recipientId }, accessLevel: 'view', canApprovePermissions: false },
+      ] },
+    }, 'machine');
+    const error = spawn.error;
+    const failure = error && typeof error === 'object' && 'details' in error ? error.details : undefined;
+    const result = SessionSpawnNewActionResultV1Schema.safeParse(spawn.ok ? spawn.data : failure);
+    const sessionId = result.success && 'sessionId' in result.data ? result.data.sessionId : undefined;
+    // The terminal Action can fail after Home commits. Read the committed birth
+    // and both envelopes even when the subsequent native Agent start fails.
+    if (!sessionId) {
+      const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+      const message = error && typeof error === 'object' && 'message' in error ? error.message : undefined;
+      throw new Error(`Signed own-Machine birth omitted the committed Session: ${code ?? 'no result'} ${message ?? ''}`);
+    }
+
+    const ownerRow = await fetchSessionV2(baseUrl, bearer, sessionId);
+    const recipientRow = await fetchSessionV2(baseUrl, recipient.token, sessionId);
+    if (typeof ownerRow.dataEncryptionKey !== 'string' || typeof recipientRow.dataEncryptionKey !== 'string') {
+      throw new Error('Home did not return both committed Session envelopes');
+    }
+    const ownerEnvelope = Buffer.from(ownerRow.dataEncryptionKey, 'base64');
+    const recipientEnvelope = Buffer.from(recipientRow.dataEncryptionKey, 'base64');
+    expect(readEncryptedDataKeyEnvelopeV1Tag(ownerEnvelope)).toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
+    expect(readEncryptedDataKeyEnvelopeV1Tag(recipientEnvelope)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+    const ownerKey = await openResourceDataKeyEnvelope({
+      credentials: repairedCredential, dataEncryptionKey: ownerRow.dataEncryptionKey, purpose: 'session',
+    });
+    try {
+      const recipientKey = await openResourceDataKeyEnvelope({
+        credentials: recipientCredentials, dataEncryptionKey: recipientRow.dataEncryptionKey, purpose: 'session',
+      });
+      try {
+        expect(Boolean(ownerKey && recipientKey && timingSafeEqual(ownerKey, recipientKey)), 'both Accounts open the same Session key')
+          .toBe(true);
+      } finally {
+        recipientKey?.fill(0);
+      }
+    } finally {
+      ownerKey?.fill(0);
+    }
   });
 
   it('starts and reopens a Workflow Run with the re-paired Machine credential', async () => {

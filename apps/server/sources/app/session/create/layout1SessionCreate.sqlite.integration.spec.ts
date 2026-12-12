@@ -29,7 +29,12 @@ import {
     createAccountPqPossessionSigningInput,
 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
+import { admitAccountWritePolicy } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
+import { sealSessionOwnerMetadataEnvelopeV1 } from "@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1";
+import { SESSION_LAUNCH_HEADER_V1 } from "@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1";
+import { registerSessionCreateOrLoadRoute } from "@/app/api/routes/session/registerSessionCreateOrLoadRoute";
+import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
 import {
     computeAccountPqBindingDigestV1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1,
@@ -131,6 +136,7 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
             () => db.automationRunAssignment.deleteMany(),
             () => db.automationRun.deleteMany(),
             () => db.automation.deleteMany(),
+            () => db.accessKey.deleteMany(),
             () => db.session.deleteMany(),
             () => db.machine.deleteMany(),
             () => db.account.deleteMany(),
@@ -188,7 +194,15 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         const seal = (key: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({
             suite: "self", purpose: "session", dataKey: key, contentRoot: root, randomBytes: tweetnacl.randomBytes,
         });
-        const request = { accountId: owner.id, accountEncryptionMode: "e2ee" as const, tag: "pre-id-self", launch: { machineId: machine.id, installationId } };
+        const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: owner.id },
+            select: { accountScopedWriteV2At: true } });
+        expect(accountScopedWriteV2At).not.toBeNull();
+        const writePolicy = admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: accountScopedWriteV2At?.getTime() ?? null });
+        const sealOwnerMetadata = (contentRoot: Uint8Array) => sealSessionOwnerMetadataEnvelopeV1({
+            material: { type: "contentRoot", contentRoot }, ownerMetadata: { v: 1 }, randomBytes, writePolicy,
+        });
+        const request = { accountId: owner.id, accountEncryptionMode: "e2ee" as const, tag: "pre-id-self",
+            launch: { machineId: machine.id, installationId }, ownerMetadata: sealOwnerMetadata(root) };
         const birth = (key: Uint8Array) => createOrRejoinLayout1SessionByTag(prepared({
             ...request, dataEncryptionKey: encodeBase64(seal(key)),
         }), TEST_AUTHENTICATION);
@@ -234,13 +248,37 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         const initialTeamAccess = { grants: [{
             subject: { kind: "team" as const, teamId: team.id }, accessLevel: "view" as const, canApprovePermissions: false,
         }] };
-        await expect(createOrRejoinLayout1SessionByTag(prepared({
-            ...request, tag: "protected-team", initialAccess: initialTeamAccess,
-            dataEncryptionKey: encodeBase64(seal(dataKey)),
-        }), TEST_AUTHENTICATION)).resolves.toMatchObject({
-            kind: "rejected", rejection: { reason: "session-initial-access-invalid", code: "recipient_key_unavailable" },
+        await withAuthenticatedTestApp(registerSessionCreateOrLoadRoute, async app => {
+            const sharedBirth = await app.inject({
+                method: "POST",
+                url: "/v1/sessions",
+                headers: {
+                    "x-test-user-id": owner.id,
+                    "x-happier-account-stored-content-protocol": "4",
+                    [SESSION_LAUNCH_HEADER_V1]: JSON.stringify(request.launch),
+                },
+                payload: {
+                    tag: "protected-team",
+                    metadataLayoutVersion: 1,
+                    encryptionMode: "e2ee",
+                    sharedMetadata: { ciphertext: "opaque-shared-ciphertext" },
+                    ownerMetadata: request.ownerMetadata,
+                    initialAccess: initialTeamAccess,
+                    dataEncryptionKey: encodeBase64(seal(dataKey)),
+                },
+            });
+            expect(sharedBirth.statusCode, sharedBirth.body).toBe(200);
+            expect(sharedBirth.json()).toMatchObject({ created: true });
+            const sharedId: string = sharedBirth.json().session.id;
+            expect(await db.sessionGrant.findFirst({ where: { sessionId: sharedId, teamId: team.id } })).toMatchObject({
+                accessLevel: "view", canApprovePermissions: false,
+            });
+            const sharedOwnerEnvelope = await db.sessionDataKeyEnvelope.findUniqueOrThrow({ where: {
+                sessionId_recipientAccountId: { sessionId: sharedId, recipientAccountId: owner.id },
+            } });
+            expect(openEncryptedDataKeyEnvelopeV1({ envelope: sharedOwnerEnvelope.encryptedDataKey, contentRoot: root, purpose: "session" }))
+                .toEqual(dataKey);
         });
-        expect(await db.session.count({ where: { accountId: owner.id } })).toBe(0);
         const born = await birth(dataKey);
         expect(born.kind).toBe("created");
         if (born.kind !== "created") throw new Error("Expected a fresh Session");
@@ -275,7 +313,7 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         await expect(createOrRejoinLayout1SessionByTag(prepared({
             ...request, tag: "stale-installation", dataEncryptionKey: encodeBase64(seal(dataKey)),
         }), TEST_AUTHENTICATION)).resolves.toMatchObject({ kind: "rejected", rejection: { reason: "session-content-root-upgrade-pending" } });
-        expect(await db.session.count({ where: { accountId: owner.id } })).toBe(1);
+        expect(await db.session.count({ where: { accountId: owner.id } })).toBe(2);
         await expect(birth(new Uint8Array(32).fill(99))).resolves.toMatchObject({ kind: "rejoined", session: { id: born.session.id } });
         const stored = await db.sessionDataKeyEnvelope.findUniqueOrThrow({ where: {
             sessionId_recipientAccountId: { sessionId: born.session.id, recipientAccountId: owner.id },
@@ -311,7 +349,7 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         } });
         await db.machine.update({ where: { id: machine.id }, data: { installationId } });
         const rotatedBirth = () => createOrRejoinLayout1SessionByTag(prepared({
-            ...request, tag: "rotated-account", dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            ...request, tag: "rotated-account", ownerMetadata: sealOwnerMetadata(rotatedRoot), dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
                 suite: "self", purpose: "session", dataKey, contentRoot: rotatedRoot, randomBytes: tweetnacl.randomBytes,
             })),
         }), TEST_AUTHENTICATION);
@@ -339,6 +377,7 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         preparedFinalSessionId?: string;
         agentState?: string | null;
         accountEncryptionMode?: "plain" | "e2ee";
+        ownerMetadata?: import("@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1").SessionOwnerMetadataEnvelopeV1;
         dataEncryptionKey?: string | null;
         teamCredentialBindings?: import("@happier-dev/protocol/teams").SessionTeamCredentialBindingIntentListV1;
         launch?: { machineId: string; installationId?: string };
@@ -360,9 +399,9 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
             metadata: accountEncryptionMode === "plain"
                 ? JSON.stringify({ v: 1 })
                 : "opaque-shared-ciphertext",
-            ownerMetadata: accountEncryptionMode === "plain"
+            ownerMetadata: params.ownerMetadata ?? (accountEncryptionMode === "plain"
                 ? PLAIN_OWNER_METADATA
-                : ENCRYPTED_OWNER_METADATA,
+                : ENCRYPTED_OWNER_METADATA),
             agentState: params.agentState ?? null,
             dataEncryptionKey: params.dataEncryptionKey ?? null,
             ...(params.launch ? { launch: params.launch } : {}),
@@ -1080,7 +1119,7 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
             }));
             await vi.waitFor(() => {
                 expect(badgeTokenRead).toHaveBeenCalledWith({
-                    where: { accountId: { in: [owner.id] } },
+                    where: { accountId: { in: expect.arrayContaining([owner.id]) } },
                     select: { accountId: true, token: true },
                 });
             });

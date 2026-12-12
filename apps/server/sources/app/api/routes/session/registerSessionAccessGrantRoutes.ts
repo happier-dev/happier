@@ -13,6 +13,8 @@ import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { type Fastify } from "../../types";
 import { inspectSessionAccessCandidatesInTx, resolveSessionAccessPrincipalsInTx } from "@/app/session/access/sessionAccessPrincipalResolution";
 import { SessionAccessCandidatesInspectRequestV1Schema, SessionAccessCandidatesInspectResponseV1Schema, SessionAccessGrantListSignInRefusalV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import { PREPARE_INITIAL_SESSION_GRANT_RECIPIENT_PATH_V1, PrepareInitialSessionGrantRecipientRequestV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import { prepareInitialSessionGrantRecipientInTx } from '@/app/session/access/sessionAccessGrantService';
 
 const ErrorSchema = z.object({ error: z.string(), reason: z.optional(SessionTeamCredentialBindingRejectionV1Schema) });
 const errors = { 400: ErrorSchema, 403: ErrorSchema, 404: ErrorSchema, 409: ErrorSchema, 503: ErrorSchema };
@@ -33,6 +35,17 @@ function errorStatus(error: SessionAccessGrantErrorCode): 400 | 403 | 404 | 409 
 /** Current desired-state transport; the grant service owns admission, persistence and access effects. */
 export function registerSessionAccessGrantRoutes(app: Fastify) {
     const collaborationApp = createServerFeatureGatedRouteApp(app, "sharing.session");
+    collaborationApp.post(PREPARE_INITIAL_SESSION_GRANT_RECIPIENT_PATH_V1, {
+        preHandler: app.authenticate,
+        schema: { body: PrepareInitialSessionGrantRecipientRequestV1Schema,
+            response: { 200: PrepareSessionGrantRecipientResponseV1Schema, ...errors } },
+    }, async (request, reply) => {
+        const result = await inReadSnapshot(tx => prepareInitialSessionGrantRecipientInTx(tx, {
+            ...request.body, actorAccountId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request),
+        }));
+        if (!result.ok) return reply.code(errorStatus(result.error)).send({ error: result.error });
+        return reply.send(result.value);
+    });
     collaborationApp.post('/v2/sessions/access-candidates/inspect', {
         preHandler: app.authenticate,
         config: { apiTokenSessionAction: 'session.access.candidates.inspect',

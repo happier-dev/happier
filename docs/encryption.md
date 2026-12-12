@@ -8771,10 +8771,14 @@ reads the existing owner envelope and preserves its key. When an authenticated
 creation response echoes the submitted envelope, the creator reuses the key it
 just generated. If the returned envelope differs, the creator opens it. The
 attaching daemon reuses the verified launch response for its initial Session
-snapshot. Birth with initial
-grants or a primary Team follows the existing predecessor recipient delivery.
-Home refuses a protected envelope combined with those initial-audience inputs
-before it inserts a Session.
+snapshot. A protected birth can publish initial Team and Group grants or name a
+primary Team in that transaction. For a direct Account grant, the creator reads
+that eligible recipient's signed current binding before birth and seals the
+Session DEK as OTHER. Home rechecks eligibility and the binding fingerprint in
+the birth transaction. A changed binding refuses the whole birth with
+`recipient_changed`, so the creator can prepare again. Seeded and replay
+births, managed and foreign-Machine creators, and non-rotated CLI requester
+births still use the predecessor envelope where they previously used it.
 
 After Account recovery rotation, a signed-in CLI requester uses the current
 Account content root from its own persisted credential to seal an own-Machine

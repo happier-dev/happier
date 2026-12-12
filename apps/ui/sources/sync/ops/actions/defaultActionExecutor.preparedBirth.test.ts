@@ -5,6 +5,7 @@ import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/cre
 import { openSessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { SessionPendingTemplateOnboardingRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -13,9 +14,9 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { projectBotTemplateArtifactHeaderV1, type BotTemplateArtifactV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
-import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { McpServerCatalogRowMutationV1Schema, sealMcpServerCatalogContentV1, openMcpServerCatalogContentV1,
@@ -134,7 +135,7 @@ it.each([
     const teamAudience = outcome === 'team' || outcome === 'own_root_team';
     const currentOwner = outcome === 'own_root_current';
     const ownRoot = outcome === 'own_root' || outcome === 'own_root_team' || currentOwner;
-    const protectedBirth = ownRoot && !teamAudience;
+    const protectedBirth = ownRoot;
     let targetAccount = 'recipient';
     const serverId = await homes.addHome({ name: 'Birth Home', serverUrl: 'https://browser-birth.test',
         serverIdentityId: 'srv_birth', accountId: 'recipient', currentAccount: true, accountEncryptionMode: mode });
@@ -191,22 +192,26 @@ it.each([
         return { status: response.status, body: await response.json() };
     } });
     let audiencePrepared = false;
-    const member = { content: tweetnacl.box.keyPair(), signing: tweetnacl.sign.keyPair() };
+    const member = teamAudience ? await makeSignedAccountResourceRecipient({
+        homeId: 'srv_birth', accountId: 'team-member', recoverySecret: new Uint8Array(32).fill(28),
+    }) : null;
     homes.answer(serverId, 'GET /v2/sessions/browser-bot/data-key/envelopes', { select: () => ({ body: {
         status: 'required', summary: { prepared: audiencePrepared ? 1 : 0, pending: audiencePrepared ? 0 : 1, invalid: 0, recipientKeyUnavailable: 0 }, nextCursor: null,
-        items: audiencePrepared ? [] : [{ recipientAccountId: 'team-member', envelopeState: 'missing', contentKey: { status: 'available',
-            accountSigningPublicKey: [...member.signing.publicKey].map(value => value.toString(16).padStart(2, '0')).join(''),
-            contentPublicKey: encodeBase64(member.content.publicKey, 'base64'),
-            contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({ accountSigningSecretKey: member.signing.secretKey,
-                contentPublicKey: member.content.publicKey }), 'base64') } }],
+        items: audiencePrepared || !member ? [] : [{ recipientAccountId: 'team-member', envelopeState: 'missing',
+            contentKey: { status: 'unavailable', reason: 'encryption_setup_required' }, currentRecipient: member.projection }],
     } }) });
     homes.answer(serverId, 'PATCH /v2/sessions/browser-bot/data-key/envelopes', { select: async raw => {
-        if (!raw || typeof raw !== 'object') throw new Error('Missing envelopes');
+        if (!raw || typeof raw !== 'object' || !member) throw new Error('Missing Team recipient preparation');
         const entries = Reflect.get(raw, 'entries');
         const encryption = await createEncryptionFromAuthCredentials(credentials);
-        const key = sessionDataEncryptionKey ? await encryption.decryptEncryptionKey(sessionDataEncryptionKey) : null;
+        const key = sessionDataEncryptionKey
+            ? await encryption.decryptEncryptionKey(sessionDataEncryptionKey, { dataKeyPurpose: 'session' })
+            : null;
+        expect(key).not.toBeNull();
+        expect(entries[0].recipientContentPublicKeyFingerprint).toBe(member.verified.bindingFingerprint);
+        const recipient = await createXWingDraft11Recipient(member.xWingSeed);
         expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(entries[0].encryptedDataKey, 'base64'),
-            recipientSecretKeyOrSeed: member.content.secretKey })).toEqual(key);
+            purpose: 'session', kem: await loadXWingDraft11(), recipient })).toEqual(key);
         audiencePrepared = true;
         return { body: { appliedCount: 1 } };
     } });

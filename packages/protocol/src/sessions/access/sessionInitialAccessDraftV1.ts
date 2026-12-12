@@ -40,3 +40,10 @@ export function hasSessionInitialAccessAudienceV1(input: Readonly<{
 }>): boolean {
   return input.primaryTeamId != null || (input.initialAccess?.grants.length ?? 0) > 0;
 }
+
+/** Only direct Account grants carry recipient key envelopes in the birth request. */
+export function hasDirectAccountSessionInitialAccessV1(input: Readonly<{
+  initialAccess?: SessionInitialAccessDraftV1;
+}>): boolean {
+  return input.initialAccess?.grants.some(grant => grant.subject.kind === 'account') ?? false;
+}

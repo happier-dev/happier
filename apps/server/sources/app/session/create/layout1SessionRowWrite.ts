@@ -266,8 +266,6 @@ export async function insertLayout1SessionRowInTx(
         if (!birthMachineId || launch?.machineId !== birthMachineId || !launch.installationId
             || params.ownerAccountMode !== 'e2ee'
             || effectiveEncryptionMode !== 'e2ee') throw new SessionOwnerEnvelopeError();
-        // Initial audience materialization still uses the predecessor recipient format.
-        if (hasSessionInitialAccessAudienceV1(prepared)) throw new SessionInitialAccessError('recipient_key_unavailable');
         await lockMachinePublicationInTx(tx, birthMachineId);
         const target = await readOwnSessionContentRootTargetInTx(tx, {
             accountId: prepared.accountId, machineId: birthMachineId, installationId: launch.installationId,
@@ -368,6 +366,7 @@ export async function insertLayout1SessionRowInTx(
         authentication: params.authentication,
         newborn: {
             validatedAudience: params.validatedInitialAccessAudience,
+            protectedOwnerEnvelope: writesSelfEnvelope || runnerBirth !== undefined,
             session: {
                 accountId: session.accountId,
                 primaryTeamId: session.primaryTeamId,

@@ -6,6 +6,8 @@ import { projectSessionDisplayV1, addSessionInitialAccessTeamShareStatement,
     materializeSessionInitialAccessCreateFields, resolveVerifiedSessionRecipientContentPublicKey,
     SessionInitialAccessEnvelopeHostError, type SessionDisplayProjectionV1,
     type SessionInitialAccessMaterializedV1, type SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions';
+import { PREPARE_INITIAL_SESSION_GRANT_RECIPIENT_PATH_V1, SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import { hasDirectAccountSessionInitialAccessV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import { decodeHex } from '@/encryption/hex';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectUsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
@@ -35,6 +37,7 @@ export type SessionCreateOrLoadInput = Readonly<{
     accountMode: 'plain' | 'e2ee';
     encryption: HostedSystemSessionEncryption | null;
     selfBirthTarget?: Readonly<{ machineId: string; installationId: string }>;
+    protectedRecipientHomeId?: string;
     accountOwnerContent: SessionOwnerWriteContent;
     tag: string;
     recordAssociationKey?: SessionSpawnNewInputV2['recordAssociationKey'];
@@ -135,13 +138,35 @@ async function buildCreateBody(
     const metadata = addSessionInitialAccessTeamShareStatement(input.metadata, accessFields, input.accountMode);
     // Birth authors no AgentState; null on the storage wire is known empty here.
     const usageTimingV1 = projectUsageSessionTimingV1({ metadata, agentState: {} });
+    const preparesProtectedGrants = input.accountMode === 'e2ee' && input.selfBirthTarget
+        && hasDirectAccountSessionInitialAccessV1(accessFields);
+    const protectedRecipientHomeId = input.protectedRecipientHomeId;
+    if (preparesProtectedGrants && !protectedRecipientHomeId) throw new SessionInitialAccessEnvelopeHostError('unsupported_action');
+    const protectedRecipient = preparesProtectedGrants && protectedRecipientHomeId
+        ? { homeId: protectedRecipientHomeId, read: async (accountId: string) => {
+            input.assertCurrent();
+            const response = await input.request(PREPARE_INITIAL_SESSION_GRANT_RECIPIENT_PATH_V1, {
+                method: 'POST', headers: { Authorization: `Bearer ${input.credentials.token}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ recipientAccountId: accountId, primaryTeamId: input.primaryTeamId }),
+            });
+            const body: unknown = await response.json();
+            input.assertCurrent();
+            if (response.ok) return body;
+            const scopeDenial = readActionCredentialScopeDeniedHttpFailureV1(response.status, body);
+            if (scopeDenial) throw new SessionInitialAccessEnvelopeHostError(scopeDenial.errorCode, response.status);
+            const rejection = SessionAccessErrorCodeV1Schema.safeParse(body && typeof body === 'object' && 'error' in body ? body.error : undefined);
+            if (rejection.success) throw Object.assign(new Error(rejection.data), { code: rejection.data, status: response.status });
+            if (response.status === 401 || response.status === 403) throw new SessionInitialAccessEnvelopeHostError('not_authenticated', response.status);
+            if (response.status === 404) throw new SessionInitialAccessEnvelopeHostError('unsupported_action', 404);
+            throw new SessionInitialAccessEnvelopeHostError('session_access_request_failed', response.status);
+        } } : undefined;
     const buildAccess = async (sessionDataKey: Uint8Array | null) => ({
         ...(input.recordAssociationKey === undefined ? {} : { recordAssociationKey: input.recordAssociationKey }),
         ...(input.organizationPlacement === undefined ? {} : { organizationPlacement: input.organizationPlacement }),
         ...(input.teamCredentialBindings === undefined ? {} : { teamCredentialBindings: input.teamCredentialBindings }),
         ...(input.manager === undefined ? {} : { manager: input.manager }),
         ...await materializeSessionInitialAccessCreateFields({ fields: accessFields, sessionEncryptionMode: input.accountMode,
-            sessionDataKey, randomBytes: input.randomBytes,
+            sessionDataKey, randomBytes: input.randomBytes, protectedRecipient,
             resolveRecipientContentPublicKey: async accountId => {
                 input.assertCurrent();
                 const response = await input.request(`/v1/user/${encodeURIComponent(accountId)}`, {
@@ -280,7 +305,12 @@ export async function createSessionCreateOrLoad(input: SessionCreateOrLoadInput)
             status: response.status, kind: 'server', code: SESSION_RECORD_ASSOCIATION_CONFLICT,
         });
     }
-    if (!response.ok) throw new Error(`Session create/load failed (${response.status})`);
+    if (!response.ok) {
+        const rejection = SessionAccessErrorCodeV1Schema.safeParse(responsePayload && typeof responsePayload === 'object'
+            && 'error' in responsePayload ? responsePayload.error : undefined);
+        if (rejection.success) throw Object.assign(new Error(rejection.data), { code: rejection.data, status: response.status });
+        throw new Error(`Session create/load failed (${response.status})`);
+    }
     const parsed = V2SessionByIdResponseSchema.safeParse(responsePayload);
     if (!parsed.success || parsed.data.session.metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1
         || parsed.data.session.ownerMetadata == null || !Object.hasOwn(parsed.data.session, 'agentState')) {

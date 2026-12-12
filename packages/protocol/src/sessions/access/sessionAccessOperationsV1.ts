@@ -197,6 +197,11 @@ export const PrepareSessionGrantRecipientRequestV1Schema = lazyZodSchema(() => z
   recipientAccountId: z.string().check(z.minLength(1)),
   prepareRecipientEnvelope: z.literal(true),
 }));
+export const PREPARE_INITIAL_SESSION_GRANT_RECIPIENT_PATH_V1 = '/v2/sessions/access-grants/prepare-initial-recipient';
+export const PrepareInitialSessionGrantRecipientRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  recipientAccountId: PrepareSessionGrantRecipientRequestV1Schema.shape.recipientAccountId,
+  primaryTeamId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
+}));
 export const PrepareSessionGrantRecipientResponseV1Schema = lazyZodSchema(() => z.strictObject({
   recipientAccountId: AccountPqEnrollmentFactsV1Schema.shape.accountId,
   recipientEd25519Pk: AccountPqEnrollmentFactsV1Schema.shape.ed25519Pk,

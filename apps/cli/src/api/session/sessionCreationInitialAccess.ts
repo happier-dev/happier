@@ -5,7 +5,7 @@ import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/proto
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { PatchSessionDataKeyEnvelopesResultV1Schema, PatchSessionDataKeyEnvelopesV1Schema, SessionDataKeyEnvelopePageV1Schema } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { SessionInitialAccessDraftV1Schema } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
-import { SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import { PREPARE_INITIAL_SESSION_GRANT_RECIPIENT_PATH_V1, SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { sealSessionDataKeyEnvelopeItemV1 } from '@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1';
 import { runSessionDataKeyPreparationPass } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyPreparationPass';
@@ -226,11 +226,32 @@ export async function materializeSessionInitialAccessCreateFields(params: Readon
   fields: Readonly<{ initialAccess?: SessionInitialAccessDraftV1; primaryTeamId?: string | null }>;
   sessionEncryptionMode: 'e2ee' | 'plain';
   sessionDataKey: Uint8Array | null;
+  protectedHomeId?: string;
   token: string;
   serverHttpBaseUrl: string;
   signal?: AbortSignal;
 }>): Promise<Readonly<{ initialAccess?: SessionInitialAccessMaterializedV1; primaryTeamId?: string | null }>> {
+  const protectedRecipient = params.protectedHomeId ? { homeId: params.protectedHomeId, read: async (accountId: string) => {
+    const response = await axios.post<unknown>(`${params.serverHttpBaseUrl}${PREPARE_INITIAL_SESSION_GRANT_RECIPIENT_PATH_V1}`, {
+      recipientAccountId: accountId, primaryTeamId: params.fields.primaryTeamId,
+    }, {
+      headers: { Authorization: `Bearer ${params.token}`, 'Content-Type': 'application/json' },
+      timeout: configuration.sessionControlHttpTimeoutMs,
+      signal: params.signal,
+      validateStatus: () => true,
+    });
+    params.signal?.throwIfAborted();
+    if (response.status === 200) return response.data;
+    const scopeDenial = readActionCredentialScopeDeniedHttpFailureV1(response.status, response.data);
+    if (scopeDenial) throw new SessionInitialAccessEnvelopeHostError(scopeDenial.errorCode, response.status);
+    const rejection = readSessionInitialAccessServerError(response.data, response.status);
+    if (rejection) throw rejection;
+    if (response.status === 404) throw new SessionInitialAccessUpdateRequiredError('server');
+    if (response.status === 401 || response.status === 403) throw new SessionInitialAccessEnvelopeHostError('not_authenticated', response.status);
+    throw new SessionInitialAccessEnvelopeHostError('session_access_request_failed', response.status);
+  } } : undefined;
   return materializeSessionInitialAccessCreateFieldsV1({ ...params, randomBytes: getRandomBytes,
+    protectedRecipient,
     resolveRecipientContentPublicKey: async accountId => {
       const response = await axios.get<unknown>(
         `${params.serverHttpBaseUrl}/v1/user/${encodeURIComponent(accountId)}`,
