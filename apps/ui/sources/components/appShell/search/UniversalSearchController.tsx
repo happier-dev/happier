@@ -321,9 +321,13 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     const activationGeneration = React.useRef(0);
     // Handlers handed to the list keep one identity for the controller's lifetime: every row receives
     // `onSelect`, so a new identity on any controller render would re-render each visible row.
+    // A nested step (a command's second step) searches on its own. The root keeps the query that
+    // opened the step, so the row it came from stays put and going back returns to that query.
+    const [nestedStepQuery, setNestedStepQuery] = React.useState<string | null>(null);
     const changeQuery = useEventCallback((value: string) => {
         activationGeneration.current += 1;
-        if (source === 'files' && value.startsWith('@')) {
+        if (nestedStepQuery !== null) setNestedStepQuery(value);
+        else if (source === 'files' && value.startsWith('@')) {
             setSource('symbols');
             setQuery(value.slice(1));
         } else setQuery(value);
@@ -1521,10 +1525,13 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     const handleActiveStepChange = useEventCallback((step: SelectionListStep) => {
         const previousStepId = activeStepIdRef.current;
         activeStepIdRef.current = step.id;
-        // The controller owns the query. Mount and content refreshes retain it;
-        // navigating to another step starts that step's own search.
-        if (previousStepId !== null && previousStepId !== step.id) changeQuery('');
+        // The controller owns the query. Mount and content refreshes retain it; a nested step starts
+        // its own search, and leaving it returns to the root's query.
+        if (step.id !== activeRootStep.id) setNestedStepQuery('');
+        else if (nestedStepQuery !== null) setNestedStepQuery(null);
+        else if (previousStepId !== null && previousStepId !== step.id) changeQuery('');
     });
+    const inputQuery = nestedStepQuery ?? query;
     // Find lab G1s: Text in files is a scope token that × (or ⌫ on an empty field) removes; Search over
     // everything shows no source chip. The way in is the "All matches" row, ⌘⇧F, or its command.
     const sourceFilters = React.useMemo<readonly SelectionListFilter[]>(() => source ? [{
@@ -1624,11 +1631,11 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         />;
     }
     if (Platform.OS !== 'web' && props.presentation === 'route') {
-        return <UniversalSearchNativeHost rootStep={activeRootStep} query={query} onChangeQuery={changeQuery} onActiveStepChange={handleActiveStepChange} onSelect={activeSelect} onCommandSelect={activeCommandSelect} onAlternateSelect={activeAlternateSelect} onRequestClose={requestClose} selectedOptionId={selectedOptionId} listAccessibilityLabel={listAccessibilityLabel} filters={activeFilters} inputSuffix={inputSuffix} inputAccessoryRow={replaceField} bodyHeader={replaceSummary} footerAction={replaceFooter} inputBehavior={terminalJump ? terminalScopeChrome.inputBehavior : sourceInputBehavior} dynamicSectionCache={dynamicSectionCache} highlightLabelQueryMatches={highlightLabelQueryMatches} />;
+        return <UniversalSearchNativeHost rootStep={activeRootStep} query={inputQuery} onChangeQuery={changeQuery} onActiveStepChange={handleActiveStepChange} onSelect={activeSelect} onCommandSelect={activeCommandSelect} onAlternateSelect={activeAlternateSelect} onRequestClose={requestClose} selectedOptionId={selectedOptionId} listAccessibilityLabel={listAccessibilityLabel} filters={activeFilters} inputSuffix={inputSuffix} inputAccessoryRow={replaceField} bodyHeader={replaceSummary} footerAction={replaceFooter} inputBehavior={terminalJump ? terminalScopeChrome.inputBehavior : sourceInputBehavior} dynamicSectionCache={dynamicSectionCache} highlightLabelQueryMatches={highlightLabelQueryMatches} />;
     }
     return (
         <View style={styles.root} testID="universal-search-host">
-            <SelectionList rootStep={activeRootStep} selectionMark="enter" optionPresentation="menu" inputValue={query} onChangeInputValue={changeQuery} onActiveStepChange={handleActiveStepChange} onSelect={activeSelect} onCommandSelect={activeCommandSelect} onAlternateSelect={activeAlternateSelect} onRequestClose={requestClose} selectedOptionId={selectedOptionId} listAccessibilityLabel={listAccessibilityLabel} filters={activeFilters} inputSuffix={bandSuffix} inputAccessoryRow={replaceField} bodyHeader={replaceSummary} footerAction={replaceFooter} inputBehavior={terminalJump ? terminalScopeChrome.inputBehavior : sourceInputBehavior} autoFocusInputOnWeb fillAvailableSpace dynamicSectionCache={dynamicSectionCache} highlightLabelQueryMatches={highlightLabelQueryMatches}
+            <SelectionList rootStep={activeRootStep} selectionMark="enter" optionPresentation="menu" inputValue={inputQuery} onChangeInputValue={changeQuery} onActiveStepChange={handleActiveStepChange} onSelect={activeSelect} onCommandSelect={activeCommandSelect} onAlternateSelect={activeAlternateSelect} onRequestClose={requestClose} selectedOptionId={selectedOptionId} listAccessibilityLabel={listAccessibilityLabel} filters={activeFilters} inputSuffix={bandSuffix} inputAccessoryRow={replaceField} bodyHeader={replaceSummary} footerAction={replaceFooter} inputBehavior={terminalJump ? terminalScopeChrome.inputBehavior : sourceInputBehavior} autoFocusInputOnWeb fillAvailableSpace dynamicSectionCache={dynamicSectionCache} highlightLabelQueryMatches={highlightLabelQueryMatches}
                 // Lab G1s: the code preview column belongs to the Text in files scope; inline hits open their context in the row (G1).
                 {...((source === 'fileContent' || source === 'files' || source === 'symbols') && !terminalJump ? { detailPane: COMMAND_SURFACE_DETAIL_PANE } : {})} />
         </View>

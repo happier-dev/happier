@@ -501,8 +501,9 @@ describe('UniversalSearchController exact Home scope', () => {
             ? section.options.map(option => option.label) : [])).toEqual(['Older Needle decision', 'Needle recent']);
     });
 
-    it('clears command queries on nested navigation while preserving mount and same-step input', async () => {
+    it('keeps the opening query behind a nested command step and returns the person to it', async () => {
         const { UniversalSearchController } = await import('./UniversalSearchController');
+        // Like the real Change theme command, neither suggested for an empty query nor in a context category.
         const screen = await renderScreen(<UniversalSearchController
             commands={[{ id: 'change-theme', title: 'Change theme', action: async () => {},
                 loadCommands: async () => [{ id: 'warm-paper', title: 'Warm Paper', action: async () => {} }] }]}
@@ -512,6 +513,7 @@ describe('UniversalSearchController exact Home scope', () => {
         await screen.pressByTestIdAsync('command-palette:option:change-theme');
         await flushHookEffects();
 
+        // The nested step starts its own search; the parent row it came from stays in the root.
         expect(selectionListProps()?.inputValue).toBe('');
         await vi.waitFor(async () => {
             await flushHookEffects();
@@ -520,7 +522,8 @@ describe('UniversalSearchController exact Home scope', () => {
         await act(async () => { selectionListProps()?.onChangeInputValue?.('Paper'); });
         expect(selectionListProps()?.inputValue).toBe('Paper');
         await screen.pressByTestIdAsync('selection-list:header:leading:back-chip');
-        expect(selectionListProps()?.inputValue).toBe('');
+        expect(selectionListProps()?.inputValue).toBe('Change theme');
+        expect(screen.findByTestId('command-palette:option:change-theme')).not.toBeNull();
     });
 
     it.each(['', 'Needle'])('hides tagged cached Session recents/matches for query %j before the recent limit, preserving other Homes', async (query) => {
