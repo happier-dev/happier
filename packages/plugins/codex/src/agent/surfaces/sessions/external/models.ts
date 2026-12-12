@@ -28,12 +28,27 @@ export type CodexExternalSessionHandoffSource = Readonly<
 >;
 
 export function describeOpenedCodexTranscriptSource(
-  home: Omit<CodexExternalSessionSource, 'kind' | 'rolloutPath'>,
+  opened: Readonly<{
+    home: CodexExternalSessionSource['home'];
+    homePath?: string | null;
+    connectedServiceId?: string | null;
+    connectedServiceProfileId?: string | null;
+    connectedServiceGroupId?: string | null;
+  }>,
   rolloutPath: string,
 ): CodexExternalSessionSource | null {
-  if (!home.homePath || !isAbsolute(rolloutPath)) return null;
-  if (home.home === 'connectedService' && !home.connectedServiceId) return null;
-  return { kind: 'codexHome', ...home, rolloutPath };
+  const { home, homePath, connectedServiceId, connectedServiceProfileId, connectedServiceGroupId } = opened;
+  if (!homePath || !isAbsolute(rolloutPath)) return null;
+  if (home === 'connectedService' && !connectedServiceId) return null;
+  return {
+    kind: 'codexHome',
+    home,
+    homePath,
+    rolloutPath,
+    ...(connectedServiceId == null ? {} : { connectedServiceId }),
+    ...(connectedServiceProfileId == null ? {} : { connectedServiceProfileId }),
+    ...(connectedServiceGroupId == null ? {} : { connectedServiceGroupId }),
+  };
 }
 
 export const CodexExternalSessionHandoffSourceSchema: ZodMiniType<CodexExternalSessionHandoffSource> = zObject({
