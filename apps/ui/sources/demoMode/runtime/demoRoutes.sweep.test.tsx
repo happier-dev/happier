@@ -66,6 +66,19 @@ vi.mock('react-native-gesture-handler', async () => {
     const { View } = await vi.importActual<typeof import('react-native-web')>('react-native-web');
     return { ...createGestureHandlerMock(), GestureHandlerRootView: View };
 });
+// The suite mounts the web build in a DOM. The shared defaults draw Reanimated's Animated.View and Skia's Canvas as
+// host strings, so a style array reaches a DOM element, which jsdom 31 refuses (it ignored indexed style keys in 24).
+// The real web packages draw these through React Native Web, which flattens the style.
+vi.mock('react-native-reanimated', async () => {
+    const { View, ScrollView, Text } = await vi.importActual<typeof import('react-native-web')>('react-native-web');
+    const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
+    return createReanimatedModuleMock({ hostComponents: { View, ScrollView, Text } });
+});
+vi.mock('@shopify/react-native-skia', async () => {
+    const { View } = await vi.importActual<typeof import('react-native-web')>('react-native-web');
+    const { createReactNativeSkiaMock } = await import('@/dev/testkit/mocks/reactNativeSkia');
+    return { ...createReactNativeSkiaMock(), Canvas: View };
+});
 vi.mock('reanimated-color-picker', async () => {
     // The package's CommonJS entry bypasses Vite's gesture-handler shim.
     const { createReanimatedColorPickerMock } = await import('@/dev/testkit/mocks/reanimatedColorPicker');
