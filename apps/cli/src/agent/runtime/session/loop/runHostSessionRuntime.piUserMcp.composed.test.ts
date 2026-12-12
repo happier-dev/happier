@@ -10,10 +10,12 @@ import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import { accountSettingsParse, ProviderConnectionIdSchema, type McpServerCatalogEntryV1 } from '@happier-dev/protocol';
 import { ApiClient } from '@/api/api';
 import { ApiSessionClient } from '@/api/session/sessionClient';
 import { createMutableApiSessionClientFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot,
@@ -285,9 +287,23 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
     ? sealSavedSecretResourceStoredContentV1({ resourceId, mode, resourceDataKey,
       randomBytes: length => new Uint8Array(length).fill(12), content: resourceValue })
     : sealSavedSecretResourceStoredContentV1({ resourceId, mode, content: resourceValue });
-  const home = createServer((request, response) => {
-    request.resume();
+  const home = createServer(async (request, response) => {
     response.setHeader('content-type', 'application/json');
+    if (request.method === 'POST' && request.headers.authorization === `Bearer ${token}` &&
+      (request.url === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']
+        || request.url === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'])) {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const availability = absentAccountPluginAvailabilityHttpResponse(
+        new URL(request.url, 'http://localhost').href, JSON.parse(Buffer.concat(chunks).toString('utf8')),
+      );
+      if (availability) {
+        response.statusCode = availability.status;
+        response.end(JSON.stringify(availability.data));
+        return;
+      }
+    }
+    request.resume();
     if (request.url === '/v1/machines/pi-machine' && request.headers.authorization === `Bearer ${token}`) {
       machineReads++;
       // Exact owner-only GET serialization from released server .17,
@@ -355,6 +371,15 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
       response.statusCode = body === null ? 404 : 200;
       response.end(JSON.stringify(body ?? {}));
     }
+  });
+  // The fake Home also owns the actual Account updates transport. Voice
+  // preparation borrows encryption currentness from the connected holder.
+  const accountUpdates = childCase
+    ? new (await import('socket.io')).Server(home, { path: '/v1/updates' })
+    : undefined;
+  accountUpdates?.use((socket, next) => {
+    if (socket.handshake.auth.token === token) next();
+    else next(new Error('Fixture Account token required'));
   });
   await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve));
   const address = home.address();
@@ -625,7 +650,9 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
           requesterIdentity: { kind: 'isolated', separationRequired: false }, isolationEnabled: false,
         });
       } else {
-        expect(bridge.getPublic(started.runId)).toMatchObject({ intent: 'voice_agent', status: 'failed', error: { code: 'VOICE_AGENT_START_FAILED' } });
+        expect(bridge.getPublic(started.runId)).toMatchObject({
+          intent: 'voice_agent', status: 'failed', error: { code: 'agent_isolation_unavailable' },
+        });
         expect(existsSync(join(workingDirectory, 'native-opens.jsonl'))).toBe(false);
       }
       expect(machineReads).toBe(1);
@@ -980,7 +1007,8 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
     for (const cleanup of nativeCleanups.reverse()) await cleanup();
     await custody?.cleanup();
     boundaryPhase = 'home_shutdown';
-    await new Promise<void>((resolve, reject) => home.close(error => error ? reject(error) : resolve()));
+    if (accountUpdates) await accountUpdates.close();
+    else await new Promise<void>((resolve, reject) => home.close(error => error ? reject(error) : resolve()));
     boundaryPhase = 'filesystem_cleanup';
     await removeStoredCredentialsForServerId(profileId);
     await rm(workingDirectory, { recursive: true, force: true });
