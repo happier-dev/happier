@@ -282,6 +282,7 @@ const zhHant: Shared_deploymentTelemetryTranslations.Copy = {
     collectorUnavailable: '遙測收集器無法使用。',
   },
   exceptionSummary: Shared_deploymentTelemetryTranslations.deploymentTelemetryTranslations.en.exceptionSummary,
+  logs: { severity: "嚴重等級", allSeverities: "所有嚴重等級" },
   tab: '遙測',
   empty: {
     title: ({ name }) => `看看 ${name} 在做什麼`,

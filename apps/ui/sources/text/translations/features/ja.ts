@@ -282,6 +282,7 @@ const ja: Shared_deploymentTelemetryTranslations.Copy = {
     collectorUnavailable: 'テレメトリコレクターを利用できません。',
   },
   exceptionSummary: Shared_deploymentTelemetryTranslations.deploymentTelemetryTranslations.en.exceptionSummary,
+  logs: { severity: "重大度", allSeverities: "すべての重大度" },
   tab: 'テレメトリ',
   empty: {
     title: ({ name }) => `${name} の動きを見る`,

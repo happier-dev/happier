@@ -282,6 +282,7 @@ const pl: Shared_deploymentTelemetryTranslations.Copy = {
     collectorUnavailable: 'Kolektor telemetrii jest niedostępny.',
   },
   exceptionSummary: Shared_deploymentTelemetryTranslations.deploymentTelemetryTranslations.en.exceptionSummary,
+  logs: { severity: "Poziom", allSeverities: "Wszystkie poziomy" },
   tab: 'Telemetria',
   empty: {
     title: ({ name }) => `Zobacz, co robi ${name}`,

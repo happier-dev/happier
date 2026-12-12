@@ -282,6 +282,7 @@ const pt: Shared_deploymentTelemetryTranslations.Copy = {
     collectorUnavailable: 'O coletor de telemetria está indisponível.',
   },
   exceptionSummary: Shared_deploymentTelemetryTranslations.deploymentTelemetryTranslations.en.exceptionSummary,
+  logs: { severity: "Gravidade", allSeverities: "Todas as gravidades" },
   tab: 'Telemetria',
   empty: {
     title: ({ name }) => `Veja o que ${name} faz`,

@@ -290,6 +290,7 @@ const ru: Shared_deploymentTelemetryTranslations.Copy = {
     collectorUnavailable: 'Сборщик телеметрии недоступен.',
   },
   exceptionSummary: Shared_deploymentTelemetryTranslations.deploymentTelemetryTranslations.en.exceptionSummary,
+  logs: { severity: "Уровень", allSeverities: "Все уровни" },
   tab: 'Телеметрия',
   empty: {
     title: ({ name }) => `Посмотрите, что делает ${name}`,
