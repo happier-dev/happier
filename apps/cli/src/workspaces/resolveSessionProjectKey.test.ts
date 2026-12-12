@@ -163,13 +163,20 @@ it('uses the retained exact SCM root for birth from a subdirectory without a sec
   expect(requests).toHaveBeenCalledTimes(1);
 });
 
-it('classifies a complete negative only for the exact workspace and authoritative no-SCM outcome', async () => {
+it('admits no Project for an unmatched directory or an inspected, unregistered repository', async () => {
   const requests = readRows();
   const { lookup } = birthLookup();
   await expect(lookup.readPlacement('/other', async () => ({ kind: 'not_a_repository' }))).resolves.toBeUndefined();
   expect(requests).not.toHaveBeenCalled();
   await expect(lookup.readAssociation('/other')).resolves.toEqual({ kind: 'none' });
   await expect(lookup.readPlacement('/other', async () => ({ kind: 'undetermined' }))).resolves.toBeUndefined();
+  await expect(lookup.readPlacement('/other', async () => ({
+    kind: 'inspected',
+    location: {
+      backendId: 'git', mode: '.git', capabilities: createScmCapabilities(),
+      inspection: { rootPath: '/other' }, checkoutDiscovery: [], checkoutProviderKinds: [],
+    },
+  }))).resolves.toEqual({ projectKey: null });
   await expect(lookup.readPlacement('/other', async () => ({ kind: 'not_a_repository' }))).resolves.toEqual({ projectKey: null });
 });
 

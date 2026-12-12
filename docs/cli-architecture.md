@@ -1063,6 +1063,10 @@ cause through the shared turn lifecycle before archiving this launch's new row.
 Host-seeded managed-target acquisition failures follow that post-binding rule.
 An uncertain launch outcome retains its existing pending/recovery semantics.
 
+When the daemon's current Account checkout census confirms a fresh Session has
+no Project, it records an explicit no-Project association at birth, including
+for unregistered Git checkouts. Prompt preparation skips Project context for
+that association.
 When startup or pre-turn preparation cannot open the Session's Project
 association or access its selected Project Source, the Session reports
 `project_association_unavailable` or `project_source_unavailable` with recovery

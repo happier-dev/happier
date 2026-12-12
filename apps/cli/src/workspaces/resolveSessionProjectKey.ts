@@ -139,6 +139,7 @@ export function createSessionBirthProjectLookup(input: Pick<SessionProjectPrompt
       const workspaceRefs = observation.snapshot.workspaceRefs;
       const { inspection, repositoryIdentity } = scm.location;
       const resolved = resolveWorkspaceRefV1(workspaceRefs, { serverId: homeId, machineId, rootPath: inspection.rootPath });
+      if (resolved.kind === 'missing' && association.kind === 'none') return { projectKey: null };
       if (resolved.kind !== 'resolved' || (association.kind === 'resolved' && association.workspaceRef !== resolved.ref)) return undefined;
       const { projectKey } = projectWorkspaceRefV1(resolved.ref);
       // Registration owns any enrichment that would change the accepted Project.
