@@ -2,8 +2,14 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 
+import { buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 
+const navigation = vi.hoisted(() => ({ push: vi.fn() }));
+
+vi.mock('expo-router', async () =>
+  (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: navigation }).module,
+);
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
 );
@@ -71,6 +77,30 @@ const persistedMeta = JSON.stringify({
 });
 
 describe('committed Session expression presentation', () => {
+  it('opens the exact Store listing from a posted public sticker', async () => {
+    navigation.push.mockClear();
+    const meta = JSON.parse(persistedMeta);
+    meta.happierStructuredInputV1.composerAttachments[0].value.packId = 'community:configured/crew-stickers';
+    const screen = await renderScreen(
+      <ComposerExpressionRow
+        sessionId="session-1"
+        serverId="srv_home"
+        messageId="m1"
+        expressions={resolveMessageComposerExpressions(meta)}
+      />,
+    );
+
+    await screen.pressByTestIdAsync('transcript-composer-expression:m1:sticker');
+
+    expect(navigation.push).toHaveBeenCalledWith(buildStoreListingRoute({
+      type: 'registryItem',
+      kind: 'asset',
+      sourceId: 'community:configured',
+      itemId: 'crew-stickers',
+      version: '1.0.0',
+    }));
+  });
+
   it('draws posted expressions through the core expression owners and leaves plugin attachments on the flat fallback', async () => {
     const meta = JSON.parse(persistedMeta);
     const screen = await renderScreen(

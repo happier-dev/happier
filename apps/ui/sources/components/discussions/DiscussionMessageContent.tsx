@@ -2,17 +2,12 @@ import * as React from 'react';
 import type { StyleProp, TextStyle } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
-import {
-    readRegistryPublishedAssetReferenceV1,
-    HAPPIER_COMMUNITY_SOURCE_ID,
-    type RegistryAssetMessageReferenceV1,
-} from '@happier-dev/protocol/registries';
 import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { encodeBase64 } from '@/encryption/base64';
 
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
-import type { StoreListingReference } from '@/components/settings/plugins/model/storeListingSelection';
+import { resolvePublicPackAssetStoreReference } from '@/components/store/catalog/resolvePublicPackAssetStoreReference';
 import { MarkdownView, type MarkdownInlineReferences } from '@/components/markdown/MarkdownView';
 import { Text } from '@/components/ui/text/Text';
 import { referenceChipFill } from '@/components/ui/referenceChip/referenceChipFill';
@@ -24,21 +19,6 @@ import { View } from 'react-native';
 
 import { projectDiscussionMessageReferences } from './discussionTimelineProjection';
 import type { DiscussionTaskSource } from './useDiscussionTaskSources';
-
-/** Canonical Store listing reference for a public pack asset; private Artifact packs have no public Store listing. */
-export function resolvePublicPackAssetStoreReference(
-    reference: RegistryAssetMessageReferenceV1,
-): Extract<StoreListingReference, { type: 'registryItem'; kind: 'asset' }> | null {
-    const publication = readRegistryPublishedAssetReferenceV1(reference);
-    if (!publication) return null;
-    return {
-        type: 'registryItem',
-        kind: 'asset',
-        sourceId: publication.sourceId ?? HAPPIER_COMMUNITY_SOURCE_ID,
-        itemId: publication.itemId,
-        version: publication.version,
-    };
-}
 
 /** Discussion parts use the same inline reference presentation as the Session transcript. */
 export function DiscussionMessageContent(props: Readonly<{

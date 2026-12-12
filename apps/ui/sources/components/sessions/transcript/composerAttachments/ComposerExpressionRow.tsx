@@ -2,10 +2,14 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { formatExpressionFallbackV1 } from '@happier-dev/protocol/expressions/expressionRefV1';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { LinkedGifView } from '@/components/expressions/LinkedGifView';
 import { useExactPackAssetUris } from '@/components/expressions/useExactPackAssetUris';
+import { buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { packAssetKey } from '@/components/store/catalog/resolveAssetPackPickerData';
+import { resolvePublicPackAssetStoreReference } from '@/components/store/catalog/resolvePublicPackAssetStoreReference';
 import { MediaPicture } from '@/components/ui/media/MediaPicture';
 import { Text } from '@/components/ui/text/Text';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -37,6 +41,7 @@ export const ComposerExpressionRow = React.memo(
 function ComposerExpressionList(props: ComposerExpressionRowProps) {
   const styles = stylesheet;
   const { theme } = useUnistyles();
+  const router = useRouter();
   const packRefs = React.useMemo(
     () =>
       props.expressions.flatMap(({ expression }) =>
@@ -74,10 +79,10 @@ function ComposerExpressionList(props: ComposerExpressionRowProps) {
           );
         }
         const uri = uris.get(packAssetKey(expression));
-        return uri ? (
+        const listing = resolvePublicPackAssetStoreReference(expression);
+        const content = uri ? (
           <MediaPicture
-            key={instanceId}
-            testID={testID}
+            testID={listing ? undefined : testID}
             kind="image"
             uri={uri}
             size={stickerSize}
@@ -86,13 +91,24 @@ function ComposerExpressionList(props: ComposerExpressionRowProps) {
           />
         ) : (
           <Text
-            key={instanceId}
-            testID={testID}
-            selectable
+            testID={listing ? undefined : testID}
+            selectable={!listing}
             style={styles.label}
           >
             {formatExpressionFallbackV1(expression)}
           </Text>
+        );
+        if (!listing) return <React.Fragment key={instanceId}>{content}</React.Fragment>;
+        return (
+          <HappierPressable
+            key={instanceId}
+            testID={testID}
+            accessibilityRole="link"
+            accessibilityLabel={expression.label}
+            onPress={() => router.push(buildStoreListingRoute(listing))}
+          >
+            {content}
+          </HappierPressable>
         );
       })}
     </View>

@@ -5,6 +5,7 @@ import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from '@happier-dev/protocol/runtime
 
 import { renderScreen } from '@/dev/testkit';
 import { buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
+import { resolvePublicPackAssetStoreReference } from '@/components/store/catalog/resolvePublicPackAssetStoreReference';
 import type { MarkdownInlineReferences } from '@/components/markdown/MarkdownView';
 
 const routerPushSpy = vi.fn();
@@ -25,7 +26,7 @@ vi.mock('@/components/expressions/LinkedGifView', () => ({
     LinkedGifView: () => null,
 }));
 
-import { DiscussionMessageContent, resolvePublicPackAssetStoreReference } from './DiscussionMessageContent';
+import { DiscussionMessageContent } from './DiscussionMessageContent';
 
 describe('DiscussionMessageContent public sticker pack tap (E-C7)', () => {
     beforeEach(() => {
