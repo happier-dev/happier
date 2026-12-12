@@ -5,6 +5,7 @@ import { projectSessionObservedControlsV1 } from '@happier-dev/protocol/sessions
 
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
+import { useCurrentRoutePathnameSelector } from '@/components/appShell/workspace/currentRouteLocation';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -39,6 +40,7 @@ const SHEET_RIM_OFFSET = Object.freeze({ bottom: -2 * RADIUS });
 const EMPTY_ADDRESS = Object.freeze({ serverId: '', sessionId: '' });
 const noContextLabel = () => null;
 const noContextSubscription = () => () => {};
+const isHomePath = (pathname: string) => pathname === '/';
 
 export type SideChatDraftIdentity = Readonly<{
   agentId: string | null;
@@ -363,13 +365,14 @@ export const SideChatContextChip = React.memo(function SideChatContextChip(props
 }>) {
   const { theme } = useUnistyles();
   const reader = useOptionalCurrentUiContextReader();
+  const isOnHome = useCurrentRoutePathnameSelector(isHomePath);
   const { recordPin, scope } = props;
   const readLabel = React.useCallback(() => {
     const snapshot = reader?.readCurrentUiContext(recordPin, scope);
-    return snapshot?.entity?.label ?? snapshot?.navigation.title
-      ?? (snapshot?.navigation.screen === 'home' ? t('common.home') : null);
+    return snapshot?.entity?.label ?? snapshot?.navigation.title ?? null;
   }, [reader, recordPin, scope]);
-  const label = React.useSyncExternalStore(reader?.subscribe ?? noContextSubscription, readLabel, noContextLabel);
+  const contextLabel = React.useSyncExternalStore(reader?.subscribe ?? noContextSubscription, readLabel, noContextLabel);
+  const label = contextLabel ?? (!recordPin && isOnHome ? t('common.home') : null);
 
   if (!recordPin && !label) return null;
   return (

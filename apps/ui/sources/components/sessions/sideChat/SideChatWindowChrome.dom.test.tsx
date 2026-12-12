@@ -4,10 +4,13 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 
+import { CurrentRouteLocationProvider } from '@/components/appShell/workspace/currentRouteLocation';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
 import { createThemeFixture } from '@/dev/testkit/fixtures/themeFixtures';
+import { t } from '@/text';
 import {
+  SideChatContextChip,
   SideChatSheetGrabber,
   SideChatWindowSurface,
   SideChatWindowTitle,
@@ -19,6 +22,23 @@ vi.mock('react-native', async () =>
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );
+
+it('names Home in an unpinned draft when there is no scoped record context', async () => {
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(
+      <CurrentRouteLocationProvider value={{ pathname: '/', params: {} }}>
+        <SideChatContextChip scope={{ serverId: 'home', accountId: 'account' }} />
+      </CurrentRouteLocationProvider>,
+    ));
+    expect(container.querySelector('[data-testid="side-chat-window-context"]')?.textContent).toBe(t('common.home'));
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
 
 it('lets a tap or assistive technology step the phone sheet between its detents', async () => {
   const container = document.createElement('div');
