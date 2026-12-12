@@ -50,16 +50,11 @@ export function isDesignCssProperty(property: string): boolean {
     return cssProperties.has(property) || isCustomProperty(property);
 }
 
-const CSS_VALUE_CACHE_MAX = 512;
-const complexCssValueCache = new Map<string, boolean>();
-
 export function isDesignCssValue(value: string): boolean {
     // Reject CSS escapes and comments so the token parser and browser see the same function names.
     if (/[\\<>{};@\u0000]/u.test(value) || value.includes('/*')) return false;
     // Without functions or quoted strings, no CSS function allowlist or unclosed token checks can fail.
     if (!value.includes('(') && !value.includes('"') && !value.includes("'")) return true;
-    const cached = complexCssValueCache.get(value);
-    if (cached !== undefined) return cached;
     let safe = true;
     valueParser(value).walk(token => {
         if ('unclosed' in token && token.unclosed) safe = false;
@@ -76,11 +71,6 @@ export function isDesignCssValue(value: string): boolean {
         }
         return safe;
     });
-    if (complexCssValueCache.size >= CSS_VALUE_CACHE_MAX) {
-        const oldest = complexCssValueCache.keys().next().value;
-        if (oldest !== undefined) complexCssValueCache.delete(oldest);
-    }
-    complexCssValueCache.set(value, safe);
     return safe;
 }
 

@@ -62,6 +62,15 @@ function specificity(selectors: Selector[]): Specificity {
     return weight;
 }
 
+/** Append a cache miss, evicting the oldest insertion at capacity. */
+function rememberCascadeValue<Value>(cache: Map<string, Value>, capacity: number, key: string, value: Value): void {
+    if (cache.size >= capacity) {
+        const oldest = cache.keys().next();
+        if (!oldest.done) cache.delete(oldest.value);
+    }
+    cache.set(key, value);
+}
+
 const COMPILED_SELECTOR_CACHE_MAX = 256;
 const compiledSelectorCache = new Map<string, ((elem: Element) => boolean) | null>();
 
@@ -75,11 +84,7 @@ function compileSelectorCached(cacheKey: string, selector: Selector[]) {
         // Dynamic and pseudo-element selectors have no one-shot scene match.
         compiled = null;
     }
-    if (compiledSelectorCache.size >= COMPILED_SELECTOR_CACHE_MAX) {
-        const oldest = compiledSelectorCache.keys().next().value;
-        if (oldest !== undefined) compiledSelectorCache.delete(oldest);
-    }
-    compiledSelectorCache.set(cacheKey, compiled);
+    rememberCascadeValue(compiledSelectorCache, COMPILED_SELECTOR_CACHE_MAX, cacheKey, compiled);
     return compiled ?? undefined;
 }
 
@@ -337,11 +342,7 @@ function getParsedCascadeRules(stylesheetText: string): readonly ParsedCascadeRu
     const cached = parsedCascadeCache.get(stylesheetText);
     if (cached !== undefined) return cached;
     const rules = extractCascadeRules(postcss.parse(stylesheetText));
-    if (parsedCascadeCache.size >= PARSED_CASCADE_CACHE_MAX) {
-        const oldest = parsedCascadeCache.keys().next().value;
-        if (oldest !== undefined) parsedCascadeCache.delete(oldest);
-    }
-    parsedCascadeCache.set(stylesheetText, rules);
+    rememberCascadeValue(parsedCascadeCache, PARSED_CASCADE_CACHE_MAX, stylesheetText, rules);
     return rules;
 }
 

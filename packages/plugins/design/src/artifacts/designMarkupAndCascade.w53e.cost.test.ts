@@ -124,5 +124,30 @@ describe('Design markup import & CSS cascade cost contracts (W53-E)', () => {
       margin: '4px',
       gap: '5px',
     });
+
+    const edited: DesignFrameV1 = {
+      ...frame,
+      frameRevision: 2,
+      layerTree: {
+        ...frame.layerTree,
+        nodes: {
+          ...nodes,
+          'c-5-3': {
+            kind: 'element',
+            namespace: 'html',
+            tag: 'p',
+            attributes: { class: 'card item-5' },
+            styles: { opacity: '0.5' },
+            children: [],
+          },
+        },
+      },
+    };
+    const reparseSpy = vi.spyOn(postcss, 'parse');
+    expect(inlineDesignCascade(edited).get('c-5-3')).toEqual({
+      ...cascaded.get('c-5-3'),
+      opacity: '0.5',
+    });
+    expect(reparseSpy).not.toHaveBeenCalled();
   });
 });
