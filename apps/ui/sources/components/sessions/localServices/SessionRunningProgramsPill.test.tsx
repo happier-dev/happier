@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { t } from '@/text';
 
 vi.mock('react-native', async () =>
     (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -166,9 +167,10 @@ describe('SessionRunningProgramsPill', () => {
     it('renders exited-error row with exit code, Show output, and Restart', async () => {
         const onShowOutput = vi.fn();
         const onRestart = vi.fn();
+        const unknownExit = { ...exitedErrorProgram, id: 'exit-without-code', name: 'worker', exitCode: undefined };
         const screen = await renderScreen(
             <SessionRunningProgramsPill
-                programs={[exitedErrorProgram]}
+                programs={[{ ...exitedErrorProgram, exitCode: 23 }, unknownExit]}
                 open
                 onShowOutput={onShowOutput}
                 onRestart={onRestart}
@@ -177,19 +179,20 @@ describe('SessionRunningProgramsPill', () => {
 
         const text = screen.getTextContent();
         expect(text).toContain('postgres');
-        expect(text).toContain('1');
+        expect(text).toContain(t('localServices.runningPrograms.exitedWithCode', { code: 23 }));
+        expect(text).not.toContain(t('localServices.runningPrograms.exitedWithCode', { code: 1 }));
 
         await act(async () => {
             await screen.pressByTestIdAsync(`session-program-show-output-${exitedErrorProgram.id}`);
         });
         expect(onShowOutput).toHaveBeenCalledTimes(1);
-        expect(onShowOutput).toHaveBeenCalledWith(exitedErrorProgram);
+        expect(onShowOutput).toHaveBeenCalledWith(expect.objectContaining({ id: exitedErrorProgram.id, exitCode: 23 }));
 
         await act(async () => {
             await screen.pressByTestIdAsync(`session-program-restart-${exitedErrorProgram.id}`);
         });
         expect(onRestart).toHaveBeenCalledTimes(1);
-        expect(onRestart).toHaveBeenCalledWith(exitedErrorProgram);
+        expect(onRestart).toHaveBeenCalledWith(expect.objectContaining({ id: exitedErrorProgram.id, exitCode: 23 }));
     });
 
     it('omits the PID segment whenever pid is undefined or <= 0 and never renders "PID 0"', async () => {

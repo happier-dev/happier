@@ -387,9 +387,9 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
                                 </View>
                                 {isError ? (
                                     <Text style={styles.rowErrorText} numberOfLines={1}>
-                                        {t('localServices.runningPrograms.exitedWithCode', {
-                                            code: program.exitCode ?? 1,
-                                        })}
+                                        {typeof program.exitCode === 'number'
+                                            ? t('localServices.runningPrograms.exitedWithCode', { code: program.exitCode })
+                                            : t('localServices.rowStatus.failed')}
                                     </Text>
                                 ) : metaParts.length > 0 ? (
                                     <Text style={styles.rowMeta} numberOfLines={1}>
