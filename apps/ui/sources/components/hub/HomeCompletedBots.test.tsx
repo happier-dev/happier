@@ -358,6 +358,8 @@ describe('HomeCompletedBots', () => {
     seed([...bots, ...ordinary]);
     for (const bot of bots) remoteResults.set(bot.id, bot.id === 'bot-1' ? null : `Finished ${bot.id}`);
     const tree = await renderSection(undefined, new Set(['bot-0', 'bot-1']));
+    expect(rowIds(tree)).toHaveLength(4);
+    expect(nodesByTestId(tree, 'home.completed-bots.more')).not.toHaveLength(0);
     await vi.waitFor(() => expect(textOf(tree, `home.completed-bots.${home}.bot-0`)).toContain('Finished bot-0'));
     const reads = harness.requests.filter(({ path }) => path.endsWith('/messages'));
     expect(reads.map(({ path }) => path.split('/')[3]).sort()).toEqual(['bot-0', 'bot-1']);

@@ -19,6 +19,7 @@ import { t } from '@/text';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { useMeasuredNearViewport } from '@/components/widgets/nearViewport';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { HOME_WIDGET_BODY_ROWS } from '@/components/widgets/frame/WidgetFrame';
 
 /** R6 list form: rows carry the Bot's face at its largest still list size. */
 const FACE_SIZE = 32;
@@ -57,7 +58,7 @@ export const HomeCompletedBots = React.memo(function HomeCompletedBots() {
         />
       }
     >
-      {readySessions.map((candidate) => {
+      {readySessions.slice(0, HOME_WIDGET_BODY_ROWS).map((candidate) => {
         const serverId =
           candidate.address?.serverId ?? candidate.serverId ?? null;
         return (
@@ -69,6 +70,10 @@ export const HomeCompletedBots = React.memo(function HomeCompletedBots() {
           />
         );
       })}
+      {readySessions.length > HOME_WIDGET_BODY_ROWS ? (
+        <SectionActionButton testID="home.completed-bots.more" title={t('homeWidgets.yourHomeMore', { count: readySessions.length - HOME_WIDGET_BODY_ROWS })}
+          accessibilityLabel={t('inbox.openInbox')} destination onPress={() => open('/inbox')} />
+      ) : null}
     </ItemGroup>
   );
 });
