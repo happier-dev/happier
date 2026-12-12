@@ -555,6 +555,27 @@ describe('runner Agent session runtime source', () => {
         } finally { await source!.retire?.(); }
     });
 
+    it('preserves a typed daemon refusal when reading admitted Session facts', async () => {
+        const source = await createRunnerAgentSessionRuntimeSource({
+            happyHomeDir: '/tmp/happier-runner-source',
+            publicReleaseRing: 'stable',
+            authorityFilePath: '/tmp/happier-runner-source/authority.json',
+        });
+        const refusal = {
+            code: 'requester_admitted_facts_unavailable',
+            message: 'Requester Session Home is unavailable',
+        };
+        mocks.dispatch.mockResolvedValueOnce({ ok: false, error: refusal });
+
+        try {
+            await expect(
+                source!.daemonTurnContributionsBridge!.readAdmittedFacts!({ kind: 'session_home' }),
+            ).rejects.toMatchObject({ name: 'PluginError', ...refusal });
+        } finally {
+            await source!.retire?.();
+        }
+    });
+
     it('loads only the retained factory leaf and keeps one local runtime across daemon authority rotation', async () => {
         const runtime = { sessions: { open: vi.fn() } };
         const reported: string[] = [];
