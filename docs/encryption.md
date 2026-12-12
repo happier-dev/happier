@@ -7037,20 +7037,19 @@ without an installation key requires re-pairing.
 
 ### Personal Machine Pool administration (0.3 development)
 
-Personal Machine Pool definitions are server-readable Account administration data.
-The Pool name, optional description, member Machine IDs, priority tiers, enabled
-bits, revisions, timestamps, and current availability projection are not encrypted
-with the Account content key, including for an E2EE Account. This is required so the
-Home can validate membership, apply optimistic concurrency, observe generic Machine
-presence, and resolve an exact Machine.
+Personal Machine Pool names and optional descriptions follow the [private-label
+contract](#private-labels-and-server-readable-exceptions-03-development). New labels
+for an E2EE Account are sealed for that Account. Plain Accounts write plain
+envelopes, and pre-envelope labels remain readable until an ordinary save. The Home
+can read member Machine IDs, priority tiers, enabled bits, revisions, timestamps,
+and the availability projection to validate membership, apply optimistic
+concurrency, observe generic Machine presence, and resolve an exact Machine.
 
 That boundary does not change Machine or Session content encryption. Pool membership
 does not disclose encrypted Machine metadata or daemon state, grant Machine RPC or
 Session access, carry credentials, or widen Account authority. After selection, the
 client binds the returned Machine ID to its captured Home and the existing exact
-Machine and Session encryption checks apply. Names and descriptions therefore must
-not contain secrets that the user expects Happier's Account E2EE to hide from the
-Home operator.
+Machine and Session encryption checks apply.
 
 Pool change notifications preserve that boundary: `AccountChange` carries only the
 Pool ID as an invalidation, and an authenticated client rereads the definition from
