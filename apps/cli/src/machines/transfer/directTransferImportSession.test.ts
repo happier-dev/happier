@@ -400,6 +400,8 @@ describe('direct transfer import session manager', () => {
       chunkSizeBytes: 16,
     });
     const payload = Buffer.from('replacement', 'utf8');
+    const scope = { kind: 'acquired', requesterAccountId: 'owner', sourceId: 'selected-file' } as const;
+    const admission = { homeId: 'home', accountId: scope.requesterAccountId, grantId: 'grant' };
 
     try {
       await writeFile(destinationPath, 'original', 'utf8');
@@ -409,29 +411,29 @@ describe('direct transfer import session manager', () => {
         path: 'payload.txt',
         sizeBytes: payload.length,
         overwrite: true,
-      });
+      }, scope, workingDirectory);
       if (!opened.success) {
         throw new Error(opened.error);
       }
-      const encryptedChunk = createEncryptedTransferChunkEnvelope({
-        transferId: opened.response.uploadId,
-        sequence: 0,
-        payload,
-        recipientPublicKeyBase64: opened.response.recipientPublicKeyBase64,
-      });
+      const { uploadId } = opened.response;
+      const sender = createFiniteUploadSender(opened.response, admission);
+      if (!sender) throw new Error('Expected a finite import recipient');
       now = 2_000;
       await expect(manager.writeImportTransferChunk({
-        uploadId: opened.response.uploadId,
+        uploadId,
+        admission,
         index: 0,
-        payloadBase64: encryptedChunk.payloadBase64,
-        encryptedDataKeyEnvelopeBase64: encryptedChunk.encryptedDataKeyEnvelopeBase64,
+        ...await sender.prepareChunk(0, payload),
       })).resolves.toEqual({ success: true });
 
+      const settlement = manager.waitForImportTransferSettlement(uploadId, scope);
       failNextUploadPromotionWithExdev = true;
       failNextUploadSourceCleanup = true;
 
       await expect(manager.finalizeImportTransferSession({
-        uploadId: opened.response.uploadId,
+        uploadId,
+        admission,
+        ...await sender.prepareFinalize(),
       })).resolves.toMatchObject({
         success: false,
         errorCode: 'file_replace_failed',
@@ -441,8 +443,10 @@ describe('direct transfer import session manager', () => {
       expect(await readFile(destinationPath, 'utf8')).toBe('original');
       expect(manager.countActiveImportSessions()).toBe(1);
       await expect(manager.finalizeImportTransferSession({
-        uploadId: opened.response.uploadId,
+        uploadId,
+        admission,
       })).resolves.toMatchObject({ success: true });
+      await expect(settlement).resolves.toMatchObject({ success: true });
       expect(await readFile(destinationPath)).toEqual(payload);
       expect(manager.countActiveImportSessions()).toBe(0);
     } finally {

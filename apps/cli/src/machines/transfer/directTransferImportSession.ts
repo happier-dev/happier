@@ -558,8 +558,8 @@ export function createDirectTransferImportSessionManager(params?: Readonly<{
         const result: Awaited<ReturnType<DirectTransferImportSessionManager['finalizeImportTransferSession']>> = native ? await native.finalizeImportTransferSession(input) : await finalizeUploadTransferSession({
           lifecycle, uploadId: input.uploadId,
         });
-        activeImportSessionIds.get(input.uploadId)?.settle(result);
         if (result.success || result.keepSession !== true) {
+          activeImportSessionIds.get(input.uploadId)?.settle(result);
           untrackActiveImportSession(input.uploadId);
         }
         if (!result.success && result.keepSession === true) {
