@@ -146,6 +146,7 @@ export function createProductAnalyticsFixture(
   ]);
   return {
     readiness: 'receiving',
+    totalEvents: 1_386_000,
     lastEventAt: PRODUCT_ANALYTICS_NOW - 3_000,
     offlineSince: null,
     actorsAvailable: true,

@@ -141,6 +141,7 @@ type NamedFunnel = { id: string; name: string; steps: { event: string; propertyF
 /** The collector's Actions as one Environment answers them: named funnels, a receipt, and retention. */
 function productReads(options: Readonly<{
   retentionFailsWhenFiltered?: boolean;
+  filteredCustomEvents?: number;
   beforeRead?: (actionId: string) => Promise<void>;
 }> = {}) {
   const calls: { actionId: string; input: unknown }[] = [];
@@ -156,6 +157,13 @@ function productReads(options: Readonly<{
     calls.push({ actionId, input });
     await options.beforeRead?.(actionId);
     if (actionId === database.TELEMETRY_EVENTS_TREND_ACTION_ID_V1) {
+      const { event, filters } = schemas.trend.input.parse(input);
+      if (filters?.length && options.filteredCustomEvents !== undefined) {
+        const totalEvents = event === '$pageview' ? 0 : options.filteredCustomEvents;
+        return { totalEvents, uniqueActors: null, buckets: totalEvents > 0
+          ? [{ at: PRODUCT_ANALYTICS_NOW - 3_600_000, events: totalEvents, uniqueActors: null }]
+          : [] };
+      }
       return { totalEvents: 4, uniqueActors: 2, buckets: [{ at: PRODUCT_ANALYTICS_NOW - 3_600_000, events: 4, uniqueActors: 2 }] };
     }
     if (actionId === database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1) {
@@ -497,6 +505,22 @@ describe('ProductAnalyticsView', () => {
     } finally {
       now.mockRestore();
     }
+  });
+
+  it.each([4, 0])('shows filtered-empty only when the selection has no events (%i custom events)', async (total) => {
+    const { reads } = productReads({ filteredCustomEvents: total });
+    const screen = await renderScreen(productTab(reads, PRODUCT_ANALYTICS_NOW));
+    const product = 'project-deployments.telemetry.product';
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId(`${product}.pages.row.path`)).toBeTruthy());
+      await screen.pressByTestIdAsync(`${product}.pages.row.path`);
+      await vi.waitFor(() => expect(textIn(screen.findByTestId(`${product}.kpi.pageviews`))).toContain('0'));
+      if (total === 0) {
+        expect(screen.findByTestId(`${product}.filtered-empty`)).toBeTruthy();
+      } else {
+        expect(screen.findByTestId(`${product}.filtered-empty`)).toBeNull();
+      }
+    } finally { await screen.unmount(); }
   });
 
   it('keeps the filter model when only Live now changes', async () => {

@@ -422,12 +422,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
     : null;
   const release =
     filters.find((entry) => entry.dimension === 'release') ?? null;
-  const visitors =
-    ready.kpis.find((kpi) => kpi.id === 'visitors')?.value ?? null;
-  const filteredEmpty =
-    filters.length > 0 &&
-    (visitors === 0 ||
-      ready.trend.every((bucket) => (bucket.values.pageviews ?? 0) === 0));
+  const filteredEmpty = filters.length > 0 && ready.totalEvents === 0;
   const allReleases = t('deploymentTelemetry.product.filter.allReleases');
   const filterLine = impact ? (
     <View style={styles.filterLine} testID={`${testID}.impact-line`}>

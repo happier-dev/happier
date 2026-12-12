@@ -241,6 +241,8 @@ export type ProductReadiness =
 
 export type ProductAnalyticsData = Readonly<{
   readiness: ProductReadiness;
+  /** All events matching the selected window and filters, including events without an actor. */
+  totalEvents: number;
   /** The newest event's time; drives "last event 3 s ago" and the offline cut. */
   lastEventAt: number | null;
   /** The collector stopped answering: numbers stay at full contrast, the trend stops at this time. */

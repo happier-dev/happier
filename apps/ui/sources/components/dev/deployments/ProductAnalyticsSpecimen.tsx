@@ -56,6 +56,7 @@ function dataFor(state: ProductAnalyticsSpecimenState): ProductAnalyticsData {
       const base = createProductAnalyticsFixture();
       return {
         ...base,
+        totalEvents: 0,
         kpis: base.kpis.map((kpi) => ({
           ...kpi,
           value: kpi.id.endsWith('Rate') ? null : 0,

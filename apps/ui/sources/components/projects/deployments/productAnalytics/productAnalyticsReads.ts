@@ -346,6 +346,7 @@ export async function readProductAnalytics(
   const deviceTotal = device.rows.reduce((sum, row) => sum + actorsOf(row), 0);
   const data: Omit<ProductAnalyticsData, 'funnel'> = {
     readiness: readiness(trend, input.lastEventAt, input.collectorReadiness),
+    totalEvents: trend.totalEvents,
     lastEventAt: input.lastEventAt,
     offlineSince: null,
     actorsAvailable: visitors !== null,
