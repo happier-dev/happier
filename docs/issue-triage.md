@@ -126,7 +126,7 @@ The issue handoff workflow performs only three pre-authorized transitions:
 2. when an external human comments on an open `needs:reporter` issue, it becomes `needs:maintainer`;
 3. a project-side commenter with `admin`, `maintain`, `write`, or `triage` permission may apply the exact allowlisted hidden directives below.
 
-Bots and GitHub Apps do not trigger the external-response transition. Any external human response wakes the maintainer queue; the workflow does not decide that the answer is complete or correct. An external comment on an issue that was not waiting on a reporter changes nothing. A normal maintainer comment also changes nothing unless it contains directives. The workflow preserves unrelated labels, validates every requested label against the live repository label list, never comments, and never closes, reopens, assigns, or edits an issue.
+Bots, GitHub Apps and the project's `happier-bot` account do not trigger the external-response transition; the workflow skips their comments before taking a runner. Any external human response wakes the maintainer queue; the workflow does not decide that the answer is complete or correct. An external comment on an issue that was not waiting on a reporter changes nothing. A normal maintainer comment also changes nothing unless it contains directives. The workflow preserves unrelated labels, validates every requested label against the live repository label list, never comments, and never closes, reopens, assigns, or edits an issue.
 
 GitHub saved replies can combine editable prose with exact standalone directives. `%cursor%` is GitHub's saved-reply cursor placeholder; replace it with the human response before posting.
 

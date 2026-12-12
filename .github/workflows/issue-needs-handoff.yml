@@ -19,6 +19,9 @@ concurrency:
 
 jobs:
   reconcile:
+    # Bot and happier-bot comments never change handoff labels (docs/issue-triage.md), so skip
+    # them here: a skipped job takes no runner away from CI and releases.
+    if: github.event_name != 'issue_comment' || (github.event.comment.user.type != 'Bot' && github.event.comment.user.login != 'happier-bot')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
