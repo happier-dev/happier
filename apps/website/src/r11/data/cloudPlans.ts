@@ -191,7 +191,7 @@ export interface CloudPlanColumn {
   per: string;
   limits: AccountLimitsV1;
   managedServers: number;
-  /** Whether Happier Voice comes with the plan (minute counts stay off the site, owner 12-02). */
+  /** Whether the plan includes monthly Happier Voice minutes. */
   voiceIncluded: boolean;
   /** Facts that are per member on a Team. */
   perMember: boolean;
@@ -314,7 +314,7 @@ const FACTS = (analytics: CloudAnalyticsAllowances): Record<PlanFactId, Omit<Pla
       c.voiceIncluded
         ? {
             value: `${count(c.perMember ? CATALOG.team.voiceMinutesPerMemberPerMonth : c.limits.voiceMinutesPerMonth!)} min / month`,
-            sub: c.perMember ? 'Per member · then voice packs' : 'Then voice packs (valid 12 months)',
+            sub: c.perMember ? 'Per paid member' : undefined,
           }
         : { value: 'Dictation or own setup' },
   },

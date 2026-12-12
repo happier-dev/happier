@@ -41,5 +41,6 @@ it('omits voice pack copy when Pro is published without add-ons', async () => {
   vi.resetModules();
   const { HTML } = await import('../pages/html/plans');
   expect(HTML).toContain('Happier Voice');
-  expect(HTML).not.toContain('Voice packs top it up');
+  expect(HTML).not.toContain('data-addon="voice-pack"');
+  expect(HTML).not.toMatch(/voice packs/i);
 });

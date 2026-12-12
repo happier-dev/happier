@@ -46,7 +46,7 @@ const monitorPack = CATALOG.addOns.extraServerMonitors;
 const BLURB: Record<CloudPlanColumn['id'], string> = {
     free: 'All Happier software on Happier Cloud, at no cost.',
     lite: 'Longer history and more room for files.',
-    plus: 'A full year of history, and room to grow.',
+    plus: 'More room for your history and files.',
     pro: 'Bots, webhooks and servers that keep running while your laptop sleeps.',
     team: `Free for up to ${team.freeMaxMembers} people including guests; paid Teams bill active owners, admins and members.`,
 };
@@ -126,8 +126,8 @@ const RUNS = [
         self: 'Run product analytics on your own self-hosted collector and storage.',
     }] : []),
     ...(pro || CATALOG.config.teams ? [{
-        name: 'Happier Voice', href: '/features/voice#pipeline', per: `Comes with ${PRO_PLAN_NAME}${CATALOG.config.teams ? ' and Team' : ''}`,
-        cloud: `Happier Voice with ${CATALOG.team.voiceMinutesPerMemberPerMonth} included minutes a month (dictation counts at half rate).${PUBLISHED_ADD_ONS.voicePack ? ' Voice packs top it up and stop at zero.' : ''}`,
+        name: 'Happier Voice', href: '/features/voice#pipeline', per: [pro ? PRO_PLAN_NAME : null, CATALOG.config.teams ? 'Paid Team' : null].filter(Boolean).join(' and '),
+        cloud: `Your plan includes monthly minutes for Happier Voice. Dictation counts at half rate.${PUBLISHED_ADD_ONS.voicePack ? ' Prepaid Voice packs add minutes.' : ''}`,
         self: 'Use dictation or configure your own Voice setup on your device with your own provider keys.',
     }] : []),
 ];
@@ -184,7 +184,7 @@ const FAQ: ReadonlyArray<readonly [string, string]> = [
     ['What is free, and what do paid plans cover?', 'Happier does not sell permission to use software. Every software capability is MIT-licensed and free to run on your own infrastructure. Paid plans cover Team seats and what Happier Cloud operates for you: longer Cloud history and storage, Always-On connections, management and monitoring for servers on your provider account, hosted product analytics, Backup Vault, and Happier Voice. Model subscriptions, API keys, and cloud providers you connect are supplied and billed separately. Every option keeps an equal path you can run yourself.'],
     ['What happens when I reach a limit?', `Metered features stop at your limit; you are never billed past your plan. Requests running at the same moment can go slightly over a usage limit.${PUBLISHED_ADD_ONS.voicePack || PUBLISHED_ADD_ONS.extraManagedServer || PUBLISHED_ADD_ONS.extraServerMonitors ? ' Available add-ons are separate purchases you choose.' : ''}`],
     ...(lite ? [['What’s the difference between Lite and the Supporter Pack?', `Lite keeps more on Happier Cloud: sessions ${retention(lite.limits.sessionRetentionDays)} after their last activity, ${lite.limits.pinnedSessions} pins and subagent transcripts for ${retention(lite.limits.subagentRetentionDays)}. The Supporter Pack changes no limits. It’s a thank-you anyone can buy, on any server, self-hosted included.`] as const] : []),
-    [`What happens when a session reaches ${retention(free.sessionRetentionDays)}?`, 'The app shows eligible sessions in Keep or let go during the notice window, 30 days by default. A session leaves Happier Cloud only after your Account receives the current policy notice and that window has passed. Pin it or keep working in it and it stays. After it leaves, the session stays in your list under External, where you can keep reading it from your agent’s log while that log exists and its machine is online. We can’t bring our copy back once it has left, so export any session as Markdown or JSON first.'],
+    [`What happens when a session reaches ${retention(free.sessionRetentionDays)}?`, 'The app shows eligible sessions in Keep or let go during the notice window. A session leaves Happier Cloud only after your Account receives the current policy notice and that window has passed. Pin it or keep working in it and it stays. After it leaves, the session stays in your list under External, where you can keep reading it from your agent’s log while that log exists and its machine is online. We can’t bring our copy back once it has left, so export any session as Markdown or JSON first.'],
     ['What happens if I cancel?', `Your subscription ends after the period you paid for. You keep your paid history limits for another ${CATALOG.config.graceDays} days, then Free limits apply. Pins above ${free.pinnedSessions} stay pinned.`],
     ['I self-host. Can I still get the Supporter Pack?', 'Yes. The Supporter Pack works from any server.'],
     ['Can these numbers change?', 'Yes. Nothing changes until everyone on Happier Cloud has had 30 days’ notice in the app. The Terms of Sale set out how.'],
