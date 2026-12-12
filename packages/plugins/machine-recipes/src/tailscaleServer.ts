@@ -4,6 +4,24 @@ import { createTailscaleJoinSteps, machineConnectorCredentialDirectory,
 const requiredFacts = [{ kind: 'init' as const, system: 'systemd' as const }];
 const input = (path: string) => ({ kind: 'input' as const, path });
 const credentialFile = { kind: 'targetFact' as const, fact: 'invocation.credentialFile' as const };
+const unit = 'tailscaled.service';
+const socketDirectory = '/run/tailscale';
+const dropInDirectory = `/etc/systemd/system/${unit}.d`;
+const dropIn = `${dropInDirectory}/60-happier-localapi.conf`;
+const privateSocketMode = '0750';
+const restrictSocketDirectory = `/usr/bin/chgrp -- {group} ${socketDirectory}`;
+
+// Keep the vendor's socket path and root-private StateDirectory. Systemd
+// restores runtime directory ownership for ExecStart, so grant the daemon's
+// group traversal only after the notifying service has started.
+const localApiPolicy = `[Service]\nRuntimeDirectoryMode=${privateSocketMode}\nExecStartPost=${restrictSocketDirectory}\n`;
+const localApiIsPrivate = `set -eu
+group=$(awk '/^ExecStartPost=\\/usr\\/bin\\/chgrp -- / { print $3 }' '${dropIn}')
+test -n "$group"
+test "$(systemctl show --property=NeedDaemonReload --value -- '${unit}')" = no
+test "$(stat -c '%u:%G:%a' -- '${socketDirectory}')" = "0:$group:${privateSocketMode.slice(1)}"
+test -S '${socketDirectory}/tailscaled.sock'
+`;
 // Vendor-native keyring endpoints verified together, not inferred across distros.
 // https://pkgs.tailscale.com/stable/ (2026-11-09)
 const distributions = [
@@ -29,7 +47,7 @@ const sources = distributions.flatMap(({ id, os, release }) => {
 });
 
 export const tailscaleServer: Omit<MachineRecipeV1, 'id'> = {
-  revision: '1', title: 'Tailscale server',
+  revision: '2', title: 'Tailscale server',
   description: 'Install the signed vendor package, disconnect the current profile and authenticate with the selected saved key. No exit node or advertised routes.',
   inputSchema: { type: 'object', properties: {
     distribution: { type: 'string', enum: distributions.map(distribution => distribution.id) },
@@ -40,8 +58,21 @@ export const tailscaleServer: Omit<MachineRecipeV1, 'id'> = {
   inputHints: { fields: [{ path: 'joinCredential', title: 'Tailscale setup key', widget: 'select', required: true,
     inputType: { hostType: 'savedSecretReference' } }] },
   steps: [...sources,
+    { id: 'tailscale-localapi-directory', kind: 'directory', path: dropInDirectory, owner: 'root', group: 'root',
+      mode: 0o755, preserveExistingOwnership: true, requiredFacts },
+    { id: 'tailscale-localapi-policy', kind: 'file', path: dropIn, owner: 'root', group: 'root', mode: 0o644,
+      content: { kind: 'template', value: localApiPolicy, variables: { group: { kind: 'targetFact', fact: 'daemon.primaryGroup' } } }, requiredFacts },
     { id: 'tailscale-package', kind: 'package', manager: 'apt', packages: [{ name: 'tailscale' }], requiredFacts },
-    { id: 'tailscale-service', kind: 'serviceUnit', unit: 'tailscaled.service', enabled: true, running: true, requiredFacts },
+    { id: 'tailscale-localapi-activate', kind: 'script', shell: 'sh', requiredFacts, affects: { services: [unit] },
+      review: { title: 'Restrict Tailscale local administration', description: 'Restart Tailscale with its LocalAPI socket reachable only by root and the daemon group.' },
+      check: { body: localApiIsPrivate, unsatisfiedExitCodes: [1, 2] },
+      body: `set -eu
+systemctl daemon-reload
+test "$(systemctl show --property=RuntimeDirectory --value -- '${unit}')" = tailscale
+test "$(systemctl show --property=RuntimeDirectoryMode --value -- '${unit}')" = '${privateSocketMode}'
+systemctl restart -- '${unit}'
+` },
+    { id: 'tailscale-service', kind: 'serviceUnit', unit, enabled: true, running: true, requiredFacts },
     { ...machineConnectorCredentialDirectory, requiredFacts },
     { id: 'tailscale-credential', kind: 'file', path: credentialFile, owner: 'root', group: 'root', mode: 0o600,
       lifetime: 'invocation', content: { kind: 'secretGrant', credentialSelection: {

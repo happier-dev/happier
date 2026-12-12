@@ -91,7 +91,7 @@ it('pins Tailscale vendor trust and binds the selected saved key to a reviewed n
     const steps = recipe.steps.filter(step => step.when?.every(condition => 'input' in condition
       && evaluateInputPredicate(condition.input, inputs)) ?? true).filter(step => step.id !== 'tailscale-credential')
       .map(step => resolveMachineRecipeStepInputsV1(step, inputs,
-        { 'daemon.username': 'happier-daemon', 'invocation.credentialFile': credentialFile }));
+        { 'daemon.username': 'happier-daemon', 'daemon.primaryGroup': 'happier-operators', 'invocation.credentialFile': credentialFile }));
     expect(steps.filter(step => step.kind === 'packageSource')).toHaveLength(1);
     expect(steps.find(step => step.kind === 'packageSource')).toMatchObject({
       keyFingerprint: '2596A99EAAB33821893C0A79458CA832957F5868', manager: 'apt',
@@ -99,7 +99,7 @@ it('pins Tailscale vendor trust and binds the selected saved key to a reviewed n
     });
     expect(steps.filter(step => step.kind === 'command' && step.executable === 'grep')).toHaveLength(2);
     expect(steps.find(step => step.kind === 'serviceUnit')).toMatchObject({ unit: 'tailscaled.service', enabled: true, running: true });
-    expect(steps.find(step => step.kind === 'directory')).toMatchObject({ path: '/run/happier-machine-credentials',
+    expect(steps.find(step => step.kind === 'directory' && step.path === '/run/happier-machine-credentials')).toMatchObject({ path: '/run/happier-machine-credentials',
       owner: 'root', group: 'root', mode: 0o700 });
     expect(recipe.steps.find(step => step.id === 'tailscale-credential')).toMatchObject({ kind: 'file', lifetime: 'invocation', mode: 0o600,
       path: { kind: 'targetFact', fact: 'invocation.credentialFile' }, content: { kind: 'secretGrant', credentialSelection: {
@@ -115,6 +115,23 @@ it('pins Tailscale vendor trust and binds the selected saved key to a reviewed n
       .not.toEqual(expect.arrayContaining([expect.stringMatching(/^--advertise-(?:exit-node|routes)/)]));
   }
   expect(isValidPluginJsonSchemaValue(schema, { distribution: 'ubuntu-noble', authKey: 'must-never-be-a-recipe-input' })).toBe(false);
+});
+
+it('declares a boot-recreated private LocalAPI before acquiring a Tailscale credential', () => {
+  const recipe = MachineRecipeV1Schema.parse({ id: 'tailscale-server', ...tailscaleServer });
+  const dropIn = recipe.steps.find(step => step.id === 'tailscale-localapi-policy');
+  expect(dropIn).toBeDefined();
+  expect(resolveMachineRecipeStepInputsV1(dropIn!, {}, { 'daemon.primaryGroup': 'happier-operators' })).toMatchObject({
+    kind: 'file',
+    path: '/etc/systemd/system/tailscaled.service.d/60-happier-localapi.conf',
+    owner: 'root',
+    group: 'root',
+    content: { kind: 'literal', value: expect.stringMatching(/^\[Service\]\nRuntimeDirectoryMode=0750\nExecStartPost=\/usr\/bin\/chgrp -- happier-operators \/run\/tailscale\n$/) },
+  });
+  const ids = recipe.steps.map(step => step.id);
+  const activation = ids.indexOf('tailscale-localapi-activate');
+  expect(ids.indexOf('tailscale-localapi-policy')).toBeLessThan(activation);
+  expect(activation).toBeLessThan(ids.indexOf('tailscale-credential'));
 });
 
 // O-MACH 2026-11-22 07:39Z (C65): the daemon user becomes the Tailscale operator by default so the
