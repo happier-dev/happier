@@ -500,7 +500,9 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
         inLane={inLane}
         compressed={placement.compressed === true}
         copyRoom={copyRoom}
-        copyFloor={appearance === 'card' && inLane ? laneCardCopyFloor : HAPPIER_WORK_MAP_LANE_MIN_WIDTH}
+        // A frame on the spine is a card wide: its short heading keeps its fact beside it (lab `.wc-grp.err .eh`).
+        copyFloor={(appearance === 'card' && inLane) || (spine && appearance === 'frame')
+          ? laneCardCopyFloor : HAPPIER_WORK_MAP_LANE_MIN_WIDTH}
         leadingGap={leadingGap}
         leadingMinWidth={appearance === 'card' ? g.mark : GLYPH_MIN_WIDTH}
         framePadding={placement.framePadding ?? 0}
