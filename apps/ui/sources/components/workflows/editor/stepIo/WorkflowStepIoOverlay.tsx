@@ -17,6 +17,7 @@ import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/act
 import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import type { WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
@@ -50,7 +51,6 @@ import {
 import { useWorkflowPinnedOutputs } from '../WorkflowOutputPinControl';
 import { useWorkflowStepOccurrences } from '../useWorkflowTestRunPresentation';
 import { WORKFLOW_STACKED_LABEL_TRACK, WorkflowKindCardLabelTrack } from '../WorkflowStepDataEditor';
-import { insertWorkflowStepValueReference } from '../workflowPromptSuggestions';
 import { WorkflowStepIoInputPane } from './WorkflowStepIoInputPane';
 import { WorkflowStepIoOutputPane } from './WorkflowStepIoOutputPane';
 import { WorkflowStepIoPaneHeading } from './WorkflowStepIoPane';
@@ -125,6 +125,7 @@ export function WorkflowStepIoOverlay(
       committed?: boolean,
     ) => void;
     onCommitChange?: () => void;
+    onInsertPromptValue: (blockId: string, value: WorkflowValueReference, label: string) => void;
     editable: boolean;
     compact: boolean;
     /** The control that opened it: focus returns here. */
@@ -196,19 +197,10 @@ export function WorkflowStepIoOverlay(
 
   if (facts === null) return null;
 
-  // A value pressed in Input joins the prompt as a typed reference, one undoable document edit.
   const insert =
-    renderStepTab !== null && props.editable
+    kind === 'step' && renderStepTab !== null && props.editable
       ? (option: WorkflowConditionValueOption) =>
-          props.onChange(
-            updateWorkflowBlock(draftStore.get(), blockId, (current) =>
-              current.kind === 'step'
-                ? insertWorkflowStepValueReference(current, option.reference, formatWorkflowValueOptionLabel(option))
-                : current,
-            ),
-            t('workflows.editor.history.document'),
-            true,
-          )
+          props.onInsertPromptValue(blockId, option.reference, formatWorkflowValueOptionLabel(option))
       : undefined;
 
   const inputPane = (

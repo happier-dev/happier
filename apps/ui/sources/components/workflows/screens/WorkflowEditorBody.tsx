@@ -1469,6 +1469,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             initialTab={settingsPopover.tab}
             onChange={onChange}
             {...(props.onCommitChange === undefined ? {} : { onCommitChange: props.onCommitChange })}
+            onInsertPromptValue={composerCustody.insertPromptValue}
             editable={documentEditable}
             compact={compactLayout}
             anchorRef={settingsPopover.anchorRef}

@@ -4593,7 +4593,7 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         }
     });
 
-    it('inserts an earlier step\'s value into the prompt from Input as a typed reference, bound once', async () => {
+    it('inserts an earlier step\'s value at the prompt selection from Input as a typed reference, bound once', async () => {
         const harness = await loadHarness();
         const { buildWorkflowResultFieldsContract } = await import('@happier-dev/protocol/workflows/workflowResultFieldsV1');
         const initial = harness.setWorkflowDefaultField(harness.createWorkflowEditorDraft({
@@ -4601,7 +4601,7 @@ describe('Step I/O overlay (Plan D UD4)', () => {
             blocks: [
                 { kind: 'step', id: 'analyze', document: { text: 'Check the build', references: [], attachments: [] }, input: [],
                     result: buildWorkflowResultFieldsContract([{ name: 'fixed', type: 'boolean', required: true }]) },
-                { kind: 'step', id: 'reopen', document: { text: 'Reopen when', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
+                { kind: 'step', id: 'reopen', document: { text: 'Reopen when needed', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
             ],
         }), 'agentTarget', AGENT_TARGET);
         let latest: WorkflowEditorDraft = initial;
@@ -4613,6 +4613,10 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         }
         const screen = await renderScreen(<Host />);
         await screen.pressByTestIdAsync('workflow-editor-step-reopen-customize');
+        await screen.pressByTestIdAsync('workflow-editor-step-io-centre-tabs:step');
+        const promptPersistence = composerProps(screen, 'reopen').inputPersistence;
+        expect(promptPersistence).toBeDefined();
+        await act(async () => { promptPersistence?.onSelectionChangePersist({ start: 7, end: 11 }, 'Reopen when needed'.length); });
         const optionIds = () => [...new Set(screen.findAll((node) => typeof node.props?.testID === 'string'
             && node.props.testID.startsWith('workflow-editor-step-io-input-option-') && typeof node.props?.onPress === 'function')
             .map((node) => node.props.testID as string))];
@@ -4624,12 +4628,14 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         if (reopen?.kind !== 'step') throw new Error('Expected the reopen step');
         expect(reopen.input).toHaveLength(1);
         expect(reopen.input[0]).toMatchObject({ kind: 'result', producer: { blockId: 'analyze' } });
-        expect(reopen.document.text.startsWith('Reopen when ')).toBe(true);
-        expect(reopen.document.text.length).toBeGreaterThan('Reopen when '.length);
+        expect(reopen.document.references).toHaveLength(1);
+        expect(reopen.document.text).toBe(`Reopen ${reopen.document.references[0]!.token} needed`);
         // The same value again reuses its input.
         await screen.pressByTestIdAsync(fixed);
         const again = harness.findWorkflowBlock(latest, 'reopen');
-        expect(again?.kind === 'step' ? again.input : []).toHaveLength(1);
+        if (again?.kind !== 'step') throw new Error('Expected the reopen step after inserting another reference');
+        expect(again.input).toHaveLength(1);
+        expect(again.document.references.map(reference => reference.ref)).toEqual(['workflowInput:0', 'workflowInput:0']);
     });
 
     it('opens Workflow settings as a transient drawer from the page menu, closed with Esc', async () => {
