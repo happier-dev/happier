@@ -79,6 +79,12 @@ export function reportMessageReactionMutationOutcome(messageId: string, outcome:
       code: 'delivery_unknown',
       message: t('committedMessageActions.reactionWakeDeliveryUnknown'),
     });
+  } else if (outcome.wakeStatus === 'removed') {
+    publishPresentationNotice({
+      key: `message-reaction-wake-removed:${messageId}`,
+      severity: 'info',
+      message: t('committedMessageActions.reactionWakeRemoved'),
+    });
   }
 }
 

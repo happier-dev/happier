@@ -304,7 +304,10 @@ describe('SessionMessageReactionsStrip (E-R-02)', () => {
         ]);
     });
 
-    it('surfaces a typed delivery_unknown warning notice when removal settles with wakeStatus delivery_unknown', async () => {
+    it.each([
+        { wakeStatus: 'delivery_unknown', severity: 'warning', message: 'committedMessageActions.reactionWakeDeliveryUnknown' },
+        { wakeStatus: 'removed', severity: 'info', message: 'committedMessageActions.reactionWakeRemoved' },
+    ] as const)('reports the settled reaction removal status $wakeStatus', async ({ wakeStatus, severity, message }) => {
         const { SessionMessageReactionsStrip } = await import('./SessionMessageReactionsStrip');
         const serverId = await homes.addHome({ name: 'Focused', serverUrl: 'https://strip-unknown.test', accountId: 'alice', currentAccount: true });
         const lifetime = await viewerLifetime(serverId);
@@ -321,7 +324,7 @@ describe('SessionMessageReactionsStrip (E-R-02)', () => {
             equalityToken: token,
             reaction,
         }]);
-        homes.answer(serverId, REACTIONS_PATH, { body: { facts: [], wakeStatus: 'delivery_unknown' } });
+        homes.answer(serverId, REACTIONS_PATH, { body: { facts: [], wakeStatus } });
 
         const screen = await renderScreen(
             <SessionMessageReactionsStrip sessionId="sess-1" viewerScope={lifetime.scope} messageId="msg-1" />,
@@ -339,9 +342,8 @@ describe('SessionMessageReactionsStrip (E-R-02)', () => {
         expect(readPresentationNotices()).toEqual(
             expect.arrayContaining([
                 expect.objectContaining({
-                    severity: 'warning',
-                    code: 'delivery_unknown',
-                    message: 'committedMessageActions.reactionWakeDeliveryUnknown',
+                    severity,
+                    message,
                 }),
             ]),
         );

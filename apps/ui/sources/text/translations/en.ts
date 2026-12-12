@@ -10414,7 +10414,6 @@ const enSession = {
     confirmAction: 'Restart anyway',
   },
   // How many identical failures one transcript row stands for.
-  transcriptReactionRemoved: "Reaction removed",
   transcriptFailureRepeated: ({ count }: { count: number }) => `${count} times`,
   // A refused model change in a running Session: never a start failure. Title, then cause and next step.
   modelTransitionFailure: {

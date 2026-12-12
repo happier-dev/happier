@@ -5069,6 +5069,8 @@ const committedMessageActionTranslations = { "ja": {
             "removeOwnReaction": "自分のリアクションを押すと取り消せます",
             "changeOwnReaction": ({ reaction }: { reaction: string }) => `リアクション ${reaction} を変更`,
             "reactionFailed": "リアクションを保存できませんでした。もう一度お試しください。",
+            "reactionRemoved": "リアクションを削除しました",
+            "reactionWakeRemoved": "リアクションを削除しました。エージェントには何も送信されていません。",
             "reactionWakeDeliveryUnknown": "リアクションは削除されましたが、エージェントがすでに受信している可能性があります。",
             "reacted": ({ emoji, actor, changedFrom }: { emoji: string; actor?: string; changedFrom?: string }) => `${actor ? `${actor}のリアクション：` : 'あなたのリアクション：'} ${emoji}${changedFrom ? ` · 変更前 ${changedFrom}` : ''}`,
             "reactedToMessage": ({ emoji, quote, actor, changedFrom }: { emoji: string; quote: string; actor?: string; changedFrom?: string }) => `「${quote}」 · ${actor ? `${actor}のリアクション：` : 'あなたのリアクション：'} ${emoji}${changedFrom ? ` · 変更前 ${changedFrom}` : ''}`,

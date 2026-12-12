@@ -5144,6 +5144,8 @@ const committedMessageActionTranslations = { "ru": {
             "removeOwnReaction": "Нажмите свою реакцию, чтобы убрать её",
             "changeOwnReaction": ({ reaction }: { reaction: string }) => `Изменить реакцию ${reaction}`,
             "reactionFailed": "Не удалось сохранить реакцию. Попробуйте ещё раз.",
+            "reactionRemoved": "Реакция удалена",
+            "reactionWakeRemoved": "Реакция удалена. Агенту ничего не отправлено.",
             "reactionWakeDeliveryUnknown": "Ваша реакция удалена, но агент мог уже получить её.",
             "reacted": ({ emoji, actor, changedFrom }: { emoji: string; actor?: string; changedFrom?: string }) => `${actor ? `${actor} · реакция:` : 'Вы отреагировали'} ${emoji}${changedFrom ? ` · ранее ${changedFrom}` : ''}`,
             "reactedToMessage": ({ emoji, quote, actor, changedFrom }: { emoji: string; quote: string; actor?: string; changedFrom?: string }) => `${actor ? `${actor} · реакция:` : 'Вы отреагировали'} ${emoji} на «${quote}»${changedFrom ? ` · ранее ${changedFrom}` : ''}`,

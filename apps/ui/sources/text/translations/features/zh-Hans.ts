@@ -5009,6 +5009,8 @@ const committedMessageActionTranslations = { "zh-Hans": {
             "removeOwnReaction": "点按你的回应即可移除",
             "changeOwnReaction": ({ reaction }: { reaction: string }) => `更改回应 ${reaction}`,
             "reactionFailed": "无法保存你的回应，请重试。",
+            "reactionRemoved": "回应已移除",
+            "reactionWakeRemoved": "回应已移除。未向智能体发送任何内容。",
             "reactionWakeDeliveryUnknown": "你的回应已移除，但智能体可能已经收到。",
             "reacted": ({ emoji, actor, changedFrom }: { emoji: string; actor?: string; changedFrom?: string }) => `${actor ? `${actor}的回应：` : '你的回应：'} ${emoji}${changedFrom ? ` · 原为 ${changedFrom}` : ''}`,
             "reactedToMessage": ({ emoji, quote, actor, changedFrom }: { emoji: string; quote: string; actor?: string; changedFrom?: string }) => `「${quote}」 · ${actor ? `${actor}的回应：` : '你的回应：'} ${emoji}${changedFrom ? ` · 原为 ${changedFrom}` : ''}`,

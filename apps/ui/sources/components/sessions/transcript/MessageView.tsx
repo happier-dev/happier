@@ -759,7 +759,7 @@ function RenderBlock(props: {
           footer={<>
             {target ? <TranscriptReactionTargetLink sessionId={props.sessionId} serverId={props.serverId}
               target={target} quote={quote} /> : null}
-            {props.message.reactionWithdrawn === true ? <Text>{t('session.transcriptReactionRemoved')}</Text> : null}
+            {props.message.reactionWithdrawn === true ? <Text>{t('committedMessageActions.reactionRemoved')}</Text> : null}
           </>} />;
       }
       if (props.isHostFollowInput && !props.returnedAnswer) {

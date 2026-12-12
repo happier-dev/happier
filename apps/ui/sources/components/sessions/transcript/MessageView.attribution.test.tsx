@@ -933,7 +933,7 @@ describe('MessageView Account attribution', () => {
         expect(screen.getTextContent()).toContain('👎');
         expect(screen.getTextContent()).toContain('👍');
         expect(screen.getTextContent()).toContain('Ship the change?');
-        expect(screen.getTextContent().includes('session.transcriptReactionRemoved')).toBe(removed);
+        expect(screen.getTextContent().includes('committedMessageActions.reactionRemoved')).toBe(removed);
         expect(screen.getTextContent()).not.toContain('<happier_reaction');
         expect(screen.getTextContent()).toContain(formatTranscriptMessageTimestamp(targetCreatedAt));
         const { TextLinkButton } = await import('@/components/ui/buttons/TextLinkButton');
