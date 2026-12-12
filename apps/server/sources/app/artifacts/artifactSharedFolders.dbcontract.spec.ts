@@ -9,6 +9,7 @@ import type { ArtifactAccessRecipientCensusResponseV1, ArtifactRecipientKeyEnvel
 import { runArtifactRecipientKeyPreparationV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import type { ArtifactSharedFolderKeyPreparationV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { buildDiscussionMutationRequestBodyV1 } from '@happier-dev/protocol/discussions/api';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1, encodeArtifactUploadFrameV1 } from '@happier-dev/transfers';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -17,10 +18,12 @@ import { resolveDiscussionAudienceInTx } from '@/app/discussions/access';
 import { createDiscussion } from '@/app/discussions/mutations';
 import { listReviewsInTx } from '@/app/reviews/reviewListService';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { countTeamSharedArtifactsInTx } from './artifactTeamResourceQuery';
 import { readArtifactAudienceForPublicationInTx } from './artifactGrantStorageAdapter';
 import { admitArtifactEditProposalDecisionInTx } from './artifactEditProposalService';
@@ -207,12 +210,16 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
     });
 
     it('seals only changed item and recipient pairs and reuses the ordinary later-member repair census', async () => {
-        const account = async () => {
-            const keys = tweetnacl.box.keyPair();
-            const actor = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(keys.publicKey) } });
-            return { id: actor.id, ...keys };
+        const ownerContent = tweetnacl.box.keyPair();
+        const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(ownerContent.publicKey) } });
+        const currentAccount = async () => {
+            const { accountId, currentRecipient, retiredContent } = await createRotatedE2eeAccount();
+            return { id: accountId, currentRecipient, retiredContent };
         };
-        const [owner, existing, reader, later] = await Promise.all([account(), account(), account(), account()]);
+        const homeId = await getOrCreateServerIdentityId();
+        const existing = await currentAccount();
+        const reader = await currentAccount();
+        const later = await currentAccount();
         const team = await db.team.create({ data: { name: 'Encrypted folder audience' } });
         await db.teamMembership.createMany({ data: [owner, existing, reader].map(actor => ({
             teamId: team.id, accountId: actor.id, role: actor === owner ? 'owner' : 'member',
@@ -221,7 +228,7 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
         const kind = deriveArtifactStoredKindV1({ kind: 'markdown' });
         const create = () => db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,
             kind, header: new TextEncoder().encode('opaque header'), body: new TextEncoder().encode('opaque body'),
-            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: owner.publicKey, randomBytes: tweetnacl.randomBytes }),
+            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: ownerContent.publicKey, randomBytes: tweetnacl.randomBytes }),
             headerVersion: 1, bodyVersion: 1,
         } });
         const [item, outside] = await Promise.all([create(), create()]);
@@ -250,7 +257,7 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             const response = await request('GET', `/v1/artifacts/${item.id}/access/recipients`);
             expect(response.statusCode, response.body).toBe(200);
             const census = response.json<ArtifactAccessRecipientCensusResponseV1>();
-            const completed = await runArtifactRecipientKeyPreparationV1({ ...prepare[0]!, dataKey,
+            const completed = await runArtifactRecipientKeyPreparationV1({ ...prepare[0]!, dataKey, homeId,
                 openedDataEncryptionKey: census.callerDataEncryptionKey, randomBytes: tweetnacl.randomBytes,
                 readCensus: async () => census,
                 commit: async input => {
@@ -263,7 +270,9 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             const read = await request('GET', `/v1/artifacts/${item.id}`, undefined, reader.id);
             expect(read.statusCode, read.body).toBe(200);
             const envelope = privacyKit.decodeBase64(read.json<{ dataEncryptionKey: string }>().dataEncryptionKey);
-            expect(openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: reader.secretKey })).toEqual(dataKey);
+            expect(openEncryptedDataKeyEnvelopeV1({ envelope, recipient: reader.currentRecipient, purpose: 'artifact',
+                kem: await loadXWingDraft11() })).toEqual(dataKey);
+            expect(openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: reader.retiredContent.secretKey })).toBeNull();
 
             await db.teamMembership.create({ data: { teamId: team.id, accountId: later.id, role: 'member' } });
             const owed = await request('GET', '/v1/artifacts/access/recipients/owed');
