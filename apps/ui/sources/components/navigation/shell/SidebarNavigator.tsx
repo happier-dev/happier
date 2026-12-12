@@ -4,6 +4,7 @@ import { Stack, usePathname } from 'expo-router';
 import { View, useWindowDimensions, Platform } from 'react-native';
 import { getStorage, useActiveServerAccountScope, useLocalSetting, useStorage, useAccountInventoryDemand } from '@/sync/domains/state/storage';
 import { useSidebarColumnVisible } from './sidebarColumnVisibility';
+import { bindSidebarNavigationScrollHead } from './sidebarNavigationScrollHead';
 import { ResizableDockedPane, type ResizableDockedPaneCommitMeta } from '@/components/ui/panels/ResizableDockedPane';
 import { resolveFoldAlignedSidebarWidthPx, resolveSidebarDockMaxWidthPx, SIDEBAR_DEFAULT_WIDTH_PX, SIDEBAR_DOCK_MIN_WIDTH_PX } from './sidebarSizing';
 import { AppRail } from './appRail/AppRail';
@@ -112,6 +113,26 @@ function selectWorkflowEditor(pathname: string | null): boolean | null {
     return route === 'workflows/new' || route === 'workflows/[id]' || route === 'workflows/edit';
 }
 const selectFocusedPage = (pathname: string | null) => pathname;
+
+/** The column head moves between list owners; its shared navigation offset belongs to the shell. */
+function SidebarNavigationLead(props: Readonly<{
+    store: ReturnType<typeof createAppSidebarNavigationModelStore>;
+    position: React.MutableRefObject<number | null>;
+}>) {
+    const ref = React.useRef<View>(null);
+    const cleanup = React.useRef<(() => void) | null>(null);
+    const onLayout = React.useCallback(() => {
+        if (Platform.OS !== 'web' || typeof HTMLElement === 'undefined' || !(ref.current instanceof HTMLElement)) return;
+        if (ref.current.getBoundingClientRect().height === 0) return;
+        cleanup.current?.();
+        cleanup.current = bindSidebarNavigationScrollHead(ref.current, props.position);
+    }, [props.position]);
+    React.useLayoutEffect(() => {
+        onLayout();
+        return () => cleanup.current?.();
+    }, [onLayout]);
+    return <View ref={ref} onLayout={onLayout} style={{ flexShrink: 0 }}><AppSidebarNavigationTop store={props.store} /></View>;
+}
 
 const ignoreColumnVisibility = () => {};
 
@@ -254,8 +275,9 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
     // One scroll per column (owner 2026-12-10): the destination rows (`sidebarTop`) are offered to the open column, which
     // draws them above its title so they scroll away; a column that cannot leaves them here, above it.
     const [navigationRowsClaimed, claimNavigationRows] = useHappierColumnOfferClaims();
+    const navigationScrollPosition = React.useRef<number | null>(null);
     const navigationRowsOffer = React.useMemo<HappierColumnOffer<React.ReactNode> | null>(() => presentation === 'sidebarTop'
-        ? { value: <AppSidebarNavigationTop store={navigationModelStore} />, claim: claimNavigationRows } : null,
+        ? { value: <SidebarNavigationLead store={navigationModelStore} position={navigationScrollPosition} />, claim: claimNavigationRows } : null,
     [claimNavigationRows, navigationModelStore, presentation]);
     const navigationColumn = !railShown && column.kind === 'none' ? SESSIONS_COLUMN : column;
     const [dragSidebarWidthPx, setDragSidebarWidthPx] = React.useState<number | null>(null);
