@@ -3,6 +3,30 @@ import { describe, expect, it } from 'vitest';
 import { buildNewSessionTempDataFromSessionConfiguration } from './sessionConfigurationSeed';
 
 describe('sessionConfigurationSeed', () => {
+    it('uses the linked workspace for a legacy empty path only on its machine', () => {
+        const session = {
+            id: 'legacy-linked',
+            encryptionMode: 'plain' as const,
+            metadata: {
+                path: '',
+                homeDir: '/home/user',
+                host: 'source.local',
+                flavor: 'claude',
+                sessionWorkspaceLocationV1: {
+                    v: 1 as const,
+                    machineId: 'original',
+                    agentPath: '/agent/repo',
+                    machinePath: '/workspace/repo',
+                },
+            },
+        };
+
+        expect(buildNewSessionTempDataFromSessionConfiguration({ session, machineId: 'original' }).directory)
+            .toBe('/workspace/repo');
+        expect(buildNewSessionTempDataFromSessionConfiguration({ session, machineId: 'replacement' }).directory)
+            .toBe('/home/user');
+    });
+
     it('builds a promptless new-session seed from an existing session configuration', () => {
         const tempData = buildNewSessionTempDataFromSessionConfiguration({
             session: {
