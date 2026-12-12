@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Pressable, View } from 'react-native';
+import { ActivityIndicator, Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { formatElapsedDuration } from '@/components/machines/durationWords';
@@ -12,6 +12,8 @@ import type { LocalServiceBrowserOpenTarget } from '@/sync/domains/local/service
 import type { ServiceRowStatus } from '@/sync/domains/local/services/serviceRow';
 import { t } from '@/text';
 
+import { LocalServiceActionFailureNotice } from './LocalServiceActionFailureNotice';
+import { useLocalServiceActionRunner } from './localServiceActionOutcome';
 import { ServiceStatusDot } from './ServiceStatusDot';
 
 export type SessionRunningProgramStatus = 'running' | 'stopping' | 'exited_error' | 'stale';
@@ -302,6 +304,182 @@ type PopoverBodyProps = Readonly<{
     onStopAll?: () => void | Promise<unknown>;
 }>;
 
+type ProgramRowProps = Pick<PopoverBodyProps, 'disconnected' | 'onOpenPreview' | 'onStop' | 'onRestart' | 'onShowOutput'> & Readonly<{
+    program: SessionRunningProgramItem;
+    index: number;
+}>;
+
+function SessionRunningProgramRow(props: ProgramRowProps): React.ReactElement {
+    const { program, index } = props;
+    const { theme } = useUnistyles();
+    const styles = stylesheet;
+    const runner = useLocalServiceActionRunner({ presentation: 'inline' });
+    const isError = program.status === 'exited_error';
+    const isStopping = program.status === 'stopping';
+    const hasHttpPreview = Boolean(program.previewUrl || program.browserOpenTarget);
+    const metaParts: string[] = [];
+    if (typeof program.pid === 'number' && Number.isInteger(program.pid) && program.pid > 0) {
+        metaParts.push(`PID ${program.pid}`);
+    }
+    if (props.disconnected) {
+        metaParts.push('state unknown while offline');
+    } else if (isStopping) {
+        metaParts.push(t('localServices.rowStatus.stopping'));
+    } else if (typeof program.uptimeMs === 'number' && Number.isFinite(program.uptimeMs)) {
+        metaParts.push(formatElapsedDuration(program.uptimeMs));
+    }
+    const stopPending = runner.pendingId === 'stop';
+    const actionsDisabled = props.disconnected || isStopping || runner.pendingId !== null;
+
+    return (
+        <>
+            <View
+                testID={`session-program-row-${program.id}`}
+                style={[
+                    styles.row,
+                    index > 0 ? styles.rowDivider : null,
+                    props.disconnected || isStopping ? styles.rowMuted : null,
+                ]}
+            >
+                <View style={styles.rowDot}>
+                    <ServiceStatusDot
+                        status={props.disconnected ? 'stale' : mapProgramStatusToDot(program.status)}
+                        testID={`session-program-dot-${program.id}`}
+                    />
+                </View>
+
+                <View style={styles.rowInfo}>
+                    <View style={styles.rowTitleLine}>
+                        <Text style={styles.rowName} numberOfLines={1}>
+                            {program.name}
+                        </Text>
+                        {program.ports?.length ? (
+                            <Text style={styles.rowPort}>{program.ports.map(port => `:${port}`).join(' ')}</Text>
+                        ) : null}
+                    </View>
+                    {isError ? (
+                        <Text style={styles.rowErrorText} numberOfLines={1}>
+                            {typeof program.exitCode === 'number'
+                                ? t('localServices.runningPrograms.exitedWithCode', { code: program.exitCode })
+                                : t('localServices.rowStatus.failed')}
+                        </Text>
+                    ) : metaParts.length > 0 ? (
+                        <Text style={styles.rowMeta} numberOfLines={1}>
+                            {metaParts.join(' · ')}
+                        </Text>
+                    ) : null}
+                </View>
+
+                <View style={styles.rowActions}>
+                    {!isError && hasHttpPreview && props.onOpenPreview ? (
+                        <Pressable
+                            accessibilityRole="button"
+                            disabled={actionsDisabled}
+                            testID={`session-program-open-preview-${program.id}`}
+                            onPress={() => {
+                                void runner.run({
+                                    id: 'open',
+                                    failureTitle: t('localServices.actions.failureTitle.open', { service: program.name }),
+                                    action: async () => props.onOpenPreview?.(program),
+                                });
+                            }}
+                            style={({ pressed }) => [
+                                styles.secondaryAction,
+                                actionsDisabled ? styles.actionDisabled : null,
+                                pressed ? styles.pillPressed : null,
+                            ]}
+                        >
+                            <Icon
+                                name="arrow-square-out"
+                                size={13}
+                                color={theme.colors.text.primary}
+                            />
+                            <Text style={styles.secondaryActionLabel}>
+                                {t('localServices.runningPrograms.openPreview')}
+                            </Text>
+                        </Pressable>
+                    ) : null}
+
+                    {isError && props.onShowOutput ? (
+                        <Pressable
+                            accessibilityRole="button"
+                            disabled={props.disconnected}
+                            testID={`session-program-show-output-${program.id}`}
+                            onPress={() => {
+                                void props.onShowOutput?.(program);
+                            }}
+                            style={({ pressed }) => [
+                                styles.secondaryAction,
+                                props.disconnected ? styles.actionDisabled : null,
+                                pressed ? styles.pillPressed : null,
+                            ]}
+                        >
+                            <Text style={styles.secondaryActionLabel}>
+                                {t('localServices.runningPrograms.showOutput')}
+                            </Text>
+                        </Pressable>
+                    ) : null}
+
+                    {(isError || program.status === 'running' && program.canRestart) && props.onRestart ? (
+                        <Pressable
+                            accessibilityRole="button"
+                            disabled={actionsDisabled}
+                            testID={`session-program-restart-${program.id}`}
+                            onPress={() => {
+                                void runner.run({
+                                    id: 'restart',
+                                    failureTitle: t('localServices.actions.failureTitle.restart', { service: program.name }),
+                                    action: async () => props.onRestart?.(program),
+                                });
+                            }}
+                            style={({ pressed }) => [
+                                styles.ghostAction,
+                                actionsDisabled ? styles.actionDisabled : null,
+                                pressed ? styles.pillPressed : null,
+                            ]}
+                        >
+                            <Text style={styles.ghostActionLabel}>
+                                {t('localServices.effectReview.restart')}
+                            </Text>
+                        </Pressable>
+                    ) : null}
+
+                    {!isError && props.onStop ? (
+                        <Pressable
+                            accessibilityRole="button"
+                            disabled={actionsDisabled}
+                            accessibilityState={{ disabled: actionsDisabled, busy: stopPending }}
+                            testID={`session-program-stop-${program.id}`}
+                            onPress={() => {
+                                void runner.run({
+                                    id: 'stop',
+                                    failureTitle: t('localServices.actions.failureTitle.stop', { service: program.name }),
+                                    action: async () => props.onStop?.(program),
+                                });
+                            }}
+                            style={({ pressed }) => [
+                                styles.ghostAction,
+                                actionsDisabled ? styles.actionDisabled : null,
+                                pressed ? styles.pillPressed : null,
+                            ]}
+                        >
+                            {stopPending ? <ActivityIndicator size="small" color={theme.colors.text.secondary} />
+                                : <Icon name="square" size={11} color={theme.colors.text.secondary} />}
+                            <Text style={styles.ghostActionLabel}>
+                                {t('localServices.effectReview.stop')}
+                            </Text>
+                        </Pressable>
+                    ) : null}
+                </View>
+            </View>
+            {runner.failure ? (
+                <LocalServiceActionFailureNotice failure={runner.failure} onDismiss={runner.dismissFailure}
+                    testID={`session-program-action-failure-${program.id}`} />
+            ) : null}
+        </>
+    );
+}
+
 /** Mounted only while the popover is open so closed chrome pays zero row-projection cost. */
 const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProgramsPopoverBody(
     props: PopoverBodyProps,
@@ -342,152 +520,11 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
             ) : null}
 
             <View style={styles.list}>
-                {props.programs.map((program, index) => {
-                    const isError = program.status === 'exited_error';
-                    const isStopping = program.status === 'stopping';
-                    const hasHttpPreview = Boolean(program.previewUrl || program.browserOpenTarget);
-                    const metaParts: string[] = [];
-                    if (typeof program.pid === 'number' && Number.isInteger(program.pid) && program.pid > 0) {
-                        metaParts.push(`PID ${program.pid}`);
-                    }
-                    if (props.disconnected) {
-                        metaParts.push('state unknown while offline');
-                    } else if (isStopping) {
-                        metaParts.push(t('localServices.rowStatus.stopping'));
-                    } else if (typeof program.uptimeMs === 'number' && Number.isFinite(program.uptimeMs)) {
-                        metaParts.push(formatElapsedDuration(program.uptimeMs));
-                    }
-                    const actionsDisabled = props.disconnected || isStopping;
-
-                    return (
-                        <View
-                            key={program.id}
-                            testID={`session-program-row-${program.id}`}
-                            style={[
-                                styles.row,
-                                index > 0 ? styles.rowDivider : null,
-                                props.disconnected || isStopping ? styles.rowMuted : null,
-                            ]}
-                        >
-                            <View style={styles.rowDot}>
-                                <ServiceStatusDot
-                                    status={props.disconnected ? 'stale' : mapProgramStatusToDot(program.status)}
-                                    testID={`session-program-dot-${program.id}`}
-                                />
-                            </View>
-
-                            <View style={styles.rowInfo}>
-                                <View style={styles.rowTitleLine}>
-                                    <Text style={styles.rowName} numberOfLines={1}>
-                                        {program.name}
-                                    </Text>
-                                    {program.ports?.length ? (
-                                        <Text style={styles.rowPort}>{program.ports.map(port => `:${port}`).join(' ')}</Text>
-                                    ) : null}
-                                </View>
-                                {isError ? (
-                                    <Text style={styles.rowErrorText} numberOfLines={1}>
-                                        {typeof program.exitCode === 'number'
-                                            ? t('localServices.runningPrograms.exitedWithCode', { code: program.exitCode })
-                                            : t('localServices.rowStatus.failed')}
-                                    </Text>
-                                ) : metaParts.length > 0 ? (
-                                    <Text style={styles.rowMeta} numberOfLines={1}>
-                                        {metaParts.join(' · ')}
-                                    </Text>
-                                ) : null}
-                            </View>
-
-                            <View style={styles.rowActions}>
-                                {!isError && hasHttpPreview && props.onOpenPreview ? (
-                                    <Pressable
-                                        accessibilityRole="button"
-                                        disabled={actionsDisabled}
-                                        testID={`session-program-open-preview-${program.id}`}
-                                        onPress={() => {
-                                            void props.onOpenPreview?.(program);
-                                        }}
-                                        style={({ pressed }) => [
-                                            styles.secondaryAction,
-                                            actionsDisabled ? styles.actionDisabled : null,
-                                            pressed ? styles.pillPressed : null,
-                                        ]}
-                                    >
-                                        <Icon
-                                            name="arrow-square-out"
-                                            size={13}
-                                            color={theme.colors.text.primary}
-                                        />
-                                        <Text style={styles.secondaryActionLabel}>
-                                            {t('localServices.runningPrograms.openPreview')}
-                                        </Text>
-                                    </Pressable>
-                                ) : null}
-
-                                {isError && props.onShowOutput ? (
-                                    <Pressable
-                                        accessibilityRole="button"
-                                        disabled={props.disconnected}
-                                        testID={`session-program-show-output-${program.id}`}
-                                        onPress={() => {
-                                            void props.onShowOutput?.(program);
-                                        }}
-                                        style={({ pressed }) => [
-                                            styles.secondaryAction,
-                                            props.disconnected ? styles.actionDisabled : null,
-                                            pressed ? styles.pillPressed : null,
-                                        ]}
-                                    >
-                                        <Text style={styles.secondaryActionLabel}>
-                                            {t('localServices.runningPrograms.showOutput')}
-                                        </Text>
-                                    </Pressable>
-                                ) : null}
-
-                                {(isError || program.status === 'running' && program.canRestart) && props.onRestart ? (
-                                    <Pressable
-                                        accessibilityRole="button"
-                                        disabled={actionsDisabled}
-                                        testID={`session-program-restart-${program.id}`}
-                                        onPress={() => {
-                                            void props.onRestart?.(program);
-                                        }}
-                                        style={({ pressed }) => [
-                                            styles.ghostAction,
-                                            actionsDisabled ? styles.actionDisabled : null,
-                                            pressed ? styles.pillPressed : null,
-                                        ]}
-                                    >
-                                        <Text style={styles.ghostActionLabel}>
-                                            {t('localServices.effectReview.restart')}
-                                        </Text>
-                                    </Pressable>
-                                ) : null}
-
-                                {!isError && props.onStop ? (
-                                    <Pressable
-                                        accessibilityRole="button"
-                                        disabled={actionsDisabled}
-                                        testID={`session-program-stop-${program.id}`}
-                                        onPress={() => {
-                                            void props.onStop?.(program);
-                                        }}
-                                        style={({ pressed }) => [
-                                            styles.ghostAction,
-                                            actionsDisabled ? styles.actionDisabled : null,
-                                            pressed ? styles.pillPressed : null,
-                                        ]}
-                                    >
-                                        <Icon name="square" size={11} color={theme.colors.text.secondary} />
-                                        <Text style={styles.ghostActionLabel}>
-                                            {t('localServices.effectReview.stop')}
-                                        </Text>
-                                    </Pressable>
-                                ) : null}
-                            </View>
-                        </View>
-                    );
-                })}
+                {props.programs.map((program, index) => (
+                    <SessionRunningProgramRow key={program.id} program={program} index={index} disconnected={props.disconnected}
+                        onOpenPreview={props.onOpenPreview} onStop={props.onStop} onRestart={props.onRestart}
+                        onShowOutput={props.onShowOutput} />
+                ))}
             </View>
 
             <View style={styles.footer}>

@@ -264,7 +264,7 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
 
     const handleOpenPreview = React.useCallback((program: SessionRunningProgramItem) => {
         if (program.browserOpenTarget) {
-            void openServiceInBrowser(program.browserOpenTarget);
+            return openServiceInBrowser(program.browserOpenTarget);
         }
     }, [openServiceInBrowser]);
 
