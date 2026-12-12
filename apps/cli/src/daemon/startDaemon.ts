@@ -273,6 +273,7 @@ import { createSpawnConcurrencyGate } from './spawn/createSpawnConcurrencyGate';
 import { computeDaemonSpawnRequestKey, createSpawnRequestCoalescer } from './spawn/spawnRequestCoalescer';
 import { createDaemonSpawnAttemptRegistry } from './spawn/daemonSpawnAttemptRegistry';
 import { normalizeSpawnSessionDirectory } from '@/rpc/handlers/spawnSessionOptionsContract';
+import { readNonBlankDirectory } from '@/agent/runtime/resolveRequestedSessionDirectory';
 import { startAutomationWorker, type AutomationWorkerHandle } from './automation/automationWorker';
 import { startMemoryWorker, type MemoryWorkerHandle } from './memory/memoryWorker';
 import { createDaemonConnectivityCoordinator } from './connection/createDaemonConnectivityCoordinator';
@@ -1331,14 +1332,20 @@ function resolveCliSubcommandFromBackendTarget(target: BackendTargetRefV1 | unde
   return resolveAgentCliSubcommand(readBuiltInCatalogAgentIdFromBackendTarget(target));
 }
 
+function readTrackedRunnerWorkspace(tracked: TrackedSession): string | null {
+  return readNonBlankDirectory(tracked.spawnOptions?.directory)
+    ?? readNonBlankDirectory(tracked.happySessionMetadataFromLocalWebhook?.path);
+}
+
 async function validateExistingRunnerWorkspace(
   options: SpawnSessionOptions,
-  runningDirectory: string | undefined,
+  tracked: TrackedSession | undefined,
 ): Promise<Extract<SpawnSessionResult, { type: 'error' | 'requestToApproveDirectoryCreation' }> | null> {
   if (options.approvedNewDirectoryCreation !== false) return null;
   const checkedDirectory = await ensureSessionDirectory({ directory: options.directory, approvedNewDirectoryCreation: false });
   if (!checkedDirectory.ok) return checkedDirectory.response;
   if (options.attachMetadataIdentityPolicy !== 'replace_with_runtime_identity') return null;
+  const runningDirectory = tracked && readTrackedRunnerWorkspace(tracked);
   if (runningDirectory === options.directory) return null;
   if (runningDirectory) {
     const sameDirectory = await Promise.all([fs.realpath(runningDirectory), fs.realpath(options.directory)])
@@ -1385,11 +1392,12 @@ async function refreshTrackedSessionsRuntimeSnapshot(params: Readonly<{
 
   for (const trackedSession of trackedSessions) {
     const trackedSpawnOptions = trackedSession.spawnOptions;
+    const runningDirectory = readTrackedRunnerWorkspace(trackedSession);
     const runtimeSnapshot = resolveSessionRuntimeSnapshot({
-      incomingOptions: trackedSpawnOptions ? {
+      incomingOptions: runningDirectory ? {
         ...params.incomingOptions,
-        directory: trackedSpawnOptions.directory,
-        approvedNewDirectoryCreation: trackedSpawnOptions.approvedNewDirectoryCreation,
+        directory: runningDirectory,
+        approvedNewDirectoryCreation: trackedSpawnOptions?.approvedNewDirectoryCreation,
       } : params.incomingOptions,
       persistedMetadata: attachContext.metadata,
       persistedVendorResumeId: attachContext.vendorResumeId,
@@ -2148,7 +2156,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               const presence = await classifyTrackedSessionRunnerPresence({ tracked });
               // OS reads can overlap webhook completion, retirement or wrapper promotion.
               if (presence !== 'present') continue;
-              const refusal = await validateExistingRunnerWorkspace(options, tracked.spawnOptions?.directory);
+              const refusal = await validateExistingRunnerWorkspace(options, tracked);
               if (!isPendingDaemonChild(tracked) || !matchesSession(tracked) || tracked.stopRequestedAtMs !== undefined) continue;
               if (refusal) return refusal;
               return {
@@ -3289,8 +3297,8 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 if (resumeDecisionAfterWait.action === 'adopt') {
                   const trackedSessions = Array.from(pidToTrackedSession.values())
                     .filter((tracked) => tracked.happySessionId === normalizedExistingSessionId);
-                  const runningDirectory = trackedSessions.length === 1 ? trackedSessions[0]?.spawnOptions?.directory : undefined;
-                  const refusal = await validateExistingRunnerWorkspace(normalizedOptions, runningDirectory);
+                  const tracked = trackedSessions.length === 1 ? trackedSessions[0] : undefined;
+                  const refusal = await validateExistingRunnerWorkspace(normalizedOptions, tracked);
                   if (refusal) return refusal;
                   const runnerAcceptance = resolveExistingRunnerAcceptance({
                     requestedSpawnNonce: normalizedOptions.spawnNonce,

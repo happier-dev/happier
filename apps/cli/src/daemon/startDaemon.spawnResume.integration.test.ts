@@ -5715,6 +5715,40 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       }));
       expect(materializeNextPendingQueueV2MessageViaHttp).not.toHaveBeenCalled();
 
+      const reportedDirectory = `${tmpdir()}/.`;
+      trackedSessionCapture.current.set(12345, {
+        pid: 12345,
+        startedBy: 'happy directly - likely by user from terminal',
+        happySessionId: 'sess_already_running',
+        happySessionMetadataFromLocalWebhook: {
+          path: reportedDirectory,
+          host: 'terminal-host',
+          homeDir: tmpdir(),
+          happyHomeDir: tmpdir(),
+          happyLibDir: tmpdir(),
+          happyToolsDir: tmpdir(),
+          flavor: 'codex',
+        },
+      });
+      const resumeIn = (directory: string) => spawnSession({
+        directory,
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+        existingSessionId: 'sess_already_running',
+        approvedNewDirectoryCreation: false,
+        attachMetadataIdentityPolicy: 'replace_with_runtime_identity',
+      });
+      await expect(resumeIn(process.cwd())).resolves.toMatchObject({
+        type: 'error',
+        errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+      });
+      await expect(resumeIn(tmpdir())).resolves.toMatchObject({
+        type: 'success',
+        sessionId: 'sess_already_running',
+        runnerAcceptance: 'preexisting_or_adopted',
+      });
+      expect(trackedSessionCapture.current.get(12345)?.spawnOptions?.directory).toBe(reportedDirectory);
+      expect(spawnHappyCLI).not.toHaveBeenCalled();
+
       harness.requestShutdown('happier-cli');
       await run;
       run = null;
