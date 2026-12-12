@@ -115,6 +115,22 @@ export const MANAGED_ACQUIRE_ACTION_ID_V1 = 'machines.managed.acquire';
 export const MANAGED_CANCEL_ACTION_ID_V1 = 'machines.managed.cancel';
 export const MANAGED_INSPECT_ACTION_ID_V1 = 'machines.managed.inspect';
 export const MANAGED_EXEC_ACTION_ID_V1 = 'machines.managed.exec';
+const MANAGED_HTTP_CONTROLLER_ACTION_IDS_V1 = [
+  MANAGED_ACQUIRE_ACTION_ID_V1, 'machines.managed.inspect', MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1,
+  'machines.managed.cancel', ...MANAGED_CONTROL_ACTION_IDS_V1,
+] as const;
+/** Exact effect vocabularies of the existing managed HTTP purposes. */
+export const MANAGED_HTTP_EFFECT_ACTION_IDS_V1 = {
+  controller: MANAGED_HTTP_CONTROLLER_ACTION_IDS_V1,
+  setupPlanOrApply: [MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1],
+  setupApply: [MACHINE_SETUP_APPLY_ACTION_ID_V1],
+  setupSkip: ['machines.managed.setup.skip'],
+  cancel: ['machines.managed.cancel'],
+  acquire: [MANAGED_ACQUIRE_ACTION_ID_V1],
+  acquireOrRetry: MANAGED_BOUND_SETUP_REPORT_ACTION_IDS_V1,
+  controllerWithCredentialInstall: [...MANAGED_HTTP_CONTROLLER_ACTION_IDS_V1, 'machines.managed.credentials.install'],
+  credentialInstall: ['machines.managed.credentials.install'],
+} as const;
 export const MACHINE_PROVISIONERS_LIST_ACTION_ID_V1 = 'machines.provisioners.list';
 export const MANAGED_MACHINE_ACTION_IDS_V1 = [
   MACHINE_PROVISIONERS_LIST_ACTION_ID_V1, 'machines.provisioners.check', 'machines.provisioners.options',
