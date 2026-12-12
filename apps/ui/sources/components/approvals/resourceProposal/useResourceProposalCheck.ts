@@ -3,6 +3,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { isHistoricalPublishApprovalRequestV2, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { PileApplyResultV1, TrashEntryV1 } from '@happier-dev/protocol/storage/storageV1';
 
+import { useLocalServiceEffectReview } from '@/components/sessions/localServices/LocalServiceEffectReviewCard';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { resolveApprovalReplayRoute } from '@/sync/ops/actions/approvalReplayRoute';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
@@ -86,6 +87,7 @@ export type ResourceProposalController = Readonly<{
   retried: ReadonlyMap<string, ResourceProposalOutcome>;
   /** After a stop: the process owner's Start again. */
   startAgain: ((key: string) => Promise<boolean>) | null;
+  startAgainReview: React.ReactElement | null;
   startedAgain: ReadonlySet<string>;
   /** One receipt per retry that moved something: its own batch, with Undo and Empty now. */
   retryReceipts: readonly ResourceProposalRetryReceipt[];
@@ -268,6 +270,13 @@ export function useResourceProposalCheck(
     ? resolveApprovalReplayRoute(approval)?.serverId ?? null
     : model?.serverId ?? serverIdHint,
   [approval, model?.serverId, serverIdHint, serverProfilesGeneration]);
+  const approvalAccount = approval?.v === 2 ? approval.executionOriginV1.accountId : undefined;
+  const { request: reviewEffect, card: startAgainReview } = useLocalServiceEffectReview({
+    serverId,
+    machineId: model?.machineId ?? null,
+    testID: 'resource-proposal-start-again',
+    scopeKey: JSON.stringify([serverId, model?.machineId, approvalAccount, artifactId]),
+  });
   const isOpen = approval?.status === 'open';
   const [check, setCheck] = React.useState<ResourceProposalCheck>(
     () =>
@@ -578,12 +587,13 @@ export function useResourceProposalCheck(
     retried: retriedOutcomes,
     startAgain: model.actionId === 'machines.processes.stop' && endedKeys.length > 0 && serverId
       ? async (key: string) => {
-          const started = await startResourceProposalProcessAgain(model.machineId, key, serverId);
+          const started = await startResourceProposalProcessAgain(model.machineId, key, serverId, reviewEffect);
           if (started) setStartedAgain((current) => new Set(current).add(key));
           return started;
         }
       : null,
     startedAgain,
+    startAgainReview,
     retryReceipts: retryReceipts.map((receipt): ResourceProposalRetryReceipt => {
       const current = trashReceipts.get(receipt.result.batchId);
       const display = resourceProposalDisplayWithTrashReceipt(receipt.result, current ?? { kind: 'checking' });

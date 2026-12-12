@@ -5,10 +5,11 @@ import { MachineStorageDeleteNowInputV1Schema, MachineStorageTrashMoveInputV1Sch
 import { MachineProcessesStartAgainResultV1Schema, type MachineProcessesActionResultV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import { MACHINE_PROCESSES_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineProcesses';
 
-import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { captureLazyActionAccountContext, withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { writeApprovalRequestArtifact } from '@/sync/ops/actions/approvalArtifactWriter';
 import { Modal } from '@/modal';
 import { t } from '@/text';
+import type { LocalServiceEffectReview } from '@/components/sessions/localServices/localServiceActionAdmission';
 import { describeStorageFailure } from '@/components/machines/storage/storageViewModel';
 import { executeMachineProcessesActionV1, executeMachineProcessesStartAgainV1 } from '@/sync/domains/machines/processes/machineProcessesActions';
 import { createFrontDoorRuntimeActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -104,13 +105,18 @@ export async function runResourceProposalFromUi(
 }
 
 /** Start again after a stop (AGW-8): the process owner's own Action and its launcher review. */
-export async function startResourceProposalProcessAgain(machineId: string, ref: string, serverId: string): Promise<boolean> {
+export async function startResourceProposalProcessAgain(
+  machineId: string, ref: string, serverId: string,
+  reviewEffect: (review: LocalServiceEffectReview) => Promise<boolean>,
+): Promise<boolean> {
   try {
     const account = await captureLazyActionAccountContext(serverId);
     try {
-      const outcome = await executeMachineProcessesStartAgainV1({ machineId, serverId, ref },
-        { serverId, expectedAccountId: account.accountId },
-        { runtimeActionExecute: createFrontDoorRuntimeActionExecutor() });
+      const outcome = await withActionAccountRequestSignal(account, undefined, signal =>
+        executeMachineProcessesStartAgainV1({ machineId, serverId, ref },
+          { serverId, expectedAccountId: account.accountId, signal },
+          { runtimeActionExecute: createFrontDoorRuntimeActionExecutor(), reviewEffect }),
+      );
       if (!outcome.processAction.ok) return false;
       const parsed = MachineProcessesStartAgainResultV1Schema.safeParse(outcome.processAction.result);
       return parsed.success && (parsed.data.status === 'started' || parsed.data.status === 'already_wakes_on_next_message');

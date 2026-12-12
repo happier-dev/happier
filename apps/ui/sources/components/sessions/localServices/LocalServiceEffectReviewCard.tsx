@@ -9,6 +9,7 @@ import { ApprovalDecisionFooter } from '@/components/tools/shell/approvals/Appro
 import { ApprovalPromptChrome } from '@/components/tools/shell/approvals/ApprovalPromptChrome';
 import { t } from '@/text';
 
+import { useLocalServiceReview } from './useLocalServiceReview';
 import type { LocalServiceEffectReview } from './localServiceActionAdmission';
 
 /**
@@ -81,3 +82,25 @@ export const LocalServiceEffectReviewCard = React.memo(
     );
   },
 );
+
+/** Share the Launcher review card and its pending decision across every Start surface. */
+export function useLocalServiceEffectReview({ serverId, machineId, testID, scopeKey }: Readonly<{
+  serverId: string | null;
+  machineId: string | null;
+  testID: string;
+  scopeKey?: string;
+}>) {
+  const { pending, request } = useLocalServiceReview<LocalServiceEffectReview>(scopeKey);
+  return {
+    request,
+    card: pending && serverId ? (
+      <LocalServiceEffectReviewCard
+        review={pending.review}
+        serverId={serverId}
+        machineId={machineId}
+        onDecide={pending.settle}
+        testID={`${testID}-effect-review`}
+      />
+    ) : null,
+  };
+}

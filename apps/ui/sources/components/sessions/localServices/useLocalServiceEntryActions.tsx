@@ -21,13 +21,13 @@ import {
 import type {
   LocalServiceActionAdmission,
   LocalServiceActionInvocationOptions,
-  LocalServiceEffectReview,
   LocalServiceSetupConsentReview,
 } from './localServiceActionAdmission';
 import { useLocalServiceActionExecutor } from './localServiceActionAdmission';
 import type { LocalServiceEntryHandlers } from './localServiceEntryActions';
 import type { LocalServiceLogOccurrence } from './localServiceOccurrenceActions';
-import { LocalServiceEffectReviewCard } from './LocalServiceEffectReviewCard';
+import { useLocalServiceEffectReview } from './LocalServiceEffectReviewCard';
+import { useLocalServiceReview } from './useLocalServiceReview';
 import { LocalServiceSetupConsentContinuation } from './LocalServiceSetupConsentContinuation';
 import { useLocalServicePublicPreviewActions } from './publicPreviewActions';
 import type { LocalServiceLiveFeeds } from './useLocalServiceLiveFeeds';
@@ -142,7 +142,7 @@ export function useLocalServiceEntryActions(
       if (isActionScopeCurrent()) setSelectedLogs({ scope: cancellation, occurrence });
     }, [cancellation, isActionScopeCurrent]);
   const dismissServiceLogs = React.useCallback(() => setSelectedLogs(null), []);
-  const effectReview = useLocalServiceReview<LocalServiceEffectReview>();
+  const effectReview = useLocalServiceEffectReview({ serverId, machineId, testID: input.testID });
   const setupReview = useLocalServiceReview<LocalServiceSetupConsentReview>();
   const actionAdmission: LocalServiceActionAdmission = {
     expectedAccountId: credentialBinding?.accountId,
@@ -256,15 +256,7 @@ export function useLocalServiceEntryActions(
           testID={input.testID}
         />
       ) : null}
-      {effectReview.pending && serverId ? (
-        <LocalServiceEffectReviewCard
-          review={effectReview.pending.review}
-          serverId={serverId}
-          machineId={machineId}
-          onDecide={effectReview.pending.settle}
-          testID={`${input.testID}-effect-review`}
-        />
-      ) : null}
+      {effectReview.card}
     </>
   );
 
@@ -276,56 +268,4 @@ export function useLocalServiceEntryActions(
     logOccurrence: selectedLogs?.scope === cancellation && isActionScopeCurrent() ? selectedLogs.occurrence : null,
     dismissServiceLogs,
   };
-}
-
-type PendingReview<T> = Readonly<{
-  review: T;
-  settle: (accepted: boolean) => void;
-}>;
-
-/**
- * The one current-effect review of this Services surface: Start/Restart hand it the effect the
- * daemon disclosed and wait for the person. Only an explicit Start/Restart rejoins the Action with
- * that digest; Not now, a newer review or the scope's retirement (its Account, machine or checkout
- * changing aborts the signal) settles it as declined, so nothing re-enters on its own.
- */
-function useLocalServiceReview<
-  T extends Readonly<{ signal?: AbortSignal }>,
->(): Readonly<{
-  pending: PendingReview<T> | null;
-  request: (review: T) => Promise<boolean>;
-}> {
-  const [pending, setPending] = React.useState<PendingReview<T> | null>(null);
-  const current = React.useRef<PendingReview<T> | null>(null);
-  const request = React.useCallback(
-    (review: T) =>
-      new Promise<boolean>((resolve) => {
-        current.current?.settle(false);
-        if (review.signal?.aborted) {
-          resolve(false);
-          return;
-        }
-        let settled = false;
-        const onAbort = () => entry.settle(false);
-        const entry: PendingReview<T> = {
-          review,
-          settle: (accepted) => {
-            if (settled) return;
-            settled = true;
-            review.signal?.removeEventListener('abort', onAbort);
-            if (current.current === entry) {
-              current.current = null;
-              setPending(null);
-            }
-            resolve(accepted);
-          },
-        };
-        current.current = entry;
-        setPending(entry);
-        review.signal?.addEventListener('abort', onAbort, { once: true });
-      }),
-    [],
-  );
-  React.useEffect(() => () => current.current?.settle(false), []);
-  return { pending, request };
 }

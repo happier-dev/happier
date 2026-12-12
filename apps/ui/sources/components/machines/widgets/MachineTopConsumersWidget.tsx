@@ -183,10 +183,6 @@ function TopConsumersBody(
       ? (summary.summary?.cpu.busyPct ?? null)
       : null;
   const binding = processes.accountBinding;
-  const isCurrent = React.useCallback(
-    () => Boolean(binding?.isCurrent()),
-    [binding],
-  );
   const stale = answer !== null && processes.status === 'error';
   const unavailableReason = facts.online === null ? t('common.unknown') : facts.online === false
     ? t('machineProcesses.states.offlineTitle', { machine: facts.name })
@@ -199,8 +195,7 @@ function TopConsumersBody(
     machineName: facts.name,
     answer,
     titles,
-    expectedAccountId: binding?.accountId ?? null,
-    isCurrent,
+    binding,
     unavailableReason,
     focusAfter: NOOP,
   });
@@ -319,7 +314,7 @@ function TopConsumersBody(
     />
   );
   if (!scoped) return gate;
-  if (items.length === 0 && !controller.meterNote) {
+  if (items.length === 0 && !controller.meterNote && !controller.startAgainReview) {
     return facts.online ? (
       <MachineWidgetState
         kind="empty"
@@ -381,6 +376,7 @@ function TopConsumersBody(
   const rows = (
     <>
       <StoppedLine controller={controller} testID={testID} />
+      {controller.startAgainReview}
       <MachineProcessesWidgetRows
         serverId={target.serverId}
         machineId={target.machineId}

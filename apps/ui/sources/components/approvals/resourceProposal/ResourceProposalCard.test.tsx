@@ -47,6 +47,7 @@ import { createMachineGuardViewFixture } from '@/sync/domains/machines/guard/gua
 import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
+  waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createServerScopedMachineRpcBoundaryMock } from '@/dev/testkit/mocks/serverScopedRpc';
@@ -308,6 +309,7 @@ describe('resource proposal card', () => {
       serverIdentityId: 'srv_stable-home-a',
       accountId: 'account-1',
       currentAccount: true,
+      localServicesEnabled: true,
     });
     const machineRow = {
       ...createPlainMachineRowFixture({
@@ -1369,6 +1371,48 @@ describe('resource proposal card', () => {
     await vi.waitFor(() => expect(calls(RPC_METHODS.MACHINES_PROCESSES_START_AGAIN)).toHaveLength(1));
     expect(calls(RPC_METHODS.MACHINES_PROCESSES_START_AGAIN)[0]!.payload).toMatchObject({ machineId: MACHINE, ref: 'cHJvYzox' });
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('resourceProposal.startedAgain'));
+  });
+
+  it('reviews a changed service before Start again from the approval receipt', async () => {
+    const ref = 'cHJvYzox';
+    const targetId = 'managed:website';
+    const target = { id: targetId, machineId: MACHINE, title: 'Website', source: 'managed_service',
+      sourceClass: { kind: 'managed_service', managedServiceId: 'website' }, confidence: 'medium', state: 'available', actions: ['start'] };
+    const reviewedEffectDigest = 'd'.repeat(64);
+    const result = { protocolVersion: 1, machineId: MACHINE, targetId,
+      snapshot: { v: 1, machineId: MACHINE, updatedAt: 1000, targets: [target] } };
+    const stopArgs = { machineId: MACHINE, targets: [{ ref, expect: { level: 'proven', owner: { kind: 'service', serviceId: 'website' } } }] };
+    const base = proposal();
+    const request = ApprovalRequestV2Schema.parse({ ...base, actionId: 'machines.processes.stop', actionArgs: stopArgs,
+      executionOriginV1: { ...base.executionOriginV1, actionId: 'machines.processes.stop' },
+      status: 'executed', updatedAtMs: 3,
+      decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user', narrowedInput: stopArgs },
+      execution: { executedAtMs: 3, ok: true, result: { status: 'ended', outcomes: [{ ref, outcome: 'ended' }] } },
+    });
+    const boundary = daemonRpc.getMockImplementation()!;
+    daemonRpc.mockImplementation(async call => {
+      if (call.method === RPC_METHODS.MACHINES_PROCESSES_START_AGAIN) {
+        return { status: 'refused', reasonCode: 'project_service_effect_changed', serviceStart: {
+          request: { machineId: MACHINE, targetId },
+          response: { ...result, status: 'denied', reasonCode: 'project_service_effect_changed',
+            reviewedEffect: { v: 1, purpose: 'service' }, reviewedEffectDigest },
+        } };
+      }
+      if (call.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_START) return { ...result, status: 'succeeded' };
+      return boundary(call);
+    });
+    const screen = await render(request);
+    await waitForHomeGovernance(() => expect(screen.findByTestId(`resource-proposal-start-again-${ref}`)).toBeTruthy());
+    await act(async () => { screen.pressByTestId(`resource-proposal-start-again-${ref}`); });
+    await waitForHomeGovernance(() => expect(calls(RPC_METHODS.MACHINES_PROCESSES_START_AGAIN)).toHaveLength(1));
+    const approve = 'resource-proposal-start-again-effect-review-approve';
+    await waitForHomeGovernance(() => expect(screen.findByTestId(approve)).toBeTruthy());
+    expect(calls(RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_START)).toHaveLength(0);
+    await screen.pressByTestIdAsync(approve);
+    await waitForHomeGovernance(() => expect(calls(RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_START)).toMatchObject([
+      { payload: { targetId, expectedEffectDigest: reviewedEffectDigest } },
+    ]));
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('resourceProposal.startedAgain'));
   });
 
   it('settles Start again when device credential acquisition fails after sign-out without marking the process started', async () => {

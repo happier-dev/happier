@@ -82,10 +82,6 @@ export function ProcessesOwnerPage(
   const answer = processes.answer?.state === 'live' ? processes.answer : null;
   const titles = useProcessOwnerTitles(answer?.owners, serverId);
   const binding = processes.accountBinding;
-  const isCurrent = React.useCallback(
-    () => Boolean(binding?.isCurrent()),
-    [binding],
-  );
   const back = React.useCallback(() => {
     setParams(
       params.page === 'process' && params.owner
@@ -101,8 +97,7 @@ export function ProcessesOwnerPage(
     machineName,
     answer,
     titles,
-    expectedAccountId: binding?.accountId ?? null,
-    isCurrent,
+    binding,
     unavailableReason: online === null ? t('common.unknown') : online
       ? null
       : t('machineProcesses.states.offlineTitle', { machine: machineName }),

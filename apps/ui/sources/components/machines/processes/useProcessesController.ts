@@ -10,6 +10,9 @@ import {
   type MachineProcessTargetV1,
 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 
+import { useLocalServiceEffectReview } from '@/components/sessions/localServices/LocalServiceEffectReviewCard';
+import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
@@ -67,6 +70,7 @@ export type ProcessesController = Readonly<{
   /** Memory the meter already shows as given back, until the next sample measures it. */
   pendingFreedBytes: number;
   meterNote: ProcessesMeterNote | null;
+  startAgainReview: React.ReactElement | null;
   previewStop(bytes: number | null): void;
   stop(item: ProcessesOwnerItem, confirmation?: MachineProcessesActionScope['confirmation']): void;
   killProcess(
@@ -92,8 +96,7 @@ type ControllerInput = Readonly<{
   machineName: string;
   answer: MachineProcessesAnswerV1 | null;
   titles: ReadonlyMap<string, string>;
-  expectedAccountId: string | null;
-  isCurrent: () => boolean;
+  binding: ServerCredentialAccountScopeBinding | null | undefined;
   unavailableReason: string | null;
   /** Move keyboard focus to the row after the one that left (never to the page body). */
   focusAfter(key: string): void;
@@ -150,6 +153,12 @@ export function useProcessesController(
   const [meterNote, setMeterNote] = React.useState<ProcessesMeterNote | null>(
     null,
   );
+  const { request: reviewEffect, card: startAgainReview } = useLocalServiceEffectReview({
+    serverId: input.serverId,
+    machineId: input.machineId,
+    testID: 'machine-processes-start-again',
+    scopeKey: JSON.stringify([input.serverId, input.machineId, input.binding?.revision]),
+  });
   const latest = React.useRef(input);
   latest.current = input;
 
@@ -169,12 +178,12 @@ export function useProcessesController(
   }, [capturedAt]);
 
   const captureTarget = React.useCallback(() => {
-    const { machineId, serverId, expectedAccountId } = latest.current;
-    if (!expectedAccountId) return null;
-    const actionScope = { serverId, expectedAccountId };
-    const isCurrent = () => latest.current.isCurrent() && latest.current.machineId === machineId
-      && latest.current.serverId === serverId && latest.current.expectedAccountId === expectedAccountId;
-    return { machineId, actionScope, isCurrent };
+    const { machineId, serverId, binding } = latest.current;
+    if (!binding) return null;
+    const actionScope = { serverId, expectedAccountId: binding.accountId };
+    const isCurrent = () => binding.isCurrent() && latest.current.machineId === machineId
+      && latest.current.serverId === serverId;
+    return { machineId, actionScope, isCurrent, binding };
   }, []);
 
   const add = (set: ReadonlySet<string>, key: string) => new Set([...set, key]);
@@ -225,17 +234,16 @@ export function useProcessesController(
     (ref: string, name: string) => {
       const captured = captureTarget();
       if (!captured) return;
-      const { machineId, actionScope, isCurrent } = captured;
+      const { machineId, actionScope, isCurrent, binding } = captured;
       setMeterNote(null);
       fireAndForget(
         (async () => {
-          const outcome = await executeMachineProcessesStartAgainV1(
-            { machineId, ref },
-            actionScope,
-            {
-              runtimeActionExecute: createFrontDoorRuntimeActionExecutor(),
-              isCurrent,
-            },
+          const outcome = await withActionAccountRequestSignal({ accountLifetime: binding }, undefined, signal =>
+            executeMachineProcessesStartAgainV1(
+              { machineId, ref },
+              { ...actionScope, signal },
+              { runtimeActionExecute: createFrontDoorRuntimeActionExecutor(), isCurrent, reviewEffect },
+            ),
           );
           if (!isCurrent()) return;
           const result = readActionResult(outcome.processAction, (value) =>
@@ -261,7 +269,7 @@ export function useProcessesController(
         { tag: 'MachineProcesses.startAgain' },
       );
     },
-    [captureTarget],
+    [captureTarget, reviewEffect],
   );
 
   const runStop = React.useCallback(
@@ -763,6 +771,7 @@ export function useProcessesController(
       notes,
       pendingFreedBytes,
       meterNote,
+      startAgainReview,
       previewStop,
       stop,
       killProcess,
@@ -782,6 +791,7 @@ export function useProcessesController(
       killTree,
       leaving,
       meterNote,
+      startAgainReview,
       notes,
       openSession,
       pendingFreedBytes,

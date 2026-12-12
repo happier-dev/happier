@@ -16,6 +16,7 @@ import {
   createHomeGovernanceHarness,
   createAccountTokenForTests,
   installHomeGovernanceBoundaries,
+  waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishMachineActivityForTest, publishMachineInventoryForTest as publishTruthMachineInventory } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -1113,6 +1114,46 @@ describe('MachineProcessesTab', () => {
     await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({
       key: 'machine-processes:start-again:website', severity: 'error',
     }));
+  });
+
+  it('reviews a changed service before Start again from Processes', async () => {
+    await import('@/sync/ops/actions/defaultActionExecutor');
+    const answer = createProcessesAnswer();
+    answer.owners = answer.owners.map(owner => owner.owner.kind === 'service' ? { ...owner, canStartAgain: true } : owner);
+    const targetId = 'managed:website';
+    const target = { id: targetId, machineId: 'machine', title: 'Website', source: 'managed_service',
+      sourceClass: { kind: 'managed_service', managedServiceId: 'website' }, confidence: 'medium', state: 'available', actions: ['start'] };
+    const reviewedEffectDigest = 'd'.repeat(64);
+    const launches: Rpc[] = [];
+    const result = { protocolVersion: 1, machineId: 'machine', targetId,
+      snapshot: { v: 1, machineId: 'machine', updatedAt: 1000, targets: [target] } };
+    const { screen, serverId } = await mount({ answer, reply: rpc => {
+      if (rpc.method === RPC_METHODS.MACHINES_PROCESSES_STOP) {
+        return { status: 'ended', outcomes: [{ ref: 'website', outcome: 'ended' }] };
+      }
+      if (rpc.method === RPC_METHODS.MACHINES_PROCESSES_START_AGAIN) {
+        return { status: 'refused', reasonCode: 'project_service_effect_changed', serviceStart: {
+          request: { machineId: 'machine', targetId },
+          response: { ...result, status: 'denied', reasonCode: 'project_service_effect_changed',
+            reviewedEffect: { v: 1, purpose: 'service' }, reviewedEffectDigest },
+        } };
+      }
+      if (rpc.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_START) {
+        launches.push(rpc);
+        return { ...result, status: 'succeeded' };
+      }
+      return undefined;
+    } });
+    await act(async () => { await publishTruthMachineInventory({ serverId, accountId: 'owner' }, [machine()]); });
+    await act(async () => { chooseMenuItem(screen, 'o:service:website', 'stop'); });
+    await waitForHomeGovernance(() => expect(screen.findByTestId('machine-processes-start-again')).not.toBeNull());
+    await act(async () => { screen.pressByTestId('machine-processes-start-again'); });
+    await waitForHomeGovernance(() => expect(transport.rpc.mock.calls.some(([rpc]) => rpc.method === RPC_METHODS.MACHINES_PROCESSES_START_AGAIN)).toBe(true));
+    const approve = 'machine-processes-start-again-effect-review-approve';
+    await waitForHomeGovernance(() => expect(screen.findByTestId(approve)).not.toBeNull());
+    expect(launches).toHaveLength(0);
+    await act(async () => { screen.pressByTestId(approve); });
+    await waitForHomeGovernance(() => expect(launches).toMatchObject([{ payload: { targetId, expectedEffectDigest: reviewedEffectDigest } }]));
   });
 
   it('never shows another app’s command line, only its name, in All processes', async () => {

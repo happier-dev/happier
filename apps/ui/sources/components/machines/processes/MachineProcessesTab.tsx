@@ -337,18 +337,13 @@ function MachineProcessesTree(
     if (next) setFocusRequest({ key: next.key });
   }, []);
   const binding = processes.accountBinding;
-  const isCurrent = React.useCallback(
-    () => Boolean(binding?.isCurrent()),
-    [binding],
-  );
   const controller = useProcessesController({
     serverId,
     machineId,
     machineName,
     answer,
     titles,
-    expectedAccountId: binding?.accountId ?? null,
-    isCurrent,
+    binding,
     unavailableReason,
     focusAfter,
   });
@@ -937,6 +932,9 @@ function MachineProcessesTree(
         </ItemGroup>
       ) : null}
       {allOff || (nothingRunning && !vitalsNeedYou) ? null : tiles}
+      {controller.startAgainReview ? (
+        <ItemGroup header="none" surface="none">{controller.startAgainReview}</ItemGroup>
+      ) : null}
       <MachineGuardLine serverId={serverId} machineId={machineId} onOpenGuard={openGuard} />
       {answer?.othersWork && answer.othersWork.count > 0 ? (
         <ItemGroup header="none" surface="none">

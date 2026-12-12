@@ -755,6 +755,7 @@ export const ResourceProposalBody = React.memo(function ResourceProposalBody(
       {display.kind === 'stopped' ? (
         <StoppedSummary controller={controller} />
       ) : null}
+      {controller.startAgainReview}
       {display.kind === 'trashed' && display.receipt ? (
         <View accessibilityLiveRegion="polite">
           {display.receipt.kind === 'checking' ? (
