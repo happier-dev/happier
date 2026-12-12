@@ -1867,6 +1867,10 @@ export default {
           'By default it steers: the agent reads it right away and keeps working. You can switch to Queue, which holds the message in Pending until the turn ends, or Interrupt, which stops the turn and sends. Change the default under Settings → Session → Composer and sending, or long-press Send for one message.',
         ],
         [
+          'Can I answer an earlier message with a reaction?',
+          'In 0.3 development, when your Home enables Session reactions, add a reaction to an earlier message. If you can send to the session, the agent receives your emoji and a quote from the message after its current turn. With view-only access, the reaction stays on the transcript.',
+        ],
+        [
           'Can I change queued messages before they run?',
           'Yes. Drag to reorder or use Move up and Move down, edit or remove a message, or send it now. In a shared session, anyone with edit access sees and manages the same queue.',
         ],
