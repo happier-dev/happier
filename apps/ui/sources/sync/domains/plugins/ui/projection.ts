@@ -853,10 +853,10 @@ function resolveOpenableContentViewer(
         ...entry,
         identity: Object.freeze({ ...identity.data }),
         viewer: Object.freeze({
+            ...viewer.data,
             contentClasses: Object.freeze([...viewer.data.contentClasses]),
             ...(viewer.data.mimeTypes === undefined ? {} : { mimeTypes: Object.freeze([...viewer.data.mimeTypes]) }),
             ...(viewer.data.extensions === undefined ? {} : { extensions: Object.freeze([...viewer.data.extensions]) }),
-            ...(viewer.data.defaultForExtensions ? { defaultForExtensions: viewer.data.defaultForExtensions } : {}),
         }),
         destination: Object.freeze({ ...destination.data }),
     }) as PluginUiOpenableContentViewerProjection;

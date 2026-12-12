@@ -1,5 +1,6 @@
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { PluginMachineExecutionOriginV1Schema } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
+import { matchOpenableContentViewerV1 } from '@happier-dev/protocol/plugins/openableContentViewerV1';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -785,22 +786,30 @@ describe('plugin UI projection normalization', () => {
                 contentClasses: ['text'],
                 mimeTypes: ['text/markdown'],
                 extensions: ['.md'],
+                relativePathPattern: 'docs/*/README.md',
             },
             destination: { pluginId: 'acme.preview', localId: 'preview-pane' },
             },
         );
 
         const model = normalizePluginUiProjection(projection);
+        const projectedViewer = model.openableContentViewersById['openableContentViewer:acme.preview:markdown']!;
 
-        expect(model.openableContentViewersById['openableContentViewer:acme.preview:markdown']).toMatchObject({
+        expect(projectedViewer).toMatchObject({
             identity: { pluginId: 'acme.preview', localId: 'markdown' },
             viewer: {
                 contentClasses: ['text'],
                 mimeTypes: ['text/markdown'],
                 extensions: ['.md'],
+                relativePathPattern: 'docs/*/README.md',
             },
             destination: { pluginId: 'acme.preview', localId: 'preview-pane' },
         });
+        const selector = { id: projectedViewer.descriptorId, destination: projectedViewer.destination.localId, ...projectedViewer.viewer };
+        const file = { contentClass: 'text', mimeType: 'text/markdown', extension: '.md' } as const;
+        expect(matchOpenableContentViewerV1(selector, { ...file, relativePath: 'docs/guide/README.md' }))
+            .toMatchObject({ selector: 'relativePath' });
+        expect(matchOpenableContentViewerV1(selector, { ...file, relativePath: 'notes/guide/README.md' })).toBeNull();
         expect(model.unknownEntriesById['openableContentViewer:acme.preview:markdown']).toBeUndefined();
     });
 
