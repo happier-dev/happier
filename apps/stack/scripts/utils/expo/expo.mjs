@@ -3,7 +3,7 @@ import { SOURCE_UI_STATUS_PATH } from './source_ui_status.cjs';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
 import { isPidAlive } from '../proc/pids.mjs';
@@ -186,6 +186,24 @@ export function getExpoStatePaths({ baseDir, kind, projectDir, stateFileName = '
     expoHomeDir: join(stateDir, 'expo-home'),
     tmpDir: join(stateDir, 'tmp'),
   };
+}
+
+export function getExpoDevPluginUiInventoryPath(stateDir) {
+  return join(stateDir, 'plugin-ui', 'inventory.js');
+}
+
+/** A copied Expo environment must not grant a sibling checkout publication
+ * into this project's managed inventory. The existing state directory key
+ * binds the output to the project even before Expo writes PID state. */
+export function assertExpoDevPluginUiInventoryProject(inventoryPath, projectDir) {
+  const stateDir = dirname(dirname(inventoryPath));
+  const kindDir = dirname(stateDir);
+  const kind = basename(kindDir);
+  if (kind !== 'expo-dev' || inventoryPath !== getExpoDevPluginUiInventoryPath(stateDir)) return;
+  const expected = getExpoStatePaths({ baseDir: dirname(kindDir), kind, projectDir: resolve(projectDir) });
+  if (stateDir === expected.stateDir) return;
+  throw Object.assign(new Error(`Source Plugin UI inventory ${inventoryPath} belongs to a different Expo project than ${projectDir}`),
+    { code: 'plugin_ui_inventory_project_mismatch' });
 }
 
 export function resolveExpoTmpDir({ env = process.env, defaultTmpDir, kind, projectDir } = {}) {

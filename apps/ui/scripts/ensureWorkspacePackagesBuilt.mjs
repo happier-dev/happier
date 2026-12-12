@@ -12,6 +12,7 @@ import {
 } from '../../stack/scripts/utils/proc/pm.mjs';
 import { waitForDependencyRefresh } from '../../stack/scripts/utils/proc/dependency_refresh.mjs';
 import { withJsonOwnerFileLock } from '../../stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
+import { assertExpoDevPluginUiInventoryProject } from '../../stack/scripts/utils/expo/expo.mjs';
 import { PLUGIN_UI_PUBLISHED_LINE } from '../../stack/scripts/utils/dev/expo_dev_supervision.mjs';
 import { fileDigestMetadataIdentity } from '../../stack/scripts/utils/fs/cached_file_digest.mjs';
 import { verifyUiPatchedDependencies } from '../tools/postinstall/verifyReactNativeEnrichedMarkdownWebStreamingPatch.mjs';
@@ -131,15 +132,23 @@ export async function reapPublishedPluginUiArtifactStore({ inventoryPath, dryRun
   }));
 }
 
+function readRequestedPluginUiInventoryPath(uiPackageDir, env) {
+  const requested = String(env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY ?? '').trim();
+  if (!requested) return '';
+  if (!isAbsolute(requested)) {
+    throw new Error('HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY must be an absolute path');
+  }
+  const inventoryPath = resolve(requested);
+  assertExpoDevPluginUiInventoryProject(inventoryPath, uiPackageDir);
+  return inventoryPath;
+}
+
 export async function prepareUiSourcePluginInventory({ uiPackageDir = uiDir, env = process.env, signal, metroServer, metroConfig, preparePlugins = true } = {}) {
+  const requestedInventory = readRequestedPluginUiInventoryPath(uiPackageDir, env);
   const repoRoot = resolve(uiPackageDir, '../..');
   // The compiler import itself reads installed modules, before its subprocess
   // can apply dependency admission. Wait at this owning entry point first.
   await waitForDependencyRefresh({ installDir: repoRoot, env, signal });
-  const requestedInventory = String(env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY ?? '').trim();
-  if (requestedInventory && !isAbsolute(requestedInventory)) {
-    throw new Error('HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY must be an absolute path');
-  }
   const parent = requestedInventory ? dirname(requestedInventory) : resolve(uiPackageDir, '.expo/hstack/plugin-ui-inputs');
   await mkdir(parent, { recursive: true });
   const outputPath = requestedInventory || resolve(parent, 'inventory.js');
@@ -337,7 +346,7 @@ export function resolveUiWorkspaceStartupOutputs({
   env = process.env,
 } = {}) {
   const repoRoot = resolve(uiPackageDir, '../..');
-  const inventoryPath = env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY || resolveBundledPluginUiArtifactsOutputPath(repoRoot);
+  const inventoryPath = readRequestedPluginUiInventoryPath(uiPackageDir, env) || resolveBundledPluginUiArtifactsOutputPath(repoRoot);
   const recordPath = resolveSourceUiAssetsRecordPath(inventoryPath);
   const prepared = readSourceUiAssetsRecord(recordPath);
   return [...(resolveBundledPluginUiArtifactsInputPaths(inventoryPath) ?? []), recordPath,
@@ -458,7 +467,7 @@ export async function ensureUiWorkspacePackagesBuilt({
       pluginFailures: [...inheritedFailures, ...newlyFailedUiPlugins],
     });
   }
-  const inventoryPath = env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY || resolveBundledPluginUiArtifactsOutputPath(repoRoot);
+  const inventoryPath = readRequestedPluginUiInventoryPath(uiPackageDir, env) || resolveBundledPluginUiArtifactsOutputPath(repoRoot);
   await prepareSourceUiAssets({ uiPackageDir, outputDir: resolve(uiPackageDir, '.expo/hstack/source-assets'),
     recordPath: resolveSourceUiAssetsRecordPath(inventoryPath) });
   return result;

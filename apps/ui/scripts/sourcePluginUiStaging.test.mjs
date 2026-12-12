@@ -1,11 +1,12 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import fs, { existsSync } from 'node:fs';
-import { mkdir, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, utimes, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createTempFixture } from '../../stack/scripts/testkit/core/temp_fixture.mjs';
+import { getExpoStatePaths } from '../../stack/scripts/utils/expo/expo.mjs';
 import { prepareUiSourcePluginInventory } from './ensureWorkspacePackagesBuilt.mjs';
 
 test('source UI preparation reaps interrupted compiler stages while retaining live owners and recent scratch',
@@ -55,3 +56,32 @@ test('source UI preparation reaps interrupted compiler stages while retaining li
     for (const name of names.slice(2)) assert.equal(existsSync(join(parent, name)), true, name);
     assert.equal(graphStoreReads, 0, 'scratch preparation does not inventory already published plugin graphs');
   });
+
+test('a checkout cannot publish to another checkout’s managed Expo inventory', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-ui-inventory-checkout-' });
+  const uiPackageDir = fixture.path('committed/apps/ui');
+  const foreignUiPackageDir = fixture.path('shared/apps/ui');
+  const { stateDir } = getExpoStatePaths({ baseDir: fixture.path('stack'), kind: 'expo-dev', projectDir: uiPackageDir });
+  const inventoryPath = join(stateDir, 'plugin-ui/inventory.js');
+  const sourceAssetsPath = join(stateDir, 'plugin-ui/source-assets.json');
+  await mkdir(join(stateDir, 'plugin-ui'), { recursive: true });
+  await mkdir(uiPackageDir, { recursive: true });
+  await mkdir(foreignUiPackageDir, { recursive: true });
+  await writeFile(inventoryPath, 'export const BUNDLED_PLUGIN_UI_APP_ARTIFACTS = [];\n');
+  const sourceAssets = JSON.stringify({ assetPaths: [join(uiPackageDir, '.expo/hstack/locales', `${'a'.repeat(64)}.locale.bundle`)] });
+  await writeFile(sourceAssetsPath, sourceAssets);
+  const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.path('home'), HAPPIER_STACK_DISABLE_REFRESH_DEPS: '1',
+    HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: inventoryPath };
+  const stop = new Error('stop before compiler');
+  const prepare = uiPackageDir => {
+    const cancellation = new AbortController();
+    const metroServer = { getBundler: () => ({ getBundler: () => ({
+      getDependencyGraph: async () => { cancellation.abort(stop); },
+    }) }) };
+    return prepareUiSourcePluginInventory({ uiPackageDir, metroServer, signal: cancellation.signal, env });
+  };
+
+  await assert.rejects(prepare(uiPackageDir), error => error === stop);
+  await assert.rejects(prepare(foreignUiPackageDir), { code: 'plugin_ui_inventory_project_mismatch' });
+  assert.equal(await readFile(sourceAssetsPath, 'utf8'), sourceAssets);
+});
