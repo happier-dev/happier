@@ -6,7 +6,7 @@ import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { readWorkflowValuePathV1, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { readWorkflowValuePathV1, type WorkflowAuthoredProducerRef, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { SessionAuthoringFieldSelectTrigger } from '@/components/sessions/authoring/controls/SessionAuthoringFieldSelectTrigger';
@@ -76,9 +76,10 @@ function readInputValue(params: Readonly<{
     case 'result': {
       const producerPath = resolveWorkflowProducerOccurrencePath(
         draft,
-        reference.producer.blockId,
+        reference.producer,
         consumerOccurrencePath,
       );
+      if (producerPath === null) return undefined;
       const pin = findWorkflowPinnedOutput(pins, producerPath);
       const base = pin !== null ? pin.output : producerOutputs.get(JSON.stringify(producerPath));
       if (base === undefined) return undefined;
@@ -183,8 +184,9 @@ export function WorkflowStepIoInputPane(
   const producerPaths = React.useMemo(() => {
     const seen = new Set<string>();
     const paths: WorkflowInvocationPathV1[] = [];
-    const addProducer = (producerBlockId: string) => {
-      const path = resolveWorkflowProducerOccurrencePath(draft, producerBlockId, consumerOccurrencePath);
+    const addProducer = (producer: WorkflowAuthoredProducerRef) => {
+      const path = resolveWorkflowProducerOccurrencePath(draft, producer, consumerOccurrencePath);
+      if (path === null) return;
       const key = JSON.stringify(path);
       if (seen.has(key)) return;
       seen.add(key);
@@ -192,14 +194,14 @@ export function WorkflowStepIoInputPane(
     };
     for (const option of options) {
       if (option.reference.kind === 'result') {
-        addProducer(option.reference.producer.blockId);
+        addProducer(option.reference.producer);
       }
     }
     for (const entry of consumerOccurrencePath.scope) {
       if (entry.kind !== 'iteration') continue;
       const loop = findWorkflowBlock(draft, entry.blockId);
       if (loop?.kind === 'loop' && loop.repetition.kind === 'items' && loop.repetition.items.kind === 'result') {
-        addProducer(loop.repetition.items.producer.blockId);
+        addProducer(loop.repetition.items.producer);
       }
     }
     return paths;

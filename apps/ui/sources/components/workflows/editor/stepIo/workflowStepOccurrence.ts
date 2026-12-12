@@ -7,6 +7,7 @@ import {
   createWorkflowAuthoredOccurrenceLocatorV1,
 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowAuthoredProducerRef } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowPinnedOutput } from '@/sync/domains/workflows/workflowPinnedOutputs';
@@ -77,24 +78,27 @@ export function resolveWorkflowStepOccurrencePath(
 
 /**
  * Resolve a producer's occurrence path in the context of the currently inspected consumer occurrence.
- * Any enclosing loop or parallel scope shared with the consumer inherits the consumer's exact iteration/branch.
+ * A previous-iteration reference in the first item has no occurrence to open.
  */
 export function resolveWorkflowProducerOccurrencePath(
   draft: WorkflowEditorDraft,
-  producerBlockId: string,
+  producer: WorkflowAuthoredProducerRef,
   consumerOccurrencePath: WorkflowInvocationPathV1,
-): WorkflowInvocationPathV1 {
-  const fallback = resolveWorkflowStepOccurrencePath(draft, producerBlockId);
-  if (fallback.scope.length === 0 || consumerOccurrencePath.scope.length === 0) {
-    return fallback;
-  }
-  const scope = fallback.scope.map((entry) => {
-    const match = consumerOccurrencePath.scope.find(
-      (candidate) => candidate.kind === entry.kind && candidate.blockId === entry.blockId,
+): WorkflowInvocationPathV1 | null {
+  const fallback = resolveWorkflowStepOccurrencePath(draft, producer.blockId);
+  const scope = fallback.scope.map((entry) => consumerOccurrencePath.scope.find(
+    (candidate) => candidate.kind === entry.kind && candidate.blockId === entry.blockId,
+  ) ?? entry);
+  if (producer.scope.kind === 'previous_iteration') {
+    const { loopBlockId } = producer.scope;
+    const consumerIteration = consumerOccurrencePath.scope.find(
+      (entry) => entry.kind === 'iteration' && entry.blockId === loopBlockId,
     );
-    return match ?? entry;
-  });
-  return { blockId: producerBlockId, scope };
+    const index = scope.findIndex((entry) => entry.kind === 'iteration' && entry.blockId === loopBlockId);
+    if (consumerIteration?.kind !== 'iteration' || consumerIteration.index === 0 || index < 0) return null;
+    scope[index] = { ...consumerIteration, index: consumerIteration.index - 1 };
+  }
+  return { blockId: producer.blockId, scope };
 }
 
 function draftAsStructuralDefinition(draft: WorkflowEditorDraft): WorkflowDefinitionV1 {

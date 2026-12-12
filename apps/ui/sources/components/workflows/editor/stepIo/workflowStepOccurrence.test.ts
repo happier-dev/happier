@@ -134,7 +134,7 @@ describe('resolveWorkflowStepOccurrencePath (D-R2)', () => {
     ]);
 
     expect(
-      resolveWorkflowProducerOccurrencePath(draft, 'producer', {
+      resolveWorkflowProducerOccurrencePath(draft, { blockId: 'producer', scope: { kind: 'current' } }, {
         blockId: 'consumer',
         scope: [{ kind: 'iteration', blockId: 'repeat', index: 1 }],
       }),
@@ -142,6 +142,21 @@ describe('resolveWorkflowStepOccurrencePath (D-R2)', () => {
       blockId: 'producer',
       scope: [{ kind: 'iteration', blockId: 'repeat', index: 1 }],
     });
+  });
+
+  it('uses the immediately preceding item for a previous-iteration result and has no such value on the first item', () => {
+    const { draft } = makeDraft([{
+      kind: 'loop', id: 'repeat', repetition: { kind: 'count', count: { kind: 'literal', value: 3 } },
+      body: [step('producer'), step('consumer')],
+    }]);
+    const producer = { blockId: 'producer', scope: { kind: 'previous_iteration', loopBlockId: 'repeat' } } as const;
+    const consumer = (index: number) => ({
+      blockId: 'consumer', scope: [{ kind: 'iteration' as const, blockId: 'repeat', index }],
+    });
+    expect(resolveWorkflowProducerOccurrencePath(draft, producer, consumer(2))).toEqual({
+      blockId: 'producer', scope: [{ kind: 'iteration', blockId: 'repeat', index: 1 }],
+    });
+    expect(resolveWorkflowProducerOccurrencePath(draft, producer, consumer(0))).toBeNull();
   });
 });
 
