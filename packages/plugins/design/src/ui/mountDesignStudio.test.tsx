@@ -461,12 +461,14 @@ const FRAME = 'pricing-page';
 const FILE = 'frames/pricing.html';
 const repoBasis = (hash: string) => ({ manifestHash: 'a'.repeat(64), files: { [FILE]: hash.repeat(64) } });
 
-function repoWork(text: string, frameRevision: number) {
+function repoWork(text: string, frameRevision: number, extraMarkup = '') {
   const work = createPricingWork();
   work.frames[FRAME] = {
     ...work.frames[FRAME]!,
     frameRevision,
-    layerTree: importDesignHtml(`<div data-node-id="headline">${text}</div>`),
+    layerTree: importDesignHtml(`<div data-node-id="headline">${text}</div>${extraMarkup}`, {
+      repo: { issue: () => {}, frameStyles: () => {} },
+    }),
   };
   return work;
 }
@@ -530,6 +532,14 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
       return head;
     }
     if (id === DESIGN_ACTION_IDS.previewPublish) return { ref: { serverId: 'home', artifactId: 'frozen-snapshot' } };
+    if (id === DESIGN_ACTION_IDS.restore) {
+      writes.push(value);
+      expect(value).toMatchObject({ ref: REPO, repoSaveBasis: head.repoSaveBasis });
+      const draft = DesignWorkV1Schema.parse((value as { draft: unknown }).draft);
+      expect(draft.assets).toEqual([]);
+      head = { ...repoOpen(draft, '9'), media: head.media };
+      return { work: head.work, repoSaveBasis: head.repoSaveBasis };
+    }
     if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
     writes.push(value);
     if (writes.length === 1) await first.promise;
@@ -606,6 +616,22 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
     { kind: 'workspace_source_control', workspaceId: REPO.workspaceId, machineId: REPO.machineId }, expect.anything(),
   );
   expect(writes).toHaveLength(3);
+
+  expect(button(studio.root, 'Undo').disabled).toBe(false);
+  await act(async () => button(studio.root, 'Undo').click());
+  expect(repoHeadline(studio.root).textContent).toBe('Edit four');
+  expect(writes).toHaveLength(3);
+  expect(reads).toBe(2);
+
+  await act(async () => button(studio.root, 'Redo').click());
+  expect(repoHeadline(studio.root).textContent).toBe('From another editor');
+  expect(writes).toHaveLength(3);
+
+  await act(async () => button(studio.root, 'Undo').click());
+  await setRepoHeadline(studio.root, 'Edit five');
+  expect(writes).toHaveLength(4);
+  expect(writes[3]).toMatchObject({ ref: REPO, repoSaveBasis: repoBasis('8') });
+  expect(repoHeadline(studio.root).textContent).toBe('Edit five');
 });
 
 it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retains the draft on an external file change', async () => {
@@ -617,7 +643,8 @@ it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retain
     // The test hosts share a process, so project Node Buffers into this realm at the transport boundary.
     return (await disk.readFiles(paths)).map(bytes => bytes && Uint8Array.from(bytes));
   } };
-  await copyDesignWorkToRepo(checkout, { ref: REPO, title: 'Checkout Work', work: repoWork('From Git', 58) });
+  await copyDesignWorkToRepo(checkout, { ref: REPO, title: 'Checkout Work',
+    work: repoWork('From Git', 58, '<span data-node-id="subtitle">In the checkout</span>') });
   const manifestPath = join(directory, REPO.path);
   const manifestBytes = await readFile(manifestPath);
   const manifest = decodeDesignRepoManifest(manifestBytes).value;
@@ -658,7 +685,9 @@ it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retain
   await act(async () => { await expect(pending, 'Second edit').resolves.toMatchObject({ frameRevision: expect.any(Number) }); });
   expect(await readFile(framePath, 'utf8')).toContain('Second edit');
   expect(await readFile(manifestPath)).toEqual(manifestBytes);
-  const external = (await readFile(framePath, 'utf8')).replace('Second edit', 'External edit');
+  const external = (await readFile(framePath, 'utf8'))
+    .replace('Second edit', 'External edit')
+    .replace('In the checkout', 'Kept from the checkout');
   await writeFile(framePath, external);
   await setRepoHeadline(studio.root, 'Unsaved draft');
   await act(async () => { await expect(pending).rejects.toMatchObject({ code: 'version_mismatch' }); });
@@ -673,6 +702,16 @@ it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retain
     await expect(result).resolves.toMatchObject({ title: 'Checkout Work' });
   });
   expect(repoHeadline(studio.root).textContent).toBe('External edit');
+  const afterRefresh = pending;
+  await act(async () => button(studio.root, 'Undo').click());
+  expect(repoHeadline(studio.root).textContent).toBe('Unsaved draft');
+  expect(pending).toBe(afterRefresh);
+  expect(await readFile(framePath, 'utf8')).toBe(external);
+  await act(async () => button(studio.root, 'Save draft').click());
+  await act(async () => { await expect(pending).resolves.toMatchObject({ repoSaveBasis: expect.anything() }); });
+  const restored = external.replace('External edit', 'Unsaved draft');
+  expect(await readFile(framePath, 'utf8')).toBe(restored);
+  expect(await readFile(manifestPath)).toEqual(manifestBytes);
 
   const image = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
   await mkdir(join(directory, 'icons'));
@@ -701,7 +740,7 @@ it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retain
   expect(asset?.mime).toBe('image/png');
   await writeFile(join(directory, 'icons/mark.png'), Uint8Array.of(...image, 1));
   expect(new Uint8Array(await readFile(join(dirname(manifestPath), asset!.file)))).toEqual(image);
-  expect(await readFile(framePath, 'utf8')).toBe(external);
+  expect(await readFile(framePath, 'utf8')).toBe(restored);
   await setRepoHeadline(studio.root, 'Edit after import');
   await act(async () => { await expect(pending).resolves.toMatchObject({ frameRevision: expect.any(Number) }); });
   expect(await readFile(framePath, 'utf8')).toContain('Edit after import');

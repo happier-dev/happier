@@ -13,11 +13,11 @@ export function designHistorySteps(entry: DesignLayerHistoryEntry): readonly Des
   return entry.group && entry.group.length > 0 ? entry.group : [entry];
 }
 
-export function createDesignLayerHistory() {
-  const stacks: Record<DesignHistoryDirection, DesignLayerHistoryEntry[]> = { undo: [], redo: [] };
+export function createDesignLayerHistory<Entry = DesignLayerHistoryEntry>() {
+  const stacks: Record<DesignHistoryDirection, Entry[]> = { undo: [], redo: [] };
   return {
     peek: (direction: DesignHistoryDirection) => stacks[direction].at(-1),
-    record(entry: DesignLayerHistoryEntry, replay?: Readonly<{ direction: DesignHistoryDirection; entry: DesignLayerHistoryEntry }>) {
+    record(entry: Entry, replay?: Readonly<{ direction: DesignHistoryDirection; entry: Entry }>) {
       if (replay) {
         stacks[replay.direction] = stacks[replay.direction].filter(found => found !== replay.entry);
         stacks[replay.direction === 'undo' ? 'redo' : 'undo'].push(entry);
@@ -26,7 +26,7 @@ export function createDesignLayerHistory() {
         stacks.redo = [];
       }
     },
-    invalidate(predicate: (entry: DesignLayerHistoryEntry) => boolean) {
+    invalidate(predicate: (entry: Entry) => boolean) {
       stacks.undo = stacks.undo.filter(entry => !predicate(entry));
       stacks.redo = stacks.redo.filter(entry => !predicate(entry));
     },

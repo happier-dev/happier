@@ -98,7 +98,7 @@ import { DesignMixDraftObserver } from './editor/designEditorParts.js';
 import { designMixApplyInput, type DesignMixPart } from './editor/designNavigation.js';
 import { prepareDesignRepoDraftCopy } from '../artifacts/designWorkCreation.js';
 import { createHostedDesignWork } from './designArtifactWrites.js';
-import { CopyToRepoForm, readRepoDesignEditor, RepoDesignEditorNotice, type CopyRepoCheckout, type DesignRepoEditorOpened } from './repoDesignEditor.js';
+import { CopyToRepoForm, mergeCheckoutDraft, readRepoDesignEditor, RepoDesignEditorNotice, type CopyRepoCheckout, type DesignRepoEditorOpened } from './repoDesignEditor.js';
 import { designHandoffOutcome, errorMessage } from './designMessages.js';
 import {
   designFormatRows, designMarkupHandoff, designPanelEngines, designPanelEnginesRequest, designPanelFrames, designPanelStartInput,
@@ -283,7 +283,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let writes = 0;
   let bgRemovalState: Readonly<{ frameId: string; nodeId: string; busy: boolean; progressLabel?: string | null; error?: string | null }> | null = null;
   let bgRemovalAbort: AbortController | null = null;
-  const layerHistory = createDesignLayerHistory();
+  type CheckoutRefresh = Readonly<{ checkoutRefresh: { work: DesignWorkV1; media: typeof media; previous: DesignWorkV1 } }>;
+  type EditorHistoryEntry = DesignLayerHistoryEntry | CheckoutRefresh;
+  const layerHistory = createDesignLayerHistory<EditorHistoryEntry>();
+  const restoredCheckoutDraft = () => {
+    const next = layerHistory.peek('redo');
+    return repo && next && 'checkoutRefresh' in next ? next : undefined;
+  };
   const canWrite = () => !repo || !repo.failure && !repo.refreshing;
   const editable = () => canEdit && !input.readOnly && !input.frozenPreview && !repo?.refreshing;
   const presence = createDesignPresenceStore();
@@ -922,11 +928,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     try {
       await pending;
       if (!root || input.signal.aborted) return;
-      const result = repo.failure && input.binary
+      const draft = Boolean(repo.failure || restoredCheckoutDraft());
+      const result = draft && input.binary
         ? await createHostedDesignWork(input.binary, input.executeAction,
             prepareDesignRepoDraftCopy({ title, draft: work, repoTokenModes, media }), input.signal)
         : await input.executeAction(DESIGN_ACTION_IDS.copyToAccount, {
-            ref: repo.ref, ...(repo.failure ? {
+            ref: repo.ref, ...(draft ? {
               title, draft: work as unknown as JsonValue,
               ...(repoTokenModes ? { repoTokenModes: repoTokenModes as unknown as JsonValue } : {}),
               ...(media ? { media: encodeDesignRepoActionMedia({ assets: media.assets.values(), fontFaces: media.fontFaces }) } : {}),
@@ -1717,7 +1724,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
                     state: bgRemovalState,
                     onStart: (frameId: string, nodeId: string) => { void removeBackground(frameId, nodeId); },
                     onCancel: () => { bgRemovalAbort?.abort(); },
-                    ...(undoEntry?.cutoutNodeId ? { restore: {
+                    ...(undoEntry && 'frameId' in undoEntry && undoEntry.cutoutNodeId ? { restore: {
                       frameId: undoEntry.frameId, nodeId: undoEntry.cutoutNodeId, run: () => { void replay('undo', undoEntry); },
                     } } : {}),
                   },
@@ -1762,7 +1769,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     committed = undefined;
     function accept(snapshot: DesignWorkV1) {
       const confirmed = accepted && snapshot.frames[accepted.frameId]?.frameRevision === accepted.frameRevision;
-      layerHistory.invalidate(entry => designHistoryOverlaps(entry, previous, snapshot, confirmed ? accepted.frameId : undefined));
+      layerHistory.invalidate(entry => 'checkoutRefresh' in entry || designHistoryOverlaps(entry, previous, snapshot, confirmed ? accepted.frameId : undefined));
       committed = snapshot;
     }
     if (!root || input.signal.aborted) return;
@@ -1810,10 +1817,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!root || input.signal.aborted || (!recovering && repo.failure)) return;
       const current = await readRepoDesignEditor(input.executeAction, repo.ref, input.signal);
       if (!root || input.signal.aborted) return;
+      const previous = restoredCheckoutDraft()?.checkoutRefresh.previous ?? committed;
+      const draft = previous && (recovering || restoredCheckoutDraft()) && work !== committed ? { work, media, previous } : undefined;
       installRepoWork(current);
-      work = committed ?? work;
+      work = current.work;
+      if (draft) layerHistory.record({ checkoutRefresh: draft });
       observeLibraries();
-      input.onStatus('');
+      input.onStatus(draft ? 'Loaded the latest from the checkout. Undo can restore your draft.' : '');
     } catch (error) {
       if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'Could not refresh the checkout.'));
     } finally {
@@ -1824,7 +1834,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   function installRepoWork(current: DesignRepoEditorOpened, acceptedFrameId?: string) {
     if (!repo) return;
-    layerHistory.invalidate(entry => Boolean(repo.failure) || designHistoryOverlaps(entry, committed, current.work, acceptedFrameId));
+    layerHistory.invalidate(entry => 'checkoutRefresh' in entry || Boolean(repo.failure) || designHistoryOverlaps(entry, committed, current.work, acceptedFrameId));
     committed = current.work;
     repo.basis = current.repoSaveBasis;
     repo.diagnostics = current.diagnostics;
@@ -1970,13 +1980,35 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     });
   }
 
-  function enqueue(write: (snapshot: DesignWorkV1) => Promise<void>) {
+  async function saveRestoredCheckoutDraft(draft: DesignWorkV1) {
+    const pendingDraft = restoredCheckoutDraft();
+    if (!pendingDraft || !committed) return false;
+    const merged = mergeCheckoutDraft(pendingDraft.checkoutRefresh.previous, draft, committed);
+    const existing = new Set(committed.assets);
+    const needed = new Set(merged.assets.filter(assetId => !existing.has(assetId)));
+    const newMedia = needed.size && media ? encodeDesignRepoActionMedia({
+      assets: [...media.assets.values()].filter(asset => needed.has(asset.assetId)),
+      fontFaces: media.fontFaces.filter(face => needed.has(face.assetId)),
+    }) : undefined;
+    const result = await input.executeAction(DESIGN_ACTION_IDS.restore, {
+      ...mutationBasis(), draft: merged as unknown as JsonValue, ...(newMedia ? { media: newMedia } : {}),
+    }, options);
+    if (!root || input.signal.aborted || awaitingApproval(result, 'draft')) return false;
+    acceptMutation(result);
+    layerHistory.invalidate(entry => entry === pendingDraft);
+    input.onStatus('');
+    return true;
+  }
+
+  function enqueue(write?: (snapshot: DesignWorkV1) => Promise<void>, savesRestoredDraft = false) {
+    const draft = work;
     input.mountedRender?.retire();
     writes++;
     pending = pending.then(async () => {
       if (!root || input.signal.aborted || repo?.failure) return;
       if (!committed) await reopen();
-      if (committed) await write(committed);
+      if (!savesRestoredDraft && restoredCheckoutDraft() && !await saveRestoredCheckoutDraft(draft)) return;
+      if (write && committed) await write(committed);
     }).catch(error => {
       if (!repo) return reopen(error);
       if (!root || input.signal.aborted) return;
@@ -1997,7 +2029,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       writes--;
       if (writes === 0 && repo?.failure) {
         render();
-      } else if (writes === 0 && committed) {
+      } else if (writes === 0 && committed && !restoredCheckoutDraft()) {
         work = committed;
         observeLibraries();
         if (artifact && (projectedWork !== work || projectedBodyVersion !== artifact.revision.bodyVersion)) {
@@ -2038,7 +2070,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         input.onStatus(error.message);
         return false;
       }
-      if (!repo) layerHistory.invalidate(entry => entry.frameId === frameId);
+      if (!repo) layerHistory.invalidate(entry => 'frameId' in entry && entry.frameId === frameId);
       throw error;
     }
   }
@@ -2097,14 +2129,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         ...(cutoutNodeId ? { cutoutNodeId } : {}),
       }, draft?.replaying);
     } else {
-      layerHistory.invalidate(entry => entry.frameId === frameId);
+      layerHistory.invalidate(entry => 'frameId' in entry && entry.frameId === frameId);
     }
     input.onStatus('');
     return true;
   }
 
   function receiveMountedAction(event: Parameters<Parameters<NonNullable<PluginUiHostApi['watchCurrentUiAction']>>[0]>[0]) {
-    if (observationSignal.aborted || event.action !== DESIGN_ACTION_IDS.edit || !isRecord(event.input)
+    if (observationSignal.aborted || restoredCheckoutDraft() || event.action !== DESIGN_ACTION_IDS.edit || !isRecord(event.input)
         || !isRecord(event.result) || typeof event.result.frameRevision !== 'number') return;
     const { ref, frameId, allowLocked } = event.input;
     const result = event.result;
@@ -2143,6 +2175,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     } else {
       if (entry) repo?.pendingEdits.add(entry);
       enqueue(async snapshot => {
+        if (local && restoredCheckoutDraft()) {
+          if (await saveRestoredCheckoutDraft(local.work) && entry) layerHistory.record(entry);
+          if (entry) repo?.pendingEdits.delete(entry);
+          return;
+        }
         const previous = snapshot.frames[frameId];
         if (!previous) {
           if (repo) throw new Error('The selected frame is missing from the checkout.');
@@ -2151,7 +2188,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         const optimistic = snapshot === draftBasis && (artifact?.revision.bodyVersion ?? previous.frameRevision) + 1 === draftVersion ? local?.work : undefined;
         await writeLayers(snapshot, frameId, repo ? previous.frameRevision : frame.frameRevision, operations, { optimistic, allowLocked });
         if (entry) repo?.pendingEdits.delete(entry);
-      });
+      }, Boolean(local));
     }
     if (local) {
       work = local.work;
@@ -2163,6 +2200,22 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   function replay(direction: DesignHistoryDirection, requested?: DesignLayerHistoryEntry) {
     const entry = layerHistory.peek(direction);
     if (!editable() || !entry || (requested && requested !== entry)) return;
+    if ('checkoutRefresh' in entry) {
+      if (writes > 0) return;
+      layerHistory.record({ checkoutRefresh: { work, media, previous: entry.checkoutRefresh.previous } }, { direction, entry });
+      ({ work, media } = entry.checkoutRefresh);
+      displayBasis = undefined;
+      resolveAsset.clear();
+      fonts = readFonts();
+      observeLibraries();
+      const pendingDraft = restoredCheckoutDraft();
+      input.onStatus(pendingDraft ? 'Draft restored.' : '', pendingDraft ? {
+        label: 'Save draft',
+        run: () => enqueue(),
+      } : undefined);
+      render();
+      return;
+    }
     if (repo?.failure) {
       if (entry.allowLocked) {
         input.onStatus('Refresh the checkout before changing a lock.');
@@ -2183,7 +2236,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
     return enqueue(async snapshot => {
       const entry = layerHistory.peek(direction);
-      if (!entry || !editable() || (requested && requested !== entry)) return;
+      if (!entry || 'checkoutRefresh' in entry || !editable() || (requested && requested !== entry)) return;
       const steps = designHistorySteps(entry);
       if (steps.length === 1) {
         const step = steps[0]!;
@@ -2276,7 +2329,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       let entry: DesignLayerHistoryEntry | undefined;
       await enqueue(async () => {
         if (await adoptLayerWrite(frameId, result, false, undefined, nodeId)) {
-          entry = layerHistory.peek('undo');
+          const recorded = layerHistory.peek('undo');
+          if (recorded && 'frameId' in recorded) entry = recorded;
         }
       });
       if (!root || input.signal.aborted) return;

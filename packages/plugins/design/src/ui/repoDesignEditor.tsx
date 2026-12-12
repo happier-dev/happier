@@ -1,10 +1,13 @@
+import { isRecord } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import {
   DESIGN_REPO_DIRECTORY, DesignRepoAssetChunkResultSchema, DesignRepoWorkReadResultSchema, DesignRepoRefSchema,
   resolveDesignRepoActionMedia, type DesignRepoMarkupDiagnostic, type DesignRepoRef, type DesignRepoSaveBasis,
 } from '../actions/designRepoContracts.js';
 import type { DesignBreakpointProjection, DesignTokenModeV1 } from '../artifacts/designSystemV1.js';
-import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { DesignForm } from './DesignForm.js';
 import type { DesignEditorMountInput } from './mountDesignEditor.js';
 
@@ -41,6 +44,27 @@ export async function readRepoDesignEditor(
   };
 }
 
+function applyDraftChanges(previous: unknown, draft: unknown, refreshed: unknown): unknown {
+  if (previous === draft || pluginJsonValuesEqual(previous, draft)) return refreshed;
+  if (!isRecord(previous) || !isRecord(draft) || !isRecord(refreshed)) return draft;
+  const keys = new Set([...Object.keys(previous), ...Object.keys(draft), ...Object.keys(refreshed)]);
+  return Object.fromEntries([...keys].flatMap(key => {
+    const current = Object.hasOwn(refreshed, key) ? refreshed[key] : undefined;
+    const before = Object.hasOwn(previous, key) ? previous[key] : undefined;
+    const after = Object.hasOwn(draft, key) ? draft[key] : undefined;
+    const value = applyDraftChanges(before, after, current);
+    return value === undefined ? [] : [[key, value]];
+  }));
+}
+
+/** Apply the recovered draft's changes to the checkout Studio opened during Refresh. */
+export function mergeCheckoutDraft(previous: DesignWorkV1, draft: DesignWorkV1, refreshed: DesignWorkV1): DesignWorkV1 {
+  const merged = DesignWorkV1Schema.safeParse(applyDraftChanges(previous, draft, refreshed));
+  if (!merged.success) throw new PluginError({ code: 'design_invalid_edit',
+    message: 'The draft overlaps changes in the checkout. Save a copy to keep it.' });
+  return merged.data;
+}
+
 export function RepoDesignEditorNotice(props: Readonly<{
   diagnostics?: readonly DesignRepoMarkupDiagnostic[];
   failure?: string;
@@ -53,7 +77,7 @@ export function RepoDesignEditorNotice(props: Readonly<{
   if (props.failure) return <aside className="dce-repo-notice">
     <div role="alert">
       <strong>{props.failure}</strong>
-      <p>Your draft is still here. Save a copy to keep it. Refresh replaces the draft with the checkout version.</p>
+      <p>Your draft is still here. Save a copy to keep it. Refresh loads the checkout version. Use Undo afterward to bring your draft back.</p>
     </div>
     <div className="dce-repo-notice-actions">
       {props.onCopy ? <button className="dce-btn secondary" type="button" disabled={props.copying || props.refreshing} onClick={props.onCopy}>

@@ -11,7 +11,7 @@ import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, RegistryC
 import { decodeBase64, FileUploadSourceV1ProtocolSchema, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_ACTION_IDS as ids, DESIGN_PLUGIN_ID, designCheckHint } from './designActionIds.js';
 import {
-    encodeDesignRepoActionMedia, fitDesignRepoActionMediaForEnvelope, resolveDesignRepoActionMedia,
+    decodeDesignRepoActionMedia, encodeDesignRepoActionMedia, fitDesignRepoActionMediaForEnvelope, resolveDesignRepoActionMedia,
     DesignRepoActionMediaSchema, DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
     DesignRepoAssetDemandSchema, DesignRepoCheckoutAddressSchema, DesignRepoListResultSchema,
     DesignRepoMarkupConfirmationSchema, DesignRepoReadResultSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema,
@@ -860,7 +860,14 @@ export const designActions = {
     [ids.restore]: action(ids.restore, 'Restore Design version', z.union([
         z.strictObject({ ...artifactMutation, bodyVersion: positive }),
         z.strictObject({ ...artifactMutation, store: z.strictObject(storeDesign) }),
+        z.strictObject({ ref: DesignRepoRefSchema, repoSaveBasis: DesignRepoSaveBasisSchema, draft: DesignWorkV1Schema,
+            media: DesignRepoActionMediaSchema.optional(), confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional() }),
     ]), true, async (input, context) => {
+        if ('draft' in input) {
+            const basis = await readMutation(context, input);
+            const media = input.media && decodeDesignRepoActionMedia(input.media);
+            return save(context, basis, input.draft, undefined, media);
+        }
         if ('store' in input) {
             const { kind, source } = input.store;
             const { artifact, bytes: currentBytes } = await openDesignArtifactRef(context, input.ref);
