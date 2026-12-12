@@ -65,7 +65,7 @@ function SelectedWorkflowEventPayload({ fact, scope }: Readonly<{
 }>) {
   const { privateContent, loading, loadFailed, scopeUnavailable, refresh } = useWorkflowOccurrenceRunDetail({
     target: { kind: 'occurrence', automationId: fact.automationId, runId: fact.runId },
-    serverId: scope.serverId, accountScope: scope,
+    serverId: scope.serverId, accountScope: scope, eventOnly: true,
   });
   if (scopeUnavailable) return <Item title={t('workflows.contentUnavailable')} mode="info" showChevron={false} />;
   if (loadFailed) return <Item title={t('workflows.events.failed')} detail={t('common.retry')} onPress={refresh} showChevron={false} />;

@@ -10674,7 +10674,7 @@ class Sync {
     public async getAutomationRunDetailInspection(
         automationId: string,
         runId: string,
-        options: Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null }> = {},
+        options: Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null; eventOnly?: boolean }> = {},
     ): Promise<AutomationRunDetailRouteInspection> {
         const execution = await this.prepareAutomationRunExecution(options);
         const { credentials, requestContext, shouldContinue } = execution;
@@ -10713,7 +10713,7 @@ class Sync {
             assertCurrent();
 
             let workflowResult: Parameters<typeof inspectAutomationRunDetailPrivateContent>[0]['workflowResult'];
-            if (detail.workflowRun && detail.resultEnvelope !== null && scopedAccount) {
+            if (!options.eventOnly && detail.workflowRun && detail.resultEnvelope !== null && scopedAccount) {
                 const account = scopedAccount;
                 account.assertCurrent();
                 const [{ createUiWorkflowAction }, { WorkflowRunGetResultV1Schema }] = await Promise.all([
@@ -10728,9 +10728,9 @@ class Sync {
                 const parsed = WorkflowRunGetResultV1Schema.safeParse(opened);
                 if (parsed.success) workflowResult = { accountId: account.accountId, detail: parsed.data };
             }
-            const needsAccountMaterial = detail.errorDetailEnvelope != null
-                || detail.triggerEvidenceEnvelope !== null
-                || (!detail.workflowRun && (detail.executionInputEnvelope !== null || detail.resultEnvelope !== null));
+            const needsAccountMaterial = detail.triggerEvidenceEnvelope !== null
+                || (!options.eventOnly && (detail.errorDetailEnvelope != null
+                    || (!detail.workflowRun && (detail.executionInputEnvelope !== null || detail.resultEnvelope !== null))));
             const opening = accountCurrentness.mode === 'e2ee' && needsAccountMaterial
                 ? await resolveAccountScopedStorageContext(credentials, {
                     usage: 'identity',
@@ -10744,6 +10744,7 @@ class Sync {
             const privateContent = await inspectAutomationRunDetailPrivateContent({
                 detail,
                 accountCurrentness,
+                eventOnly: options.eventOnly,
                 material: opening?.material ?? undefined,
                 readPredecessorHistory: opening?.readPredecessorHistory,
                 ...(workflowResult ? { workflowResult } : {}),

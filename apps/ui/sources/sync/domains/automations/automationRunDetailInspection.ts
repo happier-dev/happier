@@ -329,6 +329,7 @@ async function inspectFailureDetail(
  * the bounded Automation Run cache.
  */
 export async function inspectAutomationRunDetailPrivateContent(params: AutomationRunDetailInspectionInput & Readonly<{
+    eventOnly?: boolean;
     readPredecessorHistory?: ReadAccountScopedPredecessorHistory;
     /** Already opened by workflow.run.get under the captured Account's Run key. */
     workflowResult?: Readonly<{ accountId: string; detail: WorkflowRunGetResultV1 }>;
@@ -344,6 +345,9 @@ export async function inspectAutomationRunDetailPrivateContent(params: Automatio
     try {
         const eventEnvelope = readRetainedWorkflowEventEnvelope(params.detail);
         const event = eventEnvelope === null ? {} : { event: await inspectRetainedWorkflowEvent(eventEnvelope, params, openContent) };
+        if (params.eventOnly) {
+            return { ...event, recipe: { kind: 'absent' }, result: { kind: 'absent' }, failureDetail: { kind: 'absent' } };
+        }
         if (params.detail.workflowRun) {
             const opened = params.workflowResult;
             const origin = opened?.detail.run.origin;

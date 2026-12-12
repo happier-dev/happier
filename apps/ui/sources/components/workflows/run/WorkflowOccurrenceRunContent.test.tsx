@@ -958,8 +958,15 @@ describe('canonical Run page occurrence target', () => {
     });
 
     it('reads the selected Event body only when its disclosure opens', async () => {
+        await harness.setActionPolicy(serverId, ['workflow.run.get'], 'ui', 'allowed');
         const retained = privateDetail(run({ updatedAt: 12 }));
+        const resultEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
+            mode: 'plain', binding: { v: 1, purpose: 'final_result', accountId: 'account-a', runId: retained.id },
+            finalResult: { kind: 'happier.workflow-final-result.v1', result: { kind: 'text', value: 'Separate Workflow result' },
+                producerInvocation: { recordId: 'result-invocation' } },
+        }));
         const body = detail(retained, {
+            resultEnvelope,
             triggerEvidenceEnvelope: retained.triggerEvidenceEnvelope,
             workflowRun: { recipeKind: 'workflow-v2', workflowRunId: retained.id },
         });
@@ -984,6 +991,7 @@ describe('canonical Run page occurrence target', () => {
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('{"issue":{"number":42}}'));
         expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(1);
         expect(harness.requestsFor(LIST_PATH)).toHaveLength(0);
+        expect(harness.requestsFor('/v3/automations/runs/workflow-storage')).toHaveLength(0);
     });
 
     it('opens the ordinary editor from a selected Folder Event with its exact disabled source', async () => {

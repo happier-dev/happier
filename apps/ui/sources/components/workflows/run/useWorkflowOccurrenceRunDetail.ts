@@ -41,6 +41,7 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
     serverId: string | null;
     accountScope?: ServerAccountScope;
     active?: boolean;
+    eventOnly?: boolean;
 }>) {
     const { automationId, runId } = props.target;
     const activeLifetime = useActiveServerAccountScopeLifetime();
@@ -191,8 +192,10 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
         if (!currentCachedRun) {
             setLoadingState({ generation: request.generation, value: true });
         }
-        const directRead = sync.getAutomationRunDetailInspection(automationId, runId,
-            props.serverId ? { accountLifetime } : {})
+        const directRead = sync.getAutomationRunDetailInspection(automationId, runId, {
+            ...(props.serverId ? { accountLifetime } : {}),
+            ...(props.eventOnly ? { eventOnly: true } : {}),
+        })
             .then((detail) => {
                 if (
                     !isCurrentRequest()
@@ -227,7 +230,7 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
                     setLoadingState({ generation: request.generation, value: false });
                 }
             });
-    }, [accountLifetime, automationId, isCurrentRoute, props.serverId, routeGeneration, runId]);
+    }, [accountLifetime, automationId, isCurrentRoute, props.eventOnly, props.serverId, routeGeneration, runId]);
 
     React.useEffect(() => {
         if (props.active !== false) refresh();
