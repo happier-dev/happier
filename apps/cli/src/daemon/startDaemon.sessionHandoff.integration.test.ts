@@ -330,7 +330,8 @@ vi.mock('./startup/waitForInitialCredentials', () => ({
     })),
 }));
 
-vi.mock('./spawn/waitForSessionWebhook', () => ({
+vi.mock('./spawn/waitForSessionWebhook', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./spawn/waitForSessionWebhook')>(),
     waitForSessionWebhook: vi.fn(async () => null),
 }));
 

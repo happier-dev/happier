@@ -6,8 +6,6 @@ import type { Metadata } from '@/api/types';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { reserveEphemeralPort, waitForHttpReady } from '@/testkit/http/portUtils';
 import { waitForProcessExit } from '@/testkit/process/spawn';
-import { resolveComparableCliVersion } from './resolveComparableCliVersion';
-import { spawnStoppableHttpDaemon } from './testkit/fakeDaemonLifecycle.testkit';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -840,7 +838,8 @@ vi.mock('./startup/waitForInitialCredentials', () => ({
   })),
 }));
 
-vi.mock('./spawn/waitForSessionWebhook', () => ({
+vi.mock('./spawn/waitForSessionWebhook', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./spawn/waitForSessionWebhook')>(),
   waitForSessionWebhook: vi.fn(async () => null),
 }));
 
@@ -1187,6 +1186,8 @@ function readCapturedDaemonControlToken(): string {
 }
 
 async function withIncumbentDaemon(check: (pid: number) => Promise<void>): Promise<void> {
+  const { resolveComparableCliVersion } = await import('./resolveComparableCliVersion');
+  const { spawnStoppableHttpDaemon } = await import('./testkit/fakeDaemonLifecycle.testkit');
   const httpPort = await reserveEphemeralPort();
   const controlToken = 'automation-incumbent';
   const incumbent = spawnStoppableHttpDaemon(httpPort, 200, { controlToken });

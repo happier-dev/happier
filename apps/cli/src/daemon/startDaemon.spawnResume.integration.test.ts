@@ -560,7 +560,7 @@ function spawnHappyCliBoundary(argv: string[], _opts?: unknown) {
   spawnHappyCliCapture.children.push(child);
   return child;
 }
-const spawnHappyCLI = vi.fn(spawnHappyCliBoundary);
+const spawnHappyCLI = vi.hoisted(() => vi.fn((...args: Parameters<typeof spawnHappyCliBoundary>) => spawnHappyCliBoundary(...args)));
 const resolveHappyCliSubprocessRuntimeDecision = vi.hoisted(() =>
   vi.fn<() => HappyCliSubprocessRuntimeDecision | null>(() => null),
 );
@@ -1018,7 +1018,7 @@ vi.mock('./startup/ensureSessionDirectory', () => ({
 
 vi.mock('./spawn/waitForSessionWebhook', async () => {
   const actual = await vi.importActual<typeof import('./spawn/waitForSessionWebhook')>('./spawn/waitForSessionWebhook');
-  return { waitForSessionWebhook: vi.fn((params: Parameters<typeof actual.waitForSessionWebhook>[0]) => {
+  return { ...actual, waitForSessionWebhook: vi.fn((params: Parameters<typeof actual.waitForSessionWebhook>[0]) => {
     // A canonical report delivered at the transport boundary, not a seeded-ID
     // success shortcut; timeout, cleanup and promotion use the real waiter owner.
     const completion = actual.waitForSessionWebhook(params);
