@@ -9,6 +9,7 @@ import type { ClaudeRuntimeAuthIdentity } from '../auth/services/runtime/request
 import type { ClaudeRuntimeLogger } from './dependencies.js';
 
 import { resolveClaudeConfigDirOverride } from '../environment.js';
+import { readClaudeJsonlRowTimestampMs } from '../transcripts/jsonlReplaySuppression.js';
 import {
   mapClaudeProviderFailureToUsageDetails,
   mapClaudeRuntimeRateLimitsToUsageObservation,
@@ -157,7 +158,9 @@ export async function recordClaudeRuntimeProviderAccountUsageSnapshot(
   const recordSnapshot = service?.recordSnapshot;
   if (typeof recordSnapshot !== 'function') return;
 
-  const observedAtMs = params.observedAtMs ?? Date.now();
+  const observedAtMs = params.observedAtMs
+    ?? (evidenceRecord ? readClaudeJsonlRowTimestampMs(evidenceRecord) : null)
+    ?? Date.now();
   const identity = buildRuntimeIdentity({
     sessionId: params.sessionId,
     launchEnv: params.launchEnv,

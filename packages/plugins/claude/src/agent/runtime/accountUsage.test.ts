@@ -68,6 +68,24 @@ describe('Claude runtime provider account usage recording', () => {
     expect(snapshots).toEqual([]);
   });
 
+  it.each(['failure', 'availability'] as const)('preserves the provider timestamp on delayed %s quota evidence', async kind => {
+    const snapshots: unknown[] = [];
+    const observedAtMs = Date.now() - 60_000;
+    const timestamp = new Date(observedAtMs).toISOString();
+    const evidence = kind === 'failure'
+      ? { type: 'assistant', isApiErrorMessage: true, apiErrorStatus: 429, apiError: 'usage_limit_reached',
+          error: 'rate_limit', providerLimitId: 'five_hour', timestamp }
+      : { type: 'rate_limit_event', timestamp,
+          rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour', utilization: 0.35 } };
+    await recordClaudeRuntimeProviderAccountUsageSnapshot({
+      ctx: { agentRuntime: { accountUsage: {
+        async recordSnapshot(input) { snapshots.push(input.snapshot); return { status: 'recorded' }; },
+      } }, logger: { debug() {}, warn() {} } },
+      evidence, sessionId: `delayed-quota-${kind}`,
+    });
+    expect(snapshots).toEqual([expect.objectContaining({ fetchedAtMs: observedAtMs, observedAtMs })]);
+  });
+
   it('keeps equal SDK revalidation fresh beyond the runtime snapshot stale interval', async () => {
     const snapshots: unknown[] = [];
     const logger = { debug() {}, warn() {} };
