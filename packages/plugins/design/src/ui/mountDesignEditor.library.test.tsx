@@ -291,7 +291,7 @@ describe('Studio component library', () => {
     ).toBeNull();
   });
 
-  it('saves a layer to a chosen Design system from its row menu', async () => {
+  it('shows a saved layer in the previously opened library, using the Save receipt', async () => {
     const work = createPricingWork();
     const nodeId = layerIdByName(work, frameId, 'Hero');
     const calls: Array<readonly [string, unknown]> = [];
@@ -305,13 +305,24 @@ describe('Studio component library', () => {
         };
       if (id === DESIGN_BLOCK_ACTION_IDS.list)
         return { revision: { headerVersion: 2, bodyVersion: 9 }, blocks: [] };
-      if (id === DESIGN_BLOCK_ACTION_IDS.put)
+      if (id === DESIGN_BLOCK_ACTION_IDS.put) {
+        const request = input as { blockId: string; title: string; category: string };
         return {
+          artifactId: 'acme',
           revision: { headerVersion: 2, bodyVersion: 10 },
-          block: { id: 'saved' },
+          block: { id: request.blockId, title: request.title, category: request.category, revision: 9 },
         };
+      }
       throw new Error(id);
     });
+    const openLibrary = async () => {
+      await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Insert"]')!.click());
+      await act(async () => button(host, 'Library…')!.click());
+      return host.querySelector('[role=dialog][aria-label=Library]')!;
+    };
+    const before = await openLibrary();
+    expect(before.textContent).toContain('No reusable blocks yet.');
+    await act(async () => before.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click());
     const row = [...host.querySelectorAll<HTMLElement>('[role=treeitem]')].find(
       (element) => element.querySelector('.t')?.textContent === 'Hero',
     )!;
@@ -356,6 +367,10 @@ describe('Studio component library', () => {
     expect(typeof (put as { blockId?: unknown }).blockId).toBe('string');
     expect(host.querySelector('[aria-label="Save to library"]')).toBeNull();
     expect(statuses.at(-1)).toBe('Saved Hero to Acme web.');
+    const after = await openLibrary();
+    expect(button(after.querySelector('[aria-label="Buttons"]') ?? after, 'Hero')).toBeDefined();
+    expect(calls.slice(calls.findIndex(([id]) => id === DESIGN_BLOCK_ACTION_IDS.put) + 1)
+      .some(([id]) => id === DESIGN_BLOCK_ACTION_IDS.list)).toBe(false);
   });
 
   it('DESIGN-C6: Update all across two behind placements records one refresh and one Undo edit', async () => {

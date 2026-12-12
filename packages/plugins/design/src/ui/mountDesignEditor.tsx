@@ -890,8 +890,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   /**
    * Library updates: each System the Work places blocks from is read once (`system/blocks/list`), when a placement from
-   * it first appears; the pill re-projects only when the Work changes. A library edited elsewhere while this Work is open
-   * shows on the next open.
+   * it first appears. Studio applies its own Save receipts to that snapshot; edits made elsewhere show on the next open.
    */
   const libraries = new Map<string, DesignLibrarySnapshot>();
   const libraryReads = new Map<string, Promise<DesignLibrarySnapshot>>();
@@ -976,6 +975,17 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (unread.length) void readLibraries(unread);
   }
 
+  function readLibraryBlock(value: unknown): DesignLibrarySnapshot['blocks'][number] | undefined {
+    if (!isRecord(value) || typeof value.id !== 'string' || typeof value.title !== 'string' || typeof value.revision !== 'number') return;
+    return { id: value.id, title: value.title, revision: value.revision,
+      ...(typeof value.category === 'string' ? { category: value.category } : {}) };
+  }
+
+  function readLibrarySnapshot(result: unknown): DesignLibrarySnapshot {
+    if (!isRecord(result) || !Array.isArray(result.blocks)) throw new Error('The library could not be opened.');
+    return { blocks: result.blocks.map(readLibraryBlock).filter(block => block !== undefined) };
+  }
+
   function readLibrary(artifactId: string): Promise<DesignLibrarySnapshot> {
     const pending = libraryReads.get(artifactId);
     if (pending) return pending;
@@ -1058,10 +1068,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     await pending;
     const { artifactId, title: libraryTitle } = request.destination;
     const systemRef = artifactId ? { serverId: input.serverId, artifactId } : undefined;
+    const listed = systemRef ? await input.executeAction(DESIGN_BLOCK_ACTION_IDS.list,
+      { ref: systemRef, includeLayerTrees: false }, options) : undefined;
+    const blocks = systemRef ? readLibrarySnapshot(listed).blocks : [];
     const destination: Record<string, JsonValue> = systemRef ? {
-      ref: systemRef,
-      expectedRevision: readRevision(await input.executeAction(DESIGN_BLOCK_ACTION_IDS.list,
-        { ref: systemRef, includeLayerTrees: false }, options)),
+      ref: systemRef, expectedRevision: readRevision(listed),
     } : { createSystem: { title: libraryTitle } };
     const result = await input.executeAction(DESIGN_BLOCK_ACTION_IDS.put, {
       ...destination, blockId: globalThis.crypto.randomUUID(), title: request.title,
@@ -1069,6 +1080,17 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       fromWork: { ref: artifactBasis().ref, frameId: request.frameId, nodeId: request.nodeId },
     }, options);
     if (awaitingApproval(result, 'library block')) return;
+    if (isRecord(result)) {
+      const libraryId = artifactId ?? (typeof result.artifactId === 'string' ? result.artifactId : undefined);
+      const block = readLibraryBlock(result.block);
+      if (libraryId && block) {
+        const snapshot = { blocks: [...blocks, block] };
+        libraryReads.set(libraryId, Promise.resolve(snapshot));
+        libraries.set(libraryId, snapshot);
+        libraryBasis = undefined;
+        if (writes === 0) render();
+      }
+    }
     input.onStatus(`Saved ${request.title} to ${request.destination.title}.`);
   }
 
