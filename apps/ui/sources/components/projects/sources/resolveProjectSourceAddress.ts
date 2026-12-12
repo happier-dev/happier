@@ -154,6 +154,18 @@ export async function resolveProjectSourceAddress(
   }
 }
 
+/**
+ * While a Machine reads the address: the line that says which Machine is checking, for every place an address is typed
+ * (Source detail, New app, Open). A Machine that has not answered keeps the check pending, so the person is told it is
+ * under way instead of facing a bare field; null once it settled or before it starts.
+ */
+export function presentProjectSourceAddressReading(
+  resolution: ProjectSourceAddressResolution,
+  machineName: (machineId: string) => string,
+): string | null {
+  return resolution.kind === 'resolving' ? t('projects.sources.addressResolving', { machine: machineName(resolution.machineId) }) : null;
+}
+
 /** The refusal in words; a failed check names the Machine asked, and its cause reads from `presentProjectSourceAddressRefusalCause`. */
 export function presentProjectSourceAddressRefusal(
   resolution: ProjectSourceAddressResolution,

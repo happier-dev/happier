@@ -62,7 +62,7 @@ import type {
 import { getProjectSourceSharingAudience } from './projectSourcesController';
 import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
 import { formatProjectSourceAddress, formatProjectSourceLocation } from './projectSourceAddress';
-import type { ProjectSourceAddressResolution, ProjectSourceSaveDisabledReason } from './resolveProjectSourceAddress';
+import { presentProjectSourceAddressReading, type ProjectSourceAddressResolution, type ProjectSourceSaveDisabledReason } from './resolveProjectSourceAddress';
 import { ProjectSourceAddressRefusalRow } from './ProjectSourceAddressRefusalRow';
 import {
   readSourceTeamId,
@@ -301,13 +301,8 @@ function describeAddressResolution(
   | null {
   const resolution = state.addressResolution;
   if (!address || resolution.kind === 'idle') return null;
-  if (resolution.kind === 'resolving')
-    return {
-      tone: 'info',
-      text: t('projects.sources.addressResolving', {
-        machine: machineName(resolution.machineId),
-      }),
-    };
+  const reading = presentProjectSourceAddressReading(resolution, machineName);
+  if (reading !== null) return { tone: 'info', text: reading };
   if (resolution.kind === 'resolved')
     return {
       tone: 'info',

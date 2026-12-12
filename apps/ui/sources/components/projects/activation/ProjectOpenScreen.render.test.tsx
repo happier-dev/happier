@@ -18,6 +18,8 @@ installUiListsCommonModuleMocks();
 
 const projectOpenAccountActionBoundary = vi.hoisted(() => ({
     capture: false,
+    /** The Machine is listed but has not answered: the Action stays pending until the person or the transport ends it. */
+    hold: false,
     calls: [] as unknown[],
     opened: null as null | import('@happier-dev/protocol/projects/openProjectV1').OpenProjectResultV1,
 }));
@@ -29,6 +31,7 @@ vi.mock('@/sync/api/externalActionAccountTransport', async (importOriginal) => {
     return { ...real, executeOriginalAccountMachineAction: async (params: unknown) => {
         if (!projectOpenAccountActionBoundary.capture) return real.executeOriginalAccountMachineAction(params as never);
         projectOpenAccountActionBoundary.calls.push(params);
+        if (projectOpenAccountActionBoundary.hold) return new Promise<never>(() => {});
         return { ok: true, result: projectOpenAccountActionBoundary.opened ?? { kind: 'refused', code: 'FEATURE_UNSUPPORTED' } };
     } };
 });
@@ -61,6 +64,7 @@ beforeEach(() => {
     installFileFindAccountBoundaryMocks('home', 'account');
     projectOpenDraftServerRow = null;
     projectOpenAccountActionBoundary.capture = false;
+    projectOpenAccountActionBoundary.hold = false;
     projectOpenAccountActionBoundary.calls = [];
     projectOpenAccountActionBoundary.opened = null;
     routerSpies.navigation = [];
@@ -797,6 +801,26 @@ describe('Project Open rendered choices', () => {
         // Correcting the address withdraws the refusal for the old one while the person is still typing (QA D3).
         await act(async () => { address()!.props.onDraftChange('github.com/github/gitignore'); });
         expect(screen.findByTestId('projects.open.subject.address.refusal')).toBeNull();
+    });
+
+    it('says which Machine is reading the repository address while that Machine has not answered', async () => {
+        // The Machine is listed but silent: the person must see the check is under way (Source detail and New app do), not a bare field.
+        const draftId = '00000000-0000-4000-8000-000000000082';
+        const { machine } = await seedOpenDraft(draftId);
+        const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        writeProjectOpenDraft({ scope: { serverId: 'home', accountId: 'account' }, draftId, patch: { selection: { serverId: 'home',
+            materialization: { kind: 'clone', destinationParentPath: '', destinationDirectoryName: '' } } } });
+        projectOpenAccountActionBoundary.capture = true;
+        projectOpenAccountActionBoundary.hold = true;
+        const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
+        const screen = await renderScreen(<ProjectOpenScreen />);
+        const address = () => screen.findAllByType(FieldValueItem).find(node => node.props.testID === 'projects.open.subject.address');
+        await vi.waitFor(() => expect(address()).toBeDefined());
+        await act(async () => { address()!.props.onCommit('github.com/octocat/Hello-World'); });
+        await vi.waitFor(() => expect(address()!.props.subtitle).toBe(t('projects.sources.addressResolving', { machine: machine.id })));
+        // Still asking: no refusal row, and the address stays where the person typed it.
+        expect(screen.findByTestId('projects.open.subject.address.refusal')).toBeNull();
+        expect(address()!.props.value).toBe('github.com/octocat/Hello-World');
     });
 
     it('carries the exact linked clone address into Open without cloning', async () => {

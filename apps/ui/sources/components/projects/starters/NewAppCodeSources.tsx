@@ -19,6 +19,7 @@ import { ProjectSourceAddressRefusalRow } from '@/components/projects/sources/Pr
 import { useProjectSources } from '@/components/projects/sources/useProjectSources';
 import { presentProjectSourceIssue } from '@/components/projects/sources/projectSourceIssue';
 import { isRepositoryAddressCandidate } from '@/components/projects/sources/projectSourceAddress';
+import { presentProjectSourceAddressReading } from '@/components/projects/sources/resolveProjectSourceAddress';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { describeCodeSource } from './codeSourcePresentation';
@@ -146,8 +147,7 @@ export function NewAppCodeSources(
     && !(props.machineMissingSaid && address.refusal === 'projects.sources.addressNoMachine')
     ? address.refusal
     : null;
-  const reading = address.resolution.kind === 'resolving'
-    ? t('projects.sources.addressResolving', { machine: askedMachine ?? '' }) : null;
+  const reading = presentProjectSourceAddressReading(address.resolution, () => askedMachine ?? '');
   const saveBanner = saveIssue && props.chosenRepository ? presentProjectSourceIssue(saveIssue,
     resolveHomeDisplayLabel(getServerProfileById(props.scope.serverId), props.scope.serverId)) : null;
   // A link is read, not searched for: the repositories stay listed while it is checked.

@@ -68,7 +68,7 @@ import { WorkspaceActivationSyncFields } from '@/components/workspaces/activatio
 import { ProjectRefSelect } from '../ProjectRefSelect';
 import { formatProjectSourceAddress } from '../sources/projectSourceAddress';
 import { ProjectSourceAddressRefusalRow } from '../sources/ProjectSourceAddressRefusalRow';
-import type { ProjectSourceAddressResolution, ProjectSourceSaveDisabledReason } from '../sources/resolveProjectSourceAddress';
+import { presentProjectSourceAddressReading, type ProjectSourceAddressResolution, type ProjectSourceSaveDisabledReason } from '../sources/resolveProjectSourceAddress';
 import { groupProjectSources } from '../sources/ProjectSourcesRail';
 import { useProjectSources } from '../sources/useProjectSources';
 import {
@@ -537,6 +537,7 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
             onChangeRef={setRef}
             repositoryAddress={!subject && effectiveUse === 'clone' ? {
               value: repositoryAddress.resolution.kind === 'idle' ? linkedAddress ?? '' : repositoryAddress.resolution.address,
+              reading: presentProjectSourceAddressReading(repositoryAddress.resolution, sentenceMachineName),
               refusal: repositoryAddress.refusal && repositoryAddress.refusal !== 'projects.sources.loading'
                 ? { resolution: repositoryAddress.resolution, reason: repositoryAddress.refusal, machineName: sentenceMachineName } : null,
               onCommit: (text) => { void repositoryAddress.resolve(text, machineId); },
@@ -706,6 +707,8 @@ function ProjectOpenSubjectSection(
     /** A clone with no repository yet: the address to read. */
     repositoryAddress: Readonly<{
       value: string;
+      /** The Machine reading the address, said while it has not answered (the refusal row stands only once it has). */
+      reading: string | null;
       refusal: Readonly<{ resolution: ProjectSourceAddressResolution; reason: ProjectSourceSaveDisabledReason; machineName: (machineId: string) => string }> | null;
       onCommit: (text: string) => void;
       onDraftChange: (draft: string) => void;
@@ -725,6 +728,7 @@ function ProjectOpenSubjectSection(
           placeholder={t('projects.sources.addressPlaceholder')}
           fieldTestID="projects.open.subject.addressField"
           monospace
+          {...(address.reading ? { subtitle: address.reading } : {})}
           // The field spans the row, so a refusal reads under it at the row's width (as on Source detail).
           accessoryLayout="stacked"
           autoCapitalize="none"

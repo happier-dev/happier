@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { t } from '@/text';
-import { presentProjectSourceAddressRefusal, presentProjectSourceAddressRefusalCause } from './resolveProjectSourceAddress';
+import { presentProjectSourceAddressReading, presentProjectSourceAddressRefusal, presentProjectSourceAddressRefusalCause } from './resolveProjectSourceAddress';
 
 const unavailable = (errorCode?: string) => ({
     kind: 'unavailable' as const, address: 'https://github.com/acme/ops-tools', machineId: 'reader', ...(errorCode ? { errorCode } : {}),
@@ -33,5 +33,18 @@ describe('a Machine that could not check an address', () => {
     });
     it('has no cause for a refusal that is not a failed check', () => {
         expect(presentProjectSourceAddressRefusalCause({ kind: 'no_reachable_machine', address: 'x' })).toBeNull();
+    });
+});
+
+// While the Machine reads an address the person is told which Machine is checking, on every surface that reads one (the
+// Machine may take a while to answer; silence there reads as a dead field).
+describe('an address being read by a Machine', () => {
+    it('names the Machine asked while the read is pending', () => {
+        expect(presentProjectSourceAddressReading({ kind: 'resolving', address: 'github.com/acme/ops-tools', machineId: 'reader' }, () => 'Build box'))
+            .toBe(t('projects.sources.addressResolving', { machine: 'Build box' }));
+    });
+    it('says nothing once the read has settled or before it starts', () => {
+        expect(presentProjectSourceAddressReading({ kind: 'idle' }, () => 'Build box')).toBeNull();
+        expect(presentProjectSourceAddressReading(unavailable(), () => 'Build box')).toBeNull();
     });
 });
