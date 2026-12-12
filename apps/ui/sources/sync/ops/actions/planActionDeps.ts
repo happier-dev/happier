@@ -7,7 +7,6 @@ import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, TEAM_BILLING_PORTAL_OPEN_ACTIO
 import { HOSTED_VOICE_PACK_OFFER_PREFIX_V1 } from '@happier-dev/protocol/voice/hostedVoice';
 
 import { fetchAccountSupporter, patchSupporterProfile, PlanSurfaceRequestError, postBillingPlanChange, postBillingRefresh, postSupporterAskClose, postSupporterLookup, postTeamBillingCheckout, postTeamBillingPortal, putSupporterRing } from '@/sync/api/account/apiAccountPlan';
-import { fetchSessionRetentionSummary } from '@/sync/api/session/apiRetentionSummary';
 import { listLeavingSessions } from '@/sync/api/session/apiSessionLeaving';
 import { fetchSupportersWall } from '@/sync/api/supporters/fetchSupportersWall';
 import { getAccountPlanEntry, refreshAccountPlan } from '@/sync/domains/plans/accountPlanResource';
@@ -307,10 +306,5 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
                     return titles;
                 },
             }))),
-        'session.retention.summary.get': ({ context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
-            const summary = await fetchSessionRetentionSummary(signal, account.request);
-            account.assertCurrent();
-            return summary;
-        }),
     };
 }

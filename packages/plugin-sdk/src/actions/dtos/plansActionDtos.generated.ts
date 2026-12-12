@@ -193,7 +193,9 @@ export type PlansActionInputById = {
     }) & {
         clientId?: string | undefined;
     };
-    readonly "session.retention.summary.get": ActionDtoShape_68e32215229391a8;
+    readonly "session.retention.summary.get": {
+        [x: string]: never;
+    };
     readonly "session.export": {
         format: 'json' | 'markdown';
         sessionId?: string | undefined;

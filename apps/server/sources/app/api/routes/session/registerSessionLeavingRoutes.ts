@@ -5,6 +5,8 @@ import {
     encodeV2SessionListCursorV1,
     V2SessionRecordSchema,
 } from '@happier-dev/protocol';
+import { SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_RETENTION_SUMMARY_PATH_V1 } from '@happier-dev/protocol/retention/sessionRetentionSummaryV1';
 
 import { resolveLimitTable } from '@/app/plans/accountLimits';
 import { readAccountPlanEntitlementInTx } from '@/app/plans/accountPlanEntitlement';
@@ -163,9 +165,12 @@ export function registerSessionLeavingRoutes(app: Fastify) {
         });
     });
 
-    app.get('/v2/sessions/retention-summary', {
+    app.get(SESSION_RETENTION_SUMMARY_PATH_V1, {
         preHandler: app.authenticate,
-        config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'sessions.list') },
+        config: {
+            rateLimit: resolveApiHotEndpointRateLimit(process.env, 'sessions.list'),
+            allowAdmittedRemoteMcpAction: SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1,
+        },
         schema: {
             response: {
                 200: z.object({

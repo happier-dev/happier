@@ -3670,6 +3670,11 @@ export type GeneratedActions = Readonly<{
       readonly set: (input: PublicActionInputById["session.responsibility.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.responsibility.set">>;
     }> ;
     readonly restore: (input: PublicActionInputById["session.restore"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.restore">>;
+    readonly retention: Readonly<{
+      readonly summary: Readonly<{
+        readonly get: (input: PublicActionInputById["session.retention.summary.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.retention.summary.get">>;
+      }> ;
+    }> ;
     readonly role: Readonly<{
       readonly set: (input: PublicActionInputById["session.role.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.role.set">>;
     }> ;
@@ -7193,6 +7198,11 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           set: (input: PublicActionInputById["session.responsibility.set"], options?: ActionExecutionOptions) => execute("session.responsibility.set", input, options),
         },
         restore: (input: PublicActionInputById["session.restore"], options?: ActionExecutionOptions) => execute("session.restore", input, options),
+        retention: {
+          summary: {
+            get: (input: PublicActionInputById["session.retention.summary.get"], options?: ActionExecutionOptions) => execute("session.retention.summary.get", input, options),
+          },
+        },
         role: {
           set: (input: PublicActionInputById["session.role.set"], options?: ActionExecutionOptions) => execute("session.role.set", input, options),
         },

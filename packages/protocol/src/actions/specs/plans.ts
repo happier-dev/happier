@@ -1,4 +1,4 @@
-import { APP_ICON_LIST_ACTION_ID_V1, APP_ICON_SET_ACTION_ID_V1, SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1 } from '../actionIds.js';
+import { APP_ICON_LIST_ACTION_ID_V1, APP_ICON_SET_ACTION_ID_V1, SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1, SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1 } from '../actionIds.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -42,6 +42,7 @@ import { HomeMonitorPlacementSetInputV1Schema, HomeMonitorPlacementSetResultV1Sc
 import { homeDomainActionRow } from './homeDomainRow.js';
 import { SupporterCodeV1Schema } from '../../plans/supporterV1.js';
 import { GITHUB_STAR_ACTION_ID_V1, GITHUB_STAR_STATUS_ACTION_ID_V1, GithubStarResultV1Schema, GithubStarStatusResultV1Schema } from '../../plans/githubStarV1.js';
+import { SESSION_RETENTION_SUMMARY_PATH_V1, SessionRetentionSummaryV1Schema } from '../../retention/sessionRetentionSummaryV1.js';
 import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
 import { TeamBillingCheckoutOpenedV1Schema } from '../../teams/teamSeatsV1.js';
 import { SUPPORTER_GITHUB_LINK_ACTION_ID_V1, SUPPORTER_RING_SET_ACTION_ID_V1 } from '../actionIds.js';
@@ -97,8 +98,6 @@ const SessionExportInputSchema = z.strictObject({
   }
 }));
 export type SessionExportInput = z.infer<typeof SessionExportInputSchema>;
-const NoticedRetentionRuleSchema = z.object({ retentionDays: natural, noticeDays: natural, floorAt: natural });
-const RetentionTickSchema = z.object({ atMs: natural, messages: natural, pinned: z.boolean(), leaving: z.boolean() });
 const UI_SURFACES = { ui: true, voice: false, agent: false, mcp: false, cli: false, rpc: false, api: false } as const;
 
 export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
@@ -738,19 +737,20 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     },
   },
   {
-    id: 'session.retention.summary.get',
+    id: SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1,
     title: 'Get retention summary',
     description: 'Read the account session retention summary.',
     safety: 'safe',
     sideEffectClass: 'read',
     approval: { result: 'none' },
     placements: [],
-    executionPlacement: 'client',
+    executionPlacement: 'account',
     requiredAuthority: 'account_automation',
     surfaces: { ui: true, agent: true, mcp: true, cli: true, voice: false, rpc: false },
     bindings: { mcpToolName: 'session_retention_summary_get' },
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'retention', 'summary', 'get'], visibility: 'canonical' }] },
-    outputSchema: z.object({ rule: z.nullable(NoticedRetentionRuleSchema), windowDays: natural, sessions: natural, ticks: z.array(RetentionTickSchema), pinnedOlderThanCutoff: natural }),
+    serverTransport: { method: 'GET', path: SESSION_RETENTION_SUMMARY_PATH_V1 },
+    outputSchema: SessionRetentionSummaryV1Schema,
     inputSchema: EmptyObjectSchema,
     inputHints: { title: 'Get retention summary', fields: [] },
   },

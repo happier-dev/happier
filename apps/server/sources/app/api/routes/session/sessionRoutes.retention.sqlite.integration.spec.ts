@@ -1,18 +1,77 @@
+import { ACCOUNT_PLAN_GET_ACTION_ID, SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec } from '@happier-dev/protocol/actions';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { SESSION_RETENTION_SUMMARY_PATH_V1, SessionRetentionSummaryV1Schema } from '@happier-dev/protocol/retention/sessionRetentionSummaryV1';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
+import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
+import { remoteMcpTestRequest } from '@/app/api/routes/mcp/remoteMcpTestWire';
 import { createRouteTestBuilder } from '@/app/api/testkit/routeTestBuilder';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { recordDeliveredSessionRetentionNotice } from '@/app/retention/sessionRetentionNoticeDelivery';
 
 import { registerSessionLeavingRoutes } from './registerSessionLeavingRoutes';
 
 describe('session retention routes', () => {
     let harness: LightSqliteHarness;
-    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'session-leaving-' }); });
+    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'session-leaving-', initAuth: true, initEncrypt: true }); });
     afterAll(async () => { await harness.close(); });
     afterEach(() => { vi.unstubAllEnvs(); });
+
+    it('serves the same Account retention summary through scoped HTTP and MCP without a connected app', async () => {
+        const actionId = SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1;
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.session.create({ data: {
+            accountId: owner.id, tag: 'retention-summary', seq: 3, metadata: '{}',
+        } });
+        const signed = await auth.createToken(owner.id, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const issuePat = async (id: typeof actionId | typeof ACCOUNT_PLAN_GET_ACTION_ID) => (await auth.createApiToken({
+            accountId: owner.id,
+            tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(owner.id, 'Retention summary parity'),
+            grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [id] } },
+        })).token;
+        const [scoped, unscoped] = await Promise.all([issuePat(actionId), issuePat(ACCOUNT_PLAN_GET_ACTION_ID)]);
+        const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
+
+        await withAuthenticatedTestApp(app => {
+            registerSessionLeavingRoutes(app);
+            registerExternalActionRoutes(app);
+            registerRemoteMcpRoutes(app);
+        }, async app => {
+            const native = await app.inject({ url: SESSION_RETENTION_SUMMARY_PATH_V1, headers: bearer(signed) });
+            expect(native.statusCode).toBe(200);
+            const summary = SessionRetentionSummaryV1Schema.parse(native.json());
+            expect(summary).toMatchObject({ sessions: 1, ticks: [{ messages: 3 }] });
+
+            const invoke = (token: string) => app.inject({
+                method: 'POST', url: `/v1/actions/${actionId}`, headers: bearer(token),
+                payload: { v: 1, requestId: crypto.randomUUID(), input: {} },
+            });
+            const accepted = await invoke(scoped);
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            expect(accepted.json(), accepted.body).toMatchObject({ execution: { ok: true, result: summary } });
+            const denied = await invoke(unscoped);
+            expect(denied.statusCode).toBe(403);
+            expect(denied.json()).toMatchObject({ error: 'credential_scope_denied' });
+
+            const tool = await app.inject(remoteMcpTestRequest({
+                method: 'POST', url: '/mcp', headers: bearer(scoped),
+                payload: { jsonrpc: '2.0', id: 1, method: 'tools/call',
+                    params: { name: getActionSpec(actionId).bindings?.mcpToolName, arguments: {} } },
+            }));
+            expect(tool.statusCode, tool.body).toBe(200);
+            const { result } = tool.json();
+            expect(result.isError, tool.body).toBeUndefined();
+            expect(JSON.parse(result.content[0].text)).toEqual(summary);
+        }, { authentication: 'real' });
+    });
 
     it('pages only the owner’s leaving rows and does not mark a pin or a moved row as leaving', async () => {
         const now = Date.now();

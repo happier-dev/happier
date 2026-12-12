@@ -1,5 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 
+export const SESSION_RETENTION_SUMMARY_PATH_V1 = '/v2/sessions/retention-summary';
+
 export const SessionRetentionNoticeRuleV1Schema = z.object({
   retentionDays: z.int().check(z.positive()),
   noticeDays: z.int().check(z.positive()),
