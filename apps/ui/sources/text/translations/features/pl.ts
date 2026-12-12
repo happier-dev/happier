@@ -11872,6 +11872,7 @@ const machineDetailPageTranslations = { pl: translated({
             },
         },
         machineStorage: {
+            localHistory: { keepNever: "Nigdy nie usuwaj dzienników" },
             tab: "Miejsce na dysku",
             sized: ({ time }) => `Zmierzono ${time}`,
             sizing: "Mierzenie…",

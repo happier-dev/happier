@@ -7,7 +7,7 @@ export type MachineDetailPageTranslations = typeof english;
 type StorageTranslations = MachineDetailPageTranslations['machineStorage'];
 type MachineDetailPageLocale = Omit<MachineDetailPageTranslations, 'machineStorage'> & {
     machineStorage: Omit<StorageTranslations, 'localHistory' | 'categories'> & {
-        localHistory?: StorageTranslations['localHistory'];
+        localHistory?: Partial<StorageTranslations['localHistory']>;
         categories: Omit<StorageTranslations['categories'], 'agentSessions'> & Pick<Partial<StorageTranslations['categories']>, 'agentSessions'>;
     };
 };
@@ -17,7 +17,7 @@ export function translated(value: MachineDetailPageLocale): MachineDetailPageTra
         ...value,
         machineStorage: {
             ...value.machineStorage,
-            localHistory: value.machineStorage.localHistory ?? localHistory,
+            localHistory: { ...localHistory, ...value.machineStorage.localHistory },
             categories: { agentSessions: english.machineStorage.categories.agentSessions, ...value.machineStorage.categories },
         },
     };
@@ -92,6 +92,7 @@ export const localHistory = {
     keep: 'Keep longer',
     keepHint: 'Keep the log for another retention period.',
     letGoHint: 'Let the current removal date stand.',
+    keepNever: 'Never remove logs',
     keepFinished: 'Your choices are saved.',
     keepCard: ({ days }: { days: string }) => `Keep for another ${days}`,
 };

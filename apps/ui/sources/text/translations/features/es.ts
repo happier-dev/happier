@@ -11733,6 +11733,7 @@ const machineDetailPageTranslations = { es: translated({
             },
         },
         machineStorage: {
+            localHistory: { keepNever: "No borrar nunca los registros" },
             tab: "Almacenamiento",
             sized: ({ time }) => `Medido ${time}`,
             sizing: "Midiendo…",

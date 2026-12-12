@@ -1,16 +1,20 @@
 import * as React from 'react';
 import type { LocalHistorySessionRowV1 } from '@happier-dev/protocol/storage/localHistoryV1';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 import { KEEP_OR_LET_GO_CHROME, KeepOrLetGoAllSet, KeepOrLetGoFrame, KeepOrLetGoPreviewLine } from '@/components/sessions/keepOrLetGo/KeepOrLetGoSheet';
 import { KeepStack, type KeepStackItem } from '@/components/sessions/keepOrLetGo/KeepStack';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Modal } from '@/modal';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import type { useMachineLocalHistory } from '@/sync/domains/machines/storage/useMachineLocalHistory';
 import { machineExternalSessionTranscriptPage } from '@/sync/ops/machineExternalSessions';
 import { normalizeExternalSessionTranscriptMessages } from '@/sync/runtime/external/normalizeExternalSessionTranscriptMessages';
 import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { formatStorageDay } from './storageCategoryText';
-import { formatLocalHistoryDays, localHistoryFailureMessage, localHistorySourceKey, type LocalHistorySourceStatus } from './localHistoryPresentation';
+import { describeNeverRetention, formatLocalHistoryDays, localHistoryFailureMessage, localHistorySourceKey, readNeverRetentionChoice, type LocalHistorySourceStatus } from './localHistoryPresentation';
 
 export function localHistoryRowKey(row: LocalHistorySessionRowV1): string {
     return JSON.stringify([localHistorySourceKey(row.source), row.remoteSessionId]);
@@ -19,7 +23,7 @@ export function localHistoryRowKey(row: LocalHistorySessionRowV1): string {
 type SheetProps = Readonly<{
     rows: readonly LocalHistorySessionRowV1[];
     sources?: readonly LocalHistorySourceStatus[];
-    target: Pick<ReturnType<typeof useMachineLocalHistory>, 'key' | 'keep' | 'letGo'>;
+    target: Pick<ReturnType<typeof useMachineLocalHistory>, 'key' | 'keep' | 'letGo' | 'setNever'>;
     onChanged?: () => void;
 }>;
 
@@ -30,6 +34,7 @@ export function showLocalHistoryKeepSheet(props: SheetProps): void {
 function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
     const [done, setDone] = React.useState(false);
     const [decided, setDecided] = React.useState(0);
+    const [savingRetention, setSavingRetention] = React.useState(false);
     const [reads] = React.useState(() => ({ current: new Map<string, Promise<string | null>>() }));
     const lifetime = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => {
@@ -38,6 +43,7 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
         reads.current.clear();
     }, []);
     const rows = React.useMemo(() => new Map(props.rows.map(row => [localHistoryRowKey(row), row])), [props.rows]);
+    const sources = React.useMemo(() => new Map(props.sources?.map(source => [localHistorySourceKey(source.source), source])), [props.sources]);
     const { key } = props.target;
     const readTail = React.useCallback((id: string) => {
         const existing = reads.current.get(id);
@@ -66,7 +72,7 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
     }, [key, rows]);
     const items = React.useMemo(() => props.rows.map(row => {
         const sourceKey = localHistorySourceKey(row.source);
-        const source = props.sources?.find(entry => localHistorySourceKey(entry.source) === sourceKey);
+        const source = sources.get(sourceKey);
         const days = source?.retention?.currentDays ?? source?.retention?.defaultDays ?? source?.olderThanDays;
         return {
             id: localHistoryRowKey(row),
@@ -75,7 +81,7 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
             meta: row.leavesAtMs === null ? null : t('machineStorage.localHistory.leavesOn', { date: formatStorageDay(row.leavesAtMs) }),
             keepLabel: days == null ? undefined : t('machineStorage.localHistory.keepCard', { days: formatLocalHistoryDays(days) }),
         };
-    }), [props.rows, props.sources]);
+    }), [props.rows, sources]);
 
     async function decide(item: KeepStackItem, choice: 'keep' | 'letGo') {
         const row = rows.get(item.id);
@@ -86,6 +92,41 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
         return { ok: true as const };
     }
 
+    function renderRetentionChoice(item: KeepStackItem) {
+        const row = rows.get(item.id);
+        const source = row && sources.get(localHistorySourceKey(row.source));
+        const choice = readNeverRetentionChoice(source?.retention ?? null);
+        if (!source || !choice) return null;
+        const label = t('machineStorage.localHistory.keepNever');
+        const { label: sourceLabel, source: sourceRef } = source;
+        const { neverDays } = choice;
+
+        async function setNever() {
+            setSavingRetention(true);
+            try {
+                const controller = lifetime.current ??= new AbortController();
+                const accepted = await Modal.confirm(label, describeNeverRetention(sourceLabel, neverDays), {
+                    confirmText: label, signal: controller.signal,
+                });
+                if (!accepted || controller.signal.aborted) return;
+                const result = await props.target.setNever(sourceRef);
+                if (!result.ok) {
+                    Modal.alert(t('machineStorage.localHistory.changeFailed'), localHistoryFailureMessage(result));
+                    return;
+                }
+                props.onChanged?.();
+                props.onClose();
+            } finally {
+                setSavingRetention(false);
+            }
+        }
+
+        return <View style={styles.retentionFooter}>
+            <TextLinkButton label={label} size="meta" testID="local-history-keep-never" disabled={savingRetention}
+                onPress={() => fireAndForget(setNever(), { tag: 'LocalHistoryKeepSheet.setNever' })} />
+        </View>;
+    }
+
     return (
         <KeepOrLetGoFrame testID="local-history-keep-sheet" setChrome={props.setChrome}
             title={done ? undefined : t('keepOrLetGo.leavingSessionsCount', { count: items.length })}
@@ -93,11 +134,16 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
             {done ? <KeepOrLetGoAllSet summary={t('machineStorage.localHistory.keepFinished')} onDone={props.onClose} />
                 : <KeepStack items={items} onKeep={item => decide(item, 'keep')} onLetGo={item => decide(item, 'letGo')}
                     renderPreview={item => <LocalHistoryKeepTail id={item.id} read={readTail} />}
+                    renderDeckFooter={renderRetentionChoice}
                     onComplete={() => setDone(true)} onProgress={setDecided} keepHint={t('machineStorage.localHistory.keepHint')}
                     letGoHint={t('machineStorage.localHistory.letGoHint')} testID="local-history-keep-stack" />}
         </KeepOrLetGoFrame>
     );
 }
+
+const styles = StyleSheet.create({
+    retentionFooter: { alignItems: 'flex-end' },
+});
 
 function LocalHistoryKeepTail(props: Readonly<{ id: string; read: (id: string) => Promise<string | null> | null }>) {
     const [text, setText] = React.useState<string | null>(null);

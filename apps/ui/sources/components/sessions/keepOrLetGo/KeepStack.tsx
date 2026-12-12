@@ -81,6 +81,7 @@ export type KeepStackProps = Readonly<{
     onComplete: (outcome: KeepStackOutcome) => void;
     onDismiss?: () => void;
     renderPreview?: (item: KeepStackItem) => React.ReactNode;
+    renderDeckFooter?: (item: KeepStackItem) => React.ReactNode;
     keepHint?: string;
     letGoHint?: string;
     /** Opens the item itself (the session), so it can be checked before deciding. */
@@ -770,6 +771,7 @@ export function KeepStack(props: KeepStackProps) {
                 />
             ) : null}
             {Platform.OS !== 'web' ? <Text style={styles.hint}>{t('keepOrLetGo.swipeHint')}</Text> : null}
+            {top ? props.renderDeckFooter?.(top) : null}
         </View>
     );
 }

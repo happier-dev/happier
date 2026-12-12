@@ -11845,6 +11845,7 @@ const machineDetailPageTranslations = { it: translated({
             },
         },
         machineStorage: {
+            localHistory: { keepNever: "Non eliminare mai i log" },
             tab: "Archiviazione",
             sized: ({ time }) => `Misurato ${time}`,
             sizing: "Misurazione in corso…",

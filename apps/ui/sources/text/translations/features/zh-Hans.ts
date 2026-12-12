@@ -11732,6 +11732,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
             },
         },
         machineStorage: {
+            localHistory: { keepNever: "永不删除日志" },
             tab: "存储",
             sized: ({ time }) => `${time} 测量`,
             sizing: "正在测量…",

@@ -11849,6 +11849,7 @@ const machineDetailPageTranslations = { de: translated({
             },
         },
         machineStorage: {
+            localHistory: { keepNever: "Protokolle nie löschen" },
             tab: "Speicherplatz",
             sized: ({ time }) => `Vermessen ${time}`,
             sizing: "Wird vermessen …",

@@ -384,6 +384,52 @@ describe('MachineStorageTab', () => {
             .toEqual([{ source, remoteSessionId: row.remoteSessionId }]);
     });
 
+    it('sets Never from the Keep review for that card’s native source', async () => {
+        const source = { agentId: 'claude', sourceKey: 'claudeConfig::' };
+        const unrelated = { agentId: 'claude', sourceKey: 'claudeConfig::work' };
+        const retention = { currentDays: 30, never: false, defaultDays: 30, minDays: 1, presets: [30], neverDays: 36500, writable: true };
+        const row: LocalHistorySessionRowV1 = {
+            source, remoteSessionId: 'native-log', title: 'Recent native session', project: null,
+            updatedAtMs: SUMMARY.sizedAt, sizeBytes: GB, subagentTranscripts: 0, linkedSessionId: null,
+            leavesAtMs: Date.now() + 60_000, kept: true, ref: null, item: null,
+        };
+        const dueAt = Date.now() - 10_000;
+        let never = false;
+        const { screen } = await mount({ id: 'storage', page: 'agentSessions' }, {
+            metadata: { ...machine().metadata!, keptDueAtMs: dueAt },
+        }, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return {
+                sources: [
+                    { source, label: 'Claude Code', storage: 'files', canKeep: true, olderThanDays: null, count: 1, sizeBytes: GB,
+                        retention: never ? { ...retention, currentDays: 36500, never: true } : retention },
+                    { source: unrelated, label: 'Claude Code (work)', storage: 'files', canKeep: true, olderThanDays: null, count: 0, sizeBytes: 0, retention },
+                ],
+                keptDueAtMs: never ? null : dueAt,
+            } satisfies LocalHistoryStatusResultV1;
+            if (rpc.method === LOCAL_HISTORY_ACTION.list) return { rows: [row], nextCursor: null, totalCount: 1 };
+            if (rpc.method === LOCAL_HISTORY_ACTION.due) return { rows: never ? [] : [row] };
+            if (rpc.method === LOCAL_HISTORY_ACTION.setRetention && rpc.payload?.days === 'never') {
+                expect(rpc.payload.source).toEqual(source);
+                never = true;
+                return { currentDays: 36500, never: true };
+            }
+        });
+        await vi.waitFor(() => expect(screen.findByTestId('local-history-due-review')).not.toBeNull());
+        await screen.pressByTestIdAsync('local-history-due-review');
+        const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> };
+        const Sheet = shown.component;
+        const onClose = vi.fn();
+        const sheet = await renderScreen(<Sheet {...shown.props} onClose={onClose} />);
+        modal.current!.spies.confirm.mockResolvedValueOnce(true);
+        await sheet.pressByTestIdAsync('local-history-keep-never');
+        await vi.waitFor(() => {
+            expect(onClose).toHaveBeenCalledOnce();
+            expect(screen.findByTestId('local-history-due-review')).toBeNull();
+        });
+        expect(screen.findByTestId('local-history-retention-claude-claudeConfig::work-period.trigger')).not.toBeNull();
+    });
+
     it('starts the storage summary when a pending Machine receives its online census answer', async () => {
         const { screen, serverId } = await mount({ id: 'storage' }, {}, undefined, false, null, undefined, 'pending');
         const summaryReads = () => transport.rpc.mock.calls.filter(([rpc]) => rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET);

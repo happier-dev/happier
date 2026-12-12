@@ -11873,6 +11873,7 @@ const machineDetailPageTranslations = { fr: translated({
             },
         },
         machineStorage: {
+            localHistory: { keepNever: "Ne jamais supprimer les journaux" },
             tab: "Stockage",
             sized: ({ time }) => `Mesuré ${time}`,
             sizing: "Mesure en cours…",

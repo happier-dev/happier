@@ -11832,6 +11832,7 @@ const machineDetailPageTranslations = { pt: translated({
             },
         },
         machineStorage: {
+            localHistory: { keepNever: "Nunca remover os logs" },
             tab: "Armazenamento",
             sized: ({ time }) => `Medido ${time}`,
             sizing: "A medir…",

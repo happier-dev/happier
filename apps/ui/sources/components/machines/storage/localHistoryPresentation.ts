@@ -20,6 +20,11 @@ export function describeNeverRetention(label: string, days: number): string {
     return t('machineStorage.localHistory.neverDescription', { label, period });
 }
 
+export function readNeverRetentionChoice(retention: LocalHistorySourceStatus['retention']) {
+    if (!retention?.writable || retention.never || retention.neverDays === null) return null;
+    return { currentDays: retention.currentDays ?? retention.defaultDays, neverDays: retention.neverDays };
+}
+
 export function formatLocalHistoryCount(count: number): string {
     return t('machineStorage.localHistory.count', { count });
 }

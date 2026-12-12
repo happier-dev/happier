@@ -11792,6 +11792,7 @@ const machineDetailPageTranslations = { ja: translated({
             },
         },
         machineStorage: {
+            localHistory: { keepNever: "ログを削除しない" },
             tab: "ストレージ",
             sized: ({ time }) => `${time} に計測`,
             sizing: "計測中…",

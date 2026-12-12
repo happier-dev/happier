@@ -11881,6 +11881,7 @@ const machineDetailPageTranslations = { ru: translated({
             },
         },
         machineStorage: {
+            localHistory: { keepNever: "Никогда не удалять журналы" },
             tab: "Хранилище",
             sized: ({ time }) => `Измерено ${time}`,
             sizing: "Измерение…",

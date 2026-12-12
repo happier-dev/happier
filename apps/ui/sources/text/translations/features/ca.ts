@@ -11838,6 +11838,7 @@ const machineDetailPageTranslations = { ca: translated({
             },
         },
         machineStorage: {
+            localHistory: { keepNever: "No suprimeixis mai els registres" },
             tab: "Emmagatzematge",
             sized: ({ time }) => `Mesurat ${time}`,
             sizing: "S’està mesurant…",
