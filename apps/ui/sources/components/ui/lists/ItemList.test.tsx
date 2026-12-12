@@ -203,4 +203,50 @@ describe('ItemList', () => {
             vi.resetModules();
         }
     });
+    // BR-12: a card's list is its body's one scroller, so it fades into the head and footer as a card body that scrolls
+    // itself does; a list outside a card (a page) is cut by no head and stays unmasked.
+    it('fades a scrolled card list into the card head and footer at whichever edge has more to read', async () => {
+        const rn = await import('react-native');
+        const originalPlatformOs = rn.Platform.OS;
+        (rn.Platform as unknown as { OS: string }).OS = 'web';
+        vi.resetModules();
+        const { ItemList } = await import('./ItemList');
+        const { ContainedPageScopeProvider } = await import('./listPresentation');
+        const maskOf = (scrollView: renderer.ReactTestInstance): string | undefined => {
+            const entries: unknown[] = [scrollView.props.style].flat(Infinity);
+            return entries.map((entry) => (entry && typeof entry === 'object' ? (entry as { maskImage?: string }).maskImage : undefined)).find((mask) => mask !== undefined);
+        };
+        const measure = async (scrollView: renderer.ReactTestInstance, offsetY: number) => {
+            await act(async () => {
+                scrollView.props.onLayout({ nativeEvent: { layout: { width: 400, height: 300 } } });
+                scrollView.props.onContentSizeChange(400, 900);
+                scrollView.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: offsetY }, layoutMeasurement: { width: 400, height: 300 }, contentSize: { width: 400, height: 900 } } });
+            });
+        };
+        try {
+            const card = await renderScreen(<ContainedPageScopeProvider><ItemList><React.Fragment /></ItemList></ContainedPageScopeProvider>);
+            const cardList = card.findByType('ScrollView');
+            await measure(cardList, 0);
+            // At the top only the footer edge has more to read.
+            const atTop = maskOf(card.findByType('ScrollView'));
+            expect(atTop).toBeDefined();
+            await measure(cardList, 200);
+            const inMiddle = maskOf(card.findByType('ScrollView'));
+            expect(inMiddle).toBeDefined();
+            expect(inMiddle).not.toBe(atTop);
+            await measure(cardList, 600);
+            // At the end only the head edge has more to read.
+            const atEnd = maskOf(card.findByType('ScrollView'));
+            expect(atEnd).toBeDefined();
+            expect(atEnd).not.toBe(inMiddle);
+            expect(atEnd).not.toBe(atTop);
+
+            const page = await renderScreen(<ItemList><React.Fragment /></ItemList>);
+            await measure(page.findByType('ScrollView'), 200);
+            expect(maskOf(page.findByType('ScrollView'))).toBeUndefined();
+        } finally {
+            (rn.Platform as unknown as { OS: string }).OS = originalPlatformOs;
+            vi.resetModules();
+        }
+    });
 });

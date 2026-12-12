@@ -27,6 +27,8 @@ import { useContainingGlassSurfaceGroup } from '@/components/ui/glass/GlassSurfa
 import { glassSurfaceBackgroundColor } from '@/components/ui/glass/glassSurfacePaint';
 import { useGlassSurfaceColor } from '@/components/ui/glass/useGlassSurfaceColor';
 import { PopoverScrollSourceProvider } from '@/components/ui/popover';
+import { resolveVerticalScrollEdgeMaskStyle } from '@/components/ui/scroll/resolveScrollEdgeMaskStyle';
+import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { useScrollViewWheelScrollTo } from '@/components/ui/scroll/useScrollViewWheelScrollTo';
 import { createScrollViewNearViewportTracker } from '@/components/widgets/nearViewport';
 import { useSessionCockpitPageBottomClearance, useSessionCockpitPageFloatingCover } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
@@ -172,6 +174,16 @@ export function usePageScroller(input: PageScrollerInput): PageScroller {
     },
   );
 
+  // A card's body is the page's column and this list its one scroller, so it fades into the card's head and footer
+  // at whichever edge has more to read, as a card body that scrolls itself does (`ModalCardFrame` `bodyScroll: 'auto'`).
+  // The mask is a web style.
+  const edgeFaded = contained && isWeb && !horizontal;
+  const edgeFades = useScrollEdgeFades({ enabledEdges: { top: edgeFaded, bottom: edgeFaded } });
+  const edgeMask = React.useMemo(
+    () => (edgeFaded ? resolveVerticalScrollEdgeMaskStyle(edgeFades.visibility, { fadeSize: theme.space.s16 }) : null),
+    [edgeFaded, edgeFades.visibility, theme.space.s16],
+  );
+
   const handlers: PageScroller['handlers'] = {
     scrollEventThrottle:
       reportsPaneHeader && input.scrollEventThrottle === undefined
@@ -179,6 +191,7 @@ export function usePageScroller(input: PageScrollerInput): PageScroller {
         : input.scrollEventThrottle,
     onScroll: (event) => {
       tracker.onScroll(event);
+      if (edgeFaded) edgeFades.onScroll(event);
       if (reportsPaneHeader)
         paneHeaderScroll.reportTopDistance(event.nativeEvent.contentOffset.y);
       (installWebModalWheelFix ? wheelScrollHandlers.onScroll : onScroll)?.(
@@ -187,6 +200,7 @@ export function usePageScroller(input: PageScrollerInput): PageScroller {
     },
     onLayout: (event) => {
       tracker.onLayout(event);
+      if (edgeFaded) edgeFades.onViewportLayout(event);
       // A body that just mounted starts at its top: the header it replaces under may still show a shade.
       if (reportsPaneHeader && !reportedMountRef.current) {
         reportedMountRef.current = true;
@@ -196,6 +210,7 @@ export function usePageScroller(input: PageScrollerInput): PageScroller {
     },
     onContentSizeChange: (width, height) => {
       tracker.onContentSizeChange(width, height);
+      if (edgeFaded) edgeFades.onContentSizeChange(width, height);
       onContentSizeChange?.(width, height);
     },
     onWheel: installWebModalWheelFix ? wheelScrollHandlers.onWheel : onWheel,
@@ -233,6 +248,7 @@ export function usePageScroller(input: PageScrollerInput): PageScroller {
       // Whatever the page scrolls into view (a focused control, an opened review's footer) stops above the floating
       // bar, not under it: the browser's scroll snapping to focus honours this inset.
       isWeb && bottomChromeHeight > 0 ? ({ scrollPaddingBottom: bottomChromeHeight } as ViewStyle) : null,
+      edgeMask,
     ],
     contained,
     bottomChromeHeight,

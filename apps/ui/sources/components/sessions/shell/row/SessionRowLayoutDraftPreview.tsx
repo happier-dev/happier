@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { HAPPIER_SHELL_COLUMN_DEFAULT_WIDTH_PX } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import type {
   SessionListIdentityDisplay,
@@ -94,7 +94,11 @@ function PreviewFrame(
           paddingTop: theme.space.s8,
           paddingBottom: theme.space.s8,
           borderRadius: theme.borderRadius.md,
+          // The ground and hairline the visual picker's previews below it stand on (`SelectionTiles`), so a frame
+          // keeps its edge and true width on a tinted sheet.
           backgroundColor: theme.colors.background.canvas,
+          borderWidth: StyleSheet.hairlineWidth,
+          borderColor: theme.colors.border.default,
         },
         props.style,
       ]}
