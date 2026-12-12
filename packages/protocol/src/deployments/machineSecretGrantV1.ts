@@ -434,7 +434,7 @@ export async function readTeamControllerArmingDelegationV1(input: Readonly<{
     accountMlDsa65Pk: string;
 }>) {
     const { grant } = input;
-    if (grant.issuerMode === 'hosted_escrow') return null;
+    if (grant.issuerMode !== undefined || !grant.sealedContent) return null;
     const delegation = grant.armingDelegation;
     if (delegation?.capability !== 'restrictedEnrollmentAndFirstRun' || delegation.delegate.kind !== 'teamController'
         || delegation.homeId !== grant.homeId || delegation.accountId !== grant.accountId
@@ -505,13 +505,19 @@ export async function verifyRestrictedArmingDelegateProofV2(input: Readonly<{
         || currentArm.armingGrantId !== delegation.armingGrantId
         || createCanonicalJsonSigningInput(currentArm.resources) !== createCanonicalJsonSigningInput(delegation.resources)
         || createCanonicalJsonSigningInput(proof.delegation) !== createCanonicalJsonSigningInput(delegation)) return false;
-    const { mlDsa65Pk, ...selector } = delegation.delegate;
+    const { mlDsa65Pk: _publicKey, ...selector } = delegation.delegate;
     if (createCanonicalJsonSigningInput(context.delegate) !== createCanonicalJsonSigningInput(selector)) return false;
-    const delegateKey = decodeCanonicalBase64UrlFixedLength(mlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
-    const delegateSignature = decodeCanonicalBase64UrlFixedLength(proof.delegateSignature, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
-    if (!delegateKey || !delegateSignature) return false;
     return await verifyRestrictedArmingDelegationV1({ delegation, accountMlDsa65Pk: input.accountMlDsa65Pk })
-        && await verifyAccountMlDsa65(delegatedProofSigningInput(delegation, scope.data, message), delegateSignature, delegateKey);
+        && await verifyRestrictedDelegateSignature(proof, scope.data, message);
+}
+
+async function verifyRestrictedDelegateSignature(proof: HostedRestrictedRunGrantOriginV2,
+    scope: HostedRestrictedRunGrantOriginScopeV1, message: Uint8Array): Promise<boolean> {
+    const delegateKey = decodeCanonicalBase64UrlFixedLength(proof.delegation.delegate.mlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
+    const signature = decodeCanonicalBase64UrlFixedLength(proof.delegateSignature, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
+    return !!delegateKey && !!signature && await verifyAccountMlDsa65(
+        delegatedProofSigningInput(proof.delegation, scope, message), signature, delegateKey,
+    );
 }
 
 /** Detached proof over an exact arm, placement and delivered box. */
@@ -550,6 +556,20 @@ export async function signHostedRestrictedRunGrantOriginV2(input: RestrictedArmi
     const scope = HostedRestrictedRunGrantOriginScopeV1Schema.parse(input.scope);
     const box = sealedContent.parse(input.sealedContent);
     return await signRestrictedArmingDelegateProofV2(input, scope, hostedRunGrantSigningInput(scope, box));
+}
+
+/** An installed recipient verifies the delivered box against its locally pinned delegation and own keys. */
+export async function verifyPinnedHostedRestrictedRunGrantOriginV2(input: Readonly<{
+    scope: HostedRestrictedRunGrantOriginScopeV1;
+    sealedContent: string;
+    proof: HostedRestrictedRunGrantOriginV2;
+    delegation: RestrictedArmingDelegationV1;
+}>): Promise<boolean> {
+    const scope = HostedRestrictedRunGrantOriginScopeV1Schema.safeParse(input.scope);
+    const box = sealedContent.safeParse(input.sealedContent);
+    if (!scope.success || !box.success || !matchesDelegationScope(input.delegation, scope.data)
+        || createCanonicalJsonSigningInput(input.proof.delegation) !== createCanonicalJsonSigningInput(input.delegation)) return false;
+    return await verifyRestrictedDelegateSignature(input.proof, scope.data, hostedRunGrantSigningInput(scope.data, box.data));
 }
 
 /** Call with the current arm and verified installation, and the current Account key from trusted state. */

@@ -757,15 +757,18 @@ export function createDaemonMachineBootstrapRuntime(
           if (params.getServerFeaturesSnapshot?.()?.status !== 'ready') await params.refreshServerFeaturesSnapshot?.();
           return isCurrent() && params.isWorkflowFeatureEnabled?.() === true;
         };
-        const hostedDelegation = (await readConfirmedRestrictedMachineInstallation({
+        const confirmedInstallation = await readConfirmedRestrictedMachineInstallation({
           scope, token: params.credentials.token, serverId: automationHomeId,
-        }))?.hostedDelegation;
+        });
         if (!isCurrent()) return null;
         const worker = createInstalledRestrictedWorkflowFirstStartWorker({
           serverId: automationHomeId, homeId: scope.homeId, accountId: automationAccountId,
           machineId: scope.machineId, installationId: scope.installationId, managedEnrollment: scope.managedEnrollment,
           leaseDurationMs: resolveAutomationPollingConfig(process.env).leaseDurationMs,
-          ...(hostedDelegation ? { hostedDelegation } : { readGrant: readInstalledRestrictedRunGrant }),
+          ...(confirmedInstallation?.hostedDelegation ? {
+            hostedDelegation: confirmedInstallation.hostedDelegation,
+            installationPublicFacts: confirmedInstallation.installationPublicFacts,
+          } : { readGrant: readInstalledRestrictedRunGrant }),
           loadInstallationXWingSeed: () => readOrCreateInstallationXWingSeed(installation),
           claimRun: createAutomationClaimClient({ token: params.credentials.token }).claimRun,
           canStart,

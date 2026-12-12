@@ -1656,6 +1656,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/machines/managed/managedRefusalCodeV1': () => require('@happier-dev/protocol/machines/managed/managedRefusalCodeV1'),
     '@happier-dev/protocol/machines/managed/managedResourceDependencyV1': () => require('@happier-dev/protocol/machines/managed/managedResourceDependencyV1'),
     '@happier-dev/protocol/machines/managed/nativeResourceIdentityCommitmentV1': () => require('@happier-dev/protocol/machines/managed/nativeResourceIdentityCommitmentV1'),
+    '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1': () => require('@happier-dev/protocol/machines/managed/privateProvisionBrokerV1'),
     '@happier-dev/protocol/machines/managed/providerFactsV1': () => require('@happier-dev/protocol/machines/managed/providerFactsV1'),
     '@happier-dev/protocol/machines/managed/repairBrokerV1': () => require('@happier-dev/protocol/machines/managed/repairBrokerV1'),
     '@happier-dev/protocol/machines/managed/repairCredentialV1': () => require('@happier-dev/protocol/machines/managed/repairCredentialV1'),

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HAPPIER_COLLECTION_LIST_METRICS, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { TriggerTargetV1} from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
@@ -12,7 +12,9 @@ import type { PluginEventAutomationSetupSeed } from '@/components/automations/ed
 import type { PluginEventAutomationEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import { readManagedMachineTriggerAction } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
 import { buildManagedCreationScopeTriggerTarget } from '@/sync/domains/machines/managedCreationScopeTrigger';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 
+import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
 import { Item } from '@/components/ui/lists/Item';
 import { Modal } from '@/modal';
@@ -43,12 +45,12 @@ import {
 import { readWorkflowTriggerWebhookRefusal, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { newHostedDataViewAutomationDraft, prepareHostedDataViewDelivery, saveHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
 import { sync } from '@/sync/sync';
-import { t } from '@/text';
+import { t, tLoose } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { accountTriggerRemoval, projectAccountTriggerRows, readAccountCloudDataViewSchedule, type AccountTriggerRow } from './accountTriggerRows';
 import { isWorkflowTriggerSourceGone } from './sessionTriggerGroups';
-import { TriggerPopover } from './TriggerPopover';
+import { FieldSelect, TriggerPopover } from './TriggerPopover';
 import { TriggerRow } from './TriggerRow';
 import { DeploymentPushTriggerFields, showDeploymentPushDeliveryResult } from './DeploymentPushTriggerFields';
 import { buildDeploymentPushFilter, readDeploymentPushManagedRepositoryId } from './deploymentPushSetup';
@@ -535,6 +537,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
     const eventSeed = props.eventSeed;
     const [project, setProject] = React.useState<WorkflowProjectTargetV1 | null>(() => props.initialProject ?? null);
     const [cloud, setCloud] = React.useState(false);
+    const [fundedProvisioning, setFundedProvisioning] = React.useState(false);
     const [view, setView] = React.useState<HostedDataViewSelection | null>(null);
     const [delivery, setDelivery] = React.useState<HostedScheduleDeliveryDraft>(initialHostedScheduleDelivery);
     const cloudDraft = React.useRef<ReturnType<typeof newHostedDataViewAutomationDraft> | null>(null);
@@ -547,6 +550,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
         }
         fireAndForget(sync.refreshAutomations());
     };
+    const canChooseProvisioning = () => props.onAddWorkflowSchedule === undefined && Platform.OS !== 'web' && !cloud && project?.sessionPlacement?.kind === 'preset';
     const cloudLifetime = props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
     return (
         <TriggerPopover
@@ -578,7 +582,10 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                 <TriggerRunsOnRow
                     testID="workflows-column-new-trigger-runs-on"
                     target={project}
-                    onChange={setProject}
+                    onChange={(next) => {
+                        setProject(next);
+                        setFundedProvisioning(false);
+                    }}
                     accountLifetime={props.accountLifetime}
                     description={t('workflows.triggers.editor.runsOnAccountDescription')}
                     cloudPlacement={props.scheduleOnly && when.kind === 'schedule' ? { selected: cloud, onChange: setCloud } : undefined}
@@ -593,6 +600,16 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                         cloudDraft.current = null;
                         setDelivery(next);
                     }} /> : null}
+                {canChooseProvisioning() && when.kind === 'schedule' && when.once && <FieldSelect
+                    testID="workflows-column-new-trigger-funded-provisioning"
+                    title={t('workflows.triggers.hosted.fundedProvisioning')}
+                    items={[
+                        { id: 'existing', title: t('common.no') },
+                        { id: 'funded', title: t('common.yes') },
+                    ]}
+                    selectedId={fundedProvisioning ? 'funded' : 'existing'}
+                    onSelect={(id) => setFundedProvisioning(id === 'funded')}
+                />}
             </>}
             onSubmit={async (value, write) => {
                 if (cloud) {
@@ -639,12 +656,19 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     return;
                 }
                 if (write.target === null || write.trigger === null || project === null) return;
+                const useFundedProvisioning = fundedProvisioning && canChooseProvisioning()
+                    && write.trigger.kind === 'schedule' && write.trigger.schedule.kind === 'once';
+                if (useFundedProvisioning && !await requestHostedTermsAcceptance(undefined,
+                    tLoose('settingsAccount.nativePassword.cloudMachineTermsConsent'))) return false;
                 finish(await addWorkflowTrigger({
                     target: write.target,
                     project,
                     trigger: write.trigger,
                     executionTarget: buildTriggerExecutionTarget(value.then, props.initialActionTargets ? { kind: 'detached_run' } : undefined),
                     inputs: write.inputs,
+                    ...(useFundedProvisioning ? {
+                        armingCustody: 'hosted', armingIssuer: 'private_provision_broker', termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
+                    } : {}),
                 }, props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }));
             }}
         />

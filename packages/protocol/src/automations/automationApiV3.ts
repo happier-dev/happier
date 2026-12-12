@@ -18,6 +18,7 @@ import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { SocketRpcMachineAdmissionContextV1Schema } from '../machines/machineAccessV1.js';
 import { GROWTH_INDEXNOW_KEY_PATTERN } from '../growth/growthPlacementV1.js';
+import { PrivateProvisionBrokerArmV1Schema } from '../machines/managed/privateProvisionBrokerV1.js';
 import { PrivateBrokerDataViewSeriesV1Schema } from '../dataViews/privateBrokerDataViewV1.js';
 
 import {
@@ -298,6 +299,24 @@ const hostedEscrowRequestFields = () => ({
   hostedMaterial: StrictJsonValueSchema,
 });
 
+const privateProvisionBrokerArmFields = () => ({
+  ...automationArmingGrantFields(),
+  issuerMode: z.literal('private_provision_broker'),
+  brokerArm: PrivateProvisionBrokerArmV1Schema,
+  armingDelegation: z.optional(z.never()),
+  hostedDelivery: z.optional(z.never()),
+});
+
+function matchesPrivateProvisionBrokerArm(input: Pick<z.infer<typeof RestrictedArmingDelegationV1Schema>,
+  'homeId' | 'automationId' | 'templateVersion' | 'armingGrantId' | 'resources'> & Readonly<{
+  brokerArm: z.infer<typeof PrivateProvisionBrokerArmV1Schema>;
+}>): boolean {
+  const { brokerArm } = input;
+  return brokerArm.homeId === input.homeId && brokerArm.automationId === input.automationId
+    && brokerArm.templateVersion === input.templateVersion && brokerArm.armId === input.armingGrantId
+    && createCanonicalJsonSigningInput(brokerArm.armingDelegation.resources) === createCanonicalJsonSigningInput(input.resources);
+}
+
 export const AutomationArmingGrantV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
     ...automationArmingGrantFields(),
@@ -323,6 +342,8 @@ export const AutomationArmingGrantV1Schema = lazyZodSchema(() => z.union([
     accountSignature: z.optional(z.never()),
     delegateSigningSeed: z.string().check(z.regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/)),
   }),
+  z.strictObject({ ...privateProvisionBrokerArmFields(), sealedContent: z.optional(z.never()) })
+    .check(z.refine(matchesPrivateProvisionBrokerArm)),
 ]));
 export type AutomationArmingGrantV1 = z.infer<typeof AutomationArmingGrantV1Schema>;
 
@@ -363,6 +384,9 @@ export const AccountArmedWorkflowGrantV1Schema = lazyZodSchema(() => z.union([
     hostedDelivery: z.optional(z.never()),
     armingDelegation: RestrictedArmingDelegationV1Schema,
   }),
+  z.strictObject({
+    ...accountArmedWorkflowGrantFields(), ...privateProvisionBrokerArmFields(), sealedContent: z.optional(z.never()),
+  }).check(z.refine(grant => grant.accountId === grant.brokerArm.accountId && matchesPrivateProvisionBrokerArm(grant))),
 ]));
 export type AccountArmedWorkflowGrantV1 = z.infer<typeof AccountArmedWorkflowGrantV1Schema>;
 

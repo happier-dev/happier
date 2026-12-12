@@ -1,3 +1,4 @@
+import { PrivateProvisionBrokerArmV1Schema, PrivateProvisionBrokerOperationReceiptV1Schema } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { isStoredOpaquePresetMachine } from './managedMachineProjection';
@@ -141,7 +142,13 @@ const StoredManagedComputeInputSchema = z.union([
         reviewedFacts: z.optional(ManagedConfigurationFactsV1ReadSchema),
     }),
 ]);
+export const StoredPrivateProvisionBrokerSchema = z.strictObject({
+    arm: PrivateProvisionBrokerArmV1Schema,
+    receipt: PrivateProvisionBrokerOperationReceiptV1Schema,
+});
+
 const StoredManagedAdmissionSchema = z.strictObject({
+    privateProvisionBroker: z.optional(StoredPrivateProvisionBrokerSchema),
     guestCli: z.optional(GuestCliIdentityV1Schema),
     /** Home-selected declaration when acquisition has no reviewed snapshot. */
     acquireProvisioner: z.optional(z.strictObject({ provisioner: MachineProvisionerContributionV1Schema, accountAcquire: z.boolean() })),

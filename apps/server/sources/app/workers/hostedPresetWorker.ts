@@ -34,6 +34,15 @@ import type { MachineAutomationRunSecretGrantV1 } from '@happier-dev/protocol/au
 import { runManagedBootstrapRegistration, type HappierJsonExecutor } from '@happier-dev/cli-common/systemTasks';
 import { createHomeConnectionDescriptorContinuityStoreForServer } from '@/app/features/homeConnectionDescriptorContinuity';
 import { readRequiredAuthenticatedHomeConnectionDescriptor } from '@/app/features/homeConnectionDescriptorPublication';
+import {
+    PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
+    PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1,
+    PrivateProvisionBrokerOperationCompletionAcceptedV1Schema,
+    PrivateProvisionBrokerOperationReceiptV1Schema,
+    type PrivateProvisionBrokerOperationCompletionV1,
+    type PrivateProvisionBrokerOperationRequestV1,
+} from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
+import { submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { createHostedMachineMaterializer } from './hostedMachineProvisionerTargets';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { isJsonObject, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -71,6 +80,7 @@ import { reportManagedStoppedObservationInTx, updateManagedHostedLifecycleInTx }
 import { warn } from '@/utils/logging/log';
 import { failAutomationRunWithoutContentInTx } from '@/app/automations/automationRunSucceeded';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { submitPrivateProvisionLifecycle, throwPrivateProvisionRefusal } from '@/app/machines/managed/readPrivateProvisionBrokerReceipt';
 import { subscribeHostedPresetWake, type HostedPresetWakeHint } from '@/app/automations/automationScheduleWake';
 
 export type HostedPresetSandboxProvisioner = (input: Readonly<{
@@ -78,7 +88,7 @@ export type HostedPresetSandboxProvisioner = (input: Readonly<{
     managed: Awaited<ReturnType<typeof admitHostedPresetSandbox>>['machine'];
     presetContent?: Extract<Awaited<ReturnType<typeof admitHostedPresetSandbox>>, { presetContent: unknown }>['presetContent'];
     signal: AbortSignal;
-}>) => Promise<Omit<Parameters<typeof enrollHostedPresetSandboxInTx>[1], 'job' | 'managedId'> & Readonly<{
+}>) => Promise<Omit<Parameters<typeof enrollHostedPresetSandboxInTx>[1], 'job' | 'managedId' | 'privateProvision'> & Readonly<{
     nativeExecutor?: HappierJsonExecutor;
 }>>;
 
@@ -182,6 +192,7 @@ async function readHostedLifecyclePage(homeId: string, after?: string, machineId
                     { desired: 'start' },
                     { desired: 'stop', retention: jsonPathEquals(['effect'], 'delete') },
                     { desired: 'stop', launch: jsonPathEquals(['content', 'v', 'funding', 'kind'], 'happierCredits') },
+                    { desired: 'stop', admittedInput: jsonPathEquals(['privateProvisionBroker', 'arm', 'provider'], PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1) },
                     { desired: 'delete', desiredWhen: 'now' },
                 ],
                 enrolledMachineId,
@@ -197,12 +208,12 @@ async function readHostedLifecyclePage(homeId: string, after?: string, machineId
     if (!machineIds) return queryForEnrolled({ not: null });
     if (machineIds.length === 0) return [];
     if (machineIds.length === 1) return queryForEnrolled(machineIds[0]);
-    if (machineIds.length <= portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 16 })) {
+    if (machineIds.length <= portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 19 })) {
         return queryForEnrolled({ in: [...machineIds] });
     }
     const uniqueMachineIds = [...new Set(machineIds)];
     const collected: Awaited<ReturnType<typeof queryForEnrolled>> = [];
-    for (const chunk of portableQueryChunks({ values: uniqueMachineIds, bindingsPerValue: 1, fixedBindings: 16 })) {
+    for (const chunk of portableQueryChunks({ values: uniqueMachineIds, bindingsPerValue: 1, fixedBindings: 19 })) {
         collected.push(...await queryForEnrolled({ in: [...chunk] }));
     }
     collected.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -243,6 +254,13 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
     row: HostedLifecycleRow; effect: 'renew' | 'stop' | 'start'; signal: AbortSignal; fetch: typeof fetch;
     overrideResource?: unknown;
 }>): Promise<number | 'stopped' | 'started' | undefined> {
+    if (readManagedAdmissionState(input.row.admittedInput).privateProvisionBroker) {
+        if (input.effect === 'renew') return undefined;
+        if (input.effect !== 'start') throw new ManagedMachineError('controller_unavailable');
+        const result = await submitPrivateProvisionLifecycle(input.row, 'start', input.signal);
+        if (result.state !== 'started') throw new ManagedMachineError('provider_unavailable');
+        return 'started';
+    }
     const stored = ManagedMachinePresetStoredContentV1Schema.safeParse(readStoredOpaquePresetLaunch(input.row.launch).content);
     const content = stored.success && stored.data.t === 'plain' ? stored.data.v : undefined;
     const nativeResult = content?.nativeResult;
@@ -451,7 +469,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
         const leaseLookupIds: string[] = [];
         const fundedAccountIds: string[] = [];
         for (const row of page) {
-            if (!row.enrolledMachine) continue;
+            if (!row.enrolledMachine || readManagedAdmissionState(row.admittedInput)?.privateProvisionBroker) continue;
             const isFunded = isHappierCreditsHostedLaunch(row.launch);
             fundedByRowId.set(row.id, isFunded);
             if (isFunded) fundedAccountIds.push(row.custodianAccountId);
@@ -510,6 +528,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
             decision: { kind: 'delete' } | StopDecision | ArchiveDecision | ReleaseArchivedVmDecision | RevertInterruptedRestoreDecision
                 | (ReturnType<typeof decideHostedMachineLifecycle> & { initStoppedLifecycle?: ManagedHostedLifecycleV1 });
             leaseWakeAt?: number;
+            privateExpiresAt?: number;
         };
         const canArchive = input.canArchiveHostedMachine === true && Boolean(input.archiveHostedMachine);
         const plans: RowPlan[] = [];
@@ -521,7 +540,9 @@ async function runHostedLifecycleSweep(input: Readonly<{
             if (!row.enrolledMachine || input.signal.aborted) continue;
             try {
                 const isFunded = fundedByRowId.get(row.id) === true;
-                const hostedLifecycle = readManagedAdmissionState(row.admittedInput).hostedLifecycle;
+                const admission = readManagedAdmissionState(row.admittedInput);
+                const hostedLifecycle = admission.hostedLifecycle;
+                const privateExpiresAt = admission.privateProvisionBroker?.receipt.expiresAt;
                 const lease = leaseByManagedId?.get(row.id);
                 const lapseState = isFunded ? lapseByAccountId?.get(row.custodianAccountId) : undefined;
                 const retention = RetentionV1Schema.parse(row.retention);
@@ -536,6 +557,10 @@ async function runHostedLifecycleSweep(input: Readonly<{
 
                 if (row.desired === 'delete') {
                     decision = { kind: 'delete' as const };
+                } else if (privateExpiresAt !== undefined) {
+                    decision = leaseNow >= privateExpiresAt
+                        ? { kind: 'delete' }
+                        : { kind: 'retain', nextAt: now + privateExpiresAt - leaseNow };
                 } else if (isFunded && lapseState?.lapsed) {
                     const lapsedAt = hostedLifecycle?.lapsedAt ?? lapseState.lapsedAt.getTime();
                     // Never compute a past deleteAt when a Team/plan expired >30d ago; always grant 30d from observation.
@@ -657,7 +682,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         if (leaseWakeAt === undefined || planWakeAt < leaseWakeAt) leaseWakeAt = planWakeAt;
                     }
                 }
-                plans.push({ row, isFunded, decision, leaseWakeAt });
+                plans.push({ row, isFunded, decision, leaseWakeAt, privateExpiresAt });
                 if (decision.kind === 'delete') deleteIds.push(row.id);
                 else if (row.desired === 'start' && row.presetId && decision.kind !== 'stop'
                     && decision.kind !== 'archive' && decision.kind !== 'release-archived-vm'
@@ -765,7 +790,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 }
             });
         };
-        await Promise.all(plans.map(async ({ row, isFunded, decision, leaseWakeAt }) => {
+        await Promise.all(plans.map(async ({ row, isFunded, decision, leaseWakeAt, privateExpiresAt }) => {
             if (input.signal.aborted) return;
             try {
                 if (decision.kind === 'delete') {
@@ -794,11 +819,13 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         })) {
                             const endedAt = (input.now ?? (() => new Date()))();
                             await inTx(async tx => {
-                                await settleActiveHostedSandboxLeaseForMachineInTx(tx, {
-                                    managedMachineId: current.id,
-                                    endedAt,
-                                    activeStatus: 'settled',
-                                });
+                                if (privateExpiresAt === undefined) {
+                                    await settleActiveHostedSandboxLeaseForMachineInTx(tx, {
+                                        managedMachineId: current.id,
+                                        endedAt,
+                                        activeStatus: 'settled',
+                                    });
+                                }
                                 await failAutomationRunWithoutContentInTx({
                                     tx,
                                     runId: current.admittedActionRequestId,
@@ -811,7 +838,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                                 });
                             });
                         } else {
-                            consider(now + input.retryDelayMs);
+                            consider(now + Math.max(input.retryDelayMs, (privateExpiresAt ?? leaseNow) - leaseNow));
                         }
                     }
                     input.nextRenewAt.delete(row.id);
@@ -982,6 +1009,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 }
                 consider(decision.nextAt);
                 consider(leaseWakeAt);
+                if (privateExpiresAt !== undefined) return;
                 const scheduledRenewal = input.nextRenewAt.get(row.id);
                 if (scheduledRenewal !== undefined && scheduledRenewal > now) {
                     if (Number.isFinite(scheduledRenewal)) consider(scheduledRenewal);
@@ -1014,6 +1042,7 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
     const request = options.fetch ?? fetch;
     return async ({ job, managed, presetContent, signal }) => {
         const baseUrl = env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL?.trim();
+        if (job.privateProvisionArm) throw new ManagedMachineError('automation_rearm_required');
         if (baseUrl && job.hostedEscrowArmingGrantId) throw new ManagedMachineError('provider_unavailable');
         if (!baseUrl) {
             const escrow = job.hostedEscrowArmingGrantId ? await inReadSnapshot(async tx => {
@@ -1133,6 +1162,48 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
         return { nativeResource: nativeResource.data, installationPublicKey,
             ...('metadata' in body ? { metadata: body.metadata as Record<string, unknown> } : {}) };
     };
+}
+
+async function provisionPrivateHostedPreset(
+    job: HostedPresetControllerJobCapability,
+    signal: AbortSignal,
+): Promise<void> {
+    const arm = job.privateProvisionArm;
+    if (!arm || arm.trigger.schedule.kind !== 'once') throw new ManagedMachineError('automation_rearm_required');
+    const { brokerId, armId, runId, operationId, managedId, triggerId } = arm;
+    const correlation = { v: 1 as const, brokerId, armId, runId, operationId, managedId };
+    const request = {
+        ...correlation, operation: 'managed.provision', triggerId,
+        occurrence: { v: 1, kind: 'schedule', scheduledFor: arm.trigger.schedule.scheduledAt },
+    } satisfies PrivateProvisionBrokerOperationRequestV1;
+    const receipt = await submitPrivateBrokerRequest(PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
+        request, PrivateProvisionBrokerOperationReceiptV1Schema, signal);
+    if ('ok' in receipt) throwPrivateProvisionRefusal(receipt);
+    if (receipt.nativeResult.kind === 'rejected') throw new ManagedMachineNativeRefusal(receipt.nativeResult.code);
+    if (receipt.nativeResult.kind !== 'bound') throw new ManagedMachineError('provider_unavailable');
+    const nativeResource = receipt.nativeResult.resource.value;
+    if (!isJsonObject(nativeResource)) throw new ManagedMachineError('automation_rearm_required');
+    signal.throwIfAborted();
+    const enrolled = await inTx(async tx => {
+        await assertHostedPresetRunStillQueuedInTx(tx, {
+            homeId: job.homeId, runId, requesterAccountId: job.requesterAccountId, presetId: job.presetId,
+        });
+        return enrollHostedPresetSandboxInTx(tx, {
+            job, managedId, nativeResource,
+            installationPublicKey: decodeBase64(receipt.installation.installationEd25519Pk, 'base64url'),
+            privateProvision: { arm, receipt },
+        });
+    });
+    if (!enrolled.nativeRegistration || enrolled.nativeRegistrationIntentRevision === undefined) {
+        throw new ManagedMachineError('automation_rearm_required');
+    }
+    const completion = {
+        ...correlation, operation: 'managed.provision.complete', token: enrolled.nativeRegistration.token,
+        intentRevision: enrolled.nativeRegistrationIntentRevision,
+    } satisfies PrivateProvisionBrokerOperationCompletionV1;
+    const result = await submitPrivateBrokerRequest(PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1, completion,
+        PrivateProvisionBrokerOperationCompletionAcceptedV1Schema, signal);
+    if ('ok' in result) throwPrivateProvisionRefusal(result);
 }
 
 /** Drains committed Home-owned preset Runs on startup and on durable-change wakes. */
@@ -1441,7 +1512,7 @@ export function startHostedPresetWorker(options: Readonly<{
                     homeId, requesterAccountId: candidate.requesterAccountId,
                     requestId: candidate.runId, presetId: candidate.presetId,
                 });
-                const reusable = issuedJob.hostedEscrowArmingGrantId ? null
+                const reusable = issuedJob.hostedEscrowArmingGrantId || issuedJob.privateProvisionArm ? null
                     : await findReusableHostedPresetMachineCandidateInTx(tx, {
                         homeId,
                         requesterAccountId: candidate.requesterAccountId,
@@ -1643,6 +1714,21 @@ export function startHostedPresetWorker(options: Readonly<{
             const admitted = await admitHostedPresetSandbox({ job });
             managedId = admitted.machine.id;
             if (signal.aborted) return;
+            if (job.privateProvisionArm) {
+                const binding = { homeId, managedId, runId: candidate.runId,
+                    requesterAccountId: candidate.requesterAccountId, presetId: candidate.presetId, job, signal };
+                if (admitted.machine.enrolledMachineId && await tryEmitReadyPlacementAndBind(binding) === 'bound') {
+                    wake();
+                    return;
+                }
+                if (admitted.replayed && admitted.machine.enrolledMachineId && admitted.machine.desired === 'start'
+                    && admitted.machine.observation?.power === 'stopped') {
+                    await wakeStoppedHostedMachine({ homeId, managedId, enrolledMachineId: admitted.machine.enrolledMachineId, signal });
+                }
+                await provisionPrivateHostedPreset(job, signal);
+                if (await tryEmitReadyPlacementAndBind(binding) === 'bound') wake();
+                return;
+            }
             const resumeNativeEnrollment = job.hostedEscrowArmingGrantId && admitted.machine.enrolledMachineId
                 && admitted.machine.hostedLifecycle?.state !== 'archived'
                 && !await inReadSnapshot(tx => readHostedPresetReadyPlacementInTx(tx, {

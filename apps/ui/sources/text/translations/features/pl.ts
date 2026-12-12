@@ -22688,6 +22688,7 @@ const pl: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: 'Nowy harmonogram',
+        fundedProvisioning: 'Utwórz maszynę w chmurze za środki',
         view: 'Widok danych',
         noViews: 'Nie masz jeszcze własnych widoków danych',
         consent: ({ title }) => `Zezwól Happier Cloud na odczyt zapisanego zapytania i danych logowania do bazy dla „${title}” oraz uruchamianie tego widoku zgodnie z harmonogramem.`,

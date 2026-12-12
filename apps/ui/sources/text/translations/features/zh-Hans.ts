@@ -22536,6 +22536,7 @@ const zhHans: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: '新建计划',
+        fundedProvisioning: '使用额度开通云主机',
         view: '数据视图',
         noViews: '你还没有自己的数据视图',
         consent: ({ title }) => `允许 Happier Cloud 读取“${title}”的已保存查询和数据库登录凭据，并按计划运行此数据视图。`,

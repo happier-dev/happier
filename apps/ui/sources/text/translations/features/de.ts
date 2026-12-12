@@ -22162,6 +22162,7 @@ const de: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: 'Neuer Zeitplan',
+        fundedProvisioning: 'Cloud-Maschine mit Guthaben bereitstellen',
         view: 'Datenansicht',
         noViews: 'Noch keine eigenen Datenansichten',
         consent: ({ title }) => `Erlaube Happier Cloud, die gespeicherte Abfrage und den Datenbankzugang für „${title}“ zu lesen und diese Datenansicht nach Zeitplan auszuführen.`,

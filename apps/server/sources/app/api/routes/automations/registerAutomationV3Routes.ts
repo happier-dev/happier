@@ -107,6 +107,15 @@ import { readTeamArmedWorkflowRunRequester, resolveWorkflowAutomationWorkerPubli
 import { registerHostedDataViewInvalidationRoute } from '@/app/dataViews/hostedDataViewInvalidationRoute';
 import { registerHostedDataViewRemovalRoute } from '@/app/dataViews/hostedDataViewRemovalRoute';
 
+import {
+    PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1,
+    PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1,
+    PrivateProvisionBrokerArmAcceptedV1Schema,
+    PrivateProvisionBrokerArmWithdrawalReceiptV1Schema,
+    PrivateProvisionBrokerArmWithdrawalV1Schema,
+    type PrivateProvisionBrokerArmV1,
+} from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
+import { submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 async function getCurrentAutomationAccountCurrentness(accountId: string) {
     const account = await db.account.findUnique({
         where: { id: accountId },
@@ -224,12 +233,37 @@ const AutomationDefinitionQueryRequestSchema = z.union([
     AutomationTriggerEventDeclarationsRequestSchema,
 ]);
 
+async function submitProvisionArmRequest<T extends z.ZodMiniType>(reply: FastifyReply, body: unknown, schema: T) {
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    reply.raw.once('close', abort);
+    try {
+        return await submitPrivateBrokerRequest(PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1, body, schema, controller.signal);
+    } finally {
+        reply.raw.off('close', abort);
+    }
+}
+
+function registerPrivateProvisionArm(reply: FastifyReply, arm: PrivateProvisionBrokerArmV1) {
+    return submitProvisionArmRequest(reply, { arm }, PrivateProvisionBrokerArmAcceptedV1Schema);
+}
+
 export function registerAutomationV3Routes(
     app: Fastify,
     workerPublisherDependencies: AutomationWorkerPublisherDependencies = DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
 ): void {
     registerHostedDataViewInvalidationRoute(app);
     registerHostedDataViewRemovalRoute(app);
+    app.post(PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1, {
+        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
+        schema: { body: PrivateProvisionBrokerArmWithdrawalV1Schema },
+    }, async (request, reply) => {
+        if (request.body.accountId !== request.userId) {
+            const error = 'broker_signer_unavailable';
+            return reply.code(403).send({ ok: false, error, errorCode: error });
+        }
+        return submitProvisionArmRequest(reply, { withdrawal: request.body }, PrivateProvisionBrokerArmWithdrawalReceiptV1Schema);
+    });
     const readDefinitions = async (accountId: string, query: z.infer<typeof AutomationDefinitionQueryRequestSchema>, reply: FastifyReply,
         authentication: ReturnType<typeof readTeamOperationAuthenticationFromRequest>) => {
         try {
@@ -424,6 +458,10 @@ export function registerAutomationV3Routes(
                     ...(body.assignments !== undefined ? { assignments: body.assignments } : {}),
                 },
             });
+            if (body.restrictedArmingGrant?.issuerMode === 'private_provision_broker') {
+                const registered = await registerPrivateProvisionArm(reply, body.restrictedArmingGrant.brokerArm);
+                if ('error' in registered) return reply.code(409).send(registered);
+            }
             const settled = await settleManagedWebhookSaves({
                 request, publicBaseUrl, accountId: request.userId, accountMode: accountCurrentness.mode, automation, mutations: body.triggers,
                 forward: app.forwardManagedPluginWebhookToMachine,
@@ -485,6 +523,10 @@ export function registerAutomationV3Routes(
                 ...(body.templateCiphertext !== undefined ? { retainedLegacyTemplateRecovery: true } : {}),
             });
             if (!automation) return reply.code(404).send({ error: "automation_not_found" });
+            if (body.restrictedArmingGrant?.issuerMode === 'private_provision_broker') {
+                const registered = await registerPrivateProvisionArm(reply, body.restrictedArmingGrant.brokerArm);
+                if ('error' in registered) return reply.code(409).send(registered);
+            }
             return reply.send(await toAutomationDefinitionDetailWithCurrentEventStatus(
                 automation,
                 accountCurrentness,
@@ -533,6 +575,10 @@ export function registerAutomationV3Routes(
                 onDeletedWebhookConsumer: hookRemoval.onDeletedWebhookConsumer,
             });
             if (!automation) return reply.code(404).send({ error: "automation_not_found" });
+            if (body.restrictedArmingGrant?.issuerMode === 'private_provision_broker') {
+                const registered = await registerPrivateProvisionArm(reply, body.restrictedArmingGrant.brokerArm);
+                if ('error' in registered) return reply.code(409).send(registered);
+            }
             const settled = await settleManagedWebhookSaves({
                 request, publicBaseUrl, accountId: request.userId, accountMode: accountCurrentness.mode, automation, mutations: body.triggers,
                 forward: app.forwardManagedPluginWebhookToMachine,

@@ -3,9 +3,13 @@ import {
   automationRunGrantXWingContextV1,
   type AutomationV3WorkerClaimRequest,
 } from '@happier-dev/protocol/automations/automationApiV3';
-import { openMachineSecretGrantBoxV1, type RestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import {
+  openMachineSecretGrantBoxV1,
+  verifyPinnedHostedRestrictedRunGrantOriginV2,
+  type RestrictedArmingDelegationV1,
+} from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import type { MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
 import type { AutomationWorkerHandle } from '../automation/automationWorker';
@@ -37,7 +41,8 @@ type PrivateFirstStartTransport = RegisteredInstallation & Readonly<{
 type ManagedFirstStart = Readonly<{
   managedEnrollment?: Readonly<{ managedId: string; requestId: string }>;
 }> & (
-  | Readonly<{ hostedDelegation: RestrictedArmingDelegationV1; readGrant?: never }>
+  | Readonly<{ hostedDelegation: RestrictedArmingDelegationV1; readGrant?: never;
+    installationPublicFacts: Pick<MachineInstallationPublicFactsV1, 'installationEd25519Pk' | 'installationXWingPk'> }>
   | Readonly<{ hostedDelegation?: never;
     readGrant: (scope: RegisteredInstallation & Readonly<{ runId: string; automationRunId: string }>) => Promise<RunGrant | null> }>
 );
@@ -75,8 +80,15 @@ export async function runInstalledRestrictedWorkflowFirstStart(input: PrivateFir
   const { run, automation } = claim;
   if (run === null && automation === null) return null;
   const hostedGrant = 'restrictedRunGrant' in claim ? claim.restrictedRunGrant : undefined;
-  if (hostedDelegation && (!hostedGrant || !matchesInstallationAndRun(hostedGrant)
-    || !sameStrictJsonValue(hostedGrant.originProof.delegation, hostedDelegation))) return rearmRequired;
+  if (hostedDelegation) {
+    if (!hostedGrant || !matchesInstallationAndRun(hostedGrant)) return rearmRequired;
+    const { sealedContent, originProof, automationId, templateVersion, armingGrantId } = hostedGrant;
+    if (!await verifyPinnedHostedRestrictedRunGrantOriginV2({
+      scope: { homeId, accountId, machineId, installationId, ...input.installationPublicFacts,
+        automationId, templateVersion, armingGrantId, runId, automationRunId: runId, managedId },
+      sealedContent, proof: originProof, delegation: hostedDelegation,
+    })) return rearmRequired;
+  }
   const grant = hostedDelegation ? hostedGrant : localGrant;
   if (!grant) return unavailable;
   if (!run || !automation || run.automationId === null || run.id !== runId || run.attempt !== 1

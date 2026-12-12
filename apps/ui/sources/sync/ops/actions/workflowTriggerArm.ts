@@ -52,9 +52,13 @@ async function requireHostedEscrowOptIn(account: LazyActionAccountContext, signa
 export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
     account: LazyActionAccountContext;
     runStorage: Pick<ReturnType<typeof createWorkflowRunAccountStorage>, 'execute'>;
+    prepareBrokerArm: PrepareArm;
 }>): PrepareArm {
-    const { account, runStorage } = params;
+    const { account, runStorage, prepareBrokerArm } = params;
     return async (input, signal) => {
+        if (input.presetTarget && input.armingIssuer === 'private_provision_broker') {
+            return await prepareBrokerArm(input, signal);
+        }
         if (!input.presetTarget) {
             const { hostedDeliverySelection, observationOnly, cloudDataView } = input.context;
             const homeId = account.serverIdentityId;

@@ -1,0 +1,67 @@
+import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
+import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import {
+    PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
+    PrivateProvisionBrokerLifecycleResultV1Schema,
+    verifyPrivateProvisionBrokerArmV1,
+    verifyPrivateProvisionBrokerOperationReceiptV1,
+    type PrivateProvisionBrokerLifecycleRequestV1,
+} from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
+
+import { submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
+import type { Tx } from '@/storage/inTx';
+
+import { ManagedMachineError, readManagedAdmissionState, StoredPrivateProvisionBrokerSchema, type StoredManagedMachine } from './managedRows';
+
+export function throwPrivateProvisionRefusal(failure: ActionExecuteFailure): never {
+    if (failure.errorCode === 'broker_operation_unavailable' || failure.errorCode === 'broker_operation_outcome_uncertain') {
+        throw createActionExecuteFailureError(failure);
+    }
+    throw new ManagedMachineNativeRefusal(failure.errorCode);
+}
+
+/** Carry the admitted occurrence to the broker that owns the native resource. */
+export async function submitPrivateProvisionLifecycle(
+    row: Pick<StoredManagedMachine, 'id' | 'homeId' | 'custodianAccountId' | 'admittedActionRequestId' | 'admittedInput'>,
+    intent: PrivateProvisionBrokerLifecycleRequestV1['intent'],
+    signal: AbortSignal,
+) {
+    const stored = readManagedAdmissionState(row.admittedInput).privateProvisionBroker;
+    if (!stored) throw new ManagedMachineError('automation_rearm_required');
+    const { brokerId, armId, runId, operationId, managedId, homeId, accountId } = stored.arm;
+    if (managedId !== row.id || runId !== row.admittedActionRequestId || homeId !== row.homeId || accountId !== row.custodianAccountId) {
+        throw new ManagedMachineError('automation_rearm_required');
+    }
+    const request = {
+        v: 1, operation: 'managed.lifecycle', brokerId, armId, runId, operationId, managedId, intent,
+    } satisfies PrivateProvisionBrokerLifecycleRequestV1;
+    const result = await submitPrivateBrokerRequest(PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
+        request, PrivateProvisionBrokerLifecycleResultV1Schema, signal);
+    if ('ok' in result) throwPrivateProvisionRefusal(result);
+    return result;
+}
+
+/** Project the exact admitted receipt for this guest. Home needs only its signed public data. */
+export async function readPrivateProvisionBrokerReceiptInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    homeId: string;
+    runId: string;
+    presetId: string;
+    managedId: string;
+    admittedInput: unknown;
+}>) {
+    const stored = readManagedAdmissionState(input.admittedInput)?.privateProvisionBroker;
+    if (stored === undefined) return { kind: 'absent' } as const;
+    const parsed = StoredPrivateProvisionBrokerSchema.safeParse(stored);
+    if (!parsed.success) return { kind: 'invalid' } as const;
+    const { arm, receipt } = parsed.data;
+    if (arm.homeId !== input.homeId || arm.accountId !== input.accountId || arm.runId !== input.runId
+        || arm.presetId !== input.presetId || arm.managedId !== input.managedId
+        || arm.armingDelegation.capability !== 'restrictedEnrollmentAndFirstRun') return { kind: 'invalid' } as const;
+
+    const account = await readCurrentAccountPqBindingInTx(tx, input.accountId);
+    if (!account || account.binding.homeId !== input.homeId || !await verifyPrivateProvisionBrokerArmV1(arm, account.binding.mlDsa65Pk)
+        || !await verifyPrivateProvisionBrokerOperationReceiptV1(receipt, arm)) return { kind: 'invalid' } as const;
+    return { kind: 'verified', arm, receipt, accountMlDsa65Pk: account.binding.mlDsa65Pk } as const;
+}

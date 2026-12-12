@@ -41,6 +41,7 @@ import {
     type SignedMachineRepairBrokerCredentialMutationV1,
     type SignedMachineRepairBrokerOperationV1,
 } from '@happier-dev/protocol/machines/managed/repairBrokerV1';
+
 import { verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { ResourceCurrentAccountRecipientV1Schema } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
@@ -57,12 +58,14 @@ type AccountCustodyFacts = 'randomBytes' | 'signDelegation' | 'requesterBinding'
 
 type DeviceArm = Extract<PrepareAutomationArmingGrantV1Input, { kind: 'personal-device' | 'team-device' }>;
 type DeviceController = Pick<DeviceArm['installation'], 'machineId' | 'installationId'>;
+type HostedWorkflowArm = Extract<PrepareAutomationArmingGrantV1Input, { kind: 'hosted-workflow' }>;
+type HostedChannelsArm = Extract<PrepareAutomationArmingGrantV1Input, { kind: 'hosted-channels' }>;
 
 export type ScopedAutomationArmingGrantInput =
     | (Omit<DeviceArm, AccountCustodyFacts | 'kind' | 'installation' | 'controllerAccountMlDsa65Pk' | 'requestAttestation'>
         & Readonly<{ kind: 'device'; controller: DeviceController }>)
-    | Omit<Extract<PrepareAutomationArmingGrantV1Input, { kind: 'hosted-workflow' }>, AccountCustodyFacts>
-    | Extract<PrepareAutomationArmingGrantV1Input, { kind: 'hosted-channels' }>;
+    | Omit<HostedWorkflowArm, AccountCustodyFacts | 'signBrokerArm' | 'createOperationId' | 'now'>
+    | HostedChannelsArm;
 
 type PreparedScopedAutomationArmingGrant = Readonly<{
     kind: DeviceArm['kind'] | 'hosted-workflow' | 'hosted-channels';
@@ -303,14 +306,18 @@ export async function prepareScopedAutomationArmingGrant(
     const common = { material: material.data, resources, requesterBinding,
         requesterXWingPublicKey: own.recipient.publicKey, randomBytes: getRandomBytes };
     const prepare = async (placement: Pick<DeviceArm, 'kind' | 'installation' | 'controllerAccountMlDsa65Pk' | 'requestAttestation'>
-        | { kind: 'hosted-workflow' }) => {
+        | Pick<HostedWorkflowArm, 'kind' | 'privateBroker' | 'signBrokerArm' | 'createOperationId' | 'now'>) => {
         const expected = { scope: material.data.scope, resources, requesterBinding,
             installation: placement.kind === 'hosted-workflow' ? undefined : placement.installation };
         const prepared = await prepareAutomationArmingGrantV1({ ...common, ...placement,
             signDelegation: (scope, proof) => signScopedAutomationArmingDelegation(authority, expected, scope, proof) });
         return prepared && authority.isCurrent() ? { kind: placement.kind, grant: prepared } : null;
     };
-    if (input.kind === 'hosted-workflow') return await prepare({ kind: input.kind });
+    if (input.kind === 'hosted-workflow') {
+        return await prepare({ kind: input.kind, privateBroker: input.privateBroker, now: Date.now, createOperationId: randomUUID,
+            signBrokerArm: (message, accountSigningPublicKey) => signInstalledPrivateBrokerProof(authority, accountSigningPublicKey, message),
+        });
+    }
 
     const { controller } = input;
     const { credentials, homeId, accountId } = admitted;

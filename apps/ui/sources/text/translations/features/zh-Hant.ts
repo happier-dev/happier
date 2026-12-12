@@ -22556,6 +22556,7 @@ const zhHant: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: '新增排程',
+        fundedProvisioning: '使用額度開通雲端主機',
         view: '資料檢視',
         noViews: '你還沒有自己的資料檢視',
         consent: ({ title }) => `允許 Happier Cloud 讀取「${title}」已儲存的查詢和資料庫登入憑證，並按排程執行此資料檢視。`,

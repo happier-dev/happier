@@ -15,6 +15,7 @@ import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import type { AccountPqCurrentBindingProof } from '../crypto/accountPqCurrentBinding.js';
 import { deriveEd25519KeyPair, ED25519_SECRET_KEY_BYTES } from '../crypto/ed25519.js';
 import { deriveAccountMlDsa65PublicKey } from '../crypto/accountMlDsa65.js';
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { AutomationArmingResourceV1Schema, RestrictedArmingDelegationV1Schema,
   openMachineSecretGrantBoxV1, readTeamControllerArmingDelegationV1, readTeamControllerArmingSigningSeedV1,
   sealMachineSecretGrantBoxV1, verifyControllerArmingKeyProofV1, verifyRestrictedArmingDelegationV1,
@@ -28,6 +29,10 @@ import { MachineInstallationBindingV1Schema, verifyMachineInstallationBindingV1,
   type MachineInstallationBindingPayloadV1 } from '../machines/identity/machineInstallationBindingV1.js';
 import { ManagedMachinePresetContentV1Schema } from '../machines/managed/managedMachinePresetContentSchemaV1.js';
 import { ManagedMachinePresetRevisionV1Schema, type ManagedMachinePresetRevisionV1 } from '../machines/managed/managedMachinePresetV1.js';
+import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
+import { createPrivateProvisionBrokerArmSigningInputV1, digestPrivateProvisionBrokerLaunchV1, PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1,
+  PrivateProvisionBrokerEnrollmentPackageV1Schema, sealPrivateProvisionBrokerArmV1,
+  type PrivateProvisionBrokerArmV1 } from '../machines/managed/privateProvisionBrokerV1.js';
 import { projectVerifiedOtherResourceRecipientV1, requireOwnAccountSealRecipientV1,
   type VerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../workflows/workflowRunKeyV1.js';
@@ -202,7 +207,13 @@ export type PrepareAutomationArmingGrantV1Input =
     controllerAccountMlDsa65Pk: string;
     requestAttestation: (scope: TeamControllerArmingScopeV1) => Promise<unknown>;
   }>)
-  | (ArmAuthoring & Readonly<{ kind: 'hosted-workflow' }>)
+  | (ArmAuthoring & Readonly<{
+    kind: 'hosted-workflow';
+    privateBroker?: Readonly<Pick<PrivateProvisionBrokerArmV1, 'triggerId' | 'trigger'> & { enrollment: unknown }>;
+    signBrokerArm: (message: Uint8Array, accountSigningPublicKey: string) => Promise<string | null>;
+    createOperationId: () => string;
+    now: () => number;
+  }>)
   | Readonly<{
     kind: 'hosted-channels';
     scope: Pick<HostedChannelsArmRequest, 'homeId' | 'automationId' | 'templateVersion' | 'armingGrantId'>;
@@ -246,14 +257,43 @@ export async function prepareAutomationArmingGrantV1(input: PrepareAutomationArm
   const commonScope = { v: 1 as const, ...material.scope, resources,
     capability: 'restrictedEnrollmentAndFirstRun' as const };
   if (input.kind === 'hosted-workflow') {
+    const broker = input.privateBroker;
     if (!material.scopedPreset?.copyDataKey) return null;
+    const enrollment = PrivateProvisionBrokerEnrollmentPackageV1Schema.safeParse(broker?.enrollment);
+    const presetContent = material.scopedPreset?.content;
+    const launch = presetContent?.launch;
+    const provider = PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1;
     const seed = input.randomBytes(32);
     try {
       if (seed.length !== 32) return null;
       const armingDelegation = await signArmDelegation(input, { ...commonScope, delegate: { kind: 'home', keyId: armingGrantId,
         mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url') } });
-      return armingDelegation && readPreparedArm({ ...fields, issuerMode: 'hosted_escrow', armingDelegation,
-        delegateSigningSeed: encodeBase64(seed, 'base64url'), hostedMaterial: projectNativeJsonValueForTransport(material) });
+      if (!armingDelegation) return null;
+      if (!broker) {
+        return readPreparedArm({ ...fields, issuerMode: 'hosted_escrow', armingDelegation,
+          delegateSigningSeed: encodeBase64(seed, 'base64url'), hostedMaterial: projectNativeJsonValueForTransport(material) });
+      }
+      if (!enrollment.success || enrollment.data.homeId !== homeId || enrollment.data.accountId !== accountId
+        || enrollment.data.accountSigningPublicKey !== requesterBinding.binding.mlDsa65Pk
+        || presetContent?.funding?.kind !== 'happierCredits' || !launch
+        || launch.provider.pluginId !== provider.pluginId || launch.provider.localId !== provider.localId
+        || presetContent.hostedProviderSecretRef || material.hostedWakeCredential || broker.trigger.schedule.kind !== 'once'
+        || !broker.trigger.enabled) return null;
+      const { brokerId, fundingGrantId, wrappingKey, accountSigningPublicKey } = enrollment.data;
+      const publicKey = decodeCanonicalBase64UrlFixedLength(wrappingKey.publicKey, XWING_DRAFT11_PUBLIC_KEY_BYTES);
+      if (!publicKey) return null;
+      const issuedAt = input.now();
+      if (broker.trigger.schedule.scheduledAt <= issuedAt) return null;
+      const scope = { v: 1 as const, brokerId, fundingGrantId, homeId, accountId, automationId, templateVersion,
+        presetId: material.scope.presetId, armId: armingGrantId, triggerId: broker.triggerId, trigger: broker.trigger,
+        runId: input.createOperationId(), operationId: input.createOperationId(), managedId: input.createOperationId(),
+        provider, launchDigest: digestPrivateProvisionBrokerLaunchV1(launch),
+        issuedAt, armingDelegation };
+      const envelope = await sealPrivateProvisionBrokerArmV1({ keyId: wrappingKey.keyId, publicKey }, scope,
+        { material, delegateSigningSeed: encodeBase64(seed, 'base64url') }, input.randomBytes);
+      const request = { ...scope, envelope };
+      const accountSignature = await input.signBrokerArm(createPrivateProvisionBrokerArmSigningInputV1(request), accountSigningPublicKey);
+      return accountSignature ? readPreparedArm({ ...fields, issuerMode: 'private_provision_broker', brokerArm: { ...request, accountSignature } }) : null;
     } finally {
       seed.fill(0);
     }
@@ -307,7 +347,7 @@ export async function openTeamControllerArmedWorkflowGrantV1<T>(input: Readonly<
     trigger: Awaited<ReturnType<typeof openAutomationRunTriggerEvidenceForInstallationV1>> }>) => Promise<T>;
 }>): Promise<T | null> {
   const { grant, installation, requesterBinding, installationEd25519SecretKey } = input;
-  if (installation.homeId !== grant.homeId || requesterBinding.binding.accountId !== grant.accountId
+  if (grant.issuerMode !== undefined || installation.homeId !== grant.homeId || requesterBinding.binding.accountId !== grant.accountId
     || requesterBinding.binding.homeId !== grant.homeId
     || computeAccountPqBindingDigestV1(requesterBinding) !== grant.recipientBindingDigest
     || installationEd25519SecretKey.length !== ED25519_SECRET_KEY_BYTES) return null;

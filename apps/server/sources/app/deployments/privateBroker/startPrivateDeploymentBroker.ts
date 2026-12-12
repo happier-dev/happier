@@ -11,6 +11,7 @@ import { MachineRepairBrokerGuestEnrollmentPinV1Schema } from '@happier-dev/prot
 import { awaitShutdown, onShutdown } from '@/utils/process/shutdown';
 import { connectPrivateBrokerStore } from './privateBrokerStore';
 import { createPrivateDeploymentBroker, registerPrivateBrokerCredential } from './privateDeploymentBroker';
+import { pinPrivateProvisionBrokerFromOperator } from './privateProvisionBrokerOperator';
 import { pinPrivateRepairBrokerFromOperator } from './privateRepairBrokerFamily';
 
 export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Promise<void> {
@@ -47,14 +48,18 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
             if (pinFile) {
                 const operatorInput: unknown = JSON.parse(await readFile(pinFile, 'utf8'));
                 const kind = operatorInput && typeof operatorInput === 'object' && 'kind' in operatorInput ? operatorInput.kind : undefined;
-                if (kind === 'machine_repair') {
+                if (kind === 'managed_provision' || kind === 'machine_repair') {
                     const store = await connectPrivateBrokerStore(databaseUrl);
                     try {
-                        const enrollment = await pinPrivateRepairBrokerFromOperator(store.pool, { brokerId, env, instructions: operatorInput });
-                        const guestPin = MachineRepairBrokerGuestEnrollmentPinV1Schema.parse({
-                            v: 1, operatorBrokerPublicKey: enrollment.brokerDispatchPublicKey, enrollment,
-                        });
-                        process.stdout.write(`${JSON.stringify(guestPin)}\n`);
+                        const enrollment = kind === 'managed_provision'
+                            ? await pinPrivateProvisionBrokerFromOperator(store.pool, {
+                                brokerId, key: { keyId, publicKey }, instructions: operatorInput,
+                            })
+                            : await pinPrivateRepairBrokerFromOperator(store.pool, { brokerId, env, instructions: operatorInput })
+                                .then(enrollment => MachineRepairBrokerGuestEnrollmentPinV1Schema.parse({
+                                    v: 1, operatorBrokerPublicKey: enrollment.brokerDispatchPublicKey, enrollment,
+                                }));
+                        process.stdout.write(`${JSON.stringify(enrollment)}\n`);
                         return;
                     } finally {
                         await store.close();

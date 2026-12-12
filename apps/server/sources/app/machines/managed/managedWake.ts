@@ -459,7 +459,7 @@ export async function bindPresetAcquiredMachineToAutomationRunInTx(tx: Tx, input
             && placement.controllerInstallationId !== input.controller?.installationId)) {
         throw new ManagedMachineError('admission_unavailable');
     }
-    const { guest, guestAccess } = await requireManagedPresetBindAuthorityInTx(tx, {
+    const { guest, guestAccess, managed } = await requireManagedPresetBindAuthorityInTx(tx, {
         custodianAccountId: input.custodianAccountId,
         homeId: input.homeId,
         controller: input.controller,
@@ -475,12 +475,14 @@ export async function bindPresetAcquiredMachineToAutomationRunInTx(tx: Tx, input
     if (run.state !== 'queued' || run.claimedByMachineId !== null || run.assignments.length > 0) {
         return { bound: false };
     }
-    const hostedRunGrant = input.hostedRunGrant === undefined ? undefined
-        : HostedRestrictedRunDeliveryV2Schema.safeParse(input.hostedRunGrant);
+    const privateGrant = readManagedAdmissionState(managed.admittedInput).privateProvisionBroker?.receipt.hostedRunDelivery;
+    const delivery = privateGrant ?? input.hostedRunGrant;
+    const hostedRunGrant = delivery === undefined ? undefined : HostedRestrictedRunDeliveryV2Schema.safeParse(delivery);
     if (!input.controller && guest.accessClass === 'restricted') {
         if (!hostedRunGrant) throw new ManagedMachineError('no_trusted_machine_online');
         if (!hostedRunGrant.success || !guestAccess.installationId || !await verifyHostedRestrictedWorkflowRunGrantInTx(tx, {
             grant: hostedRunGrant.data,
+            admittedInput: managed.admittedInput,
             target: {
                 homeId: input.homeId, accountId: run.accountId, presetId: placement.presetId,
                 runId: run.id, managedId: input.managedId, machineId: guest.id,

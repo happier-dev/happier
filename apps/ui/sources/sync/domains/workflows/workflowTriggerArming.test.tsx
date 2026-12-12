@@ -3,20 +3,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { ArmedWorkflowRunMaterialV1Schema } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { AutomationArmingGrantV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { attestTeamControllerArmingKeyV1, type TeamControllerArmingScopeV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import {
+    openPrivateProvisionBrokerArmV1, PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1, verifyPrivateProvisionBrokerArmV1,
+} from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
@@ -35,7 +38,10 @@ import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/work
 import { getRandomBytes } from '@/platform/cryptoRandom';
 
 const harness = createHomeGovernanceHarness();
+const { prompt } = vi.hoisted(() => ({ prompt: vi.fn<() => Promise<string | null>>() }));
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock({ platformOS: 'ios' }));
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: { prompt } }).module);
 // The controller's installation answers over the Account socket; that transport is the boundary.
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -64,6 +70,7 @@ let previous = storage.getState();
 let applied = getAppliedActiveServerSnapshot();
 let available = isAppliedActiveServerRuntimeAvailable();
 beforeEach(() => {
+    prompt.mockReset().mockResolvedValue(null);
     previous = storage.getState(); applied = getAppliedActiveServerSnapshot(); available = isAppliedActiveServerRuntimeAvailable();
 });
 afterEach(async () => {
@@ -116,7 +123,9 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
     });
     if (!verified || !currentness.contentKeyFingerprint) throw new Error('Expected the Account recipient fixture');
 
-    const content = { v: 1, name: 'Scoped preset', setup: { scripts: [{ body: 'echo ready', affects: 'none' }] } };
+    const content = { v: 1, name: 'Scoped preset', setup: { scripts: [{ body: 'echo ready', affects: 'none' }] },
+        funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
+        launch: { provider: PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1, schemaVersion: 1, name: 'Scoped preset', choices: {} } };
     const sealed = await sealManagedMachinePresetContentV1({
         homeId, presetId, mode: 'e2ee', content, copyDataKey: sourceKey, randomBytes: getRandomBytes,
         actor: { accountId, readXWingPublicKey: async () => deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(recoverySecret)) },
@@ -170,7 +179,8 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
         return { status: response.status, body };
     };
     harness.answer(serverId, 'POST /v3/automations', { select: persist('POST') });
-    return { serverId, ownerWriteRecipient, content, writes, rows, encryption, credentials, recoverySecret, binding, signedXWingRecipient };
+    return { serverId, ownerWriteRecipient, content, writes, rows, encryption, credentials, recoverySecret, binding, signedXWingRecipient,
+        accountSigningPublicKey: binding.mlDsa65Pk };
 }
 
 const hostedEscrowPath = '/v3/automations/settings/hosted-escrow';
@@ -321,14 +331,91 @@ describe('saving an unattended trigger held by Happier', () => {
         }
     });
 
+    it('keeps one-time triggers on ordinary Home escrow without selecting the private Broker', async () => {
+        const home = await createArmingHome();
+        try {
+            const project = { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
+            const trigger = { kind: 'schedule', enabled: true,
+                schedule: { kind: 'once', scheduledAt: Date.now() + 60_000 } } as const;
+            await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            }) }, project, trigger });
+            expect(prompt).not.toHaveBeenCalled();
+            expect(home.writes.map(write => write.method)).toEqual(['POST']);
+            expect(readHostedArm(home.writes[0]!.input).grant).toMatchObject({ issuerMode: 'hosted_escrow' });
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it('seals one signed occurrence for a funded preset to the enrolled broker', async () => {
+        const home = await createArmingHome();
+        answerHostedEscrow(home.serverId, { body: { enabled: false } });
+        const brokerKey = await createXWingDraft11Recipient(getRandomBytes(32));
+        try {
+            const project = { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
+            const trigger = { kind: 'schedule', enabled: true,
+                schedule: { kind: 'once', scheduledAt: Date.now() + 60_000 } } as const;
+            prompt.mockResolvedValue(JSON.stringify({ v: 1, homeId, accountId,
+                brokerId: 'broker-test', fundingGrantId: 'funded-test', accountSigningPublicKey: home.accountSigningPublicKey,
+                wrappingKey: { keyId: 'wrap-test', publicKey: encodeBase64(brokerKey.publicKey, 'base64url') },
+            }));
+            const added = await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            }) }, project, trigger, armingCustody: 'hosted', ...{ armingIssuer: 'private_provision_broker' as const } });
+
+            expect(harness.requestsFor(hostedEscrowPath)).toEqual([]);
+            expect(home.writes.map(write => write.method)).toEqual(['POST']);
+            const created = home.writes[0]!.input;
+            const grant = AutomationArmingGrantV1Schema.parse(created.restrictedArmingGrant);
+            if (grant.issuerMode !== 'private_provision_broker') throw new Error('Expected the broker-signed Run authority');
+            expect(grant).toMatchObject({ homeId, automationId: added.set.automationId, templateVersion: 1 });
+            expect(grant.brokerArm).toMatchObject({ homeId, accountId, presetId, trigger, fundingGrantId: 'funded-test' });
+            expect(await verifyPrivateProvisionBrokerArmV1(grant.brokerArm, home.accountSigningPublicKey)).toBe(true);
+            const opened = await openPrivateProvisionBrokerArmV1({
+                keyId: 'wrap-test', publicKey: brokerKey.publicKey, privateKey: brokerKey.secretKey,
+            }, grant.brokerArm);
+            const material = opened?.material;
+            if (!material) throw new Error('Expected a private scoped preset');
+            expect(material.scope).toMatchObject({ homeId, presetId, accountId, automationId: added.set.automationId, templateVersion: 1 });
+            expect(material.runKeyCensus.ownerWriteRecipient).toEqual(home.ownerWriteRecipient);
+            expect(material.scopedPreset).toMatchObject({ homeId, id: presetId, revision: 4, setupRevision: 0, content: home.content });
+            expect(material.definition.workspace).toMatchObject({ directory: '/repo', sessionPlacement: project.sessionPlacement });
+            expect(JSON.stringify(created)).not.toContain(encodeBase64(sourceKey));
+        } finally {
+            brokerKey.secretKey.fill(0);
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it('refuses a selected Broker after cancellation without arming at Home', async () => {
+        const home = await createArmingHome();
+        try {
+            const project = { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
+            const request = {
+                target: { kind: 'inline' as const, definition: createWorkflowDefinitionFixture({
+                    defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+                }) }, project, armingCustody: 'hosted' as const, armingIssuer: 'private_provision_broker' as const,
+                trigger: { kind: 'schedule' as const, enabled: true,
+                    schedule: { kind: 'once' as const, scheduledAt: Date.now() + 60_000 } },
+            };
+            await expect(addWorkflowTrigger(request)).rejects.toMatchObject({ rawCode: 'automation_rearm_required' });
+            expect(prompt).toHaveBeenCalledOnce();
+            expect(home.writes).toEqual([]);
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
     it('carries the arm refusal to the person unchanged when the preset can no longer be armed', async () => {
-        // The preset was archived after the set chose it: custody is still hosted, but its arm can't be built.
+        // The preset was archived before the requested arm could be built.
         const home = await createArmingHome('archived-e2ee');
         try {
             const project = { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
             const refused = await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
                 defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
-            }) }, project, trigger: schedule }).then(() => null, (error: unknown) => error);
+            }) }, project, armingCustody: 'hosted', trigger: { kind: 'schedule', enabled: true,
+                schedule: { kind: 'once', scheduledAt: Date.now() + 60_000 } } }).then(() => null, (error: unknown) => error);
             expect(refused).toBeInstanceOf(WorkflowActionError);
             expect((refused as InstanceType<typeof WorkflowActionError>).rawCode).toBe('automation_rearm_required');
             expect(resolveWorkflowProblemPresentation(refused)).toMatchObject({ code: 'automation_rearm_required',

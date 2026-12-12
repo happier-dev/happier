@@ -1,0 +1,153 @@
+import { randomUUID } from 'node:crypto';
+import { Pool } from 'pg';
+import { describe, expect, it } from 'vitest';
+
+import { createBrokerTestDatabase } from './privateBroker.testFixture';
+
+describe('private provision broker store', () => {
+    it('consumes an operator-funded once allocation exactly once and preserves its native receipt', async () => {
+        const storage = await createBrokerTestDatabase();
+        const pool = new Pool({ connectionString: storage.url });
+        const { connectPrivateProvisionBrokerStore } = await import('./privateProvisionBrokerStore');
+        const admittedAt = Date.UTC(2027, 0, 1, 0, 0, 1);
+        const store = await connectPrivateProvisionBrokerStore(pool, { now: () => admittedAt });
+        const brokerId = 'private-broker';
+        const homeId = `srv_${'a'.repeat(32)}`;
+        const accountId = 'account-a';
+        const fundingGrantId = 'funding-once-a';
+        const armId = randomUUID();
+        const occurrenceAt = Date.UTC(2027, 0, 1, 0, 0, 0);
+        const operationId = randomUUID();
+        const reservation = {
+            providerId: 'e2b',
+            e2bTemplateId: 'broker-funded-template',
+            resourceTier: 'standard_2vcpu_4gb',
+            rateMicrosPerHour: 400_000,
+            maxLeaseSeconds: 3_600,
+            reservedCredits: 1_000,
+            maxSpendMicros: 400_000,
+        } as const;
+
+        try {
+            await store.pinVerifiedEnrollment({
+                brokerId, homeId, accountId, fundingGrantId,
+                wrappingKeyId: 'private-provision-key',
+                wrappingPublicKey: 'broker-wrapping-key',
+                accountSigningPublicKey: 'account-signing-key',
+            });
+            await store.pinOperatorFundingGrant({
+                brokerId, homeId, accountId, fundingGrantId,
+                billingAdjustmentKey: 'operator-grant-a',
+                ...reservation,
+            });
+            await store.pinVerifiedArm({
+                brokerId, homeId, accountId, fundingGrantId, armId,
+                automationId: 'automation-a', templateVersion: 4, triggerId: 'trigger-a',
+                serializedArm: JSON.stringify({ armId, private: 'broker-only' }),
+            });
+
+            const first = await store.consumeProvision({
+                brokerId, homeId, accountId, fundingGrantId, armId,
+                automationId: 'automation-a', templateVersion: 4, triggerId: 'trigger-a',
+                scheduledFor: occurrenceAt, operationId, digest: 'first-request', reservation,
+            });
+            expect(first).toMatchObject({
+                kind: 'consumed',
+                arm: { armId, fundingGrantId, serializedArm: JSON.stringify({ armId, private: 'broker-only' }) },
+                fundingGrant: { fundingGrantId, billingAdjustmentKey: 'operator-grant-a', ...reservation },
+                expiresAt: admittedAt + reservation.maxLeaseSeconds * 1_000,
+            });
+
+            await expect(store.readProvisionOperation({ brokerId, operationId })).resolves.toMatchObject({
+                expiresAt: admittedAt + reservation.maxLeaseSeconds * 1_000,
+                fundingGrant: { e2bTemplateId: reservation.e2bTemplateId },
+            });
+
+            // A lost broker response is the same already-admitted native operation, not a
+            // fresh admission and not an absent pin. The effect owner can reconcile it with
+            // the provider's existing managed-id idempotency boundary.
+            await expect(store.consumeProvision({
+                brokerId, homeId, accountId, fundingGrantId, armId,
+                automationId: 'automation-a', templateVersion: 4, triggerId: 'trigger-a',
+                scheduledFor: occurrenceAt, operationId, digest: 'first-request', reservation,
+            })).resolves.toMatchObject({ kind: 'in_progress', arm: { armId }, fundingGrant: { fundingGrantId } });
+
+            // A retry cannot substitute a different E2B template under the same signed
+            // allocation identity: the broker-pinned catalog choice is part of admission.
+            await expect(store.consumeProvision({
+                brokerId, homeId, accountId, fundingGrantId, armId,
+                automationId: 'automation-a', templateVersion: 4, triggerId: 'trigger-a',
+                scheduledFor: occurrenceAt, operationId, digest: 'first-request',
+                reservation: { ...reservation, e2bTemplateId: 'different-template' },
+            })).resolves.toBeNull();
+
+            // A public caller cannot turn the same signed once arm into a second provider spend.
+            await expect(store.consumeProvision({
+                brokerId, homeId, accountId, fundingGrantId, armId,
+                automationId: 'automation-a', templateVersion: 4, triggerId: 'trigger-a',
+                scheduledFor: occurrenceAt, operationId: randomUUID(), digest: 'competing-request', reservation,
+            })).resolves.toBeNull();
+
+            const receipt = { kind: 'bound', nativeResource: { sandboxId: 'sandbox-a' } };
+            await store.settleProvision(operationId, receipt);
+            await expect(store.readOutcome(operationId)).resolves.toEqual({ digest: 'first-request', result: receipt });
+
+            // A lost response replays the durable receipt rather than issuing a new provider operation.
+            await expect(store.consumeProvision({
+                brokerId, homeId, accountId, fundingGrantId, armId,
+                automationId: 'automation-a', templateVersion: 4, triggerId: 'trigger-a',
+                scheduledFor: occurrenceAt, operationId, digest: 'first-request', reservation,
+            })).resolves.toEqual({ kind: 'replay', result: receipt });
+
+            // The durable receipt is scoped to the exact signed occurrence. Reusing an
+            // operation id and digest cannot substitute a different scheduled Run.
+            await expect(store.consumeProvision({
+                brokerId, homeId, accountId, fundingGrantId, armId,
+                automationId: 'automation-a', templateVersion: 4, triggerId: 'trigger-a',
+                scheduledFor: occurrenceAt + 60_000, operationId, digest: 'first-request', reservation,
+            })).resolves.toBeNull();
+
+            // The grant is a one-reservation permit, not a private wallet/counter.
+            await expect(store.consumeProvision({
+                brokerId, homeId, accountId, fundingGrantId, armId,
+                automationId: 'automation-a', templateVersion: 4, triggerId: 'trigger-a',
+                scheduledFor: occurrenceAt + 60_000, operationId: randomUUID(), digest: 'second-occurrence', reservation,
+            })).resolves.toBeNull();
+        } finally {
+            await pool.end();
+            await storage.close();
+        }
+    });
+
+    it('withdraws an exact arm before the next provider admission and replays its durable receipt', async () => {
+        const storage = await createBrokerTestDatabase();
+        const pool = new Pool({ connectionString: storage.url });
+        const { connectPrivateProvisionBrokerStore } = await import('./privateProvisionBrokerStore');
+        const store = await connectPrivateProvisionBrokerStore(pool);
+        const brokerId = 'private-broker';
+        const homeId = `srv_${'b'.repeat(32)}`;
+        const accountId = 'account-b';
+        const fundingGrantId = 'funding-once-b';
+        const armId = randomUUID();
+        const selector = { brokerId, homeId, accountId, fundingGrantId, armId,
+            automationId: 'automation-b', templateVersion: 5, triggerId: 'trigger-b' } as const;
+        const reservation = { providerId: 'e2b', e2bTemplateId: 'broker-funded-template', resourceTier: 'standard_2vcpu_4gb', rateMicrosPerHour: 400_000,
+            maxLeaseSeconds: 3_600, reservedCredits: 1_000, maxSpendMicros: 400_000 } as const;
+        try {
+            await store.pinVerifiedEnrollment({ ...selector, wrappingKeyId: 'private-provision-key',
+                wrappingPublicKey: 'broker-wrapping-key', accountSigningPublicKey: 'account-signing-key' });
+            await store.pinOperatorFundingGrant({ ...selector, billingAdjustmentKey: 'operator-grant-b', ...reservation });
+            await store.pinVerifiedArm({ ...selector, serializedArm: JSON.stringify({ armId, private: 'broker-only' }) });
+
+            await expect(store.consumeWithdrawal(selector)).resolves.toMatchObject({ kind: 'withdrawn', arm: { armId } });
+            const receipt = { state: 'withdrawn', armId, receiptSignature: 'delegate-signed' };
+            await store.settleWithdrawal({ brokerId, armId }, receipt);
+            await expect(store.consumeWithdrawal(selector)).resolves.toEqual({ kind: 'replay', result: receipt });
+            await expect(store.consumeProvision({ ...selector, scheduledFor: Date.UTC(2027, 0, 1), operationId: randomUUID(),
+                digest: 'withdrawn-arm', reservation })).resolves.toBeNull();
+        } finally {
+            await pool.end();
+            await storage.close();
+        }
+    });
+});

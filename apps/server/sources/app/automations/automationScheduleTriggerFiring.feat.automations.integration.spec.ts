@@ -26,6 +26,12 @@ import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import tweetnacl from 'tweetnacl';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
+import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, deriveAccountMlDsa65PublicKey, signInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { createPrivateProvisionBrokerArmSigningInputV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 
 const MACHINE_ID = "machine-schedule-firing";
 
@@ -241,6 +247,91 @@ describe("Automation schedule trigger firing (integration)", () => {
         expect(run.assignments).toHaveLength(0);
         expect(run.admittedPresetPlacement).toMatchObject({ kind: 'controller', homeId, presetId: preset.id,
             controllerMachineId: controller.id, controllerInstallationId: controller.installationId });
+    });
+
+    it('materializes the installed Account’s signed Run ID for the exact funded once occurrence', async () => {
+        const homeId = await getOrCreateServerIdentityId();
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const preset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: account.id, name: 'Funded sandbox',
+            launch: { contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: 'Funded sandbox',
+                funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
+                launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1,
+                    name: 'Sandbox', choices: {} } } }, recipients: [] } } });
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const trigger = { kind: 'schedule' as const, enabled: true,
+            schedule: { kind: 'once' as const, scheduledAt: dueAt.getTime() } };
+        const automation = await createAutomation({ accountId: account.id, input: {
+            automationId: randomUUID(), name: 'Funded once', enabled: true,
+            executionRecipe: { ...executionRecipe(), presetTarget: { homeId, presetId: preset.id } },
+            triggers: [{ triggerId, trigger }],
+        } });
+        const pinnedRunId = randomUUID();
+        const armingGrantId = randomUUID();
+        const random = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+        const accountSeed = 81;
+        const recoverySecret = new Uint8Array(32).fill(accountSeed + 12);
+        const signingSeed = deriveAccountSigningSeedV2(recoverySecret);
+        const delegateSeed = random(32);
+        const scope = { v: 1 as const, homeId, accountId: account.id, automationId: automation.id, templateVersion: 1,
+            armingGrantId, resources: [] };
+        const armingDelegation = await signRestrictedArmingDelegationV1({
+            scope: { ...scope, presetId: preset.id, capability: 'restrictedEnrollmentAndFirstRun',
+                delegate: { kind: 'home', keyId: armingGrantId,
+                    mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(delegateSeed), 'base64url') } },
+            accountMlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url'),
+            recoverySecret, randomBytes: random,
+        });
+        const unsigned = { v: 1 as const, brokerId: 'broker', homeId, accountId: account.id,
+            fundingGrantId: 'funding', armId: armingGrantId, automationId: automation.id, templateVersion: 1,
+            runId: pinnedRunId, operationId: randomUUID(), managedId: randomUUID(), presetId: preset.id, triggerId, trigger,
+            provider: { pluginId: 'happier.machine.e2b' as const, localId: 'e2b' as const },
+            launchDigest: `sha256:${'a'.repeat(64)}`, issuedAt: dueAt.getTime() - 1_000,
+            armingDelegation, envelope: { keyId: 'test-wrap', ciphertext: 'AA' } };
+        if (!armingDelegation) throw new Error('Expected the signed standing delegation');
+        const signature = await signInitialAccountMlDsa65Proof(createPrivateProvisionBrokerArmSigningInputV1({ ...unsigned, armingDelegation }),
+            recoverySecret, random);
+        expect(signature).toHaveLength(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
+        const requestArm = {
+            v: 1 as const, homeId, automationId: automation.id, templateVersion: 1, armingGrantId,
+            resources: [], issuerMode: 'private_provision_broker' as const,
+            brokerArm: { ...unsigned, armingDelegation, accountSignature: encodeBase64(signature, 'base64url') },
+        };
+        const { templateCiphertext } = await db.automation.update({ where: { id: automation.id }, data: { armedWorkflowGrant: {
+            ...requestArm, accountId: account.id, tokenEpoch: 0, recipientBindingDigest: encodeBase64(random(32), 'base64url'),
+        } }, select: { templateCiphertext: true } });
+
+        await runAutomationScheduleWorkerPass({ now: dueAt });
+        const runs = await db.automationRun.findMany({ where: { automationId: automation.id }, select: { id: true, state: true } });
+        expect(runs).toEqual([{ id: pinnedRunId, state: 'queued' }]);
+        const { prepareArmedWorkflowGrantInTx, readArmedWorkflowStartForRunInTx } = await import('./automationArmingGrant');
+        await expect(inTx(tx => readArmedWorkflowStartForRunInTx(tx, {
+            accountId: account.id, runId: pinnedRunId,
+        }))).resolves.toMatchObject({ status: 'automation_rearm_required', privateStartRequired: true });
+
+        const { createRotatedE2eeAccount } = await import('@/testkit/rotatedAccount');
+        await createRotatedE2eeAccount({ existingAccountId: account.id, seed: accountSeed });
+        const previousCanonicalUrl = process.env.HAPPIER_CANONICAL_SERVER_URL;
+        process.env.HAPPIER_CANONICAL_SERVER_URL = 'https://api.happier.dev';
+        try {
+            const admit = (termsAcceptance?: { version: typeof HAPPIER_CLOUD_TERMS_VERSION }, recipe = templateCiphertext) => inTx(tx => prepareArmedWorkflowGrantInTx(tx, {
+                accountId: account.id, automationId: automation.id, enabled: true, scopeSessionId: null,
+                templateVersion: 1, templateCiphertext: recipe, grant: requestArm, ...(termsAcceptance ? { termsAcceptance } : {}),
+            }));
+            await expect(admit()).rejects.toThrow('terms_acceptance_required');
+            const terms = { version: HAPPIER_CLOUD_TERMS_VERSION } as const;
+            await expect(admit(terms, JSON.stringify({ ...executionRecipe(), presetTarget: { homeId, presetId: 'other-preset' } })))
+                .rejects.toThrow('automation_rearm_required');
+            await expect(admit(terms)).resolves.toMatchObject({
+                issuerMode: 'private_provision_broker', brokerArm: { runId: pinnedRunId },
+            });
+            expect(await db.accountLegalAcceptance.count({ where: { accountId: account.id, context: 'hosted_secret_delegation' } })).toBe(1);
+        } finally {
+            if (previousCanonicalUrl === undefined) delete process.env.HAPPIER_CANONICAL_SERVER_URL;
+            else process.env.HAPPIER_CANONICAL_SERVER_URL = previousCanonicalUrl;
+            recoverySecret.fill(0);
+            signingSeed.fill(0);
+            delegateSeed.fill(0);
+        }
     });
 
     it('schedules a delegated Team pool preset for its requester and refuses an outsider', async () => {

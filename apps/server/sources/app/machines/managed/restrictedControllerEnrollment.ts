@@ -13,6 +13,7 @@ import { hasFullControllerInTx, readArmedWorkflowStartForRunInTx, readCurrentHos
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import type { Tx } from '@/storage/inTx';
 import { ManagedMachineError, readManagedEnrollmentAccountId, sameManagedInput, type StoredManagedMachine } from './managedRows';
+import { readPrivateProvisionBrokerReceiptInTx } from './readPrivateProvisionBrokerReceipt';
 
 type Issue = Extract<z.infer<typeof ManagedRestrictedEnrollmentActionV1Schema>['restrictedEnrollment'], { kind: 'issue' }>;
 type InstallationBinding = Issue['installationBinding'];
@@ -126,7 +127,7 @@ export async function confirmHostedRestrictedEnrollmentInTx(tx: Tx, input: Reado
                 admittedActionRequestId: enrollment.requestId, intentRevision: enrollment.expectedIntentRevision,
                 enrolledMachineId: scope.machineId, creationState: 'active', allocation: 'bound', desired: 'start',
                 archivedAt: null, controllerMachineId: null, controllerInstallationId: null },
-            select: { presetId: true, enrolledMachine: { select: {
+            select: { presetId: true, admittedInput: true, enrolledMachine: { select: {
                 accessClass: true, installationId: true, installationBinding: true, signInId: true,
                 installationDataEncryptionKey: true, revokedAt: true, replacedByMachineId: true,
             } } },
@@ -137,6 +138,14 @@ export async function confirmHostedRestrictedEnrollmentInTx(tx: Tx, input: Reado
         || guest.accessClass !== 'restricted' || guest.signInId !== signInId || guest.revokedAt || guest.replacedByMachineId
         || !guest.installationDataEncryptionKey || guest.installationId !== scope.installationId
         || !sameManagedInput(guest.installationBinding, binding)) return 'credential_scope_denied';
+    const privateReceipt = await readPrivateProvisionBrokerReceiptInTx(tx, {
+        accountId, homeId: enrollment.homeId, runId: enrollment.requestId, presetId: managed.presetId,
+        managedId: enrollment.managedId, admittedInput: managed.admittedInput,
+    });
+    if (privateReceipt.kind !== 'absent') {
+        return privateReceipt.kind === 'verified' && sameManagedInput(privateReceipt.receipt.installationBinding, binding)
+            ? 'confirmed' : 'automation_rearm_required';
+    }
     const arm = await readCurrentHostedArmedWorkflowGrantInTx(tx, {
         accountId, homeId: enrollment.homeId, runId: enrollment.requestId, presetId: managed.presetId,
     });

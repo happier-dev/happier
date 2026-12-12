@@ -122,6 +122,21 @@ describe('E2B native REST leaf', () => {
     expect(h.requests[0]!.headers.get('idempotency-key')).toBe(resource.managedId);
     expect(await h.client.bootstrap(resource)).toMatchObject({ kind: 'native', daemonStartup: 'native-process' });
   });
+  it('uses provider kill-on-timeout for a finite broker-funded allocation', async () => {
+    const h = vendor();
+    const finiteLaunch = {
+      templateId: 'base',
+      timeoutSeconds: 300,
+      // The broker must opt out of the legacy paused-sandbox default: a
+      // paused E2B sandbox can be resumed forever and would evade the
+      // private allocation deadline.
+      onTimeout: 'kill',
+    };
+    await expect(h.client.acquire(finiteLaunch, resource.managedId)).resolves.toMatchObject({ kind: 'bound' });
+    const body = await h.requests[0]!.json() as Record<string, unknown>;
+    expect(body).toMatchObject({ templateID: 'base', timeout: 300, autoPause: false, autoResume: { enabled: false } });
+    expect(body).not.toHaveProperty('autoPauseMemory');
+  });
   it('guest runtime decodes Connect frames as bytes including BOM, nonzero exit and sliced binary uploads', async () => {
     const bytes = Buffer.from('\uFEFF秘密\n'); const h = vendor({ processBytes: output(bytes.toString('base64'), 17) });
     const result = await h.client.exec({ resource, argv: ['sh', '-c', 'exit 17'] });

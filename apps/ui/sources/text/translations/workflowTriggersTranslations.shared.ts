@@ -462,6 +462,7 @@ export const en = {
     },
     hosted: {
         newSchedule: 'New schedule',
+        fundedProvisioning: 'Provision a funded Cloud machine',
         view: 'Data View',
         noViews: 'No owned Data Views yet',
         consent: ({ title }: { title: string }) => `Allow Happier Cloud to read the saved query and database login for “${title}” and run this Data View on schedule.`,

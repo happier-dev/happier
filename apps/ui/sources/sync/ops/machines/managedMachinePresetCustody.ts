@@ -329,7 +329,9 @@ export async function prepareHostedWorkflowAutomationArmV1(
     }
     assertCurrent();
     if (!content) return null;
-    const wake = await prepareHostedWorkflowWakeCredential({ account, content, resources: authoring.resources, signal }).catch(() => {
+    const wake = authoring.privateBroker
+        ? content.hostedProviderSecretRef ? null : { resources: authoring.resources, hostedWakeCredential: undefined }
+        : await prepareHostedWorkflowWakeCredential({ account, content, resources: authoring.resources, signal }).catch(() => {
         assertCurrent();
         return null;
     });

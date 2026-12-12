@@ -16,6 +16,7 @@ import { WorkflowVisibleTeamIdV1Schema } from '../workflows/workflowIdsV1.js';
 import { AutomationActionTriggerSchema } from './automationActionTriggerV1.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import { SessionPlacementSelectionV1Schema } from '../sessions/creation/sessionPlacementSelectionV1.js';
+import { PrivateProvisionBrokerArmReferenceV1Schema } from '../machines/managed/privateProvisionBrokerV1.js';
 import { AutomationTriggerIdSchema } from './automationTriggerIdentity.js';
 import { WorkflowApprovedOperationV1Schema } from '../actions/approvedOperationV1.js';
 import { StrictJsonValueSchema, isJsonObject } from '../json/strictJsonValue.js';
@@ -128,6 +129,7 @@ export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.
     workspaceRefId: zMini.optional(preservedBoundedNfcString(191, 'Workspace reference ids')),
     sessionPlacement: z.optional(SessionPlacementSelectionV1Schema),
   })),
+  privateProvisionArm: z.optional(PrivateProvisionBrokerArmReferenceV1Schema),
   executionTarget: WorkflowRunExecutionTargetV1Schema,
   inputs: zMini.optional(WorkflowResolvedInputsV1Schema),
   visibleTeamId: visibleTeamIdSchema,

@@ -27,6 +27,8 @@ import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machi
 import { prepareHostedDeploymentTargetRead } from '@/app/workers/hostedDeploymentTargetRead';
 import { connectPrivateBrokerStore } from './privateBrokerStore';
 import { registerPrivateBrokerDataViewRoutes } from './privateBrokerDataView';
+import { registerPrivateProvisionBrokerRoutes } from './privateProvisionBrokerRoutes';
+import { connectPrivateProvisionBrokerStore } from './privateProvisionBrokerStore';
 import { installPrivateRepairBrokerFamily } from './privateRepairBrokerFamily';
 import { brokerFailure as failure, brokerUnavailable as unavailable, brokerUncertain as uncertain, runPrivateBrokerOperation, verifyBrokerRequest } from './runPrivateBrokerOperation';
 import { projectPrivateBrokerVercelInspection, runPrivateBrokerDeploymentEffect } from '@/app/workers/hostedDeploymentEffect';
@@ -120,6 +122,8 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
     const authenticatedHome = (request: FastifyRequest) => authenticatedHomes.get(request);
     registerPrivateBrokerDataViewRoutes(app, store, { ...settings, authenticatedHome });
     try {
+        const provisionStore = await connectPrivateProvisionBrokerStore(store.pool);
+        registerPrivateProvisionBrokerRoutes(app, { ...settings, store: provisionStore, authenticatedHome });
         if (settings.repairEnv) {
             await installPrivateRepairBrokerFamily(app, {
                 pool: store.pool, brokerId: settings.brokerId, env: settings.repairEnv, authenticatedHome,

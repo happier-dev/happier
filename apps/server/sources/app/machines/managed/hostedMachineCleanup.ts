@@ -11,6 +11,7 @@ import {
 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { projectManagedOpaquePresetIntentResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { projectManagedOpaquePresetObservationV1, SharedSavedSecretRefV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 
@@ -26,6 +27,7 @@ import { warn } from '@/utils/logging/log';
 
 import { admitManagedControl, reportManagedIntent, submitManagedIntent } from './managedMutations';
 import { cancelManagedCreation } from './managedRead';
+import { submitPrivateProvisionLifecycle } from './readPrivateProvisionBrokerReceipt';
 import { ManagedMachineError, projectManagedMachine, readManagedAdmissionState, readManagedCurrentRequestId, readStoredOpaquePresetLaunch,
     type StoredManagedMachine } from './managedRows';
 
@@ -100,6 +102,7 @@ export async function openHostedPresetSnapshotForTeardown(
     row: StoredManagedMachine,
     copyDataKeyOverride?: Uint8Array,
 ): Promise<OpenedHostedTeardownSnapshot | null> {
+    if (readManagedAdmissionState(row.admittedInput).privateProvisionBroker !== undefined) return null;
     const { content, recipients } = readStoredOpaquePresetLaunch(row.launch);
     const parsed = ManagedMachinePresetStoredContentV1Schema.safeParse(content);
     if (!parsed.success) return null;
@@ -145,6 +148,32 @@ export async function settleActiveHostedSandboxLeaseForMachineInTx(
     }, { skipReadback: true });
 }
 
+async function destroyPrivateHostedPresetMachine(row: StoredManagedMachine, io: CleanupIO): Promise<boolean> {
+    const snapshot = ManagedMachinePresetStoredContentV1Schema.safeParse(readStoredOpaquePresetLaunch(row.launch).content);
+    if (!snapshot.success || snapshot.data.t !== 'encrypted') return false;
+    const result = await submitPrivateProvisionLifecycle(row, 'cleanup', io.signal);
+    if (result.state !== 'cleaned') return false;
+
+    const target = { homeId: row.homeId, managedId: row.id };
+    const alreadyDeleting = row.desired === 'delete' && row.desiredWhen === 'now';
+    const requestId = alreadyDeleting ? readManagedCurrentRequestId(row) : 'hosted-account-erasure-' + row.id;
+    const machine = alreadyDeleting ? projectManagedMachine(row) : (await admitManagedControl({
+        actorAccountId: row.custodianAccountId, custodianAccountId: row.custodianAccountId, admittedCreationRecovery: true,
+        input: { action: MANAGED_DELETE_ACTION_ID_V1, requestId,
+            input: { ...target, intent: 'delete', when: 'now', expectedRevision: row.intentRevision, reviewedDependencies: true } },
+    })).machine;
+    const correlation = { ...target, requestId, expectedIntentRevision: machine.intentRevision };
+    const submitted = await submitManagedIntent(correlation);
+    if (submitted.machine.submittedNativeEffect?.intent !== 'delete') return false;
+    const reported = await reportManagedIntent({
+        ...correlation,
+        presetContent: snapshot.data,
+        result: { kind: 'confirmed' },
+        observation: { availability: 'absent', storage: 'lost', observedAt: (io.now ?? (() => new Date()))().getTime() },
+    });
+    return reported.machine.allocation === 'confirmed-absent';
+}
+
 export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: CleanupIO): Promise<boolean> {
     const target = { homeId: row.homeId, managedId: row.id };
     const endedAt = () => (io.now ?? (() => new Date()))();
@@ -159,9 +188,11 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
         }
         return false;
     }
-    const ref = SharedSavedSecretRefV1Schema.safeParse(row.bootstrapCredentialRef);
-    if (!ref.data?.resourceRevision || row.archivedAt !== null) return false;
     const admitted = readManagedAdmissionState(row.admittedInput);
+    if (row.archivedAt !== null) return false;
+    if (admitted.privateProvisionBroker) return await destroyPrivateHostedPresetMachine(row, io);
+    const ref = SharedSavedSecretRefV1Schema.safeParse(row.bootstrapCredentialRef);
+    if (!ref.data?.resourceRevision) return false;
     const hostedLifecycle = admitted.hostedLifecycle;
     const nowMs = endedAt().getTime();
     const deleteDeadlineMs = hostedLifecycle?.deleteAt
@@ -292,7 +323,10 @@ function hostedManagedMachineWhere(accountId: string, homeId?: string) {
         controllerInstallationId: null,
         presetId: { not: null },
         allocation: { not: 'confirmed-absent' },
-        bootstrapCredentialRef: jsonPathEquals(['kind'], 'shared_resource'),
+        OR: [
+            { bootstrapCredentialRef: jsonPathEquals(['kind'], 'shared_resource') },
+            { admittedInput: jsonPathEquals(['privateProvisionBroker', 'arm', 'provider'], PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1) },
+        ],
     };
 }
 

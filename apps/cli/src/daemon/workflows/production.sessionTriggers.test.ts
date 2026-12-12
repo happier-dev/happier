@@ -314,6 +314,10 @@ describe('scoped workflow claim admission', () => {
       templateVersion: 4, armingGrantId: 'f4961f70-6fb9-4eab-88dd-e69e934a9ed7' };
     const seed = new Uint8Array(32).fill(13);
     const recipient = await createXWingDraft11Recipient(seed);
+    const installationKeys = tweetnacl.sign.keyPair();
+    installationKeys.secretKey.fill(0);
+    const installationPublicFacts = { installationEd25519Pk: encodeBase64(installationKeys.publicKey, 'base64url'),
+      installationXWingPk: encodeBase64(recipient.publicKey, 'base64url') };
     const owner = tweetnacl.box.keyPair();
     const recipientKeyEnvelopes = [{ recipientAccountId: accountId,
       recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(owner.publicKey),
@@ -344,8 +348,7 @@ describe('scoped workflow claim admission', () => {
         });
         if (!delegation) throw new Error('Expected the Home arming delegation');
         const originProof = await signHostedRestrictedRunGrantOriginV2({
-          scope: { ...scope, installationEd25519Pk: toKey(tweetnacl.sign.keyPair().publicKey),
-            installationXWingPk: toKey(recipient.publicKey) },
+          scope: { ...scope, ...installationPublicFacts },
           delegation, delegateSigningSeed, sealedContent, randomBytes: getRandomBytes,
         });
         if (!originProof) throw new Error('Expected the Home claim origin proof');
@@ -421,8 +424,19 @@ describe('scoped workflow claim admission', () => {
     }));
     const start = { serverId: 'server-1', homeId: scope.homeId, accountId, machineId, installationId: scope.installationId,
       managedEnrollment: { managedId: scope.managedId, requestId: runId },
-      leaseDurationMs: 30_000, ...(hostedGrant ? { hostedDelegation: hostedGrant.originProof.delegation } : { readGrant }),
+      leaseDurationMs: 30_000, ...(hostedGrant ? { hostedDelegation: hostedGrant.originProof.delegation, installationPublicFacts } : { readGrant }),
       loadInstallationXWingSeed, claimRun, coordinate };
+    if (hostedGrant) {
+      const signature = hostedGrant.originProof.delegateSignature;
+      const delegateSignature = `${signature[0] === 'A' ? 'B' : 'A'}${signature.slice(1)}`;
+      const claimRunWithForgedGrant = async () => ({ ...await claimRun(), restrictedRunGrant: {
+        ...hostedGrant, originProof: { ...hostedGrant.originProof, delegateSignature },
+      } });
+      await expect(runInstalledRestrictedWorkflowFirstStart({ ...start, claimRun: claimRunWithForgedGrant }))
+        .resolves.toMatchObject({ state: 'failed', reason: 'automation_rearm_required' });
+      expect(loadInstallationXWingSeed).not.toHaveBeenCalled();
+      claimRun.mockClear();
+    }
     if (!hostedGrant) {
       await expect(runInstalledRestrictedWorkflowFirstStart({ ...start, hostedDelegation: undefined,
         readGrant: async () => ({ ...grant, runId: 'sibling-run' }),

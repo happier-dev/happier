@@ -4,6 +4,9 @@ import {
     type SignedPrivateBrokerOperationV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import {
+    PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1, PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
+} from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
+import {
     MACHINE_REPAIR_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1, MACHINE_REPAIR_BROKER_PRIVATE_OPERATION_HTTP_PATH_V1,
 } from '@happier-dev/protocol/machines/managed/repairBrokerV1';
 import {
@@ -33,6 +36,7 @@ export async function submitPrivateBrokerOperation<T extends z.ZodMiniType>(
 }
 
 type PrivateBrokerPath = typeof DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1 | typeof DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1
+    | typeof PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1 | typeof PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1
     | typeof MACHINE_REPAIR_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1 | typeof MACHINE_REPAIR_BROKER_PRIVATE_OPERATION_HTTP_PATH_V1
     | typeof DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1 | typeof PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1
     | typeof PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1;

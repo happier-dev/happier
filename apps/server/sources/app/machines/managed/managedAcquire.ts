@@ -153,7 +153,7 @@ export async function admitManagedAcquire(params: Readonly<{
     /** Original transport, derived by the route from its verified Workflow root. */
     workflowRoot?: ExternalActionRetainedWorkflowRootV1;
 }> & (Readonly<{ input: ManagedAdmissionInputV1; hostedPreset?: false }>
-    | Readonly<{ input: Omit<ManagedAdmissionInputV1, 'input'> & { input: HostedPresetAcquireInput }; hostedPreset: true; hostedEscrowArmingGrantId?: string }>)):
+    | Readonly<{ input: Omit<ManagedAdmissionInputV1, 'input'> & { input: HostedPresetAcquireInput }; hostedPreset: true; hostedEscrowArmingGrantId?: string; privateProvisionAllocationId?: string }>)):
 Promise<ManagedAcquireAdmissionResult> {
     let transactionStarted = false;
     try {
@@ -184,6 +184,8 @@ Promise<ManagedAcquireAdmissionResult> {
             ...(request.acquisitionMode ? { acquisitionMode: request.acquisitionMode } : {}),
             ...(request.reuseIdle ? { reuseIdle: true } : {}) });
         const hostedEscrowArmingGrantId = params.hostedPreset ? params.hostedEscrowArmingGrantId : undefined;
+        const privateAllocationId = params.hostedPreset ? params.privateProvisionAllocationId : undefined;
+        if (privateAllocationId && hostedEscrowArmingGrantId) throw new ManagedMachineError('request_conflict');
         const openHostedEscrowCopy = async (tx: Tx) => {
             if (!params.hostedPreset || !hostedEscrowArmingGrantId) return null;
             const copy = await openHostedArmedWorkflowPresetCopyInTx(tx, {
@@ -203,7 +205,8 @@ Promise<ManagedAcquireAdmissionResult> {
             if (!sameManagedInput(acquisition, admittedInputIdentity(existing.presetRevision))) throw new ManagedMachineError("request_conflict");
             const retainedAdmission = readManagedAdmissionState(existing.admittedInput);
             const retainedDigest = readManagedAcquisitionDigest(retainedAdmission);
-            if ((retainedDigest || hostedEscrowArmingGrantId) && retainedDigest !== params.requestEnvelopeDigest) {
+            if ((privateAllocationId && existing.id !== privateAllocationId)
+                || ((retainedDigest || hostedEscrowArmingGrantId || privateAllocationId) && retainedDigest !== params.requestEnvelopeDigest)) {
                 throw new ManagedMachineError("request_conflict");
             }
             await openHostedEscrowCopy(tx);
@@ -253,10 +256,10 @@ Promise<ManagedAcquireAdmissionResult> {
                     presetContent: snapshot.presetContent, custodianAccountId: params.custodianAccountId,
                     delegated: snapshot.delegated,
                 } : await resolveMachinePresetForAcquireInTx(tx, {
-                    ...(custodianPolicyPreset || escrowCopy ? { accountId: params.custodianAccountId, accountOwned: true }
+                    ...(custodianPolicyPreset || escrowCopy || privateAllocationId ? { accountId: params.custodianAccountId, accountOwned: true }
                         : { accountId: params.requesterAccountId, authentication: params.authentication }),
                     ...request.input.selection, boundController: review.controller,
-                    ...(params.hostedPreset && !escrowCopy ? { hosted: true } : {}),
+                    ...(params.hostedPreset && !escrowCopy && !privateAllocationId ? { hosted: true } : {}),
                     ...(request.reuseIdle ? { checkCapacity: false } : {}) });
                 if (selected.kind === "conflict") throw new ManagedMachineError("request_conflict");
                 if (selected.kind === "refused") throw new ManagedMachineError(selected.code);
@@ -271,6 +274,9 @@ Promise<ManagedAcquireAdmissionResult> {
                     setupRevision: selected.preset.setupRevision ?? 0,
                     configurationRevision: selected.preset.configurationRevision ?? 0 } as const;
                 let presetContent = ManagedAdmissionPresetContentV1Schema.parse(selected.presetContent);
+                if (privateAllocationId && selected.preset.contentEncryptionMode !== 'e2ee') {
+                    throw new ManagedMachineError('automation_rearm_required');
+                }
                 if (escrowCopy) {
                     if (selected.preset.contentEncryptionMode !== 'e2ee' || escrowCopy.revision !== preset.revision
                         || escrowCopy.setupRevision !== preset.setupRevision) {
@@ -292,7 +298,9 @@ Promise<ManagedAcquireAdmissionResult> {
                 const hostedContent = params.hostedPreset && presetContent.content.t === 'plain'
                     ? ManagedMachinePresetStoredContentV1Schema.parse(presetContent.content) : undefined;
                 const hostedPresetFacts = escrowCopy?.content ?? (hostedContent?.t === 'plain' ? hostedContent.v : undefined);
-                assertHostedPoolFundingAdmitted(hostedPresetFacts?.funding, params.authentication?.env ?? process.env);
+                if (!privateAllocationId) {
+                    assertHostedPoolFundingAdmitted(hostedPresetFacts?.funding, params.authentication?.env ?? process.env);
+                }
                 const hostedProviderSecretRef = hostedPresetFacts?.hostedProviderSecretRef;
                 if (hostedProviderSecretRef) await acceptHostedTermsOptInInTx(tx, {
                     accountId: params.requesterAccountId, context: 'provider_key_attachment', env: params.authentication?.env ?? process.env,
@@ -369,6 +377,7 @@ Promise<ManagedAcquireAdmissionResult> {
                     ...(presetContentOverride ? { presetContentOverride } : {}),
                 };
                 let row = await tx.managedMachine.create({ data: {
+                    ...(privateAllocationId ? { id: privateAllocationId } : {}),
                     homeId: review.homeId, custodianAccountId: selected.custodianAccountId,
                     controllerMachineId: controller?.machineId ?? null, controllerInstallationId: controller?.installationId ?? null,
                     admittedActionRequestId: request.requestId, admittedInput,

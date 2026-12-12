@@ -22600,6 +22600,7 @@ const es: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: 'Nuevo horario',
+        fundedProvisioning: 'Aprovisionar una máquina en la nube con créditos',
         view: 'Vista de datos',
         noViews: 'Todavía no tienes vistas de datos propias',
         consent: ({ title }) => `Permite que Happier Cloud lea la consulta guardada y las credenciales de la base de datos de «${title}» y ejecute esta vista según el horario.`,

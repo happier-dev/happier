@@ -1,3 +1,5 @@
+import type { PrivateProvisionBrokerArmV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
+import { readPrivateProvisionBrokerReceiptInTx } from '@/app/machines/managed/readPrivateProvisionBrokerReceipt';
 import { randomBytes } from 'node:crypto';
 import { CHANNEL_STATE_COLLECTION_ID, CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
 import { WorkflowHostedSeriesConditionV1Schema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
@@ -16,6 +18,8 @@ import {
     verifyRestrictedArmingDelegationV1, type HostedRestrictedRunGrantOriginScopeV1, type RestrictedArmingDelegationContextV1,
 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { signMachineInstallationBindingV2 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import type { MachineInstallationBindingPayloadV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import type { AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import { readArmedWorkflowRunMaterialV1, serializeRestrictedWorkflowRunClaimPlaintext, type ArmedWorkflowRunMaterialV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
@@ -50,7 +54,7 @@ import { TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT, resolveTeamCredentialEntit
 import { resolveTeamCredentialResourceSourceInTx } from '@/app/teams/credentials/resourceSourceResolver';
 import { readTeamCredentialSourceBinding } from '@/app/teams/credentials/sourceBindingRead';
 import { isHostedMachinePresetTargetInTx } from '@/app/machines/managed/machinePresetService';
-import { ManagedMachineError, readManagedAcquisitionDigest, readManagedAdmissionState } from '@/app/machines/managed/managedRows';
+import { ManagedMachineError, readManagedAcquisitionDigest, readManagedAdmissionState, sameManagedInput } from '@/app/machines/managed/managedRows';
 import type { HostedPlacementPinV1, HostedPresetControllerJobCapability, HostedReadyPlacementV1 } from '@/app/machines/managed/hostedPresetController';
 import { decryptBytes, encryptBytes, hasActiveServerSealingKey } from '@/modules/encrypt';
 import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
@@ -517,7 +521,7 @@ export async function readAutomationTriggerRecipientContextInTx(tx: Tx, input: R
     });
     if (!trigger?.definitionEnvelope) return null;
     const arm = AccountArmedWorkflowGrantV1Schema.safeParse(trigger.automation.armedWorkflowGrant);
-    if (!arm.success || arm.data.issuerMode === 'hosted_escrow') return null;
+    if (!arm.success || arm.data.issuerMode === 'hosted_escrow' || arm.data.issuerMode === 'private_provision_broker') return null;
     const grant = arm.data;
     const recipe = parseAutomationStoredWorkflowDefinitionRecipeV2(trigger.automation.templateCiphertext);
     const preset = recipe.kind === 'available' ? recipe.recipe.presetTarget : undefined;
@@ -578,6 +582,21 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
     if (delivery && (input.cloudDataView?.dataViewId !== delivery.dataViewId
         || input.cloudDataView.revision !== delivery.dataViewRevision)) {
         throw new AutomationValidationError('automation_rearm_required');
+    }
+    if (grant.issuerMode === 'private_provision_broker') {
+        // Home retains this signed arm only as a projection. The broker verifies the signature,
+        // enrollment, funding permit, and occurrence before any provider effect.
+        if (!preset || preset.controllerMachineId || grant.brokerArm.accountId !== accountId
+            || grant.brokerArm.presetId !== preset.presetId) {
+            throw new AutomationValidationError('automation_rearm_required');
+        }
+        const account = await readGrantAccountBindingInTx(tx, accountId, grant);
+        if (account === null) throw new AutomationValidationError('automation_rearm_required');
+        const resourceRefusal = await selectedResourceRefusalInTx(tx, accountId, grant.resources);
+        if (resourceRefusal !== null) throw new AutomationValidationError(resourceRefusal);
+        await acceptHostedTermsOptInInTx(tx, { accountId, context: 'hosted_secret_delegation',
+            acceptance: input.termsAcceptance, env: process.env });
+        return { ...grant, accountId, tokenEpoch: account.tokenEpoch, recipientBindingDigest: account.recipientBindingDigest };
     }
     const teamController = grant.issuerMode !== 'hosted_escrow' && grant.armingDelegation?.delegate.kind === 'teamController';
     if (grant.issuerMode !== 'hosted_escrow' && !teamController
@@ -724,12 +743,25 @@ type ArmedWorkflowRunReplay = Readonly<{
     state?: 'running';
     requireClaim?: 'snapshot' | 'initialize';
 }>;
+function matchesFirstArmedWorkflowClaim(run: Readonly<{
+    state: string;
+    attempt: number;
+    claimedByMachineId: string | null;
+    leaseExpiresAt: Date | null;
+    workflowCheckpointEnvelope: unknown;
+}>, replay: ArmedWorkflowRunReplay): boolean {
+    const recordedInitialization = replay.requireClaim === 'initialize'
+        && run.state === 'running' && run.workflowCheckpointEnvelope !== null;
+    return (run.state === (replay.state ?? 'claimed') || recordedInitialization) && run.attempt === 1
+        && run.claimedByMachineId === replay.machineId && run.leaseExpiresAt !== null && run.leaseExpiresAt > replay.now;
+}
 type TeamControllerArmedWorkflowStart = Readonly<{
     presetId: string;
     installation: MachineInstallationBindingPayloadV1;
     requesterBinding: AccountPqCurrentBindingProof;
 }>;
 const privateStartRequired = { ...rearmRequired, privateStartRequired: true } as const;
+type PrivateArmedWorkflowStart = typeof privateStartRequired & Readonly<{ privateProvisionArm?: PrivateProvisionBrokerArmV1 }>;
 type AvailableArmedWorkflowStart = Readonly<{
     status: 'available';
     grant: AccountArmedWorkflowGrantV1;
@@ -745,7 +777,7 @@ export async function readArmedWorkflowStartForRunInTx(
         installedController?: ArmedWorkflowStartInstalledController;
     }>,
     replay?: ArmedWorkflowRunReplay,
-): Promise<typeof rearmRequired | typeof privateStartRequired | AvailableArmedWorkflowStart | Readonly<{ status: 'no_run' | 'unarmed' }>> {
+): Promise<typeof rearmRequired | PrivateArmedWorkflowStart | AvailableArmedWorkflowStart | Readonly<{ status: 'no_run' | 'unarmed' }>> {
     const { accountId, runId, placedTarget, installedController } = input;
     const run = await tx.automationRun.findFirst({
         where: { id: runId, accountId },
@@ -759,6 +791,7 @@ export async function readArmedWorkflowStartForRunInTx(
             causeKind: true,
             causeTriggerKind: true,
             causeTriggerRevision: true,
+            causeScheduledFor: true,
             occurrenceKey: true,
             automation: { select: {
                 enabled: true, deletedAt: true, scopeSessionId: true, templateVersion: true,
@@ -771,11 +804,7 @@ export async function readArmedWorkflowStartForRunInTx(
     const row = run.automation;
     if (!row || row.armedWorkflowGrant === null) return { status: 'unarmed' };
     const firstStart = !replay?.requireClaim && run.state === 'queued' && run.attempt === 0;
-    const recordedInitialization = replay?.requireClaim === 'initialize'
-        && run.state === 'running' && run.workflowCheckpointEnvelope !== null;
-    const sameClaim = replay !== undefined
-        && (run.state === (replay.state ?? 'claimed') || recordedInitialization) && run.attempt === 1
-        && run.claimedByMachineId === replay.machineId && run.leaseExpiresAt !== null && run.leaseExpiresAt > replay.now;
+    const sameClaim = replay !== undefined && matchesFirstArmedWorkflowClaim(run, replay);
     if ((!firstStart && !sameClaim) || !row.enabled || row.deletedAt !== null || !run.executionInputEnvelope) {
         return rearmRequired;
     }
@@ -783,6 +812,17 @@ export async function readArmedWorkflowStartForRunInTx(
     const parsed = AccountArmedWorkflowGrantV1Schema.safeParse(row.armedWorkflowGrant);
     if (!parsed.success) return rearmRequired;
     const grant = parsed.data;
+    if (grant.issuerMode === 'private_provision_broker') {
+        const arm = grant.brokerArm;
+        // Keep the admitted occurrence queued for the private worker.
+        return firstStart && !placedTarget && !installedController
+            && arm.runId === runId && arm.accountId === accountId && arm.automationId === run.automationId
+            && arm.templateVersion === row.templateVersion && arm.triggerId === run.triggerId
+            && run.causeKind === 'trigger' && run.causeTriggerKind === 'schedule'
+            && arm.trigger.schedule.kind === 'once'
+            && arm.trigger.schedule.scheduledAt === run.causeScheduledFor?.getTime()
+            ? { ...privateStartRequired, privateProvisionArm: arm } : rearmRequired;
+    }
     const recipe = parseAutomationStoredWorkflowDefinitionRecipeV2(row.templateCiphertext);
     if (grant.accountId !== accountId || grant.automationId !== run.automationId || grant.templateVersion !== row.templateVersion
         || recipe.kind !== 'available' || recipe.recipe.templateVersion !== grant.templateVersion
@@ -919,6 +959,7 @@ async function readCurrentHostedWorkflowStartInTx(tx: Tx, job: HostedWorkflowArm
 export async function verifyHostedRestrictedWorkflowRunGrantInTx(tx: Tx, input: Readonly<{
     grant: MachineAutomationRunSecretGrantV1 & { originProof: unknown };
     target: HostedWorkflowArmTarget & Readonly<{ managedId: string; machineId: string; installationId: string }>;
+    admittedInput?: unknown;
     now: Date;
     firstAttempt?: 'snapshot' | 'initialize';
 }>): Promise<boolean> {
@@ -926,6 +967,16 @@ export async function verifyHostedRestrictedWorkflowRunGrantInTx(tx: Tx, input: 
     if (grant.homeId !== target.homeId || grant.accountId !== target.accountId || grant.runId !== target.runId
         || grant.automationRunId !== target.runId || grant.managedId !== target.managedId
         || grant.machineId !== target.machineId || grant.installationId !== target.installationId) return false;
+    const privateReceipt = await readPrivateProvisionBrokerReceiptInTx(tx, { ...target, admittedInput: input.admittedInput });
+    if (privateReceipt.kind !== 'absent') {
+        if (privateReceipt.kind !== 'verified' || !sameManagedInput(privateReceipt.receipt.hostedRunDelivery, grant)) return false;
+        const guest = await tx.machine.findFirst({
+            where: { id: target.machineId, accountId: target.accountId, installationId: target.installationId,
+                ...persistentMachineWhere, accessClass: 'restricted', signInId: { not: null }, revokedAt: null, replacedByMachineId: null },
+            select: { installationBinding: true },
+        });
+        return guest !== null && sameManagedInput(guest.installationBinding, privateReceipt.receipt.installationBinding);
+    }
     const arm = await readCurrentHostedArmedWorkflowGrantInTx(tx, target, {
         machineId: target.machineId, now, ...(firstAttempt ? { requireClaim: firstAttempt } : {}),
     });
@@ -1211,7 +1262,8 @@ export async function readHostedRestrictedWorkflowClaimGrantInTx(tx: Tx, input: 
             } },
         },
         select: { state: true, attempt: true, errorCode: true, workflowCustodyState: true,
-            managedCreation: { select: { presetId: true } },
+            claimedByMachineId: true, leaseExpiresAt: true, workflowCheckpointEnvelope: true,
+            managedCreation: { select: { presetId: true, admittedInput: true } },
             assignments: { where: { machineId: target.machineId, admittedMachineInstallationId: target.installationId },
                 select: { restrictedRunGrant: true } },
         },
@@ -1223,9 +1275,11 @@ export async function readHostedRestrictedWorkflowClaimGrantInTx(tx: Tx, input: 
     if (run.workflowCustodyState !== 'pending' || (run.state !== 'queued' && run.state !== 'claimed'
         && !(firstAttempt === 'initialize' && run.state === 'running'))) return null;
 
+    if (firstAttempt
+        && !matchesFirstArmedWorkflowClaim(run, { machineId: target.machineId, now, requireClaim: firstAttempt })) return rearmRequired;
     const parsed = HostedRestrictedRunDeliveryV2Schema.safeParse(assignment.restrictedRunGrant);
     if (!parsed.success || !await verifyHostedRestrictedWorkflowRunGrantInTx(tx, {
-        target: { ...target, presetId }, grant: parsed.data, now, firstAttempt,
+        target: { ...target, presetId }, grant: parsed.data, admittedInput: run.managedCreation?.admittedInput, now, firstAttempt,
     })) return rearmRequired;
     return parsed.data;
 }

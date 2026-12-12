@@ -2084,6 +2084,35 @@ describe('Account Workflow Library and settings', () => {
         }
     });
 
+    it('offers funded provisioning only for a one-time preset schedule on an installed client', async () => {
+        const { Platform } = await import('react-native');
+        const os = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+        const { FieldSelect } = await import('./TriggerPopover');
+        const screen = await renderAccountScreen(<NewAccountTriggerPopover anchorRef={React.createRef()} onRequestClose={() => undefined} />);
+        try {
+            const picker = () => screen.findByType(TriggerPopover).props;
+            const recurring = { kind: 'schedule' as const, schedule: null, expression: '0 9 * * *', timezone: null };
+            const once = { ...recurring, once: { relative: 'tomorrow', scheduledAt: Date.now() + 60_000, date: '', time: '' } };
+            const choose = (target: typeof project) => screen.findByType(TriggerRunsOnRow).props.onChange(target);
+            const choices = async (when: typeof once | typeof recurring) => {
+                const rows = await renderAccountScreen(<>{picker().setRows?.(when)}</>);
+                try { return rows.findAllByType(FieldSelect).map(field => field.props.testID); }
+                finally { await rows.unmount(); }
+            };
+            const placement = { ...project, sessionPlacement: { kind: 'preset' as const, homeId: 'home-a', presetId: 'preset-a' } };
+            await act(async () => choose(placement));
+            expect(await choices(once)).not.toContain('workflows-column-new-trigger-funded-provisioning');
+            Object.defineProperty(Platform, 'OS', { ...os, value: 'ios' });
+            expect(await choices(recurring)).not.toContain('workflows-column-new-trigger-funded-provisioning');
+            expect(await choices(once)).toContain('workflows-column-new-trigger-funded-provisioning');
+            await act(async () => choose(project));
+            expect(await choices(once)).not.toContain('workflows-column-new-trigger-funded-provisioning');
+        } finally {
+            Object.defineProperty(Platform, 'OS', os);
+            await screen.unmount();
+        }
+    });
+
     it('settles acknowledged trigger creation while the unrelated Automation listing refresh is pending', async () => {
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const credentials = await TokenStorage.getCredentialsForServerUrl(getActiveServerSnapshot().serverUrl);

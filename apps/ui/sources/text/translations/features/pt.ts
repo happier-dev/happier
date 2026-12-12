@@ -22646,6 +22646,7 @@ const pt: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: 'Novo agendamento',
+        fundedProvisioning: 'Provisionar uma máquina na nuvem com créditos',
         view: 'Vista de dados',
         noViews: 'Ainda não tem vistas de dados próprias',
         consent: ({ title }) => `Permita que a Happier Cloud leia a consulta guardada e as credenciais da base de dados de «${title}» e execute esta vista conforme o agendamento.`,

@@ -296,6 +296,8 @@ const workflowTriggerDispatchFields = () => ({
 
 const workflowTriggerArmingCustodySchema = lazyZodSchema(() => z.enum(['device', 'hosted']));
 
+const privateProvisionIssuerSchema = lazyZodSchema(() => z.literal('private_provision_broker'));
+
 const triggerArmingFields = () => ({
   armingCustody: z.optional(workflowTriggerArmingCustodySchema),
   termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
@@ -316,6 +318,7 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
     lifetimeSession: z.ZodMiniOptional<typeof WorkflowTriggerLifetimeSessionV1Schema>;
     observationOnly: z.ZodMiniOptional<z.ZodMiniNever>;
     armingCustody: z.ZodMiniOptional<typeof workflowTriggerArmingCustodySchema>;
+    armingIssuer: z.ZodMiniOptional<typeof privateProvisionIssuerSchema>;
     termsAcceptance: z.ZodMiniOptional<typeof HostedTermsAcceptanceSchema>;
     priority: z.ZodMiniOptional<typeof AutomationV3RulePrioritySchema>;
     maxActiveRuns: z.ZodMiniOptional<z.ZodMiniNullable<typeof AutomationV3RuleMaxConcurrentRunsSchema>>;
@@ -330,6 +333,7 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
   lifetimeSession: z.optional(WorkflowTriggerLifetimeSessionV1Schema),
   observationOnly: z.optional(z.never()),
   ...triggerArmingFields(),
+  armingIssuer: z.optional(privateProvisionIssuerSchema),
   ...zMini.partial(ContextFields).shape,
   trigger: SessionTriggerDefinitionInputV1Schema,
   managedGithubRepositoryId: z.optional(ManagedGithubRepositoryIdV1Schema),
@@ -338,6 +342,9 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
   deploymentEnvironment: z.optional(z.omit(DeploymentEnvironmentRefV1Schema, { previewRole: true })),
   actionApproval: z.optional(z.enum(['automatic', 'ask'])),
 }).check(z.superRefine((value, ctx) => {
+  if (value.armingIssuer !== undefined && value.armingCustody !== 'hosted') {
+    ctx.addIssue({ code: 'custom', path: ['armingIssuer'], message: 'A private provision issuer requires hosted custody' });
+  }
   const environment = value.deploymentEnvironment;
   const hostedDeployment = value.cloudGrowth?.jobKind === 'seo_crawl' && value.trigger.kind === 'pluginEvent'
     && value.deployment === undefined && environment !== undefined && isCloudDeploymentReceiptTriggerV1(value.trigger, environment);
@@ -410,6 +417,7 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
   expectedRevision: Revision,
   confirmLegacyConversion: z.optional(z.literal(true)),
   ...triggerArmingFields(),
+  armingIssuer: z.optional(privateProvisionIssuerSchema),
   patch: z.strictObject({
     ...workflowTriggerDispatchFields(),
     project: zMini.optional(WorkflowProjectTargetV1Schema),
@@ -426,6 +434,9 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
     onComplete: z.optional(AutomationStoredWorkflowDefinitionV2Schema.shape.onComplete),
   }),
 }).check(z.superRefine((value, ctx) => {
+  if (value.armingIssuer !== undefined && value.armingCustody !== 'hosted') {
+    ctx.addIssue({ code: 'custom', path: ['armingIssuer'], message: 'A private provision issuer requires hosted custody' });
+  }
   if (value.armingCustody === undefined && Object.keys(value.patch).length === 0) {
     ctx.addIssue({ code: 'custom', path: ['patch'], message: 'A trigger update needs a change' });
   }

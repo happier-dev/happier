@@ -22740,6 +22740,7 @@ const fr: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: 'Nouvelle planification',
+        fundedProvisioning: 'Provisionner une machine Cloud avec des crédits',
         view: 'Vue de données',
         noViews: 'Vous ne possédez encore aucune vue de données',
         consent: ({ title }) => `Autorisez Happier Cloud à lire la requête enregistrée et les identifiants de base de données de « ${title} » et à exécuter cette vue selon le calendrier.`,

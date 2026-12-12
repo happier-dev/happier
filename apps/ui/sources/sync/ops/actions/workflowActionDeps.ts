@@ -1,4 +1,5 @@
 import { lendAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
+import { Platform } from 'react-native';
 import { createUiSessionRead } from './sessionReadAction';
 import { isAvailableE2eeAutomationAccountEncryptionV1, resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
@@ -37,11 +38,23 @@ import { ExternalActionTargetV1Schema } from '@happier-dev/protocol/actions/exte
 import { WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, WORKFLOW_RUN_RESUME_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectAccountEncryptionIdentity, readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { createAccountScopedCryptoMaterialSnapshotV1, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { selectAdmittedMachinePresetReadProjectionV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import {
+    PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1,
+    PrivateProvisionBrokerArmWithdrawalReceiptV1Schema,
+    PrivateProvisionBrokerEnrollmentPackageV1Schema,
+    createPrivateProvisionBrokerArmWithdrawalSigningInputV1,
+    verifyPrivateProvisionBrokerArmWithdrawalReceiptV1,
+} from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
+import { signInstalledPrivateBrokerProof } from './actionAccountAutomationArming';
 
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { ActionExecuteFailureSchema, type ActionExecuteFailure, createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
+import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
+import { createMachinePresetActionClient } from '@/sync/api/machines/managedMachinePresets';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resolveRuntimeFeatureDecisionFromSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { isServerFeaturesProbeRetryable } from '@/sync/api/capabilities/serverFeaturesProbeRetryability';
@@ -530,6 +543,36 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         randomBytes: getRandomBytes,
     });
     const triggers = createAccountWorkflowTriggerActions({
+        withdrawPrivateProvisionArm: async (arm, signal) => {
+            account.assertCurrent();
+            signal?.throwIfAborted();
+            const signerUnavailable = () => Object.assign(new Error('broker_signer_unavailable'), { code: 'broker_signer_unavailable' });
+            if (Platform.OS === 'web' || arm.homeId !== account.serverIdentityId || arm.accountId !== account.accountId) throw signerUnavailable();
+            const { signedXWingRecipient } = await readAccountResourceSealRecipient({
+                request: account.request, accountId: account.accountId, homeId: arm.homeId, signal,
+                assertCurrent: account.assertCurrent,
+                readLocalXWingPublicKey: async () => (await account.resolveAccountEncryption(signal)).encryption?.readOwnAccountXWingPublicKey(),
+            });
+            const { delegatePublicKey: _delegatePublicKey, ...scope } = arm;
+            const withdrawal = { ...scope, operation: 'withdraw' as const, issuedAt: Date.now() };
+            const accountSignature = await signInstalledPrivateBrokerProof({
+                homeId: arm.homeId, accountId: account.accountId, credentials: account.credentials,
+                isCurrent: () => account.accountLifetime.isCurrent() && !signal?.aborted,
+            }, signedXWingRecipient.binding.mlDsa65Pk, createPrivateProvisionBrokerArmWithdrawalSigningInputV1(withdrawal));
+            if (!accountSignature) throw signerUnavailable();
+            const response = await account.request(PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1, {
+                method: 'POST', headers: { Authorization: `Bearer ${account.credentials.token}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ...withdrawal, accountSignature }), signal,
+            }, { includeAuth: false });
+            const body = await response.json();
+            account.assertCurrent();
+            const failure = ActionExecuteFailureSchema.safeParse(body);
+            if (failure.success) throw createActionExecuteFailureError(failure.data);
+            const receipt = PrivateProvisionBrokerArmWithdrawalReceiptV1Schema.safeParse(body);
+            if (!receipt.success || !await verifyPrivateProvisionBrokerArmWithdrawalReceiptV1(receipt.data, arm)) {
+                throw Object.assign(new Error('broker_operation_outcome_uncertain'), { code: 'broker_operation_outcome_uncertain' });
+            }
+        },
         listContributedActionDefinitions: async (selection, caller, placement) => {
             const machineId = placement?.machineId
                 ?? (caller?.externalActionTarget?.kind === 'machine' ? caller.externalActionTarget.machineId : undefined);
@@ -548,7 +591,57 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             return action && isPluginProjectedActionExecutable(action) ? [projectedActionToDefinition(action, projection)] : [];
         },
         workflowRequesterCustody,
-        prepareArm: createUiWorkflowTriggerPrepareArm({ account, runStorage }),
+        prepareArm: createUiWorkflowTriggerPrepareArm({ account, runStorage, prepareBrokerArm: async (input, signal) => {
+            if (Platform.OS === 'web' || input.armingCustody !== 'hosted' || !input.presetTarget || !input.scheduled
+                || input.presetTarget.homeId !== account.serverIdentityId || input.context.visibleTeamId != null
+                || input.scheduled.trigger.schedule.kind !== 'once') return null;
+            const { homeId, presetId } = input.presetTarget;
+            const { triggerId, trigger, definition } = input.scheduled;
+            const result = await createMachinePresetActionClient(account).execute('machines.presets.get', { homeId, id: presetId }, { signal });
+            account.assertCurrent();
+            if (result.kind !== 'found') throw Object.assign(new Error(result.code), { code: result.code });
+            const { preset } = result;
+            if (preset.id !== presetId || preset.homeId !== homeId || preset.owner.kind !== 'account'
+                || preset.owner.accountId !== account.accountId || preset.controller || preset.controllerPoolId
+                || preset.contentEncryptionMode !== 'e2ee' || preset.archivedAt !== undefined) return null;
+            const recipientProjection = selectAdmittedMachinePresetReadProjectionV1(preset, account.accountId);
+            if (typeof recipientProjection === 'string') return null;
+
+            const [{ Modal }, { t }, { prepareHostedWorkflowAutomationArmV1 }] = await Promise.all([
+                import('@/modal'), import('@/text'), import('@/sync/ops/machines/managedMachinePresetCustody'),
+            ]);
+            account.assertCurrent();
+            signal?.throwIfAborted();
+            const packageText = await Modal.prompt(t('projects.deployments.platformLink.brokerPilot.package'),
+                t('projects.deployments.platformLink.brokerPilot.packageBody'),
+                { inputType: 'secure-text', confirmText: t('projects.deployments.platformLink.brokerPilot.usePackage') });
+            account.assertCurrent();
+            signal?.throwIfAborted();
+            if (packageText === null) return null;
+            let rawPackage: unknown;
+            try { rawPackage = JSON.parse(packageText); } catch { return null; }
+            const enrollment = PrivateProvisionBrokerEnrollmentPackageV1Schema.safeParse(rawPackage);
+            if (!enrollment.success || enrollment.data.homeId !== homeId || enrollment.data.accountId !== account.accountId) return null;
+
+            const [current, owner, settings] = await Promise.all([
+                resolveEncryption(signal),
+                readAccountResourceSealRecipient({ request: account.request, accountId: account.accountId, homeId, signal,
+                    assertCurrent: account.assertCurrent,
+                    readLocalXWingPublicKey: async () => (await account.resolveAccountEncryption(signal)).encryption?.readOwnAccountXWingPublicKey() }),
+                account.readSettings(),
+            ]);
+            if (!isAvailableE2eeAutomationAccountEncryptionV1(current)) return null;
+            return await prepareHostedWorkflowAutomationArmV1({ account, preset: { ...preset, recipientProjection }, signal,
+                material: { accountId: account.accountId, armingGrantId: randomUUID(),
+                    definition: { automationId: input.automationId, templateVersion: input.templateVersion,
+                        presetTarget: input.presetTarget, content: { ...input.context, inlineDefinition: definition } },
+                    settings,
+                    runKeyCensus: { ownerAccountId: account.accountId, ownerAccountCurrentness: current.witness,
+                        ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(owner.recipient.publicKey),
+                            bindingFingerprint: owner.recipient.bindingFingerprint } },
+                }, authoring: { resources: input.resources, privateBroker: { enrollment: enrollment.data, triggerId, trigger } },
+            });
+        } }),
         resolveMaterializer: async (target, caller) => {
             const signal = caller.signal ?? account.invocationSignal;
             const readRoleSources = createRoleSourceReaderV1({ accountId: account.accountId,

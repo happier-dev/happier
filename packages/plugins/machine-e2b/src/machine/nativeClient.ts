@@ -228,10 +228,17 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
     async acquire(launch: E2bLaunch, managedId: string): Promise<Acquisition> {
       // Vendor Idempotency-Key: lowercase letters/digits/hyphens, 1–255.
       if (!/^[a-z0-9-]{1,255}$/u.test(managedId)) return { kind: 'rejected', code: 'invalid_request' };
-      const operation: E2bOperation = { kind: 'acquire', managedId, launch };
+        const operation: E2bOperation = { kind: 'acquire', managedId, launch };
+        const pauseAtTimeout = launch.onTimeout !== 'kill';
       try {
-        const response = await http('/v2/sandboxes', 'POST', { templateID: launch.templateId, timeout: launch.timeoutSeconds,
-          autoPause: true, autoPauseMemory: true, autoResume: { enabled: false }, metadata: { 'happier-managed-id': managedId } }, { 'idempotency-key': managedId });
+            const response = await http('/v2/sandboxes', 'POST', {
+                templateID: launch.templateId,
+                timeout: launch.timeoutSeconds,
+                autoPause: pauseAtTimeout,
+                ...(pauseAtTimeout ? { autoPauseMemory: true } : {}),
+                autoResume: { enabled: false },
+                metadata: { 'happier-managed-id': managedId },
+            }, { 'idempotency-key': managedId });
         const credentialRefusal = readMachineProvisionerCredentialRefusal(response.status);
         if (credentialRefusal) return { kind: 'rejected', code: credentialRefusal };
         if (isMachineProvisionerCreateRefusal(response.status, [409, 422])) return { kind: 'rejected', code: 'provider_unavailable' };

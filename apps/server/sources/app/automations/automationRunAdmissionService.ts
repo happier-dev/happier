@@ -2,7 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { prismaRuntime } from "@/storage/prisma";
 import { randomUUID } from "node:crypto";
 import { AutomationRunCauseSchema, type AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
-import { AutomationCloudGscTargetSchema, AutomationRunExecutionInputV1Schema, toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
+import { AccountArmedWorkflowGrantV1Schema, AutomationCloudGscTargetSchema, AutomationRunExecutionInputV1Schema, toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { deriveAutomationManualOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
@@ -277,6 +277,7 @@ const automationAdmissionDefinitionSelect = {
     targetType: true,
     templateVersion: true,
     templateCiphertext: true,
+    armedWorkflowGrant: true,
     assignments: {
         where: { enabled: true },
         select: {
@@ -723,7 +724,17 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
         ? new Date(cause.evidence.scheduledFor)
         : request.now;
     const causeFields = encodeAutomationRunCause(cause);
-    const runId = !botPaused && request.replyHandoff ? randomUUID() : null;
+    const storedArm = !terminal && presetTarget && 'hostedAccountId' in presetTarget
+        && cause.kind === 'trigger' && cause.triggerKind === 'schedule' && automation.armedWorkflowGrant !== null
+        ? AccountArmedWorkflowGrantV1Schema.safeParse(automation.armedWorkflowGrant).data : undefined;
+    const arm = storedArm?.issuerMode === 'private_provision_broker' ? storedArm.brokerArm : undefined;
+    // The local Run row projects the installed Account's occurrence. The broker independently verifies the same signed arm.
+    const pinnedRunId = arm && cause.kind === 'trigger' && cause.triggerKind === 'schedule'
+        && presetTarget?.homeId === arm.homeId && presetTarget.presetId === arm.presetId
+        && arm.accountId === params.accountId && arm.automationId === automation.id && arm.templateVersion === automation.templateVersion
+        && arm.triggerId === cause.triggerId && arm.trigger.schedule.kind === 'once'
+        && arm.trigger.schedule.scheduledAt === cause.evidence.scheduledFor ? arm.runId : null;
+    const runId = pinnedRunId ?? (!botPaused && request.replyHandoff ? randomUUID() : null);
     const workflowSource = parseWorkflowDefinitionRefV1(automation.workflowDefinitionId);
     const workflowCustodyState = !botPaused && workflowDefinitionEnvelope !== null
         ? (terminal ? "settled" : "pending")

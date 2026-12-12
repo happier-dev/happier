@@ -128,6 +128,21 @@ by TLS in transit. Happier can read it to run the Workflow, and encrypts the
 stored copy with its server keyring. Self-hosted Homes hold it the same way,
 and the Home's operator can read it. Happier Cloud asks you to accept its Terms
 when you first use this option. Self-hosted servers skip the Terms step.
+Enable hosted escrow in your Account settings before asking your Home to hold
+the arm. The Workflow still needs your consent for the resources it uses.
+
+In the unreleased Happier Cloud provisioning pilot, a one-time Workflow
+schedule can start a funded E2B machine while your computers are offline.
+Choose a funded E2B preset under **Runs on**, set a one-time schedule, then
+choose **Provision a funded Cloud machine** in the installed app. You need
+the enrollment package from the pilot operator. The app asks you to accept
+the Happier Cloud Terms before it relays the request.
+
+Your app authorizes the exact Run and seals the launch material for the private
+Broker. The Broker holds the funding permit, starts the machine and handles
+cleanup. If the Broker refuses the request, the Workflow keeps that refusal.
+Turn off or remove the schedule from the installed app to withdraw its
+authorization.
 
 ### Run a workflow once from a session
 
