@@ -9,7 +9,7 @@ import { collectDesignFontFaces } from '../artifacts/designFontClosure.js';
 import { designId, DesignLayerTreeV1Schema, type DesignLayerTreeV1 } from '../artifacts/designMarkup.js';
 import { DESIGN_IMAGE_MIME_TYPES } from '../artifacts/designMediaImport.js';
 import { encodeDesignPackageV1, mergeDesignPackageMedia, prepareDesignWorkMedia, type DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
-import { designBlockAssetIds, DesignBlockV1Schema, DesignSystemV1Schema, type DesignBlockV1 } from '../artifacts/designSystemV1.js';
+import { designBlockAssetIds, designLibraryCreationHeader, DesignBlockV1Schema, DesignSystemV1Schema, type DesignBlockV1 } from '../artifacts/designSystemV1.js';
 import { collectDesignLayerSubtree, editDesignWorkLayers, type DesignLayerEditV1, type DesignParameterV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
 import {
@@ -87,7 +87,7 @@ function saveSystem(context: PluginAccountActionContext, target: SystemBasis | {
     if (!system.success) invalid('The block references images outside the Design System.');
     const snapshot = JSON.stringify(system.data);
     if ('title' in target) {
-        return createDesignSnapshotArtifact(context, { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: target.title },
+        return createDesignSnapshotArtifact(context, designLibraryCreationHeader(target.title),
             snapshot, assets.size > 0 ? { assets, fontFaces } : undefined);
     }
     if (target.media || assets.size > 0) {

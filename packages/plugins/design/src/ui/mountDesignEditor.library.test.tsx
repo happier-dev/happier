@@ -98,7 +98,7 @@ const button = (root: ParentNode, text: string) =>
   );
 
 describe('Studio component library', () => {
-  it('lets a first-time designer save the selected layer to a Personal library', async () => {
+  it('lazily creates and then finds the Personal library for a Project with no attached System', async () => {
     const pricing = createPricingWork();
     const nodeId = layerIdByName(pricing, frameId, 'Hero');
     const frame = pricing.frames[frameId]!;
@@ -113,10 +113,12 @@ describe('Studio component library', () => {
       frames: { ...pricing.frames, [frameId]: { ...frame, layerTree: linkedTree } },
     };
     const revision = { headerVersion: 1, bodyVersion: 1 };
+    let personalHeader: Record<string, unknown> | undefined;
     const create = vi.fn((value: unknown) => {
       const { header, body } = ArtifactActionInputSchemasV1['artifact.create'].parse(value);
       expect(header).toMatchObject({ kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Personal library' });
       expect(JSON.parse(body as string).blocks).toMatchObject([{ title: 'Hero', parameters: [parameter] }]);
+      personalHeader = { ...header, title: 'My saved components' };
       return { artifactId: 'personal', revision };
     });
     const context = {
@@ -134,7 +136,13 @@ describe('Studio component library', () => {
     } as unknown as PluginAccountActionContext;
     const { host, statuses } = await mount(work, async (id, value) => {
       if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
-      if (id === 'artifact.list') return { items: [], nextCursor: null };
+      if (id === 'artifact.list') return {
+        items: [
+          { artifactId: 'other', access: 'owner', header: { title: 'Unrelated System' } },
+          ...(personalHeader ? [{ artifactId: 'personal', access: 'owner', header: personalHeader }] : []),
+        ],
+        nextCursor: null,
+      };
       if (id === DESIGN_BLOCK_ACTION_IDS.put) {
         expect(value).toMatchObject({
           createSystem: { title: 'Personal library' },
@@ -144,16 +152,21 @@ describe('Studio component library', () => {
         return designBlockActions[DESIGN_BLOCK_ACTION_IDS.put].run(value as Parameters<typeof designBlockActions[typeof DESIGN_BLOCK_ACTION_IDS.put]['run']>[0], context);
       }
       throw new Error(id);
-    });
+    }, { readProjectLibrary: async () => undefined });
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]')!.click());
     await act(async () => button(host.querySelector('[aria-label="Hero actions"]')!, 'Save to library…')!.click());
     const dialog = host.querySelector('[role=dialog][aria-label="Save to library"]')!;
     expect(dialog.querySelector('[role=list]')?.textContent ?? '').toContain(parameter.label);
     const save = button(dialog, 'Save to library')!;
     expect(create).not.toHaveBeenCalled();
+    expect(dialog.querySelector('button[aria-label="Save to: Personal library"]')).not.toBeNull();
     expect(save.disabled).toBe(false);
     await act(async () => save.click());
     expect(statuses.at(-1)).toBe('Saved Hero to Personal library.');
+    expect(create).toHaveBeenCalledOnce();
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]')!.click());
+    await act(async () => button(host.querySelector('[aria-label="Hero actions"]')!, 'Save to library…')!.click());
+    expect(host.querySelector('button[aria-label="Save to: My saved components"]')).not.toBeNull();
     expect(create).toHaveBeenCalledOnce();
   });
 

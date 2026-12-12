@@ -6,7 +6,7 @@ import { isRecord } from '@happier-dev/plugin-sdk';
 import { parseThemeColorValue } from '@happier-dev/plugin-sdk/ui';
 import { formatDesignMonthDay } from '../designIntlCache.js';
 
-import type { DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
+import { isPersonalDesignLibraryHeader, type DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
 import type { DesignLayerTreeV1, DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { designViewports, frameIdsUnder } from '../editor/designWorkProjection.js';
 import { readableInk, specimenPalette, specimenTokens } from '../systems/designSystemsModel.js';
@@ -18,6 +18,7 @@ export type DesignCatalogRow = Readonly<{
   title: string;
   projectKey?: string;
   team: boolean;
+  personalLibrary?: true;
   updatedAt: number;
 }>;
 export type DesignCatalogPage = Readonly<{
@@ -69,6 +70,10 @@ export function readDesignCatalogPage(
               ? { projectKey: item.header.projectKey }
               : {}),
             team: isRecord(item.sharedWithTeamScope),
+            ...(kind === 'system' && item.access === 'owner' && !isRecord(item.sharedWithTeamScope) &&
+                typeof item.header.projectKey !== 'string' && isPersonalDesignLibraryHeader(item.header)
+              ? { personalLibrary: true as const }
+              : {}),
             updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : 0,
           },
         ]

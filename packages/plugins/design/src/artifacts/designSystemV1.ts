@@ -7,6 +7,21 @@ import { DesignParametersV1Schema, type DesignParameterV1 } from './designParame
 export { ProjectDesignBreakpointsV1Schema as DesignBreakpointsV1Schema } from '@happier-dev/plugin-sdk/actions';
 export const DEFAULT_DESIGN_BREAKPOINTS = [1440, 390] as const;
 
+export const PERSONAL_DESIGN_LIBRARY_TITLE = 'Personal library';
+
+export function designLibraryCreationHeader(title: string) {
+    return {
+        kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1,
+        title,
+        ...(title === PERSONAL_DESIGN_LIBRARY_TITLE ? { designPersonalLibrary: true } : {}),
+    };
+}
+
+export function isPersonalDesignLibraryHeader(header: Readonly<Record<string, unknown>>) {
+    // Older Studios created Personal libraries with only the default title.
+    return header.designPersonalLibrary === true || header.title === PERSONAL_DESIGN_LIBRARY_TITLE;
+}
+
 export function resolveDesignBreakpoints(work?: readonly number[], project?: readonly number[], account?: readonly number[]): readonly number[] {
     return work ?? project ?? account ?? DEFAULT_DESIGN_BREAKPOINTS;
 }

@@ -27,7 +27,7 @@ import { DESIGN_ACTION_IDS, DESIGN_BLOCK_ACTION_IDS } from '../actions/designAct
 import { DesignPreviewListResultSchema } from '../actions/designPreviewContracts.js';
 import { listDesignArtifacts, type DesignStoreCopy } from './designArtifactReads.js';
 import { DesignStoreUpdate } from './DesignStoreUpdate.js';
-import { readDesignCatalogPage } from './native/designCatalog.js';
+import { readDesignCatalogPage, type DesignCatalogRow } from './native/designCatalog.js';
 import type { DesignLibraryDestination, DesignLibrarySaveRequest } from './editor/DesignLibrary.js';
 import {
   designLibrarySystemIds, projectDesignLibraryPlacements, type DesignLibraryPlacement, type DesignLibrarySnapshot,
@@ -35,7 +35,7 @@ import {
 import { DesignRepoRefSchema, DesignRepoSaveBasisSchema, encodeDesignRepoActionMedia, type DesignRepoRef } from '../actions/designRepoContracts.js';
 import { isDesignLinkReviewParent, projectDesignDiscussionMessage, projectDesignDiscussionRead, projectDesignLinkReview,
   type DesignLinkReviewComment, type DesignLinkReviewLink, type DesignLinkReviewParent } from '../actions/designCommentActions.js';
-import type { DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
+import { PERSONAL_DESIGN_LIBRARY_TITLE, type DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
 import { DESIGN_CODE_EXPORT_FORMATS } from '../artifacts/designExport.js';
 import { DesignLintResultV1Schema } from '../artifacts/designLint.js';
 import {
@@ -1216,18 +1216,25 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   /** The Design systems a block can be saved to, every page of them. */
   async function libraryDestinations(signal: AbortSignal) {
-    const rows: DesignLibraryDestination[] = [];
+    const rows: DesignCatalogRow[] = [];
     let cursor: string | undefined;
     do {
       const page = readDesignCatalogPage('system', await listDesignArtifacts(input.executeAction, DESIGN_SYSTEM_ARTIFACT_KIND_V1,
         cursor ? { cursor } : {}, { signal }), 'Your design systems could not be listed.');
-      rows.push(...page.rows.map(row => ({ artifactId: row.id, title: row.title })));
+      rows.push(...page.rows);
       cursor = page.cursor;
     } while (cursor);
-    const projectSystemId = await input.readProjectLibrary?.(signal);
-    const attached = rows.find(row => row.artifactId === projectSystemId);
-    if (attached) return [{ ...attached, context: 'Project library' }, ...rows.filter(row => row !== attached)];
-    return rows.length ? rows : [{ title: 'Personal library' }];
+    const newPersonalLibrary = { title: PERSONAL_DESIGN_LIBRARY_TITLE };
+    const toDestination = (row: DesignCatalogRow): DesignLibraryDestination => ({ artifactId: row.id, title: row.title });
+    if (!input.readProjectLibrary) return rows.length ? rows.map(toDestination) : [newPersonalLibrary];
+    const projectSystemId = await input.readProjectLibrary(signal);
+    const attached = rows.find(row => row.id === projectSystemId);
+    const personal = rows.find(row => row.personalLibrary);
+    const destinations = rows.filter(row => row !== attached && row !== personal).map(toDestination);
+    if (!personal) destinations.unshift(newPersonalLibrary);
+    else if (personal !== attached) destinations.unshift(toDestination(personal));
+    if (attached) destinations.unshift({ ...toDestination(attached), context: 'Project library' });
+    return destinations;
   }
 
   /** Save to library reads the saved Work, so it runs after this Work's pending writes. */
