@@ -285,8 +285,14 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
                         receiptHeader: initial.deployment,
                         expectedRevision: initial.receipt.deployment.revision, state: 'running',
                         content: captureOwnServerDeploymentStageLog(content, stageOutput), context: request.context });
-                } finally { await project.dispose(); }
-            } finally { if (!committed) await source.abort(); }
+                } finally {
+                    await settleDeploymentCleanup('build_project', () => project.dispose(), 'deployment.build.cleanup');
+                }
+            } finally {
+                if (!committed) {
+                    await settleDeploymentCleanup('build_source_abort', () => source.abort(), 'deployment.build.cleanup');
+                }
+            }
         } catch (error) {
             const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'deployment_failed';
             const state: 'outcome_unknown' | 'cancelled' | 'failed' = code === 'outcome_unknown' || isProjectNativeProcessUncertain(error) ? 'outcome_unknown'

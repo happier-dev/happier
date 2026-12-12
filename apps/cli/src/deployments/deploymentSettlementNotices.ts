@@ -68,9 +68,11 @@ export function createBackupSettlementNotices(host: BackupNoticeHost) {
     const degradedWriters = input.degradedWriters?.length ? [...new Set(input.degradedWriters)] : undefined;
     const recovered = input.outcome === 'succeeded' && !degradedWriters;
     try {
+      const subject = degradedWriters && input.targetLinkId
+        ? { kind: 'environment' as const, environmentId: environment.environment.id, targetLinkId: input.targetLinkId, condition: 'health' as const }
+        : { kind: 'backup' as const, environmentId: environment.environment.id, check: input.check };
       const committed = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => store.writeNotice({
-        accountId, source: { kind: 'host', topic: 'service_health', subject: { kind: 'backup',
-          environmentId: environment.environment.id, check: input.check } },
+        accountId, source: { kind: 'host', topic: 'service_health', subject },
         page: { kind: 'host', page: 'environment', targetLinkId: input.targetLinkId,
           environment: { serverId: host.serverId, projectSourceId: environment.environment.projectSourceId,
             environmentId: environment.environment.id } },

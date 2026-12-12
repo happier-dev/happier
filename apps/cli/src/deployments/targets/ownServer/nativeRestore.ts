@@ -428,15 +428,12 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                         mount.type === 'volume' && mount.source === source.volume));
                     if (!mounted.some(service => service.name === source.service)) return unsupported();
                     const writers: string[] = [];
-                    const alreadyStoppedWriters: string[] = [];
                     for (const service of mounted) {
                         if (!service.mounts.some(mount => mount.type === 'volume' && mount.source === source.volume && !mount.readOnly)) continue;
                         const observed = await nativeService(service.name).inspect({ signal });
                         if (observed.phase === 'running') writers.push(service.name);
-                        else if (observed.phase === 'stopped') alreadyStoppedWriters.push(service.name);
-                        else return { kind: 'outcome_unknown' };
+                        else if (observed.phase !== 'stopped') return { kind: 'outcome_unknown' };
                     }
-                    if (alreadyStoppedWriters.length) input.onWriterRestartFailed?.(alreadyStoppedWriters);
                     // Stop, finite copy and writer recovery share the existing
                     // protected stage so ordinary Stop cannot strand a writer.
                     return machineNativeEffectAdmission.runStage(input.context, async () => {

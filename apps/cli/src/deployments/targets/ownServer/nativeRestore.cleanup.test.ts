@@ -445,8 +445,9 @@ describe('restore and service recovery cleanup never replaces primary result', (
         expect(degradedWriters).toEqual(['writer-1']);
         expect(warnLocalFile).toHaveBeenCalled();
 
-        // 5. A subsequent backup while writer-1 is STILL stopped must still report writer-1 as degraded
-        // so createBackupSettlementNotices does not overwrite the open warning with healthPhase: 'recovered'.
+        // 5. A subsequent backup when writer-1 was already stopped does NOT fabricate a new restart failure
+        // (preserving intentionally stopped writers); writer-1's prior restart failure stays open on the
+        // environment/health notice subject rather than being overwritten by a healthy backup/run notice.
         degradedWriters.length = 0;
         const secondResult = await machineNativeEffectAdmission.run(
             {
@@ -473,7 +474,7 @@ describe('restore and service recovery cleanup never replaces primary result', (
             ),
         );
         expect(secondResult).toMatchObject({ kind: 'completed', exitCode: 0, stdout: resticOutput });
-        expect(degradedWriters).toEqual(['writer-1']);
+        expect(degradedWriters).toEqual([]);
     });
 
     it('nativeSqliteRestore.backup preserves backup result when owned.dispose rejects and still disposes owned when settleNative rejects on error', async () => {

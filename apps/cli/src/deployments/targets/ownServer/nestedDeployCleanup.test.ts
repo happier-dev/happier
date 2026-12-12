@@ -512,8 +512,37 @@ describe('nested deploy cleanup never replaces primary result', () => {
 
         expect(writeNotice).toHaveBeenCalledWith(expect.objectContaining({
             healthPhase: 'open',
+            source: expect.objectContaining({
+                subject: { kind: 'environment', environmentId: 'env-1', targetLinkId: 'link-1', condition: 'health' },
+            }),
             title: expect.stringContaining('writer restart'),
             body: expect.stringContaining('worker-a'),
+        }));
+
+        // A later healthy backup writes to the backup subject and cannot overwrite the open environment/health writer warning.
+        writeNotice.mockClear();
+        await publish({
+            environment: {
+                environment: {
+                    id: 'env-1',
+                    projectSourceId: 'proj-1',
+                    revision: 4,
+                    controllerMachineId: 'm-1',
+                },
+                content: { name: 'Production' },
+            },
+            targetLinkId: 'link-1',
+            check: 'run',
+            operationId: 'op-backup-next',
+            configRevision: 2,
+            outcome: 'succeeded',
+            delivery: { kind: 'unavailable', code: 'settings_unavailable' },
+        });
+        expect(writeNotice).toHaveBeenCalledWith(expect.objectContaining({
+            healthPhase: 'recovered',
+            source: expect.objectContaining({
+                subject: { kind: 'backup', environmentId: 'env-1', check: 'run' },
+            }),
         }));
     });
 });
