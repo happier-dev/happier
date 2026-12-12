@@ -1530,8 +1530,6 @@ export const ru: TranslationStructure = {
         leavesStaysOnYourMachine: ({ date }: { date: string }) => `Покидает Happier Cloud ${date} · Если журнал агента ещё есть на вашем компьютере, его можно прочитать там.`,
         leavesNoLocalCopy: ({ date }: { date: string }) => `Покинет облако ${date} · нет локальной копии: закрепите, чтобы сохранить`,
         leavesStaysInList: ({ date }: { date: string }) => `Покинет облако ${date} · останется в вашем списке`,
-        keepInCloud: "Оставить в облаке",
-        keptInCloud: "В облаке",
         leavingSessionsCount: ({ count }: { count: number }) => `${count} ${plural({ count, one: 'сессия покидает', few: 'сессии покидают', many: 'сессий покидают' })} Happier Cloud`,
         pinsUsed: ({ used, limit }: { used: string; limit: string }) => `${used} из ${limit} закреплено`,
     },

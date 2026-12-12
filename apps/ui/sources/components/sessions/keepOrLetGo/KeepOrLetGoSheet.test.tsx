@@ -11,6 +11,7 @@ import { resetLeavingSessionsResourceForTests } from '@/sync/domains/session/ret
 import { useLeavingFootDismissal } from '@/sync/domains/session/retention/leavingFootDismissal';
 import { storage } from '@/sync/domains/state/storage';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -67,9 +68,14 @@ const flush = () => act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
 });
 
-/** The sheet sits under the app's auth provider, as every modal does; Open reads it to navigate. */
-function renderSheet(element: React.ReactElement) {
-    return renderScreen(element, {
+/** The walk's question, as the modal frame last drew it. */
+let sheetTitle: React.ReactNode = null;
+
+/** The sheet sits in the modal's chrome and under the app's auth provider, as every modal does; Open reads it to navigate. */
+function renderSheet(element: React.ReactElement<React.ComponentProps<typeof KeepOrLetGoSheet>>) {
+    return renderScreen(<ModalChromeHost onChrome={(chrome) => { sheetTitle = chrome?.kind === 'card' ? chrome.title : null; }}>
+        {(setChrome) => React.cloneElement(element, { setChrome })}
+    </ModalChromeHost>, {
         wrapper: ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={null}>{children}</InjectedAuthProvider>,
     });
 }
@@ -180,7 +186,7 @@ describe('KeepOrLetGoSheet', () => {
         await flush();
 
         expect(leavingReads()).toBe(1);
-        expect(screen.getTextContent()).toContain('40 sessions leave Happier Cloud');
+        expect(sheetTitle).toContain('40 sessions leave Happier Cloud');
         expect(screen.getTextContent()).not.toContain('Your local copies stay');
         const previews = new Set(screen.findAll((node) => (
             typeof node.props.testID === 'string' && node.props.testID.startsWith('keep-or-let-go-preview-')
@@ -364,7 +370,7 @@ describe('KeepOrLetGoSheet', () => {
         const screen = await renderSheet(<KeepOrLetGoSheet onClose={vi.fn()} preview={preview} />);
         await flush();
 
-        expect(screen.getTextContent()).toContain('2 sessions leave Happier Cloud');
+        expect(sheetTitle).toContain('2 sessions leave Happier Cloud');
         const progress = () => screen.findByTestId('wizard-step-dots')!.props.accessibilityLabel as string;
         expect(progress()).toBe('Step 1 of 2');
         await act(async () => {

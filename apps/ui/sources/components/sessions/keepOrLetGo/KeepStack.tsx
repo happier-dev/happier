@@ -72,16 +72,6 @@ export type KeepStackOutcome = Readonly<{
     letGo: readonly KeepStackItem[];
 }>;
 
-/** The words for the two choices, for a source whose choices are not plain Keep and Let go. */
-export type KeepStackLabels = Readonly<{
-    keep: string;
-    /** A row already kept. */
-    kept: string;
-    letGo: string;
-    /** The list's finish button, deciding every undecided row the Let go way. */
-    letRest: (count: number) => string;
-}>;
-
 export type KeepStackProps = Readonly<{
     items: readonly KeepStackItem[];
     onKeep: (item: KeepStackItem) => Promise<KeepStackKeepResult>;
@@ -93,8 +83,6 @@ export type KeepStackProps = Readonly<{
     renderPreview?: (item: KeepStackItem) => React.ReactNode;
     keepHint?: string;
     letGoHint?: string;
-    /** Defaults to Keep / Kept / Let go. */
-    labels?: KeepStackLabels;
     /** Opens the item itself (the session), so it can be checked before deciding. */
     onOpen?: (item: KeepStackItem) => void;
     /** Told how many cards are decided, so the sheet's head can draw its progress. */
@@ -564,13 +552,6 @@ export function KeepStack(props: KeepStackProps) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const reducedMotion = useReducedMotionPreference();
-    const { labels: labelsProp } = props;
-    const labels = React.useMemo((): KeepStackLabels => labelsProp ?? {
-        keep: t('keepOrLetGo.keep'),
-        kept: t('keepOrLetGo.kept'),
-        letGo: t('keepOrLetGo.letGo'),
-        letRest: (count) => t('keepOrLetGo.letRestGo', { count }),
-    }, [labelsProp]);
     // The deck first: one decision at a time, the walk plan 04 draws. The list is the same decisions
     // all at once, one switch away, for a person who wants every date and Keep in view.
     const [view, setView] = React.useState<KeepStackView>('stack');
@@ -674,12 +655,12 @@ export function KeepStack(props: KeepStackProps) {
             kept={rowState.decisions.get(item.id) === 'kept'}
             pending={rowState.pendingDecisions.has(item.id)}
             refusal={rowState.refusal?.itemId === item.id ? rowState.refusal : null}
-            keepLabel={item.keepLabel ?? labels.keep}
-            keptLabel={labels.kept}
+            keepLabel={item.keepLabel ?? t('keepOrLetGo.keep')}
+            keptLabel={t('keepOrLetGo.kept')}
             onOpen={canOpen ? open : null}
             onKeep={keepRow}
         />
-    ), [canOpen, keepRow, labels.keep, labels.kept, open, rowState]);
+    ), [canOpen, keepRow, open, rowState]);
 
     const toggle = items.length > 1 ? (
         <View style={styles.viewToggle}>
@@ -710,7 +691,7 @@ export function KeepStack(props: KeepStackProps) {
                     testID="keep-stack-finish"
                     size="normal"
                     display="secondary"
-                    title={remaining.length > 0 ? labels.letRest(remaining.length) : t('common.done')}
+                    title={remaining.length > 0 ? t('keepOrLetGo.letRestGo', { count: remaining.length }) : t('common.done')}
                     accessibilityHint={props.letGoHint}
                     onPress={letRestGo}
                     disabled={remaining.length === 0}
@@ -780,8 +761,8 @@ export function KeepStack(props: KeepStackProps) {
             </View>
             {top ? (
                 <DeckActions
-                    keepLabel={top.keepLabel ?? labels.keep}
-                    letGoLabel={labels.letGo}
+                    keepLabel={top.keepLabel ?? t('keepOrLetGo.keep')}
+                    letGoLabel={t('keepOrLetGo.letGo')}
                     onKeep={keep}
                     onLetGo={letGo}
                     keepHint={props.keepHint}

@@ -1496,8 +1496,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         leavesStaysOnYourMachine: ({ date }: { date: string }) => `${date} 離開雲端 · 如果代理日誌仍在你的裝置上，你可以在那裡閱讀。`,
         leavesNoLocalCopy: ({ date }: { date: string }) => `${date} 離開雲端 · 沒有本機副本，釘選即可保留`,
         leavesStaysInList: ({ date }: { date: string }) => `${date} 離開雲端 · 仍在你的清單中`,
-        keepInCloud: "保留在雲端",
-        keptInCloud: "已在雲端",
         leavingSessionsCount: ({ count }: { count: number }) => `${count} 個工作階段即將離開 Happier Cloud`,
         pinsUsed: ({ used, limit }: { used: string; limit: string }) => `已釘選 ${used} / ${limit}`,
     },

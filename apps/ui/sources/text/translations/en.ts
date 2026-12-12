@@ -25959,8 +25959,6 @@ const enKeepOrLetGo = {
         leavesStaysOnYourMachine: ({ date }: { date: string }) => `Leaves Cloud on ${date} · If the Agent log is still on your machine, you can read it there.`,
         leavesNoLocalCopy: ({ date }: { date: string }) => `Leaves Cloud on ${date} · no local copy: pin to keep`,
         leavesStaysInList: ({ date }: { date: string }) => `Leaves Cloud on ${date} · stays in your list`,
-        keepInCloud: "Keep in Cloud",
-        keptInCloud: "Kept in Cloud",
         leavingSessionsCount: ({ count }: { count: number }) => (count === 1 ? '1 session is leaving Happier Cloud' : `${count} sessions are leaving Happier Cloud`),
         pinsUsed: ({ used, limit }: { used: string; limit: string }) => `${used} of ${limit} pins used`,
     };

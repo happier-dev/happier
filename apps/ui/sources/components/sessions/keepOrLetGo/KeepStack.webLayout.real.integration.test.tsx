@@ -11,6 +11,15 @@ import {
 } from '@/dev/testkit/render/measureWebLayout';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
+// The swipe layer is a real react-native-web view, so Chromium measures the row it draws.
+vi.mock('react-native-reanimated', async () => {
+  const { createReanimatedModuleMock } =
+    await import('@/dev/testkit/mocks/reanimated');
+  const { View: HostView, ScrollView } = await import('react-native');
+  return createReanimatedModuleMock({
+    hostComponents: { View: HostView, ScrollView },
+  });
+});
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );
@@ -27,15 +36,6 @@ vi.mock(
 installWebLayoutBridge();
 
 const { KeepStack } = await import('./KeepStack');
-const { t } = await import('@/text');
-
-// The words the cloud sheet passes, in English, so the chips are as wide as people see them.
-const LABELS = {
-  keep: t('keepOrLetGo.keepInCloud'),
-  kept: t('keepOrLetGo.keptInCloud'),
-  letGo: t('keepOrLetGo.letGo'),
-  letRest: (count: number) => t('keepOrLetGo.letRestGo', { count }),
-};
 
 const TITLE = 'Fix the relay reconnect after sleep';
 const LEAVING =
@@ -67,10 +67,15 @@ async function measureListAt(width: number) {
           onKeep={async () => ({ ok: true })}
           onComplete={() => {}}
           onOpen={() => {}}
-          labels={LABELS}
         />
       </View>,
     ),
+  );
+  // The sheet opens on the deck; the rows are one switch away.
+  await act(async () =>
+    host
+      .querySelector<HTMLElement>('[data-testid="keep-stack-view:list"]')!
+      .click(),
   );
   try {
     const layout = await measureWebLayout(host, {
@@ -88,7 +93,7 @@ async function measureListAt(width: number) {
 }
 
 // The sheet is `md` (560 px, list 528) on a desktop. On a 390 px phone its list is 286 px wide, and Open with
-// Keep in Cloud beside the text left the text ~45 px (QA-8).
+// Keep beside the text left the text ~45 px (QA-8).
 it('moves the row actions beneath the text on a phone sheet so titles and the local-copy line read whole', async () => {
   const { title, leaving, keep } = await measureListAt(286);
   expect(title.width).toBeGreaterThan(200);

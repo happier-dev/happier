@@ -221,12 +221,15 @@ export function StarAskCard(
                     disabled={props.state === 'pending'}
                   />
                 )}
-                <TextLinkButton
-                  testID="session-supporter-ask-not-now"
-                  label={t('supporterAsk.notNow')}
-                  size="body"
-                  onPress={props.dismiss}
-                />
+                {/* The link keeps to the start of its line; its own box centres it on the primary. */}
+                <View>
+                  <TextLinkButton
+                    testID="session-supporter-ask-not-now"
+                    label={t('supporterAsk.notNow')}
+                    size="body"
+                    onPress={props.dismiss}
+                  />
+                </View>
               </>
             )}
           </View>

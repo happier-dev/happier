@@ -1500,8 +1500,6 @@ export const ja: TranslationStructure = {
         leavesStaysOnYourMachine: ({ date }: { date: string }) => `${date} にクラウドから移動 · エージェントのログが端末に残っていれば、そこで読めます。`,
         leavesNoLocalCopy: ({ date }: { date: string }) => `${date} にクラウドを離れます · ローカルコピーなし。残すにはピン留め`,
         leavesStaysInList: ({ date }: { date: string }) => `${date} にクラウドを離れます · リストに残ります`,
-        keepInCloud: "クラウドに保持",
-        keptInCloud: "クラウドに保持済み",
         leavingSessionsCount: ({ count }: { count: number }) => `${count} 件のセッションが Happier Cloud を離れます`,
         pinsUsed: ({ used, limit }: { used: string; limit: string }) => `${limit} 件中 ${used} 件をピン留め中`,
     },

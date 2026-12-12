@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { LocalHistorySessionRowV1 } from '@happier-dev/protocol/storage/localHistoryV1';
-import { KeepOrLetGoAllSet, KeepOrLetGoFrame, KeepOrLetGoPreviewLine } from '@/components/sessions/keepOrLetGo/KeepOrLetGoSheet';
+import { KEEP_OR_LET_GO_CHROME, KeepOrLetGoAllSet, KeepOrLetGoFrame, KeepOrLetGoPreviewLine } from '@/components/sessions/keepOrLetGo/KeepOrLetGoSheet';
 import { KeepStack, type KeepStackItem } from '@/components/sessions/keepOrLetGo/KeepStack';
 import { Modal } from '@/modal';
 import type { CustomModalInjectedProps } from '@/modal/types';
@@ -24,7 +24,7 @@ type SheetProps = Readonly<{
 }>;
 
 export function showLocalHistoryKeepSheet(props: SheetProps): void {
-    if (props.rows.length > 0) Modal.show({ component: LocalHistoryKeepSheet, props });
+    if (props.rows.length > 0) Modal.show({ component: LocalHistoryKeepSheet, props, chrome: KEEP_OR_LET_GO_CHROME });
 }
 
 function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
@@ -87,7 +87,7 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
     }
 
     return (
-        <KeepOrLetGoFrame testID="local-history-keep-sheet" onClose={props.onClose}
+        <KeepOrLetGoFrame testID="local-history-keep-sheet" setChrome={props.setChrome}
             title={done ? undefined : t('keepOrLetGo.leavingSessionsCount', { count: items.length })}
             progress={done ? undefined : { decided, total: items.length }}>
             {done ? <KeepOrLetGoAllSet summary={t('machineStorage.localHistory.keepFinished')} onDone={props.onClose} />

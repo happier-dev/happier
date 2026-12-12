@@ -1516,8 +1516,6 @@ export const zhHans: TranslationStructure = {
         leavesStaysOnYourMachine: ({ date }: { date: string }) => `${date} 离开云端 · 如果代理日志仍在你的设备上，你可以在那里阅读。`,
         leavesNoLocalCopy: ({ date }: { date: string }) => `${date} 离开云端 · 没有本地副本，置顶即可保留`,
         leavesStaysInList: ({ date }: { date: string }) => `${date} 离开云端 · 仍在你的列表中`,
-        keepInCloud: "保留在云端",
-        keptInCloud: "已在云端",
         leavingSessionsCount: ({ count }: { count: number }) => `${count} 个会话即将离开 Happier Cloud`,
         pinsUsed: ({ used, limit }: { used: string; limit: string }) => `已置顶 ${used} / ${limit}`,
     },

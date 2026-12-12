@@ -3,13 +3,15 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 /**
  * The compact card's width (lab `sp3Star`, `sp3Prompt`): one for both asks, so the Supporter prompt
- * reads as the star ask's sibling. A narrower surface (a phone) gives it its own width less both insets.
+ * reads as the star ask's sibling. A phone has no corner to spare: the card spans it, close to its edges.
  */
 const CORNER_CARD_MAX_PX = 300;
 const CORNER_INSET_PX = 24;
+const PHONE_INSET_PX = 12;
 
 /**
  * Pins a Star Ask card to the bottom-right corner of the surface it is placed in (the transcript
@@ -20,6 +22,8 @@ export function StarAskCorner(
   props: Readonly<{ children: React.ReactNode }>,
 ): React.ReactElement {
   const insets = useChromeSafeAreaInsets();
+  const phone = useDeviceType() === 'phone';
+  const inset = phone ? PHONE_INSET_PX : CORNER_INSET_PX;
   return (
     <View
       pointerEvents="box-none"
@@ -27,15 +31,15 @@ export function StarAskCorner(
       style={[
         styles.lane,
         {
-          left: insets.left + CORNER_INSET_PX,
-          right: insets.right + CORNER_INSET_PX,
-          bottom: insets.bottom + CORNER_INSET_PX,
+          left: insets.left + inset,
+          right: insets.right + inset,
+          bottom: insets.bottom + inset,
         },
       ]}
     >
       <View
         pointerEvents="box-none"
-        style={styles.card}
+        style={[styles.card, phone ? null : styles.corner]}
       >
         {props.children}
       </View>
@@ -52,6 +56,8 @@ const styles = StyleSheet.create(() => ({
   },
   card: {
     width: '100%',
+  },
+  corner: {
     maxWidth: CORNER_CARD_MAX_PX,
   },
 }));

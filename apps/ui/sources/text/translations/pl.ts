@@ -1529,8 +1529,6 @@ export const pl: TranslationStructure = {
         leavesStaysOnYourMachine: ({ date }: { date: string }) => `Opuszcza Happier Cloud ${date} · Jeśli dziennik agenta nadal jest na twoim komputerze, możesz go tam odczytać.`,
         leavesNoLocalCopy: ({ date }: { date: string }) => `Opuszcza chmurę ${date} · brak kopii lokalnej: przypnij, aby zachować`,
         leavesStaysInList: ({ date }: { date: string }) => `Opuszcza chmurę ${date} · zostaje na Twojej liście`,
-        keepInCloud: "Zachowaj w chmurze",
-        keptInCloud: "W chmurze",
         leavingSessionsCount: ({ count }: { count: number }) => `${count} ${plural({ count, one: 'sesja opuszcza', few: 'sesje opuszczają', many: 'sesji opuszcza' })} Happier Cloud`,
         pinsUsed: ({ used, limit }: { used: string; limit: string }) => `${used} z ${limit} przypiętych`,
     },

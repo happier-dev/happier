@@ -22,8 +22,9 @@ import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { Modal } from '@/modal';
-import { ModalCardFrame } from '@/modal/components/card/ModalCardFrame';
-import type { CustomModalInjectedProps } from '@/modal/types';
+import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
+import type { CustomModalChromeCardConfig, CustomModalInjectedProps } from '@/modal/types';
 import {
     getLeavingSessionsEntry,
     refreshLeavingSessions,
@@ -40,7 +41,7 @@ import { getSessionMachineLabel } from '@/utils/sessions/machineDisplayNames';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { KeepStack, type KeepStackItem, type KeepStackLabels, type KeepStackOutcome } from './KeepStack';
+import { KeepStack, type KeepStackItem, type KeepStackOutcome } from './KeepStack';
 import { formatAllSetSummary, formatLeavingBatchTitle, formatLeavingCardLine, formatLeavingDate, type LeavingLocalCopy } from './keepOrLetGoCopy';
 import { dismissLeavingNotice, keepLeavingSession } from './keepOrLetGoActions';
 import {
@@ -63,13 +64,11 @@ type SheetState =
     | Readonly<{ kind: 'ready'; view: LeavingSessionsView | null }>;
 
 const stylesheet = StyleSheet.create((theme) => ({
-    // The card frame's body has no inset of its own; the sheet keeps the card and its buttons off
-    // the frame edge, the same 16 as the other plans sheets.
+    // The card and its buttons stand on the flow sheet's own edge (`useFlowSheetGutterPx`).
     body: {
         gap: 16,
-        paddingHorizontal: 16,
         paddingTop: 12,
-        paddingBottom: 16,
+        paddingBottom: 20,
     },
     skeleton: {
         height: 196,
@@ -193,6 +192,14 @@ export function KeepOrLetGoAllSet(props: Readonly<{ summary: string; onDone: () 
     );
 }
 
+/** How both walks (the cloud's and local history's) open: a flow sheet, from the bottom edge on a phone. */
+export const KEEP_OR_LET_GO_CHROME: CustomModalChromeCardConfig = Object.freeze({
+    kind: 'card',
+    phonePresentation: 'sheet',
+    scrollHost: 'bounded',
+    dimensions: { size: 'md' },
+});
+
 /**
  * The walk's head is a flow sheet's: the batch named as the question, the progress dashes above it.
  * `progress` is how many cards are decided of how many; a sheet with no walk (All set, local
@@ -200,28 +207,29 @@ export function KeepOrLetGoAllSet(props: Readonly<{ summary: string; onDone: () 
  */
 export function KeepOrLetGoFrame(props: Readonly<{
     testID: string;
-    onClose: () => void;
+    setChrome: CustomModalInjectedProps['setChrome'];
     title?: string;
     subtitle?: string;
     progress?: Readonly<{ decided: number; total: number }>;
     children: React.ReactNode;
 }>) {
-    const walking = props.title !== undefined;
-    return (
-        <ModalCardFrame
-            testID={props.testID}
-            size="md"
-            onClose={props.onClose}
-            title={props.title}
-            subtitle={props.subtitle}
-            header={walking ? 'question' : undefined}
-            headerTop={walking && props.progress && props.progress.total > 0 ? (
-                <WizardStepDots kind="flow" currentStepIndex={props.progress.decided} stepCount={props.progress.total} />
-            ) : undefined}
-        >
-            <View style={stylesheet.body}>{props.children}</View>
-        </ModalCardFrame>
-    );
+    const gutter = useFlowSheetGutterPx();
+    const { testID, title, subtitle } = props;
+    const walking = title !== undefined;
+    const total = walking ? props.progress?.total ?? 0 : 0;
+    const decided = props.progress?.decided ?? 0;
+    useModalCardChrome(props.setChrome, React.useMemo(() => ({
+        kind: 'card' as const,
+        testID,
+        // A published field left out keeps its last value, so the walk's head is cleared by name.
+        header: walking ? 'question' as const : 'band' as const,
+        headerTop: total > 0 ? <WizardStepDots kind="flow" currentStepIndex={decided} stepCount={total} /> : null,
+        title: title ?? null,
+        subtitle: subtitle ?? null,
+        // All set fits its own few lines instead of keeping the deck's height.
+        screenKey: walking ? 'walk' : 'rest',
+    }), [decided, subtitle, testID, title, total, walking]));
+    return <View style={[stylesheet.body, { paddingHorizontal: gutter }]}>{props.children}</View>;
 }
 
 /** Pins used of the plan's limit, under the walk: what a Keep costs. Absent where plans are not shown. */
@@ -379,16 +387,6 @@ function previewItems(preview: KeepOrLetGoPreview): readonly KeepStackItem[] {
 
 const keepInPreview = () => Promise.resolve({ ok: true as const });
 
-// The cloud walk names its two choices by where the session ends up: in the cloud, or local only.
-function buildCloudLabels(): KeepStackLabels {
-    return {
-        keep: t('keepOrLetGo.keepInCloud'),
-        kept: t('keepOrLetGo.keptInCloud'),
-        letGo: t('keepOrLetGo.letGo'),
-        letRest: (count) => t('keepOrLetGo.letRestGo', { count }),
-    };
-}
-
 export function KeepOrLetGoSheet(props: KeepOrLetGoSheetProps) {
     const styles = stylesheet;
     const router = useRouter();
@@ -400,7 +398,6 @@ export function KeepOrLetGoSheet(props: KeepOrLetGoSheetProps) {
     ));
     const [outcome, setOutcome] = React.useState<KeepStackOutcome | null>(null);
     const [decided, setDecided] = React.useState(0);
-    const cloudLabels = React.useMemo(buildCloudLabels, []);
     const { onClose } = props;
 
     const load = React.useCallback(() => {
@@ -481,7 +478,6 @@ export function KeepOrLetGoSheet(props: KeepOrLetGoSheetProps) {
                 renderPreview={renderLeavingPreview}
                 keepHint={t('keepOrLetGo.keepHint')}
                 letGoHint={t('keepOrLetGo.letGoHint')}
-                labels={cloudLabels}
                 // A preview's sessions do not exist, so it draws no Open.
                 onOpen={preview ? undefined : handleOpen}
                 onProgress={setDecided}
@@ -495,7 +491,7 @@ export function KeepOrLetGoSheet(props: KeepOrLetGoSheetProps) {
     return (
         <KeepOrLetGoFrame
             testID="keep-or-let-go-sheet"
-            onClose={onClose}
+            setChrome={props.setChrome}
             title={walking && view ? formatLeavingBatchTitle(items.length, view.leavesAtById.values(), Date.now()) : undefined}
             subtitle={walking ? t('keepOrLetGo.sheetSubtitle') : undefined}
             progress={walking ? { decided, total: items.length } : undefined}
@@ -507,10 +503,10 @@ export function KeepOrLetGoSheet(props: KeepOrLetGoSheetProps) {
 }
 
 export function showKeepOrLetGoSheet(): void {
-    Modal.show({ component: KeepOrLetGoSheet });
+    Modal.show({ component: KeepOrLetGoSheet, chrome: KEEP_OR_LET_GO_CHROME });
 }
 
 /** Developer Mode: the sheet over a sample batch, with nothing read or written. */
 export function showKeepOrLetGoPreview(preview: KeepOrLetGoPreview): void {
-    Modal.show({ component: KeepOrLetGoSheet, props: { preview } });
+    Modal.show({ component: KeepOrLetGoSheet, props: { preview }, chrome: KEEP_OR_LET_GO_CHROME });
 }

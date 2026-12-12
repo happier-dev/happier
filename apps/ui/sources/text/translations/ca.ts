@@ -1483,8 +1483,6 @@ export const ca: TranslationStructure = {
         leavesStaysOnYourMachine: ({ date }: { date: string }) => `Surt de Happier Cloud el ${date} · Si el registre de l’agent encara és al teu ordinador, el pots llegir allà.`,
         leavesNoLocalCopy: ({ date }: { date: string }) => `Surt del Cloud el ${date} · sense còpia local: fixa-la per conservar-la`,
         leavesStaysInList: ({ date }: { date: string }) => `Surt del Cloud el ${date} · continua a la teva llista`,
-        keepInCloud: "Mantén al Cloud",
-        keptInCloud: "Al Cloud",
         leavingSessionsCount: ({ count }: { count: number }) => (count === 1 ? '1 sessió surt de Happier Cloud' : `${count} sessions surten de Happier Cloud`),
         pinsUsed: ({ used, limit }: { used: string; limit: string }) => `${used} de ${limit} fixades`,
     },

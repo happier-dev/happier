@@ -1515,8 +1515,6 @@ export const it: TranslationStructure = {
         leavesStaysOnYourMachine: ({ date }: { date: string }) => `Lascia Happier Cloud il ${date} · Se il registro dell’agente è ancora sul tuo computer, puoi leggerlo lì.`,
         leavesNoLocalCopy: ({ date }: { date: string }) => `Lascia il Cloud il ${date} · nessuna copia locale: fissala per tenerla`,
         leavesStaysInList: ({ date }: { date: string }) => `Lascia il Cloud il ${date} · resta nella tua lista`,
-        keepInCloud: "Tieni nel Cloud",
-        keptInCloud: "Nel Cloud",
         leavingSessionsCount: ({ count }: { count: number }) => (count === 1 ? '1 sessione lascia Happier Cloud' : `${count} sessioni lasciano Happier Cloud`),
         pinsUsed: ({ used, limit }: { used: string; limit: string }) => `${used} di ${limit} fissate`,
     },
