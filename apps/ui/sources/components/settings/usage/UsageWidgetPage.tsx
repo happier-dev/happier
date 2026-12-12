@@ -471,9 +471,6 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   // Once the layout is known, every widget that reads accounting counts, not only Tokens/Cost: Sources' Coverage
   // and Unpriced do too, and their chip arriving with the first read pushed a phone page down a line (N4).
   const costBasisPending = ready !== null ? costBasis.pending : layoutLoading;
-  const bindingSelectLayout = binding.selectLayout;
-  const selectAreaLayout = React.useCallback(async (layoutId: string, callerContext?: ActionExecutorContext) =>
-    (await bindingSelectLayout(layoutId, callerContext)).ok, [bindingSelectLayout]);
   const publishedLayouts = React.useMemo(() => tabs.map((tab) => ({ id: tab.id, name: tab.name })), [tabs]);
   const [sourcesOpen, setSourcesOpen] = React.useState(false);
   const appEnvironments = useUsageAppEnvironments(
@@ -511,7 +508,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     costBasisOptions,
     filterCommands,
     selectMetric,
-    selectLayout: selectAreaLayout,
+    selectLayout: binding.selectLayout,
     retryRead: (facts.failure?.retryable || sharedReading?.failure?.retryable) && pageReadRetry ? pageReadRetry : undefined,
     retryLayouts: homeUnavailable ? undefined : bar.readFailure?.retry,
     history: historyRead,

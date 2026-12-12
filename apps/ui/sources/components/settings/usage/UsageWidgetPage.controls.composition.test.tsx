@@ -106,7 +106,7 @@ function Publication(props: Readonly<{ retireOnSelection?: boolean; initialLayou
         selectMetric: page.visitMetric === undefined ? undefined : page.setVisitMetric,
         active: !props.retireOnSelection || selected === 'overview', layoutId: selected,
         layouts: [{ id: 'costs', name: 'Costs' }, { id: 'work', name: 'Work' }],
-        selectLayout: async layoutId => { setSelected(layoutId); await Promise.resolve(); return true; },
+        selectLayout: async layoutId => { setSelected(layoutId); await Promise.resolve(); return { ok: true, result: null }; },
         filterCommands: [{ field: 'agents', id: 'codex', title: 'Agent: Codex', invoke: () => page.setScope({ agents: ['codex'] }) },
             ...(showExtraFilter ? [{ field: 'agents', id: 'claude', title: 'Agent: Claude', invoke: () => page.setScope({ agents: ['claude'] }) }] : [])],
         history: historyModel, retryRead: pageRetryRead, retryLayouts: props.inventoryRetry ?? pageRetryLayouts });

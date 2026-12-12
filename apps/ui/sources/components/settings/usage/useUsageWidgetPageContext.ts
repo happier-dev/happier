@@ -140,8 +140,7 @@ export type UsageWidgetPagePublicationInput = Readonly<{
     selectMetric?: (metric: UsageAccountingMetric, callerContext?: ActionExecutorContext) => boolean | Promise<boolean | CurrentUiContextVoiceInvocationOutcome>;
     /** Incumbent analytics availability; an unknown inventory is supplied as []. */
     costBasisOptions: readonly UsageWidgetPageScope['costBasis'][];
-    /** The existing area Action has no cancellation port; true means acknowledged success. */
-    selectLayout?: (layoutId: string, callerContext?: ActionExecutorContext) => boolean | Promise<boolean>;
+    selectLayout?: (layoutId: string, callerContext?: ActionExecutorContext) => Promise<ActionExecuteResult>;
     retryRead?: (callerContext?: ActionExecutorContext) => Promise<ActionExecuteResult>;
     retryLayouts?: (callerContext?: ActionExecutorContext) => Promise<ActionExecuteResult>;
     filterCommands?: readonly Readonly<{ field: string; id: string; title: string; invoke(callerContext?: ActionExecutorContext): boolean | Promise<boolean> }>[];
@@ -194,12 +193,12 @@ export function usePublishUsageWidgetPageContext(input: UsageWidgetPagePublicati
     const canChange = React.useCallback(() => mounted.current && latest.current.active !== false && latest.current.page.isCurrent
         && latest.current.authority === input.authority && input.authority?.isCurrent() === true,
         [input.authority]);
-    const applyLayout = React.useCallback(async (layoutId: string, signal?: AbortSignal, callerContext?: ActionExecutorContext): Promise<boolean> => {
+    const applyLayout = React.useCallback(async (layoutId: string, callerContext?: ActionExecutorContext) => {
         const current = latest.current;
-        if (!canChange() || signal?.aborted || !current.selectLayout || !current.layouts?.some(layout => layout.id === layoutId)) return false;
+        if (!canChange() || callerContext?.signal?.aborted || !current.selectLayout || !current.layouts?.some(layout => layout.id === layoutId)) return false;
         // The selection owner admits the effect and acknowledges its outcome.
         // That effect may retire this publication; keep its known settlement.
-        return await current.selectLayout(layoutId, callerContext);
+        return projectActionResultForCurrentUiCommand(await current.selectLayout(layoutId, callerContext));
     }, [canChange]);
 
     const describedHistory = describeUsageHistoryRead(input.history?.state ?? null);
@@ -223,7 +222,7 @@ export function usePublishUsageWidgetPageContext(input: UsageWidgetPagePublicati
         ...input.costBasisOptions.map(costBasis => ({ key: pageCommandKey('cost', costBasis),
             title: describeUsageWidgetSlotValue('costBasis', costBasis), invoke: (_input?: unknown, context?: ActionExecutorContext) => page.setScope({ costBasis }, context) })),
         ...(input.filterCommands ?? []).map(({ field, id, title, invoke }) => ({ key: pageCommandKey('filter', field, id), title, invoke: (_input?: unknown, context?: ActionExecutorContext) => invoke(context) })),
-        ...(input.layouts ?? []).map(layout => ({ key: pageCommandKey('layout', layout.id), title: layout.name, invoke: (_input?: unknown, context?: ActionExecutorContext) => applyLayout(layout.id, context?.signal, context) })),
+        ...(input.layouts ?? []).map(layout => ({ key: pageCommandKey('layout', layout.id), title: layout.name, invoke: (_input?: unknown, context?: ActionExecutorContext) => applyLayout(layout.id, context) })),
         ...(input.retryRead ? [{ key: pageCommandKey('retry', 'read'), title: t('usage.board.page.retryRead'),
             invoke: async (_input: unknown, context: ActionExecutorContext, invocation: CurrentUiContextCommandInvocation) => {
                 // One Retry for everything the page could not read: the shared reads, the Sessions and the views.

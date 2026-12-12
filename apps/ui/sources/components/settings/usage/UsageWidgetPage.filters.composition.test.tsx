@@ -3492,7 +3492,7 @@ describe('mounted Usage page scope commands', () => {
         expect(screen.findByType(WidgetAreaLayoutBar).props.selectedId).toBe('coach');
     });
 
-    it('applies mounted view Action admission to the Capacity Plans link', async () => {
+    it('applies mounted view Action admission to the Capacity Plans link and preserves nested layout refusals', async () => {
         onTestFinished(currentRoute.reset);
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-capacity-plans.test', accountId: 'account-a' }],
             route: request => request.path === '/v1/features' || request.path === '/v1/features/authenticated'
@@ -3531,7 +3531,22 @@ describe('mounted Usage page scope commands', () => {
         await flushHookEffects({ cycles: 10 });
         expect(selectedView()).toBe('overview');
 
-        await act(async () => state.applySettingsForScope(scope, settings, settingsVersion + 2));
+        await act(async () => state.applySettingsForScope(scope, { ...settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
+            v: 1, actions: { 'widgets.area.layout.select': { disabledSurfaces: ['agent'] } },
+        }) }, settingsVersion + 2));
+        const plansView = screen.findByType(WidgetAreaLayoutBar).props.layouts.find((layout: { id: string }) => layout.id === 'plans');
+        const plansCommand = reader?.readCurrentUiContext()?.commands.find(command => command.title === plansView?.name);
+        expect(plansCommand).toBeDefined();
+        await act(async () => {
+            expect(await createDefaultActionExecutor().execute('ui.current_context.command.invoke',
+                { commandId: plansCommand!.id }, { surface: 'agent', authority: 'account_automation' })).toMatchObject({
+                ok: false, errorCode: 'action_disabled', requestId: expect.any(String),
+                details: { details: { actionId: 'widgets.area.layout.select', reason: 'disabled_by_settings', surface: 'agent' } },
+            });
+        });
+        expect(selectedView()).toBe('overview');
+
+        await act(async () => state.applySettingsForScope(scope, settings, settingsVersion + 3));
         await screen.pressByTestIdAsync(plansLinkId);
         await waitForHomeGovernance(() => expect(selectedView()).toBe('plans'));
     });
