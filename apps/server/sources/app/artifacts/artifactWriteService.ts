@@ -1718,6 +1718,10 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         return { ok: false, error: "internal" };
     }
 
+    const currentKind = decodeArtifactKindV1(current.kind).kindHint;
+    if (currentKind === DESIGN_PREVIEW_ARTIFACT_KIND_V1 && (access.level !== 'owner' || params.restoredBlobId !== undefined)) {
+        return { ok: false, error: 'artifact_access_forbidden' };
+    }
     // Authorization and content-mode admission above still apply to each request.
     // The stored effect acknowledges only this exact operation, never a competing claim.
     if (params.updateOperationKey && current.lastUpdateOperation === params.updateOperationKey) {
@@ -1725,10 +1729,6 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
             ...(params.header ? { header: { bytes: openedCurrent.header, version: current.headerVersion } } : {}),
             ...(params.body ? { body: { bytes: openedCurrent.body!, version: current.bodyVersion } } : {}),
         };
-    }
-    const currentKind = decodeArtifactKindV1(current.kind).kindHint;
-    if (currentKind === DESIGN_PREVIEW_ARTIFACT_KIND_V1) {
-        return { ok: false, error: 'artifact_access_forbidden' };
     }
     if (currentKind === DESIGN_WORK_ARTIFACT_KIND_V1 &&
         (params.authentication?.authority !== 'present_user' || params.authentication.sessionRuntimePrincipal

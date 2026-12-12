@@ -229,8 +229,9 @@ describe("Design collaboration", () => {
         });
     });
 
-    it("keeps a Design Preview immutable through direct update and revision restore", async () => {
+    it("lets only the owner update a Design Preview in place and preserves its data key", async () => {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const recipient = await db.account.create({ data: { encryptionMode: "plain" } });
         const artifactId = crypto.randomUUID();
         const header = bytes({ kind: "design_preview.v1", title: "Preview" });
         const created = await createArtifact({
@@ -239,26 +240,33 @@ describe("Design collaboration", () => {
         });
         expect(created).toMatchObject({ ok: true });
 
-        // A retained revision lets restore reach the write owner on an immutable Artifact.
         const stored = await db.artifact.findUniqueOrThrow({ where: { id: artifactId } });
-        await db.artifactRevision.create({ data: { artifactId, bodyVersion: 1, body: stored.body } });
         const authentication = createPresentUserSessionAccessAuthentication();
         const input = { artifactId, actorUserId: owner.id, authentication };
-        expect(await updateArtifact({ ...input, body: { expectedVersion: 1, bytes: bytes({ body: "replacement" }) } }))
+        // A retained grant must never confer the owner's right to republish.
+        await makeShareEligibleForTest(owner.id, recipient.id);
+        await db.artifactGrant.create({ data: {
+            artifactId, principalKind: 'account', accountId: recipient.id, createdByAccountId: owner.id, accessLevel: 'edit',
+        } });
+        const body = { expectedVersion: 1, bytes: bytes({ body: "replacement" }) };
+        expect(await updateArtifact({ ...input, actorUserId: recipient.id, body }))
             .toEqual({ ok: false, error: "artifact_access_forbidden" });
+        expect(await updateArtifact({ ...input, body })).toMatchObject({ ok: true, didWrite: true, body: { version: 2 } });
+        expect(await db.artifactRevision.findUnique({ where: { artifactId_bodyVersion: { artifactId, bodyVersion: 1 } } }))
+            .toMatchObject({ body: stored.body });
         expect(await restoreArtifactBodyRevision({ ...input, bodyVersion: 1, header,
-            expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+            expectedRevision: { headerVersion: 1, bodyVersion: 2 },
         })).toEqual({ ok: false, error: "artifact_access_forbidden" });
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
             const refused = await app.inject({ method: "POST", url: `/v1/artifacts/${artifactId}/revisions/1/restore`,
                 headers: { "x-test-user-id": owner.id },
-                payload: { header: privacyKit.encodeBase64(header), expectedHeaderVersion: 1, expectedBodyVersion: 1 },
+                payload: { header: privacyKit.encodeBase64(header), expectedHeaderVersion: 1, expectedBodyVersion: 2 },
             });
             expect(refused.statusCode, refused.body).toBe(403);
             expect(refused.json()).toEqual({ error: "artifact_access_forbidden" });
         });
-        expect(await db.artifact.findUnique({ where: { id: artifactId } }))
-            .toMatchObject({ headerVersion: 1, bodyVersion: 1, body: stored.body });
+        expect(await db.artifact.findUniqueOrThrow({ where: { id: artifactId } }))
+            .toMatchObject({ headerVersion: 1, bodyVersion: 2, dataEncryptionKey: stored.dataEncryptionKey });
     });
 
     it("admits a present person's Team DesignWork socket update and refuses automation", async () => {
