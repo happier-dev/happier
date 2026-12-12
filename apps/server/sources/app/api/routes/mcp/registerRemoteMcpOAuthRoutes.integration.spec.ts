@@ -578,6 +578,46 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
         }
     });
 
+    it.each([
+        { methods: ["none", "private_key_jwt"], preference: "private_key_jwt", status: 200 },
+        { methods: ["private_key_jwt"], preference: "private_key_jwt", status: 400 },
+        { methods: ["private_key_jwt"], preference: "none", status: 400 },
+        { methods: [], preference: "none", status: 400 },
+        { methods: "none", preference: "none", status: 400 },
+    ])("validates the public-client method against CIMD methods $methods", async ({ methods, preference, status }) => {
+        const clientId = "https://chatgpt.com/oauth/client.json";
+        const redirectUri = "https://chatgpt.com/connector_platform_oauth_redirect";
+        const app = createTestApp({ oauth: { fetchClientMetadata: async () => ({
+            ...VALID_CIMD_DOCUMENT,
+            client_id: clientId,
+            client_name: "ChatGPT",
+            redirect_uris: [redirectUri],
+            grant_types: ["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:jwt-bearer"],
+            token_endpoint_auth_method: preference,
+            token_endpoint_auth_methods_supported: methods,
+        }) } });
+        try {
+            const { codeChallenge } = createPkcePair();
+            const response = await app.inject({
+                method: "GET",
+                url: `/oauth/mcp/authorize?${new URLSearchParams({
+                    response_type: "code",
+                    client_id: clientId,
+                    redirect_uri: redirectUri,
+                    code_challenge: codeChallenge,
+                    code_challenge_method: "S256",
+                    resource: "https://home.happier.example/mcp",
+                })}`,
+                headers: { accept: "application/json" },
+            });
+            expect(response.statusCode).toBe(status);
+            if (status === 400) expect(response.json()).toMatchObject({ error: "invalid_client" });
+            else expect(response.json()).toMatchObject({ clientId, redirectUri });
+        } finally {
+            await app.close();
+        }
+    });
+
     it("rejects an invalid resource URL before issuing an outbound CIMD fetch", async () => {
         const fetchClientMetadata = vi.fn(async () => VALID_CIMD_DOCUMENT);
         const app = createTestApp({ oauth: { fetchClientMetadata } });

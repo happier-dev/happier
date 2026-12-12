@@ -57,7 +57,42 @@ curl -X POST https://api.your-home.example/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"curl","version":"1.0"}}}'
 ```
 
-Revoking the API token in Account settings immediately refuses subsequent `/mcp` requests.
+Create a scoped token in [API Tokens](/security/api-tokens). Revoking it refuses subsequent `/mcp` requests.
+
+#### Grok Bot
+
+Add a custom Remote HTTPS connector with the URL `https://api.your-home.example/mcp`. Set the `Authorization` header to `Bearer <your-api-token>` using the connector's credentials. Grok Bot must be able to reach your Home over public HTTPS. [Grok Bot MCP setup](https://docs.grok.com/grok-bot/mcp)
+
+#### Cursor
+
+Set `HAPPIER_MCP_TOKEN` in the environment that launches Cursor and add this entry to your `mcp.json`.
+
+```json
+{
+  "mcpServers": {
+    "happier": {
+      "url": "https://api.your-home.example/mcp",
+      "headers": {
+        "Authorization": "Bearer ${env:HAPPIER_MCP_TOKEN}"
+      }
+    }
+  }
+}
+```
+
+[Cursor MCP configuration](https://cursor.com/docs/mcp)
+
+#### Codex CLI
+
+Set `HAPPIER_MCP_TOKEN` in the environment that launches Codex and add this entry to its `config.toml`.
+
+```toml
+[mcp_servers.happier]
+url = "https://api.your-home.example/mcp"
+bearer_token_env_var = "HAPPIER_MCP_TOKEN"
+```
+
+[Codex MCP configuration](https://learn.chatgpt.com/docs/extend/mcp#streamable-http-servers)
 
 ### OAuth 2.1 + PKCE metadata (0.3 development)
 
@@ -69,7 +104,17 @@ The Home server advertises standard OAuth 2.1 discovery metadata for remote MCP 
 
 When a connector opens Home's consent page, choose **Sign in to Happier** if prompted. Sign in to the Home that issued the request. Happier returns you to that Home to review the connector, requested scope, and redirect destination. Choose **Approve** to let the connector finish signing in or **Deny** to decline.
 
-Public cloud connector validation is pending. An Account API token is available for direct remote `/mcp` connections.
+Home uses public-client CIMD with token endpoint authentication method `none`. Home issues a revocable API token that expires after 30 days. Reauthorize the connector when the token expires.
+
+#### Claude.ai
+
+Add a custom remote connector and enter your Home's public HTTPS `/mcp` URL. Use OAuth discovery with Claude's client metadata and leave manually registered OAuth credentials blank. Connect and complete the Happier consent flow. [Claude custom connectors](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
+
+#### ChatGPT
+
+Add a custom MCP connection with your Home's public HTTPS `/mcp` URL and choose OAuth with **Client ID Metadata Document (CIMD)** if prompted for a registration method. Connect and complete the Happier consent flow. Home checks the redirect URI against the client metadata document used by the connection. [ChatGPT authentication and client registration](https://developers.openai.com/plugins/build/auth#client-registration)
+
+Live validation with public cloud connectors is pending.
 
 ## Run the server
 

@@ -36,6 +36,7 @@ export const McpOAuthClientMetadataDocumentSchema = z.object({
     grant_types: z.optional(z.array(z.string())),
     response_types: z.optional(z.array(z.string())),
     token_endpoint_auth_method: z.optional(z.string()),
+    token_endpoint_auth_methods_supported: z.optional(z.array(z.string())),
 });
 
 export type McpOAuthClientMetadataDocument = z.infer<typeof McpOAuthClientMetadataDocumentSchema>;
@@ -195,14 +196,14 @@ export async function fetchAndValidateMcpOAuthCimd(
             description: "Client metadata does not allow code response_type",
         };
     }
-    if (
-        metadata.token_endpoint_auth_method !== undefined
-        && metadata.token_endpoint_auth_method !== "none"
-    ) {
+    const allowsPublicClient = metadata.token_endpoint_auth_methods_supported !== undefined
+        ? metadata.token_endpoint_auth_methods_supported.includes("none")
+        : (metadata.token_endpoint_auth_method ?? "none") === "none";
+    if (!allowsPublicClient) {
         return {
             ok: false,
             error: "invalid_client",
-            description: "Public CIMD clients must use token_endpoint_auth_method=none",
+            description: "Client metadata must allow the public token endpoint authentication method (none)",
         };
     }
 
