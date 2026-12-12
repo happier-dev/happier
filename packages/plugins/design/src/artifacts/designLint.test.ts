@@ -4,6 +4,7 @@ import { DESIGN_FRAME_PRESETS } from './designFramePresets.js';
 import { lintDesignWork } from './designLint.js';
 import { importDesignHtml } from './designMarkup.js';
 import { DesignWorkV1Schema } from './designWorkV1.js';
+import { applyDesignParameters } from './designParameters.js';
 
 const { id, width, height, name } = DESIGN_FRAME_PRESETS.find(preset => preset.id === 'social-story-reel')!;
 const story = { id, width, height, name };
@@ -38,6 +39,20 @@ it('reports low_contrast with the applicable large-text AA threshold', () => {
         <p style="font-size:14px;color:#111">Readable</p>
     `), { frameId: 'story' });
     expect(result.issues.map(issue => issue.code)).toEqual(['low_contrast']);
+});
+
+it('checks a retained parameter binding against the same layer rule as Fill', () => {
+    const scene = DesignWorkV1Schema.parse({
+        ...work('<img alt="Logo" data-design-param="headline"><p data-design-param="headline">Headline</p>'),
+        parameters: [{ key: 'headline', label: 'Headline', kind: 'text' }],
+    });
+    expect(() => applyDesignParameters(scene, undefined, { rows: [{ values: { headline: 'Replacement' } }], frameIds: ['story'] }))
+        .toThrow(expect.objectContaining({ code: 'design_template_invalid_values' }));
+    const [image] = scene.frames.story!.layerTree.roots;
+    expect(lintDesignWork(scene, { frameId: 'story' })).toMatchObject({
+        issues: [{ code: 'invalid_parameter_binding', severity: 'warning', frameId: 'story', nodeId: image }],
+        summary: { errors: 0, warnings: 1 },
+    });
 });
 
 it('reports low_resolution_image at target export scale', () => {

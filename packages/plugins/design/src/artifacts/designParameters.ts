@@ -1,6 +1,7 @@
 import { z } from 'zod/v4';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { decodeBase64 } from '@happier-dev/plugin-sdk/protocol';
+import type { RenderGeometryObservationV1 } from '@happier-dev/plugin-sdk/ui/client';
 import { designBlockParameterKey, readDesignBlockProvenance } from './designBlocks.js';
 import { DESIGN_TARGET_ATTRIBUTE, designId, isDesignCssProperty, isDesignCssValue } from './designMarkup.js';
 import { isDesignColorValue } from './designParameterSchema.js';
@@ -157,10 +158,37 @@ function resolveRow(workAssets: ReadonlySet<string>, existingAssets: DesignParam
 
 type DesignElement = Extract<DesignLayerTreeV1['nodes'][string], { kind: 'element' }>;
 type PlacementParameter = Exclude<DesignParameterV1, { kind: 'mode' }>;
+type ParameterBindingMismatch = NonNullable<RenderGeometryObservationV1['parameterBindings']>[number];
 
 type LayerBindingEffect =
     | Extract<Binding, { kind: 'text' | 'image' }>
     | { kind: 'style'; property: string; value: string | null };
+
+function mismatchedParameterLayer(layer: DesignElement, kind: DesignParameterV1['kind']) {
+    if (kind !== 'text' && kind !== 'image') return;
+    const image = layer.namespace === 'html' && layer.tag === 'img';
+    if ((kind === 'image') !== image) return kind;
+}
+
+export function describeDesignParameterBindingMismatch(expected: ParameterBindingMismatch['expected']): string {
+    return expected === 'text' ? 'Text parameters require a text-bearing layer.' : 'Image parameters require an HTML image layer.';
+}
+
+/** Inspect retained assignments without applying defaults, creating assets, or editing the Work. */
+export function inspectDesignParameterBindings(work: DesignWorkV1, frame: DesignFrameV1) {
+    const mismatches: ParameterBindingMismatch[] = [];
+    if (!work.parameters?.length) return mismatches;
+    const declarations = new Map(work.parameters.map(parameter => [parameter.key, parameter]));
+    for (const [nodeId, layer] of Object.entries(frame.layerTree.nodes)) {
+        if (layer.kind !== 'element') continue;
+        const key = designBlockParameterKey(layer);
+        if (key === undefined) continue;
+        const parameter = declarations.get(key);
+        const expected = parameter && mismatchedParameterLayer(layer, parameter.kind);
+        if (expected) mismatches.push({ nodeId, key, expected });
+    }
+    return mismatches;
+}
 
 function directParameterTextIds(tree: DesignLayerTreeV1, layer: DesignElement): string[] {
     return layer.children.filter(child => tree.nodes[child]?.kind === 'text');
@@ -169,11 +197,10 @@ function directParameterTextIds(tree: DesignLayerTreeV1, layer: DesignElement): 
 function layerBindingEffect(tree: DesignLayerTreeV1, layer: DesignElement, binding: Binding,
     lock: Parameters<typeof isDesignLayerEditLocked>[0],
     key: string, rowIndex: number): LayerBindingEffect | undefined {
-    const image = layer.namespace === 'html' && layer.tag === 'img';
     if (binding.kind === 'text' || binding.kind === 'image') {
         if (isDesignLayerEditLocked(lock, true)) return;
-        if (binding.kind === 'text' && image) invalidValue(rowIndex, key, 'Text parameters require a text-bearing layer.');
-        if (binding.kind === 'image' && !image) invalidValue(rowIndex, key, 'Image parameters require an HTML image layer.');
+        const expected = mismatchedParameterLayer(layer, binding.kind);
+        if (expected) invalidValue(rowIndex, key, describeDesignParameterBindingMismatch(expected));
         return binding;
     }
     if (binding.kind === 'boolean') {

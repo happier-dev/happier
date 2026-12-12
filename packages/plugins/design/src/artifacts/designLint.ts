@@ -5,11 +5,12 @@ import { designViewports } from '../ui/editor/designWorkProjection.js';
 import { inlineDesignCascade } from './designCode.js';
 import { designPresetSafeZone } from './designFramePresets.js';
 import type { DesignLayerTreeV1 } from './designMarkup.js';
+import { describeDesignParameterBindingMismatch, inspectDesignParameterBindings } from './designParameters.js';
 import type { DesignWorkV1 } from './designWorkV1.js';
 
 const issue = z.strictObject({
     code: z.enum(['font_size_too_small', 'low_contrast', 'contrast_not_checked', 'safe_zone_overflow', 'outside_frame',
-        'missing_alt', 'low_resolution_image']),
+        'missing_alt', 'low_resolution_image', 'invalid_parameter_binding']),
     severity: z.enum(['error', 'warning']),
     frameId: z.string(),
     nodeId: z.string(),
@@ -165,8 +166,17 @@ function viewportRules(viewport: Viewport, platform?: string) {
     };
 }
 
+function reportParameterBindings(reporter: ReturnType<typeof lintResult>['reporter'], frameId: string,
+    mismatches: ReturnType<typeof inspectDesignParameterBindings>) {
+    for (const { nodeId, key, expected } of mismatches) {
+        reporter(frameId, nodeId)('invalid_parameter_binding', 'warning',
+            `Design parameter "${key}": ${describeDesignParameterBindingMismatch(expected)}`);
+    }
+}
+
 export function lintDesignGeometry(frameId: string, viewport: Viewport, observation: RenderGeometryObservationV1) {
     const { issues, summary, reporter } = lintResult();
+    reportParameterBindings(reporter, frameId, observation.parameterBindings ?? []);
     const { safeZone, minimum } = viewportRules(viewport);
     for (const { nodeId, bounds, text, image, missingAlt } of observation.nodes) {
         const report = reporter(frameId, nodeId);
@@ -195,6 +205,7 @@ export function lintDesignWork(work: DesignWorkV1, options: Options = {}) {
     const scale = options.scale && Number.isFinite(options.scale) && options.scale > 0 ? options.scale : 1;
     for (const [frameId, frame] of Object.entries(work.frames)) {
         if (options.frameId !== undefined && frameId !== options.frameId) continue;
+        reportParameterBindings(reporter, frameId, inspectDesignParameterBindings(work, frame));
         const viewport = viewports.find(view => view.id === (frame.viewportId ?? options.platform)) ?? viewports[0];
         if (!viewport) continue;
         const { safeZone, minimum } = viewportRules(viewport, options.platform);

@@ -13,6 +13,7 @@ import {
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import type { DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
 import type { DesignPackageAssetV1, DesignPackageFontFaceV1 } from '../artifacts/designPackageV1.js';
+import { inspectDesignParameterBindings } from '../artifacts/designParameters.js';
 import { compileDesignRenderSvg } from './compileDesignRenderDocument.js';
 import { attachDesignFrameRenderer, type DesignFontFace } from './renderDesignFrame.js';
 import { resolveDesignRenderScene } from './resolveDesignRenderScene.js';
@@ -141,7 +142,9 @@ async function observeMountedDesign(
         if (signal.aborted) return stale;
         return {
             v: 1, status: 'rendered', target: request.target, requesterAccountId: request.requesterAccountId,
-            engine, viewport, observation: request.operation.kind === 'lint/geometry' ? collectDesignGeometry(root) : {
+            engine, viewport, observation: request.operation.kind === 'lint/geometry' ? {
+                ...collectDesignGeometry(root), parameterBindings: inspectDesignParameterBindings(work, frame),
+            } : {
                 kind: 'styles', observation: collectFixedRenderStyles(document, root, root, request.operation, document.location.pathname),
             },
         };

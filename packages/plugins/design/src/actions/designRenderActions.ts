@@ -6,6 +6,7 @@ import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 
 import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js';
 import { lintDesignGeometry } from '../artifacts/designLint.js';
+import { inspectDesignParameterBindings } from '../artifacts/designParameters.js';
 import type { DesignPackageAssetV1, DesignPackageFontFaceV1 } from '../artifacts/designPackageV1.js';
 import type { DesignTokenModeV1 } from '../artifacts/designSystemV1.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
@@ -155,5 +156,8 @@ export async function runDesignRenderAction(localId: RenderActionId, input: Json
     }
     const observation = rendered.observations[0];
     if (!observation || observation.kind !== operation.kind) failure('invalid_render_response', 'Managed Chromium returned an invalid observation.', rendered.cleanupFailed);
-    return renderResult(requested, 'daemon', 'chromium', frame.viewport, observation, effects, destination, rendered.cleanupFailed);
+    const report = observation.kind === 'lint/geometry' ? {
+        ...observation, parameterBindings: inspectDesignParameterBindings(content.work, content.work.frames[requested.frameId]!),
+    } : observation;
+    return renderResult(requested, 'daemon', 'chromium', frame.viewport, report, effects, destination, rendered.cleanupFailed);
 }

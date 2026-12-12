@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } from '@happier-dev/plugin-sdk/ui/client';
+import { mountedRenderMethodV1, PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } from '@happier-dev/plugin-sdk/ui/client';
 import type { HostedMountedRenderGuestMessageV1, MountedRenderGuestTransport } from '@happier-dev/plugin-sdk/ui/client';
 import { pluginActionRequiresPresentUserIntent } from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
+import { createHostedMountedRenderBridge, type HostedMountedRenderScope } from '../../../../../apps/ui/sources/components/plugins/surfaces/mountedRenderReceiver.js';
 
 import { DesignLayerEditBatchV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
@@ -1148,7 +1149,7 @@ describe('hosted Design editor mounted observation', () => {
         expect((calls.at(-1)![1].viewports as Array<{ width: number }>).map(viewport => viewport.width)).toEqual([1440, 390, 768]);
     });
 
-    it('uses the editor’s opened image and font bytes for mounted styles, and refuses an incomplete Work', async () => {
+    it('uses opened image and font bytes for mounted styles and parameter binding checks, and refuses an incomplete Work', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         vi.stubGlobal('CSS', { supports: () => true });
         const userAgent = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('AppleWebKit/617.1');
@@ -1190,10 +1191,12 @@ describe('hosted Design editor mounted observation', () => {
         let deliver: ((message: unknown) => void) | undefined;
         const messages: HostedMountedRenderGuestMessageV1[] = [];
         let reply = Promise.withResolvers<HostedMountedRenderGuestMessageV1>();
+        let hostBridge: ReturnType<typeof createHostedMountedRenderBridge> | undefined;
         const transport: MountedRenderGuestTransport = {
             send(message) {
                 messages.push(message);
                 if (message.kind === 'result') reply.resolve(message);
+                hostBridge?.handle(message);
             },
             subscribe(listener) { deliver = listener; return () => { deliver = undefined; }; },
         };
@@ -1203,8 +1206,9 @@ describe('hosted Design editor mounted observation', () => {
         const font = createDesignPackageAssetV1('font/woff2', Uint8Array.of(119, 79, 70, 50));
         const work = createPricingWork();
         work.assets = [image.assetId, font.assetId];
+        work.parameters = [{ key: 'headline', label: 'Headline', kind: 'text' }];
         const frame = work.frames['pricing-page']!;
-        frame.layerTree = importDesignHtml('<img alt="Retained fixture" style="font-family: FixtureSerif">');
+        frame.layerTree = importDesignHtml('<img alt="Retained fixture" style="font-family: FixtureSerif" data-design-param="headline">');
         const nodeId = frame.layerTree.roots[0]!;
         const layer = frame.layerTree.nodes[nodeId];
         if (layer?.kind !== 'element') throw new Error('Expected the imported image layer');
@@ -1235,6 +1239,39 @@ describe('hosted Design editor mounted observation', () => {
         expect(observed).toMatchObject({ source: 'data:image/png;base64,AQ==', fonts: expect.arrayContaining(['FixtureSerif']) });
         expect(createUrl).not.toHaveBeenCalled();
         expect(faces.size).toBe(1);
+        const ready = messages.find(message => message.kind === 'ready');
+        const target = ready?.targets.find(value => value.frameId === frame.frameId && value.viewportId === 'mobile');
+        if (!ready || !target) throw new Error('Editor did not publish its committed scene.');
+        const handlers = new Map<string, Parameters<HostedMountedRenderScope['register']>[1]>();
+        hostBridge = createHostedMountedRenderBridge({
+            accountId: 'designer', machineId: 'machine', serverId: 'home',
+            onRetire(cancel) {
+                lifetime.signal.addEventListener('abort', cancel, { once: true });
+                return { dispose: () => lifetime.signal.removeEventListener('abort', cancel) };
+            },
+            register(method, handler) {
+                handlers.set(method, handler);
+                return () => { handlers.delete(method); };
+            },
+            watchArtifactAccess(_artifactId, changed) {
+                changed(true);
+                return () => {};
+            },
+            push(message) { deliver?.(message); },
+        });
+        expect(hostBridge.handle(ready)).toBe(true);
+        const unavailableEffect = async () => { throw new Error('A mounted check uses only the opened Work'); };
+        await expect(runDesignRenderAction(DESIGN_ACTION_IDS.lint, target, {
+            requesterAccountId: 'designer', signal: lifetime.signal,
+            open: unavailableEffect, openRepo: unavailableEffect, render: unavailableEffect, persist: unavailableEffect,
+            async reverse(request) {
+                const handler = handlers.get(mountedRenderMethodV1(request));
+                if (!handler) throw new Error('Missing mounted lint receiver');
+                return handler(request, lifetime.signal);
+            },
+        })).resolves.toMatchObject({ placement: 'mounted', issues: expect.arrayContaining([
+            expect.objectContaining({ code: 'invalid_parameter_binding', severity: 'warning', frameId: frame.frameId, nodeId }),
+        ]) });
         const oldFrameHosts = [...host.querySelectorAll('[data-dce-placement]')];
         await expect(mountAndObserve()).resolves.toMatchObject({ kind: 'result', response: { status: 'unavailable', reason: 'capture_unavailable' } });
         expect(revokeUrl).not.toHaveBeenCalled();

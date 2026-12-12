@@ -13,7 +13,7 @@ import { designRenderActions } from './designRenderDeclarations.js';
 const ref = { kind: 'repo', workspaceId: 'launch', machineId: 'selected-checkout', path: '.happier/designs/launch/work.json' } as const;
 const source: DesignFrameV1 = { frameId: 'story', frameRevision: 1, viewportId: 'social-story-reel', styles: {},
     stylesheet: '.grid { display: grid; grid-template-columns: 2fr 1fr }',
-    layerTree: importDesignHtml('<div class="grid"><h1>Review launch</h1></div>') };
+    layerTree: importDesignHtml('<div class="grid"><h1 data-design-param="hero">Review launch</h1></div>') };
 const { html, css } = encodeDesignRepoFrame(source);
 const { frame } = decodeDesignRepoFrame(createDesignRepoFrameEntries({ story: source }).story!, html, css);
 const work: DesignWorkV1 = { v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['story'],
@@ -68,12 +68,14 @@ it('captures one exact repo Work scene and preserves checkout and stale-frame re
     expect(effects.persist).toHaveBeenCalledTimes(1);
 });
 
-it('lints rendered repo geometry and reports unmeasured contrast without creating an image', async () => {
+it('lints rendered repo geometry, unmeasured contrast, and a retained parameter binding without creating an image', async () => {
     const effects = renderFixture();
+    const headlineId = Object.entries(frame.layerTree.nodes).find(([, node]) => node.kind === 'element' && node.tag === 'h1')![0];
+    effects.openRepo.mockResolvedValueOnce({ work: { ...work, parameters: [{ key: 'hero', label: 'Hero', kind: 'image' }] }, media: undefined });
     await expect(runDesignRenderAction(ids.lint, repoTarget, effects)).resolves.toMatchObject({
-        ...target, placement: 'daemon', summary: { errors: 1, warnings: 2 },
-        issues: expect.arrayContaining(['outside_frame', 'safe_zone_overflow', 'contrast_not_checked'].map(code =>
-            expect.objectContaining({ code, frameId: target.frameId }))),
+        ...target, placement: 'daemon', summary: { errors: 1, warnings: 3 },
+        issues: expect.arrayContaining(['outside_frame', 'safe_zone_overflow', 'contrast_not_checked', 'invalid_parameter_binding'].map(code =>
+            expect.objectContaining({ code, frameId: target.frameId, nodeId: headlineId }))),
     });
     expect(effects.persist).not.toHaveBeenCalled();
 });

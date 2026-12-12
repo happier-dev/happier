@@ -48,6 +48,9 @@ export const RenderGeometryObservationV1Schema = lazyZodSchema(() => z.strictObj
     image: z.optional(z.strictObject({ width: pixels, height: pixels, hasAlt: z.boolean() })),
     missingAlt: z.optional(z.literal(true)),
   })),
+  parameterBindings: z.optional(z.array(z.strictObject({
+    nodeId: id, key: id, expected: z.enum(['text', 'image']),
+  }))),
 }));
 export type RenderGeometryObservationV1 = z.infer<typeof RenderGeometryObservationV1Schema>;
 
