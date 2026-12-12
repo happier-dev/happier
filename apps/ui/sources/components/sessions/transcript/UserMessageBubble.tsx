@@ -1,7 +1,7 @@
 import { themeSurfaceDataSet } from '@happier-dev/plugin-sdk/ui/theme-surfaces';
 import { useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
-import { View, type ViewProps, type ViewStyle } from 'react-native';
+import { Text, View, type ViewProps, type ViewStyle } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { resolveTranscriptPaint } from './transcriptPaint';
 
@@ -46,24 +46,38 @@ export function UserMessageBubble(props: Readonly<{
     onLayout?: ViewProps['onLayout'];
     attention?: Pick<React.ComponentProps<typeof TranscriptJumpAttention>, 'sessionAddress' | 'routeMessageId' | 'seq' | 'radius' | 'cursorFocused'>;
     testID?: string;
+    externalLabel?: string;
     children: React.ReactNode;
 }>) {
     const { theme: currentTheme } = useUnistyles();
     const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
     const theme = props.theme ?? currentTheme;
     const style = [{
-        backgroundColor: resolveTranscriptPaint(theme, 'user-bubble', 'root').background.color,
+        ...(props.externalLabel ? {
+            borderColor: theme.colors.border.strong,
+            borderWidth: 1,
+        } : { backgroundColor: resolveTranscriptPaint(theme, 'user-bubble', 'root').background.color }),
         ...(props.padding === 'parts' ? null : userMessageBubbleContentPadding(theme)),
         borderRadius: theme.parts.userBubble.radius,
         maxWidth: '100%' as const,
         ...(props.discarded ? { opacity: 0.65 } : null),
     }, surfaceOverridesEnabled ? themeSurfaceStyles.surface({ surface: 'user-bubble', part: 'root', state: 'default' }) : undefined];
     const dataSet = themeSurfaceDataSet('user-bubble', 'root', 'default');
+    const viewProps = {
+        onLayout: props.onLayout,
+        testID: props.testID,
+        accessibilityLabel: props.externalLabel,
+        ...{ dataSet },
+    };
+    const content = <>
+        {props.externalLabel ? (
+            <Text style={{ color: theme.colors.text.secondary, fontSize: 12, marginBottom: theme.space.s8 }}>
+                {props.externalLabel}
+            </Text>
+        ) : null}
+        {props.children}
+    </>;
     return props.attention
-        ? (
-            <TranscriptJumpAttention {...props.attention} style={style} viewProps={{ onLayout: props.onLayout, testID: props.testID, ...{ dataSet } }}>
-                {props.children}
-            </TranscriptJumpAttention>
-        )
-        : <View {...{ dataSet }} style={style} onLayout={props.onLayout} testID={props.testID}>{props.children}</View>;
+        ? <TranscriptJumpAttention {...props.attention} style={style} viewProps={viewProps}>{content}</TranscriptJumpAttention>
+        : <View {...viewProps} style={style}>{content}</View>;
 }

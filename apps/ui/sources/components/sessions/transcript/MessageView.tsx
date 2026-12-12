@@ -125,6 +125,7 @@ import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { TranscriptJumpAttention } from '@/components/sessions/transcript/navigation/TranscriptJumpHighlightOverlay';
 import { useTranscriptMessageCursorFocused } from '@/components/sessions/transcript/messageCursor/transcriptMessageCursorStore';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
+import { readExternalSessionInputProvenance } from '@/sync/domains/session/input/readExternalSessionInputProvenance';
 import { UserMessageBubble, userMessageBubbleAlignerStyle } from './UserMessageBubble';
 
 const EMPTY_FOLLOW_DELIVERY_BY_LOCAL_ID: ReadonlyMap<string, FollowDeliveryProjectionV1 | null> = new Map();
@@ -1041,6 +1042,11 @@ function UserTextBlock(props: {
   const isVoiceAgentTurn = messageDisplay.isVoiceAgentTurn;
   // An answer another session returned here is quoted as information, not drawn as the person's bubble.
   const returnedAnswer = props.returnedAnswer;
+  const externalInput = React.useMemo(
+    () => readExternalSessionInputProvenance(props.message.meta),
+    [props.message.meta],
+  );
+  const externalLabel = externalInput === null ? undefined : t('message.externalInput');
 
   // Outside evidence delivered to the agent (a PR update, a CI failure) is drawn from its structured metadata
   // (D-I12), as a standalone card instead of the rendered prompt in a bubble.
@@ -1399,6 +1405,10 @@ function UserTextBlock(props: {
             <View style={styles.userMessagePictures} testID={`transcript-message-pictures:${props.message.id}`}>{bubblePictures}</View>
           ) : null}
           <UserMessageBubble
+            {...(externalLabel === undefined ? {} : {
+              externalLabel,
+              testID: `transcript-external-input:${props.message.id}`,
+            })}
             discarded={isDiscarded}
             attention={{ sessionAddress: transcriptSource.sessionId === props.sessionId ? normalizeSessionAddress(transcriptSource.serverId, props.sessionId) : null, routeMessageId: buildMessageRouteId(props.message), seq: resolveTranscriptMessageSeq(props.message), radius: TRANSCRIPT_MESSAGE_HIGHLIGHT_RADIUS, cursorFocused }}
           >

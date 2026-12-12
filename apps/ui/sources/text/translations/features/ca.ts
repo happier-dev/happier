@@ -17136,7 +17136,7 @@ return { sessionListFilterTranslations };
 const Domain_sessionMessageAccountActorTranslations = (() => {
 type AccountActorTranslations = Shared_sessionMessageAccountActorTranslations.AccountActorTranslations;
 
-const sessionMessageAccountActorTranslations: Pick<Record<SupportedLanguage, AccountActorTranslations>, "ca"> = { ca: { accountActorYou: 'Tu', accountActorFormerMember: 'Antic membre', accountActorUnnamedMember: 'Membre de Happier', accountActorSentBy: ({ name }) => `Enviat per ${name}` } };
+const sessionMessageAccountActorTranslations: Pick<Record<SupportedLanguage, AccountActorTranslations>, "ca"> = { ca: { externalInput: 'Entrada externa', accountActorYou: 'Tu', accountActorFormerMember: 'Antic membre', accountActorUnnamedMember: 'Membre de Happier', accountActorSentBy: ({ name }) => `Enviat per ${name}` } };
 
 return { sessionMessageAccountActorTranslations };
 })();

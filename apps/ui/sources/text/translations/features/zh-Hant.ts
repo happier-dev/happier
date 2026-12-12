@@ -17040,7 +17040,7 @@ return { sessionListFilterTranslations };
 const Domain_sessionMessageAccountActorTranslations = (() => {
 type AccountActorTranslations = Shared_sessionMessageAccountActorTranslations.AccountActorTranslations;
 
-const sessionMessageAccountActorTranslations: Pick<Record<SupportedLanguage, AccountActorTranslations>, "zh-Hant"> = { 'zh-Hant': { accountActorYou: '你', accountActorFormerMember: '前成員', accountActorUnnamedMember: 'Happier 成員', accountActorSentBy: ({ name }) => `傳送者：${name}` } };
+const sessionMessageAccountActorTranslations: Pick<Record<SupportedLanguage, AccountActorTranslations>, "zh-Hant"> = { 'zh-Hant': { externalInput: '外部輸入', accountActorYou: '你', accountActorFormerMember: '前成員', accountActorUnnamedMember: 'Happier 成員', accountActorSentBy: ({ name }) => `傳送者：${name}` } };
 
 return { sessionMessageAccountActorTranslations };
 })();

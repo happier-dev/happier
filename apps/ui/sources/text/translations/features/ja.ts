@@ -17081,7 +17081,7 @@ return { sessionListFilterTranslations };
 const Domain_sessionMessageAccountActorTranslations = (() => {
 type AccountActorTranslations = Shared_sessionMessageAccountActorTranslations.AccountActorTranslations;
 
-const sessionMessageAccountActorTranslations: Pick<Record<SupportedLanguage, AccountActorTranslations>, "ja"> = { ja: { accountActorYou: 'あなた', accountActorFormerMember: '元メンバー', accountActorUnnamedMember: 'Happierメンバー', accountActorSentBy: ({ name }) => `${name}からのメッセージ` } };
+const sessionMessageAccountActorTranslations: Pick<Record<SupportedLanguage, AccountActorTranslations>, "ja"> = { ja: { externalInput: '外部入力', accountActorYou: 'あなた', accountActorFormerMember: '元メンバー', accountActorUnnamedMember: 'Happierメンバー', accountActorSentBy: ({ name }) => `${name}からのメッセージ` } };
 
 return { sessionMessageAccountActorTranslations };
 })();
