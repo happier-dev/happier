@@ -1560,15 +1560,20 @@ describe('startDaemon automation wiring (integration)', () => {
   });
 
   it('keeps a same-version incumbent when auth resolves the same machine id', async () => {
-    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    let workerStartedBeforeExit: boolean | undefined;
+    const exitSpy = vi.spyOn(process, 'exit')
+      .mockImplementation((() => undefined) as never)
+      .mockImplementationOnce(() => {
+        workerStartedBeforeExit = harness.startAutomationWorker.mock.calls.length > 0;
+        return undefined as never;
+      });
     await withIncumbentDaemon(async (pid) => {
-      const { acquireDaemonLock } = await import('@/persistence');
       const { startDaemon } = await import('./startDaemon');
       await startDaemon();
 
       expect(() => process.kill(pid, 0)).not.toThrow();
-      expect(acquireDaemonLock).not.toHaveBeenCalled();
-      expect(exitSpy).toHaveBeenCalledWith(0);
+      expect(exitSpy).toHaveBeenNthCalledWith(1, 0);
+      expect(workerStartedBeforeExit).toBe(false);
     });
   });
 
