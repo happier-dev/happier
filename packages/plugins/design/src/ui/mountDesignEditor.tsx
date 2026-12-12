@@ -134,7 +134,7 @@ export type DesignEditorMountInput = Readonly<{
   element: HTMLElement;
   executeAction: ExecuteAction;
   hostApi?: Pick<PluginUiHostApi, 'openSideChat' | 'publishCurrentUiContext' | 'watchCurrentUiAction'>
-    & Partial<Pick<PluginUiHostApi, 'openSurface'>>;
+    & Partial<Pick<PluginUiHostApi, 'openSurface' | 'openMediaSourcePicker' | 'version'>>;
   socialDraftText?: string;
   signal: AbortSignal;
   serverId: string;
@@ -1442,7 +1442,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               onRedo: () => replay('redo'),
               ...(canWrite() ? {
                 onInsertImage: insertImage,
-                onInsertMediaSource: insertMediaSourceItem,
+                ...(input.hostApi?.version?.().methods.includes('openMediaSourcePicker') && input.hostApi.openMediaSourcePicker
+                  ? { onPickMediaSource: pickMediaSource, onInsertMediaSource: insertMediaSourceItem } : {}),
                 ...(artifact ? {
                   removeBackground: {
                     state: bgRemovalState,
@@ -2014,6 +2015,28 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   /** Place local files, media-source items and Store assets through one Work edit. */
+  async function pickMediaSource(): Promise<DesignMediaSourceIntakeItem | undefined> {
+    try {
+      const choice = await input.hostApi?.openMediaSourcePicker?.({ kinds: ['photo', 'illustration', 'icon'] }, options);
+      if (!choice || !root || input.signal.aborted) return;
+      if (choice.result.kind === 'refused') {
+        input.onStatus(choice.result.code);
+        return;
+      }
+      if (choice.result.kind === 'link') {
+        input.onStatus('This source only supplies a link. Choose a source that supplies an image file.');
+        return;
+      }
+      const result = choice.result;
+      const mime = DESIGN_IMAGE_MIME_TYPES.find(type => type === result.mediaType);
+      if (!mime) throw new Error('Choose a PNG, JPEG, WebP, GIF, or SVG image.');
+      return { mime, bytes: decodeBase64(result.contentBase64), label: choice.label, providerId: choice.providerId,
+        ...(result.credit ? { credit: result.credit.text } : {}) };
+    } catch (error) {
+      if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The media sources could not be opened.');
+    }
+  }
+
   async function insertMediaSourceItem(
     item: DesignMediaSourceIntakeItem,
     target?: DesignLayerInsertTarget,

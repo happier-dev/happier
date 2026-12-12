@@ -97,6 +97,22 @@ export const PluginMediaSourceAcquireResultV1Schema = defineProtocolUnion([
 ]);
 export type PluginMediaSourceAcquireResultV1 = ProtocolSchemaOutput<typeof PluginMediaSourceAcquireResultV1Schema>;
 
+/** The mounted picker chooses among the kinds the calling surface can place. */
+export const PluginUiOpenMediaSourcePickerRequestV1Schema = defineProtocolObject({
+  kinds: defineProtocolUniqueArray(MediaKind, { minItems: 1 }),
+}, { policy: 'closed' });
+export type PluginUiOpenMediaSourcePickerRequestV1 = ProtocolSchemaOutput<typeof PluginUiOpenMediaSourcePickerRequestV1Schema>;
+
+export const PluginUiMediaSourcePickV1Schema = defineProtocolUnion([
+  defineProtocolLiteral(null),
+  defineProtocolObject({
+    label: NonemptyString,
+    providerId: NonemptyString,
+    result: PluginMediaSourceAcquireResultV1Schema,
+  }, { policy: 'closed' }),
+]);
+export type PluginUiMediaSourcePickV1 = ProtocolSchemaOutput<typeof PluginUiMediaSourcePickV1Schema>;
+
 type DeclaredAction = Readonly<{
   id: string;
   scopes: readonly string[];

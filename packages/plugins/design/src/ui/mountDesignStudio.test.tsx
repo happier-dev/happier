@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { act } from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { computeSha256HexDigest, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, PluginError, type JsonValue, type PluginMediaSourceAcquireResultV1 } from '@happier-dev/plugin-sdk';
 import { ArtifactActionInputSchemasV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import type { ActionExecutionOptions, ActionsService, ProjectsListOutputV1 } from '@happier-dev/plugin-sdk/actions';
 import { decodeBase64, encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
@@ -49,6 +49,7 @@ type StudioScenario = Readonly<{
     create(input: unknown): Promise<unknown>;
   };
   comments?: (work: ReturnType<typeof createPricingWork>) => unknown;
+  pickMediaSource?: () => Promise<{ label: string; providerId: string; result: PluginMediaSourceAcquireResultV1 } | null>;
   pickExpression?: () => Promise<Readonly<{ kind: 'unicode'; emoji: string }> | null>;
   fileViewer?: { owner: 'session' | 'project'; checkout?: { workspaceId: string; machineId: string; path: string } };
 }>;
@@ -248,6 +249,10 @@ async function mountStudio(scenario: StudioScenario = {}) {
           openExpressionPicker: scenario.pickExpression,
           version: () => ({ apiVersion: '1.6.0', wireVersion: 1, methods: ['openExpressionPicker'] }),
           watchResource: async () => ({ dispose() {} }),
+        } : {}),
+        ...(scenario.pickMediaSource ? {
+          openMediaSourcePicker: scenario.pickMediaSource,
+          version: () => ({ apiVersion: '1.7.0', wireVersion: 1, methods: ['openMediaSourcePicker'] }),
         } : {}),
         watchContext,
       },
@@ -866,6 +871,31 @@ it.each([
   const { root, executeAction } = await mountStudio({ subPath: `systems/${flow}` });
   expect(root.querySelector(heading)?.textContent).toBe(title);
   expect(executeAction.mock.calls.some(([id]) => id === 'projects.sources.read')).toBe(false);
+});
+
+it('inserts a selected provider asset through the revision-bound Work edit', async () => {
+  const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');
+  const pickMediaSource = vi.fn(async () => ({
+    label: 'Path marker', providerId: 'com.fixture.media/illustrations',
+    result: { kind: 'bytes' as const, mediaType: 'image/svg+xml', contentBase64: encodeBase64(svg),
+      rights: { label: 'CC0' }, credit: { text: 'Artist' } },
+  }));
+  const studio = await mountStudio({ subPath: 'work/scratch', pickMediaSource });
+  const insert = studio.root.querySelector<HTMLButtonElement>('button[aria-label="Insert"]')!;
+  await act(async () => insert.click());
+  const option = [...studio.root.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+    .find(item => item.textContent?.includes('Media sources'));
+  expect(option).toBeDefined();
+  await act(async () => option!.click());
+  expect(pickMediaSource).toHaveBeenCalledOnce();
+  const mutation = studio.executeAction.mock.calls.find(([id]) => id === DESIGN_ACTION_IDS.edit);
+  expect(mutation?.[1]).toMatchObject({
+    ref: { artifactId: 'scratch' },
+    expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+    operations: [{ op: 'insert_layers' }],
+    image: { mime: 'image/svg+xml', data: encodeBase64(svg) },
+  });
+  expect(JSON.stringify(mutation?.[1])).toContain('Artist');
 });
 
 it('extracts repository evidence from the checkout selected in the Home starter', async () => {

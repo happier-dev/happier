@@ -1,10 +1,21 @@
 import * as React from 'react';
+import { ScrollView, View } from 'react-native';
+import {
+    PluginUiOpenMediaSourcePickerRequestV1Schema,
+    type PluginUiMediaSourcePickV1,
+    type PluginMediaKindV1,
+    type PluginMediaSourceSearchResultV1,
+} from '@happier-dev/protocol/plugins/contributions/media-source';
 import type { PluginUiExpressionPickV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiResolveExpressionRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 
 import { readDiscussionAssetMembers } from '@/components/discussions/readDiscussionAssetMember';
 import { ExpressionPicker, ExpressionPickerView } from '@/components/expressions/ExpressionPicker';
-import { resolveLinkedGif, type PluginMediaSourceHostContext } from '@/components/plugins/mediaSources/resolvePluginMediaSources';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { Text, TextInput } from '@/components/ui/text/Text';
+import { resolveLinkedGif, resolvePluginMediaSources, type PluginMediaSource, type PluginMediaSourceHostContext } from '@/components/plugins/mediaSources/resolvePluginMediaSources';
 import { encodeBase64 } from '@/encryption/base64';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -32,6 +43,92 @@ function HostedExpressionPicker(props: CustomModalInjectedProps & Readonly<{
     return <ExpressionPicker mode="compose" onClose={onClose} onPick={onPick} />;
 }
 
+type SourceChoice = Readonly<{ kind: PluginMediaKindV1; source: PluginMediaSource }>;
+const mediaKindLabel = {
+    icon: 'agentInput.expressions.mediaIcon',
+    illustration: 'agentInput.expressions.mediaIllustration',
+    photo: 'agentInput.expressions.mediaPhoto',
+    sticker: 'agentInput.expressions.typeSticker',
+    emoji: 'agentInput.expressions.typeEmoji',
+    gif: 'agentInput.expressions.typeGif',
+} as const satisfies Record<PluginMediaKindV1, string>;
+
+type SearchPage = Extract<PluginMediaSourceSearchResultV1, { kind: 'results' }>;
+
+function MediaSourceSearch(props: Readonly<{
+    choice: SourceChoice;
+    signal: AbortSignal;
+    onPick(choice: PluginUiMediaSourcePickV1): void;
+}>) {
+    const { source } = props.choice;
+    const searchLifetime = React.useRef<AbortSignal>(props.signal);
+    React.useEffect(() => {
+        const lifetime = new AbortController();
+        searchLifetime.current = AbortSignal.any([props.signal, lifetime.signal]);
+        return () => lifetime.abort();
+    }, [props.signal]);
+    const [query, setQuery] = React.useState('');
+    const [page, setPage] = React.useState<SearchPage>();
+    const [busy, setBusy] = React.useState(false);
+    const [error, setError] = React.useState<string>();
+    const run = async (operation: (signal: AbortSignal) => Promise<void>) => {
+        const signal = searchLifetime.current;
+        setBusy(true);
+        setError(undefined);
+        try { await operation(signal); }
+        catch { if (!signal.aborted) setError(t('common.error')); }
+        finally { if (!signal.aborted) setBusy(false); }
+    };
+    const search = (cursor?: string) => {
+        if (!cursor) setPage(undefined);
+        void run(async signal => {
+            const outcome = await source.search({ query, ...(cursor ? { cursor } : {}) }, signal);
+            if (signal.aborted) return;
+            if (!outcome.ok) { setError(outcome.message ?? outcome.reason); return; }
+            const result = outcome.result;
+            if (result.kind === 'refused') { setError(result.code); return; }
+            setPage(previous => cursor && previous ? { ...result, items: [...previous.items, ...result.items] } : result);
+        });
+    };
+    const acquire = (item: SearchPage['items'][number]) => void run(async signal => {
+        const outcome = await source.acquire(item.itemRef, signal);
+        if (signal.aborted) return;
+        if (!outcome.ok) { setError(outcome.message ?? outcome.reason); return; }
+        if (outcome.result.kind === 'refused') { setError(outcome.result.code); return; }
+        props.onPick({ label: item.label, providerId: source.id, result: outcome.result });
+    });
+    return <View>
+        <TextInput value={query} editable={!busy} accessibilityLabel={t('common.search')}
+            onChangeText={value => { setQuery(value); setPage(undefined); setError(undefined); }}
+            onSubmitEditing={() => { if (!busy) search(); }} />
+        <RoundButton size="small" title={t('common.search')} disabled={busy} loading={busy} onPress={() => search()} />
+        {error ? <Text accessibilityLiveRegion="polite">{error}</Text> : null}
+        {page && !page.items.length ? <Text>{t('common.noMatches')}</Text> : null}
+        {page?.items.map(item => <RoundButton key={item.itemRef} size="small" title={item.label}
+            disabled={busy} onPress={() => acquire(item)} />)}
+        {page?.nextCursor ? <RoundButton size="small" title={t('common.loadMore')} disabled={busy}
+            onPress={() => search(page.nextCursor)} /> : null}
+    </View>;
+}
+
+function HostedMediaSourcePicker(props: CustomModalInjectedProps & Readonly<{
+    sources: readonly SourceChoice[];
+    signal: AbortSignal;
+    onPick(choice: PluginUiMediaSourcePickV1): void;
+}>) {
+    const [choice, setChoice] = React.useState<SourceChoice>();
+    return <ScrollView keyboardShouldPersistTaps="handled">
+        {props.sources.length === 0 ? <Text>{t('agentInput.expressions.mediaSourcesEmpty')}</Text> : null}
+        <ItemGroup accessibilityRole="radiogroup" accessibilityLabel={t('agentInput.expressions.mediaSources')}>
+            {props.sources.map(candidate => <Item key={JSON.stringify([candidate.kind, candidate.source.id])}
+                title={candidate.source.providerName} subtitle={t(mediaKindLabel[candidate.kind])} accessibilityRole="radio" webRole="radio"
+                selected={choice === candidate} showChevron={false} onPress={() => setChoice(candidate)} />)}
+        </ItemGroup>
+        {choice ? <MediaSourceSearch key={JSON.stringify([choice.kind, choice.source.id])} choice={choice}
+            signal={props.signal} onPick={picked => { props.onPick(picked); props.onClose(); }} /> : null}
+    </ScrollView>;
+}
+
 export function createHostedExpressionHandlers(input: Readonly<{
     accountLifetime: ServerAccountScopeLifetime;
     isCurrent: () => boolean;
@@ -40,27 +137,50 @@ export function createHostedExpressionHandlers(input: Readonly<{
     const { accountLifetime, isCurrent, readMediaContext } = input;
     const canRespond = () => isCurrent() && accountLifetime.isCurrent();
     let closePicker: (() => void) | null = null;
-    const openExpressionPicker: PluginSurfaceHostApiHandlers['openExpressionPicker'] = (_request, options) => {
+    const openPicker = <T,>(
+        options: Parameters<NonNullable<PluginSurfaceHostApiHandlers['openExpressionPicker']>>[1],
+        show: (finish: (choice: T | null) => void, signal: AbortSignal) => string | undefined,
+    ) => {
         if (!canRespond() || options?.signal?.aborted || closePicker) return null;
         if (!options?.activeHostedWebUi && !options?.activeMountedUi) {
             return createPluginSurfaceHostApiError('inactive_surface');
         }
-        return new Promise<PluginUiExpressionPickV1>(resolve => {
+        return new Promise<T | null>(resolve => {
+            const lifetime = new AbortController();
             let id: string | undefined;
             const close = () => { finish(null); if (id) Modal.hide(id); };
-            const finish = (choice: PluginUiExpressionPickV1) => {
+            const finish = (choice: T | null) => {
                 if (closePicker !== close) return;
                 closePicker = null;
                 options?.signal?.removeEventListener('abort', close);
+                lifetime.abort();
                 resolve(canRespond() ? choice : null);
             };
             closePicker = close;
             options?.signal?.addEventListener('abort', close, { once: true });
-            id = Modal.show({ component: HostedExpressionPicker, props: { onPick: finish, scope: accountLifetime.scope },
-                chrome: { kind: 'card', title: t('agentInput.expressions.open'), testID: 'hosted-expression-picker' },
+            id = show(finish, lifetime.signal);
+            if (!id) finish(null);
+        });
+    };
+    const openExpressionPicker: PluginSurfaceHostApiHandlers['openExpressionPicker'] = (_request, options) =>
+        openPicker<PluginUiExpressionPickV1>(options, finish => Modal.show({
+            component: HostedExpressionPicker, props: { onPick: finish, scope: accountLifetime.scope },
+            chrome: { kind: 'card', title: t('agentInput.expressions.open'), testID: 'hosted-expression-picker' },
+            onRequestClose: () => finish(null), onHostUnmount: () => finish(null),
+        }));
+    const openMediaSourcePicker: PluginSurfaceHostApiHandlers['openMediaSourcePicker'] = (request, options) => {
+        const parsed = PluginUiOpenMediaSourcePickerRequestV1Schema.safeParse(request.payload);
+        if (!parsed.success) return createPluginSurfaceHostApiError('invalid_payload');
+        return openPicker<PluginUiMediaSourcePickV1>(options, (finish, signal) => {
+            const media = readMediaContext();
+            if (!areServerAccountScopesEqual(media.accountLifetime?.scope, accountLifetime.scope)) return;
+            const sources = parsed.data.kinds.flatMap(kind => resolvePluginMediaSources({ ...media, kind })
+                .map(source => ({ kind, source })));
+            return Modal.show({
+                component: HostedMediaSourcePicker, props: { sources, signal, onPick: finish },
+                chrome: { kind: 'card', title: t('agentInput.expressions.mediaSources'), testID: 'hosted-media-source-picker' },
                 onRequestClose: () => finish(null), onHostUnmount: () => finish(null),
             });
-            if (!id) finish(null);
         });
     };
     const resolveExpression: PluginSurfaceHostApiHandlers['resolveExpression'] = async (request, options) => {
@@ -84,5 +204,5 @@ export function createHostedExpressionHandlers(input: Readonly<{
         return result.kind === 'linked' ? { kind: 'linked_gif', url: result.url, alt: result.label, attribution: result.attribution }
             : { kind: result.kind };
     };
-    return { handlers: { openExpressionPicker, resolveExpression }, dispose: () => closePicker?.() };
+    return { handlers: { openExpressionPicker, openMediaSourcePicker, resolveExpression }, dispose: () => closePicker?.() };
 }

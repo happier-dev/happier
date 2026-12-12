@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { isPluginUiHostMethodSupportedInVersionV1, resolvePluginUiHostApiVersionV1 } from './hostApiVersion.js';
 
 import {
   PLUGIN_UI_HOST_API_WIRE_VERSION_V1 as BROWSER_CLIENT_HOST_API_WIRE_VERSION_V1,
@@ -71,6 +72,11 @@ const selectedActionInput = {
 } as const;
 
 describe('plugin UI host API wire envelope', () => {
+  it('admits the media picker only at 1.7 while keeping 1.6 guests compatible', () => {
+    expect(resolvePluginUiHostApiVersionV1('^1.6.0')).toBe('1.6.0');
+    expect(isPluginUiHostMethodSupportedInVersionV1('openMediaSourcePicker', '1.6.0')).toBe(false);
+    expect(isPluginUiHostMethodSupportedInVersionV1('openMediaSourcePicker', '1.7.0')).toBe(true);
+  });
   it('rejects another physical instance and a retired nonce of the same instance', () => {
     expect(pluginUiHostApiWireIdentitiesEqual(identity, { ...identity })).toBe(true);
     const differingByOneMember = {

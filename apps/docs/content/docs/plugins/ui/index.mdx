@@ -317,6 +317,15 @@ Account's access and external media settings. A `consent_required` result
 lets the reader choose whether to load an external GIF. Pass `consent: true`
 only after they choose to load it.
 
+### Choose installed media (0.3 development)
+
+Host API 1.7.0 can advertise `openMediaSourcePicker` to an installed surface.
+Check the mounted method list, then pass the media kinds the surface accepts.
+The App searches and acquires through sources installed for the mounted Account.
+A selection carries the result, its label and the source identifier. Keep the
+provider's rights and credit with the media and handle link and byte results
+according to what the surface can store. Closing the picker returns `null`.
+
 ### Pick a file from the mounted checkout (0.3 development)
 
 Installed plugins can call `host.pickWorkspaceFile()` on Project, Session,

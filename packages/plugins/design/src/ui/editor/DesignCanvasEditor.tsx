@@ -281,6 +281,7 @@ export type DesignCanvasEditorProps = Readonly<{
     target?: DesignLayerInsertTarget,
     options?: Readonly<{ svgMode?: DesignSvgImportMode }>,
   ) => Promise<readonly string[] | undefined>;
+  onPickMediaSource?: () => Promise<DesignMediaSourceIntakeItem | undefined>;
   onInsertMediaSource?: (
     item: DesignMediaSourceIntakeItem,
     target?: DesignLayerInsertTarget,
@@ -358,7 +359,7 @@ const INSERT_SHAPES: ReadonlyArray<readonly [DesignShapeKind, DesignIconName, st
 ];
 const INSERT_IMAGE_TYPES = DESIGN_IMAGE_MIME_TYPES.join(',');
 /** What the tool pill's Insert offers; absent when the viewer cannot edit. */
-type CanvasInsert = Readonly<{ shape: (kind: DesignShapeKind) => void; image?: () => void; library?: () => void }>;
+type CanvasInsert = Readonly<{ shape: (kind: DesignShapeKind) => void; image?: () => void; mediaSource?: () => void; library?: () => void }>;
 /** A selection command from the keyboard or the align bar; each writes one `layers/edit` batch. */
 type DesignLayerCommand = Readonly<
   | { kind: 'arrange'; arrange: DesignArrange }
@@ -933,6 +934,14 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const canvasInsert: CanvasInsert | undefined = editable ? {
     shape: insertShape,
     ...(props.onInsertImage ? { image: () => imageInput.current?.click() } : {}),
+    ...(props.onPickMediaSource && props.onInsertMediaSource ? { mediaSource: () => {
+      const target = currentInsertionTarget();
+      void props.onPickMediaSource?.().then(item => {
+        if (!item) return;
+        if (target) void props.onInsertMediaSource?.(item, target);
+        else seedFrame(undefined, frameId => void props.onInsertMediaSource?.(item, { frameId, parentId: null }));
+      });
+    } } : {}),
     ...(props.library?.insert ? { library: () => {
       setLibraryTarget(currentInsertionTarget() ?? null);
     } } : {}),
@@ -2197,6 +2206,11 @@ function DesignInsertMenu({ insert, onOpen }: { insert: CanvasInsert; onOpen: ()
           {insert.library ? (
             <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); insert.library?.(); }}>
               <DesignIcon name="component" /><span className="t">Library…</span>
+            </button>
+          ) : null}
+          {insert.mediaSource ? (
+            <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); insert.mediaSource?.(); }}>
+              <DesignIcon name="image" /><span className="t">Media sources…</span>
             </button>
           ) : null}
           {insert.image ? (

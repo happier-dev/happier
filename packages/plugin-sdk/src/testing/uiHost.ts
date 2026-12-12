@@ -1,4 +1,5 @@
 /** @moduleRealm daemon */
+import { PluginUiOpenMediaSourcePickerRequestV1Schema } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { describePluginUiSelectActionInputRefusalV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiPresentActionFailureRequestV1Schema, PluginUiActionFailurePresentationV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { z } from 'zod/mini';
@@ -593,6 +594,10 @@ export type PluginUiTestkitHostHandlers = Readonly<{
     openNewSession?: (
         input: PluginUiTestkitOpenNewSessionInput,
     ) => void | Promise<void>;
+    openMediaSourcePicker?: (input: Readonly<{
+        request: import('@happier-dev/protocol/plugins/contributions/media-source').PluginUiOpenMediaSourcePickerRequestV1;
+        signal: AbortSignal;
+    }>) => ReturnType<NonNullable<import('../ui/hostApi.js').PluginUiHostApi['openMediaSourcePicker']>>;
     openExpressionPicker?: (input: Readonly<{ signal: AbortSignal }>) =>
         ReturnType<NonNullable<import('../ui/hostApi.js').PluginUiHostApi['openExpressionPicker']>>;
     resolveExpression?: (input: Readonly<{
@@ -746,6 +751,7 @@ const hostMethodPolicies = {
     openExternalLink: 'openExternalLink',
     selectActionInput: 'selectActionInput',
     openNewSession: 'openNewSession',
+    openMediaSourcePicker: 'openMediaSourcePicker',
     openExpressionPicker: 'openExpressionPicker',
     resolveExpression: 'resolveExpression',
     openSideChat: 'openSideChat',
@@ -1476,6 +1482,12 @@ async function createPluginUiTestkitInternal<TSurface>(
                     signal,
                 });
                 return null;
+            }
+            case 'openMediaSourcePicker': {
+                if (!handlers.openMediaSourcePicker) throw fixtureError('unsupported_method', 'openMediaSourcePicker is not installed.');
+                const payload = PluginUiOpenMediaSourcePickerRequestV1Schema.safeParse(message.payload);
+                if (!payload.success) throw fixtureError('invalid_payload', 'Media source picker request is invalid.');
+                return handlers.openMediaSourcePicker({ request: payload.data, signal });
             }
             case 'openExpressionPicker': {
                 if (!handlers.openExpressionPicker) throw fixtureError('unsupported_method', 'openExpressionPicker is not installed.');
