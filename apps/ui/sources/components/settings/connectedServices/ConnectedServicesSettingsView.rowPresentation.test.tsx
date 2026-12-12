@@ -6,8 +6,8 @@ import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { storage } from '@/sync/domains/state/storageStore';
 
 import { renderScreen } from '@/dev/testkit';
+import { collectHostText } from '@/dev/testkit/harness/toolViewTestHelpers';
 import type { ConnectedAccountIndexFacts } from './index/ConnectedAccountIndexRow';
-import type { ConnectedServicesConnectMore } from './setup/ConnectedServicesConnectMore';
 
 import { connectedServicesModuleState, installConnectedServicesCommonModuleMocks } from './connectedServicesTestHelpers';
 
@@ -16,6 +16,11 @@ import { connectedServicesModuleState, installConnectedServicesCommonModuleMocks
 // P8 / O-COLUMNS-R3: these are overview rows, not the phone collection index.
 installConnectedServicesCommonModuleMocks({ searchParams: { view: 'all' } });
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true });
+});
 
 const profileState = vi.hoisted(() => ({
     connectedServicesV2: [] as Array<Record<string, unknown>>,
@@ -94,11 +99,6 @@ vi.mock('./index/ConnectedAccountIndexRow', async (importOriginal) => ({
         fetchedAt: null, staleSince: null, refreshing: false, refresh: null,
     }),
 }));
-vi.mock('./setup/ConnectedServicesConnectMore', () => ({
-    ConnectedServicesConnectMore: (props: React.ComponentProps<typeof ConnectedServicesConnectMore>) =>
-        React.createElement('ConnectedServicesConnectMore', props),
-}));
-
 vi.mock('./ConnectedServicesDefaultAuthRow', () => ({
     ConnectedServicesDefaultAuthRow: (props: Record<string, unknown>) =>
         React.createElement('ConnectedServicesDefaultAuthRow', props),
@@ -240,7 +240,7 @@ describe('ConnectedServicesSettingsView row presentation', () => {
         expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ props: expect.objectContaining({
             request: expect.objectContaining({ scope: null, intent: 'reconnect', service: PROFILES[2].ref.service, account: PROFILES[2].ref }),
         }) }));
-        expect(tree.root.findByType('ConnectedServicesConnectMore' as never).props.request).toBeUndefined();
+        expect(show).toHaveBeenCalledTimes(1);
         show.mockRestore();
     });
 
@@ -430,8 +430,8 @@ describe('ConnectedServicesSettingsView row presentation', () => {
 
         // Nothing is claimed empty while the machines are still asked: the first run says so in place.
         expect(tree.root.findAll((node) => node.props?.testID === 'connected-services-empty')).toHaveLength(0);
-        const firstRun = tree.root.findByType('ConnectedServicesConnectMore' as never);
-        expect(firstRun.props).toMatchObject({ layout: 'firstRun', loading: true });
+        expect(tree.findHostByTestId('connected-services-first-run')).not.toBeNull();
+        expect(collectHostText(tree)).toContain('connectedServicesSettings.loadingServices');
     });
 
     it('explains a failed service read instead of claiming there is nothing to connect', async () => {
