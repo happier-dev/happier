@@ -4,6 +4,7 @@ import type { FastifyInstance } from "fastify";
 import { db } from "@/storage/db";
 import { inReadSnapshot } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { sessionRoutes } from "./sessionRoutes";
@@ -53,21 +54,27 @@ describe("session create-or-load placement (SQLite integration)", () => {
     }
 
     it.each([
-        { tagCount: 0, expectedSqlCount: 28 },
-        { tagCount: 1, expectedSqlCount: 32 },
-        { tagCount: 50, expectedSqlCount: 32 },
-    ])("creates a layout-v1 session with a folder and $tagCount tags in $expectedSqlCount SQL statements", async ({
-        tagCount, expectedSqlCount,
+        { nested: false, tagCount: 0, expectedSqlCount: 28 },
+        { nested: true, tagCount: 0, expectedSqlCount: 28 },
+        { nested: false, tagCount: 1, expectedSqlCount: 32 },
+        { nested: false, tagCount: 50, expectedSqlCount: 32 },
+    ])("creates a layout-v1 session with a folder (nested=$nested) and $tagCount tags in $expectedSqlCount SQL statements", async ({
+        nested, tagCount, expectedSqlCount,
     }) => {
         const account = await db.account.create({
             data: { publicKey: "pk-create-placement", encryptionMode: "plain" },
             select: { id: true },
         });
+        const parent = nested ? await db.sessionOrganizationFolder.create({
+            data: { accountId: account.id, folderKey: "release", folderHash: "release-hash" },
+        }) : null;
         const folder = await db.sessionOrganizationFolder.create({
             data: {
                 accountId: account.id,
                 folderKey: "folder-create-placement",
                 folderHash: "folder-create-placement-hash",
+                parentKey: parent?.folderKey ?? null,
+                parentHash: parent?.folderHash ?? null,
             },
             select: { id: true },
         });
@@ -85,6 +92,12 @@ describe("session create-or-load placement (SQLite integration)", () => {
         await inReadSnapshot((tx) => tx.account.findUniqueOrThrow({ where: { id: account.id }, select: { id: true } }));
 
         await withApp(async (app) => {
+            const writes: Array<Readonly<{ model: string; transactionId: string | undefined }>> = [];
+            const stopObserving = observeSqliteRequests({ before: ({ model, action, transactionId }) => {
+                if ((model === "Session" || model === "SessionFolderAssignment") && /^(create|update|upsert)/.test(action)) {
+                    writes.push({ model, transactionId });
+                }
+            } });
             const { result: response, summary } = await captureSqlTelemetry(() => app.inject({
                 method: "POST",
                 url: "/v1/sessions",
@@ -106,7 +119,7 @@ describe("session create-or-load placement (SQLite integration)", () => {
                         tagIds,
                     },
                 },
-            }));
+            })).finally(stopObserving);
 
             expect(response.statusCode, response.body).toBe(200);
             expect(response.json()).toMatchObject({
@@ -131,6 +144,10 @@ describe("session create-or-load placement (SQLite integration)", () => {
                 orderBy: { tagId: "asc" },
             })).resolves.toEqual(tagIds.map((tagId) => ({ tagId })));
             expect(summary?.sqlCount).toBe(expectedSqlCount);
+            const sessionBirth = writes.find(write => write.model === "Session");
+            expect(sessionBirth?.transactionId).toBeTypeOf("string");
+            expect(writes.filter(write => write.model === "SessionFolderAssignment"))
+                .toEqual([{ model: "SessionFolderAssignment", transactionId: sessionBirth?.transactionId }]);
         });
     });
 

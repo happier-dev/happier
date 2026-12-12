@@ -27,6 +27,7 @@ import { createDbMaintenanceClient, onDbClientQuery } from "@/storage/prismaClie
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { observePrismaReads } from "@/testkit/observePrismaReads";
+import { captureSqliteTransactionModes } from "@/testkit/observeSqliteRequests";
 import type { Tx } from "@/storage/inTx";
 
 import { setSessionTagAssignments, upsertSessionOrganizationTag } from "./organizationMutations";
@@ -260,9 +261,11 @@ describe("session organization mutations on SQLite", () => {
             },
         });
         try {
-            const response = await app.inject({ method: "DELETE", url, headers,
-                payload: { folderId: removed.id, assignmentBehavior: "moveAssignmentsToParent" } });
+            const { result: response, writeTransactions } = await captureSqliteTransactionModes("SessionOrganizationFolder", () =>
+                app.inject({ method: "DELETE", url, headers,
+                    payload: { folderId: removed.id, assignmentBehavior: "moveAssignmentsToParent" } }));
             expect(response.statusCode).toBe(200);
+            expect(writeTransactions).toBe(1);
             expect(readFolderIds.sort()).toEqual([removed.id, child.id, ...(parent ? [parent.id] : [])].sort());
             expect(DeleteSessionOrganizationFolderResponseSchema.parse(response.json())).toEqual({
                 deletedFolderIds: [removed.id], assignmentTargetFolderId: parent?.id ?? null, affectedAssignmentCount: 1,
