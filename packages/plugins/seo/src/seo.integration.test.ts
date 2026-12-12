@@ -282,7 +282,8 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
     vendorRequest?: HttpService['request']; siteOptions?: Record<string, JsonValue>; cloudPlacement?: boolean;
     placementUnavailable?: boolean; cloudRows?: readonly JsonValue[]; cloudHistoryMoving?: boolean;
     cloudHistoryReads?: Array<{ kind: GrowthRow['kind']; idPrefix?: string; afterId?: string }>;
-    growthPlacementService?: GrowthPlacementService; ambientMachineId?: string } = {}) {
+    growthPlacementService?: GrowthPlacementService; ambientMachineId?: string;
+    mountedAccountMove?: boolean } = {}) {
     const { services, ...state } = storageAndHttpFixture(baseUrl, options.request, options.vendorRequest,
         options.cloudPlacement);
     let host: Awaited<ReturnType<typeof createPluginTestkit>>;
@@ -297,6 +298,13 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
                 if (ref.localId === 'gsc/local-report' && options.ambientMachineId
                     && (actionOptions?.machineId ?? options.ambientMachineId) !== 'history') {
                     throw new PluginError({ code: 'machine_target_unavailable' });
+                }
+                if (options.mountedAccountMove && ref.localId === SEO_ACTION_IDS.siteSave) {
+                    // The Account-to-Machine handoff carries the UI origin, without consent to edit the site.
+                    const declaration = plugin.manifest.contributes.actions.find(action => action.id === ref.localId)!;
+                    if (pluginActionRequiresPresentUserIntent(declaration, 'ui', input, 'account_automation')) {
+                        throw new PluginError({ code: 'plugin_action_current_intent_unavailable' });
+                    }
                 }
                 return host.invokeAction(ref.localId, input, placement);
             }
@@ -355,6 +363,44 @@ it('lists Account SEO sites and keywords from the Growth page without a Machine'
         items: [expect.objectContaining({ id: site.id })],
     });
     expect(await host.invokeAction(SEO_ACTION_IDS.keywordsList, {}, withoutMachine)).toMatchObject({ items: [] });
+});
+
+it('roundtrips a mounted Move without re-approving site settings when no workflows need reconciliation', async () => {
+    const machine = { kind: 'machine' as const, machineId: 'history' };
+    const cloud = { kind: 'cloud' as const };
+    type PlacementRecord = NonNullable<Awaited<ReturnType<GrowthPlacementService['read']>>>;
+    let record: PlacementRecord = { revision: 1, placement: machine };
+    const growthPlacementService: GrowthPlacementService = {
+        async read() { return record; },
+        async eraseSite() { throw new Error('Unrequested placement erasure'); },
+        async create() { throw new Error('Unrequested placement creation'); },
+        async move(_siteId, _revision, to, transfer) {
+            const from = record.placement;
+            const placement = from.kind === 'moving' ? to : { kind: 'moving' as const, from, to, imported: false };
+            if (from.kind === 'moving' && (to.kind === 'cloud' ? !from.imported : transfer?.kind !== 'machine')) {
+                return { ok: false, error: 'placement_conflict' };
+            }
+            record = { revision: record.revision + 1, placement };
+            return { ok: true, ...record };
+        },
+        async importCloudPage() { throw new Error('Expected empty site history'); },
+        async finishCloudImport() {
+            if (record.placement.kind !== 'moving') throw new Error('Expected a pending transfer');
+            record = { ...record, placement: { ...record.placement, imported: true } };
+            return { ok: true };
+        },
+        async countSiteRows() { return 0; },
+        async listSiteRows() { return []; },
+    };
+    const { host, site, siteWrites } = await hostFixture('https://move.example', {
+        growthPlacementService, mountedAccountMove: true,
+    });
+    const move = (destination: typeof cloud | typeof machine) => host.invokeAction(SEO_ACTION_IDS.siteMove,
+        { siteId: site.id, destination }, { ...placement, surface: 'ui' });
+    await expect(move(cloud)).resolves.toMatchObject({ placement: cloud, revision: 3 });
+    await expect(move(cloud)).resolves.toMatchObject({ placement: cloud, revision: 3 });
+    await expect(move(machine)).resolves.toMatchObject({ placement: machine, revision: 5 });
+    expect(siteWrites).toEqual([site.id]);
 });
 
 it('roundtrips retained SEO history through Cloud and reconciles the daily trigger through sites/save', async () => {

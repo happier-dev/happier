@@ -157,6 +157,9 @@ export type TriggerKind = 'deploy' | 'daily';
 export const triggerKinds: readonly TriggerKind[] = ['deploy', 'daily'];
 type TriggerRef = ReturnType<typeof triggerRef.parse>;
 export type SiteTriggers = Partial<Record<TriggerKind, TriggerRef>>;
+export function hasSiteTriggerWork(site: Site, refs = site.workflowTriggers): boolean {
+    return Boolean(site.crawlAfterDeploy || site.syncGscDaily || refs?.deploy || refs?.daily);
+}
 export async function removeTrigger(ref: TriggerRef, context: SiteActionContext) {
     // Each inline workflow is private to one site and owns one trigger.
     const result = await context.services.actions.execute('workflow.trigger.remove', { automationId: ref.automationId }, { signal: context.signal });
