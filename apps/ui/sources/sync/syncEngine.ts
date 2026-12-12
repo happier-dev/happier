@@ -560,7 +560,6 @@ import { createOperationAccountCurrentnessSource, fetchSessionByIdWithServerScop
 import { createSessionRouteReader } from '@/sync/engine/sessions/routeReader';
 import { runWithHomeCredentialRequestSignal } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
-import { hasOrdinaryRowsForServer } from '@/sync/store/domains/sessionListIndexFinalization';
 import {
     captureServerRequestAuthorityForServerAccountScope,
     type ServerAccountRequestAuthority,
@@ -8077,9 +8076,6 @@ class Sync {
         const continuation = isAppend
             ? resolveOrdinarySessionListContinuation(previousFrontier)
             : null;
-        const hasLastKnownOrganizationSnapshot = activeServerId
-            ? typeof initialState.sessionOrganizationSnapshotVersionByServerId[activeServerId] === 'number'
-            : false;
         const organizationRecovery = this.sessionOrganizationRecovery;
         const recoverOrganization = organizationRecovery !== null && this.isAppliedTransportTargetCurrent(organizationRecovery.target);
         // The Account change feed refreshes organization independently of Session rows.
@@ -8112,11 +8108,8 @@ class Sync {
                 extra: { serverId: activeServerId },
             });
         });
-        // Cold page one needs the initial pin demand. When ordinary rows are already displayed,
-        // fetch their refresh alongside organization and join newly discovered pins below.
-        if (activeServerId && !hasLastKnownOrganizationSnapshot && !hasOrdinaryRowsForServer(initialState, activeServerId)) {
-            await organizationSnapshotOutcome;
-        }
+        // Fetch the ordinary Session page alongside organization; newly discovered pins
+        // are awaited and hydrated below before advancing the frontier or publishing ready.
         const organizationPinnedSessionIds = isAppend
             ? []
             : resolvePinnedSessionIdsForServer(storage.getState(), activeServerId);
@@ -9676,6 +9669,21 @@ class Sync {
               onError: (error) => { if (isCurrent()) this.reportSyncError(error); },
           });
 
+          // The Machines roster depends on the demanded route and its own inventory
+          // admission, not Profile or core readiness — start it alongside Sessions.
+          const machinesBootstrap = (async () => {
+              await routeReady;
+              if (!isCurrent()) return;
+              await this.whenAccountInventoryAdmitted('machines');
+              if (!isCurrent()) return;
+              this.selectMachineRefresh();
+              this.machinesSync.invalidateCoalesced();
+          })();
+          fireAndForget(machinesBootstrap, {
+              tag: 'Sync.bootstrapMachines',
+              onError: (error) => { if (isCurrent()) this.reportSyncError(error); },
+          });
+
           const coreFirstAttempts = await Promise.allSettled([settingsReady, profileReady]);
           repairProfile.acceptsProfile = false;
           if (!isCurrent()) return;
@@ -9692,13 +9700,7 @@ class Sync {
           await routeReady;
           if (!isCurrent()) return;
 
-          // The Machines roster waits for its own reader or a usable destination. Peripheral
-          // views acquire their existing queues only while they consume them.
-          void this.whenAccountInventoryAdmitted('machines').then(() => {
-              if (!isCurrent()) return;
-              this.selectMachineRefresh();
-              this.machinesSync.invalidateCoalesced();
-          });
+          // Peripheral views acquire their existing queues only while they consume them.
           const inventories: InvalidateSync[] = [];
           if (this.readArtifactInventoryConsumers().length > 0) {
               this.selectArtifactRefresh(undefined, 'load');
