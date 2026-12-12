@@ -222,9 +222,15 @@ const SessionOpenAttestOperationSchema = z.strictObject({
   request: AgentRuntimeDaemonSessionOpenRequestV1Schema,
   providerSessionId: z.nullable(OpaqueIdSchema),
   openedRuntimeDescriptor: z.optional(RuntimeDescriptorV1Schema),
+  awaitProviderSessionIdPersistence: z.optional(z.literal(true)),
 }).check(z.refine((operation) => !operation.openedRuntimeDescriptor || operation.phase === 'commit', {
   path: ['openedRuntimeDescriptor'],
   message: 'An opened runtime descriptor requires a committed Session open',
+}), z.refine((operation) => !operation.awaitProviderSessionIdPersistence || (
+  operation.phase === 'commit' && operation.request.kind === 'create' && operation.providerSessionId !== null
+), {
+  path: ['awaitProviderSessionIdPersistence'],
+  message: 'Provider Session identity persistence requires a committed create with a provider Session ID',
 }));
 
 const TurnAdmissionAuthorizeOperationSchema = z.strictObject({

@@ -1271,6 +1271,12 @@ open outcome without the private descriptor. Readiness does not depend on the
 metadata write. An immediate Stop observes the in-flight write before retiring
 the runner.
 
+In 0.3 development, a follow-up create attestation carrying the provider
+Session ID can request persistence acknowledgement. The daemon acknowledges
+only after the Account-owned writer confirms that exact ID in the committed
+metadata. A missing or failed write returns
+`agent_runtime_daemon_service_provider_session_id_persistence_failed`.
+
 A finite CLI requester Account admission takes one fresh observation for the
 binding's requester Account. Concurrent admissions each issue their own fresh
 read. The same full response supplies its Settings floor; the retained encryption

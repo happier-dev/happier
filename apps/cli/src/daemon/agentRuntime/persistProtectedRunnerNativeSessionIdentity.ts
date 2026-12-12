@@ -22,21 +22,21 @@ export async function persistProtectedRunnerNativeSessionIdentity(input: Readonl
   openedRuntimeDescriptor?: RuntimeDescriptorV1;
   isTrackedCurrent(): boolean;
   signal: AbortSignal;
-}>): Promise<void> {
+}>): Promise<boolean> {
   const { runtime } = input;
   const { bootstrap } = runtime;
   const { credentials } = bootstrap;
   if (!bootstrap.allowNativeAccountCredentials
     || bootstrap.accountEncryptionMode !== 'e2ee' || bootstrap.getBoundSessionId() !== input.sessionId
-    || credentials.encryption?.type !== 'dataKey' || !credentials.encryption.contentRoot) return;
+    || credentials.encryption?.type !== 'dataKey' || !credentials.encryption.contentRoot) return false;
 
   const verifyCurrent = async () => input.isTrackedCurrent() && await runtime.isCurrent(input.signal) && input.isTrackedCurrent();
-  if (!await verifyCurrent()) return;
-  await runWithServerHttpBaseUrl(bootstrap.serverHttpBaseUrl, async () => {
+  if (!await verifyCurrent()) return false;
+  return await runWithServerHttpBaseUrl(bootstrap.serverHttpBaseUrl, async () => {
     const rawSession = await fetchSessionByIdCompat({ reason: 'session-control', token: credentials.token,
       sessionId: input.sessionId, signal: input.signal });
     if (!rawSession) throw new Error('protected_native_identity_session_unavailable');
-    await updateSessionMetadataWithRetry({ credentials, token: credentials.token, sessionId: input.sessionId, rawSession,
+    const written = await updateSessionMetadataWithRetry({ credentials, token: credentials.token, sessionId: input.sessionId, rawSession,
       currentness: { signal: input.signal, verifyCurrent },
       updater: metadata => {
         const needsProviderIdentity = input.providerSessionId !== null
@@ -57,5 +57,7 @@ export async function persistProtectedRunnerNativeSessionIdentity(input: Readonl
           : updated;
       },
     });
+    return input.providerSessionId === null
+      || readProviderSessionIdSessionState(written.metadata).value === input.providerSessionId;
   });
 }

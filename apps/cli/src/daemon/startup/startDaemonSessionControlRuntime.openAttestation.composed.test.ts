@@ -78,3 +78,34 @@ it('wakes the native-open observer from a committed attestation through producti
     await opened.catch(() => undefined);
   }
 });
+
+it('reports failed protected provider identity persistence to the explicit attestation waiter', async () => {
+  const fixture = await createInstalledProjectAgentDaemonFixture(
+    () => boundary.control as Parameters<typeof startDaemonControlServer>[0]);
+  const { tracked, runner, retainedAgent, sessionId, daemon } = fixture;
+  const authorityPath = join(fixture.f.directory, 'open-authority.json');
+  tracked.agentRuntimeDaemonServiceAuthorityFilePath = authorityPath;
+  tracked.hostedSession = { end: async () => true, observed: Promise.resolve() };
+  await writeSessionMarker({ trackingKey: tracked.trackingKey, pid: tracked.pid, happySessionId: sessionId,
+    startedBy: 'daemon', processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
+    runnerAgentSourceCustodyV1: retainedAgent.sourceCustody, agentRuntimeDaemonServiceAuthorityFilePath: authorityPath });
+
+  const request = { kind: 'create' as const, sessionId, cwd: fixture.cwd };
+  const opening = { kind: 'session.open.attest' as const, phase: 'commit' as const, request };
+  expect(await fixture.dispatch({ ...opening, requestId: 'native-open', providerSessionId: null }))
+    .toMatchObject({ ok: true, result: { status: 'recorded' } });
+  expect(await daemon.awaitAgentSessionOpen({ sessionId, timeoutMs: null, signal: fixture.signal }))
+    .toEqual({ status: 'opened', request });
+
+  // The protected daemon writer lacks Account content-root custody in this fixture.
+  const identity = {
+    ...opening,
+    requestId: 'native-identity',
+    providerSessionId: 'provider-child',
+    awaitProviderSessionIdPersistence: true,
+  };
+  expect(await fixture.dispatch(identity)).toMatchObject({
+    ok: false,
+    error: { code: 'agent_runtime_daemon_service_provider_session_id_persistence_failed' },
+  });
+});

@@ -8222,7 +8222,7 @@ export async function startDaemonSessionControlRuntime(
       );
     });
   };
-  const nativeIdentityPublications = new WeakMap<TrackedSession, Promise<void>>();
+  const nativeIdentityPublications = new WeakMap<TrackedSession, Promise<boolean>>();
   const stopSession = async (
     sessionId: string,
     options?: StopSessionOptions,
@@ -13961,6 +13961,7 @@ export async function startDaemonSessionControlRuntime(
                 },
               };
             }
+            let identityPublication: Promise<boolean> | undefined;
             const attestation =
               await recordTrackedRunnerAgentSessionOpenAttestation({
                 tracked,
@@ -13980,7 +13981,7 @@ export async function startDaemonSessionControlRuntime(
                     const previous = nativeIdentityPublications.get(tracked) ?? Promise.resolve();
                     const publication = previous.then(() => withSessionAccountContext(sessionId, async runtime => {
                       if (!runtime) throw new Error('protected_native_identity_account_context_unavailable');
-                      await persistProtectedRunnerNativeSessionIdentity({
+                      return await persistProtectedRunnerNativeSessionIdentity({
                         runtime, sessionId, retainedAgent, providerSessionId, signal,
                         ...(openedRuntimeDescriptor ? { openedRuntimeDescriptor } : {}),
                         isTrackedCurrent: () => {
@@ -13992,7 +13993,9 @@ export async function startDaemonSessionControlRuntime(
                       });
                     }, attribution, signal)).catch(() => {
                       logger.warn('[DAEMON RUN] Protected native identity publication failed', { sessionId });
+                      return false;
                     });
+                    identityPublication = publication;
                     nativeIdentityPublications.set(tracked, publication);
                     void publication.then(() => {
                       if (nativeIdentityPublications.get(tracked) === publication) nativeIdentityPublications.delete(tracked);
@@ -14001,6 +14004,15 @@ export async function startDaemonSessionControlRuntime(
                   sessionLiveWorkProducer.notifySessionChanged(sessionId);
                 },
               });
+            if (attestation && operation.awaitProviderSessionIdPersistence && !await identityPublication) {
+              return {
+                ok: false as const,
+                error: {
+                  code: 'agent_runtime_daemon_service_provider_session_id_persistence_failed',
+                  message: 'Provider Session identity could not be persisted',
+                },
+              };
+            }
             return attestation
               ? {
                   ok: true as const,
