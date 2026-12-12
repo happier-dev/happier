@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import { buildSessionListIndexNodeId, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 
 import { nestSessionListReports, projectOlderSessionRows } from './nestSessionListReports';
 import type { SessionListRenderableSession } from './sessionListRenderable';
@@ -54,7 +54,7 @@ describe('nestSessionListReports', () => {
         const nested = nestSessionListReports([header('lead-project'), lead, header('filed-section'), child],
             rows({ lead: null, child: 'lead' }));
         expect(nested[2]).toMatchObject({ sessionId: 'child', reportsDepth: 1, groupKey: 'lead-project',
-            folderId: 'launch', workspace: child.workspace });
+            reportsParentNodeId: buildSessionListIndexNodeId(lead), folderId: 'launch', workspace: child.workspace });
     });
 
     it('keeps attention shortcuts flat while the base child nests under its visible lead', () => {

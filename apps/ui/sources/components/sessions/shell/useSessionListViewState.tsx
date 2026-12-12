@@ -160,6 +160,7 @@ import {
 import { randomUUID } from '@/platform/randomUUID';
 import { confirmSessionSectionRemoval, presentSessionSectionArchiveOutcome, requestSessionSectionName } from '@/components/sessions/organization/sessionSectionEditing';
 import { useSessionListFoldCommands, writeSessionListGroupCollapsed } from './useSessionListFoldCommands';
+import { useSessionListBranches } from './useSessionListBranches';
 import { buildNewSessionLaunchRouteParams } from '@/components/sessions/new/navigation/newSessionRouteParams';
 import { useNewSessionEntryRouter as useRouter } from '@/components/sessions/new/navigation/newSessionEntry';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
@@ -607,12 +608,23 @@ export function useSessionListViewStateFromPaneState(
     const workspacePathDisplayModeV1 = 'name' as const;
     const workspaceFaviconsEnabled = useSetting('workspaceFaviconsEnabled') !== false;
     const collapseContextKey = options.collapseContextKey ?? buildSessionListCollapseContextKey(filterController, sessionListLayoutChoice);
+    const branchHomeIds = React.useMemo(() => surfaceOwnership.dataActive && filterController.viewerAccountIdByServerId
+        ? [...filterController.viewerAccountIdByServerId.keys()] : [],
+    [filterController.viewerAccountIdByServerId, surfaceOwnership.dataActive]);
+    const branchRows = useSessionListRowsByServerId(branchHomeIds);
+    const readBranchSession = React.useCallback((serverId: string, sessionId: string) =>
+        readSessionListRowForServerId(branchRows, serverId, sessionId), [branchRows]);
+    const branches = useSessionListBranches(surfaceOwnership.dataActive ? renderPaneState.visibleSessionListIndex : null,
+        filterController.viewerAccountIdByServerId, readBranchSession);
     const storedCollapsedGroupKeysV1 = useCollapsedGroupKeys(buildSessionListCollapseKey(collapseContextKey, ''));
-    const collapsedGroupKeysV1 = React.useMemo(() => readSessionListCollapsedGroups(storedCollapsedGroupKeysV1, collapseContextKey),
-        [collapseContextKey, storedCollapsedGroupKeysV1]);
+    const collapsedGroupKeysV1 = React.useMemo(() => ({
+        ...readSessionListCollapsedGroups(storedCollapsedGroupKeysV1, collapseContextKey),
+        ...branches.collapsed,
+    }), [branches.collapsed, collapseContextKey, storedCollapsedGroupKeysV1]);
     const handleSetReportsCollapsed = React.useCallback((nodeId: string, collapsed: boolean) => {
-        writeSessionListGroupCollapsed(collapseContextKey, nodeId, collapsed);
-    }, [collapseContextKey]);
+        if (Object.hasOwn(branches.collapsed, nodeId)) branches.setCollapsed(nodeId, collapsed);
+        else writeSessionListGroupCollapsed(collapseContextKey, nodeId, collapsed);
+    }, [branches, collapseContextKey]);
     const toggleCollapsedGroup = React.useCallback((groupKey: string) => {
         writeSessionListGroupCollapsed(collapseContextKey, groupKey,
             !collapsedGroupsState.read(buildSessionListCollapseKey(collapseContextKey, groupKey)));
@@ -2317,8 +2329,19 @@ export function useSessionListViewStateFromPaneState(
         pinnedCollapsed: Boolean(collapsedKeys[PINNED_GROUP_KEY_V1]),
     });
     // Agents and Voice fold the groups this list draws through the same writer as the chevron (P5 U3).
-    useSessionListFoldCommands({ items: virtualizedProjection.navigationItems, collapsedKeys, projectHeaderViewModelByGroupKey,
-        collapseContextKey, active: surfaceOwnership.dataActive });
+    const foldHeaders = React.useMemo(() => ({
+        items: virtualizedProjection.navigationItems, collapsedKeys, projectHeaderViewModelByGroupKey,
+    }), [virtualizedProjection.navigationItems, collapsedKeys, projectHeaderViewModelByGroupKey]);
+    const foldLeads = React.useMemo(() => ({
+        items: virtualizedProjection.navigationItems,
+        ...branches,
+        title: (item: Extract<SessionListIndexItem, { type: 'session' | 'workflow_run' }>) => {
+            if (item.type !== 'session' || !item.serverId) return undefined;
+            const row = readBranchSession(item.serverId, item.sessionId);
+            return row ? getSessionName(row, item.serverId, { snapshotOnly: true }) : undefined;
+        },
+    }), [branches, readBranchSession, virtualizedProjection.navigationItems]);
+    useSessionListFoldCommands({ headers: foldHeaders, leads: foldLeads, collapseContextKey, active: surfaceOwnership.dataActive });
     const virtualizedNodes = virtualizedProjection.nodes;
     const virtualizedNodesRef = React.useRef(virtualizedNodes);
     virtualizedNodesRef.current = virtualizedNodes;

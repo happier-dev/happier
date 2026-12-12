@@ -136,9 +136,7 @@ describe('Sessions list fold commands', () => {
         [stored],
       );
       useSessionListFoldCommands({
-        items,
-        collapsedKeys,
-        projectHeaderViewModelByGroupKey: new Map(),
+        headers: { items, collapsedKeys, projectHeaderViewModelByGroupKey: new Map() },
         collapseContextKey: CONTEXT,
         active: props.active,
       });

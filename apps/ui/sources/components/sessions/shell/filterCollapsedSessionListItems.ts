@@ -1,4 +1,5 @@
 import { buildSessionListIndexNodeId, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import { resolveSessionListBranchCollapsed } from '@/sync/domains/session/listing/sessionListCollapseState';
 
 import { isSessionListPrimaryHeaderKind } from './sessionListPrimaryHeader';
 
@@ -114,9 +115,8 @@ export function filterCollapsedSessionListItems(
         // start folded (projection default) behind the row's Sessions disclosure;
         // an explicit local choice either way wins.
         const localChoice = keys[buildSessionListIndexNodeId(item)];
-        const collapsed = item.type === 'session' && localChoice === undefined
-            ? item.reportsDefaultCollapsed === true
-            : localChoice === true;
+        const collapsed = resolveSessionListBranchCollapsed(localChoice,
+            item.type === 'session' && item.reportsDefaultCollapsed === true);
         if (collapsed) collapsedReportsDepth = depth;
         if (item.type === 'session' && item.reportsParent === true && collapsed !== (item.reportsCollapsed === true)) {
             const { reportsCollapsed: _previous, ...rest } = item;

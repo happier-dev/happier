@@ -12,6 +12,14 @@ export function buildSessionListCollapseKey(contextKey: string, groupKey: string
     return `sessionList:${encodeURIComponent(contextKey)}:${encodeURIComponent(groupKey)}`;
 }
 
+export function buildSessionListBranchCollapseContextKey(serverId: string, accountId: string): string {
+    return JSON.stringify(['branch', serverId, accountId]);
+}
+
+export function resolveSessionListBranchCollapsed(choice: boolean | undefined, defaultCollapsed: boolean): boolean {
+    return choice ?? defaultCollapsed;
+}
+
 /** A read projection only: old flat keys remain harmless orphans in the same device-local store. */
 export function readSessionListCollapsedGroups(
     keys: Readonly<Record<string, boolean>> | null | undefined,

@@ -85,6 +85,8 @@ export type SessionListIndexItem =
          * report drawn under its lead. Absent for a row drawn at its own level.
          */
         reportsDepth?: number;
+        /** The admitted parent occurrence that owns this row's placement. */
+        reportsParentNodeId?: string;
         /** First / last report of its lead in this list: the ends of the lead's guide line (a lone report is both). */
         reportsFirst?: true;
         reportsLast?: true;
@@ -116,6 +118,7 @@ export type SessionListIndexItem =
         folderId?: string | null;
         folderDepth?: number;
         reportsDepth?: number;
+        reportsParentNodeId?: string;
         reportsFirst?: true;
         reportsLast?: true;
         workspace?: SessionFolderWorkspaceRefV1;
@@ -195,6 +198,7 @@ export function areSessionListIndexItemsEqual(
             && previous.groupKind === next.groupKind && previous.section === next.section
             && previous.folderId === next.folderId && previous.folderDepth === next.folderDepth
             && (previous.reportsDepth ?? 0) === (next.reportsDepth ?? 0)
+            && previous.reportsParentNodeId === next.reportsParentNodeId
             && (previous.reportsFirst === true) === (next.reportsFirst === true)
             && (previous.reportsLast === true) === (next.reportsLast === true)
             && areWorkspaceRefsEqual(previous.workspace, next.workspace);
@@ -220,6 +224,7 @@ export function areSessionListIndexItemsEqual(
             && (previous.folderId ?? null) === (next.folderId ?? null)
             && (previous.folderDepth ?? null) === (next.folderDepth ?? null)
             && (previous.reportsDepth ?? 0) === (next.reportsDepth ?? 0)
+            && previous.reportsParentNodeId === next.reportsParentNodeId
             && (previous.reportsFirst === true) === (next.reportsFirst === true)
             && (previous.reportsLast === true) === (next.reportsLast === true)
             && (previous.reportsParent === true) === (next.reportsParent === true)

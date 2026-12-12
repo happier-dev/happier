@@ -243,6 +243,7 @@ export function nestSessionListReports(
         const defaultCollapsed = parent && item.type === 'session'
             && resolveSessionRow(item.serverId ?? null, item.sessionId)?.metadata?.bot?.kind === 'bot';
         const lead = depth > 0 ? parentByItem.get(item) : undefined;
+        const parentNodeId = lead ? buildSessionListIndexNodeId(lead) : undefined;
         const leadRow = item.type === 'session' && lead?.type === 'session'
             ? resolveSessionRow(lead.serverId ?? null, lead.sessionId) : null;
         const parentContext: SessionListRowParentContextFacts | undefined = lead?.type === 'session' && leadRow ? {
@@ -252,7 +253,8 @@ export function nestSessionListReports(
             machineId: leadRow.metadata?.machineId ?? null,
             workspaceId: leadRow.metadata?.workspaceId ?? null,
         } : undefined;
-        const { reportsDepth: _oldDepth, reportsFirst: _oldFirst, reportsLast: _oldLast, ...withDefault } = item;
+        const { reportsDepth: _oldDepth, reportsFirst: _oldFirst, reportsLast: _oldLast,
+            reportsParentNodeId: _oldParentNodeId, ...withDefault } = item;
         const rest = withDefault.type === 'session'
             ? (({ reportsDefaultCollapsed: _oldDefault, reportsParent: _oldParent, reportsCollapsed: _oldCollapsed,
                 reportsParentContext: _oldParentContext, ...fields }) => fields)(withDefault)
@@ -260,12 +262,14 @@ export function nestSessionListReports(
         const first = edge?.first === true;
         const last = edge?.last === true;
         output.push(!movedGroup && (item.reportsDepth ?? 0) === depth
+            && item.reportsParentNodeId === parentNodeId
             && (item.reportsFirst === true) === first && (item.reportsLast === true) === last
             && (item.type !== 'session' || ((item.reportsDefaultCollapsed === true) === defaultCollapsed
                 && (item.reportsParent === true) === parent && item.reportsCollapsed === undefined
                 && areSessionListRowParentContextsEqual(item.reportsParentContext, parentContext))) ? item : {
             ...rest,
             ...(depth > 0 ? { reportsDepth: depth } : {}),
+            ...(parentNodeId ? { reportsParentNodeId: parentNodeId } : {}),
             ...(first ? { reportsFirst: true as const } : {}),
             ...(last ? { reportsLast: true as const } : {}),
             ...(item.type === 'session' && parentContext ? { reportsParentContext: parentContext } : {}),
