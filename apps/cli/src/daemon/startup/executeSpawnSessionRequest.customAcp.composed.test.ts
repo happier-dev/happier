@@ -6,7 +6,7 @@ import { createProviderAccountUsageStore } from '@/daemon/connectedServices/acco
 import { activateSessionsRoleForMachineClient } from '@/daemon/testkit/sessionsRole.testkit';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import axios, { AxiosHeaders, type AxiosResponse } from 'axios';
+import axios, { AxiosHeaders, type AxiosRequestConfig, type AxiosResponse } from 'axios';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { ChildProcess, execFileSync } from 'node:child_process';
@@ -579,7 +579,16 @@ function createFixturePlainSession(body: unknown, sessionId: string,
     share: null, ownerMetadata, agentState, metadata: sharedMetadata.ciphertext } }).session;
 }
 
-function installPlainCommandLaunchHomeBoundary() {
+function fixturePlainSessionBirthResponse(session: V2SessionByIdResponse['session'], config?: AxiosRequestConfig) {
+  const launchWitness = config?.headers?.[SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1] === '1'
+    ? SessionBirthLaunchWitnessV1Schema.parse({
+      v: 1, accountEncryptionMode: 'plain', acceptedTeamCredentialBinding: null, projectKey: null, pendingExecutionRunIds: [],
+    })
+    : undefined;
+  return homeResponse({ session, created: true, organizationPlacement: { folderId: null, tagIds: [] }, launchWitness });
+}
+
+function installPlainLaunchHomeBoundary() {
   const fetchHome = globalThis.fetch;
   const homeOrigin = new URL(configuration.serverUrl).origin;
   const features = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -596,12 +605,7 @@ function installPlainCommandLaunchHomeBoundary() {
     const target = new URL(String(url));
     if (target.origin === homeOrigin && target.pathname === '/v1/sessions') {
       const session = createFixturePlainSession(body, 'cplaincommand00000000001');
-      const launchWitness = config?.headers?.[SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1] === '1'
-        ? SessionBirthLaunchWitnessV1Schema.parse({
-          v: 1, accountEncryptionMode: 'plain', acceptedTeamCredentialBinding: null, projectKey: null, pendingExecutionRunIds: [],
-        })
-        : undefined;
-      return homeResponse({ session, created: true, organizationPlacement: { folderId: null, tagIds: [] }, launchWitness });
+      return fixturePlainSessionBirthResponse(session, config);
     }
     return postToHome(url, body, config);
   });
@@ -2461,7 +2465,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       if (createdSession && path === `/v2/sessions/${createdSession.id}`) return homeResponse({ session: createdSession });
       throw new Error(`Unexpected FIX54 Home read ${path}`);
     });
-    const network = vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
+    const network = vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown, config) => {
       const path = new URL(String(url)).pathname;
       const availability = readBundledPluginAvailabilityHttpFixture(path, body);
       if (availability) return homeResponse(availability);
@@ -2471,7 +2475,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       if (path === '/v2/sessions/lookup-by-tags') return homeResponse({ sessions: [] });
       if (path === '/v1/sessions') {
         createdSession = createFixturePlainSession(body, 'cfix54actionfront000000001');
-        return homeResponse({ session: createdSession, created: true, organizationPlacement: { folderId: null, tagIds: [] } });
+        return fixturePlainSessionBirthResponse(createdSession, config);
       }
       if (path.endsWith('/access-key')) return homeResponse({ success: true });
       throw new Error(`Unexpected FIX54 Home read ${path}`);
@@ -3470,6 +3474,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     // Process exit and file logging are OS boundaries. No runner, catalog,
     // model resolver or host runtime is replaced. Absent daemon authority
     // stops this in-process child before a real vendor process can start.
+    installPlainLaunchHomeBoundary();
     const fatal = vi.spyOn(logger, 'fatal').mockImplementation(() => {});
     const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('df40-child-exit'); });
     const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -3932,7 +3937,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
   });
 
   it('validates the selected command on the supplied launch PATH', async () => {
-    installPlainCommandLaunchHomeBoundary();
+    installPlainLaunchHomeBoundary();
     const bin = await mkdtemp(join(storage.home, 'bin-'));
     const command = 'df38-path-only-agent';
     await writeExecutableShim({ dir: bin, fileName: command,
@@ -3953,7 +3958,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
   });
 
   it('validates a relative configured command from the Session directory', async () => {
-    installPlainCommandLaunchHomeBoundary();
+    installPlainLaunchHomeBoundary();
     const command = 'df38-relative-agent';
     await writeExecutableShim({ dir: storage.home, fileName: command,
       contents: process.platform === 'win32' ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n' });
