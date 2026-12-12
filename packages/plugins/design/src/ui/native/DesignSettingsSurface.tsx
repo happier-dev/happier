@@ -12,6 +12,7 @@ import {
   ItemGroup,
   LoadingState,
   PageHeader,
+  ScrollArea,
   Select,
   Stack,
   TextField,
@@ -154,7 +155,7 @@ export function DesignSettingsPage({
   // A rendered Settings page draws its own header, as every Settings page opens: the back arrow stands in its gutter
   // beside the title, and the section below takes the page rhythm (R6 L-R6-2).
   return (
-    <>
+    <ScrollArea>
     <PageHeader
       title="Design"
       description="How new design work starts."
@@ -220,7 +221,7 @@ export function DesignSettingsPage({
         }
       />
     </ItemGroup>
-    </>
+    </ScrollArea>
   );
 }
 

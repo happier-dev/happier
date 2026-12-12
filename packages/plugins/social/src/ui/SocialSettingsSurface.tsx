@@ -25,10 +25,10 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const providers = useMemo(() => providersRead?.status === 'fulfilled' ? providersRead.value : NATIVE_PROVIDERS, [providersRead]);
   const openAccount = ({ network, id, service }: SocialAccountFacts) =>
     hostApi.openConnectedAccounts({ service: service ?? socialRef(network), accountId: id }).then(reloadAccounts);
-  return <>
-    {accountsRead?.status === 'rejected' || historyRead?.status === 'rejected'
-      ? <ErrorState layout="line" title={t('plugins.social.settings.readFailed', 'Some Social details could not be loaded')} onRetry={retryFailedReads} /> : null}
+  return (
     <SocialSettingsPage
+      notice={accountsRead?.status === 'rejected' || historyRead?.status === 'rejected'
+        ? <ErrorState layout="line" title={t('plugins.social.settings.readFailed', 'Some Social details could not be loaded')} onRetry={retryFailedReads} /> : null}
       accounts={accounts}
       providers={providers}
       needsYou={countSocialNeedsYou(queue)}
@@ -46,7 +46,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         openPosts: () => hostApi.openSurface(socialRef(SOCIAL_POSTS_PAGE)),
       }}
     />
-  </>;
+  );
 });
 
 export default renderSurface;

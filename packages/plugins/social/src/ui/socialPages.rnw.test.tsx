@@ -362,6 +362,27 @@ describe('Social native surfaces', () => {
     expect(reads.slice().sort()).toEqual(['accounts', 'accounts', 'history']);
   });
 
+  it('scrolls as one page in its column, its read notice under the header and no empty Accounts box', async () => {
+    const { default: surface } = await import('./SocialSettingsSurface.js');
+    await mountNative(surface, {
+      executeAction: ({ action }) => {
+        if (action === 'connectedServices.accounts.list') return { accounts: [] };
+        throw new PluginError({ code: 'machine_unavailable' });
+      },
+    });
+    const text = document.body.textContent ?? '';
+    expect(text.indexOf('Some Social details could not be loaded')).toBeGreaterThan(text.indexOf('Connected accounts and approval preferences'));
+    // The last row stays reachable on a short window: the page's scroll area holds every section.
+    let scroller: HTMLElement | null = byTestId('social.settings.posts.row');
+    while (scroller && !['auto', 'scroll'].includes(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+    expect(scroller?.textContent).toContain('Networks');
+    // With nothing connected, Accounts is its one sentence: a group with no rows draws no box.
+    const bordered = (testID: string) => [...byTestId(testID)!.querySelectorAll<HTMLElement>('*')]
+      .some(node => Number.parseFloat(getComputedStyle(node).borderTopWidth) > 0);
+    expect(bordered('social.settings.posts')).toBe(true);
+    expect(bordered('social.settings.accounts')).toBe(false);
+  });
+
   it('opens the registered Posts page from Settings and reads the attention count', async () => {
     const { default: surface } = await import('./SocialSettingsSurface.js');
     const calls: Called = [];

@@ -258,6 +258,10 @@ describe('Design Settings (native)', () => {
     expect(document.body.textContent!.indexOf('How new design work starts.')).toBeLessThan(
       document.body.textContent!.indexOf('Breakpoints'),
     );
+    // Header and section scroll together, in the host's page column.
+    let scroller = header as HTMLElement | null;
+    while (scroller && !['auto', 'scroll'].includes(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+    expect(scroller?.textContent).toContain('Breakpoints');
   });
 
   it('puts a refused include toggle back and says why', async () => {

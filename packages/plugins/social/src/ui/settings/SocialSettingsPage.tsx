@@ -6,7 +6,7 @@ import {
   ItemGroup,
   PageHeader,
   Row,
-  Screen,
+  ScrollArea,
   SetupSteps,
   Stack,
   Text,
@@ -57,6 +57,8 @@ export type SocialSettingsPageProps = Readonly<{
   callbackUrls?: Readonly<Partial<Record<'x' | 'linkedin', string>>>;
   networkMark: (network: SocialNetwork) => ReactNode;
   intents: SocialSettingsIntents;
+  /** What the page could not read, drawn under its header. */
+  notice?: ReactNode;
   /** Open with the guided setup for this network showing (deep links, a just-failed connect). */
   initialSetup?: SocialNetwork;
 }>;
@@ -306,7 +308,7 @@ export function SocialSettingsPage(
     [props.providers, props.accounts],
   );
   return (
-    <Screen testID="social.settings">
+    <ScrollArea testID="social.settings">
       <PageHeader
         title={t('plugins.social.title', 'Social')}
         description={t(
@@ -314,6 +316,7 @@ export function SocialSettingsPage(
           'Connected accounts and approval preferences for posting.',
         )}
       />
+      {props.notice}
       <ItemGroup
         title={t('plugins.social.settings.accounts', 'Accounts')}
         description={
@@ -327,6 +330,8 @@ export function SocialSettingsPage(
                 'Agents publish from the accounts you connect here.',
               )
         }
+        // Nothing connected yet: the sentence stands alone instead of over an empty box.
+        {...(props.accounts.length === 0 ? { surface: 'none' as const } : {})}
         testID="social.settings.accounts"
       >
         {props.accounts.map((account) => (
@@ -454,6 +459,6 @@ export function SocialSettingsPage(
           testID="social.settings.posts.row"
         />
       </ItemGroup>
-    </Screen>
+    </ScrollArea>
   );
 }
