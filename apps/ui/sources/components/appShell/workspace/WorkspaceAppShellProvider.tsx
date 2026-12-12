@@ -39,7 +39,7 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     const accountScope = useActiveServerAccountScope();
     const dataReady = useIsDataReady();
     const appliedLifetime = useActiveServerAccountScopeLifetime();
-    const admittedLifetime = React.useRef<typeof accountLifetime | undefined>(undefined);
+    const admittedLifetime = React.useRef<NonNullable<typeof accountLifetime> | undefined>(undefined);
     const warmHomeLifetime = React.useRef<typeof accountLifetime>(null);
     const prepaintedAccount = React.useRef<(Pick<NonNullable<ReturnType<typeof readLocalAccountPresentation>>, 'target' | 'profileScope'>
         & Readonly<{ catalog: readonly CompactAppDestination[] }>) | null>(null);
@@ -161,7 +161,7 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     const restoring = Platform.OS === 'web' && pendingFirstAccount;
     const inputPending = displayScope !== null;
     if (!restoring && !inputPending && (presentation !== 'entry' && ((accountLifetime && !accountLifetime.isCurrent())
-        || (!ready && admittedLifetime.current !== null && admittedLifetime.current !== accountLifetime)))) return null;
+        || (!ready && admittedLifetime.current !== undefined && admittedLifetime.current !== accountLifetime)))) return null;
     if (!restoring && resolveDesktopWindowContext().role === 'secondary') {
         return <AppWindowWorkspace catalog={catalog} browserRecord={props.browserWindow}>{props.children}</AppWindowWorkspace>;
     }

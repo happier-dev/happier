@@ -103,6 +103,8 @@ async function revealRecoveryKey(page: Page): Promise<string> {
     await openApp(page, '/settings/account');
     const reveal = page.getByTestId('settings-account-recovery-key-reveal');
     await reveal.press('Enter');
+    await page.getByTestId('web-modal-confirm').click();
+    await expect(reveal).toHaveAttribute('aria-label', 'Hide recovery key');
     const key = (await page.getByTestId('settings-account-recovery-key-value').innerText()).trim();
     await reveal.press('Enter');
     if (!key) throw new Error('The recovery key is empty');
@@ -580,6 +582,65 @@ test('firstOpen.F4.recoveryKey | firstOpen.03.F4 opens the same Account from a f
     } finally {
         await restoredContext.close();
     }
+});
+
+test('a fresh browser can open the standalone recovery-key route and restore an enrolled Account', async ({ page, browser }) => {
+    const home = server?.baseUrl ?? new URL(uiBaseUrl).searchParams.get('server');
+    if (!home) throw new Error('Recovery needs a fixture Home');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await openApp(page);
+    await waitForWelcomeMethods(page);
+    const signup = page.waitForResponse(response => response.url() === new URL('/v1/auth', home).href
+        && response.request().method() === 'POST' && response.ok(), { timeout: 60_000 });
+    const enrollment = page.waitForResponse(response => response.url() === new URL('/v1/account/encryption', home).href
+        && response.request().method() === 'PATCH' && response.request().postDataJSON()?.operation === 'enroll_pq' && response.ok(), { timeout: 60_000 });
+    void enrollment.catch(() => {});
+    await page.getByTestId('welcome-primary-start').click();
+    const { token } = await (await signup).json() as { token: string };
+    const headers = { authorization: `Bearer ${token}` };
+    let stage = 'enrolling the fixture Account';
+    let fresh: Awaited<ReturnType<typeof browser.newContext>> | undefined;
+    const errors: Error[] = [];
+    try {
+        await enrollment;
+        await expectHome(page);
+        const key = await revealRecoveryKey(page);
+        const accountId = await page.getByTestId('settings-account-id').innerText();
+        stage = 'opening the standalone key form';
+        fresh = await browser.newContext({ reducedMotion: 'reduce' });
+        const restored = await fresh.newPage();
+        await openApp(restored, '/restore/manual');
+        const input = restored.getByTestId('restore-manual-secret-input');
+        await expect(input).toBeVisible();
+        stage = 'submitting the recovery key from the standalone form';
+        await input.fill(key, { force: true });
+        await restored.getByTestId('restore-manual-submit').click();
+        await expectHome(restored);
+        stage = 'checking the recovered Account';
+        await openApp(restored, '/settings/account');
+        if (!accountId || await restored.getByTestId('settings-account-id').innerText() !== accountId) {
+            throw new Error('Recovery opened a different Account');
+        }
+    } catch {
+        // The key input and Playwright's locator errors can contain credential material.
+        errors.push(new Error(`Standalone recovery stopped while ${stage}`));
+    } finally {
+        try {
+            const deletion = await fetch(new URL('/v1/auth/account/delete', home), {
+                method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
+                body: JSON.stringify({ confirmation: 'DELETE' }),
+            });
+            const readback = await fetch(new URL('/v1/account/profile', home), { headers });
+            if (deletion.status !== 200 || readback.status !== 401) {
+                errors.push(new Error(`Fixture Account erasure returned ${deletion.status}, bearer readback returned ${readback.status}`));
+            }
+        } catch {
+            errors.push(new Error('Could not verify fixture Account erasure'));
+        } finally {
+            await fresh?.close().catch(() => { errors.push(new Error('Could not close the recovery browser context')); });
+        }
+    }
+    if (errors.length > 0) throw new AggregateError(errors, errors.map(error => error.message).join('\n'));
 });
 
 test('firstOpen.F14.returning | firstOpen.03.F14 reopens the recovery-key way after signing out on the same device', async ({ page, browser }) => {
