@@ -4,9 +4,9 @@ description: Every HAPPIER_FEATURE_* variable the server reads, generated from t
 ---
 
 This is the complete list of environment variables the server reads to decide
-what it advertises and how much of it a client may use. There are **181**, of
-which **77** are on/off switches and the rest are limits, timeouts,
-policies and header names. **181** of them can also be set by a Home owner
+what it advertises and how much of it a client may use. There are **182**, of
+which **78** are on/off switches and the rest are limits, timeouts,
+policies and header names. **182** of them can also be set by a Home owner
 in Home Administration; an explicit env value still wins there and is shown as fixed.
 
 - **Switches** (`…__ENABLED`) turn a capability on or off. When the capability
@@ -160,7 +160,7 @@ Grouped by feature family.
 | Variable | Kind | Type | Default | Applies | Set from | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | `HAPPIER_FEATURE_HAPPIER_CLOUD_BUILT_IN_CONTENT_SERVICES__ENABLED` | Switch | boolean | `true` | Live | Home settings or env | Offer built-in online sources for GIFs, photos, and icons. |
-| `HAPPIER_FEATURE_HAPPIER_CLOUD_HOST_LINKS__ENABLED` | Switch | boolean | `true` | Live | Home settings or env | Offer encrypted link hosting on Happier Cloud from this Home. |
+| `HAPPIER_FEATURE_HAPPIER_CLOUD_HOST_LINKS__ENABLED` | Switch | boolean | `false` | Live | Home settings or env | Offer encrypted link hosting on Happier Cloud from this Home. |
 | `HAPPIER_FEATURE_HAPPIER_CLOUD_PUBLISH_TO_COMMUNITY__ENABLED` | Switch | boolean | `true` | Live | Home settings or env | Offer publishing to the Happier Community from this Home. |
 | `HAPPIER_FEATURE_HAPPIER_CLOUD_RECOMMEND_SIGN_IN__ENABLED` | Switch | boolean | `true` | Live | Home settings or env | Show an available Happier Cloud method first among sign-in choices. |
 | `HAPPIER_FEATURE_HAPPIER_CLOUD_SUGGEST__ENABLED` | Switch | boolean | `false` | Live | Home settings or env | Show suggestions for Happier Cloud features where they can help. |
@@ -310,6 +310,7 @@ Grouped by feature family.
 | `HAPPIER_FEATURE_SESSIONS_FILTERED_LISTING__ENABLED` | Switch | boolean | `true` | Live | Home settings or env | Structurally filtered Session listing before Home-local pagination. |
 | `HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED` | Switch | boolean | `true` | Live | Home settings or env | Durable per-Account Follow of an accessible Session, its notification/Voice preferences, and the four auto-follow defaults. |
 | `HAPPIER_FEATURE_SESSIONS_HANDOFF__ENABLED` | Switch | boolean | `true` | Live | Home settings or env | Session handoff between machines. |
+| `HAPPIER_FEATURE_SESSIONS_REACTIONS__ENABLED` | Switch | boolean | `true` | Live | Home settings or env | Reactions on Session messages with Agent wake delivery for people who can send input. |
 | `HAPPIER_FEATURE_SESSIONS_USAGE_LIMIT_RECOVERY__ENABLED` | Switch | boolean | `true` | Live | Home settings or env | Session usage-limit recovery, wait/resume intents, and usage-limit retry controls. |
 
 ### Social
