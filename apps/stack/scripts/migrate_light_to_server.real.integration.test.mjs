@@ -13,7 +13,7 @@ import {
   parseDockerPortLine,
   sanitizeDockerEnv,
 } from '../../../packages/tests/scripts/extended-db-docker.plan.mjs';
-import { runCommandCapture } from './testkit/core/run_node_capture.mjs';
+import { runCommandCapture, runNodeCapture } from './testkit/core/run_node_capture.mjs';
 import { applyHappyServerMigrations } from './utils/server/infra/happy_server_infra.mjs';
 import { runServerDatabaseTask } from './utils/server/server_database_task.mjs';
 
@@ -158,16 +158,24 @@ test('Light database copy to PostgreSQL derives generated values and commits all
     }
   });
 
-  await t.test('refuses Team-linked Sessions before publishing recovery or inserting any rows, even with force', async () => {
-    const directory = join(temp, 'team-pglite');
+  for (const [kind, link] of [
+    ['primary Team', `UPDATE "Session" SET "primaryTeamId" = 'team-id' WHERE "id" = 'session-id';`],
+    ['Team grant only', `INSERT INTO "SessionShare" ("id", "sessionId", "principalKind", "teamId", "effectiveAt", "updatedAt")
+      VALUES ('team-grant-id', 'session-id', 'team', 'team-id', now(), now());`],
+    ['Team Group grant only', `
+      INSERT INTO "TeamGroup" ("id", "teamId", "name", "updatedAt") VALUES ('group-id', 'team-id', 'Group', now());
+      INSERT INTO "SessionShare" ("id", "sessionId", "principalKind", "teamGroupId", "effectiveAt", "updatedAt")
+        VALUES ('group-grant-id', 'session-id', 'group', 'group-id', now(), now());`],
+  ]) await t.test(`refuses Sessions with ${kind} before publishing recovery or inserting any rows, even with force`, async () => {
+    const directory = join(temp, `team-pglite-${kind}`);
     await cp(pgliteDbDir, directory, { recursive: true });
     await writeSource(`
       INSERT INTO "Team" ("id", "name", "externalSharingPolicy", "updatedAt")
         VALUES ('team-id', 'Team', 'disabled', now());
-      UPDATE "Session" SET "primaryTeamId" = 'team-id' WHERE "id" = 'session-id';
+      ${link}
     `, directory);
-    const envPath = join(temp, 'team-target-env');
-    const keyPath = join(temp, 'team-target-master-secret');
+    const envPath = join(directory, 'team-target-env');
+    const keyPath = join(directory, 'team-target-master-secret');
     const originalEnv = [
       'HAPPIER_STACK_SERVER_COMPONENT=happier-server',
       `DATABASE_URL=${target.url}`,
@@ -201,6 +209,7 @@ test('Light database copy to PostgreSQL derives generated values and commits all
         DROP TRIGGER record_copy_account_attempt ON "Account";
         DROP FUNCTION record_copy_account_attempt();
         DROP SEQUENCE copy_account_attempts;
+        TRUNCATE "Account" CASCADE;
       `);
     }
   });
@@ -242,5 +251,102 @@ test('Light database copy to PostgreSQL derives generated values and commits all
     await target.sql(`ALTER TABLE "SessionMessage" DROP CONSTRAINT "copy_regression_refusal"`);
     assert.deepEqual(await copy(), { accounts: 1, machines: 1, sessions: 1, accessKeys: 1, messages: 1 });
     assert.equal(await counts(), '1|1|1|1|1');
+  });
+
+  await t.test('preserves fresh keyed, password and linked-provider sign-ins, device refresh and transcript access', async () => {
+    await target.sql('TRUNCATE "Account" CASCADE');
+    const signIn = async (provider) => {
+      const { code, stdout, stderr } = await runNodeCapture([
+        'scripts/runTsx.mjs', '--tsconfig', './tsconfig.exec.json',
+        'sources/testkit/migrationAccountSignIn.ts', provider, join(temp, 'auth-fixture-custody'),
+      ], {
+        cwd: serverDir,
+        env: {
+          ...process.env,
+          HAPPIER_DB_PROVIDER: provider,
+          HAPPIER_SERVER_LIGHT_DATA_DIR: temp,
+          HAPPIER_SERVER_LIGHT_DB_DIR: pgliteDbDir,
+          DATABASE_URL: provider === 'postgres' ? target.url : '',
+          HANDY_MASTER_SECRET: 'disposable-migration-sign-in-fixture',
+          HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: 'true',
+          GITHUB_CLIENT_ID: 'disposable-migration-client',
+          GITHUB_CLIENT_SECRET: 'disposable-migration-client-secret',
+          GITHUB_REDIRECT_URL: 'https://migration.example.test/v1/oauth/github/callback',
+          HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_ENABLED: '1',
+          HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_PROVIDERS: 'github',
+          HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_AUTO_PROVISION: '0',
+          HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
+          HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+          HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee',
+          HAPPIER_CANONICAL_SERVER_URL: 'https://migration.example.test',
+          HAPPIER_SERVER_IDENTITY_ID: 'srv_migration_test',
+          AUTH_REQUIRED_LOGIN_PROVIDERS: '',
+        },
+      });
+      const failure = stderr.match(/^Migration sign-in fixture failed: \w+$/m)?.[0];
+      assert.equal(code, 0, `${provider} sign-in fixture failed to run${failure ? ` (${failure})` : ''}`);
+      const result = stdout.split('\n').find(line => line.startsWith('migration-sign-in '));
+      assert.ok(result, `${provider} sign-in fixture did not produce a result`);
+      return JSON.parse(result.slice('migration-sign-in '.length));
+    };
+    const source = await signIn('pglite');
+    const password = { statusCode: 200, accountId: 'native-password-account' };
+    const external = { statusCode: 200, accountId: 'external-identity-account' };
+    const transcript = { statusCode: 200, messageId: 'migrated-password-message' };
+    assert.deepEqual(source.password, password);
+    assert.deepEqual(source.external, external);
+    assert.equal(source.keyed.statusCode, 200);
+    assert.ok(source.keyed.accountId);
+    assert.deepEqual(source.e2eePassword, source.keyed);
+    assert.deepEqual(source.transcript, transcript);
+    assert.equal((await copy()).accounts, 4);
+    assert.deepEqual(await signIn('postgres'), {
+      password, keyed: source.keyed, e2eePassword: source.keyed, external, refresh: password, transcript,
+    });
+    assert.equal(await target.sql(`SELECT "accountId" FROM "AccountEmail" WHERE "normalizedEmail" = 'migration@example.test'`),
+      'native-password-account');
+    assert.equal(await target.sql(`SELECT "profile" IS NULL FROM "AccountIdentity" WHERE "providerUserId" = 'migration@example.test'`), 't');
+    assert.equal(await target.sql(`SELECT bool_and("refreshCredentialHistory" IS NULL) FROM "AccountSignIn"
+      WHERE "accountId" = 'external-identity-account'`), 't');
+  });
+
+  await t.test('a forced merge with a conflicting identity leaves the target unchanged', async () => {
+    await target.sql(`
+      TRUNCATE "Account" CASCADE;
+      INSERT INTO "Account" ("id", "encryptionMode", "updatedAt") VALUES ('target-account', 'plain', now());
+      INSERT INTO "AccountIdentity" ("id", "accountId", "provider", "providerUserId", "updatedAt")
+      VALUES ('target-identity', 'target-account', 'email', 'migration@example.test', now());
+    `);
+    const sourceSecret = 'disposable-migration-sign-in-fixture';
+    const envPath = join(temp, 'auth-merge-target-env');
+    await writeFile(envPath, [
+      'HAPPIER_STACK_SERVER_COMPONENT=happier-server',
+      `DATABASE_URL=${target.url}`,
+      `HANDY_MASTER_SECRET=${sourceSecret}`,
+      '',
+    ].join('\n'));
+    await assert.rejects(copy({ force: true, recovery: { sourceSecret, baseDir: temp, envPath, keyrings: [] } }),
+      /account sign-in|AccountIdentity/i);
+    assert.equal(await target.sql('SELECT "id" FROM "Account"'), 'target-account');
+    assert.equal(await target.sql('SELECT "accountId" FROM "AccountIdentity"'), 'target-account');
+  });
+
+  await t.test('a forced merge cannot give a different keyed Account ownership of copied Sessions', async () => {
+    await target.sql(`
+      TRUNCATE "Account" CASCADE;
+      INSERT INTO "Account" ("id", "publicKey", "updatedAt") VALUES ('account-id', 'different-key', now());
+    `);
+    const sourceSecret = 'disposable-migration-sign-in-fixture';
+    const envPath = join(temp, 'keyed-merge-target-env');
+    await writeFile(envPath, [
+      'HAPPIER_STACK_SERVER_COMPONENT=happier-server',
+      `DATABASE_URL=${target.url}`,
+      `HANDY_MASTER_SECRET=${sourceSecret}`,
+      '',
+    ].join('\n'));
+    await assert.rejects(copy({ force: true, recovery: { sourceSecret, baseDir: temp, envPath, keyrings: [] } }),
+      { code: 'EMIGRATIONAUTHCONFLICT' });
+    assert.equal(await target.sql('SELECT "publicKey" FROM "Account" WHERE "id" = \'account-id\''), 'different-key');
+    assert.equal(await target.sql('SELECT count(*) FROM "Session"'), '0');
   });
 });

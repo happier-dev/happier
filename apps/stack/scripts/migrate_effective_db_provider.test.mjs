@@ -128,6 +128,8 @@ async function createCopyFixture(t, targetSessionCount, targetAccountCount = 0, 
       const empty = { findMany: async () => [], count: async () => 0 };
       const account = { ...empty, count: async () => ${targetAccountCount} };
       return { session, sessionMessage: empty, account, machine: empty,
+        sessionGrant: { findFirst: async () => null },
+        accountIdentity: empty, accountEmail: empty, accountPasswordCredential: empty, accountSignIn: empty,
         accessKey: empty, sessionDataKeyEnvelope: empty, sessionPendingMessage: empty,
         async $queryRaw() { return [{ acquired: true }]; },
         async $transaction(run) { return await run(this); }, async $disconnect() {} };

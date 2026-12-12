@@ -241,7 +241,12 @@ async function copyLightToServer(sourceDb, targetDb, { force, access, recovery, 
   }
   // Admit the same snapshot rows that will be copied, before publishing any recovery material.
   const sessionRows = await sourceDb.session.findMany();
-  if (sessionRows.some(row => row.primaryTeamId != null)) {
+  const hasTeamSession = sessionRows.some(row => row.primaryTeamId != null);
+  const hasTeamGrant = !hasTeamSession && access.kind !== 'legacy-prisma6' && await sourceDb.sessionGrant.findFirst({
+    where: { OR: [{ teamId: { not: null } }, { teamGroupId: { not: null } }] },
+    select: { id: true },
+  });
+  if (hasTeamSession || hasTeamGrant) {
     throw Object.assign(new Error(
       '[migrate] The source contains Team-linked Sessions. Keep them on the source stack to preserve their Team sharing policy.',
     ), { code: 'EMIGRATIONTEAMSESSIONS' });
@@ -252,7 +257,51 @@ async function copyLightToServer(sourceDb, targetDb, { force, access, recovery, 
     if (rows.length) await targetDb[model].createMany({ data: rows, skipDuplicates: true });
     return rows.length;
   };
-  const accounts = await copyAll('account');
+  const accountRows = await sourceDb.account.findMany();
+  const insertedAccounts = accountRows.length ? await targetDb.account.createManyAndReturn({
+    data: accountRows, skipDuplicates: true, select: { id: true },
+  }) : [];
+  const insertedAccountIds = new Set(insertedAccounts.map(row => row.id));
+  const authConflict = () => Object.assign(new Error(
+    '[migrate] Account sign-in data conflicts with the target. Migrate into a fresh stack.',
+  ), { code: 'EMIGRATIONAUTHCONFLICT' });
+  const skippedAccounts = accountRows.filter(row => !insertedAccountIds.has(row.id));
+  if (skippedAccounts.length) {
+    const existing = await targetDb.account.findMany({
+      where: { id: { in: skippedAccounts.map(row => row.id) } },
+      select: { id: true, publicKey: true },
+    });
+    const publicKeysById = new Map(existing.map(row => [row.id, row.publicKey]));
+    // Keyless IDs cannot prove the two databases refer to the same Account.
+    if (skippedAccounts.some(row => !row.publicKey || publicKeysById.get(row.id) !== row.publicKey)) {
+      throw authConflict();
+    }
+  }
+  const authModels = access.kind === 'legacy-prisma6'
+    ? [['accountIdentity', 'profile']]
+    : [
+      ['accountIdentity', 'profile'],
+      ['accountEmail'],
+      ['accountPasswordCredential'],
+      ['accountSignIn', 'refreshCredentialHistory'],
+    ];
+  for (const [model, optionalJson] of authModels) {
+    const rows = await sourceDb[model].findMany();
+    if (!rows.length) continue;
+    // A forced merge cannot add credentials to an existing Account or resurrect a revoked sign-in.
+    if (rows.some(row => !insertedAccountIds.has(row.accountId))) throw authConflict();
+    try {
+      // Prisma reads SQL NULL as null but writes null JSON inputs as JSON null.
+      const data = optionalJson ? rows.map(row => {
+        const { [optionalJson]: value, ...rest } = row;
+        return value === null ? rest : { ...rest, [optionalJson]: value };
+      }) : rows;
+      await targetDb[model].createMany({ data });
+    } catch (error) {
+      if (error?.code === 'P2002') throw authConflict();
+      throw error;
+    }
+  }
   const machines = await copyAll('machine');
   if (sessionRows.length) {
     // PostgreSQL derives needsAttention. The optional provenance FKs default to NULL
@@ -287,7 +336,7 @@ async function copyLightToServer(sourceDb, targetDb, { force, access, recovery, 
     if (messages % (batchSize * 20) === 0) process.stderr.write(`[migrate] staged ${messages} messages...\n`);
   }
   await copyAll('sessionPendingMessage');
-  return { accounts, sessions: sessionRows.length, messages, machines, accessKeys };
+  return { accounts: accountRows.length, sessions: sessionRows.length, messages, machines, accessKeys };
 }
 
 const TASKS = {
