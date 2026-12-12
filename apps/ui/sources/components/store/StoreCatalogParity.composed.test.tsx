@@ -358,7 +358,7 @@ it('keeps bundled Workflow updates on the root instead of replacing an opened me
     expect(saved.definition).toEqual(member.definition);
 });
 
-it('shows only the selected asset pack version and navigates its gallery on the shared listing', async () => {
+it('shows every picture of only the selected asset pack version on the shared listing', async () => {
     const reads: string[] = [];
     const { answer, serve, sourceId } = await setup('asset-gallery', 'asset');
     serve(async path => {
@@ -382,9 +382,10 @@ it('shows only the selected asset pack version and navigates its gallery on the 
     const reference = { type: 'registryItem', kind: 'asset', sourceId, itemId, version: '2' } as const;
     const screen = await renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
 
-    await waitForHomeGovernance(() => expect(screen.findByTestId('store.asset.gallery.picture')?.props.accessibilityLabel).toBe('Wave'));
-    await act(async () => { screen.pressByTestId('store.asset.gallery.next'); });
-    expect(screen.findByTestId('store.asset.gallery.picture')?.props.accessibilityLabel).toBe('Hello again');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.asset.gallery')).not.toBeNull());
+    const named = (label: string) => screen.findAll(node => node.props.testID === 'store.asset.gallery.picture'
+        && node.props.accessibilityLabel === label).length > 0;
+    expect(['Wave', 'Hello again', 'New wave'].map(named)).toEqual([true, true, false]);
     expect(reads).toEqual([
         '/v1/community-index/listings/hello/versions/2',
         '/v1/community-index/listings/hello/engagement',
@@ -708,6 +709,11 @@ it('opens a Community Workflow detail on its frozen copy with the byline and fac
     const { t } = await import('@/text');
     expect(text).toContain(t('capabilities.store.community.listing.uses', { count: 1200, shown: '1.2k' }));
     expect(text).toContain(t('capabilities.store.community.listing.followers', { count: 380, shown: '380' }));
+    // The listing closes on its facts, after what the copy holds, and names the source it came from.
+    const order = screen.findAll(node => ['store.payload.preview', 'store.workflow.facts'].includes(node.props.testID))
+        .map(node => node.props.testID);
+    expect(order.indexOf('store.workflow.facts')).toBeGreaterThan(order.lastIndexOf('store.payload.preview'));
+    expect(text).toContain(t('settingsPlugins.surfaces.listingSource'));
 });
 
 it.each([true, false])('R6 Add reaches the existing install Action and preserves permission consent (%s)', async accepted => {

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { MarketplaceCatalogReferenceV1 } from '@happier-dev/protocol/marketplace';
 import type { Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
@@ -55,8 +56,10 @@ export const STORE_KIND_GLYPHS: Readonly<Record<StoreMarkKind | 'bot', IconName>
     projectSetup: 'folder-plus',
   };
 
-/** A glyph stands at 20 in a mark column (S10 §5.2), smaller only where the column is. */
+/** A glyph stands at 20 in a mark column (S10 §5.2), smaller only where the column is; a page header draws its own size. */
 const GLYPH_PX = 20;
+const glyphSize = (size: number) =>
+  size >= HAPPIER_PAGE_METRICS.pageHeaderMarkSlotPx ? HAPPIER_PAGE_METRICS.pageHeaderMarkGlyphPx : Math.min(size, GLYPH_PX);
 
 /**
  * What every Store surface knows about an item's identity without a per-item read. A surface passes the facts it
@@ -170,11 +173,11 @@ export function StoreItemMark(
   if (art || facts.kind === 'plugin' || (facts.kind === 'app' && facts.listing === true))
     return <HappierBrandMark brand={art ?? { displayName: facts.title }} pixelSize={size} externallyLabelled />;
   if (facts.kind === 'skill')
-    return <SkillKindGlyph size={Math.min(size, GLYPH_PX)} />;
+    return <SkillKindGlyph size={glyphSize(size)} />;
   return (
     <Icon
       name={facts.iconToken ? resolvePluginUiIconName(facts.iconToken) : STORE_KIND_GLYPHS[facts.kind]}
-      size={Math.min(size, GLYPH_PX)}
+      size={glyphSize(size)}
       color={theme.colors.text.secondary}
     />
   );

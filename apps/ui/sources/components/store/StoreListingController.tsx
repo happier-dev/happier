@@ -13,6 +13,10 @@ import { useRegistrySourceDescriptor } from '@/registries/useRegistrySourceRevis
 import { PluginListingFacts } from '@/components/settings/plugins/listing/PluginListingFacts';
 import { admitRegistrySummaryMark } from '@/registries/registryBrandMark';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+import { Text } from '@/components/ui/text/Text';
+import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { t } from '@/text';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useStoreBrowserProfileScope, useStoreMachineScope } from '@/components/settings/plugins/model/useStoreMachineScope';
@@ -27,7 +31,8 @@ import { StorePluginListing, type StorePluginListingState } from './StorePluginL
 import { resolveStoreContributionRoute } from './catalog/useStoreOpenReference';
 import { StoreStarterListing, type StoreStarterListingState } from './StoreStarterListing';
 import { StorePayloadPreview } from './catalog/StorePayloadPreviewView';
-import { isStoreArtifactPayload } from './catalog/storePayloadPreview';
+import { isStoreArtifactPayload, isStoreExactDocumentPayload } from './catalog/storePayloadPreview';
+import { StoreListingFacts, type StoreListingFactRow } from './StoreListingFacts';
 import { showStoreReportSheet } from './community/showStoreReportSheet';
 import { useCommunityReportTarget } from './community/useCommunityReportScope';
 import { StoreItemMark } from './catalog/StoreItemMark';
@@ -58,9 +63,24 @@ function isAdoptableStoreArtifact(payload: RegistryItemV1['payload']) {
 }
 
 /** A Community listing's byline and the index's factual adoption counts, as header facts (the cards' own words). */
-function storeListingFacts(summary: RegistryItemV1['summary'], kindWord: string): string[] {
+function storeListingFacts(summary: RegistryItemV1['summary']): string[] {
     const { creator, counts } = storeCommunityFacts(summary);
-    return [...creator, kindWord, ...counts];
+    return [...creator, ...counts];
+}
+
+/** What the listing states below its content: its version and date, terms, where it comes from and its source. */
+function storeListingFactRows(item: RegistryItemV1, sourceTitle: string | undefined): StoreListingFactRow[] {
+    const { summary, payload } = item;
+    const version = 'version' in payload && payload.version ? String(payload.version) : summary.version;
+    const { repository, website } = summary.links ?? {};
+    return [
+        ...(version ? [{ key: 'version', label: t('common.version'), value: version }] : []),
+        ...(summary.updatedAt ? [{ key: 'published', label: t('settingsPets.store.published'), value: formatCalendarDate(summary.updatedAt) }] : []),
+        ...(summary.license?.trim() ? [{ key: 'licence', label: t('settingsPets.store.licence'), value: summary.license.trim() }] : []),
+        ...(sourceTitle ? [{ key: 'source', label: t('settingsPlugins.surfaces.listingSource'), value: sourceTitle }] : []),
+        ...(repository ? [{ key: 'repository', label: t('settingsPlugins.catalog.repository'), value: repository, url: repository }] : []),
+        ...(website ? [{ key: 'website', label: t('settingsPlugins.catalog.homepage'), value: website, url: website }] : []),
+    ];
 }
 
 type StoreListingEngagementMutation =
@@ -191,6 +211,11 @@ export type StoreListingState =
     | Readonly<{ kind: 'continuation'; href: string }>
     | Readonly<{ kind: 'unavailable' }>;
 
+const styles = StyleSheet.create(theme => ({
+    consequence: { color: theme.colors.text.secondary },
+    content: { marginTop: theme.space.s24 },
+}));
+
 function StoreArtifactListing({ kind, reference, children }: Readonly<{
     kind: 'designTemplate' | 'designSystem' | 'asset' | 'workflow' | Wave2CommunityArtifactKindV1;
     reference: Extract<MarketplaceCatalogReferenceV1, { type: 'registryItem' }>;
@@ -201,6 +226,7 @@ function StoreArtifactListing({ kind, reference, children }: Readonly<{
     const reportTarget = useCommunityReportTarget(reference.sourceId);
     const reportScope = reportTarget?.kind === 'governed' ? reportTarget.scope : null;
     const recipient = useActiveServerAccountScope();
+    const sourceTitle = useRegistrySourceDescriptor(reference.sourceId)?.title;
     const engagementMenu = useStoreListingEngagementMenu(reportScope, read.item?.summary);
     const config = React.useMemo<CapabilityListingConfig<RegistryItemV1>>(() => ({
         testID: `store.${kind}`,
@@ -208,18 +234,22 @@ function StoreArtifactListing({ kind, reference, children }: Readonly<{
         renderDetail: item => <>
             <CapabilityDetailHeader title={item.summary.title} purpose={item.summary.description}
                 mark={<StoreItemMark facts={{ kind, title: item.summary.title }} size={40} />}
-                facts={{ extra: storeListingFacts(item.summary, storeKindWord(kind)) }} testID={`store.${kind}.header`}
+                facts={{ extra: storeListingFacts(item.summary) }} testID={`store.${kind}.header`}
                 {...(engagementMenu.length > 0 || reportTarget ? { menuItems: [
                     ...engagementMenu,
                     ...(reportTarget ? [{ id: 'report', title: t('capabilities.store.community.report.entry'),
                         icon: 'flag' as const, testID: 'store.listing.report', onSelect: () => showStoreReportSheet({
                             target: reportTarget, slug: item.summary.itemId, name: item.summary.title }) }] : []),
                 ] } : {})} />
-            {item.payload.kind === 'asset' || isStoreArtifactPayload(item.payload)
-                ? <StorePayloadPreview payload={item.payload} title={item.summary.title} /> : null}
             {recipient && isAdoptableStoreArtifact(item.payload) ? <CapabilityAddDetailAction /> : null}
+            {item.payload.kind === 'asset' || isStoreArtifactPayload(item.payload) || isStoreExactDocumentPayload(item.payload)
+                ? <View style={styles.content}><StorePayloadPreview payload={item.payload} title={item.summary.title}
+                    exact={isStoreExactDocumentPayload(item.payload)} /></View> : null}
+            <StoreListingFacts facts={storeListingFactRows(item, sourceTitle)} testID={`store.${kind}.facts`} />
         </>,
         ...(recipient ? { detailFooter: (item: RegistryItemV1) => ({
+            provenance: <Text variant="meta" style={styles.consequence}>{t(item.payload.kind === 'asset'
+                ? 'capabilities.store.community.listing.useAddsPack' : 'capabilities.store.community.listing.useCopies')}</Text>,
             primary: { label: t('common.use'), onPress: async () => {
                 const { payload } = item;
                 if (!isAdoptableStoreArtifact(payload)) return null;
@@ -241,7 +271,7 @@ function StoreArtifactListing({ kind, reference, children }: Readonly<{
                 return { itemId, then: 'stay' as const };
             } },
         }) } : {}),
-    }), [engagementMenu, kind, recipient, reportScope, reportTarget]);
+    }), [engagementMenu, kind, recipient, reportScope, reportTarget, sourceTitle]);
     return children({ config, item: read.item, resolving: read.loading, error: read.error, status: read.status, refresh: read.refresh });
 }
 

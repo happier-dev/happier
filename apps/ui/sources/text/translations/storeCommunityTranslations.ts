@@ -141,6 +141,9 @@ export type StoreCommunityTranslation = Readonly<{
     verified: string;
     previewUnavailable: string;
     exactContent: string;
+    /** What Use does, beside it: a private copy, or a pack in the picker. */
+    useCopies: string;
+    useAddsPack: string;
   }>;
 }>;
 
@@ -297,6 +300,8 @@ const en: StoreCommunityTranslation = {
     followers: ({ count, shown }) => (count === 1 ? `${shown} follower` : `${shown} followers`),
     previewUnavailable: 'A visual preview isn’t available here.',
     exactContent: 'Exact public content',
+    useCopies: 'Saves your own copy. The listing doesn’t change.',
+    useAddsPack: 'Adds the pack to your emoji and sticker picker.',
   },
 };
 
@@ -452,6 +457,8 @@ const ca: StoreCommunityTranslation = {
     followers: ({ count, shown }) => (count === 1 ? `${shown} seguidor` : `${shown} seguidors`),
     previewUnavailable: 'Aquí no hi ha vista prèvia visual.',
     exactContent: 'Contingut públic exacte',
+    useCopies: 'Desa la teva pròpia còpia. La publicació no canvia.',
+    useAddsPack: 'Afegeix el paquet al teu selector d’emojis i adhesius.',
   },
 };
 
@@ -607,6 +614,8 @@ const de: StoreCommunityTranslation = {
     followers: ({ count, shown }) => (count === 1 ? `${shown} Follower` : `${shown} Follower`),
     previewUnavailable: 'Hier ist keine visuelle Vorschau verfügbar.',
     exactContent: 'Genauer öffentlicher Inhalt',
+    useCopies: 'Speichert deine eigene Kopie. Der Eintrag ändert sich nicht.',
+    useAddsPack: 'Fügt das Paket deiner Emoji- und Sticker-Auswahl hinzu.',
   },
 };
 
@@ -762,6 +771,8 @@ const es: StoreCommunityTranslation = {
     followers: ({ count, shown }) => (count === 1 ? `${shown} seguidor` : `${shown} seguidores`),
     previewUnavailable: 'Aquí no hay vista previa visual.',
     exactContent: 'Contenido público exacto',
+    useCopies: 'Guarda tu propia copia. La publicación no cambia.',
+    useAddsPack: 'Añade el paquete a tu selector de emojis y stickers.',
   },
 };
 
@@ -917,6 +928,8 @@ const fr: StoreCommunityTranslation = {
     followers: ({ count, shown }) => (count === 1 ? `${shown} abonné` : `${shown} abonnés`),
     previewUnavailable: 'Aucun aperçu visuel ici.',
     exactContent: 'Contenu public exact',
+    useCopies: 'Enregistre votre propre copie. La fiche ne change pas.',
+    useAddsPack: 'Ajoute le pack à votre sélecteur d’emojis et d’autocollants.',
   },
 };
 
@@ -1072,6 +1085,8 @@ const it: StoreCommunityTranslation = {
     followers: ({ count, shown }) => (count === 1 ? `${shown} follower` : `${shown} follower`),
     previewUnavailable: 'Qui non è disponibile un’anteprima visiva.',
     exactContent: 'Contenuto pubblico esatto',
+    useCopies: 'Salva una tua copia. La pagina pubblicata non cambia.',
+    useAddsPack: 'Aggiunge il pacchetto al tuo selettore di emoji e adesivi.',
   },
 };
 
@@ -1227,6 +1242,8 @@ const ja: StoreCommunityTranslation = {
     followers: ({ shown }) => `${shown}人のフォロワー`,
     previewUnavailable: 'ここではビジュアルプレビューを表示できません。',
     exactContent: '公開される内容そのもの',
+    useCopies: '自分用のコピーを保存します。掲載内容は変わりません。',
+    useAddsPack: '絵文字とステッカーのピッカーにパックを追加します。',
   },
 };
 
@@ -1410,6 +1427,8 @@ const pl: StoreCommunityTranslation = {
     },
     previewUnavailable: 'Podgląd wizualny nie jest tu dostępny.',
     exactContent: 'Dokładna treść publiczna',
+    useCopies: 'Zapisuje twoją własną kopię. Opublikowany wpis się nie zmienia.',
+    useAddsPack: 'Dodaje pakiet do twojego wyboru emoji i naklejek.',
   },
 };
 
@@ -1565,6 +1584,8 @@ const pt: StoreCommunityTranslation = {
     followers: ({ count, shown }) => (count === 1 ? `${shown} seguidor` : `${shown} seguidores`),
     previewUnavailable: 'Não há pré-visualização visual aqui.',
     exactContent: 'Conteúdo público exato',
+    useCopies: 'Salva a sua própria cópia. A publicação não muda.',
+    useAddsPack: 'Adiciona o pacote ao seu seletor de emojis e figurinhas.',
   },
 };
 
@@ -1744,6 +1765,8 @@ const ru: StoreCommunityTranslation = {
     },
     previewUnavailable: 'Визуальный предпросмотр здесь недоступен.',
     exactContent: 'Точное публичное содержимое',
+    useCopies: 'Сохраняет вашу собственную копию. Публикация не меняется.',
+    useAddsPack: 'Добавляет набор в вашу панель эмодзи и стикеров.',
   },
 };
 
@@ -1889,6 +1912,8 @@ const zhHans: StoreCommunityTranslation = {
     followers: ({ shown }) => `${shown}位关注者`,
     previewUnavailable: '此处无法显示可视预览。',
     exactContent: '确切的公开内容',
+    useCopies: '保存一份属于你的副本，原发布内容不变。',
+    useAddsPack: '将此包添加到你的表情与贴纸选择器。',
   },
 };
 
@@ -2034,6 +2059,8 @@ const zhHant: StoreCommunityTranslation = {
     followers: ({ shown }) => `${shown}位追蹤者`,
     previewUnavailable: '此處無法顯示視覺預覽。',
     exactContent: '確切的公開內容',
+    useCopies: '儲存一份屬於你的副本，原發佈內容不變。',
+    useAddsPack: '將此套件加入你的表情與貼圖選擇器。',
   },
 };
 
