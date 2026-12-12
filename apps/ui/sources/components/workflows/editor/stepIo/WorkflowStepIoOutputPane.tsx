@@ -7,6 +7,7 @@ import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/w
 import { resolveWorkflowDecisionModeResultContractV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { findWorkflowBlock, setWorkflowFinalOutput } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 
+import { IconButton } from '@/components/ui/buttons/IconButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -14,6 +15,7 @@ import { StatusPill } from '@/components/ui/status/StatusPill';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowRunInvocationHistoryRead } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
@@ -26,7 +28,7 @@ import { t } from '@/text';
 import { WorkflowAgentDetail } from '../../presentation/WorkflowAgentDetail';
 import { describeKnownWorkflowRunFailure, formatWorkflowProblemMessage } from '../../presentation/workflowProblemPresentation';
 import { formatWorkflowUsageLabel } from '../../presentation/workflowUsagePresentation';
-import { WorkflowReviewValue } from '../../run/WorkflowReviewCard';
+import { serializeWorkflowReviewValue, WorkflowReviewValue } from '../../run/WorkflowReviewCard';
 import { useWorkflowRunStepOutput } from '../useWorkflowTestRunPresentation';
 import {
   type WorkflowEditorDraftStore,
@@ -142,6 +144,7 @@ export function WorkflowStepIoOutputPane(
   }>,
 ): React.ReactElement {
   const { testIDPrefix } = props;
+  const writeClipboard = useClipboardWrite();
   const draft = useWorkflowEditorSelector(props.draftStore, readDraft);
   const block = findWorkflowBlock(draft, props.blockId);
   const run = useWorkflowRunStepOutput({
@@ -233,10 +236,23 @@ export function WorkflowStepIoOutputPane(
       </View>
       <ItemGroup
         title={t('workflows.run.stepIo.lastRun')}
-        {...(props.pinScope === null
-          ? {}
-          : {
-              action: (
+        {...(props.pinScope !== null || shownValue !== undefined || shownText !== undefined ? {
+          action: (
+            <View style={styles.lastRunActions}>
+              {shownValue !== undefined || shownText !== undefined ? (
+                <IconButton
+                  testID={`${testIDPrefix}-output-copy`}
+                  variant="plain"
+                  iconName="copy"
+                  accessibilityLabel={t('common.copy')}
+                  tooltip={t('common.copy')}
+                  onPress={() => {
+                    const text = shownValue === undefined ? shownText : serializeWorkflowReviewValue(shownValue, undefined);
+                    if (text !== undefined) void writeClipboard(text);
+                  }}
+                />
+              ) : null}
+              {props.pinScope !== null ? (
                 <WorkflowOutputPinControl
                   scope={props.pinScope.scope}
                   workflowId={props.pinScope.workflowId}
@@ -246,8 +262,10 @@ export function WorkflowStepIoOutputPane(
                   output={run.state === 'ready' ? run.output : undefined}
                   testIDPrefix={`${testIDPrefix}-output`}
                 />
-              ),
-            })}
+              ) : null}
+            </View>
+          ),
+        } : {})}
       >
         {props.runSelectors ? <View style={styles.inset}>{props.runSelectors}</View> : null}
         {metricParts.length > 0 ? (
@@ -339,6 +357,7 @@ export function WorkflowStepIoOutputPane(
 const styles = StyleSheet.create((theme) => ({
   root: { gap: theme.space.s12, paddingBottom: theme.space.s16 },
   inset: { paddingHorizontal: theme.space.s16 },
+  lastRunActions: { flexDirection: 'row', alignItems: 'center' },
   metricsRow: { paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s4 },
   failureCard: {
     marginHorizontal: theme.space.s16,

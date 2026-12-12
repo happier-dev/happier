@@ -151,6 +151,31 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
     expect(screen.getTextContent()).toContain('array');
   });
 
+  it('copies the exact value shown for the selected run occurrence', async () => {
+    const value = { checklist: ['linted', 'tested'] };
+    mockFactRef.current = {
+      id: 'inv-2', contentRevision: 1, status: 'succeeded',
+      opened: { index: { contentRevision: 1 }, progress: { result: value } },
+    };
+    const writeText = vi.fn(async (_value: string) => {});
+    vi.stubGlobal('navigator', { ...globalThis.navigator, clipboard: { writeText } });
+    try {
+      const screen = await renderScreen(
+        <WorkflowStepIoOutputPane
+          draftStore={createWorkflowEditorReadable({ name: 'Test', ...sampleDefinition })}
+          blockId="analyze" onChange={vi.fn()} editable={false}
+          runId="run-1" runDefinition={sampleDefinition} runHistory={emptyHistory} runLifetime={null}
+          invocationId="inv-2" occurrencePath={{ blockId: 'analyze', scope: [] }}
+          pinScope={null} pins={[]} testIDPrefix="test"
+        />,
+      );
+      await screen.pressByTestIdAsync('test-output-copy');
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(JSON.stringify(value, null, 2));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('preserves and displays typed failure diagnostics (code, message) alongside metrics on a failed invocation', async () => {
     mockFactRef.current = {
       id: 'inv-fail',
