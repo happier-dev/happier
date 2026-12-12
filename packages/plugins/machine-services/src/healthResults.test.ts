@@ -2,12 +2,42 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
 import type { AccountKvService } from '@happier-dev/plugin-sdk/storage';
 import { plugin } from './manifest.js';
-import { retainHealthResult, readHealthResultProjections } from './healthResultProjection.js';
+import { healthResultCheckpointKey, retainHealthResult, readHealthResultProjections } from './healthResultProjection.js';
 import { activate as activateAccount } from './accountRuntime.js';
 import { HEALTH_RESULTS_ACTION_ID } from './actionIds.js';
 import { createHealthCheckSourceAdapter } from './healthObserver.js';
 
 afterEach(() => vi.useRealTimers());
+
+it('opens only the requested saved observations in one Account snapshot', async () => {
+    const sourceInstanceId = 'health:target';
+    const key = healthResultCheckpointKey(sourceInstanceId);
+    const unused = async (): Promise<never> => { throw new Error('Unexpected non-snapshot storage access'); };
+    const evidence = { v: 1 as const, items: [{ source: { kind: 'alert' as const, label: 'TCP' },
+        author: { kind: 'process' as const }, text: 'Retained observation' }] };
+    const row = { version: 1, value: { current: { v: 1, members: [], checks: [{ checkId: 'tcp',
+        result: { status: 'up', observedAt: Date.now(), evidence } }] } } };
+    const reads: string[] = [];
+    const kv: AccountKvService = { get: unused, list: unused, set: unused, delete: unused,
+        async transaction(operation) {
+            return operation({ ...kv, async get(selected) {
+                reads.push(selected);
+                return selected === key ? row : null;
+            } });
+        },
+    };
+    const services = { storage: { account: { kv, collection() { throw new Error('Unexpected Collection read'); } },
+        get ephemeral() { throw new Error('Unexpected ephemeral read'); },
+        get daemonSession() { throw new Error('Unexpected daemon storage'); },
+        get daemon() { throw new Error('Unexpected daemon database'); } } } satisfies PluginTestServicesFixture;
+    const kit = await createPluginTestkit({ manifest: plugin.manifest,
+        module: { activate: plugin.activate, activateAccount }, services });
+    try {
+        expect(await kit.invokeAction(HEALTH_RESULTS_ACTION_ID, { sourceInstanceIds: [sourceInstanceId, sourceInstanceId] }, { surface: 'plugin' }))
+            .toMatchObject({ items: [{ key, projection: { checks: [{ checkId: 'tcp', result: { status: 'up' } }] } }] });
+        expect(reads).toEqual([key]);
+    } finally { await kit.dispose(); }
+});
 
 it('reads retained health history through the public Account Action without probing, preserving native continuation', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });

@@ -16,6 +16,7 @@ export type ProjectReadinessActionInputById = {
             expectedRevision: number;
             backups?: ActionDtoShape_1a1fcb92ce431a6b;
         }[];
+        observeHealthChecks?: true | undefined;
     };
 };
 export type ProjectReadinessActionResultById = {

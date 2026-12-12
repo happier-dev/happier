@@ -4735,6 +4735,16 @@ required grants for the exact Environment and installations, never values. Backu
 comes only from the backup owner's exact scoped operation records: the last successful
 backup and last verification result, with their recorded completion times. Failed
 verification retains only its safe code and step on the existing operation result.
+
+The Check-first deployment starter sets `observeHealthChecks: true` on the same
+read. Its health verdict uses the observer's retained results for the current
+saved trigger revision. A failed or degraded check needs attention. A missing
+result is unavailable even when the check is configured. This read opens only
+the selected Account checkpoints and starts no probe. Use a controller that
+understands `observeHealthChecks` when running the updated starter. Existing
+saved Workflows keep their authored blocks. Review and save the updated starter
+before re-enabling a deployment health schedule that uses the older check.
+
 When the caller selects only an Environment, its current runtime link supplies the
 backup target through the shared data-target selector; an explicit target remains explicit.
 Reading readiness or the daily digest never opens restic or acquires repository secrets.

@@ -11,10 +11,13 @@ import { input, literal, result } from './definitionParts.js';
 export const projectReadinessScopeInput = { name: 'readinessScope', valueType: 'json', required: true } as const;
 export const backupAutomationIdsInput = { name: 'backupAutomationIds', valueType: 'json', required: true } as const;
 
-export function readProjectReadinessBlock() {
+export function readProjectReadinessBlock(observeHealthChecks = false) {
   return { kind: 'action', id: 'readiness', name: 'Read Project readiness',
-    actionId: PROJECT_READINESS_ACTION_IDS_V1[0], input: Object.fromEntries(Object.keys(ProjectReadinessReadInputV1Schema.shape)
-      .map(name => [name, input(projectReadinessScopeInput.name, [name])])) } as const;
+    actionId: PROJECT_READINESS_ACTION_IDS_V1[0], input: {
+      ...Object.fromEntries(Object.keys(ProjectReadinessReadInputV1Schema.shape).filter(name => name !== 'observeHealthChecks')
+        .map(name => [name, input(projectReadinessScopeInput.name, [name])])),
+      ...(observeHealthChecks ? { observeHealthChecks: literal(true) } : {}),
+    } } as const;
 }
 
 export function readSelectedBackupSchedulesBlock(): Extract<WorkflowDefinitionV1['blocks'][number], { kind: 'loop' }> {

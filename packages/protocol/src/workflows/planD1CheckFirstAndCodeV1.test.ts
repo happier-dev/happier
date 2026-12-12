@@ -39,6 +39,7 @@ import {
   AutomationPluginEventDefinitionTriggerSchema,
 } from '../automations/automationTriggerDefinition.js';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from './builtins/examples.js';
+import { PROJECT_READINESS_HEALTH_CHECKS_OBSERVED_REASON_V1 } from '../projects/readinessV1.js';
 import { WorkflowDefinitionCreateRequestV1Schema } from './actionsV1.js';
 import { AutomationEventTriggerDefinitionStoredPayloadV1Schema } from '../automations/automationEventV1.js';
 
@@ -474,7 +475,8 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
     ) => (input: unknown, steps: Record<string, unknown>, trigger: unknown) => Promise<Record<string, unknown>>;
     const run = new AsyncFunction('input', 'steps', 'trigger', '"use strict";\n' + decision.code);
     const project = { serverId: 'home', projectId: 'project' };
-    const healthy = { kind: 'health', owner: 'healthChecks', environmentId: 'env', status: 'ready', reason: 'healthy' };
+    const healthy = { kind: 'health', owner: 'healthChecks', environmentId: 'env', status: 'ready',
+      reason: PROJECT_READINESS_HEALTH_CHECKS_OBSERVED_REASON_V1 };
     const unhealthy = { ...healthy, status: 'actionNeeded', reason: 'probe_failed' };
     const backup = { kind: 'backups', owner: 'deploymentBackups', environmentId: 'env', status: 'actionNeeded', reason: 'no_verified_backup_yet' };
     const healthyRun = await run([{ ...project, status: 'ready', facts: [healthy] }, []], {}, null);
@@ -485,6 +487,9 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
     expect(unverifiedRun).toMatchObject({ outcome: 'continue', findings: JSON.stringify([backup]) });
     expect(new Set([healthyRun.fingerprint, unhealthyRun.fingerprint, unverifiedRun.fingerprint]).size).toBe(3);
     await expect(run([], {}, { health: { status: 'healthy' } })).rejects.toThrow(/required/i);
+    await expect(run([{ ...project, status: 'ready', facts: [{ ...healthy, reason: 'health_checks_configured',
+      healthCoverage: { sourceRevision: 'current', observerMachineId: 'controller', checkCount: 1, domains: [] },
+    }] }, []], {}, null)).rejects.toThrow(/unavailable/i);
     await expect(run([{ ...project, status: 'unavailable', facts: [{ ...healthy, status: 'unavailable' }] }, []], {}, null))
       .rejects.toThrow(/unavailable/i);
   });
@@ -510,7 +515,8 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
       ...args: string[]
     ) => (input: unknown, steps: Record<string, unknown>, trigger: unknown) => Promise<Record<string, unknown>>;
     const run = new AsyncFunction('input', 'steps', 'trigger', '"use strict";\n' + decision.code);
-    const healthy = { facts: [{ kind: 'health', status: 'ready' }, { kind: 'backups', status: 'ready' }] };
+    const healthy = { facts: [{ kind: 'health', status: 'ready', reason: PROJECT_READINESS_HEALTH_CHECKS_OBSERVED_REASON_V1 },
+      { kind: 'backups', status: 'ready' }] };
     const occurrence = { triggerId: 'schedule', dueAt: 1_800_000_000_000, lastRunAt: null };
     const scheduleResult = (missedSchedules: unknown[]) => [{ index: 0, status: 'completed', results: {
       [read.id]: { sets: [{ automationId: 'backup', health: 'available', missedSchedules }] },

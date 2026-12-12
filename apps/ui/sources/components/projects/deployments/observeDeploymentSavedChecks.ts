@@ -1,7 +1,7 @@
 import type { DeploymentSavedCheckObservationV1 } from '@happier-dev/deployments';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
-import { workflowTriggerHealthSourceRevisionV1, type WorkflowTriggerHealthSourceV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { isWorkflowTriggerHealthSourceMemberV1, type WorkflowTriggerHealthSourceV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { healthResultCheckpointKey, readHealthResultProjectionsForSources } from '@happier-dev/plugins-machine-services/health-results';
 import { createActivePluginAccountKvClient } from '@/sync/api/plugins/data/activePluginAccountKvClient';
 import { registerActivePluginCollectionChangeWatch } from '@/sync/api/plugins/data/pluginCollectionChangeWatch';
@@ -29,9 +29,7 @@ const EMPTY = Object.freeze([]);
 const owners = new WeakMap<ServerAccountScopeLifetime, ReturnType<typeof createOwner>>();
 
 export function observedSavedCheckStatus(result: StatusProjection | undefined, source: Source, checkId: string) {
-    if (!result || !source.enabled || !result.members.some(member =>
-        member.automationId === source.automationId && member.triggerId === source.triggerId
-        && workflowTriggerHealthSourceRevisionV1(member.automationId, member.triggerId, member.triggerRevision) === source.revision)) return null;
+    if (!result?.members.some(member => isWorkflowTriggerHealthSourceMemberV1(source, member))) return null;
     return result.checks.find(check => check.checkId === checkId)?.status ?? null;
 }
 

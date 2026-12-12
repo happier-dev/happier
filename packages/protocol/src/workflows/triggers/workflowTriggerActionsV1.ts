@@ -592,6 +592,13 @@ export type WorkflowTriggerHealthSourceV1 = z.infer<typeof WorkflowTriggerHealth
 export function workflowTriggerHealthSourceRevisionV1(automationId: string, triggerId: string, revision: number): string {
   return `${automationId}:${triggerId}:${revision}`;
 }
+export function isWorkflowTriggerHealthSourceMemberV1(
+  source: Pick<WorkflowTriggerHealthSourceV1, 'automationId' | 'triggerId' | 'revision' | 'enabled'>,
+  member: Readonly<{ automationId: string; triggerId: string; triggerRevision: number }>,
+): boolean {
+  return source.enabled && member.automationId === source.automationId && member.triggerId === source.triggerId
+    && workflowTriggerHealthSourceRevisionV1(member.automationId, member.triggerId, member.triggerRevision) === source.revision;
+}
 export const WorkflowTriggerListResultV1Schema: z.ZodMiniObject<{
     lifetimeSession: z.ZodMiniOptional<ReturnType<typeof z.pick<typeof WorkflowTriggerLifetimeSessionV1Schema, { sessionId: true }>>>;
     pullRequestLinks: z.ZodMiniOptional<typeof SessionTriggerPullRequestLinksV1Schema>;

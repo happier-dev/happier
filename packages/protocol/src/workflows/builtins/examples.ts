@@ -12,6 +12,7 @@ import type { PluginUiOpenAutomationEventRequestV1 } from '../../plugins/ui/host
 import { createDeploymentMoveWorkflowV1, createDeploymentDataMoveWorkflowV1 } from './deploymentMoveV1.js';
 import { createBackupVerifyWorkflowV1, createDailyHealthDigestWorkflowV1, createNightlyBackupsWorkflowV1, createRestoreDrillWorkflowV1,
   backupAutomationIdsInput, projectReadinessScopeInput, readProjectReadinessBlock, readSelectedBackupSchedulesBlock } from './backupExamples.js';
+import { PROJECT_READINESS_HEALTH_CHECKS_OBSERVED_REASON_V1 } from '../../projects/readinessV1.js';
 import { createPullRequestReviewWorkflowV1, REVIEW_PULL_REQUEST_WORKFLOW_V1 } from './pullRequestReview.js';
 import { REPOSITORY_REVIEW_WORKFLOW_V1 } from './repositoryReview.js';
 import { FIX_AN_INCIDENT_EXAMPLE_V1, LABELLED_TASK_EVENT_SEED_V1, WORK_A_LABELLED_QUEUE_EXAMPLE_V1 } from './taskWorkExamples.js';
@@ -483,7 +484,7 @@ const checkFirstSentryRegression = createCheckFirstStarterWorkflowV1({
   agentPrompt: 'Read-only first: analyze the supplied Sentry regression stack trace and recent commits, summarize user impact and root cause, and propose at most one minimal repair round in a draft PR. Never merge automatically.',
 });
 
-const deploymentReadiness = readProjectReadinessBlock();
+const deploymentReadiness = readProjectReadinessBlock(true);
 const deploymentBackupSchedules = readSelectedBackupSchedulesBlock();
 const deploymentHealthCheck = createCheckFirstStarterWorkflowV1({
   inputs: [projectReadinessScopeInput, backupAutomationIdsInput],
@@ -513,7 +514,9 @@ if (findings.length) {
   return { outcome: 'continue', fingerprint: JSON.stringify(keys),
     summary: 'Deployment health findings (' + findings.length + ')', findings: JSON.stringify(findings) };
 }
-if (schedulesUnavailable || !health.some(fact => fact.kind === 'health') || health.some(fact => fact.status === 'unavailable')) {
+const checks = health.filter(fact => fact.kind === 'health');
+if (schedulesUnavailable || !checks.length || health.some(fact => fact.status === 'unavailable') ||
+    checks.some(fact => fact.status !== 'ready' || fact.reason !== ${JSON.stringify(PROJECT_READINESS_HEALTH_CHECKS_OBSERVED_REASON_V1)})) {
   throw new Error('Deployment health and backup observations are unavailable');
 }
 return { outcome: 'no_work', fingerprint: 'deploy-healthy', summary: 'Deployment healthy', findings: '' };

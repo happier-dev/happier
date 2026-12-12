@@ -20,6 +20,7 @@ import { configuration } from '@/configuration';
 import { decodeBase64 } from '@/api/encryption';
 import type { TcpTunnelServiceExportBindingV1 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantScopesV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isHomeAdmittedPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { isSharedRequesterActionV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -35,7 +36,9 @@ import { createProjectReadinessActionForHost, projectReadinessEnvironmentFactFor
 import { readScmHostingProjectReadinessForHost } from '@/scm/hostingProviders/projectReadinessForHost';
 import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
 import { readSavedHealthCheckSourcesForHost } from './healthChecks/readSavedHealthCheckSource';
-import { readHealthCheckReadiness, resolveHealthAlertReadiness } from './healthChecks/readiness';
+import { readHealthCheckReadiness, resolveHealthAlertReadiness, type SavedHealthCheckObservation } from './healthChecks/readiness';
+import { HEALTH_RESULTS_ACTION_REF, healthResultCheckpointKey, healthResultProjectionPageSchema } from '@happier-dev/plugins-machine-services/health-results';
+import { isWorkflowTriggerHealthSourceMemberV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { CurrentDomainEdgeObservation } from './healthChecks/currentDomainEdgeObservation';
 import { readDeploymentHealthCurrentPlacementFailure } from './healthChecks/currentHealthPlacement';
 import { createCliNotificationCatalogForHost } from '@/session/actions/cliActionDeps/notifications';
@@ -1906,6 +1909,20 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                             createHealthCheckSourceInstanceIdV1({ kind: 'environment', environmentId: scope.environment.environmentId })), signal }, {
                             list: query => execute('workflow.trigger.list', query),
                         });
+                        const readObservations = async () => {
+                            const sourceInstanceIds = [...sources.values()].flatMap(source =>
+                                source.kind === 'available' && source.enabled && source.observer ? [source.sourceInstanceId] : []);
+                            try {
+                                const result = await execute(ACTION_INVOKE_ACTION_ID_V1, { action: HEALTH_RESULTS_ACTION_REF,
+                                    input: { sourceInstanceIds } });
+                                return { kind: 'available' as const,
+                                    rows: new Map(healthResultProjectionPageSchema.parse(result).items.map(row => [row.key, row])) };
+                            } catch (error) {
+                                signal.throwIfAborted();
+                                return { kind: 'unavailable' as const, reason: errorCode(error) };
+                            }
+                        };
+                        let observations: ReturnType<typeof readObservations> | undefined;
                         // This borrowed promise ends with this finite read; destination inspection remains provider-owned.
                         let channelsRead: ReturnType<typeof notificationCatalog.readChannels> | undefined;
                         return await Promise.all(environments.map(async ({ scope, environment: admitted }) => {
@@ -1949,16 +1966,29 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                                             cursor = page.nextCursor ?? undefined;
                                         } while (cursor);
                                         const link = detail.targetLinks.find(item => item.targetLink.id === detail.environment.runtimeTargetLinkId)?.targetLink;
-                                        if (!domains.length) return readHealthCheckReadiness({ source, observerMachineId, observerOnline, domains });
-                                        if (!link) return unavailable('health_target_unavailable');
-                                        const current = await readCurrentHealth({ serverId: scope.serverId, machineId: host.machineId,
-                                            environmentId: subject.environmentId, targetLinkId: link.id, domainIds: domains.map(domain => domain.id) },
-                                        currentContext, { environment: detail.environment, targetLinks: detail.targetLinks.map(item => item.targetLink),
-                                            domains,
-                                            current: lease?.registry.currentDomainEdgeObservation,
-                                            source: { sourceInstanceId, observerMachineId: source.observer.machineId, checks: source.source.checks } });
-                                        return readHealthCheckReadiness({ source, observerMachineId, observerOnline, domains,
-                                            ...(!current || 'errorCode' in current ? {} : { current }) });
+                                        if (domains.length && !link) return unavailable('health_target_unavailable');
+                                        const current = domains.length && link ? await readCurrentHealth({
+                                            serverId: scope.serverId, machineId: host.machineId, environmentId: subject.environmentId,
+                                            targetLinkId: link.id, domainIds: domains.map(domain => domain.id),
+                                        }, currentContext, {
+                                            environment: detail.environment, targetLinks: detail.targetLinks.map(item => item.targetLink),
+                                            domains, current: lease?.registry.currentDomainEdgeObservation,
+                                            source: { sourceInstanceId, observerMachineId: source.observer.machineId, checks: source.source.checks },
+                                        }) : undefined;
+                                        const coverage = { source, observerMachineId, observerOnline, domains,
+                                            ...(!current || 'errorCode' in current ? {} : { current }) };
+                                        if (!input.observeHealthChecks || observerOnline !== true || !source.source.checks.length) {
+                                            return readHealthCheckReadiness(coverage);
+                                        }
+                                        const observed = await (observations ??= readObservations());
+                                        if (observed.kind === 'unavailable') return readHealthCheckReadiness({ ...coverage, observation: observed });
+                                        const retained = observed.rows.get(healthResultCheckpointKey(sourceInstanceId));
+                                        const matches = retained && (!retained.source || isDeepStrictEqual(retained.source, { sourceInstanceId, subject }))
+                                            && retained.projection.members.some(member => isWorkflowTriggerHealthSourceMemberV1(source, member));
+                                        const observation: SavedHealthCheckObservation = matches
+                                            ? { kind: 'available', checks: retained.projection.checks.map(({ checkId, result }) => ({ checkId, status: result.status })) }
+                                            : { kind: 'unavailable', reason: 'health_check_observation_unavailable' };
+                                        return readHealthCheckReadiness({ ...coverage, observation });
                                     } catch (error) {
                                         if (currentContext.signal?.aborted) throw error;
                                         return unavailable(errorCode(error));

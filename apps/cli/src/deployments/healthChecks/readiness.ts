@@ -1,6 +1,8 @@
 import type { DeploymentDomainHeaderV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import type { DeploymentHealthCurrentResultV1, ProjectReadinessFactOutcomeV1 } from '@happier-dev/protocol';
 import type { SavedHealthCheckSourceRead } from './readSavedHealthCheckSource';
+import { PROJECT_READINESS_HEALTH_CHECKS_OBSERVED_REASON_V1 } from '@happier-dev/protocol/projects/readinessV1';
+import type { HealthCheckResultV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 
 type ReadinessSource = Exclude<SavedHealthCheckSourceRead, { kind: 'available' }>
   | Pick<Extract<SavedHealthCheckSourceRead, { kind: 'available' }>, 'kind' | 'revision' | 'enabled' | 'source'>;
@@ -11,7 +13,11 @@ export type HealthCheckReadinessInput = Readonly<{
   observerOnline: boolean | null;
   domains: readonly Pick<DeploymentDomainHeaderV1, 'id' | 'revision' | 'targetLinkId'>[];
   current?: DeploymentHealthCurrentResultV1;
+  observation?: SavedHealthCheckObservation;
 }>;
+
+export type SavedHealthCheckObservation = Readonly<{ kind: 'unavailable'; reason: string }>
+  | Readonly<{ kind: 'available'; checks: readonly Readonly<{ checkId: string; status: HealthCheckResultV1['status'] }>[] }>;
 
 /** The saved-check owner projects configured coverage; Project integrations only compose its outcome. */
 export function readHealthCheckReadiness(input: HealthCheckReadinessInput): ProjectReadinessFactOutcomeV1 {
@@ -41,7 +47,16 @@ export function readHealthCheckReadiness(input: HealthCheckReadinessInput): Proj
     return outcome('unavailable', 'health_domain_observation_unavailable');
   }
   if (domains.some(row => row.facts.needsYou)) return outcome('actionNeeded', 'health_domain_needs_attention');
-  return outcome('ready', 'health_checks_configured');
+  const { observation } = input;
+  if (!observation) return outcome('ready', 'health_checks_configured');
+  if (observation.kind === 'unavailable') return outcome('unavailable', observation.reason);
+  const statuses = new Map(observation.checks.map(({ checkId, status }) => [checkId, status]));
+  const observed = source.source.checks.map(({ checkId }) => statuses.get(checkId));
+  if (observed.some(status => status === 'down' || status === 'degraded')) {
+    return outcome('actionNeeded', 'health_check_failed');
+  }
+  if (observed.some(status => status !== 'up')) return outcome('unavailable', 'health_check_observation_unavailable');
+  return outcome('ready', PROJECT_READINESS_HEALTH_CHECKS_OBSERVED_REASON_V1);
 }
 
 export type HealthAlertDestinationAvailability =

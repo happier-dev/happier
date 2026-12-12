@@ -9,6 +9,7 @@ import { ScmHostingProjectReadinessSourceFactV1Schema } from '../plugins/contrib
 
 export const PROJECT_READINESS_FACT_KINDS_V1 = ['ci', 'health', 'backups', 'alerts', 'secrets', 'security'] as const;
 export type ProjectReadinessFactKindV1 = typeof PROJECT_READINESS_FACT_KINDS_V1[number];
+export const PROJECT_READINESS_HEALTH_CHECKS_OBSERVED_REASON_V1 = 'health_checks_observed';
 export const PROJECT_READINESS_FACT_OWNERS_V1 = {
   ci: 'forgeCI', health: 'healthChecks', backups: 'deploymentBackups', alerts: 'alertSources',
   secrets: 'environmentSecrets', security: 'forgeSecurity',

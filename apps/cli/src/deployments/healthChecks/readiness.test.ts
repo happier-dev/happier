@@ -15,6 +15,20 @@ describe('saved-check readiness owner', () => {
       .toMatchObject({ status: 'ready', reason: 'health_checks_configured',
         healthCoverage: { sourceRevision: 'source-revision', observerMachineId: 'observer', checkCount: 1 } });
   });
+  it('distinguishes a requested retained observation from configured coverage', () => {
+    const input = { source, observerMachineId: 'observer', observerOnline: true, domains: [] };
+    const observation = (status: 'up' | 'down' | 'unknown') => ({
+      kind: 'available' as const, checks: [{ checkId: 'http', status }],
+    });
+    expect(readHealthCheckReadiness({ ...input, observation: observation('up') }))
+      .toMatchObject({ status: 'ready', reason: 'health_checks_observed' });
+    expect(readHealthCheckReadiness({ ...input, observation: observation('down') }))
+      .toMatchObject({ status: 'actionNeeded', reason: 'health_check_failed' });
+    expect(readHealthCheckReadiness({ ...input, observation: observation('unknown') }))
+      .toMatchObject({ status: 'unavailable', reason: 'health_check_observation_unavailable' });
+    expect(readHealthCheckReadiness({ ...input, observation: { kind: 'available', checks: [] } }))
+      .toMatchObject({ status: 'unavailable', reason: 'health_check_observation_unavailable' });
+  });
   it('preserves unavailable saved-source admission', () => {
     expect(readHealthCheckReadiness({ source: { kind: 'unavailable', code: 'source_unavailable' },
       observerMachineId: 'observer', observerOnline: true, domains: [] }))
