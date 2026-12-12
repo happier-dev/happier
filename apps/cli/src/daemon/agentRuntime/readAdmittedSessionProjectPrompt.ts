@@ -1,5 +1,6 @@
-import type { AgentRuntimeDaemonServiceResponseV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
-import { readSessionProjectDesignPrompt, readSessionProjectPromptContext } from '@/agent/prompting/coding/sessionProjectPromptStack';
+import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE, type AgentRuntimeDaemonServiceResponseV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { classifySessionProjectPreparationRefusal, readSessionProjectDesignPrompt, readSessionProjectPromptContext,
+  type SessionProjectPreparationReason } from '@/agent/prompting/coding/sessionProjectPromptStack';
 import { HomeReadPreparationError, recordPromptPreparationFailure } from '@/agent/prompts/library/homeReadPreparationError';
 import { resolveCliPromptStackSystemAppendBlocks } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
@@ -30,9 +31,8 @@ export async function readAdmittedSessionProjectPrompt(input: Readonly<{
     ok: true, result: { kind: 'admitted_facts', facts: { kind: 'session_project_prompt', blocks, designPrompt } },
   });
   const current = async () => await bootstrap.isCurrent(signal) && await input.isCurrent();
-  const authorityUnavailable = () => failure('requester_admitted_facts_unavailable');
-  let terminalReason: 'project_association_unavailable' | 'project_source_unavailable' | 'project_prompt_entry_unavailable'
-    = 'project_association_unavailable';
+  const authorityUnavailable = () => failure(REQUESTER_ADMITTED_FACTS_UNAVAILABLE);
+  let terminalReason: SessionProjectPreparationReason = 'project_association_unavailable';
   try {
     const rawSession = await fetchSessionById({
       reason: 'session-control', token: credentials.token, sessionId, serverUrl: bootstrap.serverHttpBaseUrl, signal,
@@ -67,13 +67,12 @@ export async function readAdmittedSessionProjectPrompt(input: Readonly<{
   } catch (error) {
     signal?.throwIfAborted();
     recordPromptPreparationFailure('project', error);
-    if (error instanceof Error && 'code' in error && (error.code === 'project_association_unavailable'
-      || error.code === 'project_source_unavailable')) return failure(error.code);
     const retryable = error instanceof Error && (error.cause instanceof HomeReadPreparationError && error.cause.classification.retryable
       || 'retryable' in error && error.retryable === true);
     if (retryable || classifyServerEndpointError(error).retryable) {
       return failure('preparation_pending', true);
     }
-    return failure(terminalReason);
+    const refusal = classifySessionProjectPreparationRefusal(error instanceof Error && 'code' in error ? error.code : undefined);
+    return failure(refusal?.reason ?? terminalReason);
   }
 }

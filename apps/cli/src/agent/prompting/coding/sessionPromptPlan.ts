@@ -7,6 +7,7 @@ import type { AgentSessionStartupInstructionsV1, SessionRolePromptContextV1, Cod
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { HostSessionRuntimeRunOptions } from '@/agent/runtime/session/loop/runHostSessionRuntime';
 import type { DaemonAgentRuntimeTurnContributionsBridge } from '@/agent/runtime/session/process/agentRuntimeDaemonTurnContributionsBridge';
+import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { resolveAgentToolsDelivery } from '@/agent/tools/happierTools/runtime/resolveAgentToolsDelivery';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { renderSkillIndexV1, renderSkillReadGuidanceV1 } from '@happier-dev/protocol/prompts/library/skills/skillIndexV1';
@@ -18,7 +19,8 @@ import { resolvePluginPromptAssetBlocks, resolvePluginToolPromptContributions } 
 import { resolveEffectiveCodingPromptPlan } from './resolveEffectiveCodingPrompt';
 import { resolveSessionProjectComputeGuidance } from './resolveProjectComputeGuidance';
 import { prepareSessionPromptStackInputs } from './sessionPromptStack';
-import { throwSessionProjectPreparationPending } from './sessionProjectPromptStack';
+import { classifySessionProjectPreparationRefusal, throwSessionProjectPreparationPending,
+  type SessionProjectPreparationReason } from './sessionProjectPromptStack';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, isActiveAccountSettingsSnapshotLifetimeCurrent, readAccountProfilePromptStackSources } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { PromptStackAdmittedEntryV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { createPromptCompositionScope, type PromptPlanComposition } from '../promptComposition';
@@ -211,21 +213,25 @@ export function createSessionPromptPlanResolver(params: Readonly<{
     const protectedPlacement = requesterPlacement?.sessionId === scope.sessionId ? requesterPlacement : undefined;
     const admittedProjectPrompt = protectedProjectRead && admittedProjectKey !== null
       ? (async () => {
+          const omit = (code: SessionProjectPreparationReason | typeof REQUESTER_ADMITTED_FACTS_UNAVAILABLE) => {
+            logger.warnLocalFile('[PROMPT] Protected Project prompt unavailable', { code });
+            return null;
+          };
           try {
             const facts = await params.daemonBridge?.readAdmittedFacts?.({ kind: 'session_project_prompt' }, signal);
-            return facts?.kind === 'session_project_prompt' ? facts : null;
+            signal.throwIfAborted();
+            return facts?.kind === 'session_project_prompt' ? facts : omit(REQUESTER_ADMITTED_FACTS_UNAVAILABLE);
           } catch (error) {
             signal.throwIfAborted();
             if (!(error instanceof Error) || !('code' in error)) throw error;
             if ('retryable' in error && error.retryable === true) {
               return throwSessionProjectPreparationPending('project_source_unavailable', true);
             }
-            if (error.code === 'project_prompt_entry_unavailable') {
-              return throwSessionProjectPreparationPending(error.code);
-            }
-            if (error.code !== 'project_association_unavailable' && error.code !== 'project_source_unavailable'
-              && error.code !== 'requester_admitted_facts_unavailable') throw error;
-            return null;
+            if (error.code === REQUESTER_ADMITTED_FACTS_UNAVAILABLE) return omit(error.code);
+            const refusal = classifySessionProjectPreparationRefusal(error.code);
+            if (!refusal) throw error;
+            if (refusal.requirement === 'required') return throwSessionProjectPreparationPending(refusal.reason);
+            return omit(refusal.reason);
           }
         })()
       : undefined;

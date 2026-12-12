@@ -195,6 +195,7 @@ const AdmittedFactsSchema = z.discriminatedUnion('kind', [
 ]);
 export type RunnerAdmittedFactsDemand = z.infer<typeof AdmittedFactsDemandSchema>;
 export type RunnerAdmittedFacts = z.infer<typeof AdmittedFactsSchema>;
+export const REQUESTER_ADMITTED_FACTS_UNAVAILABLE = 'requester_admitted_facts_unavailable';
 
 const SESSION_IDENTITY_OPERATIONS = [
   z.strictObject({ kind: z.literal('admitted_facts.read'), demand: AdmittedFactsDemandSchema }),

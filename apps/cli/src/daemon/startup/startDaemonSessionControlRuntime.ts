@@ -345,7 +345,7 @@ import {
   AgentRuntimeDaemonTurnContributionsResultV1Schema,
   COMPOSER_STAGED_MEDIA_ADMISSION_SETTLEMENT_FIELD,
 } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
-import { AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { AgentRuntimeDaemonServiceResponseV1Schema, REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { createRunnerExecutionRunSnapshots } from '../agentRuntime/runnerExecutionRunSnapshots';
 import { readCurrentReviewHostPluginAuthority } from '@/agent/executionRuns/profiles/review/pluginAuthority';
 import { RunnerDaemonPluginServiceOperationV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
@@ -13646,7 +13646,7 @@ export async function startDaemonSessionControlRuntime(
           const { sessionId, runner, trackedSession } = context;
           if (request.operation.kind === 'admitted_facts.read' || request.operation.kind === 'workflow_origin.delivery') {
             const operation = request.operation;
-            const unavailable = { ok: false as const, error: { code: 'requester_admitted_facts_unavailable',
+            const unavailable = { ok: false as const, error: { code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
               message: 'Requester Session facts are unavailable' } };
             const requester = trackedSession?.requesterSessionRuntimeContext;
             const bootstrap = requester?.bootstrap;

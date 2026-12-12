@@ -25,8 +25,22 @@ type SessionProjectPromptContext = Readonly<{
   designBreakpoints?: ReturnType<typeof projectSourceContextV1>['designBreakpoints'];
 }>;
 type SessionProjectPromptStackResult = SessionProjectPromptContext & Readonly<{ skillMigration: ProjectStackSkillMigrationResult }>;
+
+const SESSION_PROJECT_PREPARATION_REQUIREMENT = {
+  project_association_unavailable: 'optional',
+  project_source_unavailable: 'optional',
+  project_prompt_entry_unavailable: 'required',
+} as const;
+export type SessionProjectPreparationReason = keyof typeof SESSION_PROJECT_PREPARATION_REQUIREMENT;
+
+export function classifySessionProjectPreparationRefusal(code: unknown) {
+  if (typeof code !== 'string' || !Object.hasOwn(SESSION_PROJECT_PREPARATION_REQUIREMENT, code)) return null;
+  const reason = code as SessionProjectPreparationReason;
+  return { reason, requirement: SESSION_PROJECT_PREPARATION_REQUIREMENT[reason] };
+}
+
 export function throwSessionProjectPreparationPending(
-  reason: 'project_association_unavailable' | 'project_source_unavailable' | 'project_prompt_entry_unavailable',
+  reason: SessionProjectPreparationReason,
   retryable = false,
 ): never {
   throw Object.assign(new Error(reason), {

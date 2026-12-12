@@ -9,6 +9,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import type { DaemonAgentRuntimeTurnContributionsBridge } from '@/agent/runtime/session/process/agentRuntimeDaemonTurnContributionsBridge';
 import { bindRequesterSessionCredentialScope } from '@/persistence';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { logger } from '@/ui/logger';
 
 import { createSessionPromptPlanResolver } from './sessionPromptPlan';
 import { readReadOnlySkillContentV1 } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
@@ -91,11 +92,13 @@ async function countFunctionCalls(functionName: string, run: () => void): Promis
 }
 
 describe('session prompt-plan producer', () => {
-  it('uses the admitted Project prompt and distinguishes omission from a retry or required refusal', async () => {
+  it('uses the admitted Project prompt and distinguishes omission from a retry or required refusal', async ({ onTestFinished }) => {
     const sessionId = 'protected-project-session';
     const workspaceId = 'accepted-workspace';
     const enqueue = vi.fn(async () => ({ persisted: true as const, delivered: false as const }));
     const readProject = vi.fn<NonNullable<DaemonAgentRuntimeTurnContributionsBridge['readAdmittedFacts']>>();
+    const warn = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => undefined);
+    onTestFinished(() => { warn.mockRestore(); });
     const resolve = createSessionPromptPlanResolver({
       opts: {
         credentials: bindRequesterSessionCredentialScope({ token: 'rootless-project-test', encryption: null }, {
@@ -119,8 +122,11 @@ describe('session prompt-plan producer', () => {
     readProject.mockResolvedValueOnce({ kind: 'session_project_prompt', blocks: ['Use the Project fixtures.'], designPrompt: null });
     expect(await resolve()).toContain('Use the Project fixtures.');
 
-    readProject.mockRejectedValueOnce(new PluginError({ code: 'project_association_unavailable', retryable: false }));
-    expect(await resolve()).not.toContain('Use the Project fixtures.');
+    for (const code of ['project_association_unavailable', 'project_source_unavailable', 'requester_admitted_facts_unavailable']) {
+      readProject.mockRejectedValueOnce(new PluginError({ code, retryable: false }));
+      expect(await resolve()).not.toContain('Use the Project fixtures.');
+      expect(warn).toHaveBeenCalledWith(expect.any(String), { code });
+    }
     expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ capabilityNoticeV1: {
       v: 1, items: [expect.objectContaining({ code: 'project_prompt_unavailable' })],
     } }), undefined, { awaitDelivery: false });
