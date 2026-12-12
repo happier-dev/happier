@@ -65,10 +65,15 @@ else process.exitCode=17;
 }
 
 describe('bundled systemd Machine services', () => {
-    it.skipIf(process.platform !== 'linux')('activates the actual bundle, watches passively and controls only its daemon-user unit', async () => {
+    it.skipIf(process.platform !== 'linux')('activates the actual bundle, watches passively and controls only its daemon-user unit', async ({ onTestFailed }) => {
         const { root, callsPath, statePath, loadPath, subPath, factsPath, denySystemPath, sourceFacts,
             target, context, runtime, readMetadata } = await createSystemdHostFixture();
         let fixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
+        let stage = 'admit';
+        onTestFailed(async () => {
+            const calls = await readFile(callsPath, 'utf8').catch(() => '');
+            console.error('Bundled systemd fixture stage', stage, calls.trim().split('\n').slice(-14));
+        });
         try {
             fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
                 runtimeOptions: { pluginIds: ['happier.machine.services'], agentIsolation: {
@@ -76,6 +81,7 @@ describe('bundled systemd Machine services', () => {
                     prepareLaunch: async () => { throw new Error('A native Machine service cannot prepare Agent material'); },
                 } } });
             // The daemon sees systemctl, but no Docker executable on its PATH.
+            stage = 'discover';
             vi.stubEnv('PATH', root);
             const discovery = MachineServicesDiscoveryResultV1Schema.parse(await runtime.execute({ actionId: 'machines.services.discovery',
                 input: target, context }));
@@ -87,6 +93,7 @@ describe('bundled systemd Machine services', () => {
             ] });
             if (discovery.kind !== 'snapshot') throw new Error('Expected native discovery');
             const candidate = discovery.candidates.find(value => value.nativeResourceId === 'user/worker.service')!;
+            stage = 'watch and project retained facts';
             expect(await runtime.execute({ actionId: 'machines.services.watch', context, input: { ...target,
                 candidateId: candidate.candidateId, expectedRevision: candidate.revision, lifecyclePurpose: 'infrastructure' } })).toMatchObject({ kind: 'applied' });
             const listed = MachineServicesListResultV1Schema.parse(await runtime.execute({ actionId: 'machines.services.list', input: target, context }));
@@ -101,16 +108,26 @@ describe('bundled systemd Machine services', () => {
                     accounting: { memoryBytes: sourceFacts.memoryBytes, startedAtMs: Date.parse(sourceFacts.startedAt) },
                     healthSince: Date.parse(sourceFacts.activeSince) } });
             const callsBeforeRepeatedList = await readFile(callsPath, 'utf8');
+            stage = 'repeat list';
             await runtime.execute({ actionId: 'machines.services.list', input: target, context });
             expect(await readFile(callsPath, 'utf8')).toBe(callsBeforeRepeatedList);
             const adopted = fixture.registry.projectManagedServices.listMachineServices()[0]!;
             const changedFacts = { ...sourceFacts, memoryBytes: 0, activeSince: 'Mon 2026-11-02 13:00:03 UTC' };
+            stage = 'explicit inspect and list';
             await writeFile(factsPath, JSON.stringify(changedFacts));
             await adopted.inspectCurrentOccurrence();
             expect(MachineServicesListResultV1Schema.parse(await runtime.execute({ actionId: 'machines.services.list', input: target, context })))
                 .toMatchObject({ kind: 'snapshot', services: [{ accounting: { memoryBytes: 0 }, health: { since: Date.parse(changedFacts.activeSince) } }] });
-            // Inspect once; projection of its retained native facts performs no IO.
-            expect((await readFile(callsPath, 'utf8')).trim().split('\n').length - callsBeforeRepeatedList.trim().split('\n').length).toBe(1);
+            // Linux Exec may inspect its user manager and resource governor before
+            // launching the adapter's one unit query. Only the latter reads the
+            // watched service. The standalone repeated List above issues no commands.
+            const inspectCalls = (await readFile(callsPath, 'utf8')).slice(callsBeforeRepeatedList.length)
+                .trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as string[]);
+            expect(inspectCalls.filter(args => args.includes('--no-ask-password')), JSON.stringify(inspectCalls)).toEqual([[
+                '--user', '--no-ask-password', 'show', '--no-pager',
+                '--property=LoadState,ActiveState,SubState,MemoryCurrent,ExecMainStartTimestamp,ActiveEnterTimestamp', '--', 'worker.service',
+            ]]);
+            stage = 'unavailable and recovered native facts';
             await writeFile(loadPath, 'not-found');
             await adopted.inspectCurrentOccurrence();
             expect(adopted.readNativeRuntimeFacts()).toEqual({ configuration: null, freshness: 'unavailable', observedAt: null });
@@ -130,6 +147,7 @@ describe('bundled systemd Machine services', () => {
             const captured = selected.lease.captureNativeServiceLifecycle(candidate, { machine: target });
             if (captured.kind !== 'ready') throw new Error('Bundled lifecycle did not capture');
             try {
+                stage = 'admitted stop and owner settlement';
                 const store = createActionOperationStore();
                 const spec = getActionSpec('machines.services.control');
                 const scope = { accountId: 'account', machineId: target.machineId };
@@ -144,21 +162,25 @@ describe('bundled systemd Machine services', () => {
                     },
                 })).toMatchObject({ ok: true, result: { kind: 'observed', state: 'stopped' } });
                 expect(store.get(scope, 'fixture-stop')).toMatchObject({ state: 'succeeded' });
+                stage = 'stopped projection';
                 expect(await readFile(statePath, 'utf8')).toBe('inactive');
                 expect(adopted.readNativeRuntimeFacts()).toEqual({ configuration: null, freshness: 'current', observedAt: expect.any(Number) });
                 expect(await runtime.execute({ actionId: 'machines.services.list', input: target, context }))
                     .toMatchObject({ kind: 'snapshot', services: [{ state: 'stopped', health: { expectedDown: 'stop' } }] });
                 // External restart: no managed Start/Restart clears intent for us.
+                stage = 'external restart observation';
                 await Promise.all([writeFile(loadPath, 'loaded'), writeFile(statePath, 'active'), writeFile(subPath, 'running')]);
                 await adopted.inspectCurrentOccurrence();
                 const recovered = MachineServicesListResultV1Schema.parse(await runtime.execute({ actionId: 'machines.services.list', input: target, context }));
                 expect(recovered).toMatchObject({ kind: 'snapshot', services: [{ state: 'running' }] });
                 if (recovered.kind !== 'snapshot') throw new Error('Expected recovered service');
                 expect(recovered.services[0]!.health).not.toHaveProperty('expectedDown');
+                stage = 'explicit Start and native health';
                 expect(await adopted.controlNative('start', { operation: { operationId: 'fixture-start', kind: 'machine-services-control' } }))
                     .toMatchObject({ kind: 'observed' });
                 expect(adopted.readNativeRuntimeFacts()).toMatchObject({ accounting: { memoryBytes: 0 }, healthSince: Date.parse(changedFacts.activeSince) });
                 await writeFile(factsPath, '{}');
+                stage = 'native readiness matrix';
                 for (const [load, active, sub, phase, readiness] of [
                     ['loaded', 'inactive', 'dead', 'stopped', 'not_ready'],
                     ['loaded', 'failed', 'failed', 'stopped', 'not_ready'],
@@ -220,9 +242,10 @@ describe('bundled systemd Machine services', () => {
             if (discovered.kind !== 'snapshot') throw new Error('Expected native discovery');
             const candidate = discovered.candidates.find(value => value.nativeResourceId === 'user/worker.service');
             if (!candidate) throw new Error('Expected the daemon user unit');
-            expect(await runtime.execute({ actionId: 'machines.services.watch', context, input: { ...target,
+            const watchResult = await runtime.execute({ actionId: 'machines.services.watch', context, input: { ...target,
                 candidateId: candidate.candidateId, expectedRevision: candidate.revision, lifecyclePurpose: 'infrastructure',
-            } })).toMatchObject({ kind: 'applied' });
+            } });
+            expect(watchResult, JSON.stringify(watchResult)).toMatchObject({ kind: 'applied' });
             const handle = fixture.registry.projectManagedServices.listMachineServices()[0]!;
             const restore = async () => {
                 await Promise.all([writeFile(loadPath, 'loaded'), writeFile(statePath, 'active'), writeFile(subPath, 'running')]);

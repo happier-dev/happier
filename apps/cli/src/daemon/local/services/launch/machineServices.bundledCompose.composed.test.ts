@@ -12,9 +12,18 @@ import { createScmBackendRegistry } from '@/scm/registry';
 import { createMachineServicesRuntime } from './machineServices';
 
 describe('bundled Compose Machine services', () => {
-    it.skipIf(process.platform === 'win32')('discovers, watches and controls only existing native project members through installed admission and real Exec', async () => {
+    it.skipIf(process.platform === 'win32')('discovers, watches and controls only existing native project members through installed admission and real Exec', async ({ onTestFailed }) => {
         const root = await mkdtemp(join(tmpdir(), 'happier-bundled-compose-'));
         const callsPath = join(root, 'calls.jsonl');
+        let stage = 'fixture setup';
+        let lastCalls: string[] = [];
+        async function readCalls(): Promise<string[]> {
+            return (await readFile(callsPath, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean);
+        }
+        onTestFailed(async () => {
+            const currentCalls = await readCalls();
+            console.error('Bundled Compose fixture stage', stage, currentCalls.length ? currentCalls : lastCalls);
+        });
         const statePath = join(root, 'native-state.json');
         const executablePath = join(root, 'docker');
         const containerIds = ['a'.repeat(64), 'b'.repeat(64)];
@@ -52,8 +61,10 @@ else process.exitCode=19;
         let fixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
         let environmentHandle: Readonly<{ dispose(): Promise<void> }> | undefined;
         try {
+            stage = 'plugin admission';
             fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
                 runtimeOptions: { pluginIds: ['happier.machine.services'] } });
+            stage = 'Compose discovery';
             const discovered = MachineServicesDiscoveryResultV1Schema.parse(await runtime.execute({
                 actionId: 'machines.services.discovery', input: { ...target, adapter }, context,
             }));
@@ -62,6 +73,7 @@ else process.exitCode=19;
                 observation: { phase: 'running', readiness: 'ready' },
             }] });
             if (process.platform === 'linux') {
+                stage = 'partial discovery';
                 const originalPath = process.env.PATH;
                 vi.stubEnv('PATH', root);
                 try {
@@ -77,6 +89,7 @@ else process.exitCode=19;
             }
             if (discovered.kind !== 'snapshot' || discovered.candidates.length !== 1) throw new Error('Expected one native Compose project');
             const candidate = discovered.candidates[0]!;
+            stage = 'watch and list';
             expect(await runtime.execute({ actionId: 'machines.services.watch', context, input: { ...target,
                 candidateId: candidate.candidateId, expectedRevision: candidate.revision, lifecyclePurpose: 'deployment',
             } })).toMatchObject({ kind: 'applied' });
@@ -89,6 +102,7 @@ else process.exitCode=19;
             const captured = selected.lease.captureNativeServiceLifecycle(candidate, { machine: target });
             if (captured.kind !== 'ready') throw new Error('Compose lifecycle did not capture');
             try {
+                stage = 'stop, start and restart';
                 const handle = fixture.registry.projectManagedServices.listMachineServices()[0]!;
                 expect(await handle.controlNative('stop', { operation: { operationId: 'native-stop', kind: 'serviceControl' } }))
                     .toMatchObject({ kind: 'observed', state: 'stopped' });
@@ -96,6 +110,7 @@ else process.exitCode=19;
                     .toMatchObject({ kind: 'observed', state: 'healthy' });
                 expect(await handle.controlNative('restart', { operation: { operationId: 'native-restart', kind: 'serviceControl' } }))
                     .toMatchObject({ kind: 'observed', state: 'healthy' });
+                stage = 'bounded log reads';
                 expect(await captured.lifecycle.logs!(candidate, { kind: 'read', maxBytes: 128 }))
                     .toMatchObject({ kind: 'page', page: { text: expect.stringContaining('native a log') } });
                 const bounded = await captured.lifecycle.logs!(candidate, { kind: 'read', maxBytes: 5 });
@@ -105,9 +120,11 @@ else process.exitCode=19;
                 const callsBeforeFollow = await readFile(callsPath, 'utf8');
                 const follow: unknown[] = [];
                 const ended = Promise.withResolvers<void>();
+                stage = 'log follow admission';
                 const subscription = await captured.lifecycle.logs!(candidate, { kind: 'watch', maxBytes: 128,
                     emit: value => { follow.push(value); if (value.kind === 'unavailable') ended.resolve(); } });
                 try {
+                    stage = 'log follow settlement';
                     await ended.promise;
                     expect(follow).toContainEqual(expect.objectContaining({ kind: 'page', page: expect.objectContaining({
                         sourceRevision: JSON.stringify(containerIds), text: expect.stringMatching(/native [ab] log/),
@@ -120,6 +137,7 @@ else process.exitCode=19;
                 expect(followedCalls.filter(args => args[0] === 'logs')).toEqual(expect.arrayContaining([
                     expect.arrayContaining(['logs', '--follow', '--tail', '0']),
                 ]));
+                stage = 'foreign engine refusal';
                 await writeFile(statePath, JSON.stringify({ ...native, engineId: 'other-engine' }));
                 const callsBeforeForeignEngine = await readFile(callsPath, 'utf8');
                 for (const verb of ['start', 'stop'] as const) {
@@ -136,6 +154,7 @@ else process.exitCode=19;
             } finally { await captured.release(); }
             if (listed.kind !== 'snapshot') throw new Error('Expected watched service');
             const row = listed.services[0]!;
+            stage = 'unwatch and materialize stored source';
             expect(await runtime.execute({ actionId: 'machines.services.unwatch', context, input: { ...target,
                 watchId: row.watchId!, expectedRevision: row.watchRevision!,
             } })).toMatchObject({ kind: 'applied' });
@@ -170,6 +189,7 @@ else process.exitCode=19;
                 },
             });
             try {
+                stage = 'cold ownership restore';
                 // Discovery must restore the same ownership facts as list/detail,
                 // even when the picker is the first read after daemon startup.
                 expect(await coldRuntime.execute({ actionId: 'machines.services.discovery', input: { ...target, adapter }, context }))
@@ -198,7 +218,10 @@ else process.exitCode=19;
             expect(metadata).toMatchObject({ metadata: { displayName: 'Original', serviceWatchesV1: { watches: [] } } });
         } finally {
             try { await environmentHandle?.dispose(); }
-            finally { await runtime.dispose(); await fixture?.dispose(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); }
+            finally {
+                lastCalls = await readCalls();
+                await runtime.dispose(); await fixture?.dispose(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true });
+            }
         }
     });
 });
