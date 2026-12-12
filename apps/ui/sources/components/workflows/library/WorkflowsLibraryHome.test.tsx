@@ -1762,6 +1762,42 @@ describe('workflow library page anatomy', () => {
         }
         windowSize.width = 800;
     });
+    it('keeps the one Runs list and its selection through a pure responsive crossing', async () => {
+        const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const titles = ['Prepare the release', 'Fix a failing test'];
+        const runs = titles.map((_, index) =>
+            createWorkflowRunSummaryFixture({ id: `crossing-run-${index}`, state: 'succeeded', ownerAccountId: 'account-a' }));
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+            if (actionId === 'workflow.trigger.list') return { ok: true, result: { sets: [] } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs, metadataByRunId: Object.fromEntries(
+                runs.map((run, index) => [run.id, { kind: 'available', value: { title: titles[index] } }])) } };
+            return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
+        });
+        const { AppShellColumnContext } = await import('@/components/navigation/shell/appRail/appShellColumnContext');
+        const { HostCollection } = await import('@happier-dev/plugin-ui');
+        const destination = (width: number) => <AppShellColumnContext.Provider value={{ present: width === 1440, columnVisible: width === 1440 }}>
+            <WorkflowsDestinationIndex view="runs" />
+        </AppShellColumnContext.Provider>;
+        windowSize.width = 1440;
+        const screen = await renderScreen(destination(1440), { wrapper: Wrapper });
+        // One mounted Runs collection per viewport class: its selection store is the list's own state.
+        const store = () => screen.findAllByType(HostCollection).find(node => node.props.testID === 'workflow-runs:collection')
+            ?.props.selection?.multiple?.store;
+        await vi.waitFor(() => expect(store()).toBeDefined());
+        const first = store()!;
+        await act(async () => { first.enter(runs[1]!.id); });
+        expect(first.isSelected(runs[1]!.id)).toBe(true);
+        // Beside the shell column, then a phone, a wide page with no column, and back.
+        for (const width of [390, 800, 1440, 390]) {
+            windowSize.width = width;
+            await screen.update(destination(width));
+            await vi.waitFor(() => expect(store()).toBeDefined());
+            expect(store(), `the Runs list is the same instance at ${width}`).toBe(first);
+            expect(store()!.isSelected(runs[1]!.id)).toBe(true);
+        }
+        windowSize.width = 800;
+    });
     it('keeps first-visit Workflows narrowed by the active Hunt filter and search', async () => {
         execute.mockImplementation(async (actionId: string) => {
             if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };

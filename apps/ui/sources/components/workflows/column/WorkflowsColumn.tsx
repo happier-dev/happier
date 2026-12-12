@@ -59,7 +59,6 @@ import { CollectionRowSelectionWindow } from '@/components/ui/lists/collection/C
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { WorkflowBuiltinMark } from '../presentation/WorkflowBuiltinMark';
-import { WorkflowRunsNowForCollection } from '../library/WorkflowRunsNowSections';
 import { useSettingRevealRequested } from '@/components/settings/shell/SettingRow';
 import { collectionSpaceSettingRefs } from '@/components/settings/session/collectionSpaceSettings';
 import { readOpenWorkflowDefinition } from './workflowsColumnModel';
@@ -68,9 +67,6 @@ import { isWorkflowEventsPath, WORKFLOWS_EVENTS_ROUTE, WORKFLOWS_LIBRARY_ROUTE, 
 
 const LazyAccountTriggersSection = retryableLazy(() =>
     import('@/components/workflows/triggers/AccountTriggersSection').then((m) => ({ default: m.AccountTriggersSection })),
-);
-const LazyWorkflowRunsHome = retryableLazy(() =>
-    import('../library/WorkflowRunsHome').then((m) => ({ default: m.WorkflowRunsHome })),
 );
 const LazyWorkflowsColumnEventsPanel = retryableLazy(() =>
     import('../events/WorkflowsColumnEvents').then((m) => ({ default: m.WorkflowsColumnEventsPanel })),
@@ -157,8 +153,6 @@ export const WorkflowsColumn = React.memo(function WorkflowsColumn(props: Readon
             </View>
             {props.definitionsContent === undefined ? null : <WorkflowsColumnActions canCreate={ownsCreation} />}
         </View>;
-    const hasShownRunsRef = React.useRef(view === 'runs');
-    if (view === 'runs') hasShownRunsRef.current = true;
     // Without a shell column, Definitions is the full home, not a second compact navigation list.
     // The same view owner still reaches Runs; the home carries its own page identity, actions and spaces.
     if (props.definitionsContent !== undefined && access.kind === 'workflows') {
@@ -181,12 +175,7 @@ export const WorkflowsColumn = React.memo(function WorkflowsColumn(props: Readon
                     <WorkflowsPhonePage view={view} onSelectView={selectViewFromControl} ownsCreation={ownsCreation}
                         phone={headsPage && phone}
                         definitionsContent={props.definitionsContent} pageHeader={pageHeader}
-                        runsContent={!hasShownRunsRef.current ? null
-                            : !pageChrome
-                                ? <React.Suspense fallback={<CollectionSkeletonRows count={3} />}><LazyWorkflowRunsHome /></React.Suspense>
-                                : headsPage
-                                    ? <PageFrame column="wide" content="column" style={styles.pageRuns}><WorkflowsColumnRunsPage pathname={pathname} active={view === 'runs'} /></PageFrame>
-                                    : <WorkflowsColumnRunsPage pathname={pathname} active={view === 'runs'} />} />
+                        runsTitled={!pageChrome} />
                 </WorkflowsColumnHeadsPageContext.Provider>
             </WorkflowsColumnOwnsCreationContext.Provider>
         </WorkflowsColumnCreationRefContext.Provider>;
@@ -686,10 +675,8 @@ const styles = StyleSheet.create((theme) => ({
     viewsOnPage: { paddingHorizontal: HAPPIER_PAGE_METRICS.sheetInsetPx },
     /** The page form's head keeps no page-end padding of its own: the views' content follows it. */
     pageHead: { paddingBottom: 0 },
-    pageRuns: { flex: 1, paddingBottom: 0 },
     // The strip is already on the column's edge: the line and pills start where the title does.
     eventsHead: { gap: theme.space.s4, paddingTop: theme.space.s4 },
-    eventsPageHead: { paddingHorizontal: HAPPIER_PAGE_METRICS.sheetInsetPx, paddingTop: theme.space.s12, gap: theme.space.s4 },
     // Under the page's large title, the same gap the Inbox's tabs keep (lab `phone-P4`).
     viewsUnderPageTitle: { paddingTop: theme.space.s8, paddingBottom: 0 },
     viewTabs: { flex: 1, minWidth: 0 },
@@ -700,7 +687,6 @@ const styles = StyleSheet.create((theme) => ({
     viewBand: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     // The band packs from the title's leading text edge, like every column's (SHELL-ACCEPT-1117): the switch follows the strip.
     viewBandStrip: { paddingTop: theme.space.s4, minWidth: 0 },
-    grow: { flexGrow: 1 },
     // The state line already stands on the column rows' text edge (the column's row scope): no second inset of its own.
     freshness: { paddingBottom: HAPPIER_COLLECTION_LIST_METRICS.groupLabelFirstPaddingTop },
     // The column's row inset, so the line's edges sit on the rows' edges.
@@ -718,24 +704,6 @@ function readOpenWorkflowRun(pathname: string): string | null {
     const match = /^\/workflows\/runs\/([^/?#]+)/.exec(pathname);
     return match ? decodeURIComponent(match[1]!) : null;
 }
-
-/** Runs as the destination's page (no shell column): the run space, search and filters, then the rows. */
-const WorkflowsColumnRunsPage = React.memo(function WorkflowsColumnRunsPage(props: Readonly<{ pathname: string; active: boolean }>) {
-    const presented = useLayoutPresentationActive();
-    const runs = useWorkflowRunCollection(presented && props.active);
-    const header = useWorkflowRunCollectionHeader(runs, 'workflows-page-runs-space', 'section');
-    return <>
-        <View style={styles.eventsPageHead}>
-            <View style={styles.viewBand}>{header.titleControl}<View style={styles.grow} />{header.filterButton}</View>
-            {header.strip}
-            {header.conditionRow}
-            {header.overlays}
-        </View>
-        {/* What needs the person and the fleet's slots lead a phone's Runs too (lab queue-A-live-390). */}
-        <WorkflowRunsColumnRows model={runs} selectedRunId={readOpenWorkflowRun(props.pathname)} testIDPrefix="workflows-page:runs"
-            lead={<WorkflowRunsNowForCollection model={runs} />} />
-    </>;
-});
 
 /** Whether a row of a project group is the open one: a plugin workflow by its key, the others as Library rows. */
 function projectRowSelected(row: WorkflowLibraryItem | undefined, selectedDefinitionId: string | null): boolean {

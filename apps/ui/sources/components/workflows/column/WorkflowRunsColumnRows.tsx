@@ -38,7 +38,7 @@ import type {
 } from '../library/useWorkflowRunCollection';
 
 /**
- * The Runs sidebar and phone list (scene 8 Runs): the one `workflowRun` collection grouped as its Group by says
+ * The Runs sidebar list (scene 8 Runs): the one `workflowRun` collection grouped as its Group by says
  * (Date by default), each row the run's name over where it ran, with its time at the end. Only a run that is working,
  * needs you or failed carries a mark (review 10); settled runs stay calm.
  */
@@ -48,8 +48,6 @@ export const WorkflowRunsColumnRows = React.memo(
       model: WorkflowRunCollection;
       selectedRunId: string | null;
       testIDPrefix: string;
-      /** What leads the rows in the same scroll (a phone page's Now band). */
-      lead?: React.ReactNode;
     }>,
   ) {
     const router = useRouter();
@@ -87,7 +85,6 @@ export const WorkflowRunsColumnRows = React.memo(
     // The list's frame, not its scroll content, holds the bar: it floats over the list's bottom while the rows scroll.
     const framed = (rows: React.ReactNode) => <View style={styles.frame}>
       <ItemList presentation="grouped" style={styles.list}>
-        {props.lead}
         {rows}
         <SelectionActionBarReserve store={selection} />
       </ItemList>

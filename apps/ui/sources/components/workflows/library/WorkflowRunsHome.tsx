@@ -14,6 +14,7 @@ import {
   useRouter,
 } from '@/components/appShell/workspace/destinationRoute';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
+import type { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
@@ -28,8 +29,8 @@ import { WORK_STATUS_PILL_VARIANT } from '@/components/work/status/resolveWorkSt
 import { WorkStatusGlyph } from '@/components/work/status/WorkStatusGlyph';
 import { t, usePreferredLanguage } from '@/text';
 import { WorkflowListExtensionDemand, WORKFLOW_RUNS_COLLECTION_ID } from './WorkflowListExtensionDemand';
-import { WorkflowRunsViewGroupBy } from './WorkflowsViewMenu';
-import { resolveWorkflowRunRowDetails } from './workflowLibraryCells';
+import { WorkflowRunsViewGroupBy, WorkflowRunsViewMenu } from './WorkflowsViewMenu';
+import { resolveWorkflowRunRowDetails, workflowRunRowDetailChoices } from './workflowLibraryCells';
 import { formatCachedDateTime } from '../presentation/workflowDateFormatCache';
 import { CollectionColumnsMenuButton, collectionColumnsMenuColumns } from '@/components/ui/lists/collection/CollectionColumnsMenu';
 
@@ -73,51 +74,117 @@ export const WorkflowRunResult = React.memo(function WorkflowRunResult(
 
 const readKey = (row: WorkflowRunCollectionRow) => row.key;
 
+/** What a phone's Runs lend to the main-screen head: the title, the search, the View and the strip beneath them. */
+export type WorkflowRunsPhoneChrome = Readonly<{
+  titleControl: React.ReactNode;
+  search: React.ComponentProps<typeof MainScreenHeader>['search'];
+  viewMenu: React.ReactNode;
+  strip: React.ReactNode;
+  conditionRow: React.ReactNode;
+  overlays: React.ReactNode;
+}>;
+
 /**
- * Runs beside the Workflows column (scene 8 Runs, D2): every run as one table grouped by Date, Project or Workflow,
- * with the run spaces, search and filters of the one `workflowRun` owner the sidebar reads too. No sections, pins or
- * cards: runs are history.
+ * The Runs page for every viewport class (scene 8 Runs, D2): every run as one table grouped by Date, Project or
+ * Workflow, with the run spaces, search and filters of the one `workflowRun` owner the sidebar reads too. No sections,
+ * pins or cards: runs are history. One component and one list for each: beside the shell column it owns its title
+ * (`titled`), under the Workflows page's own head it only adds the toolbar, and a phone passes `onChrome` so its
+ * main-screen head carries the title, search and View. A width crossing changes the head and the Collection's own
+ * table or list presentation, so the list keeps its scroll, selection and mounted rows.
  */
-export function WorkflowRunsHome(): React.ReactElement {
+export const WorkflowRunsHome = React.memo(function WorkflowRunsHome(props: Readonly<{
+  active?: boolean;
+  titled?: boolean;
+  onChrome?: (chrome: WorkflowRunsPhoneChrome) => void;
+}>): React.ReactElement {
+  const { active = true, titled = true, onChrome } = props;
   const focused = useIsFocused();
   const presented = useLayoutPresentationActive();
-  const model = useWorkflowRunCollection(focused && presented);
+  const model = useWorkflowRunCollection(focused && presented && active);
+  const phone = onChrome !== undefined;
   const header = useWorkflowRunCollectionHeader(
     model,
-    'workflow-runs-space',
-    'section',
+    phone ? 'workflows-column-runs-space' : titled ? 'workflow-runs-space' : 'workflows-page-runs-space',
+    phone ? undefined : 'section',
   );
   return (
-    <WorkflowRunsPage model={model} head={(columnsMenu, now) => <>
-      <PageHeader
-        testID="workflow-runs:header"
-        title={t('workflows.tabs.runs')}
-        description={t('workflows.destination.history.description')}
-      />
-      {now}
-      {/* Scene 8's one toolbar: the run space and its search lead, the filters end the line. */}
-      <View testID="workflow-runs:scope-line" style={styles.controlLine}>
-        {header.titleControl}
-        <CompactSearchField
-          testID="workflow-runs:search"
-          accessibilityLabel={t('workflows.destination.display.searchRuns')}
-          placeholder={t('workflows.destination.display.searchRuns')}
-          value={model.binding.searchQuery}
-          onChangeText={model.setSearchQuery}
-          style={styles.search}
-        />
-        <View style={styles.grow} />
-        {header.filterButton}
-        {columnsMenu}
-      </View>
-      <View style={styles.spaceStrip}>{header.strip}</View>
-      {header.conditionRow ? (
-        <View style={styles.spaceStrip}>{header.conditionRow}</View>
-      ) : null}
-      {header.overlays}
-    </>} />
+    <>
+      {/* A fixed slot ahead of the list: lending the chrome never moves the Collection among its siblings. */}
+      {onChrome ? <WorkflowRunsPhoneChromeLender active={active} model={model} header={header} onChrome={onChrome} /> : null}
+      <WorkflowRunsPage model={model} head={phone ? undefined : (columnsMenu, now) => <>
+        {titled ? (
+          <PageHeader
+            testID="workflow-runs:header"
+            title={t('workflows.tabs.runs')}
+            description={t('workflows.destination.history.description')}
+          />
+        ) : null}
+        {now}
+        {/* Scene 8's one toolbar: the run space and its search lead, the filters end the line. */}
+        <View testID="workflow-runs:scope-line" style={styles.controlLine}>
+          {header.titleControl}
+          <CompactSearchField
+            testID="workflow-runs:search"
+            accessibilityLabel={t('workflows.destination.display.searchRuns')}
+            placeholder={t('workflows.destination.display.searchRuns')}
+            value={model.binding.searchQuery}
+            onChangeText={model.setSearchQuery}
+            style={styles.search}
+          />
+          <View style={styles.grow} />
+          {header.filterButton}
+          {columnsMenu}
+        </View>
+        <View style={styles.spaceStrip}>{header.strip}</View>
+        {header.conditionRow ? (
+          <View style={styles.spaceStrip}>{header.conditionRow}</View>
+        ) : null}
+        {header.overlays}
+      </>} />
+    </>
   );
-}
+});
+
+/** A phone's Runs lend their head pieces to its main-screen header; this draws nothing itself. */
+const WorkflowRunsPhoneChromeLender = React.memo(function WorkflowRunsPhoneChromeLender(props: Readonly<{
+  active: boolean;
+  model: WorkflowRunCollection;
+  header: ReturnType<typeof useWorkflowRunCollectionHeader>;
+  onChrome: (chrome: WorkflowRunsPhoneChrome) => void;
+}>): null {
+  const { active, model, onChrome } = props;
+  const { titleControl, filterButton, openFilters, strip, conditionRow, overlays } = props.header;
+  const searchQuery = model.binding.searchQuery;
+  const setSearchQuery = model.setSearchQuery;
+  const search = React.useMemo(
+    () => ({
+      value: searchQuery,
+      onChangeText: setSearchQuery,
+      placeholder: t('workflows.destination.display.searchRuns'),
+      testID: 'workflows-runs-search',
+      trailing: filterButton,
+    }),
+    [searchQuery, setSearchQuery, filterButton],
+  );
+  const { display, extensions } = model;
+  const viewMenu = React.useMemo(
+    () => (
+      <WorkflowRunsViewMenu groupBy={display.groupBy} onGroupBy={display.setGroupBy} trigger="icon"
+        rows={{ lines: display.lines, onLines: display.setLines,
+          details: workflowRunRowDetailChoices(display.details, extensions.details), onDetail: display.setDetail }}
+        onFilters={openFilters} testID="workflows-phone:runs-view" />
+    ),
+    [display.details, display.groupBy, display.lines, display.setDetail, display.setGroupBy, display.setLines, extensions.details, openFilters],
+  );
+  const chrome = React.useMemo<WorkflowRunsPhoneChrome>(
+    () => ({ titleControl, search, viewMenu, strip, conditionRow, overlays }),
+    [conditionRow, overlays, search, strip, titleControl, viewMenu],
+  );
+  React.useLayoutEffect(() => {
+    if (active) onChrome(chrome);
+  }, [active, chrome, onChrome]);
+  return null;
+});
 
 /**
  * The Runs page list: the one Run collection as a page list, under the page's own head (the wide page's header and

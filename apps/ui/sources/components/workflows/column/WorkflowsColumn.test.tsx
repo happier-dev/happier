@@ -1087,7 +1087,7 @@ describe('WorkflowsColumn', () => {
         routeState.pathname = '/workflows/runs';
         const screen = await renderScreen(<WorkflowsRunsRoute />, { wrapper: TestAuth });
         routeState.pathname = '/workflows';
-        const row = () => screen.findAll((node) => node.props?.testID === 'workflows-page:runs:row:run-waiting' && typeof node.props.onPress === 'function')[0];
+        const row = () => screen.findAll((node) => node.props?.testID === 'workflow-runs:row:run-waiting' && typeof node.props.onPress === 'function')[0];
         await vi.waitFor(async () => {
             await act(async () => {});
             expect(row()).toBeDefined();
@@ -1974,7 +1974,7 @@ describe('WorkflowsColumn', () => {
         }
     });
 
-    it('R4: does not mount WorkflowsColumnRunsPage or phone hooks on initial tablet/phone Definitions view', async () => {
+    it('R4: does not mount the Runs page or phone hooks on initial tablet/phone Definitions view', async () => {
         answerLists();
         const runCollectionMod = await import('../library/useWorkflowRunCollection');
         const libraryViewMod = await import('../library/useWorkflowLibraryView');
