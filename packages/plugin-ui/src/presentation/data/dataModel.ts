@@ -78,7 +78,7 @@ export function formatHappierDuration(ms: number, locale?: string): string {
  * The closer reading beside a figure its formatter rounds: whole numbers in full, fractions to four decimals (four
  * significant digits below one), so a price reads "3.5268" and a fraction of a cent never reads as zero.
  */
-export function formatHappierDataExactValue(value: HappierDataValue, locale?: string): string {
+export function formatHappierDataExactValue(value: HappierDataValue | null, locale?: string): string {
   return formatHappierDataValue(typeof value !== 'number' || !Number.isFinite(value) || Number.isInteger(value) ? value
     : Math.abs(value) >= 1 ? Number(value.toFixed(4)) : Number(value.toPrecision(4)), locale);
 }

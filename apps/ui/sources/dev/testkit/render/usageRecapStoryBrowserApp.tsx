@@ -71,8 +71,8 @@ const recap: UsageRecapComposed = {
     period: { startMs: START_MS, endMs: END_MS, timeZoneOffsetMinutes: 0 }, asOfMs: END_MS,
     coverage: { accounting: null, sourceCoverage: [], sourceStatuses: [], pending: false },
     facts: {
-        agentMix: [{ agentId: 'claude', tokens: 2_600_000 }, { agentId: 'codex', tokens: 1_900_000 },
-            { agentId: 'muse', tokens: 1_100_000 }, { agentId: 'opencode', tokens: 700_000 }],
+        agentMix: [{ agentId: 'claude', tokens: 2_600_000, events: 260 }, { agentId: 'codex', tokens: 1_900_000, events: 190 },
+            { agentId: 'muse', tokens: 1_100_000, events: 110 }, { agentId: 'opencode', tokens: 700_000, events: 60 }],
         work: { linkedOutcomes: 24, allocatedContributions: 24, unallocatedContributions: 0 },
         night: { startHour: 22, endHour: 6, observedBusyMs: null, recordedActivityCount: 34 },
         parallel: { sumAgentMs: 7_200_000, unionElapsedMs: 3_600_000, maximumConcurrency: 6 },

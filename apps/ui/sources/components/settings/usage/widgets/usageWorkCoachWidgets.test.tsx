@@ -917,9 +917,9 @@ describe('Work and Coach widget bodies', () => {
     try {
       expect(hydrate.mock.calls.map(([addresses]) => addresses.map(address => address.sessionId).sort())).toEqual([ids]);
       expect(screen.getTextContent()).not.toContain(t('session.untitled'));
-      await act(async () => storage.getState().applyServerScopedSessionListRows(serverId, ids.map((id, index) =>
+      await act(async () => { await storage.getState().applyServerScopedSessionListRows(serverId, ids.map((id, index) =>
         createSessionListRenderableSessionFixture({ id, metadata: { name: `Named work ${index + 1}`, path: '/work', host: 'host', machineId: 'machine' } })),
-        { source: 'ordinary', mode: 'append' }));
+        { source: 'ordinary', mode: 'append' }); });
       for (const index of [1, 2, 3]) expect(screen.getTextContent()).toContain(`Named work ${index}`);
       expect(hydrate).toHaveBeenCalledTimes(1);
     } finally { hydrate.mockRestore(); await screen.unmount(); storage.setState(previous, true); }
