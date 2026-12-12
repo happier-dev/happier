@@ -5,6 +5,7 @@ import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import type { Site } from '../sites.js';
 import { SeoGrowthColumn } from './GrowthColumn.js';
 import { siteRows, type SeoSiteRow } from './model.js';
+import { SeoSiteForm } from './SiteForm.js';
 
 const sitesList = { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.sitesList };
 const keywordsList = { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.keywordsList };
@@ -67,6 +68,7 @@ function GrowthColumnSurface({ selectedId, keywordListId }: Readonly<{ selectedI
   const [social, setSocial] = React.useState<Readonly<{ needYou: number | null }> | null>(null);
   const [keywordLists, setKeywordLists] = React.useState<readonly KeywordListRow[] | null>(null);
   const [search, setSearch] = React.useState('');
+  const [adding, setAdding] = React.useState(false);
   React.useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -119,11 +121,12 @@ function GrowthColumnSurface({ selectedId, keywordListId }: Readonly<{ selectedI
       />
     );
   }
-  return (
+  return (<>
     <SeoGrowthColumn
       sites={sites}
       selectedId={selectedId}
       onSelect={(siteId) => void host.openSurface(growthView, { siteId }).catch(() => undefined)}
+      onAddSite={() => setAdding(true)}
       search={search}
       onSearchChange={setSearch}
       {...(keywordLists ? { keywords: {
@@ -134,12 +137,19 @@ function GrowthColumnSurface({ selectedId, keywordListId }: Readonly<{ selectedI
       } } : {})}
       social={social === null ? null : {
         rows: SOCIAL_VIEWS.map((view) => ({ ...view,
-          ...(view.id === 'queue' && social.needYou ? { detail: `${social.needYou} need you` } : {}) })),
+          ...(view.id === 'queue' && social.needYou ? { attention: `${social.needYou} need you` } : {}) })),
         selectedId: null,
         onSelect: (view) => void host.openSurface(postsView, { view }).catch(() => undefined),
       }}
     />
-  );
+    {adding ? <SeoSiteForm
+      onCancel={() => setAdding(false)}
+      onSave={(site) => {
+        setAdding(false);
+        setSites((current) => Array.isArray(current) ? [...current, ...siteRows([site])] : current);
+        void host.openSurface(growthView, { siteId: site.id }).catch(() => undefined);
+      }} /> : null}
+  </>);
 }
 
 export const renderSurface: RenderSurface = defineUiSurface(({ launchInput }) => {

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -12,6 +13,15 @@ afterEach(async () => {
   await mounted?.dispose();
   mounted = undefined;
 });
+
+/** Type into a field the way the browser reports it. */
+async function type(label: string, value: string) {
+  const input = document.body.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
 
 it('opens Sites and Posts using the Site and Social Action results', async () => {
   const openSurface = vi.fn();
@@ -102,4 +112,29 @@ it('retries the site read without fetching Social history again', async () => {
   expect(mounted.text()).toContain('Queue');
   expect(siteReads).toBe(2);
   expect(socialReads).toBe(1);
+});
+
+it('adds a site from the column header and opens it', async () => {
+  const openSurface = vi.fn();
+  mounted = await mountSeoSurface(renderSurface, {
+    executeAction: ({ action }) => {
+      if (action === 'machines.list') return { items: [{ machineId: 'machine-dev-box-2', serverId: 'server-main', label: 'dev-box-2' }] };
+      if (typeof action === 'object' && action.localId === SEO_ACTION_IDS.sitesList) return { items: [], nextCursor: null };
+      if (typeof action === 'object' && action.localId === SEO_ACTION_IDS.siteSave) return { site: SITES[0] };
+      return { items: [], nextCursor: null };
+    },
+    openSurface,
+  });
+  // The header is the column's name and its one control: a count of sites says nothing the list does not.
+  expect(mounted.text()).not.toContain('Growth0');
+  await mounted.pressByName('Add a site');
+  await type('Site URL', 'fathom.dev');
+  await type('Site name', 'fathom.dev');
+  await mounted.pressByName('History Machine');
+  await act(async () => mounted!.kit.press(await mounted!.getByRole('menuitemradio', { name: 'dev-box-2' })));
+  await mounted.pressByName('Add site');
+  expect(mounted.text()).toContain(SITES[0].displayName);
+  expect(openSurface).toHaveBeenCalledWith(expect.objectContaining({
+    view: { pluginId: SEO_PLUGIN_ID, localId: 'growth' }, input: { siteId: SITES[0].id },
+  }));
 });

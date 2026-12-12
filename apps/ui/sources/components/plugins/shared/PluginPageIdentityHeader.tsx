@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { HAPPIER_PAGE_METRICS, HAPPIER_SEARCH_FIELD_METRICS, HappierColumnEdgeContext } from '@happier-dev/plugin-ui/presentation';
 
 import { useClaimedStackHeaderActions } from '@/components/navigation/stackHeaderActions';
+import type { IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { DetailsPaneSlotHost, useDetailsPaneSlotBinding } from '@/components/appShell/panes/details/DetailsPaneSlot';
@@ -62,6 +63,8 @@ export function PluginAppPageLoadingFrame(props: Readonly<{ testID: string; entr
 export function PluginPageIdentityHeaderProvider(props: Readonly<{
     pluginId: string;
     title: string;
+    /** The glyph the page's rail entry and tab show; its mark when the plugin has no artwork. */
+    icon?: IconName;
     description?: string;
     /** The header the loaded page draws (`PluginAppPage.headerStyle`); the identity is said the same way. */
     headerStyle?: 'toolbar';
@@ -111,14 +114,14 @@ export function PluginPageIdentityHeaderProvider(props: Readonly<{
                     description={props.description}
                     // The route's Run on chip arrives with the plugin, after this header: the title line already
                     // holds its height, so the loaded header carries the same title in the same place.
-                    leading={<PluginMark title={props.title} pluginId={props.pluginId} size="page"
+                    leading={<PluginMark title={props.title} pluginId={props.pluginId} size="page" pageIcon={props.icon}
                         installedPackage={installedPackage} machineId={app.machineId} serverId={app.serverId} />}
                 />
             ),
             loadingFrame: 'column',
             ...entryLoading,
         };
-    }, [app.machineId, app.serverId, chromeShowsTitle, installedPackage, props.description, props.headerStyle, props.identityOwner, props.entryDetail, props.largeTitle, props.pluginId, props.title]);
+    }, [app.machineId, app.serverId, chromeShowsTitle, installedPackage, props.description, props.headerStyle, props.icon, props.identityOwner, props.entryDetail, props.largeTitle, props.pluginId, props.title]);
     return <PluginSurfacePageHeaderContext.Provider value={identity}>{props.children}</PluginSurfacePageHeaderContext.Provider>;
 }
 

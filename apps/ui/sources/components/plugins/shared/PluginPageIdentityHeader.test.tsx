@@ -91,4 +91,22 @@ describe('PluginPageIdentityHeaderProvider', () => {
             await screen.unmount();
         }
     });
+
+    // The rail and the tab name this page by its own glyph; a letter from the plugin's name would be a second identity.
+    it('marks a page whose plugin has no artwork with the glyph its tab shows', async () => {
+        const { Icon } = await import('@/components/ui/icons/Icon');
+        const screen = await renderScreen(
+            <PluginPageIdentityHeaderProvider pluginId="acme.growth" title="Growth" icon="chart-line">
+                <PluginSurfaceInteractionBoundary surfaceId="cold-page" snapshotTitle="Growth" enabled={false}>
+                    {null}
+                </PluginSurfaceInteractionBoundary>
+            </PluginPageIdentityHeaderProvider>,
+        );
+        try {
+            const header = screen.findByTestId('plugin-page-identity-header:acme.growth')!;
+            expect(header.findAllByType(Icon).map((icon) => icon.props.name)).toContain('chart-line');
+        } finally {
+            await screen.unmount();
+        }
+    });
 });

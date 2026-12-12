@@ -49,7 +49,6 @@ export function SeoGrowthColumn(props: SeoGrowthColumnProps) {
   return (
     <NavigationList
       title="Growth"
-      count={props.sites.length}
       testID="seo-growth-column"
       headerAction={props.onAddSite ? (
         <IconButton

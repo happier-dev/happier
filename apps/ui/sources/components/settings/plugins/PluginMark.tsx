@@ -2,8 +2,8 @@ import * as React from 'react';
 import { HAPPIER_PAGE_METRICS, HappierCollectionListMark, HappierSelectionTileMarkSizeContext } from '@happier-dev/plugin-ui/presentation';
 import type { PluginProjectionInstalledPackageV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
-import { ICON_SIZE } from '@/components/ui/icons/Icon';
-import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
+import { ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
+import { PageHeaderMarkIcon, PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
 import { useBundledPluginBrandPresentation, useInstalledPluginBrandPresentation, type InstalledPluginBrandPresentation } from '@/components/plugins/shared/installedPluginBrandPresentation';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
@@ -20,6 +20,8 @@ type PluginMarkProps = Readonly<{
     iconAgentId?: string | null;
     /** `glyph`: drawn at a navigation or tree row's glyph size, bare beside the row's other glyphs. */
     size?: 'row' | 'page' | 'glyph';
+    /** A page's own glyph, as its rail entry and tab draw it: said in its header when the plugin has no artwork. */
+    pageIcon?: IconName;
     dimmed?: boolean;
     testID?: string;
     brand?: InstalledPluginBrandPresentation | null;
@@ -78,12 +80,14 @@ const ROW_MARK_PX = 26;
 
 function PluginIdentityMark(props: PluginMarkProps) {
     const bundledBrand = useBundledPluginBrandPresentation(props.installedPackage ? null : props.pluginId, props.title, props.iconAgentId);
+    const brand = props.brand ?? bundledBrand;
     const page = props.size === 'page';
     // A row-sized mark in a tile's title-sized slot draws at the slot, bare, on the card's text edge.
     const tileSlotPx = React.useContext(HappierSelectionTileMarkSizeContext);
     const inTileSlot = (props.size ?? 'row') === 'row' && tileSlotPx !== null;
+    if (page && !brand && props.pageIcon) return <PageHeaderMarkIcon name={props.pageIcon} testID={props.testID} />;
     const mark = <HappierBrandMark
-        brand={props.brand ?? bundledBrand ?? { displayName: props.title }}
+        brand={brand ?? { displayName: props.title }}
         pixelSize={page ? HAPPIER_PAGE_METRICS.pageHeaderMarkGlyphPx : props.size === 'glyph' ? ICON_SIZE.sm : inTileSlot ? tileSlotPx : ROW_MARK_PX}
         externallyLabelled testID={props.testID}
     />;
