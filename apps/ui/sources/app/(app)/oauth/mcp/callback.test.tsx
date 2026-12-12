@@ -121,11 +121,8 @@ afterEach(async () => {
 });
 
 async function settle(screen: Awaited<ReturnType<typeof renderScreen>>, testID: string) {
-    for (let i = 0; i < 40; i += 1) {
-        if (screen.findAllByTestId(testID).length > 0) return;
-        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    }
-    throw new Error(`never showed ${testID}: ${screen.getTextContent()}`);
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(screen.findAllByTestId(testID).length).toBeGreaterThan(0);
 }
 
 describe('/oauth/mcp/callback', () => {
