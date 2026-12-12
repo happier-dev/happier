@@ -15,6 +15,9 @@ it('reanchors native gap and unhealthy history through the same projector withou
   const captured = readMuseRecord(await readMuseLoginRecording());
   if (!Array.isArray(captured.rows)) throw new Error('Expected captured Muse startup');
   const startup = captured.rows.slice(0, 14);
+  const initialized = readMuseRecord(readMuseRecord(startup[1]).message);
+  const museHome = readMuseRecord(initialized.result).museHome;
+  expect(typeof museHome).toBe('string');
   const started = readMuseRecord(readMuseRecord(startup[12]).message);
   const nativeSession = readMuseRecord(readMuseRecord(started.params).session);
   const sessionId = nativeSession.sessionId;
@@ -58,6 +61,8 @@ it('reanchors native gap and unhealthy history through the same projector withou
   }
   try {
     const session = await fixture.open({ kind: 'create', sessionId: fixture.context.session.id, cwd: process.cwd() });
+    expect(session.describeExternalTranscriptSource?.({ providerSessionId: sessionId, nativeSessionLogPath: null }))
+      .toEqual({ kind: 'museNative', museHome });
     session.watch(events.recordRuntimeEvent);
     await notify('view/gap', { after: 'before-gap', next: 'after-gap' }, [
       { jsonrpc: '2.0', method: 'view/gap', params: { sessionId: 'another-native-session', after: 'a', next: 'b' } },

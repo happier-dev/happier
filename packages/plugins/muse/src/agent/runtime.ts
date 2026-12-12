@@ -14,7 +14,7 @@ import { openMuseMsp, type MuseMsp } from './msp.js';
 import { createMuseInteractions } from './interactions.js';
 import { createMuseManagedHooks } from './managedHooks.js';
 import { museNativeSkillCatalogItem, readMuseNativeSkills, resolveMuseTurnInput } from './inputs.js';
-import { readMuseHistoryItems, replayMusePagedHistory } from './externalSessions.js';
+import { describeOpenedMuseTranscriptSource, readMuseHistoryItems, replayMusePagedHistory } from './externalSessions.js';
 import { reconcileMuseHistoryNotification } from './historyRecovery.js';
 import { recordMuseUsageObservation } from './accountUsage.js';
 import { readMuseUsageRefreshFailure } from '../connectedAccounts/observations.js';
@@ -514,6 +514,9 @@ async function openMuseConversation<SessionId extends string | undefined>(
     }
     return {
       runtimeCapabilities: { sessionCapabilities: MUSE_AGENT.core.sessionCapabilities },
+      describeExternalTranscriptSource: ({ providerSessionId }) => providerSessionId === nativeSessionId
+        ? describeOpenedMuseTranscriptSource(msp)
+        : undefined,
       ...(sessionServices && sessionId ? { managedSessionHooks: createMuseManagedHooks(msp.client, nativeSessionId) } : {}),
       runtimeDescriptorV1: { v: 1, agentId: MUSE_AGENT.id, agent: { providerSessionId: nativeSessionId,
         ...(typeof native.path === 'string' ? { sessionFile: native.path } : {}),

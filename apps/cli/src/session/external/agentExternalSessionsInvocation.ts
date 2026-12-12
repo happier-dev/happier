@@ -1549,6 +1549,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
                         retainCleanup,
                     );
                     return await params.contribution.resolveSource({
+                        ...(request.recordedNativeSource ? { recordedNativeSource: true as const } : {}),
                         source: parsedSource,
                         ...(request.includeAccountingSource === undefined ? {} : { includeAccountingSource: request.includeAccountingSource }),
                         signal,
@@ -1694,6 +1695,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
                         retainCleanup,
                     );
                     return await params.contribution.resolveLinkIdentity({
+                        ...(request.recordedNativeSource ? { recordedNativeSource: true as const } : {}),
                         source: parsedSource,
                         remoteSessionId,
                         ...(linkData === undefined ? {} : { linkData }),
@@ -1725,6 +1727,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
                         retainCleanup,
                     );
                     return await params.contribution.resolveLinkedIdentity({
+                        ...(request.recordedNativeSource ? { recordedNativeSource: true as const } : {}),
                         source: parsedSource,
                         remoteSessionId,
                         linkData,
@@ -1783,6 +1786,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
                         retainCleanup,
                     ));
                     return await params.contribution.pageTranscript({
+                        ...(request.recordedNativeSource ? { recordedNativeSource: true as const } : {}),
                         ...(request.projection ? { projection: request.projection } : {}),
                         ...(request.projection === 'terminal' && supportsTranscriptMedia ? { transcriptMediaAvailable: true as const } : {}),
                         ...(request.observation ? { observation: request.observation } : {}),
@@ -1835,6 +1839,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
                         retainCleanup,
                     ));
                     return await params.contribution.readAfterTranscript({
+                        ...(request.recordedNativeSource ? { recordedNativeSource: true as const } : {}),
                         ...(request.projection ? { projection: request.projection } : {}),
                         ...(request.projection === 'terminal' && supportsTranscriptMedia ? { transcriptMediaAvailable: true as const } : {}),
                         ...(request.observation ? { observation: request.observation } : {}),

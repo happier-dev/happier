@@ -79,6 +79,7 @@ export async function validateExternalMachineSource(params: Readonly<{
   const retainedNativeSession = retained?.session;
   const resolved = await resolveExternalSessionSourceSurface(agentId, retainedNativeSession?.source ?? source, {
     activeServerDir: configuration.activeServerDir,
+    ...(retainedNativeSession ? { recordedNativeSource: true as const } : {}),
     ...(params.cloudRead ? { cloudRead: params.cloudRead } : {}),
   });
   if (!resolved.ok) {

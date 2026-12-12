@@ -1,3 +1,4 @@
+import { basename, dirname, isAbsolute } from 'node:path';
 import { parseTimestampMs, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginJsonRpcClient } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import type {
@@ -66,6 +67,11 @@ function bounded<T>(value: T, request: AgentExternalSessionsInvocation): AgentEx
     ? result : createAgentExternalSessionsProducerOverflowFailure('Muse history exceeds the admitted result byte bound.');
 }
 
+export function describeOpenedMuseTranscriptSource(msp: MuseMsp): Readonly<{ kind: 'museNative'; museHome: string }> | null {
+  const museHome = readMuseRecord(msp.initializeResult).museHome;
+  return typeof museHome === 'string' && museHome.length > 0 ? { kind: 'museNative', museHome } : null;
+}
+
 async function withRead<T>(request: AgentExternalSessionsInvocation & { source: AgentExternalSessionSource },
   read: (msp: MuseMsp, source: Readonly<{ kind: 'museNative'; museHome: string }>) => Promise<AgentExternalSessionsResult<T>>,
   sourceChanged?: () => AgentExternalSessionsResult<T>,
@@ -73,14 +79,23 @@ async function withRead<T>(request: AgentExternalSessionsInvocation & { source: 
   const stopped = getAgentExternalSessionsInvocationFailure(request);
   if (stopped) return stopped;
   if (request.source.kind !== 'museNative') return { ok: false, code: 'source_invalid' };
+  const recordedHome = request.recordedNativeSource ? request.source.museHome : undefined;
+  if (request.recordedNativeSource && (typeof recordedHome !== 'string' || !isAbsolute(recordedHome) || basename(recordedHome) !== 'muse')) {
+    return { ok: false, code: 'source_invalid' };
+  }
   let msp: MuseMsp | undefined;
   try {
-    msp = await openMuseMsp({ exec: request.exec, launch: { executable: { kind: 'systemTool', id: 'muse-cli' } }, signal: request.signal });
-    const home = readMuseRecord(msp.initializeResult).museHome;
-    if (typeof home !== 'string' || home.length === 0) malformed();
-    // A selected home is evidence, never a request to redirect an isolated CLI.
-    if (typeof request.source.museHome === 'string' && request.source.museHome !== home) return sourceChanged?.() ?? { ok: false, code: 'source_unreachable' };
-    return await read(msp, { kind: 'museNative', museHome: home });
+    msp = await openMuseMsp({
+      exec: request.exec, signal: request.signal,
+      launch: { executable: { kind: 'systemTool', id: 'muse-cli' },
+        ...(typeof recordedHome === 'string' ? { env: { XDG_DATA_HOME: dirname(recordedHome) } } : {}),
+      },
+    });
+    const source = describeOpenedMuseTranscriptSource(msp);
+    if (!source) malformed();
+    // Only the owning Machine's retained metadata may select an alternate store.
+    if (typeof request.source.museHome === 'string' && request.source.museHome !== source.museHome) return sourceChanged?.() ?? { ok: false, code: 'source_unreachable' };
+    return await read(msp, source);
   } catch (error) {
     return getAgentExternalSessionsInvocationFailure(request) ?? failed(error);
   } finally { await msp?.dispose(); }

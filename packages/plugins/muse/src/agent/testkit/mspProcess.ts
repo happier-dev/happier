@@ -20,6 +20,7 @@ export async function createMuseMspProcessFixture(options?: Readonly<{
     startupEvent?: boolean;
     /** Recorded native startup refusal when neither data root nor home is supplied. */
     requireDataDirectory?: boolean;
+    expectedDataDirectory?: string;
     /** Schema-derived busy startup; early turn requests retain the native queued disposition. */
     readinessGuard?: boolean;
     /** Muse 1.4.15's documented ephemeral-session profile refusal. */
@@ -86,6 +87,7 @@ export async function createMuseMspProcessFixture(options?: Readonly<{
             ...(options?.readinessGuard ? { MUSE_TEST_READINESS_GUARD: '1' } : {}),
             MUSE_TEST_STARTUP_EVENT: options?.startupEvent ? '1' : '0',
             ...(options?.requireDataDirectory ? { MUSE_TEST_REQUIRE_DATA_DIRECTORY: '1' } : {}),
+            ...(options?.expectedDataDirectory ? { MUSE_TEST_EXPECTED_DATA_DIRECTORY: options.expectedDataDirectory } : {}),
             ...(options?.auditPath ? { MUSE_TEST_AUDIT_PATH: options.auditPath } : {}),
             ...(options?.nativeNotificationPath ? { MUSE_TEST_NOTIFICATION_PATH: options.nativeNotificationPath } : {}),
             ...(options?.nativePolicyPath ? { MUSE_TEST_POLICY_PATH: options.nativePolicyPath } : {}),
@@ -179,6 +181,10 @@ export async function waitForMuseMspProcessAudit(
 /** Only the Muse side of the OS boundary. The SDK host owns all RPC transport. */
 export const MUSE_MSP_PLAYBACK_SCRIPT = String.raw`
 const readline = require('node:readline');
+if (process.env.MUSE_TEST_EXPECTED_DATA_DIRECTORY && process.env.XDG_DATA_HOME !== process.env.MUSE_TEST_EXPECTED_DATA_DIRECTORY) {
+    process.stderr.write('Muse playback received the wrong native data directory');
+    process.exit(1);
+}
 if (process.env.MUSE_TEST_REQUIRE_DATA_DIRECTORY === '1' && !process.env.XDG_DATA_HOME && !process.env.HOME) {
     process.stderr.write('resolve serve paths: no usable data directory from XDG_DATA_HOME or HOME');
     process.exit(1);

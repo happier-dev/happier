@@ -1,9 +1,40 @@
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { museExternalSessionsContribution } from './externalSessions.js';
 import { readMuseRecord } from './events.js';
-import { createMuseMspProcessFixture } from './testkit/mspProcess.js';
+import { createMuseMspProcessFixture, readMuseMspProcessAudit } from './testkit/mspProcess.js';
+
+it('pages the recorded isolated Muse store only on an owner-admitted retained source', async () => {
+  const scratch = await mkdtemp(join(tmpdir(), 'happier-muse-recorded-home-'));
+  try {
+    const bytes = await readFile(new URL('./testkit/fixtures/history.json', import.meta.url));
+    const recording = readMuseRecord(JSON.parse(bytes.toString('utf8').replaceAll('[TEMP]/history', scratch)));
+    if (!Array.isArray(recording.rows)) throw new Error('Missing native history capture');
+    const sessionId = readMuseRecord(readMuseRecord(readMuseRecord(recording.rows[3]).message).params).sessionId;
+    if (typeof sessionId !== 'string') throw new Error('Captured native identity is missing');
+    const auditPath = join(scratch, 'native-audit.json');
+    const signal = new AbortController().signal;
+    const { launch: _launch, ...boundary } = await createMuseMspProcessFixture({ recording, auditPath,
+      expectedDataDirectory: join(scratch, 'data'), playbackSteps: [{ requestRow: 5, receiveUntilRow: 7 }] });
+    const exec = createStablePluginExecService({ signal, isOccurrenceCurrent: () => true, ...boundary });
+    const request = { exec, signal, source: { kind: 'museNative', museHome: join(scratch, 'data', 'muse') },
+      remoteSessionId: sessionId, direction: 'older' as const, maxItems: 100, maxSerializedBytes: 524_288,
+      managedEndpointRead: async () => { throw new Error('No managed endpoint needed'); },
+      ripgrep: { run: async () => { throw new Error('No ripgrep needed'); } },
+    };
+    const recorded = { ...request, recordedNativeSource: true as const };
+    const page = await museExternalSessionsContribution.pageTranscript(recorded);
+    expect(page).toMatchObject({ ok: true });
+    if (!page.ok) return;
+    expect(page.value.items.map(item => item.messageRole)).toEqual(expect.arrayContaining(['user', 'agent']));
+    const audit = await readMuseMspProcessAudit(auditPath);
+    expect(audit.commandCount).toBe(0);
+    expect(await museExternalSessionsContribution.pageTranscript(request)).toMatchObject({ ok: false });
+  } finally { await rm(scratch, { recursive: true, force: true }); }
+});
 
 it.each(['exact filter', 'unconfirmed filter', 'foreign session'] as const)(
   'checks the detached lookup response for a retained Muse session with %s',

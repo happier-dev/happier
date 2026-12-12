@@ -198,7 +198,9 @@ export function createAgentExternalSessionsExecutionSurface(
     contribution: BoundedAgentExternalSessionsContribution,
     externalLinkedTakeoverWriterSafety: PluginAgentExternalLinkedTakeoverWriterSafetyV1 = 'unsupported',
     externalSessionTakeoverAdmitted: boolean = false,
+    recordedNativeSource?: true,
 ): ExternalSessionExecutionSurface {
+    const sourceAdmission = recordedNativeSource ? { recordedNativeSource } : {};
     const surface: ExternalSessionExecutionSurface = {
         externalLinkedTakeoverWriterSafety,
         ...(contribution.localHistory && {
@@ -219,6 +221,7 @@ export function createAgentExternalSessionsExecutionSurface(
         } : {}),
         async validateSource(request) {
             const result = unwrap('resolveSource', await contribution.resolveSource({
+                ...sourceAdmission,
                 source: toAgentSource(request.source, 'resolveSource'),
                 includeAccountingSource: false,
                 ...invocation(
@@ -281,6 +284,7 @@ export function createAgentExternalSessionsExecutionSurface(
         async resolveLinkIdentity(request) {
             const linkData = readLinkData(request.metadata, 'resolveLinkIdentity');
             const result = unwrap('resolveLinkIdentity', await contribution.resolveLinkIdentity({
+                ...sourceAdmission,
                 source: toAgentSource(request.source, 'resolveLinkIdentity'),
                 remoteSessionId: request.remoteSessionId,
                 ...invocation(
@@ -305,6 +309,7 @@ export function createAgentExternalSessionsExecutionSurface(
         },
         async canonicalizeLinkedSession(request) {
             const result = unwrap('resolveLinkedIdentity', await contribution.resolveLinkedIdentity({
+                ...sourceAdmission,
                 source: toAgentSource(request.source, 'resolveLinkedIdentity'),
                 remoteSessionId: request.remoteSessionId,
                 linkData: readLinkData(request.metadata, 'resolveLinkedIdentity') ?? {},
@@ -329,6 +334,7 @@ export function createAgentExternalSessionsExecutionSurface(
         },
         async pageTranscript(request) {
             const result = unwrap('pageTranscript', await contribution.pageTranscript({
+                ...sourceAdmission,
                 ...(request.projection ? { projection: request.projection } : {}),
                 source: toAgentSource(request.source, 'pageTranscript'),
                 remoteSessionId: request.remoteSessionId,
@@ -353,6 +359,7 @@ export function createAgentExternalSessionsExecutionSurface(
         },
         async readAfterTranscript(request) {
             const result = unwrap('readAfterTranscript', await contribution.readAfterTranscript({
+                ...sourceAdmission,
                 ...(request.projection ? { projection: request.projection } : {}),
                 source: toAgentSource(request.source, 'readAfterTranscript'),
                 remoteSessionId: request.remoteSessionId,

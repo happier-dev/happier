@@ -146,6 +146,8 @@ export type AgentExternalSessionsRipgrep = Readonly<{
 
 export type AgentExternalSessionsInvocation =
     AgentExternalSessionsInvocationBounds & Readonly<{
+        /** The owning Machine admitted the exact source from retained owner metadata. */
+        recordedNativeSource?: true;
         /** Optional host file logger; diagnostics must exclude transcript text. */
         logger?: Pick<LoggerService, 'debug'>;
         /**

@@ -36,6 +36,7 @@ async function resolveExternalSessionSurfaceOpsAfterDemand(
     agentId: ExternalSessionsAgentId,
     registry: ResolvedExecutablePluginRuntimeRegistry,
     connectedHttpPurpose?: Parameters<NonNullable<import('@/plugins/runtime/lifecycle/contributions/targetAgents').AgentRuntimeRegistrationLease['bindExternalSessionsHttpPurpose']>>[0],
+    recordedNativeSource?: true,
 ): Promise<ExternalSessionExecutionSurface> {
     const runtimeLease = registry.agentRuntimesByAgentId.get(agentId);
     const retirementSignal = runtimeLease?.retirementSignal;
@@ -54,7 +55,7 @@ async function resolveExternalSessionSurfaceOpsAfterDemand(
         ? runtimeLease.bindExternalSessionsHttpPurpose?.(connectedHttpPurpose)
         : runtimeLease.externalSessions;
     if (!sessions) throw new ExternalSessionFollowFailureError('agent_unavailable', `Missing connected External Session reader for ${agentId}`);
-    return createAgentExternalSessionsExecutionSurface(sessions, 'unsupported');
+    return createAgentExternalSessionsExecutionSurface(sessions, 'unsupported', false, recordedNativeSource);
 }
 
 export async function resolveExternalSessionSurfaceOps(agentId: ExternalSessionsAgentId): Promise<ExternalSessionExecutionSurface> {
@@ -70,7 +71,7 @@ export async function resolveExternalSessionSurfaceOps(agentId: ExternalSessions
 export async function resolveExternalSessionSourceSurface(
     agentId: ExternalSessionsAgentId,
     source: ExternalSessionsSource,
-    options: Readonly<{ activeServerDir?: string | null; cloudRead?: ExternalSessionCloudReadScope }> = {},
+    options: Readonly<{ activeServerDir?: string | null; cloudRead?: ExternalSessionCloudReadScope; recordedNativeSource?: true }> = {},
 ): Promise<
     | Readonly<{
         ok: true;
@@ -145,6 +146,7 @@ export async function resolveExternalSessionSourceSurface(
                 agentId,
                 runtimeRegistryLease.registry,
                 httpPurpose,
+                options.recordedNativeSource,
             );
         } catch {
             return { ok: false, code: 'agent_unavailable' };
