@@ -11,6 +11,7 @@ import { githubConnectedAccountRuntime } from '../../../../../packages/plugins/s
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createQualifiedConnectedAccountDaemonPersistence } from './qualifiedConnectedAccountDaemonPersistence';
 import { createQualifiedConnectedAccountAttemptTransactionAdapters } from './qualifiedConnectedAccountAttemptTransactionAdapters';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { createConnectedAccountAttemptTransactionApiBoundary } from '@/testkit/connectedAccountAttemptTransactionApi';
 import { createDeferred } from '@/testkit/async/deferred';
 
@@ -36,6 +37,7 @@ function fixture() {
     const credentials = { token: 'fixture-home-token', encryption: null };
     const transactions = createQualifiedConnectedAccountAttemptTransactionAdapters({
         credentials, getAccountEncryptionMode: async () => 'plain', getMachineId: () => 'machine-1',
+        requestCurrentness: createAccountEncryptionCurrentnessRequestFixture(credentials),
         now: () => now, api: createConnectedAccountAttemptTransactionApiBoundary(),
     });
     const persistence = createQualifiedConnectedAccountDaemonPersistence({

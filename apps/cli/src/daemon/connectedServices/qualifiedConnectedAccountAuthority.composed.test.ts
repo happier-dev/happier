@@ -1,6 +1,8 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import nacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
 import { PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1 } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
@@ -30,12 +32,15 @@ async function authorityFixture(initialMode: 'plain' | 'e2ee' = 'plain') {
   const channel = await createRequesterCurrentnessSocketHarness();
   const accountId = 'qualified-authority-account';
   const machineKey = new Uint8Array(32).fill(17);
+  const publicKey = nacl.box.keyPair.fromSecretKey(machineKey).publicKey;
   const material = { type: 'dataKey' as const, machineKey };
   const credentials: StoredCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
-    encryption: initialMode === 'plain' ? null : { type: 'dataKey', publicKey: new Uint8Array(32), machineKey } };
+    encryption: initialMode === 'plain' ? null : { ...material, publicKey } };
   const account = { service: HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1, accountId: 'connected-1' };
+  const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+    createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material, dataKeyPublicKey: publicKey }).contentPublicKeyFingerprint);
   let currentness: AccountEncryptionCurrentnessResponse = { mode: initialMode, version: 1, updatedAt: 1,
-    signingKeyFingerprint: initialMode === 'plain' ? null : 'current-signing', contentKeyFingerprint: initialMode === 'plain' ? null : 'current-content' };
+    signingKeyFingerprint: initialMode === 'plain' ? null : 'current-signing', contentKeyFingerprint: initialMode === 'plain' ? null : contentKeyFingerprint };
   let currentnessReads = 0;
   const mutations: string[] = [];
   const credential = { ref: account, authenticationModeId: 'token', revisionSemantics: 'revisioned',

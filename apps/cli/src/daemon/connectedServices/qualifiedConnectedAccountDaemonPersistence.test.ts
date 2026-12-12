@@ -43,6 +43,9 @@ import {
 } from './qualifiedConnectedAccountDaemonPersistence';
 import { createQualifiedConnectedAccountAttemptTransactionAdapters } from './qualifiedConnectedAccountAttemptTransactionAdapters';
 import { createConnectedAccountAttemptTransactionApiBoundary } from '@/testkit/connectedAccountAttemptTransactionApi';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
+
+const requestPlainCurrentness = createAccountEncryptionCurrentnessRequestFixture({ token: 'fixture', encryption: null });
 
 const service = Object.freeze({ pluginId: 'acme.accounts', localId: 'work' });
 const account = Object.freeze({ service, accountId: 'account-1' });
@@ -147,7 +150,7 @@ describe('createQualifiedConnectedAccountDaemonPersistence', () => {
     const credentials = { token: 'fixture-token', encryption: null };
     const transactions = createQualifiedConnectedAccountAttemptTransactionAdapters({
       credentials, getAccountEncryptionMode: async () => 'plain', getMachineId: () => 'machine-1',
-      now: () => 1_000, api: transactionApi,
+      now: () => 1_000, api: transactionApi, requestCurrentness: requestPlainCurrentness,
     });
     const mutateCredential = vi.fn(async ({ mutation }: Readonly<{ mutation: unknown }>) => {
       expect(QualifiedConnectedAccountCredentialMutationV4Schema.parse(mutation)).toMatchObject({
@@ -302,6 +305,7 @@ describe('createQualifiedConnectedAccountDaemonPersistence', () => {
   it('keeps independent live attempt configurations beyond 64 until their owner closes them', async () => {
     const attemptTransactions = createQualifiedConnectedAccountAttemptTransactionAdapters({
       credentials: { token: 'token-1', encryption: null }, getAccountEncryptionMode: async () => 'plain',
+      requestCurrentness: requestPlainCurrentness,
       api: createConnectedAccountAttemptTransactionApiBoundary(),
     });
     const persistence = createQualifiedConnectedAccountDaemonPersistence({
@@ -378,6 +382,7 @@ describe('createQualifiedConnectedAccountDaemonPersistence', () => {
   it('keeps attempt secrets inline, target-bound, and inaccessible after destruction', async () => {
     const attemptTransactions = createQualifiedConnectedAccountAttemptTransactionAdapters({
       credentials: { token: 'token-1', encryption: null }, getAccountEncryptionMode: async () => 'plain',
+      requestCurrentness: requestPlainCurrentness,
       api: createConnectedAccountAttemptTransactionApiBoundary(),
     });
     const hasSavedSecret = vi.fn(async () => false);
@@ -488,6 +493,7 @@ describe('createQualifiedConnectedAccountDaemonPersistence', () => {
     const attemptTransactions = createQualifiedConnectedAccountAttemptTransactionAdapters({
       credentials: { token: 'token-1', encryption: null },
       getAccountEncryptionMode: async () => 'plain', getMachineId: () => 'machine-1',
+      requestCurrentness: requestPlainCurrentness,
       now: () => 1_000, api,
     });
     const persistence = createQualifiedConnectedAccountDaemonPersistence({

@@ -16,6 +16,7 @@ import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { PluginError, type PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { createConnectedAccountAttemptTransactionApiBoundary } from '@/testkit/connectedAccountAttemptTransactionApi';
 import { createQualifiedConnectedAccountAttemptTransactionAdapters } from './qualifiedConnectedAccountAttemptTransactionAdapters';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 
 import { createPluginReloadController, type PluginReloadController } from '@/plugins/runtime/reload/controller';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -52,8 +53,10 @@ type ConfigurationConsequenceApply = Parameters<
 const service = Object.freeze({ pluginId: 'acme.accounts', localId: 'work' });
 const account = Object.freeze({ service, accountId: 'account-1' });
 function createAttemptAddresses(now?: () => number) {
+  const credentials = { token: 'fixture', encryption: null };
   return createQualifiedConnectedAccountAttemptTransactionAdapters({
-    credentials: { token: 'fixture', encryption: null }, getAccountEncryptionMode: async () => 'plain',
+    credentials, getAccountEncryptionMode: async () => 'plain',
+    requestCurrentness: createAccountEncryptionCurrentnessRequestFixture(credentials),
     api: createConnectedAccountAttemptTransactionApiBoundary(), ...(now ? { now } : {}),
   }).address;
 }

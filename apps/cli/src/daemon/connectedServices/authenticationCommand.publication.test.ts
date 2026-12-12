@@ -4,6 +4,7 @@ import { createConnectedAccountAuthenticationAttemptOwner, createConnectedAccoun
   executeConnectedAccountAuthenticationCommand, invokeConnectedAccountAuthenticationRuntime } from '@happier-dev/cli-common/connectedAccounts';
 import { createConnectedAccountAttemptTransactionApiBoundary } from '@/testkit/connectedAccountAttemptTransactionApi';
 import { createQualifiedConnectedAccountAttemptTransactionAdapters } from './qualifiedConnectedAccountAttemptTransactionAdapters';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 
 describe('authentication command publication', () => {
   it.each(['beginConnect', 'beginReconnect', 'continueConnect'] as const)(
@@ -11,8 +12,10 @@ describe('authentication command publication', () => {
       const service = { pluginId: 'acme.accounts', localId: 'work' };
       const account = { service, accountId: 'saved-account' };
       const api = createConnectedAccountAttemptTransactionApiBoundary();
+      const credentials = { token: 'fixture', encryption: null };
       const transactions = createQualifiedConnectedAccountAttemptTransactionAdapters({
-        credentials: { token: 'fixture', encryption: null }, getAccountEncryptionMode: async () => 'plain',
+        credentials, getAccountEncryptionMode: async () => 'plain',
+        requestCurrentness: createAccountEncryptionCurrentnessRequestFixture(credentials),
         getMachineId: () => 'machine-one', api, now: () => 1000,
       });
       let configured = operation !== 'continueConnect';

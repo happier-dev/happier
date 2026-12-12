@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, QualifiedConnectedAccountCredentialPayloadV1Schema } from '@happier-dev/protocol';
+import tweetnacl from 'tweetnacl';
 
 import {
   ConnectedAccountAttemptTransactionApiError,
@@ -18,10 +19,15 @@ import type { PluginSourceCustody } from '@/plugins/runtime/sourceAuthority';
 import { loadBundledPluginLocators } from '@/plugins/projection/registry/builtIn/locators';
 import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 import { createConnectedAccountAttemptTransactionApiBoundary as createTransactionApi } from '@/testkit/connectedAccountAttemptTransactionApi';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 
 import {
-  createQualifiedConnectedAccountAttemptTransactionAdapters,
+  createQualifiedConnectedAccountAttemptTransactionAdapters as createAttemptAdapters,
 } from './qualifiedConnectedAccountAttemptTransactionAdapters';
+
+function createQualifiedConnectedAccountAttemptTransactionAdapters(params: Parameters<typeof createAttemptAdapters>[0]) {
+  return createAttemptAdapters({ ...params, requestCurrentness: createAccountEncryptionCurrentnessRequestFixture(params.credentials) });
+}
 
 function transactionKey(
   kind: ConnectedAccountAttemptTransactionKind,
@@ -31,12 +37,13 @@ function transactionKey(
 }
 
 function credentials(fill: number): Credentials {
+  const machineKey = new Uint8Array(32).fill(fill);
   return {
     token: 'account-token',
     encryption: {
       type: 'dataKey',
-      publicKey: new Uint8Array(32).fill(fill + 1),
-      machineKey: new Uint8Array(32).fill(fill),
+      publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
+      machineKey,
     },
   };
 }
