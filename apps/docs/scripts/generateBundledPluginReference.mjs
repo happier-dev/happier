@@ -106,7 +106,7 @@ const CATEGORIES = [
   {
     prefix: 'happier.seo',
     title: 'SEO and growth',
-    blurb: 'Site crawling, technical SEO and Search Console reporting, plus optional keyword research.\n\nFor a Cloud-placed site, daily Search Console sync can run from Home while your Machines are offline. Select a Home-managed Saved Secret with hosted sync permission; Home can use that credential for the scheduled run.',
+    blurb: 'Site crawling, technical SEO and Search Console reporting, plus optional keyword research.\n\nFor a Cloud-placed site, daily Search Console sync can run from Home while your Machines are offline. Select a Home-managed Saved Secret with hosted sync permission so Home can use it for the scheduled run.\n\nPost-deploy IndexNow submission runs on an online Machine. Link the site to a deployment Environment, enable the post-deploy crawl and publish the site’s IndexNow key file.',
   },
   {
     prefix: 'happier.social',

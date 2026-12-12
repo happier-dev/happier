@@ -1557,8 +1557,8 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 icon: 'search',
-                title: 'SEO mistakes caught after every deploy',
-                detail: 'Each release is crawled and compared with the last healthy one, and a fix starts as a draft pull request.',
+                title: 'SEO checks after supported deploys',
+                detail: 'Compare the crawl with the last one and hand a regression to an agent to draft a fix.',
                 href: '/features/growth',
             },
             {
@@ -1584,7 +1584,7 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 slug: '/features/growth',
                 label: 'Growth',
-                why: 'Crawl after every deploy, follow Search Console history, and approve every social post.',
+                why: 'Crawl after supported deploys, follow Search Console history, and review social posts before publishing.',
                 icon: 'target',
             },
             {

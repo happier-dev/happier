@@ -775,8 +775,8 @@ const spot = ({ id, eyebrow, title, text, points, fig, flip = false, links = [] 
 export default {
   hero: {
     layout: 'center',
-    title: 'Catch SEO regressions after every deploy and publish with approval',
-    lede: 'Crawl a linked site on demand, on a schedule, or after a supported deploy on your Machine or Happier Cloud. Track Search Console history against deploys, reuse saved keyword priorities in matched sessions, and approve agent-drafted social posts before they publish.',
+    title: 'Catch SEO regressions after deploys and publish with approval',
+    lede: 'Crawl a linked site on demand or after a supported deploy. Track Search Console history against deploys, reuse saved keyword priorities in matched sessions, and approve agent-drafted social posts before they publish.',
     stage: HERO_STAGE,
     cap: 'Growth for northwind.coffee: 28 days of Search Console, the crawl after the latest deploy, and what it found.',
     disc: '0.5,0.12,1.15',
@@ -788,12 +788,12 @@ export default {
       label: 'Post-deploy SEO crawls',
       html: spot({
         id: 'deploy-crawls',
-        eyebrow: 'AFTER EVERY DEPLOY',
+        eyebrow: 'AFTER DEPLOY',
         title: 'Post-deploy SEO crawls that catch mistakes early',
-        text: 'Crawl a linked site on demand, on a schedule, or after a supported deploy. Link a site to a deployment Environment on your Machine or choose Cloud placement so a supported deploy triggers a crawl even when your Machines are offline. Happier checks status codes, accidental <code>noindex</code> tags, broken canonicals, missing titles or H1s, Open Graph cards, JSON-LD and <code>robots.txt</code> rules including AI search bots, and submits changed URLs with IndexNow receipts.',
+        text: 'Link a site to a deployment Environment to run a crawl after a successful supported deploy. Happier checks status codes, accidental <code>noindex</code> tags, broken canonicals, missing titles or H1s, Open Graph cards, JSON-LD and <code>robots.txt</code> rules including AI search bots.',
         points: [
-          'Crawl from your own Machine or from Happier Cloud when devices are offline, following <code>robots.txt</code>',
-          'Each crawl is compared with the last one, with IndexNow receipts for changed URLs and local history export',
+          'Use your own Machine or Happier Cloud to crawl a site, following <code>robots.txt</code>',
+          'On an online Machine, configure an IndexNow key to submit changed URLs and keep the provider receipts',
           'Critical regressions land in your Inbox to inspect, hand to an agent, or pair with our <a href="/tools">free SEO &amp; GEO tools</a>',
         ],
         fig: DIFF_HTML,
