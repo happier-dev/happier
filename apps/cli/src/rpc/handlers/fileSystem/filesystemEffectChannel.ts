@@ -6,8 +6,9 @@ import { FilesystemEntryTreeDescriptorSchema } from '@happier-dev/protocol/actio
 
 import type { DirectTransferImportSessionManager } from '@/machines/transfer/directTransferImportSession';
 import type { TransferPayloadSource } from '@/machines/transfer/transferPayloadSource';
+import type { FiniteCarrierAdmission } from '@happier-dev/transfers';
 import type { NativeTransferSessionOwner } from '@happier-dev/transfers/node';
-import { createEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
+import { createFiniteUploadSender } from '@happier-dev/transfers/node';
 import type { FilesystemEffectConfiguration } from './filesystemEffectOperation';
 import type { createWorkspaceEntryExportSource } from '@/machines/transfer/prepareWorkspaceFileExport';
 import type { createFilesystemEffectEntryOwner } from './filesystemEffectEntries';
@@ -19,6 +20,7 @@ import type { WorktreeCheckout } from './worktreeCheckout';
 import { readInlineFilesystemWriteLimit } from './writeFileForRpc';
 
 export type FilesystemEffectChannel = Readonly<{
+  privateUploadAdmission?: FiniteCarrierAdmission;
   request: (request: unknown) => Promise<unknown>;
   dispose: () => Promise<void>;
 }>;
@@ -35,6 +37,7 @@ const envelopeSchema = z.discriminatedUnion('ok', [
  * admission, retry, timeout or identity owner. */
 export function createFilesystemEffectChannel(input: Readonly<{
   output: Readable; input: Writable; signal?: AbortSignal; dispose: () => Promise<void>;
+  privateUploadAdmission?: FiniteCarrierAdmission;
   onDirectoryPreflightRefused?: (diagnostic: DirectoryPreflightRefusal) => void;
 }>): FilesystemEffectChannel {
   const lines = createInterface({ input: input.output, crlfDelay: Infinity });
@@ -72,6 +75,7 @@ export function createFilesystemEffectChannel(input: Readonly<{
   input.output.on('error', fail);
   input.input.on('error', fail);
   return {
+    privateUploadAdmission: input.privateUploadAdmission,
     request(request) {
       const result = tail.then(async () => {
         input.signal?.throwIfAborted();
@@ -176,6 +180,8 @@ export async function persistFilesystemEffectSessionMedia(channel: FilesystemEff
 }
 
 async function stageFilesystemEffectBytes(channel: FilesystemEffectChannel, bytes: Uint8Array, fallbackCode: string) {
+  const admission = channel.privateUploadAdmission;
+  if (!admission) throw failure();
   const { stageId } = stageIdResponseSchema.parse(await channel.request({ kind: 'upload.prepareStage' }));
   const uploads = createFilesystemEffectImportAdapter(channel, stageId);
   const rejected = (result: Readonly<{ error: string; errorCode?: string }>) =>
@@ -184,13 +190,14 @@ async function stageFilesystemEffectBytes(channel: FilesystemEffectChannel, byte
   const opened = await uploads.openTrustedImportSession({ t: 'session_file_upload_v1', workingDirectory: '/', path: 'payload',
     sizeBytes: bytes.byteLength, overwrite: false, sha256: createHash('sha256').update(bytes).digest('hex') });
   if (!opened.success) throw rejected(opened);
-  const { uploadId, chunkSizeBytes, recipientPublicKeyBase64 } = opened.response;
+  const { uploadId, chunkSizeBytes } = opened.response;
+  const sender = createFiniteUploadSender(opened.response, admission);
   for (let offset = 0, index = 0; offset < bytes.byteLength; offset += chunkSizeBytes, index += 1) {
-    const written = await uploads.writeImportTransferChunk({ uploadId, index, ...createEncryptedTransferChunkEnvelope({
-      transferId: uploadId, sequence: index, payload: bytes.subarray(offset, offset + chunkSizeBytes), recipientPublicKeyBase64 }) });
+    const sealed = await sender.prepareChunk(index, bytes.subarray(offset, offset + chunkSizeBytes));
+    const written = await uploads.writeImportTransferChunk({ uploadId, index, admission, ...sealed });
     if (!written.success) throw rejected(written);
   }
-  const finalized = await uploads.finalizeImportTransferSession({ uploadId });
+  const finalized = await uploads.finalizeImportTransferSession({ uploadId, admission, ...await sender.prepareFinalize() });
   if (!finalized.success) throw rejected(finalized);
   return { stageId, uploadId, sha256: finalized.sha256 };
 }

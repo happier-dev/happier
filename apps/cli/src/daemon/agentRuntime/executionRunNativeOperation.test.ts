@@ -67,7 +67,7 @@ it('prepares canonical Agent placement for an unrestricted requester outside a m
         machine: { readMemberFolderOwner: async () => null,
             async prepareNativeOperation(input) {
                 expect(input.requesterIdentity).toEqual(selected);
-                return { requesterIdentity: selected, memberIdentity: undefined, workingDirectory: '/agent/home',
+                return { requesterIdentity: selected, homeServerIdentityId: 'home', memberIdentity: undefined, workingDirectory: '/agent/home',
                     agentIsolation: isolation, materialTarget: { runtimeHome: '/agent/home/run' }, async dispose() {} };
             } },
     });

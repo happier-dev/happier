@@ -164,7 +164,7 @@ export async function prepareRequesterNativeOperation(input: PrepareRequesterNat
         reloadController: host.reloadController, signal: input.signal });
     }
     input.signal.throwIfAborted();
-    return { requesterIdentity: selected, memberIdentity, workingDirectory, agentIsolation,
+    return { requesterIdentity: selected, homeServerIdentityId, memberIdentity, workingDirectory, agentIsolation,
       ...(host.homeApplicationUrl ? { homeApplicationUrl: host.homeApplicationUrl } : {}),
       materialTarget: { runtimeHome: launch.runtimeHome, ...(memberIdentity ? { memberIdentity } : {}) },
       ...(material ? { material, connectedAccounts: material.connectedAccounts,

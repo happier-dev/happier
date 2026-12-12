@@ -110,6 +110,8 @@ export async function prepareNativeFilesystemEffect(input: Readonly<{
       linuxProcessLaunchScope,
       retainLaunch: release => { releaseLaunch = release; } });
     const channel = createFilesystemEffectChannel({ input: process.child.stdin, output: process.child.stdout,
+      privateUploadAdmission: { homeId: native.homeServerIdentityId, accountId: native.requesterIdentity.requester.accountId,
+        grantId: operationKey },
       onDirectoryPreflightRefused: diagnostic => recordDirectoryPreflightRefusal(diagnostic, {
         operationKey, ...(input.ingress?.transportRequestId ? { transportRequestId: input.ingress.transportRequestId } : {}),
       }),

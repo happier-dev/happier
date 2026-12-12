@@ -464,7 +464,8 @@ it('restores member evidence and requester publication authority after sealed Ru
         workspaceRoot: repository.rootPath, agentUid: process.getuid?.() ?? 1000, agentGid: process.getgid?.() ?? 1000 };
       // This OS launch capability is unavailable. Restored member reads must
       // visibly refuse; using daemon filesystem authority would incorrectly succeed.
-      const native: ExecutionRunNativeOperation = { requesterIdentity, memberIdentity, workingDirectory: repository.rootPath,
+      const native: ExecutionRunNativeOperation = { requesterIdentity, homeServerIdentityId: requesterIdentity.homeServerIdentityId,
+        memberIdentity, workingDirectory: repository.rootPath,
         signal: new AbortController().signal, materialTarget: { runtimeHome: join(fixture.directory, 'operation'), memberIdentity },
         agentIsolation: { requesterIdentity, read: () => ({ enabled: true, status: { kind: 'effective', platform: 'linux' },
           workspaceRoots: [repository.rootPath], memberIdentity }) }, async dispose() {} };

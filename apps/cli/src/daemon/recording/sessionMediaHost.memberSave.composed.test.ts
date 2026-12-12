@@ -173,6 +173,7 @@ async function withMemberSessionFixture(
           const channel = createFilesystemEffectChannel({
             input,
             output,
+            privateUploadAdmission: { homeId: 'home', accountId: identity.requester.accountId, grantId: 'recording-save' },
             dispose: async () => {
               await running;
             },
@@ -290,7 +291,7 @@ it('saves a Separate-users guest recording into its own Session as the guest, an
     // One requester-owned operation staged the daemon's captured bytes and persisted them there.
     expect(fixture.channels).toEqual([
       [
-        'session.media.prepare',
+        'upload.prepareStage',
         'upload.open',
         'upload.chunk',
         'upload.finalize',

@@ -35,7 +35,7 @@ async function openNativePipe(root: string, configuration: Partial<FilesystemEff
   const channel = createFilesystemEffectChannel({ input: stdin, output: stdout, onDirectoryPreflightRefused, dispose: async () => {
     const result = await running;
     if (!result.ok) throw result.error;
-  } });
+  }, privateUploadAdmission: { homeId: 'native-home', accountId: 'native-member', grantId: 'native-operation' } });
   try {
     await initializeFilesystemEffectChannel(channel, { workingDirectory: root,
       accessPolicy: { kind: 'restrictedRoots', roots: [root] }, ...configuration });

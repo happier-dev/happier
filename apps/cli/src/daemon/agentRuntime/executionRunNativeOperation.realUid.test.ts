@@ -68,7 +68,7 @@ if ('action' in payload && payload.action === 'resolve_cwd') {
       const memberIdentity = { ...deriveAgentIsolationMemberIdentity({ ...requesterIdentity, homeServerIdentityId: 'home' }),
         username: 'nobody', primaryGroup: 'nogroup', home, workspaceRoot: home, agentUid: 65534, agentGid: 65534 };
       const environment = { ...resolveAgentLaunchNativeEnvironment(home), SELECTED_PROVIDER: 'requester-account' };
-      const nativeOperation: ExecutionRunNativeOperation = { requesterIdentity, memberIdentity, workingDirectory: home,
+      const nativeOperation: ExecutionRunNativeOperation = { requesterIdentity, homeServerIdentityId: 'home', memberIdentity, workingDirectory: home,
         signal: new AbortController().signal, materialTarget: { runtimeHome: join(home, 'runtime/operations/native-run'), memberIdentity },
         agentIsolation: { requesterIdentity, read: () => ({ enabled: true, status: { kind: 'effective', platform: 'linux' },
           workspaceRoots: [home], memberIdentity, localTransport: { agentUid: 65534, agentGid: 65534 },
