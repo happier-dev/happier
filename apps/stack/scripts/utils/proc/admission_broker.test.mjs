@@ -143,7 +143,7 @@ test('a head past its class learned duration stops focused backfill until it can
   await late.admit();
 });
 
-test('an overdue producer beyond achievable memory does not serialize fitting validation jobs', { ...linux, timeout: 6000 }, async t => {
+test('a producer past its learned duration beyond achievable memory does not serialize fitting validation jobs', { ...linux, timeout: 6000 }, async t => {
   const gib = 1024 * 1024;
   const clock = captureRecoveryClock(t);
   const now = Date.now();
@@ -171,6 +171,62 @@ test('an overdue producer beyond achievable memory does not serialize fitting va
   await secondSlot.release();
   const producerSlot = await producer.admit();
   await producerSlot.release();
+});
+
+test('an overdue web export holds newer jobs even when its host floor is not yet achievable', { ...linux, timeout: 6000 }, async t => {
+  const clock = captureRecoveryClock(t);
+  const gib = 1024 * 1024;
+  let hostAvailableMemoryKiB = 60 * gib;
+  const { root } = await fixture(t, { cpuCores: 12, readCpuPressure: () => 0,
+    readMemory: () => ({ availableMemoryKiB: 60 * gib, totalMemoryKiB: 100 * gib,
+      hostAvailableMemoryKiB, hostTotalMemoryKiB: 100 * gib }) });
+  const webExport = await acquire(root, 32 * gib, t, { className: 'source-web-export', cpuCost: 2,
+    autoHostMemoryFloorKiB: 70 * gib, arrivedAt: Date.now() - headReservationDelayMs });
+  assert.equal((await requestAdmissionSample(root)).head?.className, 'source-web-export');
+  const newer = await acquire(root, 10 * gib, t, { className: 'validation', cpuCost: 2 });
+  const noWait = await acquire(root, 10 * gib, t, { className: 'package-dist', cpuCost: 2, noWait: true });
+
+  assert.equal((await noWait.next()).reason, 'HSTACK_MEMORY_BUSY');
+  const held = await requestAdmissionSample(root);
+  assert.equal(held.activeCount, 0);
+  assert.equal(held.waitingCount, 2);
+  assert.equal(held.head?.className, 'source-web-export');
+
+  hostAvailableMemoryKiB = 70 * gib;
+  await clock.tick();
+  const released = await requestAdmissionSample(root);
+  assert.equal(released.hostAvailableMemoryKiB, 70 * gib);
+  assert.equal(released.activeCount, 1, 'recovered host capacity must produce an export offer');
+  const exportSlot = await webExport.admit(async () => {
+    const pending = await requestAdmissionSample(root);
+    assert.equal(pending.waitingCount, 1, 'a newer job cannot be offered before the export confirms readiness');
+    const late = await acquire(root, 10 * gib, t, { className: 'focused-validation', cpuCost: 2, noWait: true });
+    assert.equal((await late.next()).reason, 'HSTACK_CPU_BUSY');
+  });
+  const newerSlot = await newer.admit();
+  await newerSlot.release();
+  await exportSlot.release();
+});
+
+test('an overdue web export keeps its turn while an active workspace publication finishes', { ...linux, timeout: 6000 }, async t => {
+  const gib = 1024 * 1024;
+  const { root } = await fixture(t, { cpuCores: 12, readMemory: () => ({ availableMemoryKiB: 60 * gib, totalMemoryKiB: 100 * gib }) });
+  const locks = [{ path: join(root, 'export-producer.lock'), kind: 'workspace' }];
+  const producer = await tryWorkspaceBuildResources({ locks, env: {} });
+  assert.equal(producer.acquired, true);
+  try {
+    const exportClient = await acquire(root, 32 * gib, t, { className: 'source-web-export',
+      arrivedAt: Date.now() - headReservationDelayMs, locks });
+    assert.equal((await exportClient.next()).kind, 'reserved');
+    exportClient.socket.write(JSON.stringify({ kind: 'resources-busy' }) + '\n');
+    const newer = await acquire(root, 10, t, { className: 'validation', noWait: true });
+    assert.equal((await newer.next()).reason, 'HSTACK_WORKSPACE_RESOURCE_BUSY');
+    await producer.release();
+    const started = await exportClient.admit();
+    await started.release();
+  } finally {
+    await producer.release();
+  }
 });
 
 test('status flags each admitted slot past four times its own recorded p99 and never releases it', linux, async t => {
@@ -922,10 +978,10 @@ test('an aged head can use the sole CPU-pressure exception on a busy host across
   assert.equal(blockedByReservations.waitingCount, 2);
 
   const focused = await acquire(root, 1, t, { className: 'focused-validation', noWait: true });
-  const withBackfill = await requestAdmissionSample(root);
-  assert.equal(withBackfill.activeCount, 3, 'a focused run may use the unpledged core the aged head cannot use');
-  assert.equal(withBackfill.reservedCpuCores, 6);
-  await (await focused.admit()).release();
+  assert.equal((await focused.next()).reason, 'HSTACK_CPU_BUSY');
+  const heldForHead = await requestAdmissionSample(root);
+  assert.equal(heldForHead.activeCount, 2, 'focused work cannot pass the overdue head');
+  assert.equal(heldForHead.reservedCpuCores, 5);
 
   pressure = 12;
   await releasing.release();
@@ -1725,21 +1781,18 @@ test('a waiter past the reservation bound heads the queue ahead of later priorit
   await focused.admit();
 });
 
-test('QA reload preparation runs ahead of overdue waiters (reload #173)', linux, async t => {
-  // P03 ORCH RULING 2026-11-17 (owner 15:31Z: reload preparation runs ahead of tests):
-  // source-reload first, then overdue waiters in arrival order, then rank. #173 slid
-  // from 50 to 71 of 109 behind overdue waiters while its QA stack was down.
+test('a newer QA reload cannot pass a waiter past the reservation bound', linux, async t => {
   const { root } = await fixture(t);
   const holder = await (await acquire(root, 100, t)).admit();
   const overdue = await acquire(root, 60, t, { ...priorityIdentity(root, 'ordinary'), arrivedAt: Date.now() - headReservationDelayMs });
   const reload = await acquire(root, 60, t, { className: 'validation', resourceClass: 'source-reload', component: '.', entry: 'node inline-preparation' });
   const sample = await requestAdmissionSample(root);
-  assert.equal(sample.head.headPriority, 2, 'the reload preparation heads the queue');
-  assert.equal(sample.head.ageMs < headReservationDelayMs, true);
+  assert.equal(sample.head.headPriority, 0, 'the overdue waiter heads the queue');
+  assert.ok(sample.head.ageMs >= headReservationDelayMs);
   await holder.release();
-  const started = await reload.admit();
+  const started = await overdue.admit();
   await started.release();
-  await overdue.admit();
+  await reload.admit();
 });
 
 for (const reloadFirst of [true, false]) test(`learned-duration ordering: ${reloadFirst ? 'repo-dev reload precedes aged validation' : 'aged validation precedes ordinary producer rank'}`, linux, async t => {
@@ -1758,6 +1811,22 @@ for (const reloadFirst of [true, false]) test(`learned-duration ordering: ${relo
   assert.equal((await requestAdmissionSample(root)).waitingCount, 1, 'only one waiter fits in the released capacity');
   await started.release();
   await second.admit();
+});
+
+test('a job past its own learned duration does not overtake one that is overdue for longer', linux, async t => {
+  // nl3, 2026-12-12: a web export waited 97 minutes while each new small test passed its
+  // short learned duration and went ahead of it.
+  const { root } = await fixture(t);
+  const history = JSON.stringify(['validation', '.', 'node prior-validation.mjs', []]);
+  await writeFile(join(root, 'identity-durations.json'), JSON.stringify({ [history]: [1000] }));
+  const holder = await (await acquire(root, 100, t)).admit();
+  const longJob = await acquire(root, 60, t, { className: 'native-source-test', arrivedAt: Date.now() - headReservationDelayMs - 60_000 });
+  const smallJob = await acquire(root, 60, t, { arrivedAt: Date.now() - 2000 });
+  assert.equal((await requestAdmissionSample(root)).head.className, 'native-source-test');
+  await holder.release();
+  const started = await longJob.admit();
+  await started.release();
+  await smallJob.admit();
 });
 
 test('the shared current-source server starts next after a busy producer lock is released', linux, async t => {

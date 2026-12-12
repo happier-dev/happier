@@ -793,37 +793,22 @@ reconnecting waiters. A zero or absent legacy charge uses the largest cold class
 cost until the retained client provides a known class identity. The launcher
 does not restart a live broker, stack or daemon.
 
-Only a waiter whose minimum demand fits the broker's achievable memory and
-capacity after runnable CPU pressure can reserve as head. Larger waiters keep
-their arrival order and become eligible when their resources recover; non-admitted pressure must
-not block smaller fitting work. When a request becomes head, capacity already
-free remains available to fitting younger requests, in arrival order. Memory
-and CPU released by this broker's slots remain reusable until the head has waited
-22m24s. This bound is the nearest-rank p95 of 63,482 successful targeted-validation
-wrapper durations measured on 2026-11-13; those durations include preparation and
-admission, so it is an opportunity window rather than a payload runtime estimate.
-After that bound, a head also needs its floor to fit current unreserved memory
-plus releases expected within the next 22m24s. Slots past their p99 or with a
-recorded p99 farther away supply no projected release for this decision. The
-waiter keeps its arrival and any earned pledge while smaller jobs use the idle
-capacity. Subsequent releases, including recovered slots, are then pledged up to the head's
-minimum floor. The pledge is lent (EASY backfill) only to a waiter whose recorded
-run-time p99 ends before the head's projected start and whose floor fits in the
-free plus pledged memory. The projected start comes from the same service-order
-simulation as AUTO placement's expected start: admitted slots release at their own
-p99 (or now when unknown or overrun), so the head still starts on time. A waiter
-without duration history cannot borrow an active pledge. Borrowed memory returns to the pledge
-on release. A backfilled waiter's client logs `[preferred-execution] admitted as a
-backfill (…, borrowedKiB=…, headStartInMs=…)`, and the broker status counts them
-(`backfillCount`, since the broker started). The pledging waiter is told what it
-holds (`held`) and resends it when it re-registers with a successor broker, so a
-succession does not restart the head's pledge at zero. No new timer or tunable is used. The head is offered capacity first
-as soon as it fits. Its pledge clears on admission, refusal, withdrawal or
-replacement by another head. Status and read-only admission checks deduct the
-same pledge from unreserved memory and CPU. A focused validation may use
-unpledged capacity behind a CPU-blocked head. The head retains its exclusive
-CPU-pressure exception and earns the usual pledge as slots release. The sample exposes head age,
-`reservationDelayMs` and `reservationActive` alongside `reservationKiB`.
+In current 0.3 development, the Linux broker stops serving newer requests ahead
+of a waiter once it has waited 22m24s. That bound is the nearest-rank p95
+of 63,482 successful targeted-validation wrapper durations measured on
+2026-11-13, including both preparation and admission. Overdue waiters
+are served in arrival order across classes. A temporary CPU or memory shortage
+keeps the overdue head in place until the requested resources fit. Active
+workspace publication can delay the head until its lock is released. Newer
+requests remain queued through that wait and the admission handshake.
+Requests larger than the host's capacity are refused.
+
+Before the bound, the broker considers achievable capacity when choosing which
+waiter can reserve. Subsequent slot releases contribute to the head's pledge.
+The waiting client sends its arrival time and held capacity when it reconnects
+to a successor broker. Status and read-only admission checks apply the same
+overdue rule. The sample exposes head age, `reservationDelayMs`,
+`reservationActive` and `reservationKiB`.
 
 On Linux, the exact-tree entry-load subprocess and its descendants run in a
 user-systemd governor scope with a 6 GiB hard limit. This is twice the measured
@@ -1003,13 +988,14 @@ higher: the routed body exports the run's admission class to its
 bootstrap and preparation as `HAPPIER_ADMISSION_PREPARES_CLASS`, the client sends it as
 `preparesClass`, and the broker takes the maximum over waiting requests for the same
 step (same class and publication locks, or the same command identity without locks).
-Other classes ignore the field. QA reload preparation (`source-reload`) is served first
-followed by overdue waiters and then by rank. Ranks order only
-waiters within the 22m24s bound: a waiter that has waited past it is served first, in
-arrival order, whatever its rank, so sustained ranked arrivals cannot starve rank-0 work
+Other classes ignore the field. The broker serves overdue waiters first in
+arrival order. Within the 22m24s bound, QA reload preparation
+(`source-reload`) and learned wait durations can precede rank. The overdue rule
+prevents sustained ranked arrivals from starving rank-0 work
 (in one November 2026 measurement, package-dist and
 native-custody waited 2.5 h while focused runs and producers kept heading the queue).
-A publication-blocked waiter reserves nothing, overdue or not.
+A publication-blocked waiter holds no capacity reservation. An overdue one
+still keeps its place ahead of newer requests.
 The sample's `head.headPriority` is the head's rank (0 = ordinary).
 Each admitted client retains a pathname socket listener
 for its payload's lifetime; closure of the broker's peer connection releases its reservation

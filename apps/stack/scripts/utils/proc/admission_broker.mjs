@@ -517,13 +517,8 @@ export function createAdmissionBroker({ root,
     }
   }
 
-  // Higher priority ranks go first; arrival orders waiters within a rank.
-  // Owner 2026-11-13 (capped head reservation): a waiter past the measured bound
-  // has a guaranteed start, so overdue waiters are served first, in arrival order,
-  // whatever their rank. Without this, ranked arrivals headed nl1's queue for
-  // 2.5 h while rank-0 work never reserved (P03-ADMISSION-3, 2026-11-17).
-  // P03 ORCH RULING 2026-11-17 (owner 15:31Z): QA reload preparation runs ahead of
-  // tests, so it precedes overdue waiters: source-reload, then overdue FIFO, then rank.
+  // The hard wait bound precedes reload, learned duration and rank. Serve overdue
+  // requests in arrival order so newer short jobs cannot keep taking their release.
   const overdue = (item, now) => now - item.arrivedAt >= HEAD_RESERVATION_DELAY_MS;
   const reload = item => {
     const resourceClass = item.resourceClass ?? item.className;
@@ -535,13 +530,16 @@ export function createAdmissionBroker({ root,
   };
   const pastLearnedDuration = (item, now) => now - item.arrivedAt >
     (collectLearnedClassMaximums().get(item.resourceClass ?? item.className) ?? Infinity);
-  const compareService = now => (left, right) =>
-    Number(reload(right)) - Number(reload(left))
-    || Number(pastLearnedDuration(right, now)) - Number(pastLearnedDuration(left, now))
-    || (pastLearnedDuration(left, now) ? left.arrivedAt - right.arrivedAt || left.arrivalOrder - right.arrivalOrder : 0)
-    || Number(overdue(right, now)) - Number(overdue(left, now))
-    || (overdue(left, now) ? 0 : right.headPriority - left.headPriority)
-    || left.arrivedAt - right.arrivedAt || left.arrivalOrder - right.arrivalOrder;
+  const compareArrival = (left, right) => left.arrivedAt - right.arrivedAt || left.arrivalOrder - right.arrivalOrder;
+  const compareService = now => (left, right) => {
+    const leftOverdue = overdue(left, now);
+    const rightOverdue = overdue(right, now);
+    if (leftOverdue || rightOverdue) return Number(rightOverdue) - Number(leftOverdue) || compareArrival(left, right);
+    return Number(reload(right)) - Number(reload(left))
+      || Number(pastLearnedDuration(right, now)) - Number(pastLearnedDuration(left, now))
+      || (pastLearnedDuration(left, now) ? 0 : right.headPriority - left.headPriority)
+      || compareArrival(left, right);
+  };
   // Order is a function of time and of who waits on a shared step; re-derive it
   // on every pass, never on a timer.
   const orderWaiting = () => {
@@ -682,24 +680,37 @@ export function createAdmissionBroker({ root,
       && (item.floorOptions?.at(-1).floorKiB ?? item.floorKiB) <= sample.totalMemoryKiB
       && minimumCpuCores(item) <= totalCpuCores;
   }
-  function canReserveHead(item, pressure = cpu.pressure) {
+  function canReserveHead(item, pressure, now) {
     const minimumFloorKiB = minimumFloor(item);
+    const minimumCpu = minimumCpuCores(item);
+    if (item.slot || item.blocked || item.socket.destroyed || !memoryCapacityFits(item)
+      || minimumCpu > totalCpuCores) return false;
+    // Keep an overdue head eligible through temporary resource shortages. Its
+    // actual grant still goes through the normal memory, CPU and resource checks.
+    if (overdue(item, now)) return true;
     const capacityKiB = sample.achievableMemoryKiB ?? sample.availableMemoryKiB;
-    // Eligibility follows the memory that the host and admitted slots can
-    // actually supply, even when those slots overrun their projections.
-    return !item.slot && !item.blocked && !item.socket.destroyed && hostMemoryFloorAchievable(item)
-      && !isCommitEntry(item) && minimumFloorKiB <= capacityKiB
-      && minimumCpuCores(item) <= totalCpuCores - pressure;
+    return hostMemoryFloorAchievable(item) && !isCommitEntry(item)
+      && minimumFloorKiB <= capacityKiB && minimumCpu <= totalCpuCores - pressure;
   }
-  function selectServiceHead(pressure = cpu.pressure) {
-    const first = waiting.find(item => canReserveHead(item, pressure));
+  function selectServiceHead(pressure, now) {
+    const first = waiting.find(item => canReserveHead(item, pressure, now));
     const current = headPledge?.item;
-    if (current && current !== first && waiting.includes(current)
-      && canReserveHead(current, pressure)
+    if (current && current !== first && (!first || !overdue(first, now)) && waiting.includes(current)
+      && canReserveHead(current, pressure, now)
       && (!first || minimumFloor(first) < minimumFloor(current))) {
       return current;
     }
     return first;
+  }
+  function memoryCapacityFits(item) {
+    return minimumFloor(item) <= sample.totalMemoryKiB
+      && (item.autoHostMemoryFloorKiB ?? 0) <= (sample.hostTotalMemoryKiB ?? Infinity);
+  }
+  function oldestOverdueWaiter(now) {
+    // Keep ownership through workspace locks and the client's ready handshake.
+    // Already admitted work can still finish and release its resources.
+    return waiting.find(item => overdue(item, now) && !item.settled && !item.socket.destroyed
+      && memoryCapacityFits(item) && minimumCpuCores(item) <= totalCpuCores);
   }
   function status(observation = cpu) {
     const now = Date.now();
@@ -728,7 +739,7 @@ export function createAdmissionBroker({ root,
     }
     const budget = slotResourceBudget(observation);
     orderWaiting();
-    const head = selectServiceHead(observation.pressure);
+    const head = selectServiceHead(observation.pressure, now);
     const reservation = headReservation(head, budget.unreservedMemoryKiB);
     // Only catalog symbols and numeric resource facts leave this private queue.
     // Never expose request env, paths, PIDs or an arbitrary caller label.
@@ -753,7 +764,8 @@ export function createAdmissionBroker({ root,
         ...(headPledge?.item === head && headPledge.lastHostBoundAdmissionKiB !== undefined
           ? { lastHostBoundAdmissionKiB: headPledge.lastHostBoundAdmissionKiB } : {}) } : null,
       waitingByClassAndFloor: [...buckets.values()],
-      unreservedCpuCores: Math.max(0, budget.unreservedCpuCores - reservation.cpuCores),
+      unreservedCpuCores: oldestOverdueWaiter(now) ? 0
+        : Math.max(0, budget.unreservedCpuCores - reservation.cpuCores),
       queuedCpuCores: waiting.reduce((sum, item) => sum + (item.slot ? 0 : accountedCpuCores(item, item.floorOptions?.[0]?.workers)), 0),
       unreservedMemoryKiB: Math.max(0, budget.unreservedMemoryKiB - reservation.memoryKiB),
       queuedMemoryKiB: waiting.reduce((sum, item) => sum + (item.slot ? 0 : item.floorKiB), 0),
@@ -1226,12 +1238,7 @@ export function createAdmissionBroker({ root,
     let headStartAt;
     const pressureHead = cpuPressureHead(now);
     let hasExemption = hasCpuPressureExemption();
-    // Once the aged head fits memory, the next CPU release belongs to it.
-    // The host-bound backfill shortcut must also honor that order.
-    const protectPressureHead = pressureHead && overdue(pressureHead, now)
-      && (pressureHead.floorOptions?.at(-1).floorKiB ?? pressureHead.floorKiB) <= availableMemoryKiB
-      && minimumCpuCores(pressureHead) > availableCpuCores;
-    const pledgingHead = selectServiceHead();
+    const pledgingHead = selectServiceHead(cpu.pressure, now);
     const headWaitingForMemory = Boolean(pledgingHead
       && (minimumFloor(pledgingHead) > availableMemoryKiB || !hostMemoryFloorFits(pledgingHead)));
     const serviceOrder = pledgingHead && waiting[0] !== pledgingHead
@@ -1245,15 +1252,19 @@ export function createAdmissionBroker({ root,
     const commitEntry = headWaitingForMemory ? undefined : (promotedEntry ?? (hasCommitEntry() ? undefined : serviceOrder.find(item =>
       waitingForGatePreparation(item) && hostMemoryFloorFits(item)
       && (item.floorOptions?.at(-1).floorKiB ?? item.floorKiB) <= availableMemoryKiB)));
-    const commitEntryShare = item => commitEntry && item !== commitEntry && !commitEntry.slot
+    const commitEntryShare = item => !overdue(item, now) && commitEntry && item !== commitEntry && !commitEntry.slot
       && !commitEntry.blocked && !commitEntry.socket.destroyed
       ? Math.min(COMMIT_ENTRY_CPU_SHARE, minimumCpuCores(commitEntry)) : 0;
-    // Serve the reserved gate share first, then ordinary demand. Extra gate
-    // loads may use what remains once all eligible ordinary demand has an offer.
+    // Serve overdue requests before the reserved gate share. Extra gate loads
+    // may use what remains once eligible ordinary demand has an offer.
+    const overdueItems = [];
+    const regularItems = [];
+    for (const item of serviceOrder) (overdue(item, now) ? overdueItems : regularItems).push(item);
     const ordered = [
-      ...(commitEntry ? [commitEntry] : []),
-      ...serviceOrder.filter(item => !isCommitEntry(item)),
-      ...serviceOrder.filter(item => isCommitEntry(item) && item !== commitEntry),
+      ...overdueItems,
+      ...(commitEntry && !overdue(commitEntry, now) ? [commitEntry] : []),
+      ...regularItems.filter(item => !isCommitEntry(item)),
+      ...regularItems.filter(item => isCommitEntry(item) && item !== commitEntry),
     ];
     const assignHead = item => {
       head = item;
@@ -1265,20 +1276,24 @@ export function createAdmissionBroker({ root,
       availableMemoryKiB = Math.max(0, availableMemoryKiB - reservation.memoryKiB);
       availableCpuCores = Math.max(0, availableCpuCores - reservation.cpuCores);
     };
-    let protectingCpuHead = false;
     let backfillBlockedBy;
     let foundCapacityWaiter = false;
+    const overdueWaiter = oldestOverdueWaiter(now);
     for (const item of ordered) {
       if (item.slot || item.blocked) continue;
-      if (protectingCpuHead && !FOCUSED_TEST_ADMISSION_CLASSES.includes(item.resourceClass ?? item.className)) continue;
       if (item.socket.destroyed) { removeWaiting(item); continue; }
-      const minimumFloorKiB = item.floorOptions?.at(-1).floorKiB ?? item.floorKiB;
-      if (minimumFloorKiB > sample.totalMemoryKiB || (item.autoHostMemoryFloorKiB ?? 0) > (sample.hostTotalMemoryKiB ?? Infinity)) {
+      const minimumFloorKiB = minimumFloor(item);
+      if (!memoryCapacityFits(item)) {
         refuse(item, 'HSTACK_MEMORY_CAPACITY');
         continue;
       }
       if (minimumCpuCores(item) > totalCpuCores) {
         refuse(item, 'HSTACK_CPU_CAPACITY');
+        continue;
+      }
+      if (overdueWaiter && compareArrival(item, overdueWaiter) > 0) {
+        if (item.noWait) refuse(item, backfillBlockedBy
+          ?? (overdueWaiter.blocked ? 'HSTACK_WORKSPACE_RESOURCE_BUSY' : 'HSTACK_CPU_BUSY'));
         continue;
       }
       if (!hostMemoryFloorFits(item)) {
@@ -1292,7 +1307,7 @@ export function createAdmissionBroker({ root,
           if (resources.publicationBlocked) {
             item.blocked = true;
             item.resourceSnapshot = resources.snapshot;
-          } else if (!head && canReserveHead(item)) {
+          } else if (!head && canReserveHead(item, cpu.pressure, now)) {
             assignHead(item);
             backfillBlockedBy = 'HSTACK_MEMORY_BUSY';
           }
@@ -1303,7 +1318,7 @@ export function createAdmissionBroker({ root,
         if (item.noWait) refuse(item, backfillBlockedBy);
         continue;
       }
-      const extraGate = isCommitEntry(item) && item !== commitEntry;
+      const extraGate = !overdue(item, now) && isCommitEntry(item) && item !== commitEntry;
       const share = commitEntryShare(item);
       const ordinaryCpuCores = Math.max(0, availableCpuCores - share);
       const offerCpuCores = !hasExemption && item === commitEntry
@@ -1354,21 +1369,16 @@ export function createAdmissionBroker({ root,
           if (resources.publicationBlocked) {
             item.blocked = true;
             item.resourceSnapshot = resources.snapshot;
-          } else if (canReserveHead(item)) {
+          } else if (canReserveHead(item, cpu.pressure, now)) {
             if (!foundCapacityWaiter) {
               foundCapacityWaiter = true;
-              if (pastLearnedDuration(item, now)) {
+              if (overdue(item, now) || pastLearnedDuration(item, now)) {
                 backfillBlockedBy = item.waitingForMemory ? 'HSTACK_MEMORY_BUSY' : 'HSTACK_CPU_BUSY';
               }
             }
             if (!head) {
               assignHead(item);
               if (item.waitingForMemory) backfillBlockedBy = 'HSTACK_MEMORY_BUSY';
-            }
-            if (item === pressureHead && protectPressureHead && !item.waitingForMemory) {
-              // Keep releases pledged to the head. Focused work can use the
-              // already-free capacity without taking the pressure exception.
-              protectingCpuHead = true;
             }
           }
         }
@@ -1582,6 +1592,7 @@ export function createAdmissionBroker({ root,
         socket.end(); return;
       }
       if (request.kind === 'ready' && item?.slot && !item.settled) {
+        const overdueOffer = overdue(item, Date.now());
         // Disk may have filled while this request waited on memory, CPU or
         // workspace locks. Only observe here. Reclamation belongs to enqueue.
         const checkHostMemoryFloor = request.recheckHostMemoryFloor === true && item.autoHostMemoryFloorKiB > 0;
@@ -1633,7 +1644,8 @@ export function createAdmissionBroker({ root,
             enqueuedAt: item.arrivedAt, admittedAt, waitMs: Math.max(0, admittedAt - item.arrivedAt),
           }).catch(recordFailure);
           refreshWatchers();
-        } catch { refuse(item, 'HSTACK_SLOT_UNAVAILABLE'); await releaseDecision(); }
+        } catch { refuse(item, 'HSTACK_SLOT_UNAVAILABLE'); await releaseDecision(); return; }
+        if (overdueOffer) await drain();
         return;
       }
       if (request.kind === 'resources-busy' && item?.slot && !item.settled) {
