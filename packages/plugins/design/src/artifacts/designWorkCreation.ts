@@ -1,8 +1,11 @@
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 
 import { createDesignMediaSourceAsset, type DesignMediaSourceIntakeItem } from './designMediaImport.js';
 import type { DesignParameterMedia } from './designParameters.js';
-import { restoreDesignWork, type DesignWorkV1 } from './designWorkV1.js';
+import { collectDesignSceneAssetIds, restoreDesignWork, type DesignWorkV1 } from './designWorkV1.js';
+import type { DesignTokenModeV1 } from './designSystemV1.js';
+import { designWorkWithEffectiveTokens } from '../render/resolveDesignRenderScene.js';
 
 export const emptyWork = {
     v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: [], nodes: {}, frames: {}, viewports: [], themeModes: [], assets: [],
@@ -16,6 +19,17 @@ export function designWorkDocument({ title, projectKey, projectSourceId, work = 
     const header = { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title, ...(projectKey ? { projectKey } : {}),
         ...(projectSourceId ? { projectSourceId } : {}) };
     return { header, snapshot: JSON.stringify(restoreDesignWork(emptyWork, work, 1)) };
+}
+
+export function prepareDesignRepoDraftCopy(input: Readonly<{
+    title: string; draft: DesignWorkV1; media?: DesignParameterMedia; repoTokenModes?: readonly DesignTokenModeV1[];
+}>) {
+    const { title, draft, media, repoTokenModes } = input;
+    for (const id of collectDesignSceneAssetIds(draft, media?.fontFaces)) {
+        if (!media?.assets.has(id)) throw new PluginError({ code: 'design_invalid_snapshot', message: 'The Design draft is missing its image or font data.' });
+    }
+    const assets = draft.assets.filter(id => media?.assets.has(id));
+    return { title, work: designWorkWithEffectiveTokens({ ...draft, assets }, repoTokenModes), media };
 }
 
 export function prepareDesignImageWork(title: string, images: readonly DesignMediaSourceIntakeItem[]) {

@@ -11,6 +11,7 @@ import { decodeBase64, encodeBase64, pluginJsonValuesEqual } from '@happier-dev/
 import { isPluginError, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, PublicShareReviewOwnerOpenedCommentsV1Schema,
   StoredContentPublicSharesListResponseV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
@@ -89,6 +90,8 @@ import {
 } from './editor/designLinkReviewHistory.js';
 import { DesignMixDraftObserver } from './editor/designEditorParts.js';
 import { designMixApplyInput, type DesignMixPart } from './editor/designNavigation.js';
+import { prepareDesignRepoDraftCopy } from '../artifacts/designWorkCreation.js';
+import { createHostedDesignWork } from './designArtifactWrites.js';
 import { CopyToRepoForm, readRepoDesignEditor, RepoDesignEditorNotice, type CopyRepoCheckout, type DesignRepoEditorOpened } from './repoDesignEditor.js';
 import { designHandoffOutcome, errorMessage } from './designMessages.js';
 import {
@@ -131,6 +134,7 @@ export type DesignArtifactEditorOpened = Readonly<{
 }>;
 
 export type DesignEditorMountInput = Readonly<{
+  binary?: Pick<HostedWebArtifactBinaryClient, 'withStagedUpload'>;
   element: HTMLElement;
   executeAction: ExecuteAction;
   hostApi?: Pick<PluginUiHostApi, 'openSideChat' | 'publishCurrentUiContext' | 'watchCurrentUiAction'>
@@ -750,15 +754,19 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     try {
       await pending;
       if (!root || input.signal.aborted) return;
-      const result = await input.executeAction(DESIGN_ACTION_IDS.copyToAccount, {
-        ref: repo.ref, ...(repo.failure ? {
-          title, draft: work as unknown as JsonValue,
-          ...(repoTokenModes ? { repoTokenModes: repoTokenModes as unknown as JsonValue } : {}),
-          ...(media ? { media: encodeDesignRepoActionMedia({ assets: media.assets.values(), fontFaces: media.fontFaces }) } : {}),
-        } : {}),
-      }, options);
+      const result = repo.failure && input.binary
+        ? await createHostedDesignWork(input.binary, input.executeAction,
+            prepareDesignRepoDraftCopy({ title, draft: work, repoTokenModes, media }), input.signal)
+        : await input.executeAction(DESIGN_ACTION_IDS.copyToAccount, {
+            ref: repo.ref, ...(repo.failure ? {
+              title, draft: work as unknown as JsonValue,
+              ...(repoTokenModes ? { repoTokenModes: repoTokenModes as unknown as JsonValue } : {}),
+              ...(media ? { media: encodeDesignRepoActionMedia({ assets: media.assets.values(), fontFaces: media.fontFaces }) } : {}),
+            } : {}),
+          }, options);
       if (awaitingApproval(result, 'copy')) return;
-      if (!isRecord(result) || !isRecord(result.ref) || typeof result.ref.artifactId !== 'string') {
+      const ref = isRecord(result) && isRecord(result.ref) ? result.ref : result;
+      if (!isRecord(ref) || typeof ref.artifactId !== 'string') {
         throw new Error('The copy could not be saved to Happier Home.');
       }
       if (root && !input.signal.aborted) input.onStatus('Copy saved to Happier Home.');

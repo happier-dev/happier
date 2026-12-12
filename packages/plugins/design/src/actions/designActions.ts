@@ -20,7 +20,7 @@ import {
 import { DesignPreferencesSchema, readOpenedDesignBreakpoints } from './designWorkBreakpoints.js';
 import { designId } from '../artifacts/designMarkup.js';
 import { decodeDesignImageAsset, DesignUploadedImageV1Schema } from '../artifacts/designMediaImport.js';
-import { designWorkDocument, prepareDesignImageWork, type DesignWorkCreation } from '../artifacts/designWorkCreation.js';
+import { designWorkDocument, prepareDesignImageWork, prepareDesignRepoDraftCopy, type DesignWorkCreation } from '../artifacts/designWorkCreation.js';
 import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1, includeDesignWorkAssetIds, mergeDesignWorkMedia, type DesignPackageReadOptionsV1 } from '../artifacts/designPackageV1.js';
 import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js';
 import { openPinnedStoreDesign } from '../artifacts/publishedDesignContentV1.js';
@@ -30,7 +30,7 @@ import { exportDesignCode, type DesignCodeExportFormat } from '../artifacts/desi
 import { decodeDesignSystemContent, openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
 import {
     DesignFrameV1Schema, DesignLayerEditBatchV1Schema, DesignPageNodeV1Schema, DesignViewportV1Schema,
-    DesignParametersV1Schema, DesignWorkV1Schema, advanceDesignFrameRevisions, collectDesignSceneAssetIds, designLayerEditUsesMode, editDesignWorkLayers, restoreDesignWork,
+    DesignParametersV1Schema, DesignWorkV1Schema, advanceDesignFrameRevisions, designLayerEditUsesMode, editDesignWorkLayers, restoreDesignWork,
     setDesignWorkModeTokens, type DesignFrameV1, type DesignLayerEditV1, type DesignWorkV1,
 } from '../artifacts/designWorkV1.js';
 import {
@@ -549,12 +549,7 @@ export const designActions = {
         let contents: Parameters<typeof createDesignWork>[1];
         if ('draft' in input) {
             const media = input.media && await resolveDesignRepoActionMedia(input.media, chunk => readRepoAssetChunk(context, input.ref, chunk));
-            const demanded = collectDesignSceneAssetIds(input.draft, media?.fontFaces);
-            for (const id of demanded) {
-                if (!media?.assets.has(id)) fail('design_invalid_snapshot', 'The Design draft is missing its image or font data.');
-            }
-            const assets = input.draft.assets.filter(id => media?.assets.has(id));
-            contents = { title: input.title, work: designWorkWithEffectiveTokens({ ...input.draft, assets }, input.repoTokenModes), media };
+            contents = prepareDesignRepoDraftCopy({ ...input, media });
         } else {
             const { header, work, media, repoTokenModes } = await openWork(context, input.ref);
             contents = { title: input.title ?? header.title, work: designWorkWithEffectiveTokens(work, repoTokenModes), media };

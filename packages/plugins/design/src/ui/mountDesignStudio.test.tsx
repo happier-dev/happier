@@ -20,7 +20,9 @@ import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '../../../../../apps/cli/src/rp
 import { openLocalWorktreeCheckout } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/worktreeCheckout';
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import { copyDesignWorkToRepo } from '../actions/designRepoWork.js';
+import { encodeDesignRepoActionMedia } from '../actions/designRepoContracts.js';
 import {
+  createDesignPackageAssetV1,
   decodeDesignPackageV1,
   DESIGN_PACKAGE_MIME_V1,
   encodeDesignPackageV1,
@@ -479,21 +481,39 @@ async function setRepoHeadline(root: HTMLElement, text: string) {
 }
 
 it('saves queued repo edits against the acknowledged predecessor and keeps the draft on a Git conflict', async () => {
-  let head = repoOpen(repoWork('In Git', 58), '1');
+  const image = createDesignPackageAssetV1('image/svg+xml', new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'));
+  const initial = repoWork('In Git', 58);
+  const frame = initial.frames[FRAME]!;
+  const work = { ...initial, assets: [image.assetId], frames: { ...initial.frames, [FRAME]: {
+    ...frame, layerTree: { roots: [...frame.layerTree.roots, 'picture'], nodes: { ...frame.layerTree.nodes,
+      picture: { kind: 'element' as const, namespace: 'html' as const, tag: 'img', children: [], attributes: {}, styles: {}, assetId: image.assetId },
+    } },
+  } } };
+  let head = { ...repoOpen(work, '1'), media: encodeDesignRepoActionMedia({ assets: [image], fontFaces: [] }) };
   const first = Promise.withResolvers<void>();
   const conflict = Promise.withResolvers<void>();
   const writes: unknown[] = [];
-  const copies: unknown[] = [];
+  const stagedDrafts: ReturnType<typeof decodeDesignPackageV1>[] = [];
+  const persistedDrafts: unknown[] = [];
+  let draftUploadHandle: string | undefined;
   let reads = 0;
-  const studio = await mountStudio({ subPath: REPO_PATH, async workAction(id, value) {
+  const studio = await mountStudio({ subPath: REPO_PATH, artifactUpload: {
+    stage(operation) {
+      const [input] = operation.arguments;
+      expect(input.mime).toBe(DESIGN_PACKAGE_MIME_V1);
+      stagedDrafts.push(decodeDesignPackageV1(decodeBase64(input.base64)));
+      draftUploadHandle = input.uploadHandle;
+      return input.uploadHandle;
+    },
+    async create(value) {
+      persistedDrafts.push(value);
+      return { artifactId: 'draft-copy' };
+    },
+  }, async workAction(id, value) {
     if (id === DESIGN_ACTION_IDS.read) {
       expect(value).toEqual({ ref: REPO, includeAssets: 'scene' });
       reads++;
       return head;
-    }
-    if (id === DESIGN_ACTION_IDS.copyToAccount) {
-      copies.push(value);
-      return { ref: { serverId: 'home', artifactId: 'draft-copy' } };
     }
     if (id === DESIGN_ACTION_IDS.previewPublish) return { ref: { serverId: 'home', artifactId: 'frozen-snapshot' } };
     if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
@@ -508,7 +528,7 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
     const frameRevision = writes.length === 1 ? 17 : 39;
     const edit = editDesignWorkLayers(head.work, FRAME, operations, head.work.frames[FRAME]!.frameRevision + 1);
     edit.work.frames[FRAME]!.frameRevision = frameRevision;
-    head = repoOpen(edit.work, writes.length === 1 ? '2' : '3');
+    head = { ...repoOpen(edit.work, writes.length === 1 ? '2' : '3'), media: head.media };
     return { frameRevision, repoSaveBasis: head.repoSaveBasis, result: { inverse: edit.inverse } };
   } });
   expect(studio.root.querySelector('#work')?.textContent).toContain('Pricing from Git');
@@ -527,7 +547,7 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
 
   await setRepoHeadline(studio.root, 'Edit three');
   await setRepoHeadline(studio.root, 'Edit four');
-  head = repoOpen(repoWork('From another editor', 81), '8');
+  head = { ...repoOpen(repoWork('From another editor', 81), '8'), media: encodeDesignRepoActionMedia({ assets: [], fontFaces: [] }) };
   await act(async () => conflict.resolve());
   expect(writes).toHaveLength(3);
   expect(reads).toBe(1);
@@ -542,9 +562,12 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
   expect(writes).toHaveLength(3);
 
   await act(async () => button(studio.root, 'Save copy to Happier Home').click());
-  expect(copies).toHaveLength(1);
-  expect(copies[0]).toMatchObject({ ref: REPO });
-  const copied = (copies[0] as { draft: ReturnType<typeof repoWork> }).draft;
+  expect(stagedDrafts).toHaveLength(1);
+  expect(persistedDrafts).toEqual([{
+    artifactId: expect.any(String), header: { kind: head.work.kind, title: 'Pricing from Git' }, uploadHandle: draftUploadHandle,
+  }]);
+  const copied = DesignWorkV1Schema.parse(JSON.parse(stagedDrafts[0]!.snapshot));
+  expect(Array.from(stagedDrafts[0]!.assets.get(image.assetId)!.bytes)).toEqual(Array.from(image.bytes));
   expect(Object.values(copied.frames[FRAME]!.layerTree.nodes)).toContainEqual({ kind: 'text', text: 'Edit four' });
   expect(repoHeadline(studio.root).textContent).toBe('Edit four');
   await act(async () => button(studio.root, 'Refresh').click());

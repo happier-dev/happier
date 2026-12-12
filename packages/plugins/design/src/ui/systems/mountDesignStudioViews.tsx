@@ -17,9 +17,9 @@ import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, type ArtifactRevisionV1 } from '@happie
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
-import { designWorkDocument, prepareDesignImageWork } from '../../artifacts/designWorkCreation.js';
+import { prepareDesignImageWork } from '../../artifacts/designWorkCreation.js';
+import { createHostedDesignWork } from '../designArtifactWrites.js';
 import { DESIGN_IMAGE_MIME_TYPES } from '../../artifacts/designMediaImport.js';
-import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../../artifacts/designPackageV1.js';
 import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
 import { extractDesignEvidence } from '../../sources/extractDesignEvidence.js';
 import {
@@ -429,11 +429,7 @@ function ImportAssets({
       })));
       signal.throwIfAborted();
       const { work, media } = prepareDesignImageWork(title, images);
-      const { header, snapshot } = designWorkDocument({ title, projectKey, projectSourceId, work });
-      const bytes = encodeDesignPackageV1({ snapshot, assets: [...media.assets.values()], fontFaces: media.fontFaces });
-      const artifactId = globalThis.crypto.randomUUID();
-      const created = await binary.withStagedUpload({ artifactId, mime: DESIGN_PACKAGE_MIME_V1, bytes },
-        uploadHandle => executeAction('artifact.create', { artifactId, header, uploadHandle }, { signal }), { signal });
+      const created = await createHostedDesignWork(binary, executeAction, { title, projectKey, projectSourceId, work, media }, signal);
       if (signal.aborted) return;
       if (isPluginActionApprovalRequestCreated(created)) {
         throw new Error('Approve the request to finish importing assets.');
