@@ -33,6 +33,7 @@ import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import type { ResolvedServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
+import { isServerRuntimeTransportPublished } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 
 export { isServerFeaturesProbeRetryable } from './serverFeaturesProbeRetryability';
 
@@ -609,6 +610,20 @@ async function getServerFeaturesSnapshotWithRetry(
                         ? cachedEtagEntry
                         : null
                 );
+                if (!isExplicitServerRequest && projection === 'authenticated' && !params?.scopedTransport) {
+                    // The transport can be published while this read waited for its credential.
+                    const current = getActiveServerSnapshot();
+                    if (current.serverId === activeSnapshot.serverId && current.generation === activeSnapshot.generation) {
+                        activeSnapshot = current;
+                    }
+                    if (!isServerRuntimeTransportPublished(activeSnapshot)) {
+                        // The bearer leaves only over the transport the connection owner selected for this Home.
+                        // Nothing was asked yet, so this is not the Home's signed-in answer: publishing it as
+                        // public lets the connection's own read replace it without waiting out its retry.
+                        projection = 'public';
+                        return publishSnapshot({ status: 'error', reason: 'network' });
+                    }
+                }
                 try {
                     if (isExplicitServerRequest) {
                         const transport = params?.scopedTransport ?? (explicitServerProfile

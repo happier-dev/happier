@@ -57,7 +57,7 @@ type RefusalFixture = Readonly<{
 
 export async function expectColdHomeLaunch(
     destination: 'session' | 'home',
-    connection: 'blocked' | 'reachable' | 'slow' | 'dual-carrier' | RefusalFixture = 'blocked',
+    connection: 'blocked' | 'reachable' | 'slow' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | RefusalFixture = 'blocked',
 ) {
     const previousHref = window.location.href;
     route.pathname = destination === 'home' ? '/' : '/session/uncached-session';
@@ -86,9 +86,10 @@ export async function expectColdHomeLaunch(
     const { profileDefaults } = await import('@/sync/domains/profiles/profile');
 
     const scenario = typeof connection === 'string' ? connection : connection.title;
-    const dualCarrier = connection === 'dual-carrier';
+    const dualCarrier = typeof connection === 'string' && connection.startsWith('dual-carrier');
     const serverUrl = dualCarrier ? window.location.origin : `https://cold-${scenario}-${destination}.example.test`;
-    const descriptorIdentity = 'srv_cold_' + scenario.replaceAll('-', '_');
+    // Every dual-carrier case saves the same Home at this document's origin.
+    const descriptorIdentity = dualCarrier ? 'srv_cold_dual_carrier' : 'srv_cold_' + scenario.replaceAll('-', '_');
     const accountId = `cold-${scenario}-${destination}`;
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.sig`,
         secret: Buffer.alloc(32, 7).toString('base64url'), custody: 'historical' as const };
@@ -249,9 +250,10 @@ export async function expectColdHomeLaunch(
                 if (dualCarrier && path === '/v1/features') {
                     publicIdentityStarted.resolve();
                     await releasePublicIdentity.promise;
+                    if (connection === 'dual-carrier-unreadable') return new Response(null, { status: 503 });
                 }
                 return Response.json(createRootLayoutFeaturesResponse(dualCarrier
-                    ? { capabilities: { serverIdentity: { serverIdentityId: descriptorIdentity } } }
+                    ? { capabilities: { serverIdentity: { serverIdentityId: connection === 'dual-carrier-other-home' ? 'srv_another_home' : descriptorIdentity } } }
                     : undefined));
             }
             if (path === '/v2/account/settings') {
@@ -436,6 +438,16 @@ export async function expectColdHomeLaunch(
             expect(screen.findHostByTestId('home-unreachable')).toBeNull();
             expect(admit()).toBe(0);
             await act(async () => { releasePublicIdentity.resolve(); });
+            if (connection !== 'dual-carrier') {
+                // The address answered, but not as this Home: it settles as unavailable, never signed in.
+                await vi.waitFor(() => expect(screen.findHostByTestId('home-unreachable')).not.toBeNull(), { timeout: 5000 });
+                window.dispatchEvent(new Event('online'));
+                await reachability.invalidateAllServerReachabilitySupervisors();
+                await paint();
+                expect(authenticatedRequests).toEqual([]);
+                expect(admit()).toBe(0);
+                return;
+            }
         }
         if (connection === 'slow') {
             await accountReadStarted.promise;

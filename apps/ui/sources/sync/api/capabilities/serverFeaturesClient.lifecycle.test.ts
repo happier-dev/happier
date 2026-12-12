@@ -18,7 +18,7 @@ import {
     upsertServerProfile,
 } from '@/sync/domains/server/serverProfiles';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { captureActiveServerRuntimeTarget, publishActiveServerRuntimeOrigin, releaseActiveServerRuntimeOrigin, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { resetServerReachabilitySupervisors } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import {
     useServerFeaturesMainSelectionSnapshot,
@@ -139,6 +139,53 @@ it('uses one authenticated feature read for signed-in boot and replaces the publ
         }
     } finally {
         await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId: home.id });
+    }
+});
+
+it.each([
+    { home: 'Iroh', read: 'undecided', endpoint: { kind: 'iroh', endpointId: 'a'.repeat(64), relayUrls: ['https://relay.example.test/'] } },
+    { home: 'Iroh', read: 'authenticated', endpoint: { kind: 'iroh', endpointId: 'a'.repeat(64), relayUrls: ['https://relay.example.test/'] } },
+    { home: 'HTTPS-only', read: 'undecided', endpoint: { kind: 'https', url: 'https://saved-address.example.test' } },
+] as const)('holds the $read read of a signed-in $home Home until its transport is selected, then reads once through it', async ({ read, endpoint }) => {
+    const serverUrl = 'https://saved-address.example.test';
+    const runtimeOrigin = 'http://127.0.0.1:43117';
+    const profile = await upsertAndActivateServer({ serverUrl });
+    const home = await adoptHomeProfile({
+        source: 'manual', descriptorAuthority: 'current_connection_observation',
+        descriptor: { v: 1, homeServerIdentityId: 'srv_selected_transport', canonicalServerUrl: serverUrl, revision: 1,
+            endpoints: [endpoint] },
+    });
+    const requests: Array<readonly [string, string | null]> = [];
+    boundary.fetch.mockImplementation(async (input, init) => {
+        requests.push([String(input), new Headers(init?.headers).get('Authorization')]);
+        return Response.json(createRootLayoutFeaturesResponse({
+            capabilities: { serverIdentity: { serverIdentityId: 'srv_selected_transport' } },
+        }));
+    });
+    const credentials = { token: 'selected-transport-home-token' };
+    try {
+        expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: home.id }, credentials)).toBe(true);
+        expect(await (read === 'undecided' ? getServerFeaturesSnapshot()
+            : refreshAuthenticatedServerFeaturesSnapshot({ credentials }))).toEqual({ status: 'error', reason: 'network' });
+        expect(requests).toEqual([]);
+
+        const lease = { target: captureActiveServerRuntimeTarget(), leaseId: 'selected-transport' };
+        expect(publishActiveServerRuntimeOrigin({ ...lease, runtimeOrigin, carrier: 'iroh' })).toBe(true);
+        // An undecided refusal was never the Home's signed-in answer, so it does not delay the connection's read.
+        expect(await refreshAuthenticatedServerFeaturesSnapshot({
+            serverId: home.id, credentials, ...(read === 'authenticated' ? { force: true } : {}),
+            scopedTransport: { canonicalServerUrl: serverUrl, runtimeOrigin, carrier: 'iroh', release: async () => {} },
+        })).toMatchObject({ status: 'ready', serverIdentityId: 'srv_selected_transport' });
+        expect(await getServerFeaturesSnapshot()).toMatchObject({ status: 'ready' });
+        expect(requests).toEqual([[`${runtimeOrigin}/v1/features/authenticated`, `Bearer ${credentials.token}`]]);
+
+        // A reconnect that lost the transport keeps the known features and signs nothing until one is selected again.
+        expect(releaseActiveServerRuntimeOrigin(lease)).toBe(true);
+        expireServerFeaturesSnapshotForReconnect({ serverId: home.id });
+        expect(await getServerFeaturesSnapshot({ force: true })).toMatchObject({ status: 'ready' });
+        expect(requests).toHaveLength(1);
+    } finally {
+        await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId: profile.id });
     }
 });
 
