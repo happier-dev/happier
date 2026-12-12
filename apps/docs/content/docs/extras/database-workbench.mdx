@@ -105,6 +105,13 @@ changed meanwhile, reload its current values or take the edit back. For a deploy
 database, check the target Environment and whether a backup and writer login
 are available.
 
+If Apply reports that setup is required, the Environment manager can set up
+write access from the review. For an own-server database, choose **Set up write
+login**. For a managed database, choose the Saved Secret for the selected
+database's direct connection, then choose **Save write connection**. Your staged
+changes stay in review. After setup succeeds, choose **Apply** again to commit
+them.
+
 ## Set access for Agents
 
 Open **Read only** or **Can edit**, choose an **Agents** level and save. A
