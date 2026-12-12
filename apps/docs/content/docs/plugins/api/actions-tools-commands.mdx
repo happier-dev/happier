@@ -854,6 +854,30 @@ the declared `outputSchema`.
 
 ## Calling host Actions
 
+### Read the companion browser connection (0.3 development source)
+
+When a plugin needs to show whether the user's browser is connected, read the
+bridge status for the selected Machine from an invoked handler. Use the same
+Machine target as the surrounding browser operation.
+
+```ts
+import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+
+const bridge = await context.services.actions.execute(
+  'browser.bridge.status',
+  { machineId },
+  { signal: context.signal },
+);
+if (isPluginActionApprovalRequestCreated(bridge)) return bridge;
+return { status: bridge.status, attachedTabCount: bridge.attachedTabCount };
+```
+
+Keep the status distinctions so a person can reconnect or complete setup. The
+status read grants no control over tabs. Attaching an existing tab uses the
+host's separate Action and carries its custody and approval requirements.
+[Browser bridge status](/plugins/api/host-actions#browserbridgestatus) ·
+[Attach an existing tab](/plugins/api/host-actions#browserbridgeattachtab)
+
 ### Review and accept Project setup (0.3 development source)
 
 The unreleased Project setup contract uses the same host Action service.
