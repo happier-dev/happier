@@ -202,6 +202,43 @@ describe('serverProfiles', () => {
         expect(profiles.getActiveServerSnapshot().runtimeOrigin).toBeUndefined();
     });
 
+    it('withholds a supplied entry address of an Iroh Home until its carrier publishes it, and still names it as the entry', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        stubWebRuntime('https://ui.example.test');
+        const enteredUrl = 'http://192.0.2.10:3005';
+        const canonicalServerUrl = 'https://canonical-home.example.test';
+        const serverIdentityId = 'srv_iroh_entry';
+        Object.assign(window.location, { href: `https://ui.example.test/?server=${encodeURIComponent(enteredUrl)}` });
+        Object.assign(window, { history: { state: null,
+            replaceState: (_state: unknown, _title: string, relativeUrl: string) => {
+                Object.assign(window.location, { href: new URL(relativeUrl, window.location.href).href });
+            } } });
+        const home = await profiles.adoptHomeProfile({
+            source: 'manual', descriptorAuthority: 'current_connection_observation',
+            descriptor: { v: 1, homeServerIdentityId: serverIdentityId, canonicalServerUrl, revision: 1,
+                endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }, { kind: 'https', url: canonicalServerUrl }] },
+            addressSelection: { serverIdentityId, enteredUrl, canonicalServerUrl, useCanonical: false },
+        });
+        await profiles.setActiveServerId(home.id, { scope: 'tab' });
+        const unproven = () => {
+            const snapshot = profiles.getActiveServerSnapshot();
+            expect(snapshot).toMatchObject({ serverId: serverIdentityId, serverUrl: canonicalServerUrl });
+            expect(snapshot.runtimeOrigin).toBeUndefined();
+            expect(snapshot.carrier).toBeUndefined();
+            expect(profiles.readWebServerEntry()).toEqual({ serverUrl: enteredUrl, isAdmitted: true });
+            // The carrier policy still receives the address to prove.
+            expect(profiles.getSavedHomeConnectionSnapshot({ serverIdentityId, canonicalServerUrl })).toMatchObject({ runtimeOrigin: enteredUrl });
+        };
+        unproven();
+        profiles.consumeWebServerUrlOverrideFromLocation({ serverUrl: enteredUrl, retainSelection: true });
+        expect(window.location.href).toBe('https://ui.example.test/');
+        unproven();
+
+        expect(profiles.publishActiveServerRuntimeOrigin({ target: profiles.captureActiveServerRuntimeTarget(),
+            leaseId: 'proven-entry', runtimeOrigin: enteredUrl, carrier: 'https' })).toBe(true);
+        expect(profiles.getActiveServerSnapshot()).toMatchObject({ runtimeOrigin: enteredUrl, carrier: 'https' });
+    });
+
     it.each([true, false])('publishes an admitted supplied address with useCanonical=%s', async (useCanonical) => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
         stubWebRuntime('https://ui.example.test');

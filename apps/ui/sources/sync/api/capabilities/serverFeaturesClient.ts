@@ -503,12 +503,6 @@ async function getServerFeaturesSnapshotWithRetry(
     let cacheKey = getCacheKey(params?.serverId);
     const requestedServerId = String(params?.serverId ?? '').trim();
     let activeSnapshot = getActiveServerSnapshot();
-    // Read at request time, not once: the focused Home's transport publication
-    // can be replaced between retries, exactly like `activeSnapshot` itself.
-    const readActiveHomeCarrier = () => {
-        const homeCarrier = getActiveServerHomeCarrier();
-        return homeCarrier ? { homeCarrier } : null;
-    };
     const isExplicitServerRequest = requestedServerId.length > 0
         && !areServerProfileIdentifiersEquivalent(requestedServerId, activeSnapshot.serverId);
     const explicitServerId = isExplicitServerRequest ? resolveServerProfileScopeIdForIdentifier(requestedServerId) : '';
@@ -610,20 +604,57 @@ async function getServerFeaturesSnapshotWithRetry(
                         ? cachedEtagEntry
                         : null
                 );
-                if (!isExplicitServerRequest && projection === 'authenticated' && !params?.scopedTransport) {
-                    // The transport can be published while this read waited for its credential.
-                    const current = getActiveServerSnapshot();
-                    if (current.serverId === activeSnapshot.serverId && current.generation === activeSnapshot.generation) {
+                // One binding for the whole signed read: the sign-in, its Home and that Home's selected
+                // transport. A prepared transport is used as given; nothing below reads the live carrier.
+                let signedTransport: Pick<ResolvedServerScopedTransport, 'canonicalServerUrl' | 'runtimeOrigin' | 'homeCarrier'> | null = null;
+                if (!isExplicitServerRequest && projection === 'authenticated') {
+                    if (params?.scopedTransport) {
+                        signedTransport = params.scopedTransport;
+                    } else {
+                        const current = getActiveServerSnapshot();
+                        if (current.serverId !== activeSnapshot.serverId || current.generation !== activeSnapshot.generation) {
+                            // The Home changed while this read waited for its sign-in, which belongs to the Home it left.
+                            if (requestedServerId && !areServerProfileIdentifiersEquivalent(requestedServerId, current.serverId)
+                                || params?.projection !== undefined) {
+                                return { status: 'error', reason: 'network' };
+                            }
+                            if (!areServerProfileIdentifiersEquivalent(readKey, current.serverId)) {
+                                return await getServerFeaturesSnapshotWithRetry({ ...params, signal }, onStart);
+                            }
+                            // Re-entering dedupe for the same Home would join this read, so it starts over here.
+                            activeSnapshot = current;
+                            cacheKey = current.serverId;
+                            credentials = await TokenStorage.getCredentialsForServerUrl(
+                                current.serverUrl, { serverId: current.serverId }) ?? undefined;
+                            projection = credentials ? 'authenticated' : 'public';
+                            continue;
+                        }
+                        // The transport can be published while this read waited for its credential.
                         activeSnapshot = current;
-                    }
-                    if (!isServerRuntimeTransportPublished(activeSnapshot)) {
-                        // The bearer leaves only over the transport the connection owner selected for this Home.
-                        // Nothing was asked yet, so this is not the Home's signed-in answer: publishing it as
-                        // public lets the connection's own read replace it without waiting out its retry.
-                        projection = 'public';
-                        return publishSnapshot({ status: 'error', reason: 'network' });
+                        if (!isServerRuntimeTransportPublished(current)) {
+                            // The bearer leaves only over the transport the connection owner selected for this Home.
+                            // Nothing was asked yet, so this is not the Home's signed-in answer: publishing it as
+                            // public lets the connection's own read replace it without waiting out its retry.
+                            projection = 'public';
+                            return publishSnapshot({ status: 'error', reason: 'network' });
+                        }
+                        const homeCarrier = getActiveServerHomeCarrier();
+                        signedTransport = {
+                            canonicalServerUrl: current.serverUrl,
+                            runtimeOrigin: current.runtimeOrigin ?? current.serverUrl,
+                            ...(homeCarrier ? { homeCarrier } : {}),
+                        };
                     }
                 }
+                const requestSignedHome = signedTransport && serverHttp.createServerFetchAtEndpoint({
+                    endpointUrl: signedTransport.canonicalServerUrl,
+                    runtimeOrigin: signedTransport.runtimeOrigin,
+                    // An ingress-less Home has no URL a platform fetch can reach; discovery uses the same
+                    // carrier the requests do, while the canonical URL stays the cache and profile key.
+                    ...(signedTransport.homeCarrier ? { homeCarrier: signedTransport.homeCarrier } : {}),
+                    serverId: activeSnapshot.serverId,
+                    credentials,
+                });
                 try {
                     if (isExplicitServerRequest) {
                         const transport = params?.scopedTransport ?? (explicitServerProfile
@@ -731,22 +762,8 @@ async function getServerFeaturesSnapshotWithRetry(
                             }
                         }
                     } else {
-                        response = projection === 'authenticated'
-                            ? await serverHttp.createServerFetchAtEndpoint({
-                                endpointUrl: params?.scopedTransport?.canonicalServerUrl
-                                    ?? activeSnapshot.serverUrl,
-                                runtimeOrigin: params?.scopedTransport?.runtimeOrigin
-                                    ?? activeSnapshot.runtimeOrigin,
-                                // An ingress-less Home has no URL a platform fetch
-                                // can reach; discovery uses the same carrier the
-                                // requests do, while the canonical URL stays the
-                                // cache and profile key.
-                                ...(params?.scopedTransport?.homeCarrier
-                                    ? { homeCarrier: params.scopedTransport.homeCarrier }
-                                    : (readActiveHomeCarrier() ?? {})),
-                                serverId: activeSnapshot.serverId,
-                                credentials: credentials,
-                            })(
+                        response = requestSignedHome
+                            ? await requestSignedHome(
                                 '/v1/features/authenticated',
                                 {
                                     method: 'GET',
@@ -766,21 +783,11 @@ async function getServerFeaturesSnapshotWithRetry(
                                 { includeAuth: false, retry: 'none' },
                             );
                     }
-                    if (!isExplicitServerRequest && projection === 'authenticated') {
+                    if (requestSignedHome) {
                         if (isEndpointMissing(response.status)) {
                             resolvedEndpointPath = '/v1/features';
                             activeConditionalEtag = resolveFallbackConditionalEtag();
-                            response = await serverHttp.createServerFetchAtEndpoint({
-                                endpointUrl: params?.scopedTransport?.canonicalServerUrl
-                                    ?? activeSnapshot.serverUrl,
-                                runtimeOrigin: params?.scopedTransport?.runtimeOrigin
-                                    ?? activeSnapshot.runtimeOrigin,
-                                ...(params?.scopedTransport?.homeCarrier
-                                    ? { homeCarrier: params.scopedTransport.homeCarrier }
-                                    : (readActiveHomeCarrier() ?? {})),
-                                serverId: activeSnapshot.serverId,
-                                credentials: credentials,
-                            })(
+                            response = await requestSignedHome(
                                 '/v1/features',
                                 {
                                     method: 'GET',

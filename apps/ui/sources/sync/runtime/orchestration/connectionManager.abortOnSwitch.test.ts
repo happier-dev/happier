@@ -524,6 +524,229 @@ describe('switchConnectionToActiveServer', () => {
         expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(false);
     });
 
+    it.each(['cold launch', 'Home switch', 'reconnect'].flatMap(entry => ['its declared address', 'the address the person kept']
+        .flatMap(address => ['the Home', 'another Home', 'nothing readable'].map(answer => ({ entry, address, answer })))))(
+    'signs nothing on $entry to an Iroh Home at $address until it answers as that Home ($answer answers)', async ({ entry, address, answer }) => {
+        const name = `proof-${entry}-${address === 'the address the person kept' ? 'kept' : 'declared'}-${answer}`.toLowerCase().replaceAll(/[^a-z]+/g, '-');
+        const identity = `srv_${name}`;
+        if (entry === 'Home switch') await restoreHome(await addHome(`${name}-previous`));
+        const home = await addHome(name);
+        if (!home.credentials) throw new Error('The Home needs a signed-in Account');
+        const origin = address === 'the address the person kept' ? 'http://192.0.2.10:3005' : home.serverUrl;
+        const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+        await adoptHomeProfile({ source: 'manual', descriptorAuthority: 'current_connection_observation',
+            descriptor: { v: 1, homeServerIdentityId: identity, canonicalServerUrl: home.serverUrl, revision: 1,
+                endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }, { kind: 'https', url: home.serverUrl }] },
+            ...(origin === home.serverUrl ? {} : { addressSelection: { serverIdentityId: identity, enteredUrl: origin,
+                canonicalServerUrl: home.serverUrl, useCanonical: false } }) });
+        const featuresOf = (serverIdentityId: string) => createRootLayoutFeaturesResponse({
+            capabilities: { serverIdentity: { serverIdentityId } } });
+        homes.answer(home.serverId, '/v1/features/authenticated', { body: featuresOf(identity) });
+        homes.answer(home.serverId, '/v2/cursor', { body: { cursor: 0, changesFloor: 0 } });
+
+        // The network: every request to this Home's addresses, and whether it was signed.
+        const signed: string[] = [];
+        let unreadable = false;
+        let proof: { entered: ReturnType<typeof createDeferred<void>>; release: ReturnType<typeof createDeferred<void>> } | null = null;
+        const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.origin !== origin && url.origin !== home.serverUrl) return await homes.request(input, init);
+            if (new Headers(init?.headers).has('Authorization')) signed.push(`${url.origin}${url.pathname}`);
+            if (proof && url.pathname === '/v1/features') {
+                proof.entered.resolve();
+                await proof.release.promise;
+                if (answer === 'nothing readable') return new Response(null, { status: 503 });
+            }
+            if (unreadable) return new Response(null, { status: 503 });
+            if (url.pathname === '/v1/features') {
+                return Response.json(featuresOf(proof && answer === 'another Home' ? 'srv_another_home' : identity));
+            }
+            return await homes.request(`${home.serverUrl}${url.pathname}${url.search}`, init);
+        });
+
+        const features = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { fetchAccountEncryptionCurrentness } = await import('@/sync/api/account/apiAccountEncryptionMode');
+        const { sync } = await import('@/sync/sync');
+        const credentials = home.credentials;
+        const readEarly = async () => {
+            const cancelCursor = sync.prefetchInitialChangesCursor(credentials);
+            await Promise.all([features.getServerFeaturesSnapshot({ force: true }),
+                fetchAccountEncryptionCurrentness(credentials).catch(() => null)]);
+            await flushHookEffects();
+            cancelCursor();
+        };
+        const connect = async () => {
+            if (entry === 'cold launch') return await restoreHome(home);
+            if (entry === 'reconnect') return await connection.retryActiveServerConnection();
+            await selectHome(home);
+            await connection.switchConnectionToActiveServer();
+        };
+        if (entry === 'reconnect') {
+            // The first launch reached nothing that proved the Home.
+            unreadable = true;
+            await expect(restoreHome(home)).rejects.toThrow();
+            expect(signed).toEqual([]);
+            unreadable = false;
+        }
+        proof = { entered: createDeferred<void>(), release: createDeferred<void>() };
+        releases.add(() => proof?.release.resolve());
+
+        const connected = connect().then(() => 'connected', () => 'refused');
+        await proof.entered.promise;
+        await readEarly();
+        expect(signed).toEqual([]);
+        proof.release.resolve();
+
+        if (answer !== 'the Home') {
+            expect(await connected).toBe('refused');
+            await readEarly();
+            expect(signed).toEqual([]);
+            return;
+        }
+        expect(await connected).toBe('connected');
+        await readEarly();
+        expect(signed).toEqual(expect.arrayContaining(['/v1/features/authenticated', '/v1/account/encryption/currentness',
+            '/v2/cursor'].map(path => `${origin}${path}`)));
+        expect(signed.filter(url => !url.startsWith(`${origin}/`))).toEqual([]);
+        expect(scope.getActiveServerAccountScope()).toEqual({ serverId: runtime.getActiveServerSnapshot().serverId, accountId: home.accountId });
+    });
+
+    it('keeps the proven address of a connected Iroh Home through an outage, so its connection recovers by itself', async () => {
+        const home = await addHome('outage-address');
+        const identity = 'srv_outage_address';
+        const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+        await adoptHomeProfile({ source: 'manual', descriptorAuthority: 'current_connection_observation',
+            descriptor: { v: 1, homeServerIdentityId: identity, canonicalServerUrl: home.serverUrl, revision: 1,
+                endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }, { kind: 'https', url: home.serverUrl }] } });
+        let down = false;
+        for (const path of ['/v1/features', '/v1/features/authenticated']) {
+            homes.answer(home.serverId, path, { select: () => down ? { status: 503, body: {} }
+                : { body: createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: identity } } }) } });
+        }
+        await restoreHome(home);
+
+        down = true;
+        await expect(connection.retryActiveServerConnection()).rejects.toThrow();
+        expect(runtime.getActiveServerSnapshot().runtimeOrigin).toBe(home.serverUrl);
+
+        down = false;
+        const pings = () => homes.requests.filter(request => request.serverUrl === home.serverUrl
+            && request.path === '/v1/auth/ping' && request.token !== null).length;
+        const before = pings();
+        const { invalidateAllServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+        await invalidateAllServerReachabilitySupervisors();
+        await vi.waitFor(() => expect(pings()).toBeGreaterThan(before));
+    });
+
+    it.each(['an open features read', 'a features read of the Home it leaves', 'a cursor prefetch', 'a currentness read'] as const)(
+    'never lends the connection of a newly selected Home to a sign-in of the Home it leaves (%s)', async (pending) => {
+        browser = await installBrowserRuntimeForTests({ url: 'https://connection-switch.test' });
+        const left = await addHome('left');
+        const entered = await addHome('entered');
+        if (!left.credentials || !entered.credentials) throw new Error('Both Homes need a signed-in Account');
+        const featuresOf = (serverIdentityId: string) => createRootLayoutFeaturesResponse({
+            capabilities: { serverIdentity: { serverIdentityId } } });
+        homes.answer(left.serverId, '/v1/features/authenticated', { body: featuresOf('srv_left') });
+        homes.answer(left.serverId, '/v2/cursor', { body: { cursor: 0, changesFloor: 0 } });
+        await selectHome(left);
+
+        // The entered Home is reached through its own carrier, which moves any request it is handed.
+        const carried: Array<readonly [string, string | null]> = [];
+        const homeCarrier: import('@/sync/runtime/homeCarrier').HomeCarrier = {
+            endpointId: 'b'.repeat(64), readObservedPath: () => 'relay',
+            request: async (url, init) => {
+                carried.push([new URL(url).pathname, new Headers(init.headers).get('Authorization')]);
+                return Response.json(featuresOf('srv_entered'));
+            },
+            createWebSocket: () => { throw new Error('This test opens no socket'); },
+        };
+        const features = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { fetchAccountEncryptionCurrentness } = await import('@/sync/api/account/apiAccountEncryptionMode');
+        const { sync } = await import('@/sync/sync');
+        const credentials = left.credentials;
+        const readsFeatures = pending.includes('features');
+        const gate = readsFeatures ? await holdDeviceRead(key => key.startsWith('auth_credentials')) : null;
+        const read: Promise<unknown> = pending === 'an open features read' ? features.getServerFeaturesSnapshot({ force: true })
+            : pending === 'a features read of the Home it leaves' ? features.getServerFeaturesSnapshot({ serverId: left.serverId, force: true })
+                : pending === 'a currentness read' ? fetchAccountEncryptionCurrentness(credentials).catch(() => null)
+                    : Promise.resolve(sync.prefetchInitialChangesCursor(credentials));
+        await gate?.started;
+
+        // A real tab selection does not wait for the device-wide mutation lock.
+        const selected = runtime.setActiveServer({ serverId: entered.serverId, scope: 'tab' });
+        expect(runtime.publishActiveServerRuntimeOrigin({ target: runtime.captureActiveServerRuntimeTarget(),
+            leaseId: 'entered-carrier', homeCarrier, carrier: 'iroh' })).toBe(true);
+        expect(runtime.getActiveServerSnapshot().serverId).toBe(entered.serverId);
+        gate?.release();
+        await selected;
+        const settled = await read;
+        await flushHookEffects();
+
+        expect(carried.filter(([, bearer]) => bearer === `Bearer ${credentials.token}`)).toEqual([]);
+        expect(homes.requests.filter(request => request.token !== null && request.token !== credentials.token)).toEqual([]);
+        if (!readsFeatures) return;
+        expect(homes.requestsFor('/v1/features/authenticated')).toEqual([]);
+        expect(features.getCachedServerFeaturesSnapshot({ serverId: left.serverId })).toBeNull();
+        // Only the open read follows the focus. Either way the entered Home gets its own signed answer.
+        expect(settled).toMatchObject(pending === 'an open features read'
+            ? { status: 'ready', serverIdentityId: 'srv_entered' } : { status: 'error', reason: 'network' });
+        expect(await features.getServerFeaturesSnapshot()).toMatchObject({ status: 'ready', serverIdentityId: 'srv_entered' });
+        expect(carried).toEqual([['/v1/features/authenticated', `Bearer ${entered.credentials.token}`]]);
+    });
+
+    it('sends a features read over the prepared address it was given, not over the focused connection', async () => {
+        const home = await addHome('prepared');
+        if (!home.credentials) throw new Error('The Home needs a signed-in Account');
+        homes.answer(home.serverId, '/v1/features/authenticated', { body: createRootLayoutFeaturesResponse() });
+        await selectHome(home);
+        const carried: string[] = [];
+        expect(runtime.publishActiveServerRuntimeOrigin({ target: runtime.captureActiveServerRuntimeTarget(), leaseId: 'focused-carrier',
+            carrier: 'iroh', homeCarrier: {
+                endpointId: 'b'.repeat(64), readObservedPath: () => 'relay',
+                request: async (url) => { carried.push(url); return Response.json(createRootLayoutFeaturesResponse()); },
+                createWebSocket: () => { throw new Error('This test opens no socket'); },
+            } })).toBe(true);
+        const { refreshAuthenticatedServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        expect(await refreshAuthenticatedServerFeaturesSnapshot({ credentials: home.credentials, serverId: home.serverId, force: true,
+            scopedTransport: { canonicalServerUrl: home.serverUrl, runtimeOrigin: home.serverUrl, carrier: 'https', release: async () => {} },
+        })).toMatchObject({ status: 'ready' });
+        expect(carried).toEqual([]);
+        expect(homes.requestsFor('/v1/features/authenticated')).toHaveLength(1);
+    });
+
+    it('signs nothing more once a connected Iroh Home\'s address answers a reconnect as another Home', async () => {
+        const home = await addHome('reassigned-address');
+        if (!home.credentials) throw new Error('The Home needs a signed-in Account');
+        const identity = 'srv_reassigned_address';
+        const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+        await adoptHomeProfile({ source: 'manual', descriptorAuthority: 'current_connection_observation',
+            descriptor: { v: 1, homeServerIdentityId: identity, canonicalServerUrl: home.serverUrl, revision: 1,
+                endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }, { kind: 'https', url: home.serverUrl }] } });
+        let answeringIdentity = identity;
+        for (const path of ['/v1/features', '/v1/features/authenticated']) {
+            homes.answer(home.serverId, path, { select: () => ({ body: createRootLayoutFeaturesResponse({
+                capabilities: { serverIdentity: { serverIdentityId: answeringIdentity } } }) }) });
+        }
+        await restoreHome(home);
+        expect(runtime.getActiveServerSnapshot().runtimeOrigin).toBe(home.serverUrl);
+
+        answeringIdentity = 'srv_another_home';
+        await expect(connection.retryActiveServerConnection()).rejects.toThrow('identity-mismatch');
+        const signed = () => homes.requests.filter(request => request.serverUrl === home.serverUrl && request.token !== null).length;
+        const before = signed();
+        const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { fetchAccountEncryptionCurrentness } = await import('@/sync/api/account/apiAccountEncryptionMode');
+        const { sync } = await import('@/sync/sync');
+        const { invalidateAllServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+        sync.prefetchInitialChangesCursor(home.credentials);
+        await getServerFeaturesSnapshot({ force: true });
+        await expect(fetchAccountEncryptionCurrentness(home.credentials)).rejects.toThrow();
+        await invalidateAllServerReachabilitySupervisors();
+        await flushHookEffects();
+        expect(signed()).toBe(before);
+    });
+
     it('aborts in-flight server fetches before switching sync server', async () => {
         const homeA = await addHome('a');
         const homeB = await addHome('b');

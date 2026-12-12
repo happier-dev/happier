@@ -75,10 +75,10 @@ function browserRequestFor(input: HomeCarrierAcquisitionInput): BrowserIrohHomeC
 export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionInput): Promise<AcquiredHomeCarrier> {
     const selected = getSavedHomeConnectionSnapshot({ serverIdentityId: input.descriptor.homeServerIdentityId,
         canonicalServerUrl: input.descriptor.canonicalServerUrl });
-    if (selected?.runtimeOrigin) return { kind: 'https', runtimeOrigin: selected.runtimeOrigin };
     const browserHost = resolveBrowserIrohHostDecision();
     const browser = browserHost.eligible || browserHost.reason === 'shared_worker_unsupported';
     const preferredTransport = resolveHomeCarrierPreferredTransport(input.descriptor);
+    if (selected?.runtimeOrigin && preferredTransport !== 'iroh') return { kind: 'https', runtimeOrigin: selected.runtimeOrigin };
     let verifiedApplicationOrigin: string | null = null;
     let verifiedLease: ServerReachabilityLease | null = null;
     let verifiedLeaseOrigin: string | null = null;
@@ -112,7 +112,24 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
         if (!result.ok) throw new Error(`${IROH_HOME_TUNNEL_PROBE_FAILED_ERROR}:${result.reason}`);
         verifiedApplicationOrigin = runtimeOrigin;
     };
+    // HTTPS is the same Home only once this origin proves it. A Home with no Iroh
+    // endpoint is an ordinary Standard Home and has no pinned identity to preserve.
+    const admitApplicationOrigin = async (runtimeOrigin: string): Promise<AcquiredHomeCarrier> => {
+        if (preferredTransport === 'iroh' && runtimeOrigin !== verifiedApplicationOrigin) {
+            try {
+                await verifyApplicationOrigin(runtimeOrigin);
+            } catch (error) {
+                return classifyIrohHomeCarrierFailure(error).fallbackAllowed
+                    ? { kind: 'unavailable', error }
+                    : { kind: 'fail_closed', error, fallbackAllowed: false };
+            }
+        }
+        handOffVerifiedLease(runtimeOrigin);
+        return { kind: 'https', runtimeOrigin };
+    };
     try {
+    // The address the person kept or entered through is the chosen route, not proof of the Home.
+    if (selected?.runtimeOrigin) return await admitApplicationOrigin(selected.runtimeOrigin);
     // The device's managed Home receipt admits this local candidate without publishing
     // a loopback address in the descriptor other devices use. Check the current listener's
     // public Home identity before using it, just as we do for an independently declared
@@ -176,21 +193,7 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
         },
     });
 
-    // HTTPS is the same Home only once this origin proves it. A Home with no Iroh
-    // endpoint is an ordinary Standard Home and has no pinned identity to preserve.
-    if (result.kind === 'https' && preferredTransport === 'iroh' && result.runtimeOrigin !== verifiedApplicationOrigin) {
-        try {
-            await verifyApplicationOrigin(result.runtimeOrigin);
-        } catch (error) {
-            return classifyIrohHomeCarrierFailure(error).fallbackAllowed
-                ? { kind: 'unavailable', error }
-                : { kind: 'fail_closed', error, fallbackAllowed: false };
-        }
-    }
-    if (result.kind === 'https') {
-        handOffVerifiedLease(result.runtimeOrigin);
-        return result;
-    }
+    if (result.kind === 'https') return await admitApplicationOrigin(result.runtimeOrigin);
     if (result.kind !== 'iroh') return result;
     if (result.carrier.value.kind === 'browser') {
         const carrier = { ...result.carrier.value.carrier, release: result.release };

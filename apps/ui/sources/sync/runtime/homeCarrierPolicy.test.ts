@@ -182,6 +182,40 @@ describe('acquireEligibleHomeCarrier', () => {
         await profiles.removeServerProfile(completed.id);
     });
 
+    it.each(['browser', 'desktop'] as const)('proves the address a person kept before its first credential, and never signs to another or unreadable Home there (%s)', async (host) => {
+        setHost(host);
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        const kept = 'http://192.0.2.10:3005';
+        const home = await profiles.adoptHomeProfile({ source: 'url', descriptor: baseInput.descriptor, addressSelection: {
+            serverIdentityId: baseInput.descriptor.homeServerIdentityId, enteredUrl: kept,
+            canonicalServerUrl: baseInput.descriptor.canonicalServerUrl, useCanonical: false } });
+        try {
+            const sameHome = serveHome();
+            await expect(acquireEligibleHomeCarrier(baseInput)).resolves.toEqual({ kind: 'https', runtimeOrigin: kept });
+            expect(sameHome).toEqual([
+                { url: `${kept}/v1/features`, authorization: null },
+                { url: `${kept}/v1/auth/ping`, authorization: 'Bearer home-token' },
+            ]);
+
+            const wrongHome = serveHome({ identity: 'wrong-home' });
+            await expect(acquireEligibleHomeCarrier(baseInput)).resolves.toMatchObject({ kind: 'fail_closed', fallbackAllowed: false });
+            expect(wrongHome).toEqual([{ url: `${kept}/v1/features`, authorization: null }]);
+
+            const unreadable: Array<string | null> = [];
+            setRuntimeFetch(async (_input, init) => {
+                unreadable.push(new Headers(init?.headers).get('Authorization'));
+                return new Response('{}', { status: 503 });
+            });
+            await expect(acquireEligibleHomeCarrier(baseInput)).resolves.toMatchObject({ kind: 'unavailable' });
+            expect(unreadable).toEqual([null]);
+            // The person chose this address: an unproven one never moves them to another route.
+            expect(acquireBrowserSpy).not.toHaveBeenCalled();
+            expect(acquireNativeSpy).not.toHaveBeenCalled();
+        } finally {
+            await profiles.removeServerProfile(home.id);
+        }
+    });
+
     it('proves the Home once when Standard only reaches declared HTTPS without the browser preference', async () => {
         const { getStorage } = await import('@/sync/domains/state/storageStore');
         const store = getStorage();

@@ -890,6 +890,29 @@ export async function stopServerReachabilitySupervisor(serverUrl: string, token?
     }));
 }
 
+/**
+ * The transport owner withdrew the address this entry probes. Its observers stay, but nothing
+ * is signed again until a start supplies the next selected transport.
+ */
+export async function withdrawServerReachabilityTransport(serverUrl: string, token: string | null): Promise<void> {
+    const entry = findEntryForRead(serverUrl, token);
+    if (!entry) return;
+    entry.transportSelected = false;
+    entry.runtimeOrigin = null;
+    entry.homeCarrier = null;
+    entry.probeLifetime.abort();
+    entry.probeLifetime = new AbortController();
+    // The next start waits for this stop, so it cannot be stopped by it.
+    const stop = entry.supervisor.stop();
+    entry.stopInFlight = stop;
+    try {
+        await stop;
+    } finally {
+        if (entry.stopInFlight === stop) entry.stopInFlight = null;
+    }
+    await stopEntryIfUnused(entry);
+}
+
 export async function resetServerReachabilitySupervisors(): Promise<void> {
     removeNetworkRecoveryListener?.();
     removeNetworkRecoveryListener = undefined;

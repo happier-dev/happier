@@ -89,6 +89,7 @@ import {
     startServerReachabilitySupervisor,
     stopServerReachabilitySupervisor,
     subscribeServerReachabilityState,
+    withdrawServerReachabilityTransport,
 } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { createSocketConnectionSupervisor } from '@/sync/runtime/connectivity/createSocketConnectionSupervisor';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
@@ -564,23 +565,23 @@ class ApiSocket {
                     || canonicalizeServerUrl(this.config.endpoint) !== canonicalizeServerUrl(nextSnapshot.serverUrl)
                 ) return;
                 const nextHomeCarrier = getActiveServerHomeCarrier();
-                const nextOrigin = resolveActiveServerRuntimeOrigin(nextSnapshot) || this.config.endpoint;
-                if (nextOrigin !== (this.config.runtimeOrigin || this.config.endpoint)
+                const isPublished = isServerRuntimeTransportPublished(nextSnapshot);
+                const nextRuntimeOrigin = isPublished
+                    ? resolveActiveServerRuntimeOrigin(nextSnapshot) || this.config.endpoint : undefined;
+                if (nextRuntimeOrigin !== (this.config.runtimeOrigin || this.config.endpoint)
                     || (nextHomeCarrier?.endpointId ?? null) !== (this.config.homeCarrier?.endpointId ?? null)) {
                     this.accountEncryptionObservation?.disconnected();
                 }
                 this.config.carrier = nextSnapshot.carrier;
                 this.config.homeCarrier = getActiveServerHomeCarrier();
-                if (!isServerRuntimeTransportPublished(nextSnapshot)) {
-                    this.config.runtimeOrigin = undefined;
+                this.config.runtimeOrigin = nextRuntimeOrigin;
+                if (!isPublished) {
                     // Unpublication is not authority to select canonical HTTPS.
                     // The existing connection owner will publish its next policy
                     // decision; meanwhile stop readiness and its socket traffic.
-                    void stopServerReachabilitySupervisor(this.config.endpoint, this.config.token);
+                    void withdrawServerReachabilityTransport(this.config.endpoint, this.config.token);
                     return;
                 }
-                const nextRuntimeOrigin = resolveActiveServerRuntimeOrigin(nextSnapshot) || this.config.endpoint;
-                this.config.runtimeOrigin = nextRuntimeOrigin;
                 void startServerReachabilitySupervisor({
                     serverUrl: this.config.endpoint,
                     token: this.config.token,

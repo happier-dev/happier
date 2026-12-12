@@ -1709,6 +1709,7 @@ function buildActiveSnapshotFromState(
             && activeRuntimeOriginLease.target.generation === activeRuntimeTargetGeneration
             ? activeRuntimeOriginLease
             : null;
+        const declaresIroh = selected.homeConnectionDescriptor?.endpoints.some((endpoint) => endpoint.kind === 'iroh') === true;
         return {
             serverId: resolveServerProfileScopeId(selected),
             serverUrl: selected.canonicalServerUrl ?? selected.serverUrl,
@@ -1721,10 +1722,12 @@ function buildActiveSnapshotFromState(
             ...(selected.homeConnectionDescriptor === undefined
                 ? {}
                 : { connectionDescriptorRevision: selected.homeConnectionDescriptor.revision }),
-            ...(entryOrigin ? { runtimeOrigin: entryOrigin, carrier: 'https' as const } : runtimeLease ? {
+            // An address the person kept or entered through is only a candidate for a Home that declares
+            // Iroh: its carrier policy proves the Home there first, then publishes it through the lease.
+            ...(entryOrigin && !declaresIroh ? { runtimeOrigin: entryOrigin, carrier: 'https' as const } : runtimeLease ? {
                 ...(runtimeLease.runtimeOrigin ? { runtimeOrigin: runtimeLease.runtimeOrigin } : {}),
                 carrier: runtimeLease.carrier,
-            } : projectHomeRuntimeOrigin(selected, null)),
+            } : declaresIroh ? {} : projectHomeRuntimeOrigin(selected, null)),
             generation: activeServerGeneration,
         };
     }
@@ -2950,8 +2953,13 @@ export function readWebServerEntry(): Readonly<{ serverUrl: string; isAdmitted: 
     const supplied = readWebServerUrlOverrideFromLocation();
     if (!supplied && !admittedWebServerEntry) return null;
     const snapshot = getActiveServerSnapshot();
-    if (supplied) return { serverUrl: snapshot.runtimeOrigin ?? (snapshot.serverId ? snapshot.serverUrl : supplied.serverUrl), isAdmitted: Boolean(snapshot.serverId) };
     const profile = getServerProfileById(snapshot.serverId);
+    if (supplied) {
+        return {
+            serverUrl: (profile && resolveWebServerEntryOrigin(profile, supplied)) ?? (snapshot.serverId ? snapshot.serverUrl : supplied.serverUrl),
+            isAdmitted: Boolean(snapshot.serverId),
+        };
+    }
     const serverUrl = profile ? resolveWebServerEntryOrigin(profile, null) : null;
     return serverUrl ? { serverUrl, isAdmitted: true } : null;
 }
@@ -2967,7 +2975,7 @@ export function consumeWebServerUrlOverrideFromLocation(params: Readonly<{
     if (current?.serverUrl !== params.serverUrl) return;
     const previous = getActiveServerSnapshot();
     const profile = getServerProfileById(previous.serverId);
-    const entryOrigin = previous.runtimeOrigin;
+    const entryOrigin = profile && resolveWebServerEntryOrigin(profile, current);
     if (params.retainSelection && profile && entryOrigin) {
         admittedWebServerEntry = { profileId: profile.id, serverUrl: entryOrigin };
     }

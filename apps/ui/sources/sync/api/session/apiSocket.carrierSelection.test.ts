@@ -106,6 +106,28 @@ describe('apiSocket reachability carrier selection', () => {
         }
     });
 
+    it('stops its bearer traffic when the connection owner withdraws the address it had selected', async () => {
+        const selected = 'http://192.0.2.10:3005';
+        const { apiSocket, pool, bearerRequests, originListenerRef } = await initializeWithRealPool({
+            profile: irohProfile,
+            snapshot: { serverId: 'srv_home', serverUrl: 'https://api.example.test', carrier: 'https', runtimeOrigin: selected, generation: 1 },
+        });
+        try {
+            await vi.waitFor(() => expect(bearerRequests).toContain(selected), { timeout: 10_000 });
+
+            currentSnapshot = { serverId: 'srv_home', serverUrl: 'https://api.example.test', generation: 1 };
+            originListenerRef.current?.(currentSnapshot);
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            bearerRequests.length = 0;
+            await pool.invalidateAllServerReachabilitySupervisors();
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(bearerRequests).toEqual([]);
+        } finally {
+            apiSocket.disconnect();
+            (await import('@/utils/system/runtimeFetch')).resetRuntimeFetch();
+        }
+    });
+
     it.each([
         ['a descriptor Home whose policy selected its HTTPS origin', irohProfile,
             { serverId: 'srv_home', serverUrl: 'https://api.example.test', carrier: 'https', runtimeOrigin: 'https://api.example.test', generation: 1 },

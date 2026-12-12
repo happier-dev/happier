@@ -35,6 +35,8 @@ vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () =
 }));
 
 await initializeRealAppRuntimeForTests();
+// Load the Session graph during collection: on a cold worker its transform alone outlasts a test's time limit.
+await import('@/components/sessions/shell/SessionDestinationBody');
 
 type RefusalFixture = Readonly<{
     title: string;

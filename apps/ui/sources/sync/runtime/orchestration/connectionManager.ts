@@ -418,6 +418,7 @@ async function ensureIrohHomeTunnelForActiveSwitch(
         await getIrohHomeTunnelRuntime().releaseActiveHomeTunnels();
     }
 
+    const httpsLeaseId = `https-fallback:${publicationTarget.serverId}:${publicationTarget.generation}`;
     const acquired = verifiedHttpsOrigin
         ? { kind: 'https' as const, runtimeOrigin: verifiedHttpsOrigin }
         : await acquireEligibleHomeCarrier({
@@ -431,6 +432,8 @@ async function ensureIrohHomeTunnelForActiveSwitch(
     onCarrierVerdict?.(acquired);
     if (acquired.kind === 'fail_closed' || acquired.kind === 'unavailable') {
         if (acquired.kind === 'unavailable') throw new ServerScopedTransportUnavailableError();
+        // A refused proof ends the address's earlier admission; an outage does not.
+        releaseActiveServerRuntimeOrigin({ target: publicationTarget, leaseId: httpsLeaseId });
         if (acquired.fallbackAllowed) throw new ServerScopedTransportUnavailableError();
         throw acquired.error;
     }
@@ -438,7 +441,7 @@ async function ensureIrohHomeTunnelForActiveSwitch(
     if (acquired.kind === 'https') {
         if (!publishActiveServerRuntimeOrigin({
             target: publicationTarget,
-            leaseId: `https-fallback:${publicationTarget.serverId}:${publicationTarget.generation}`,
+            leaseId: httpsLeaseId,
             runtimeOrigin: acquired.runtimeOrigin,
             carrier: 'https',
         })) {
