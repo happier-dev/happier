@@ -99,10 +99,10 @@ export function ProductLiveNowButton(
         backdrop={{ enabled: true, blockOutsidePointerEvents: false }}
         onRequestClose={() => changeOpen(false)}
       >
-        {() => (
+        {({ maxHeight }) => (
           <FloatingOverlay
             surfaceChrome="theme"
-            scrollEnabled={false}
+            maxHeight={maxHeight}
             containerStyle={styles.panelFrame}
           >
             {props.live ? <LiveNowPanel
@@ -145,6 +145,7 @@ function LiveNowPanel(
     LiveNow['incoming'] | null
   >(null);
   const incoming = pausedStream ?? live.incoming;
+  const columnStyle = [styles.column, props.phone ? null : styles.columnDesktop];
   const minuteStart = Math.floor(props.now / MINUTE_MS) * MINUTE_MS;
   const series = React.useMemo<readonly HappierSeries[]>(
     () => [
@@ -256,7 +257,7 @@ function LiveNowPanel(
         testID={`${props.testID}.bars`}
       />
       <View style={[styles.columns, props.phone ? styles.columnsPhone : null]}>
-        <View style={styles.column}>
+        <View style={columnStyle}>
           <View style={styles.columnHead}>
             <Text variant="micro" style={styles.quiet}>
               {t('deploymentTelemetry.product.live.activePages')}
@@ -293,7 +294,7 @@ function LiveNowPanel(
         </View>
         {/* The stream holds still while the pointer rests on it, so a row can be read. */}
         <Pressable
-          style={styles.column}
+          style={columnStyle}
           onHoverIn={() => setPausedStream(live.incoming)}
           onHoverOut={() => setPausedStream(null)}
           testID={`${props.testID}.incoming`}
@@ -394,7 +395,8 @@ const styles = StyleSheet.create((theme) => ({
     borderTopColor: theme.colors.border.divider,
   },
   columnsPhone: { flexDirection: 'column' },
-  column: { flexGrow: 1, flexBasis: 0, minWidth: 0, gap: theme.space.s6 },
+  column: { minWidth: 0, gap: theme.space.s6 },
+  columnDesktop: { flexGrow: 1, flexBasis: 0 },
   columnHead: { flexDirection: 'row', justifyContent: 'space-between' },
   pageRow: {
     flexDirection: 'row',
