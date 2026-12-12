@@ -19,7 +19,10 @@ const transportMocks = vi.hoisted(() => ({
   post: vi.fn(),
   createPublisherHeader: vi.fn(),
 }));
-vi.mock('axios', () => ({ default: { post: transportMocks.post, defaults: {} } }));
+vi.mock('axios', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('axios')>();
+  return { ...actual, default: { ...actual.default, post: transportMocks.post } };
+});
 vi.mock('@/plugins/installations/publisherProof', () => ({
   createDefaultPluginInstallationPublisherHeader: transportMocks.createPublisherHeader,
 }));
@@ -119,12 +122,14 @@ function e2eeAccountFixture() {
 
 describe('createAutomationConversationActionExecutor', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    transportMocks.post.mockReset();
+    transportMocks.createPublisherHeader.mockReset();
   });
 
   it.each(['claimed', 'retained'] as const)('signs %s webhook custody alongside sealed Conversation evidence', async (custody) => {
     transportMocks.createPublisherHeader.mockResolvedValueOnce('publisher-proof');
     transportMocks.post.mockResolvedValueOnce({
+      status: 200,
       data: { kind: 'admitted', runId: 'run-1', checkpointSafe: true },
     });
     const executor = createAutomationConversationActionExecutor({
@@ -314,6 +319,7 @@ describe('createAutomationConversationActionExecutor', () => {
   it('signs and sends the bounded target list only to the exact selector endpoint', async () => {
     transportMocks.createPublisherHeader.mockResolvedValueOnce('publisher-proof');
     transportMocks.post.mockResolvedValueOnce({
+      status: 200,
       data: {
         items: [{
           automationId: 'automation-1',
@@ -405,6 +411,7 @@ describe('createAutomationConversationActionExecutor', () => {
   it('signs and sends target verification only to the exact verifier endpoint', async () => {
     transportMocks.createPublisherHeader.mockResolvedValueOnce('publisher-proof');
     transportMocks.post.mockResolvedValueOnce({
+      status: 200,
       data: { kind: 'verified' },
     });
     const verifyInput = {
