@@ -20,6 +20,8 @@ export function HomeUnreachablePane(props: Readonly<{
     retrying?: boolean;
     /** Defaults to the Homes chooser sheet; a caller that must first let go of the Home it was asked for passes its own. */
     onUseAnotherHome?: () => void;
+    /** Defaults to a joined Home's promise that its machines and sessions come back; a Home never joined passes its own. */
+    body?: string;
     /** Sanitized supplemental cause (the transport this Home is reached over). */
     detail?: string;
     /** `screen`: drawn before the app's shell exists, so the page brings its own canvas. */
@@ -37,7 +39,7 @@ export function HomeUnreachablePane(props: Readonly<{
         testID: 'home-unreachable-use-another',
         onPress: onUseAnotherHome ?? openHomesChooser,
     }), [onUseAnotherHome]);
-    const body = t('sidebarFooter.homeUnreachableBody');
+    const body = props.body ?? t('sidebarFooter.homeUnreachableBody');
     const screen = props.presentation === 'screen';
     // Before the shell, this page is the first destination drawn: the launch curtain leaves over it (its owner
     // lets the curtain go on the first frame nothing holds it), so the page is never hidden behind Loading.

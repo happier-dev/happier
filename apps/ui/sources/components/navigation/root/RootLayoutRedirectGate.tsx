@@ -284,6 +284,7 @@ export function WebServerOverrideGate({ children, serverUrlOverride }: Readonly<
     // A supplied Home that does not answer holds the shell behind the same page as a signed-in Home that does not.
     const [unreachableHome, setUnreachableHome] = React.useState<Readonly<{
         home: string;
+        saved: boolean;
         retrying: boolean;
         choose: (choice: 'retry' | 'another') => void;
     }> | null>(null);
@@ -375,9 +376,10 @@ export function WebServerOverrideGate({ children, serverUrlOverride }: Readonly<
                     if (refusal?.kind === 'unreachable') {
                         // The same page as a signed-in Home that does not answer: Retry, or let go of this
                         // link and choose another Home (never back into the Home that did not answer).
-                        const home = resolveHomeNameOrHost(resolveUniqueServerProfileByUrl(overrideAction.serverUrl), overrideAction.serverUrl);
+                        const profile = resolveUniqueServerProfileByUrl(overrideAction.serverUrl);
+                        const home = resolveHomeNameOrHost(profile, overrideAction.serverUrl);
                         const choice = await new Promise<'retry' | 'another'>((choose) => {
-                            setUnreachableHome({ home, retrying: false, choose });
+                            setUnreachableHome({ home, saved: Boolean(profile), retrying: false, choose });
                         });
                         if (cancelled) return;
                         if (choice === 'retry') {
@@ -411,6 +413,7 @@ export function WebServerOverrideGate({ children, serverUrlOverride }: Readonly<
 
     if (isApplyingWebServerOverride && unreachableHome) {
         return <HomeUnreachablePane presentation="screen" home={unreachableHome.home} retrying={unreachableHome.retrying}
+            body={unreachableHome.saved ? undefined : t('homesJourneys.homeUnreachable')}
             onRetry={() => unreachableHome.choose('retry')} onUseAnotherHome={() => unreachableHome.choose('another')} />;
     }
     if (isApplyingWebServerOverride) {

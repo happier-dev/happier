@@ -317,6 +317,10 @@ describe('supplied Home admission before shell mount', () => {
             const { HomeUnreachablePane } = await import('@/components/navigation/connectionStatus/HomeUnreachablePane');
             expect(screen.findAllByType(HomeUnreachablePane as never).map((node) => node.props.home)).toEqual(['failed-first-load.example.test']);
             expect(screen.getTextContent()).not.toContain('Failed to fetch');
+            // Nothing of theirs was ever on this Home, so the page says to check the address, not that it comes back.
+            const { t } = await import('@/text');
+            expect(screen.getTextContent()).toContain(t('homesJourneys.homeUnreachable'));
+            expect(screen.getTextContent()).not.toContain(t('sidebarFooter.homeUnreachableBody'));
             expect(confirm).not.toHaveBeenCalled();
             expect(mounted).not.toHaveBeenCalled();
             expect(replaceRelativeUrl).not.toHaveBeenCalled();
