@@ -95,12 +95,12 @@ function paintMegaIcons(container: HTMLElement | null, theme: 'dark' | 'light') 
 
 export type R11NavProps = {
     activeSlug?: string;
-    litePrice: string;
+    plusPrice: string;
     storeLinks: (Pick<StoreKind, 'id' | 'icon' | 'label' | 'hint'> & { href: string })[];
     useCases: (Pick<UseCaseRecord, 'slug' | 'icon' | 'label' | 'hint'> & { featured: boolean })[];
 };
 
-export function R11Nav({ activeSlug = '', litePrice, storeLinks, useCases }: R11NavProps) {
+export function R11Nav({ activeSlug = '', plusPrice, storeLinks, useCases }: R11NavProps) {
     const { locale } = useI18n();
     const localeHref = useLocalePath();
     const { theme, toggle } = useTheme();
@@ -205,7 +205,7 @@ export function R11Nav({ activeSlug = '', litePrice, storeLinks, useCases }: R11
     const toggleMenu = (id: MenuId) => setMenu((open) => (open === id ? null : id));
 
     const linkProps = (href: string) => resolveSiteLink(href, locale, localeHref);
-    const megaDoors = r11MegaDoors(litePrice);
+    const megaDoors = r11MegaDoors(plusPrice);
 
     return (
         <>

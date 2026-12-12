@@ -3,7 +3,7 @@ import { Island } from '../islands';
 import { R11PageClose } from '../r11/components/R11PageClose';
 import { R11Layout } from '../r11/components/R11Layout';
 import { R11PageBootIsland } from '../r11/components/R11PageBootIsland';
-import { LITE_PRICE } from '../r11/data/cloudPlans';
+import { PLUS_PRICE } from '../r11/data/cloudPlans';
 import { FEATURE_COUNT, FEATURE_GROUPS, r11MegaDoors } from '../r11/navigation';
 import { extrasListHTML } from '../r11/editorialRenderer';
 import { escapeHtml } from '../r11/engines/publicWalls';
@@ -16,7 +16,7 @@ import { ZERO_TWO } from '../r11/engines/alpha-shim.js';
  * Each group's section id is its anchor (`/features#anywhere`).
  */
 export function FeaturesHubPage() {
-    const featuredDoors = r11MegaDoors(LITE_PRICE).filter((d) => !d.isAll);
+    const featuredDoors = r11MegaDoors(PLUS_PRICE).filter((d) => !d.isAll);
 
     return (
         <R11Layout activeSlug="features" mood="daybreak">

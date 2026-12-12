@@ -9,6 +9,8 @@ import { HAPPIER_CLOUD_PLANS_CATALOG_V1 as BASE_CATALOG } from '@happier-dev/pro
 import { AccountLimitsV1Schema, PlanPriceV1Schema, type AccountLimitsV1, type PlanDefinitionV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { planCompareFactIds, planFactAllowance, planPrintFactIds, type PlanFactId } from '@happier-dev/protocol/plans/planFactIds';
 import { SESSION_ORGANIZATION_MAX_PINNED_SESSIONS } from '@happier-dev/protocol/sessions/organization/constants';
+import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
+import type { FeaturesResponse } from '@happier-dev/protocol/features';
 
 declare const __HAPPIER_PUBLIC_PLANS__: unknown;
 declare const __HAPPIER_PUBLIC_PLANS_URL__: unknown;
@@ -40,12 +42,19 @@ function publishedMonthlyPrices(raw: unknown) {
   }) : [];
 }
 
+type PaidCloudPlanId = 'plus' | 'pro';
+const paidPlans = BASE_CATALOG.config.plans.filter(
+  (plan): plan is typeof plan & { id: PaidCloudPlanId } => plan.id === 'plus' || plan.id === 'pro',
+);
+const { free: freeAnalytics, plus: plusAnalytics, pro: proAnalytics, teamFree: teamFreeAnalytics, team: teamAnalyticsDefaults } = BASE_CATALOG.analytics;
+
 const fallbackCatalog = {
   ...BASE_CATALOG,
-  config: { ...BASE_CATALOG.config, teams: null },
+  config: { ...BASE_CATALOG.config, plans: paidPlans, teams: null },
   team: null,
   teamLimits: null,
-  analytics: { ...BASE_CATALOG.analytics, team: null },
+  analytics: { free: freeAnalytics, plus: plusAnalytics, pro: proAnalytics, teamFree: teamFreeAnalytics, team: null },
+  hostedVoiceAvailable: false,
 };
 
 /** Use live limits and prices. The offline catalog carries no public Team offer. */
@@ -57,6 +66,7 @@ export function catalogWithPublicLimits(raw: unknown) {
   const livePlans = new Map<string, Pick<PlanDefinitionV1, 'limits' | 'prices'>>();
   for (const entry of raw.plans) {
     if (!record(entry) || typeof entry.id !== 'string') return fallbackCatalog;
+    if (!paidPlans.some(plan => plan.id === entry.id)) continue;
     const limits = AccountLimitsV1Schema.safeParse(entry.limits);
     if (!limits.success || livePlans.has(entry.id)) return fallbackCatalog;
     livePlans.set(entry.id, {
@@ -67,7 +77,6 @@ export function catalogWithPublicLimits(raw: unknown) {
       prices: publishedMonthlyPrices(entry.prices),
     });
   }
-  if ([...livePlans.keys()].some(id => !BASE_CATALOG.config.plans.some(plan => plan.id === id))) return fallbackCatalog;
   const liveTeam = record(raw.teams) ? raw.teams : null;
   const liveAddOns = record(raw.addOns) ? raw.addOns : null;
   const publishedAddOns = {
@@ -83,7 +92,7 @@ export function catalogWithPublicLimits(raw: unknown) {
       : [];
   }) : [];
   const freeSeats = liveTeam?.freeSeats;
-  const teamPlan = BASE_CATALOG.config.plans.find(plan => plan.id === liveTeam?.limitsFromPlanId);
+  const teamPlan = paidPlans.find(plan => plan.id === liveTeam?.limitsFromPlanId);
   const publishedTeamLimits = AccountLimitsV1Schema.safeParse(liveTeam?.limits);
   const seatPrices = publishedMonthlyPrices(liveTeam?.seatPrices);
   const pooledEvents = liveTeam?.hostedAnalyticsEventsPerMonthPooled;
@@ -98,17 +107,19 @@ export function catalogWithPublicLimits(raw: unknown) {
         hostedAnalyticsEventsPerMonthPooled: teamAnalytics,
       }
     : null;
-  const analytics = BASE_CATALOG.analytics;
+  const hostedVoiceAvailable = record(raw.voiceFeatures)
+    && readServerEnabledBit({ features: raw.voiceFeatures as FeaturesResponse['features'] }, 'voice.happierVoice') === true;
   const events = (id: string, fallback: number) => livePlans.get(id)?.limits.hostedAnalyticsEventsPerMonth ?? fallback;
   return {
     ...BASE_CATALOG,
     publishedAddOns,
+    hostedVoiceAvailable,
     addOns: { ...BASE_CATALOG.addOns, backupVault },
     free: { ...BASE_CATALOG.free, limits: base.data },
     config: {
       ...BASE_CATALOG.config,
       graceDays: raw.graceDays as number,
-      plans: BASE_CATALOG.config.plans.flatMap(plan => {
+      plans: paidPlans.flatMap(plan => {
         const published = livePlans.get(plan.id);
         return published ? [{
           ...plan,
@@ -129,13 +140,11 @@ export function catalogWithPublicLimits(raw: unknown) {
     } : null,
     teamLimits: teamOffer?.limits ?? null,
     analytics: {
-      ...analytics,
-      free: { ...analytics.free, eventsPerMonth: base.data.hostedAnalyticsEventsPerMonth ?? analytics.free.eventsPerMonth },
-      lite: { ...analytics.lite, eventsPerMonth: events('lite', analytics.lite.eventsPerMonth) },
-      plus: { ...analytics.plus, eventsPerMonth: events('plus', analytics.plus.eventsPerMonth) },
-      pro: { ...analytics.pro, eventsPerMonth: events('pro', analytics.pro.eventsPerMonth) },
-      teamFree: { ...analytics.teamFree, eventsPerMonth: base.data.hostedAnalyticsEventsPerMonth ?? analytics.teamFree.eventsPerMonth },
-      team: teamOffer ? { ...analytics.team, eventsPerMonthPooled: teamAnalytics } : null,
+      free: { ...freeAnalytics, eventsPerMonth: base.data.hostedAnalyticsEventsPerMonth ?? freeAnalytics.eventsPerMonth },
+      plus: { ...plusAnalytics, eventsPerMonth: events('plus', plusAnalytics.eventsPerMonth) },
+      pro: { ...proAnalytics, eventsPerMonth: events('pro', proAnalytics.eventsPerMonth) },
+      teamFree: { ...teamFreeAnalytics, eventsPerMonth: base.data.hostedAnalyticsEventsPerMonth ?? teamFreeAnalytics.eventsPerMonth },
+      team: teamOffer ? { ...teamAnalyticsDefaults, eventsPerMonthPooled: teamAnalytics } : null,
     },
   };
 }
@@ -188,7 +197,7 @@ function splitName(name: string): { name: string; qualifier?: string } {
   return rest.length ? { name: head!, qualifier: rest.join(' · ') } : { name };
 }
 
-export type CloudPlanId = 'free' | 'lite' | 'plus' | 'pro' | 'team';
+export type CloudPlanId = 'free' | PaidCloudPlanId | 'team';
 
 export interface CloudPlanColumn {
   id: CloudPlanId;
@@ -199,7 +208,7 @@ export interface CloudPlanColumn {
   per: string;
   limits: AccountLimitsV1;
   managedServers: number;
-  /** Whether the plan includes monthly Happier Voice minutes. */
+  /** Whether the website can advertise included voice minutes for this plan. */
   voiceIncluded: boolean;
   /** Facts that are per member on a Team. */
   perMember: boolean;
@@ -236,13 +245,13 @@ export const CLOUD_PLAN_COLUMNS: readonly CloudPlanColumn[] = [
     perMember: false,
   },
   ...CATALOG.config.plans.map((p) => ({
-    id: p.id as CloudPlanId,
+    id: p.id,
     ...splitName(p.name),
     priceMinor: monthly(p.prices),
     per: 'a month',
     limits: p.limits,
     managedServers: p.limits.includedManagedServers ?? 0,
-    voiceIncluded: (p.limits.voiceMinutesPerMonth ?? 0) > 0,
+    voiceIncluded: (p.id !== 'plus' || CATALOG.hostedVoiceAvailable) && (p.limits.voiceMinutesPerMonth ?? 0) > 0,
     perMember: false,
   })),
   ...(team && teamLimits ? [{
@@ -321,7 +330,7 @@ const FACTS = (analytics: CloudAnalyticsAllowances): Record<PlanFactId, Omit<Pla
     value: (c) =>
       c.voiceIncluded
         ? {
-            value: `${count(c.limits.voiceMinutesPerMonth!)} min / month`,
+            value: `${count(c.limits.voiceMinutesPerMonth!)} voice minutes / month`,
             sub: c.perMember ? 'Per paid member' : undefined,
           }
         : { value: 'Dictation or own setup' },
@@ -332,7 +341,7 @@ const FACTS = (analytics: CloudAnalyticsAllowances): Record<PlanFactId, Omit<Pla
   agents: { label: 'Agents working at once', value: (c) => perMember(c, capacity(c.limits.concurrentInteractiveRuns)) },
   alwaysOnEvents: { label: 'Always-On events', value: (c) => perMember(c, perMonth(c.limits.hostedIngressEventsPerMonth)) },
   monitors: { label: 'Server monitors', value: (c) => hosted(c.limits.includedServerMonitors) },
-  voiceSessions: { label: 'Voice sessions at once', value: (c) => hosted(c.limits.voiceConcurrentSessions) },
+  voiceSessions: { label: 'Voice sessions at once', value: (c) => c.voiceIncluded ? hosted(c.limits.voiceConcurrentSessions) : selfHost },
   automationRuns: { label: 'Automation runs at once', value: (c) => hosted(c.limits.automationConcurrentRuns) },
   analytics: {
     label: 'Hosted product analytics',
@@ -388,11 +397,10 @@ export const BACKUP_VAULT = CATALOG.addOns.backupVault.map((tier) => ({
 }));
 
 /** Monthly prices for page copy and the navigation island's props. */
-function planTeaserPrice(id: 'lite' | 'plus') {
+function planTeaserPrice(id: PaidCloudPlanId) {
   return money(CLOUD_PLAN_COLUMNS.find(column => column.id === id)?.priceMinor ?? monthly(plan(id).prices));
 }
 
-export const LITE_PRICE = planTeaserPrice('lite');
 export const PLUS_PRICE = planTeaserPrice('plus');
 
 export const TEAM_SEAT_PRICE = team ? money(team.seatPriceMinor) : null;

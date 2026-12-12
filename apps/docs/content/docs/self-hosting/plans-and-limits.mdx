@@ -28,7 +28,7 @@ When a Home uses the Cloud catalog, the Plans editor requires at least 30 days b
 
 Home owners can preview and apply subscriber caps for paid Account plans and the paid Team offer in Home Administration → Plans. A cap applies to new intake at its effective date. Set it to zero to close intake or clear it to allow new subscriptions without a cap. Reset restores the catalog default.
 
-Keep `HAPPIER_PLANS__CONFIG=cloud` to retain Cloud product bindings. To control caps from the deployment, set `subscriberCaps` in the `active` object of a version 1 `HAPPIER_PLANS__OVERRIDES` document. For example, use `{"v":1,"active":{"subscriberCaps":{"plans":{"lite":100},"team":20}}}`. Omitted entries inherit the catalog value. Use `null` to clear a cap or `0` to close new intake. Existing deployment overrides with a top-level `subscriberCaps` apply to both the active and scheduled settings.
+Keep `HAPPIER_PLANS__CONFIG=cloud` to retain Cloud product bindings. To control caps from the deployment, set `subscriberCaps` in the `active` object of a version 1 `HAPPIER_PLANS__OVERRIDES` document. For example, use `{"v":1,"active":{"subscriberCaps":{"plans":{"plus":100},"team":20}}}`. Omitted entries inherit the catalog value. Use `null` to clear a cap or `0` to close new intake. Existing deployment overrides with a top-level `subscriberCaps` apply to both the active and scheduled settings.
 
 Before enabling a cap, let Billing reconcile existing paid subscriptions. Active and trialing Accounts and separately billed Teams count once per offer. Unpaid checkouts consume no places. Previously opened checkouts can still complete, so the reconciled total can exceed the cap. Renewals, downgrades and Team seat changes can continue when an offer is full.
 
@@ -81,7 +81,7 @@ On a server with Polar billing configured, checkout uses the account on that ser
 
 In 0.3 development, the Home's runtime worker checks known Account billing daily when Polar or RevenueCat is configured. It rechecks expired provider periods and plans whose provider state still needs verification. With Polar configured, it also checks previously verified paid Backup Vault subscriptions and reconciles paid Team subscription quantities with their active seated membership. If the server stops mid-sweep or cannot finish scanning the records, the worker can retry the same UTC day. Keep provider webhooks enabled for changes to appear as they happen.
 
-In 0.3 development, an active financial Supporter can use **Copy supporter code** in **Plans & Supporter** on the web. The authenticated `GET /v1/account/supporter` response includes the code in `record.code`. Send it in the body of `POST /v1/supporter/lookup` to retrieve the Supporter number and grant facts for import. The import carries Supporter perks. Cloud Lite and Plus entitlements stay with the billing account.
+In 0.3 development, an active financial Supporter can use **Copy supporter code** in **Plans & Supporter** on the web. The authenticated `GET /v1/account/supporter` response includes the code in `record.code`. Send it in the body of `POST /v1/supporter/lookup` to retrieve the Supporter number and grant facts for import. The import carries Supporter perks. Cloud plan entitlements stay with the billing account.
 
 In 0.3 development builds, the Supporter pass shows how many months the current
 recurring subscription has run. The count starts again if the subscription ends

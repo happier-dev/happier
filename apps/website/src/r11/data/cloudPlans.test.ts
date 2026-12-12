@@ -30,13 +30,13 @@ it('uses live Cloud limits and retains the catalog fallback when the snapshot is
     graceDays: 25,
     plans: catalog.config.plans.map((plan) => ({
       ...plan,
-      limits: plan.id === 'lite' ? { ...plan.limits, pinnedSessions: 123 } : plan.limits,
+      limits: plan.id === 'plus' ? { ...plan.limits, pinnedSessions: 123 } : plan.limits,
     })),
     teams: { ...catalog.config.teams, freeSeats: 4, limits: catalog.config.plans.find(plan => plan.id === 'pro')!.limits, hostedAnalyticsEventsPerMonthPooled: 777 },
   });
 
   expect(live.free.limits.sessionRetentionDays).toBe(42);
-  expect(live.config.plans.find((plan) => plan.id === 'lite')?.limits.pinnedSessions).toBe(123);
+  expect(live.config.plans.find((plan) => plan.id === 'plus')?.limits.pinnedSessions).toBe(123);
   expect(live.config.graceDays).toBe(25);
   expect(live.team?.freeMaxMembers).toBe(4);
   expect(live.analytics.team?.eventsPerMonthPooled).toBe(777);
@@ -46,26 +46,26 @@ it('uses live Cloud limits and retains the catalog fallback when the snapshot is
 });
 
 it('preserves a published subset and an absent Team offer', () => {
-  const lite = catalog.config.plans.find(plan => plan.id === 'lite')!;
+  const plus = catalog.config.plans.find(plan => plan.id === 'plus')!;
   const live = catalogWithPublicLimits({ v: 1, baseLimits: catalog.free.limits,
-    graceDays: 30, plans: [{ id: 'lite', limits: { ...lite.limits, pinnedSessions: 17 } }], teams: null });
-  expect(live.config.plans.map(plan => plan.id)).toEqual(['lite']);
+    graceDays: 30, plans: [{ id: 'plus', limits: { ...plus.limits, pinnedSessions: 17 } }], teams: null });
+  expect(live.config.plans.map(plan => plan.id)).toEqual(['plus']);
   expect(live.config.plans[0]?.limits.pinnedSessions).toBe(17);
-  expect(live.config.plans[0]?.prices).toEqual(lite.prices);
+  expect(live.config.plans[0]?.prices).toEqual(plus.prices);
   expect(live.config.teams).toBeNull();
   expect(live.team).toBeNull();
   expect(live.analytics.team).toBeNull();
 });
 
 it('retains the USD monthly fallback when a published tier has no usable monthly USD price', () => {
-  const lite = catalog.config.plans.find(plan => plan.id === 'lite')!;
+  const plus = catalog.config.plans.find(plan => plan.id === 'plus')!;
   const live = catalogWithPublicLimits({
     v: 1, baseLimits: catalog.free.limits, graceDays: 30, teams: null,
-    plans: [{ ...lite, prices: [
+    plans: [{ ...plus, prices: [
       { interval: 'year', amountMinor: 600, currency: 'usd' },
       { interval: 'month', amountMinor: -100, currency: 'usd' },
       { interval: 'month', amountMinor: 100, currency: 'chf' },
     ] }],
   });
-  expect(live.config.plans[0]?.prices).toEqual(lite.prices);
+  expect(live.config.plans[0]?.prices).toEqual(plus.prices);
 });

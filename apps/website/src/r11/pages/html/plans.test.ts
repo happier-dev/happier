@@ -50,10 +50,11 @@ describe('/plans reads the Happier Cloud catalog', () => {
   it('shows every Cloud plan side by side, in catalog order, at its catalog price', () => {
     const doc = page();
     const columns = [...doc.querySelectorAll<HTMLElement>('[data-plan-col]')];
-    const plans = CATALOG.config.plans;
+    const plans = CATALOG.config.plans.filter((plan) => plan.id === 'plus' || plan.id === 'pro');
     expect(columns.map((c) => c.dataset.planCol)).toEqual([
       'free',
-      ...plans.map((p) => p.id),
+      'plus',
+      'pro',
       'team',
     ]);
     const price = (id: string) =>
@@ -95,7 +96,7 @@ describe('/plans reads the Happier Cloud catalog', () => {
     };
     const events = (count: number) => count.toLocaleString('en-US');
     expect(doc.querySelectorAll('.cc--labels [data-fact="analytics"][data-extra]')).toHaveLength(1);
-    for (const id of ['free', 'lite', 'plus'] as const) {
+    for (const id of ['free', 'plus'] as const) {
       expect(cells(doc, id)).toEqual(['Self-host', undefined]);
     }
     expect(cells(doc, 'pro')).toEqual([

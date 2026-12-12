@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { Island } from '../../islands';
-import { LITE_PRICE } from '../data/cloudPlans';
+import { PLUS_PRICE } from '../data/cloudPlans';
 import { STORE_KINDS, storeKindHint, storeKindHref } from '../storeKinds';
 import { USE_CASES } from '../useCases';
 import { R11Nav } from './R11Nav';
@@ -40,7 +40,7 @@ export function R11Layout({ activeSlug = '', mood = 'daybreak', pattern = 'horiz
     return (
         <div className={`r11-shell${className ? ` ${className}` : ''}`}>
             <Island name="r11-world" component={R11World} props={{ mood, pattern }} />
-            <Island name="r11-nav" component={R11Nav} props={{ activeSlug, litePrice: LITE_PRICE, useCases: useCaseLinks, storeLinks }} />
+            <Island name="r11-nav" component={R11Nav} props={{ activeSlug, plusPrice: PLUS_PRICE, useCases: useCaseLinks, storeLinks }} />
             <main>{children}</main>
             <Island name="r11-footer" component={R11Footer} />
         </div>

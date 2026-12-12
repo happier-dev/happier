@@ -6290,7 +6290,6 @@ cannot edit this value.
 
   | Monthly plan | Offering | App Store product | Play Store product |
   | --- | --- | --- | --- |
-  | Lite | `lite` | `dev.happier.app.lite.monthly` | `lite:monthly` |
   | Plus | `plus` | `dev.happier.app.plus.monthly` | `plus:monthly` |
   | Pro | `pro` | `dev.happier.app.pro.monthly` | `pro:monthly` |
 - Omit the store section if RevenueCat is unconfigured. Voice Packs and Backup Vault

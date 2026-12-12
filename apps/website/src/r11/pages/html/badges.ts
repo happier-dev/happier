@@ -1,17 +1,17 @@
 import { CLOUD_PLAN_COLUMNS, retention } from '../../data/cloudPlans';
 
-const PLAN_PHASES = { free: 'First light', lite: 'Sunrise', plus: 'Daybreak' };
+const PLAN_PHASES = { free: 'First light', plus: 'Daybreak' };
 
 const phases = [
     { id: 'night', phase: 'Night', name: 'Before you join', text: 'The blank pass: no number and no fake QR.' },
     ...CLOUD_PLAN_COLUMNS.flatMap(({ id, name, limits }) => {
-        if (id !== 'free' && id !== 'lite' && id !== 'plus') return [];
+        if (id !== 'free' && id !== 'plus') return [];
         const history = retention(limits.sessionRetentionDays);
         return [{
             id,
             phase: PLAN_PHASES[id],
             name,
-            text: `Session history: ${history} after last activity.${id === 'lite' ? ' Arrives about a month after launch.' : ''}`,
+            text: `Session history: ${history} after last activity.`,
         }];
     }),
     { id: 'selfhosted', phase: 'Full day', name: 'Self-hosted', text: 'No limits. Only your own rules.' },

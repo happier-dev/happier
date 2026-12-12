@@ -1,5 +1,5 @@
 /* Round 11 · /plans. Loads after r10/plans.css and alpha.css.
-   One Happier Cloud sheet holding the app's plan ladder (Free, Lite, Plus, Pro · Always-On, Team) on one grid, two companions
+   One Happier Cloud sheet holding the app's plan ladder on one grid, two companions
    under it (Self-hosted, Supporter), the services block, add-ons, the history ribbon, Teams, questions, dusk. Every number is
    written from the plans catalog at prerender (pages/html/plans.ts). Values come from lab.css. */
 
@@ -15,8 +15,8 @@
 
 /* The ladder, as the app draws it: row names once at the left, then one column per plan. Every column is a subgrid over
    the same header and fact rows, so each fact sits on one line across all plans and the hairlines run unbroken.
-   The fact count comes from the same list that renders the rows. */
-.cloud { --cx: clamp(14px, 1.3vw, 20px); display: grid; grid-template-columns: minmax(150px, 1.05fr) repeat(5, minmax(0, 1fr)); grid-template-rows: repeat(4, auto) repeat(var(--cloud-facts), auto); padding-inline: calc(clamp(26px, 2.8vw, 40px) - var(--cx)); }
+   The plan and fact counts come from the lists that render the grid. */
+.cloud { --cx: clamp(14px, 1.3vw, 20px); display: grid; grid-template-columns: minmax(150px, 1.05fr) repeat(var(--cloud-plans), minmax(0, 1fr)); grid-template-rows: repeat(4, auto) repeat(var(--cloud-facts), auto); padding-inline: calc(clamp(26px, 2.8vw, 40px) - var(--cx)); }
 .cc { grid-row: 1 / -1; display: grid; grid-template-rows: subgrid; row-gap: 0; min-width: 0; position: relative; }
 .cc > *, .cc__row, .cl__row { padding-inline: var(--cx); }
 .cc__facts, .cl__rows { display: contents; }

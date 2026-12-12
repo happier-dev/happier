@@ -29,8 +29,7 @@ function parseMonth(raw) {
   let ppl = null;
   if (people !== null) {
     if (!isObj(people) || ![people.plus, people.teamSeats, people.supportersRecurring, people.supportersOneTime].every(isCount)) return null;
-    if (people.lite !== undefined && !isCount(people.lite)) return null;
-    ppl = { plus: people.plus, lite: isCount(people.lite) ? people.lite : null, teamSeats: people.teamSeats, supporters: people.supportersRecurring + people.supportersOneTime };
+    ppl = { plus: people.plus, teamSeats: people.teamSeats, supporters: people.supportersRecurring + people.supportersOneTime };
   }
   return { month: raw.month, costs: { ai: costs.ai, servers: costs.servers }, costsTotal: raw.costsTotal, incomeReceived: raw.incomeReceived, earned: earnedUsd.hosted + earnedUsd.supporter, people: ppl };
 }
@@ -104,7 +103,7 @@ function renderMoney() {
   const srvN = F.goals.find((g) => g.id === 'servers')?.plusMembersToCover ?? null; const allN = everything?.plusMembersToCover ?? null;
   const note = srvN !== null && allN !== null ? `Servers are covered at ${srvN} Plus members; everything at about ${allN}.` : srvN !== null ? `Servers are covered at ${srvN} Plus members.` : '';
   const p = last.people;
-  const people = p ? [`Supporter and sponsor contributions (${p.supporters})`, ...(p.lite !== null ? [`${p.lite} Lite`] : []), `${p.plus} Plus`, `${p.teamSeats} team seats`].join(' · ') : '';
+  const people = p ? [`Supporter and sponsor contributions (${p.supporters})`, `${p.plus} Plus`, `${p.teamSeats} team seats`].join(' · ') : '';
   const fx = F.fx ? `<p class="fx">Converted to ${esc(currencyName(cur))} at ${F.fx.sourceUrl ? `<a class="ul" href="${esc(F.fx.sourceUrl)}" rel="noopener">${esc(F.fx.source)}</a>` : esc(F.fx.source)}.</p>` : '';
   const rows = shown.map((m) => `<tr><th scope="row">${monthName(m.month, 'long')}</th><td>${money(m.costs.servers, cur)}</td><td>${money(m.costs.ai, cur)}</td><td>${money(m.costsTotal, cur)}</td><td>${money(m.incomeReceived, cur)}</td></tr>`).join('');
   host.innerHTML = `<div class="msheet sheet">

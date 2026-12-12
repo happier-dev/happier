@@ -665,10 +665,10 @@ const PLANS: Route = {
     locales: ['en'],
     title: 'Plans & Supporter',
     description:
-        'Compare free self-hosting and Happier Cloud history limits, Lite and Plus monthly plans, and the Supporter Pack.',
+        'Compare free self-hosting, Happier Cloud plans, and the Supporter Pack.',
     ogTitle: 'Plans & Supporter',
     ogDescription:
-        'Compare free self-hosting and Happier Cloud history limits, Lite and Plus monthly plans, and the Supporter Pack.',
+        'Compare free self-hosting, Happier Cloud plans, and the Supporter Pack.',
     ogImage: '/images/og.png',
     ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
     jsonLd: [webPage('/plans', 'webpage', 'Plans & Supporter')],

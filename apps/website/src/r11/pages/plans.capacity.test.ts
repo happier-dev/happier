@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, expect, it, vi } from 'vitest';
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 as catalog } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -11,6 +12,13 @@ afterEach(() => {
 
 async function openPlansPage(answer: () => Promise<Response>) {
   const fetchSpy = vi.fn(answer);
+  const teams = catalog.config.teams!;
+  const seatPlan = catalog.config.plans.find(plan => plan.id === teams.limitsFromPlanId)!;
+  vi.stubGlobal('__HAPPIER_PUBLIC_PLANS__', {
+    ...catalog.config,
+    baseLimits: catalog.free.limits,
+    teams: { ...teams, limits: seatPlan.limits },
+  });
   vi.stubGlobal(
     '__HAPPIER_PUBLIC_PLANS_URL__',
     'https://api.example.test/v1/plans',
@@ -46,8 +54,7 @@ it('reads live availability once, uncached, and says Beta full instead of offeri
     Response.json({
       v: 1,
       plans: [
-        { id: 'lite', full: true },
-        { id: 'plus', full: false },
+        { id: 'plus', full: true },
         { id: 'pro', full: false },
       ],
       teams: { full: true },
@@ -62,9 +69,9 @@ it('reads live availability once, uncached, and says Beta full instead of offeri
   expect(new URL(url).searchParams.get('availability')).toBe('true');
   expect(init.cache).toBe('no-store');
 
-  expect(cta('lite').querySelector('a')).toBeNull();
-  expect(cta('lite').textContent).toContain('Beta full');
-  expect(cta('plus').querySelector('a')).not.toBeNull();
+  expect(cta('plus').querySelector('a')).toBeNull();
+  expect(cta('plus').textContent).toContain('Beta full');
+  expect(cta('pro').querySelector('a')).not.toBeNull();
   // Paid Team seats are full, but Team Free stays open from the same button.
   expect(cta('team').querySelector('a')).not.toBeNull();
   expect(cta('team').textContent).toContain('Beta full');
@@ -76,14 +83,14 @@ it('says Beta full for a capped plan when an uncapped sibling carries no full fa
   await openPlansPage(async () =>
     Response.json({
       v: 1,
-      plans: [{ id: 'lite', full: true }, { id: 'plus' }, { id: 'pro' }],
+      plans: [{ id: 'plus', full: true }, { id: 'pro' }],
       teams: null,
     }),
   );
 
-  expect(cta('lite').querySelector('a')).toBeNull();
-  expect(cta('lite').textContent).toContain('Beta full');
-  expect(cta('plus').querySelector('a')).not.toBeNull();
+  expect(cta('plus').querySelector('a')).toBeNull();
+  expect(cta('plus').textContent).toContain('Beta full');
+  expect(cta('pro').querySelector('a')).not.toBeNull();
   expect(cta('team').textContent).not.toContain('Beta full');
   expect(capacityNote()).toBeNull();
 });
@@ -91,7 +98,7 @@ it('says Beta full for a capped plan when an uncapped sibling carries no full fa
 it('keeps every plan offered and the static capacity note when the live read fails', async () => {
   await openPlansPage(async () => new Response('unavailable', { status: 503 }));
 
-  for (const id of ['lite', 'plus', 'pro', 'team']) {
+  for (const id of ['plus', 'pro', 'team']) {
     expect(cta(id).querySelector('a')).not.toBeNull();
     expect(cta(id).textContent).not.toContain('Beta full');
   }
@@ -101,10 +108,10 @@ it('keeps every plan offered and the static capacity note when the live read fai
 it('keeps the capacity note when a successful Plans response contains no availability facts', async () => {
   await openPlansPage(async () => Response.json({
     v: 1,
-    plans: [{ id: 'lite' }, { id: 'plus' }, { id: 'pro' }],
+    plans: [{ id: 'plus' }, { id: 'pro' }],
   }));
 
-  for (const id of ['lite', 'plus', 'pro', 'team']) {
+  for (const id of ['plus', 'pro', 'team']) {
     expect(cta(id).querySelector('a')).not.toBeNull();
   }
   expect(capacityNote()).not.toBeNull();

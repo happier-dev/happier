@@ -10,12 +10,12 @@ afterEach(() => {
 });
 
 it('keeps the comparison interactive when the published catalog has no Teams or add-ons', async () => {
-  const lite = catalog.config.plans.find(plan => plan.id === 'lite')!;
+  const plus = catalog.config.plans.find(plan => plan.id === 'plus')!;
   vi.stubGlobal('__HAPPIER_PUBLIC_PLANS__', {
     v: 1,
     baseLimits: catalog.free.limits,
     graceDays: 30,
-    plans: [{ id: 'lite', limits: lite.limits }],
+    plans: [{ id: 'plus', limits: plus.limits }],
     teams: null,
     addOns: null,
   });

@@ -34,19 +34,17 @@ it('renders catalog prices in the Features teaser and in both versions of its fe
     const rendered = new DOMParser().parseFromString(render('/features'), 'text/html');
     const nav = rendered.querySelector('#r11-mega .r11-door[href="/features/self-hosting"]');
     const hub = rendered.querySelector('main .r11-door[href="/features/self-hosting"]');
-    expect(nav?.textContent).toContain(`${monthly('lite')}/mo`);
-    expect(hub?.textContent).toContain(`${monthly('lite')}/mo`);
-    expect(features).toContain(`Lite (${monthly('lite')}/mo)`);
+    expect(nav?.textContent).toContain(`${monthly('plus')}/mo`);
+    expect(hub?.textContent).toContain(`${monthly('plus')}/mo`);
     expect(features).toContain(`Plus (${monthly('plus')}/mo)`);
 });
 
 it('prerenders published monthly prices consistently across the site', async () => {
-    const litePrice = { interval: 'month', amountMinor: 349, currency: 'usd' };
     const plusPrice = { interval: 'month', amountMinor: 849, currency: 'usd' };
     vi.stubGlobal('__HAPPIER_PUBLIC_PLANS__', {
         v: 1, baseLimits: CATALOG.free.limits, graceDays: CATALOG.config.graceDays, teams: null, addOns: null,
         plans: CATALOG.config.plans.map(({ id, name, limits, prices }) => ({
-            id, name, limits, prices: id === 'lite' ? [litePrice] : id === 'plus' ? [plusPrice] : prices,
+            id, name, limits, prices: id === 'plus' ? [plusPrice] : prices,
         })),
     });
     vi.resetModules();
@@ -56,13 +54,12 @@ it('prerenders published monthly prices consistently across the site', async () 
         const plans = page('/plans');
         const featuresPage = page('/features');
 
-        expect(plans.querySelector('[data-plan-col="lite"] [data-price]')?.textContent).toBe(usd(litePrice.amountMinor));
         expect(plans.querySelector('[data-plan-col="plus"] [data-price]')?.textContent).toBe(usd(plusPrice.amountMinor));
         expect(plans.querySelector('.run__price')?.textContent).toContain(`${usd(plusPrice.amountMinor)} a month on Plus`);
         expect(featuresPage.querySelector('main .r11-door[href="/features/self-hosting"]')?.textContent)
-            .toContain(`${usd(litePrice.amountMinor)}/mo`);
+            .toContain(`${usd(plusPrice.amountMinor)}/mo`);
         expect(featuresPage.querySelector('#r11-mega .r11-door[href="/features/self-hosting"]')?.textContent)
-            .toContain(`${usd(litePrice.amountMinor)}/mo`);
+            .toContain(`${usd(plusPrice.amountMinor)}/mo`);
         expect(page('/open').querySelector('#main')?.textContent).toContain(`Plus (${usd(plusPrice.amountMinor)} a month)`);
     } finally {
         vi.unstubAllGlobals();
@@ -105,11 +102,9 @@ it('shows published Team terms in both Enterprise views', async () => {
 
 it('prerenders the plan retention limits in the badge showcase', () => {
     const rendered = new DOMParser().parseFromString(render('/badges'), 'text/html');
-    const lite = CATALOG.config.plans.find((plan) => plan.id === 'lite')!;
     const plus = CATALOG.config.plans.find((plan) => plan.id === 'plus')!;
     for (const [id, days] of [
         [CATALOG.free.id, CATALOG.free.limits.sessionRetentionDays],
-        [lite.id, lite.limits.sessionRetentionDays],
         [plus.id, plus.limits.sessionRetentionDays],
     ] as const) {
         const row = rendered.querySelector(`[data-phases] [data-plan="${id}"]`)?.parentElement;

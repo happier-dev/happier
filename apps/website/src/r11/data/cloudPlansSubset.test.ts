@@ -7,13 +7,12 @@ afterEach(() => {
 });
 
 it('renders only the paid offers published by the server', async () => {
-  const lite = catalog.config.plans.find(plan => plan.id === 'lite')!;
+  const plus = catalog.config.plans.find(plan => plan.id === 'plus')!;
   vi.stubGlobal('__HAPPIER_PUBLIC_PLANS__', { v: 1, baseLimits: catalog.free.limits,
-    graceDays: 30, plans: [{ id: 'lite', limits: lite.limits }], teams: null, addOns: null });
+    graceDays: 30, plans: [plus], teams: null, addOns: null });
   vi.resetModules();
   const { HTML } = await import('../pages/html/plans');
-  expect(HTML).toContain('data-plan-col="lite"');
-  expect(HTML).not.toContain('data-plan-col="plus"');
+  expect(HTML).toContain('data-plan-col="plus"');
   expect(HTML).not.toContain('data-plan-col="pro"');
   expect(HTML).not.toContain('data-plan-col="team"');
   expect(HTML).not.toContain('id="teams"');
@@ -24,14 +23,29 @@ it('renders only the paid offers published by the server', async () => {
   expect(HTML).not.toContain('Voice packs and extra managed servers are separate purchases');
 });
 
-it('omits Lite terms when only Free is published', async () => {
+it('keeps only Free when no paid plan is published', async () => {
   vi.stubGlobal('__HAPPIER_PUBLIC_PLANS__', { v: 1, baseLimits: catalog.free.limits,
     graceDays: 30, plans: [], teams: null, addOns: null });
   vi.resetModules();
   const { HTML } = await import('../pages/html/plans');
-  expect(HTML).not.toContain('data-plan-col="lite"');
-  expect(HTML).not.toContain('What’s the difference between Lite');
-  expect(HTML).not.toContain('Lite keeps more on Happier Cloud');
+  expect([...HTML.matchAll(/data-plan-col="([^"]+)"/g)].map(([, id]) => id)).toEqual(['free']);
+});
+
+it.each([false, true])('shows the same ladder with catalog Voice gated by production availability (%s)', async (voiceLive) => {
+  const plus = catalog.config.plans.find(plan => plan.id === 'plus')!;
+  const pro = catalog.config.plans.find(plan => plan.id === 'pro')!;
+  const limits = { ...plus.limits, voiceMinutesPerMonth: 20, voiceConcurrentSessions: 1, includedServerMonitors: 5 };
+  const plans = catalog.config.plans.map(plan => plan.id === 'plus' ? { ...plan, limits } : plan);
+  vi.stubGlobal('__HAPPIER_PUBLIC_PLANS__', { ...catalog.config, baseLimits: catalog.free.limits, plans,
+    teams: { ...catalog.config.teams, limits: pro.limits },
+    voiceFeatures: { voice: { happierVoice: { enabled: voiceLive } } } });
+  const { HTML } = await import('../pages/html/plans');
+  const columns = [...HTML.matchAll(/data-plan-col="([^"]+)"[^>]*>([\s\S]*?)<\/article>/g)];
+  expect(columns.map(([, id]) => id)).toEqual(['free', 'plus', 'pro', 'team']);
+  const plusColumn = columns.find(([, id]) => id === 'plus')?.[2];
+  expect(plusColumn).toMatch(/data-fact="monitors"[^>]*><dt>[^<]+<\/dt><dd>5<\/dd>/);
+  expect(plusColumn).toMatch(voiceLive ? /20 voice minutes/ : /Dictation or own setup/);
+  expect(plusColumn).toMatch(voiceLive ? /Voice sessions at once<\/dt><dd>1<\/dd>/ : /Voice sessions at once<\/dt><dd>Self-host<\/dd>/);
 });
 
 it('omits voice pack copy when Pro is published without add-ons', async () => {

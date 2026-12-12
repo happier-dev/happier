@@ -261,9 +261,9 @@ export function ringSvg(size) {
 
 /* ── Plan marks: private, on your own plan page and on /plans. Lit share says how much Happier Cloud keeps. ── */
 
-/** Self-hosted is fully lit (your server, no limits); Free a thin first light; Lite a sunrise; Plus most of the day; Pro and Team nearly all of it. */
-export const PLAN_LIT = { selfhosted: 1, free: 0.1, lite: 0.34, plus: 0.6, pro: 0.8, team: 0.8, night: 0 };
-export const PLAN_PROGRESS = { selfhosted: 0.98, free: 0.36, lite: 0.5, plus: 0.72, pro: 0.86, team: 0.86, night: 0 };
+/** Self-hosted is fully lit, Free is first light, and Plus, Pro and Team light more of the day. */
+export const PLAN_LIT = { selfhosted: 1, free: 0.1, plus: 0.6, pro: 0.8, team: 0.8, night: 0 };
+export const PLAN_PROGRESS = { selfhosted: 0.98, free: 0.36, plus: 0.72, pro: 0.86, team: 0.86, night: 0 };
 
 /** How much is covered, as light: 0 is the thinnest first light, 1 is the whole day. Used by /open's money sheet. */
 export function paintCoverMark(canvas, progress, { size = 200, pitch } = {}) {

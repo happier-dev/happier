@@ -5,14 +5,23 @@ import { fileURLToPath } from 'node:url';
 
 const output = resolve(dirname(fileURLToPath(import.meta.url)), '../.generated/cloud-plans.json');
 
-export async function fetchPublicPlans(url, fetcher = fetch) {
-    if (!url) return null;
+async function fetchJson(url, fetcher, options) {
     try {
-        const response = await fetcher(url, { headers: { accept: 'application/json' } });
+        const response = await fetcher(url, { headers: { accept: 'application/json' }, ...options });
         return response.ok ? await response.json() : null;
     } catch {
         return null;
     }
+}
+
+export async function fetchPublicPlans(url, fetcher = fetch) {
+    if (!url) return null;
+    const plans = await fetchJson(url, fetcher);
+    if (!plans || typeof plans !== 'object' || Array.isArray(plans)) return null;
+    const voice = URL.canParse(url) && new URL(url).origin === 'https://api.happier.dev'
+        ? await fetchJson(new URL('/v1/features', url).href, fetcher, { redirect: 'error' })
+        : null;
+    return { ...plans, voiceFeatures: voice?.features ?? null };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
