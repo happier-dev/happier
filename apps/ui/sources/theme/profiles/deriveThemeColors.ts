@@ -3,7 +3,7 @@ import Color from 'color';
 import { HAPPIER_SKELETON_INK_ALPHA } from '@happier-dev/plugin-ui/environment';
 import { buildRaisedEdgeColorsWithPaint, deriveRaisedEdgeInk, resolveSurfaceFinishPaint, type RaisedSurfacePaints } from '../raisedEdge';
 import { createVerticalGradient } from '../verticalGradient';
-import { deriveHoverInk, deriveSelectionFocusInk } from '../selectionInk';
+import { deriveHoverInk, deriveSelectionFocusInk, deriveTabInk } from '../selectionInk';
 import { deriveTraySurface, deriveWarmSurface } from '../warmSurface';
 import { deriveThemePaint, fixedThemePaint, tokenThemePaint, type ThemePaint } from './themePaint';
 
@@ -105,6 +105,7 @@ export function deriveThemeColorsWithPaint(theme: Theme, baseTheme: Theme,
     const selectedFocused = deriveThemePaint([text], ink => deriveSelectionFocusInk(ink, theme.dark).focused);
     const selectedUnfocused = deriveThemePaint([text], ink => deriveSelectionFocusInk(ink, theme.dark).unfocused);
     const hover = deriveThemePaint([text], ink => deriveHoverInk(ink, theme.dark));
+    const tab = deriveTabInk(text.color, theme.colors.surface.base, theme.dark);
     const actionRequired = deriveStatusColor(theme.colors.state.warning.foreground,
         baseTheme.colors.state.warning.foreground, theme.colors.status.actionRequired);
     const edge = buildRaisedEdgeColorsWithPaint(theme.colors, raisedEdgeInk.color, theme.dark, finishInk.color);
@@ -146,6 +147,9 @@ export function deriveThemeColorsWithPaint(theme: Theme, baseTheme: Theme,
                 selectedUnfocused: selectedUnfocused.color,
                 // Hover follows the profile's own text ink too, always a lighter touch than its selection.
                 hover: hover.color,
+                // The title strip's open and hovered tab follow the profile's own text ink and base surface.
+                tabOpen: tab.open,
+                tabHover: tab.hover,
                 // The warm stone follows the profile's own amber and elevated surface.
                 warm: deriveWarmSurface(actionRequired, theme.colors.surface.elevated, theme.dark),
                 // The attention tray follows the profile's own composer fill and text ink.

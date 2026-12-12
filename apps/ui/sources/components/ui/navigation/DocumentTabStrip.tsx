@@ -11,6 +11,7 @@ import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { t } from '@/text';
 import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
 import { Icon } from '@/components/ui/icons/Icon';
+import { shadowLevelStyle } from '@/shadowElevation';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HAPPIER_FOCUS_RING_V1, happierFocusRingStyle, isHappierFocusVisible, resolveHappierTabKeySelection, useHappierHitArea, useHappierMaterialColorResolver, happierHoverPaintTransitionStyle } from '@happier-dev/plugin-ui/presentation';
@@ -360,18 +361,20 @@ const stylesheet = StyleSheet.create((theme) => ({
     barTabOpen: {
         flexShrink: 0,
     },
-    // Hover takes the strip's own control hover (the same fill as the back/forward buttons beside
-    // them). The open tab is a soft ink fill one step above it, with no edge or lift (calm-shell
-    // `cstabs.T1`); in a pane that is not focused it takes half that fill and secondary ink, so focus
-    // between split panes still reads ("that is the whole focus indicator", workspace lab T).
+    // A tab that is not open takes the faint lift, and no shadow. The open tab is the full lift: on a light bar
+    // white with the elevation ladder's first shadow (nothing else: no line, no ring), on a dark one a step lighter
+    // and no shadow (design lab `shell-top-1212`, owner-approved). In a pane that is not focused the open tab takes
+    // the faint lift and secondary ink, so focus between split panes still reads ("that is the whole focus
+    // indicator", workspace lab T).
     barTabHovered: {
-        backgroundColor: theme.colors.surface.selected,
+        backgroundColor: theme.colors.surface.tabHover,
     },
     barTabOpenUnfocused: {
-        backgroundColor: theme.colors.surface.selectedUnfocused,
+        backgroundColor: theme.colors.surface.tabHover,
     },
     barTabOpenFocused: {
-        backgroundColor: theme.colors.surface.selectedFocused,
+        backgroundColor: theme.colors.surface.tabOpen,
+        ...(theme.dark ? null : shadowLevelStyle(theme.colors.shadowLevels[1])),
     },
     entityTab: {
         flexShrink: 1,
@@ -1237,7 +1240,7 @@ function DocumentBarTabRow<T extends DocumentTabItem>(props: DocumentTabRowProps
     const selectedPaint = { backgroundColor: materialColor(theme.colors.surface.selected) };
     const styles = {
         ...stylesheet,
-        barTabHovered: [stylesheet.barTabHovered, selectedPaint],
+        barTabHovered: [stylesheet.barTabHovered, { backgroundColor: materialColor(theme.colors.surface.tabHover) }],
         railTabOpen: [stylesheet.railTabOpen, selectedPaint],
     };
     const [hovered, setHovered] = React.useState(false);

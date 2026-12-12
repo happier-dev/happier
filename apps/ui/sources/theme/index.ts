@@ -16,7 +16,7 @@ import {
     buildShadowPopoverArrowBoxShadow,
 } from '../shadowElevation';
 import { withRaisedEdgeColors } from './raisedEdge';
-import { deriveHoverInk, deriveSelectionFocusInk } from './selectionInk';
+import { deriveHoverInk, deriveSelectionFocusInk, deriveTabInk } from './selectionInk';
 import { deriveTraySurface, deriveWarmSurface } from './warmSurface';
 import { DEFAULT_THEME_STYLE_SCALES } from './themeStyleScales';
 import { createVerticalGradient } from './verticalGradient';
@@ -148,6 +148,9 @@ const lightThemeBase = {
             selectedUnfocused: deriveSelectionFocusInk(HAPPIER_DEFAULT_SURFACE_COLORS.light.foreground, false).unfocused,
             // Hover: ink, a lighter touch than every selection beside it (`selectionInk.ts`).
             hover: deriveHoverInk(HAPPIER_DEFAULT_SURFACE_COLORS.light.foreground, false),
+            // The title strip's open and hovered tab (`selectionInk.ts`): white over the bar on light, ink on dark.
+            tabOpen: deriveTabInk(HAPPIER_DEFAULT_SURFACE_COLORS.light.foreground, HAPPIER_DEFAULT_SURFACE_COLORS.light.background, false).open,
+            tabHover: deriveTabInk(HAPPIER_DEFAULT_SURFACE_COLORS.light.foreground, HAPPIER_DEFAULT_SURFACE_COLORS.light.background, false).hover,
             pressedOverlay: '#F5F5F4',
             // Barely-there grouped-section tint. Baked as an opacity overlay (not a
             // solid inset) so it reads a hair off the base surface; a runtime opacity
@@ -562,6 +565,8 @@ const darkThemeBase = {
             selectedFocused: deriveSelectionFocusInk(HAPPIER_DEFAULT_SURFACE_COLORS.dark.foreground, true).focused,
             selectedUnfocused: deriveSelectionFocusInk(HAPPIER_DEFAULT_SURFACE_COLORS.dark.foreground, true).unfocused,
             hover: deriveHoverInk(HAPPIER_DEFAULT_SURFACE_COLORS.dark.foreground, true),
+            tabOpen: deriveTabInk(HAPPIER_DEFAULT_SURFACE_COLORS.dark.foreground, HAPPIER_DEFAULT_SURFACE_COLORS.dark.background, true).open,
+            tabHover: deriveTabInk(HAPPIER_DEFAULT_SURFACE_COLORS.dark.foreground, HAPPIER_DEFAULT_SURFACE_COLORS.dark.background, true).hover,
             pressedOverlay: 'rgba(255,255,255,0.036)',
             sectionTint: 'rgba(255,255,255,0.014)',
             warm: deriveWarmSurface('#E0B65A', HAPPIER_DEFAULT_SURFACE_COLORS.dark.elevated, true),

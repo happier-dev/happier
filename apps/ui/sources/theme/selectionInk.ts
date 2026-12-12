@@ -37,3 +37,15 @@ export function deriveChoiceSelectionInk(selected: string): string {
     const ink = Color(selected);
     return ink.alpha(ink.alpha() * CHOICE_SELECTION_SHARE).rgb().string();
 }
+
+/**
+ * The open tab and the hovered tab on the title strip's bar (design lab `shell-top-1212`, owner-approved). Light: the
+ * page's own paper (the base surface) at 70% and 38%, which lifts a tab off the bar; the open one also casts the elevation
+ * ladder's first shadow (`DocumentTabStrip`). Dark: the theme's text ink at 4% and 2.2%, a step lighter than the bar
+ * and never a shadow. Paper and ink, so both follow every theme profile.
+ */
+export function deriveTabInk(textPrimary: string, page: string, dark: boolean): Readonly<{ open: string; hover: string }> {
+    return dark
+        ? { open: Color(textPrimary).alpha(0.04).rgb().string(), hover: Color(textPrimary).alpha(0.022).rgb().string() }
+        : { open: Color(page).alpha(0.7).rgb().string(), hover: Color(page).alpha(0.38).rgb().string() };
+}

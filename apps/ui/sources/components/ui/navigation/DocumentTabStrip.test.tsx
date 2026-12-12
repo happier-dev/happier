@@ -772,10 +772,10 @@ describe('DocumentTabStrip actions', () => {
           else node = node.parent;
         }
         expect(paint).toBeDefined();
-        // The focused bar tab is a soft ink fill: the same ink over any material, never a solid coat.
+        // The focused bar tab is the soft lift of the tab ink: the same fill over any material, never a solid coat.
         if (variant === 'bar')
           expect(Color(paint).hexa()).toBe(
-            Color(theme.colors.surface.selectedFocused).hexa(),
+            Color(theme.colors.surface.tabOpen).hexa(),
           );
         else if (reduceTransparency)
           expect(Color(paint).hexa()).toBe(
