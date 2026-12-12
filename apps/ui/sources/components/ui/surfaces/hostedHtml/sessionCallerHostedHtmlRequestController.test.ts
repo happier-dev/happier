@@ -100,6 +100,27 @@ describe('Session caller-hosted HTML request controller', () => {
             expect(executeContributedAction).toHaveBeenCalledTimes(2);
         } finally { controller.dispose(); }
     });
+    it('keeps Ask first in effect for a document update from foreign Session HTML', async () => {
+        const artifactId = '11111111-1111-4111-8111-111111111111';
+        const expectedRevision = { headerVersion: 1, bodyVersion: 1 };
+        const artifactAction = vi.fn<NonNullable<ActionExecutorDeps['artifactAction']>>();
+        const settings = normalizeActionsSettingsV1({ v: 1, actions: {}, callerSurfacePolicies: {
+            foreign_session_html: { 'artifact.update': 'ask_first' },
+        } });
+        const executor = createActionExecutor({ artifactAction, readActionsSettings: () => settings });
+        const controller = createSessionCallerHostedHtmlRequestController({
+            sessionId: 'session-1', serverId: 'home-1', serverIdentityId: 'identity-1', accountId: 'viewer',
+            isSessionOwned: () => false, isAccountCurrent: () => true, isSessionCurrent: () => true,
+            executeHostAction: (actionId, input, context) => executor.execute(actionId, input, context),
+            pluginTarget: null, publishResourceEvent: () => {}, notify: () => {},
+        });
+        try {
+            await expect(controller.handleRequest({ requestId: 'foreign-html-update', method: 'executeAction',
+                payload: { action: 'artifact.update', input: { artifactId, expectedRevision, header: { title: 'Updated document' }, body: '{}' } },
+            })).resolves.toMatchObject({ code: 'approvals_not_supported', diagnostics: ['approvals_not_supported'] });
+            expect(artifactAction).not.toHaveBeenCalled();
+        } finally { controller.dispose(); }
+    });
     it.each(['readResource', 'watchResource'] as const)('refuses foreign Session HTML %s before any Resource work', async method => {
         let owned = false;
         let settings = normalizeActionsSettingsV1({ v: 1, actions: {} });
