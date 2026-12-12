@@ -190,7 +190,8 @@ export function DesignFontFamilyField({
             <span className="v" style={{ fontFamily: value || undefined }}>
               {current || 'Inherited'}
             </span>
-            <span className="s">{source}</span>
+            {/* An inherited font already says so in its name; the source names where a set family comes from. */}
+            {current ? <span className="s">{source}</span> : null}
             <DesignIcon name="chevD" size={12} />
           </>
         }

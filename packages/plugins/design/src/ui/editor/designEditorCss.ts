@@ -213,7 +213,8 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 @media (prefers-reduced-motion:reduce){.dce-fr.pulse .dce-frb,.dce-frl .ed i,.dce-lr .ag i{animation:none}.dce-ring,.dce-hand{transition:opacity 120ms linear}}
 
 /* floating chrome: tool pill, menus, focus chip, floating panels */
-.dce-flt{position:absolute;z-index:20;background:var(--dce-float);box-shadow:var(--dce-rim)}
+/* A floating menu sets its own weight: one opened from a section heading (Effects +) would otherwise be semibold. */
+.dce-flt{position:absolute;z-index:20;background:var(--dce-float);box-shadow:var(--dce-rim);font-weight:var(--dce-regular)}
 /* the one popover menu (DesignMenu, level crumbs): anchored under its trigger */
 .dce-crumbw{position:relative;display:inline-flex;align-items:center}
 .dce-lmenu{top:calc(100% + 4px);left:0;width:232px;padding:4px;border-radius:12px;display:flex;flex-direction:column;gap:1px}

@@ -1527,7 +1527,15 @@ describe('Studio visible controls', () => {
     const name = layerIdByName(work, frameId, 'Name');
     const text = await mount({ work, chrome: 'studio', canEdit: true, initialSelection: { frameId, layerId: name } });
     try {
+      // The header says what the layer is and where it sits, not its tag and child count.
+      expect(text.container.querySelector('.dce-ih .x span')?.textContent).toBe('Text · in Team card');
       const typography = [...text.container.querySelectorAll<HTMLElement>('.dce-sec')].find(section => section.textContent?.includes('Typography'))!;
+      // A text layer that sets no font still leads Typography with the one it inherits.
+      expect(typography.querySelector('[aria-label="Font: Inherited"]')?.textContent).toBe('Inherited');
+      // Its size and weight read once, in Typography, not again as raw CSS under Other styles.
+      expect(typography.querySelector('input[aria-label="Size"]')).not.toBeNull();
+      const otherStyles = [...text.container.querySelectorAll<HTMLElement>('.dce-sec')].find(section => section.textContent?.startsWith('Other styles'));
+      expect(otherStyles?.textContent ?? '').not.toMatch(/font-size|font-weight/);
       expect(typography.querySelector('input[aria-label="Text"]')).not.toBeNull();
       await act(async () => typography.querySelector<HTMLButtonElement>('button[aria-label="Text token"]')!.click());
       const rows = [...menu(text.container, 'Text tokens')!.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];

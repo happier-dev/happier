@@ -269,6 +269,37 @@ export function designLayerGlyph(
   return glyphOfElement(layerId, layer, textOf(frame, layer) !== null, stylesOf);
 }
 
+const GLYPH_KIND: Readonly<Record<DesignLayerGlyph, string>> = {
+  frame: 'Frame',
+  box: 'Frame',
+  autoV: 'Frame',
+  autoH: 'Frame',
+  text: 'Text',
+  image: 'Image',
+  vector: 'Vector',
+  component: 'Component',
+};
+
+/**
+ * The Inspector header's line under a layer's name: what the layer is, then how it lays out its children or where it
+ * sits ("Text · in Hero", "Frame · vertical auto layout", a top layer by its frame's title).
+ */
+export function designLayerFacts(
+  frame: DesignFrameV1,
+  layerId: string,
+  frameTitle: string,
+  stylesOf: DesignStylesOf = inlineStyles,
+): Readonly<{ glyph: DesignLayerGlyph; text: string }> | null {
+  const layer = frame.layerTree.nodes[layerId];
+  if (layer?.kind !== 'element') return null;
+  const glyph = designLayerGlyph(frame, layerId, layer, stylesOf);
+  const parentId = designLayerLocation(frame.layerTree, layerId)?.parentId ?? null;
+  const where = glyph === 'autoV' ? 'vertical auto layout'
+    : glyph === 'autoH' ? 'horizontal auto layout'
+      : parentId === null ? frameTitle : `in ${designLayerName(frame, parentId)}`;
+  return { glyph, text: `${GLYPH_KIND[glyph]} · ${where}` };
+}
+
 /**
  * A hidden svg that only holds `<defs>` (the Color grading filter holder) draws nothing and is edited from the layer it
  * grades, so it is not a row people arrange.

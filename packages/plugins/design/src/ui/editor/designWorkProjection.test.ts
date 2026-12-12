@@ -6,6 +6,7 @@ import { addDesignGrading, DESIGN_NEUTRAL_LEVELS } from './designGrading.js';
 import {
   designAddViewportSlots,
   designFramePlacements,
+  designLayerFacts,
   designLayerPath,
   designLayerRows,
   designOtherStyles,
@@ -116,6 +117,17 @@ describe('Design work projection', () => {
     const team = layerIdByName(work, 'pricing-page', 'Team card');
     const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
     expect(designLayerPath(frame, cta)).toEqual([tiers, team, cta]);
+  });
+
+  it('heads the Inspector with what a layer is and where it sits, never its tag or child count', () => {
+    const work = createPricingWork();
+    const frame = work.frames['pricing-page']!;
+    const facts = (name: string) => designLayerFacts(frame, layerIdByName(work, 'pricing-page', name), 'Pricing');
+    expect(facts('Headline')).toEqual({ glyph: 'text', text: 'Text · in Hero' });
+    expect(facts('Hero')).toEqual({ glyph: 'autoV', text: 'Frame · vertical auto layout' });
+    expect(facts('Tiers')?.text).toBe('Frame · horizontal auto layout');
+    expect(facts('Nav')).toEqual({ glyph: 'component', text: 'Component · Pricing' });
+    expect(facts('Description')?.text).toBe('Text · in Team card');
   });
 
   it('collects the selection colours by token, puts raw colours last for Make token, and keeps agent CSS visible', () => {

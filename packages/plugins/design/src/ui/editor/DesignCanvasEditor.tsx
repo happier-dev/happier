@@ -145,6 +145,7 @@ import {
   designFramePlacements,
   frameIdsUnder,
   designViewports,
+  designLayerFacts,
   designLayerName,
   designLayerPath,
   designLayerRows,
@@ -3771,15 +3772,17 @@ function InspectorBody(props: InspectorProps) {
   const layer =
     frame && layerId ? (frame.layerTree.nodes[layerId] ?? null) : null;
   const element = layer?.kind === 'element' ? layer : null;
-  const effective = element && frameId && layerId ? props.stylesOf(frameId)(layerId, element) : {};
   // A selection of several layers in this frame arranges and sizes them together.
   const selected = frame ? props.selection.filter((id) => frame.layerTree.nodes[id]?.kind === 'element') : [];
   const multi = selected.length > 1 && props.tab !== 'tokens' && !props.exportFrame;
   const name = multi ? `${selected.length} layers` : frame && layerId ? designLayerName(frame, layerId) : 'Tokens';
+  const layerFacts = frame && frameId && layerId && element
+    ? designLayerFacts(frame, layerId, work.nodes[frameId]?.title || 'Frame', props.stylesOf(frameId))
+    : null;
   const facts = multi
     ? 'Selection'
-    : element
-      ? `${element.tag === 'section' || element.tag === 'div' || element.tag === 'article' ? 'Frame' : element.namespace === 'svg' ? 'Vector' : element.tag === 'img' ? 'Image' : element.tag} · ${effective.display === 'flex' ? `${effective['flex-direction']?.startsWith('column') ? 'vertical' : 'horizontal'} auto layout` : 'layer'} · ${element.children.length} children`
+    : layerFacts
+      ? layerFacts.text
       : `${work.themeModes.length ? `${work.themeModes.length} modes · ` : ''}${Object.keys(props.tokens).length} tokens`;
   const tabs: InspectorProps['tab'][] = props.readCode ? ['tokens', 'style', 'code'] : ['tokens', 'style'];
   return (
@@ -3787,17 +3790,7 @@ function InspectorBody(props: InspectorProps) {
       <div className="dce-ih" hidden={props.phone}>
         <span className="g">
           <DesignIcon
-            name={
-              multi
-                ? 'layers'
-                : element
-                ? effective.display === 'flex'
-                  ? effective['flex-direction']?.startsWith('column')
-                    ? 'autoV'
-                    : 'autoH'
-                  : 'box'
-                : 'pages'
-            }
+            name={multi ? 'layers' : layerFacts ? GLYPH_ICON[layerFacts.glyph] : 'pages'}
           />
         </span>
         <div className="x">
@@ -4103,7 +4096,6 @@ function StyleSections({
   const column = styles['flex-direction']?.startsWith('column') ?? false;
   const flex = styles.display === 'flex' || styles.display === 'inline-flex';
   const colors = designSelectionColors(frame, layerId, stylesOf);
-  const other = designOtherStyles(frame, layerId, stylesOf, designEffectStyleProperties);
   const borderProperty = styles.border ? 'border' : styles['border-color'] ? 'border-color' : 'border';
   const toggle = (section: StyleSectionId) => setOpen((current) => {
     const next = new Set(current);
@@ -4171,8 +4163,11 @@ function StyleSections({
       ),
     },
   ]);
-  const type = rows('type', [
-    { property: 'font-family', node: (value) => <DesignFontFamilyField key="font-family" value={value} {...(patch ? { onPick: (family: string) => patch({ 'font-family': family }) } : {})} /> },
+  const textTag = layer.namespace === 'html'
+    && ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'span', 'a', 'b', 'strong', 'em', 'small', 'label', 'li', 'blockquote'].includes(layer.tag.toLowerCase());
+  const typeRows: readonly Row[] = [
+    // A text layer always names its font, inherited or set, as the first Typography row.
+    { property: 'font-family', always: textTag, node: (value) => <DesignFontFamilyField key="font-family" value={value} {...(patch ? { onPick: (family: string) => patch({ 'font-family': family }) } : {})} /> },
     field('color', colorLead('Text', styles.color, tokens), { label: 'Text', colorTokens: true }),
     field('font-size', 'Size', { normalize: asPx }),
     field('font-weight', 'Weight'),
@@ -4180,13 +4175,16 @@ function StyleSections({
     field('letter-spacing', 'Spacing', { normalize: asPx }),
     field('font-variation-settings', 'Variation'),
     field('font-feature-settings', 'Features'),
-  ]);
+  ];
+  const type = rows('type', typeRows);
   const [layoutGrid, layoutRest] = [layout.shown.filter((row) => row.property === 'gap' || row.property === 'padding'), layout.shown.filter((row) => row.property !== 'gap' && row.property !== 'padding')];
   const fillPairs = fill.shown.filter((row) => row.property === 'opacity');
   const typePairs = type.shown.filter((row) => ['font-size', 'font-weight', 'line-height', 'letter-spacing'].includes(row.property));
-  const isTextLead = layer.namespace === 'html'
-    && ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'span', 'a', 'b', 'strong', 'em', 'small', 'label', 'li', 'blockquote'].includes(layer.tag.toLowerCase())
-    && (type.shown.length > 0 || type.canAdd);
+  const isTextLead = textTag && (type.shown.length > 0 || type.canAdd);
+  // Other styles lists only what no control above shows: on a text layer Typography shows its own properties.
+  const other = designOtherStyles(frame, layerId, stylesOf, (values) => isTextLead
+    ? new Set([...designEffectStyleProperties(values), ...typeRows.map((row) => row.property)])
+    : designEffectStyleProperties(values));
   const typographySection = type.shown.length || type.canAdd ? (
     <section className="dce-sec">
       <StyleSectionHead title="Typography" name="typography" open={open.has('type')} onOpen={() => toggle('type')} canAdd={type.canAdd} />
