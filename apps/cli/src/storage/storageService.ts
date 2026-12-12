@@ -8,7 +8,7 @@ import type { MachineStoragePolicyV1 } from '@happier-dev/protocol/storage/stora
 import type { MachineGuardActivityEntryV1 } from '@happier-dev/protocol/machines/guard/activityV1';
 import { createStorageOperations } from './storageOperations';
 import type { StorageProtectionFacts } from './protection/protectedPaths';
-import { readStorageScanHints, resolveStorageScanShortcuts, storageCandidateRepositoryFacts, type CompletedStorageSuggestionScan } from './suggestions/recognizers';
+import { compareStorageSuggestions, readStorageScanHints, resolveStorageScanShortcuts, storageCandidateRepositoryFacts, type CompletedStorageSuggestionScan } from './suggestions/recognizers';
 import { readRepositoryIgnoredPaths } from '@/scm/readRepositoryIgnoredPaths';
 import { homedir } from 'node:os';
 import type { ScmBackendRegistry } from '@/scm/registry';
@@ -333,7 +333,23 @@ export function createStorageService(deps: StorageServiceDeps) {
             if (volume) byVolume.set(volume.id, (byVolume.get(volume.id) ?? 0) + item.size.allocatedBytes);
         }
         const trash = categories.find(category => category.categoryId === 'trash');
-        const nextSuggestions = await timeWebLatencyPhase('storage.summary.suggestions', () => operations.readSuggestionInventory(nextItems, inUse));
+        const nextSuggestions = await timeWebLatencyPhase('storage.summary.suggestions', () => {
+            const measuredCatalog = new Map(nextItems.map(item => [item.itemId, item]));
+            const sizedSuggestions: StorageItemV1[] = [];
+            for (const suggestion of provisionalSuggestions) {
+                if (suggestion.categoryId === undefined) {
+                    sizedSuggestions.push(suggestion);
+                    continue;
+                }
+                const item = measuredCatalog.get(suggestion.itemId);
+                // An excluded catalog root can have hidden indexed descendants. Only
+                // that eligibility change requires recognizing the index again.
+                if (!item || item.size.atLeast) return operations.readSuggestionInventory(nextItems, inUse);
+                sizedSuggestions.push({ ...suggestion, size: item.size,
+                    ...(item.lastChangedAt !== undefined ? { lastChangedAt: item.lastChangedAt } : {}) });
+            }
+            return sizedSuggestions.sort(compareStorageSuggestions);
+        });
         const [environment, projects] = await Promise.all([
             timeWebLatencyPhase('storage.summary.environment', () => deps.readStorageProtectionFacts?.()), deps.catalog.readProjects?.(),
         ]);

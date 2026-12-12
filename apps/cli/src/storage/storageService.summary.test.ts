@@ -34,7 +34,7 @@ function deferred() {
     const promise = new Promise<void>(done => { resolve = done; });
     return { promise, resolve };
 }
-async function fixture(name: string, storageOptions?: Partial<Pick<StorageServiceDeps, 'readVolumes' | 'readDisplayVolumes'>>) {
+async function fixture(name: string, storageOptions?: Partial<Pick<StorageServiceDeps, 'readVolumes' | 'readDisplayVolumes' | 'readCompletedStorageScan'>>) {
     const home = join(scratch, name); const cache = join(home, 'cache');
     await mkdir(cache, { recursive: true });
     await writeFile(join(cache, 'bytes'), Buffer.alloc(8192, 1));
@@ -79,6 +79,28 @@ it('reads reclaimable APFS capacity on Storage demand alone and preserves the fr
             expect(summary.volumes[0]).toMatchObject({ freeBytes: 500_000, availableIncludingPurgeableBytes: 650_000 });
         }
         expect(execFile).toHaveBeenCalledTimes(1); // One platform read for simultaneous demand within the same minute.
+    } finally { service.dispose(); }
+});
+
+it('walks a completed scan once while publishing measured catalog and outside suggestions', async () => {
+    const emptyFolder = join(scratch, 'outside-empty-folder');
+    let walked = 0;
+    const { service, cache } = await fixture('summary-suggestions', {
+        readVolumes: () => [{ id: 'main', label: 'Main', mount: scratch, totalBytes: 1_000_000, availableBytes: 500_000 }],
+        readCompletedStorageScan: async () => ({ status: 'complete', scope: 'whole-disk', candidates: {
+            *[Symbol.iterator]() {
+                walked++;
+                yield { nodeId: 'indexed-empty-folder', path: emptyFolder, kind: 'folder',
+                    size: { allocatedBytes: 4096, freesBytes: 4096, sharedBytes: 0, sharedExtentsUnmeasured: false, atLeast: false } };
+            },
+        } }),
+    });
+    try {
+        await mkdir(emptyFolder);
+        const summary = await service.refresh();
+        expect(summary.suggestionsTop.find(item => item.path === join(cache, 'bytes'))?.size.allocatedBytes).toBeGreaterThan(0);
+        expect(summary.suggestionsTop.find(item => item.path === emptyFolder)?.evidence).toContain('recognizer:empty-folder');
+        expect(walked).toBe(1);
     } finally { service.dispose(); }
 });
 

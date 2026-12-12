@@ -280,6 +280,11 @@ export type StorageSuggestionsDeps = Readonly<{
 }>;
 type StorageSuggestionListOptions = Readonly<{ callerKind: 'person' | 'agent' | 'automation'; group?: StorageSuggestionGroup; quickestForVolume?: string }>;
 type Suggestion = Readonly<{ item: StorageItemV1; group: StorageSuggestionGroup }>;
+
+export function compareStorageSuggestions(left: StorageItemV1, right: StorageItemV1): number {
+  return right.size.freesBytes - left.size.freesBytes || left.path.localeCompare(right.path);
+}
+
 export function createStorageSuggestions(deps: StorageSuggestionsDeps) {
   async function project(items: readonly StorageItemV1[], protection: StorageProtectionFacts): Promise<Suggestion[]> {
     const candidates: Suggestion[] = [];
@@ -305,7 +310,7 @@ export function createStorageSuggestions(deps: StorageSuggestionsDeps) {
       if (declined?.has(item.itemId)) { declinedCount += 1; continue; }
       items.push(item);
     }
-    return { items: items.sort((left, right) => right.size.freesBytes - left.size.freesBytes || left.path.localeCompare(right.path)), declinedCount };
+    return { items: items.sort(compareStorageSuggestions), declinedCount };
   }
   return {
     /** Keep recognition as-of sizedAt while refreshing protection and Account declines. */
