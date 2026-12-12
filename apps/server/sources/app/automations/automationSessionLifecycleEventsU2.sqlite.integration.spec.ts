@@ -17,6 +17,7 @@ import { createPresentUserSessionAccessAuthentication } from "@/app/session/acce
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 
 import { admitSessionLifecycleAutomationRunsTx } from "./automationSessionLifecycleAdmission";
 import { encodeAutomationSessionLifecycleConfiguration } from "./automationSessionLifecycleConfigurationCodec";
@@ -325,27 +326,38 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         }]);
     });
 
-    it("suppresses recursive U2 signal admission on workflow-originated turns and does zero admissions when no triggers exist", async () => {
-        // Idle U2 shape check: session with 0 registered triggers admits 0 Runs.
-        const idleSource = await createSourceSession();
-        const idleResult = await inTx(async (tx) => admitSessionLifecycleAutomationRunsTx({
-            tx,
-            accountId: idleSource.accountId,
-            sourceSession: idleSource.sourceSession,
-            recipientAccountIds: [idleSource.accountId],
-            occurrence: {
-                v: 1,
-                kind: "sessionLifecycle",
-                event: "sessionIdle",
-                sourceSessionId: idleSource.sessionId,
-                occurredAt: Date.now(),
-                facts: { idleMinutes: 30 },
-            },
-        }));
-        expect(idleResult).toHaveLength(0);
+    it("FD3-4 reads idle demand once per publisher expiry transaction and skips candidate reads without demand", async () => {
+        // Fixtures in this SQLite database can register idle triggers in other cases.
+        await db.automationTrigger.updateMany({
+            where: { kind: "sessionLifecycle", sessionLifecycleEventsJson: { contains: JSON.stringify("sessionIdle") } },
+            data: { enabled: false },
+        });
+        const first = await createSourceSession();
+        const second = await createSourceSession();
+        const sessionIds = [first.sessionId, second.sessionId];
+        const observedFence = new Date(Date.now() - 15 * 60_000);
+        await db.session.updateMany({
+            where: { id: { in: sessionIds } },
+            data: { active: true, lastActiveAt: observedFence },
+        });
 
-        // Causality check: a Run admitted by trigger A that creates a workflow turn raising the same event
-        // must NOT recursively re-admit trigger A.
+        const automationRequests: string[] = [];
+        const stop = observeSqliteRequests({ before: ({ model, action }) => {
+            if (model === "AutomationTrigger" || model === "AutomationRun") {
+                automationRequests.push(`${model}.${action}`);
+            }
+        } });
+        try {
+            await expect(expireSessionPublisherCandidates({
+                candidates: sessionIds.map(sessionId => ({ sessionId, observedFence })),
+            })).resolves.toMatchObject([{ status: "expired" }, { status: "expired" }]);
+        } finally {
+            stop();
+        }
+        expect(automationRequests).toEqual(["AutomationTrigger.findFirst"]);
+    });
+
+    it("suppresses recursive U2 signal admission on workflow-originated turns", async () => {
         const current = await createSourceSession();
         const testFailTrigger = await createLifecycleTrigger({
             ...current,

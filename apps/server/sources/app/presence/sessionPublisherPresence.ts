@@ -43,6 +43,7 @@ import { inReadSnapshot, inTx, transactionResult } from "@/storage/inTx";
 import { assertSessionOwnerInTx, type EffectiveSessionAccess } from '@/app/session/access/sessionAccess';
 import { admitSessionLifecycleAutomationRunsTx, prepareSessionLifecyclePoolSelections, type SessionLifecyclePoolSelections,
     type SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
+import { hasEnabledAutomationSessionLifecycleDemandInTx } from '@/app/automations/automationSessionLifecycleSubjects';
 import { afterTx } from '@/storage/inTx';
 import { isProjectedSessionStalledV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
 import { resolveActivityStalledEventIdentityV1 } from '@happier-dev/protocol/activity/eventIdentity';
@@ -416,6 +417,7 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
             sessionIds: expiredIds, sessions: expiredSessions,
         });
         let sessionsFollowingEnabled: boolean | undefined;
+        let sessionIdleDemand: boolean | undefined;
         const results: PresenceInTxResult<ExpireSessionPublisherResult>[] = [];
         for (const [index, candidate] of params.candidates.entries()) {
             const session = selected.get(index);
@@ -433,16 +435,19 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
             // transition. Never append a synthetic Message or advance a Follow cursor.
             if (session.latestTurnId && isProjectedSessionStalledV1({ ...session, active: false })) {
                 const stalledOccurrence = { turnId: session.latestTurnId, publisherFence: candidate.observedFence.getTime() };
-                const occurredAt = Date.now();
-                await admitSessionLifecycleAutomationRunsTx({
-                    tx, accountId: session.accountId, sourceSession: session, recipientAccountIds,
-                    occurrence: {
-                        v: 1, kind: 'sessionLifecycle', event: 'sessionIdle', sourceSessionId: session.id,
-                        sourceTurnId: stalledOccurrence.turnId, signalId: String(stalledOccurrence.publisherFence),
-                        occurredAt,
-                        facts: { idleMinutes: Math.max(0, (occurredAt - stalledOccurrence.publisherFence) / 60_000) },
-                    },
-                });
+                sessionIdleDemand ??= await hasEnabledAutomationSessionLifecycleDemandInTx(tx, 'sessionIdle');
+                if (sessionIdleDemand) {
+                    const occurredAt = Date.now();
+                    await admitSessionLifecycleAutomationRunsTx({
+                        tx, accountId: session.accountId, sourceSession: session, recipientAccountIds,
+                        occurrence: {
+                            v: 1, kind: 'sessionLifecycle', event: 'sessionIdle', sourceSessionId: session.id,
+                            sourceTurnId: stalledOccurrence.turnId, signalId: String(stalledOccurrence.publisherFence),
+                            occurredAt,
+                            facts: { idleMinutes: Math.max(0, (occurredAt - stalledOccurrence.publisherFence) / 60_000) },
+                        },
+                    });
+                }
                 sessionsFollowingEnabled ??= await isServerFeatureEnabledForHome('sessions.following', { tx });
                 if (sessionsFollowingEnabled) {
                     const personal = { sessionId: candidate.sessionId, event: 'source_unavailable' as const,

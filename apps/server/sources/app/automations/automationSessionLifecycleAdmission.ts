@@ -1,6 +1,6 @@
 import { resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
 import { backgroundDeliveryAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { hasEnabledAutomationSessionLifecycleDemandInTx, readAutomationSessionLifecycleCandidatesInTx, type AutomationSessionLifecycleSourceFacts, type SessionLifecycleCandidateRow } from './automationSessionLifecycleSubjects';
+import { readAutomationSessionLifecycleCandidatesInTx, type AutomationSessionLifecycleSourceFacts, type SessionLifecycleCandidateRow } from './automationSessionLifecycleSubjects';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
 import { AutomationSessionLifecycleOccurrenceEvidenceV1Schema, deriveAutomationOccurrenceKeyV1, type AutomationSessionLifecycleOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { matchesAutomationSessionLifecycleFilter, snapshotAutomationSessionLifecyclePolicy } from '@happier-dev/protocol/automations/automationSessionLifecycle';
@@ -204,8 +204,6 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
     const providerLimitOccurrence = params.providerLimited && occurrence.event === "parentTurnFailed"
         ? { ...occurrence, event: "usageLimitOrAuthFailed", signalId: occurrence.sourceTurnId } as const
         : null;
-    if (occurrence.event === "sessionIdle"
-        && !await hasEnabledAutomationSessionLifecycleDemandInTx(params.tx, occurrence.event)) return [];
     return timeWebLatencyPhase(`automation.sessionLifecycle.admit.${occurrence.event}`, async () => {
         let admitPrimary = true;
         let resolvedOriginRunId: string | null | undefined;
