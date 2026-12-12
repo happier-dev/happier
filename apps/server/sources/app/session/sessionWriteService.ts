@@ -1318,7 +1318,7 @@ export async function createSessionMessage(
                 participantCursors,
                 ...(readyProjection ? { readyProjection } : {}),
             };
-        }, { publisherMachine: params.trustedPublisherFence });
+        }, { postgresIsolationLevel: "ReadCommitted", sharedWriterAccountId: actorUserId, publisherMachine: params.trustedPublisherFence });
     } catch (e) {
         if (localId && isPrismaErrorCode(e, "P2002")) {
             const target = (e as any)?.meta?.target;
@@ -1383,7 +1383,7 @@ export async function createSessionMessage(
                         resolvedRole,
                         attentionImpact,
                     });
-                }, { publisherMachine: params.trustedPublisherFence });
+                }, { postgresIsolationLevel: "ReadCommitted", sharedWriterAccountId: actorUserId, publisherMachine: params.trustedPublisherFence });
             } catch {
                 return { ok: false, error: "internal" };
             }

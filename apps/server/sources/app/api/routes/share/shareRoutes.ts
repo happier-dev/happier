@@ -9,13 +9,23 @@ import { ShareAccessLevel } from "@/storage/prisma";
 import { PROFILE_SELECT, toShareUserProfile } from "@/app/share/types";
 import { eventRouter, buildSessionSharedUpdate, buildSessionShareUpdatedUpdate, buildSessionShareRevokedUpdate } from "@/app/events/eventRouter";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
-import { afterTx, inTx } from "@/storage/inTx";
+import { afterTx, inTx, type Tx } from "@/storage/inTx";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { invalidateSessionRelayAuthorizationForSession } from "@/app/api/socket/sessionRelayAuthCache";
 import { tombstoneSessionDraftForLifecycleInTx } from "@/app/account/sessionDrafts/sessionDraftService";
 
 type SessionShareRow = Awaited<ReturnType<typeof db.sessionShare.findFirst>>;
+
+async function markSessionShareChanged(tx: Tx, sessionId: string, actorId: string, recipientId: string): Promise<number> {
+    const markActor = () => markAccountChanged(tx, { accountId: actorId, kind: 'share', entityId: sessionId });
+    // A different Session can have the same audience, so follow the Account order used by sends.
+    if (actorId <= recipientId) await markActor();
+    await markAccountChanged(tx, { accountId: recipientId, kind: 'share', entityId: sessionId });
+    const cursor = await markAccountChanged(tx, { accountId: recipientId, kind: 'session', entityId: sessionId });
+    if (actorId > recipientId) await markActor();
+    return cursor;
+}
 
 function parseEncryptedDataKeyV0(encryptedDataKeyB64: string): Uint8Array<ArrayBuffer> {
     let bytes: Uint8Array<ArrayBuffer>;
@@ -197,10 +207,7 @@ export function shareRoutes(app: Fastify) {
                 }
             });
 
-            await markAccountChanged(tx, { accountId: ownerId, kind: 'share', entityId: sessionId });
-            const recipientShareCursor = await markAccountChanged(tx, { accountId: userId, kind: 'share', entityId: sessionId });
-            const recipientSessionCursor = await markAccountChanged(tx, { accountId: userId, kind: 'session', entityId: sessionId });
-            const recipientCursor = Math.max(recipientShareCursor, recipientSessionCursor);
+            const recipientCursor = await markSessionShareChanged(tx, sessionId, ownerId, userId);
 
             afterTx(tx, () => {
                 // Participant list changed: cached relay fan-out targets for this session are stale.
@@ -295,10 +302,7 @@ export function shareRoutes(app: Fastify) {
                 }
             });
 
-            await markAccountChanged(tx, { accountId: userId, kind: 'share', entityId: sessionId });
-            const recipientShareCursor = await markAccountChanged(tx, { accountId: share.sharedWithUserId, kind: 'share', entityId: sessionId });
-            const recipientSessionCursor = await markAccountChanged(tx, { accountId: share.sharedWithUserId, kind: 'session', entityId: sessionId });
-            const recipientCursor = Math.max(recipientShareCursor, recipientSessionCursor);
+            const recipientCursor = await markSessionShareChanged(tx, sessionId, userId, share.sharedWithUserId);
 
             afterTx(tx, () => {
                 invalidateSessionRelayAuthorizationForSession(sessionId);
@@ -372,10 +376,7 @@ export function shareRoutes(app: Fastify) {
                 sessionId,
             });
 
-            await markAccountChanged(tx, { accountId: userId, kind: 'share', entityId: sessionId });
-            const recipientShareCursor = await markAccountChanged(tx, { accountId: share.sharedWithUserId, kind: 'share', entityId: sessionId });
-            const recipientSessionCursor = await markAccountChanged(tx, { accountId: share.sharedWithUserId, kind: 'session', entityId: sessionId });
-            const recipientCursor = Math.max(recipientShareCursor, recipientSessionCursor);
+            const recipientCursor = await markSessionShareChanged(tx, sessionId, userId, share.sharedWithUserId);
 
             afterTx(tx, async () => {
                 // Participant list changed: cached relay fan-out targets for this session are stale.

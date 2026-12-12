@@ -383,10 +383,13 @@ flowchart TD
 
 This pattern is used for multi-write operations like batch KV mutation and session deletion.
 
-PostgreSQL transcript creation, pending admission, and publisher materialization use
-`inSessionWriteTx`. It locks the Session row before reading mutable session state and
-uses Read Committed so concurrent updates can wait for the latest Account cursor.
-Share mutations use the same Session lock to order access changes against sends.
+PostgreSQL transcript creation, pending queue writes, publisher materialization, and
+session deletion use `inSessionWriteTx` to lock the Session before its child rows and
+Account cursors. Transcript creation, pending admission, and publisher materialization
+use Read Committed so concurrent updates can wait for the latest Account cursor.
+Share mutations use the same Session lock. Collaborator sends also lock the existing
+share grant while verifying access, so downgrades and revocations from older servers
+are ordered with the send during an upgrade.
 Message or queue state, cursor increments, and `AccountChange` rows commit together.
 Trusted publisher writes also hold a shared lock on the Machine row before
 checking its current grant, so revocation and replacement are ordered with the publication.

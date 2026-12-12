@@ -4,9 +4,12 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { sessionPendingRoutes } from "@/app/api/routes/session/pendingRoutes";
 import { registerPublicShareOwnerRoutes } from "@/app/api/routes/share/registerPublicShareOwnerRoutes";
+import { shareRoutes } from "@/app/api/routes/share/shareRoutes";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { markAccountChanged } from "@/app/changes/markAccountChanged";
 
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
+import { deleteOwnedSession } from "@/app/session/delete/deleteOwnedSession";
 import { materializeNextPendingMessageForCurrentPublisherInTx } from "@/app/session/pending/materializeNextPendingMessage";
 import { enqueuePendingMessage } from "@/app/session/pending/pendingMessageService";
 import { createSessionMessage } from "@/app/session/sessionWriteService";
@@ -31,6 +34,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         const testApp = createAuthenticatedTestApp();
         sessionPendingRoutes(testApp);
         registerPublicShareOwnerRoutes(testApp);
+        shareRoutes(testApp);
         app = testApp;
         await app.ready();
     });
@@ -103,36 +107,54 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         }
     });
 
-    it("rechecks pending-send access after an in-flight share downgrade", async () => {
+    it.each([
+        ["send", "session-locked"],
+        ["send", "predecessor"],
+        ["edit", "session-locked"],
+    ] as const)("rechecks pending %s access after an in-flight %s share downgrade", async (operation, writer) => {
         const owner = await createAccountAndSession();
         const editor = await db.account.create({ data: { publicKey: randomUUID() } });
+        const localId = randomUUID();
         await db.sessionShare.create({ data: {
             sessionId: owner.sessionId,
             sharedByUserId: owner.actorUserId,
             sharedWithUserId: editor.id,
             accessLevel: "edit",
         } });
+        if (operation === "edit") await expect(postPendingMessage(owner, localId)).resolves.toMatchObject({ statusCode: 200 });
         const downgradeWritten = latch();
         const release = latch();
         const downgrade = inTx(async tx => {
-            await tx.$queryRaw`SELECT "id" FROM "Session" WHERE "id" = ${owner.sessionId} FOR NO KEY UPDATE`;
+            if (writer === "session-locked") {
+                await tx.$queryRaw`SELECT "id" FROM "Session" WHERE "id" = ${owner.sessionId} FOR NO KEY UPDATE`;
+            }
             await tx.sessionShare.update({
                 where: { sessionId_sharedWithUserId: { sessionId: owner.sessionId, sharedWithUserId: editor.id } },
                 data: { accessLevel: "view" },
             });
+            await markAccountChanged(tx, { accountId: owner.actorUserId, kind: "share", entityId: owner.sessionId });
+            await markAccountChanged(tx, { accountId: editor.id, kind: "share", entityId: owner.sessionId });
             downgradeWritten.resolve();
             await release.promise;
         });
         let send: ReturnType<typeof postPendingMessage> | undefined;
-        const localId = randomUUID();
         try {
             await downgradeWritten.promise;
-            send = postPendingMessage({ actorUserId: editor.id, sessionId: owner.sessionId }, localId);
-            // Wait until admission reaches the Session lock while the downgrade is uncommitted.
+            send = operation === "send"
+                ? postPendingMessage({ actorUserId: editor.id, sessionId: owner.sessionId }, localId)
+                : app.inject({
+                    method: "PATCH",
+                    url: `/v2/sessions/${owner.sessionId}/pending/${localId}`,
+                    headers: { "x-test-user-id": editor.id },
+                    payload: { ciphertext: "edited", messageRole: "user" },
+                });
+            // Wait until the mutation blocks while the grant and cursor updates are uncommitted.
             await expect.poll(async () => {
                 const waiting = await db.$queryRaw<{ count: bigint }[]>`
                     SELECT COUNT(*) AS count FROM pg_stat_activity
-                    WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%"Session"%'
+                    WHERE datname = current_database() AND wait_event_type = 'Lock'
+                      AND (query LIKE ${writer === "session-locked" ? '%FOR NO KEY UPDATE%' : '%FOR SHARE%'}
+                           OR query LIKE '%UPDATE%"Account"%')
                 `;
                 return Number(waiting[0]?.count);
             }).toBeGreaterThan(0);
@@ -143,7 +165,146 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         }
         await expect(send).resolves.toMatchObject({ statusCode: 403 });
         expect((await send)?.json()).toEqual({ error: "forbidden" });
-        expect(await db.sessionPendingMessage.count({ where: { sessionId: owner.sessionId, localId } })).toBe(0);
+        const pending = await db.sessionPendingMessage.findUnique({
+            where: { sessionId_localId: { sessionId: owner.sessionId, localId } },
+            select: { content: true },
+        });
+        expect(pending).toEqual(operation === "edit" ? { content: { t: "encrypted", c: "user" } } : null);
+    });
+
+    it("waits for the Session before editing a pending row a publisher is about to claim", async () => {
+        const { scope, binding, socket, publisher } = await createRegisteredPublisher();
+        const localId = randomUUID();
+        await expect(postPendingMessage(scope, localId)).resolves.toMatchObject({ statusCode: 200 });
+        const publisherEntered = latch();
+        const allowClaim = latch();
+        const claim = publisher.runAsCurrentPublisherInTx({
+            socket, binding, deadlineAtMs: Date.now() + 6_000,
+            action: async (current, tx) => {
+                publisherEntered.resolve();
+                await allowClaim.promise;
+                return await materializeNextPendingMessageForCurrentPublisherInTx({
+                    ...scope, tx, trustedPublisherFence: { ...binding, committedFence: current.committedFence },
+                    deliveryTiming: "after_foreground_ready", foregroundState: "ready",
+                });
+            },
+        });
+        let edit: ReturnType<typeof postPendingMessage> | undefined;
+        try {
+            await Promise.race([publisherEntered.promise, claim]);
+            edit = app.inject({
+                method: "PATCH",
+                url: `/v2/sessions/${scope.sessionId}/pending/${localId}`,
+                headers: { "x-test-user-id": scope.actorUserId },
+                payload: { ciphertext: "edited", messageRole: "user" },
+            });
+            await expect.poll(async () => {
+                const [waiting] = await db.$queryRaw<{ count: bigint }[]>`
+                    SELECT COUNT(*) AS count FROM pg_stat_activity
+                    WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%"Session"%'
+                `;
+                return Number(waiting.count);
+            }).toBeGreaterThan(0);
+            // The edit may wait on the Session but must leave the pending row available to the publisher.
+            await expect(db.$queryRaw`
+                SELECT "id" FROM "SessionPendingMessage" WHERE "sessionId" = ${scope.sessionId} AND "localId" = ${localId}
+                FOR NO KEY UPDATE NOWAIT
+            `).resolves.toHaveLength(1);
+        } finally {
+            allowClaim.resolve();
+            await Promise.allSettled([claim, edit]);
+        }
+        await expect(claim).resolves.toMatchObject({
+            status: "current", value: { ok: true, didMaterialize: true, message: { localId } },
+        });
+        await expect(edit).resolves.toMatchObject({ statusCode: 409 });
+    });
+
+    it("waits for the Session before reserving its Account cursor for deletion", async () => {
+        const scope = await createAccountAndSession();
+        let deletion: ReturnType<typeof deleteOwnedSession> | undefined;
+        try {
+            await inTx(async tx => {
+                await tx.$queryRaw`SELECT "id" FROM "Session" WHERE "id" = ${scope.sessionId} FOR NO KEY UPDATE`;
+                deletion = deleteOwnedSession({
+                    sessionId: scope.sessionId, ownerAccountId: scope.actorUserId, reason: "user_request",
+                });
+                await expect.poll(async () => {
+                    const [waiting] = await db.$queryRaw<{ count: bigint }[]>`
+                        SELECT COUNT(*) AS count FROM pg_stat_activity
+                        WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%"Session"%'
+                    `;
+                    return Number(waiting.count);
+                }).toBeGreaterThan(0);
+                await expect(tx.$queryRaw`
+                    SELECT "id" FROM "Account" WHERE "id" = ${scope.actorUserId} FOR NO KEY UPDATE NOWAIT
+                `).resolves.toHaveLength(1);
+            });
+        } finally {
+            await Promise.allSettled([deletion]);
+        }
+        await expect(deletion).resolves.toBe(true);
+    });
+
+    it("rejects deletion by another account without waiting for the Session lock", async () => {
+        const scope = await createAccountAndSession();
+        const other = await db.account.create({ data: { publicKey: randomUUID() } });
+        let deletion: ReturnType<typeof deleteOwnedSession> | undefined;
+        try {
+            await inTx(async tx => {
+                await tx.$queryRaw`SELECT "id" FROM "Session" WHERE "id" = ${scope.sessionId} FOR NO KEY UPDATE`;
+                deletion = deleteOwnedSession({
+                    sessionId: scope.sessionId, ownerAccountId: other.id, reason: "user_request",
+                });
+                let timer: ReturnType<typeof setTimeout> | undefined;
+                const waiting = new Promise(resolve => { timer = setTimeout(() => resolve("waiting"), 1_500); });
+                try {
+                    await expect(Promise.race([deletion, waiting])).resolves.toBe(false);
+                } finally {
+                    clearTimeout(timer);
+                }
+            });
+        } finally {
+            await Promise.allSettled([deletion]);
+        }
+    });
+
+    it("reserves shared-session Account cursors in the same order during share changes and sends", async () => {
+        const [recipient, owner] = (await Promise.all([
+            db.account.create({ data: { publicKey: randomUUID() } }),
+            db.account.create({ data: { publicKey: randomUUID() } }),
+        ])).sort((a, b) => a.id < b.id ? -1 : 1);
+        const session = await db.session.create({
+            data: { accountId: owner.id, tag: randomUUID(), metadata: "{}" },
+        });
+        const share = await db.sessionShare.create({ data: {
+            sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: recipient.id, accessLevel: "edit",
+        } });
+        let change: ReturnType<typeof postPendingMessage> | undefined;
+        try {
+            await inTx(async tx => {
+                await tx.$queryRaw`SELECT "id" FROM "Account" WHERE "id" = ${recipient.id} FOR NO KEY UPDATE`;
+                change = app.inject({
+                    method: "PATCH",
+                    url: `/v1/sessions/${session.id}/shares/${share.id}`,
+                    headers: { "x-test-user-id": owner.id },
+                    payload: { accessLevel: "view" },
+                });
+                await expect.poll(async () => {
+                    const [waiting] = await db.$queryRaw<{ count: bigint }[]>`
+                        SELECT COUNT(*) AS count FROM pg_stat_activity
+                        WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%UPDATE%"Account"%'
+                    `;
+                    return Number(waiting.count);
+                }).toBeGreaterThan(0);
+                await expect(tx.$queryRaw`
+                    SELECT "id" FROM "Account" WHERE "id" = ${owner.id} FOR NO KEY UPDATE NOWAIT
+                `).resolves.toHaveLength(1);
+            });
+        } finally {
+            await Promise.allSettled([change]);
+        }
+        await expect(change).resolves.toMatchObject({ statusCode: 200 });
     });
 
     it("rejects sends from a view-only collaborator while the Session row is locked", async () => {
