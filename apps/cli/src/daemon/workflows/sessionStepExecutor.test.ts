@@ -3541,6 +3541,35 @@ describe('workflow Session step executor', () => {
       sessionCreationCorrespondence: expect.objectContaining({ recipe: expect.objectContaining({ organization: organizationPlacement }) }) })]);
   });
 
+  it.fails('launches the Workflow step with its authored Preset default (Presets F7, PC-SPINE U1/U2/U5)', async () => {
+    const launches = installSessionCreationTransport();
+    const credentials = { token: 'token', encryption: null };
+    const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+    const profile = LaunchProfileV2Schema.parse({ v: 2, id: 'release-review', name: 'Release review',
+      defaultPermissionModeByTargetKey: { 'agent:happier.agent.claude/claude': 'read-only' },
+      createdAt: 1, updatedAt: 1 });
+    installWorkflowLaunchProfileAccount(credentials, profile);
+    const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' };
+    const defaults = { agentTarget, presetId: profile.id };
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({
+      definition: { version: 1, defaults, blocks: [{
+        kind: 'step', id: 'release-review', document: { text: 'Review the release.', references: [], attachments: [] },
+      }] },
+      context: { source: { kind: 'inline' }, inputs: {}, machineId: workspace.machineId,
+        executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+      admission: { kind: 'user' },
+    });
+    if (!accepted.ok) throw new Error('The saved Workflow step did not admit its Preset');
+    const selected = resolveWorkflowAcceptedStepSelectionV1(accepted.snapshot.materializedLeaves[0]!,
+      undefined, accepted.snapshot.inputs);
+    const create = createProductionFreshWorkflowSessionConversation({ credentials, serverId: 'server-1',
+      machineId: workspace.machineId, workDepth: 0, originRunId: 'run-preset', machineAdmissionTransport: vi.fn() });
+    await expect(create({ selection: selected.selection, workspace,
+      creationKey: 'workflow:run-preset:release-review' })).resolves.toMatchObject({ sessionId: 'new-session' });
+    expect(launches).toEqual([expect.objectContaining({ permissionMode: 'read-only' })]);
+  });
+
   it.each([
     { denied: false, boundSessionId: 'new-session', policy: 'waive', surface: 'agent' },
     { denied: true, boundSessionId: 'new-session', policy: 'waive', surface: 'agent' },
