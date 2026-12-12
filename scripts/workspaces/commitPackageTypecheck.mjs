@@ -2161,7 +2161,8 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
   });
   const workerRows = args.includes('--worker-rows');
   const workerPreparation = args.includes('--worker-prepare-packet');
-  const capturesRefusal = workerPreparation || args.includes('--worker-changed-tests');
+  const workerRuntimeEntries = args.includes('--worker-runtime-entry-loads');
+  const capturesRefusal = workerPreparation || workerRuntimeEntries || args.includes('--worker-changed-tests');
   const scope = args.find(arg => arg.startsWith('--scope='))?.slice('--scope='.length) ?? 'packages';
   signal?.throwIfAborted();
   const result = await new Promise(resolveResult => {
@@ -2189,6 +2190,9 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
           : /^\[preferred-execution\] heavyweight admission refused \((HSTACK_[A-Z0-9_]+)(?=[:)])/u.exec(detail)?.[1]
             ?? (/^ssh: (?:connect to host |Could not resolve hostname )/u.test(detail) ? 'worker-unreachable' : undefined);
         if (code) refusal ??= { code, detail: redactFailureDiagnostic(detail, env) };
+        if (workerRuntimeEntries && (code || detail.startsWith('commit tree entry loads unavailable:'))) {
+          diagnostic ??= redactFailureDiagnostic(detail, env);
+        }
       });
     }
     const output = [];

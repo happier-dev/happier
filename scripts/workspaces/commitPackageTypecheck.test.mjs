@@ -2848,6 +2848,27 @@ test('an exact worker request reaches SSH stdin while overlap evidence can arriv
   }
 });
 
+test('an incomplete runtime entry worker preserves its process diagnostic', async () => {
+  const child = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+  });
+  const result = await runGitTypecheckWorker({
+    ssh: { alias: 'fixture', config: '/dev/null', cliHomeDir: '/fixture', hostMemoryFloorKiB: 0 },
+    remoteRepo: 'fixture/repo.git', controllerTree: 'fixture', entry: 'scripts/workspaces/commitPackageTypecheck.mjs',
+    args: ['--worker-runtime-entry-loads'], env: {},
+    spawnWorker: () => {
+      queueMicrotask(() => {
+        child.stderr.end('commit tree entry loads unavailable: Error: runtime probe interrupted (SIGTERM)\n');
+        child.stdout.end();
+        child.emit('close', 75, null);
+      });
+      return child;
+    },
+  });
+  assert.equal(result.status, 75);
+  assert.match(result.diagnostic ?? '', /runtime probe interrupted \(SIGTERM\)/u);
+});
+
 test('remote worker rows give an active turn time and close only the stalled turn lifeline', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const idleWindow = 30 * 60 * 1000;
