@@ -76,6 +76,41 @@ async function selectSiteAction(page: MountedSeo, name: string) {
 }
 
 describe('the site surface', () => {
+  it('reads the selected deploy’s Search impact on demand and keeps missing top rows distinct', async () => {
+    const boundary = handlers(false, []);
+    const deployCrawlId = 'crawl-142';
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.gscReport && (call.input as { compareDeployCrawlId?: string }).compareDeployCrawlId === deployCrawlId) {
+        return json({ ...REPORT, deployComparison: { status: 'comparable', incomplete: true,
+          before: { startDate: '2026-03-16', endDate: '2026-03-22' },
+          after: { startDate: '2026-03-23', endDate: '2026-03-29' },
+          changes: [{ url: 'https://fathom.dev/measured-drop', impressionsDelta: -26 },
+            { url: 'https://fathom.dev/unobserved', impressionsDelta: null, status: 'not_in_top_rows', beforeImpressions: 80 }],
+        } });
+      }
+      return boundary.executeAction(call);
+    });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: 'site-fathom' });
+    await settle(mounted, '11.7k');
+    mounted.measure('seo-overview-chart', 900);
+    const comparisonCalls = () => executeAction.mock.calls.filter(([{ input }]) =>
+      input && 'compareDeployCrawlId' in (input as object));
+    expect(comparisonCalls()).toHaveLength(0);
+    await mounted.pressByName('4f2a91c');
+    expect(comparisonCalls()).toHaveLength(0);
+    await mounted.pressByName('Search impact');
+    await settle(mounted, '/measured-drop');
+    expect(comparisonCalls()).toEqual([[expect.objectContaining({ input: {
+      siteId: 'site-fathom', compareDeployCrawlId: deployCrawlId,
+      connectedAccount: expect.objectContaining({ accountId: 'gsc-fathom' }),
+    } })]]);
+    expect(mounted.text()).toContain('/measured-drop');
+    expect(mounted.text()).toContain('−26');
+    expect(mounted.text()).toContain('/unobserved');
+    expect(mounted.text()).toContain('Outside the reported top pages');
+  });
+
   it('shows retained query, search-page and crawled-page rows on the mounted Growth tabs', async () => {
     const boundary = handlers(false, []);
     const workspaceTarget = { machineId: SITES[0]!.homeMachineId, directory: '/workspace' };

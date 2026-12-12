@@ -11,7 +11,9 @@ import {
   LoadingState,
   ErrorState,
   Button,
+  Row,
   Stack,
+  Text,
 } from '@happier-dev/plugin-ui';
 import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import type { Site } from '../sites.js';
@@ -91,6 +93,34 @@ function parseHistory(content: Readonly<{ bytes: Uint8Array }> | undefined): Seo
   }
 }
 
+function DeploySearchImpact({ crawlId, read }: Readonly<{
+  crawlId: string;
+  read: (crawlId: string, signal: AbortSignal) => Promise<SeoReport['deployComparison']>;
+}>) {
+  const [comparison, retry] = useSeoRead(signal => read(crawlId, signal), [read, crawlId], true);
+  if (comparison.kind === 'loading') return <LoadingState title="Reading Search impact" />;
+  if (comparison.kind === 'failed') return <ErrorState title="Search impact could not be read"
+    description={comparison.message} details={comparison.code} onRetry={retry} />;
+  const value = comparison.value;
+  if (value?.status !== 'comparable') {
+    return <Text value="Final Search Console data is still needed for both comparison periods." />;
+  }
+  return (
+    <Stack gap="small">
+      <Text variant="meta" value={`${formatDay(value.before.startDate)} – ${formatDay(value.before.endDate)} compared with ${formatDay(value.after.startDate)} – ${formatDay(value.after.endDate)}`} />
+      {value.incomplete ? <Text variant="meta" value="At least one period contains only the reported top pages." /> : null}
+      {value.changes.length === 0 ? <Text value="No declines in impressions were observed on the compared pages." /> : null}
+      {value.changes.map(change => (
+        <Row key={change.url} gap="small" wrap>
+          <Text variant="label" value={pagePath(change.url)} />
+          <Text variant="meta" value={change.impressionsDelta === null ? 'Outside the reported top pages'
+            : `−${Math.abs(change.impressionsDelta).toLocaleString()} impressions`} />
+        </Row>
+      ))}
+    </Stack>
+  );
+}
+
 
 export function SeoSiteSurface(
   props: Readonly<{ siteId: string; initialSite?: Site; now?: number }>,
@@ -157,6 +187,14 @@ export function SeoSiteSurface(
   const site = savedSite ?? initialSite ?? (siteRead.kind === 'ready' ? siteRead.value : null);
   const connectedAccount = site?.gscConnectedAccountId
     ? { service: gscServiceRef, accountId: site.gscConnectedAccountId } : null;
+  const searchAccountId = connectedAccount?.accountId;
+  const readDeployImpact = React.useCallback(async (crawlId: string, signal: AbortSignal) => {
+    const report = await exec<SeoReport>(SEO_ACTION_IDS.gscReport, { siteId, compareDeployCrawlId: crawlId,
+      connectedAccount: { service: gscServiceRef, accountId: searchAccountId },
+      ...(device !== 'all' ? { device } : {}), ...(country ? { country } : {}),
+    }, signal);
+    return report.deployComparison;
+  }, [country, device, exec, searchAccountId, siteId]);
   const [machineRead] = useSeoRead(
     site ? (signal) => hostApi.readMachineDisplayName(
       { serverId: site.serverId, machineId: site.homeMachineId }, { signal },
@@ -519,6 +557,9 @@ export function SeoSiteSurface(
             setAuditMode('diff');
             setTab('audit');
           }}
+          {...(searchAccountId && site.gscProperty ? {
+            renderDeploySearchImpact: (crawlId: string) => <DeploySearchImpact crawlId={crawlId} read={readDeployImpact} />,
+          } : {})}
           onOpenAudit={() => {
             setAuditMode('audit');
             setTab('audit');

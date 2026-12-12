@@ -79,6 +79,7 @@ export type SeoOverviewProps = Readonly<{
     total: number | null;
   }> | null;
   onOpenDeployDiff: (crawlId: string) => void;
+  renderDeploySearchImpact?: (crawlId: string) => React.ReactNode;
   onOpenAudit: () => void;
   onOpenIssue: (issueId: string) => void;
   onOpenCrawl: (crawlId: string) => void;
@@ -282,7 +283,7 @@ const KPI_LABELS: Readonly<Record<SeoKpiId, string>> = {
 
 /** The deploy popover's three lines: version and title with ↗, commit and time, then what the deploy did. */
 export function SeoDeployPopoverBody(
-  props: Readonly<{ marker: SeoDeployMarker; onOpen: () => void }>,
+  props: Readonly<{ marker: SeoDeployMarker; onOpen: () => void; children?: React.ReactNode }>,
 ) {
   const { marker } = props;
   return (
@@ -328,6 +329,7 @@ export function SeoDeployPopoverBody(
           </Stack>
         ) : null}
       </Row>
+      {props.children}
     </Stack>
   );
 }
@@ -340,6 +342,7 @@ function DeployMarkers(
     openId: string | null;
     onOpenChange: (id: string | null) => void;
     onOpenDiff: (id: string) => void;
+    onOpenSearchImpact?: ((crawlId: string) => void) | undefined;
   }>,
 ) {
   const theme = usePluginTheme();
@@ -392,7 +395,14 @@ function DeployMarkers(
                 <SeoDeployPopoverBody
                   marker={marker}
                   onOpen={() => props.onOpenDiff(marker.id)}
-                />
+                >
+                  {props.onOpenSearchImpact ? (
+                    <Button title="Search impact" variant="plain" size="small" onPress={() => {
+                      props.onOpenChange(null);
+                      props.onOpenSearchImpact?.(marker.id);
+                    }} />
+                  ) : null}
+                </SeoDeployPopoverBody>
               </Popover>
             </Stack>
           </React.Fragment>
@@ -408,6 +418,7 @@ function SearchChart(
     plotted: readonly SeoKpiId[];
     markers: readonly SeoDeployMarker[];
     onOpenDiff: (id: string) => void;
+    onOpenSearchImpact?: ((crawlId: string) => void) | undefined;
   }>,
 ) {
   const theme = usePluginTheme();
@@ -497,6 +508,7 @@ function SearchChart(
           openId={openId}
           onOpenChange={setOpenId}
           onOpenDiff={props.onOpenDiff}
+          onOpenSearchImpact={props.onOpenSearchImpact}
         />
       )}
     />
@@ -508,8 +520,10 @@ function SearchCard(props: SeoOverviewProps) {
   const theme = usePluginTheme();
   const [plotted, setPlotted] =
     React.useState<readonly SeoKpiId[]>(DEFAULT_PLOTTED);
+  const [impactId, setImpactId] = React.useState<string | null>(null);
   const { history } = props;
   const ready = history.kind === 'ready' ? history : null;
+  const impactMarker = ready?.markers.find(marker => marker.id === impactId);
   const toggle = (id: SeoKpiId) =>
     setPlotted((current) =>
       current.includes(id)
@@ -537,6 +551,7 @@ function SearchCard(props: SeoOverviewProps) {
               plotted={plotted}
               markers={history.markers}
               onOpenDiff={props.onOpenDeployDiff}
+              onOpenSearchImpact={props.renderDeploySearchImpact ? setImpactId : undefined}
             />
             <Row gap="medium" align="center" wrap>
               {history.finalThrough ? (
@@ -557,6 +572,15 @@ function SearchCard(props: SeoOverviewProps) {
                 />
               </Row>
             </Row>
+            {impactMarker && props.renderDeploySearchImpact ? (
+              <Stack gap="small">
+                <Row gap="small" align="center" wrap>
+                  <Text variant="label" emphasis="semiBold" value={`Search impact · ${impactMarker.version}`} />
+                  <Button title="Close search impact" variant="plain" size="small" onPress={() => setImpactId(null)} />
+                </Row>
+                {props.renderDeploySearchImpact(impactMarker.id)}
+              </Stack>
+            ) : null}
           </>
         ) : history.kind === 'offline' ? (
           <EmptyState
