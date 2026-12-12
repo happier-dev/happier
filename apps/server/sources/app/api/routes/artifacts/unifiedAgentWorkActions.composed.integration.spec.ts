@@ -10,10 +10,26 @@ import {
     createActionExecutor,
     decodePlainArtifactStoredContent,
 } from '@happier-dev/protocol';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import {
+    COMMUNITY_INDEX_HTTP_PATH_V1,
+    CommunityIndexPublishInputV1Schema,
+    HAPPIER_COMMUNITY_CATALOG_URL,
+    HAPPIER_COMMUNITY_SOURCE_ID,
+    createRegistryHostV1,
+    listRegistrySourcesV1,
+} from '@happier-dev/protocol/registries';
+import { REGISTRY_ITEMS_READ_ACTION_ID_V1, type ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import * as design from '@happier-dev/plugins-design/manifest';
+import { DESIGN_ACTION_IDS } from '@happier-dev/plugins-design';
+import { freezePublishedDesignArtifactV1 } from '@happier-dev/plugins-design/published-content';
+import * as privacyKit from 'privacy-kit';
 import { WorkBoardV1Schema, buildWorkBoardItemKeyV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { WorkflowDefinitionArtifactBodyV1ReadSchema, WorkflowDefinitionArtifactHeaderV1Schema } from '@happier-dev/protocol/workflows';
 import { ArtifactPrivateRevisionMetadataV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
-import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ArtifactActionIdV1Schema, ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { StoredContentPublicShareReadResponseV1Schema } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -25,6 +41,7 @@ import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
 import { startSocket } from '@/app/api/socket';
 import type { Fastify as AppFastify } from '@/app/api/types';
 import { accountRoutes } from '../account/accountRoutes';
+import { registerCommunityIndexRoutes } from '../communityIndex/registerCommunityIndexRoutes';
 import { artifactsRoutes } from './artifactsRoutes';
 import { publicShareRoutes } from '../share/publicShareRoutes';
 import { loadPublicShareViewerContent } from '../share/publicShareViewerClient';
@@ -50,6 +67,7 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
                 HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
                 HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: 'true',
                 HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
+                HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true',
                 HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1',
                 HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test',
                 HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.example.test',
@@ -63,6 +81,7 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
         enableAuthentication(app);
         accountRoutes(app);
         artifactsRoutes(app);
+        registerCommunityIndexRoutes(app);
         publicShareRoutes(app);
         startSocket(app);
         await app.listen({ port: 0, host: '127.0.0.1' });
@@ -100,6 +119,90 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
         expect(response.status).toBe(200);
         return ArtifactHttpReadV1Schema.parse(await response.json());
     }
+
+    it('uses the selected Store Design release in another Account and applies a later release to the same Work', async () => {
+        const publisher = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const publisherToken = await auth.createToken(publisher.id, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const itemId = 'weekly-review-template';
+        const kind = 'designTemplate' as const;
+        const source = { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, itemId, version: '1.0.0' };
+        const newer = { ...source, version: '2.0.0' };
+        const payload = (version: string, title: string) => ({ kind, version, contentBase64: privacyKit.encodeBase64(
+            freezePublishedDesignArtifactV1(kind, { header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1 }, body: JSON.stringify({
+                v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['frame'], nodes: { frame: { kind: 'frame', title, children: [] } },
+                frames: { frame: { frameId: 'frame', frameRevision: 1, stylesheet: '', styles: {}, layerTree: { roots: [], nodes: {} } } },
+                viewports: [], themeModes: [], assets: [],
+            }) }),
+        ) });
+        const listings = `${COMMUNITY_INDEX_HTTP_PATH_V1}/listings`;
+        const publish = (url: string, body: object) => app.inject({ method: 'POST', url, payload: body,
+            headers: { authorization: `Bearer ${publisherToken}` } });
+        const first = await publish(listings, CommunityIndexPublishInputV1Schema.parse({
+            slug: itemId, kind, title: 'Weekly review', license: 'CC0-1.0', version: source.version,
+            summary: '', markdownDescription: '', galleryKeys: [], tags: [], cover: null, category: null, publisherByline: 'QA Author',
+            payload: payload(source.version, 'First layout'),
+        }));
+        expect(first.statusCode, first.body).toBe(201);
+        const second = await publish(`${listings}/${itemId}/versions`, {
+            version: newer.version, payload: payload(newer.version, 'Second layout'),
+        });
+        expect(second.statusCode, second.body).toBe(201);
+
+        const registry = createRegistryHostV1({ host: 'web',
+            readSources: async () => listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: [] }, pluginSources: [] }),
+            http: {
+                getText: async () => { throw new Error('Unexpected text request'); },
+                getBytes: async () => { throw new Error('Unexpected byte request'); },
+                getJson: async url => {
+                    const target = new URL(url);
+                    expect(target.origin).toBe(new URL(HAPPIER_COMMUNITY_CATALOG_URL).origin);
+                    const response = await app.inject(target.pathname + target.search);
+                    expect(response.statusCode, response.body).toBe(200);
+                    return { ok: true, fetchedAt: Date.now(), value: response.json() };
+                },
+            },
+        });
+        // Bridge the plugin's host transport to the actual registry and CLI Artifact Action executors.
+        const execute = (async (id: string, input: unknown) => {
+            try {
+                if (id === REGISTRY_ITEMS_READ_ACTION_ID_V1) return await registry.execute(id, input);
+                const outcome = await executor.execute(ArtifactActionIdV1Schema.parse(id), input, context);
+                if (!outcome.ok) throw new Error(JSON.stringify(outcome));
+                return outcome.result;
+            } catch (error) {
+                throw new PluginError({ code: 'test_host_action_failed', message: `${id}: ${String(error)}` });
+            }
+        }) as ActionsService['execute'];
+        const kit = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions: { execute } } });
+        const buyer = { accountScope: { serverId: origin, accountId }, surface: 'ui' } as const;
+        try {
+            const copy = await kit.invokeAction(DESIGN_ACTION_IDS.storeAdopt, { kind, source }, buyer);
+            if (!copy || typeof copy !== 'object' || !('artifactId' in copy) || typeof copy.artifactId !== 'string') {
+                throw new Error('The Store Action did not create an editable Work');
+            }
+            const { artifactId } = copy;
+            const expectWork = async (version: string, title: string) => {
+                const wire = await readWireArtifact(artifactId);
+                expect(wire.ownerAccountId).toBe(accountId);
+                expect(decodePlainArtifactStoredContent(wire.header)).toMatchObject({
+                    kind: DESIGN_WORK_ARTIFACT_KIND_V1, storeLineage: { source: { ...source, version } },
+                });
+                const opened = decodePlainArtifactStoredContent(wire.body);
+                if (!opened || typeof opened !== 'object' || !('body' in opened) || typeof opened.body !== 'string') {
+                    throw new Error('Expected the persisted Design Work snapshot');
+                }
+                expect(JSON.parse(opened.body)).toMatchObject({ nodes: { frame: { title } } });
+                return { headerVersion: wire.headerVersion, bodyVersion: wire.bodyVersion };
+            };
+            const expectedRevision = await expectWork(source.version, 'First layout');
+            await kit.invokeAction(DESIGN_ACTION_IDS.restore, { ref: { serverId: origin, artifactId }, expectedRevision,
+                store: { kind, source: newer } }, buyer);
+            expect((await expectWork(newer.version, 'Second layout')).bodyVersion).toBe(expectedRevision.bodyVersion + 1);
+            expect((await app.inject({ url: `/v1/artifacts/${artifactId}`,
+                headers: { authorization: `Bearer ${publisherToken}` } })).statusCode).toBe(404);
+        } finally { await kit.dispose(); }
+    });
 
     it('persists a Board edit, delivers its committed cursor, and reopens canonical content and provenance', async () => {
         const boardId = randomUUID();
