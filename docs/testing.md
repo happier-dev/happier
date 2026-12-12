@@ -915,7 +915,12 @@ check remains incomplete. The package and app compiler verdict pins one landed
 HEAD. Worker checkouts materialize the corresponding Git tree. The verifier
 withholds the batch if a compiler or declaration diagnostic cites a file absent
 from that tree. The verified ref advances after a complete green batch. Red compiler
-attribution uses the recorded batch bounds. Disk advisories run after publication.
+attribution uses the recorded batch bounds. The executor ranks eligible hosts
+using available capacity and expected admission. Apps publish their accepted
+compiler results as their scopes finish. Package completion ages independently
+from the whole-HEAD verdict. The existing rolling coordinator posts one board
+HOLD when a package reaches three hours without a completed result. Disk
+advisories run after publication.
 
 A HEAD repair closes its finding when the reporting check passes on a HEAD
 containing the repair. Run the exact command on that HEAD or in a worktree

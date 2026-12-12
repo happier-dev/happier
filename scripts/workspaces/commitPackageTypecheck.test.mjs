@@ -1753,7 +1753,7 @@ exit 10
   assert.equal(readFileSync(join(state, 'rolling-head-broad'), 'utf8'), head);
 });
 
-test('rolling scopes on the production pool keep separate warm workers when one refuses', async t => {
+test('rolling scopes use executor ranking rather than dedicated hosts', async t => {
   const { repo, commit } = await workspace(t);
   const state = await mkdtemp(join(tmpdir(), 'happier-rolling-placement-'));
   t.after(() => rm(state, { recursive: true, force: true }));
@@ -1773,19 +1773,17 @@ test('rolling scopes on the production pool keep separate warm workers when one 
       return { status: 0, stdout: `HAPPIER_ROLLING_ROWS ${JSON.stringify({ [tree]: { [dir]: [] } })}\n` };
     },
   };
-  const expected = new Map([
-    ['apps/ui', 'nl1'], ['apps/cli', 'linux1'], ['apps/server', 'nl3'], ['packages', 'mac-host'],
-  ]);
-  for (const [scope] of expected) {
+  const scopes = ['apps/ui', 'apps/cli', 'apps/server', 'packages'];
+  for (const scope of scopes) {
     const dir = scope === 'packages' ? 'packages/protocol' : scope;
     const remote = workerTreeRows({ repo, state, scope, workers, transport, log: () => {} });
     const rows = await remote(tree, [dir], 'head');
-    assert.deepEqual(rows.get(dir), scope === 'apps/server' ? undefined : []);
+    assert.deepEqual(rows.get(dir), []);
   }
-  assert.deepEqual(dispatched, [...expected]);
+  assert.deepEqual(dispatched, scopes.flatMap(scope => [[scope, 'nl3'], [scope, 'mac-host']]));
 });
 
-test('rolling scopes try one eligible worker when the dedicated worker cannot connect', async t => {
+test('rolling transport failures try the next executor-ranked worker', async t => {
   const { repo } = await workspace(t);
   const state = await mkdtemp(join(tmpdir(), 'happier-rolling-push-fallback-'));
   t.after(() => rm(state, { recursive: true, force: true }));
@@ -1805,6 +1803,7 @@ test('rolling scopes try one eligible worker when the dedicated worker cannot co
         if (alias === 'linux1') return { status: 255, stderr };
         return alternateFails ? { status: 128, stderr: 'error: failed to push refs' } : { status: 0 };
       },
+    selectWorker: eligible => ['nl3', 'mac-host', 'linux1', 'nl1'].find(worker => eligible.includes(worker)),
       dispatch: worker => {
         dispatched.push(worker);
         return { status: 0, stdout: `HAPPIER_ROLLING_ROWS ${JSON.stringify({ [tree]: { [scope]: [] } })}\n` };
@@ -1824,8 +1823,8 @@ test('rolling scopes try one eligible worker when the dedicated worker cannot co
   assert.deepEqual(exhausted.pushed, ['linux1', 'nl3']);
   assert.equal(exhausted.rows.failures.get(scope), 'worker-git-push-failed');
   const rejected = await run('remote: write access denied');
-  assert.deepEqual(rejected.pushed, ['linux1']);
-  assert.equal(rejected.rows.failures.get(scope), 'worker-git-push-failed');
+  assert.deepEqual(rejected.pushed, ['linux1', 'nl3']);
+  assert.deepEqual(rejected.rows.get(scope), []);
 });
 
 test('a replaced app HEAD does not page on an old verdict and the next turn judges the latest HEAD', async t => {
@@ -1841,6 +1840,7 @@ test('a replaced app HEAD does not page on an old verdict and the next turn judg
   const compile = async (_tree, _dirs, _side) => new Map([[scope, []]]);
   await commit('apps/cli/src/index.ts', 'export const value = 0;');
   await rollingHeadTypecheckPass({ repo, env, scope, remote: compile, attribute: false });
+      selectWorker: eligible => ['linux1', 'nl3'].find(worker => eligible.includes(worker)),
   await commit('apps/cli/src/index.ts', 'export const value = 2;');
   const date = new Date(Date.now() - 31 * 60 * 1000).toISOString();
   execFileSync('git', ['commit', '--amend', '--no-edit', '--quiet'], {
@@ -3462,6 +3462,74 @@ test('rolling HEAD refuses to publish a verdict citing a file absent from the ba
     const rows = new Map(dirs.map(dir => [dir, dir === 'apps/cli' ? null : []]));
     rows.failureDetails = new Map([['apps/cli',
       `[typecheck-declaration-failure] ${JSON.stringify({ diagnostics: [diagnostic] })}`]]);
+test('rolling HEAD alerts once when an individual compiler verdict is stale despite another scope completing', async t => {
+  const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const state = join(repo, 'rolling-state');
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+  await commit('apps/cli/src/index.ts', 'export const value = 2;');
+  let time = Date.now();
+  const posts = [];
+  const run = cliComplete => runRollingHeadBatches({
+    repo, env, now: () => time, post: text => posts.push(text), log: () => {},
+    remoteForScope: () => async (_tree, dirs) =>
+      new Map(dirs.map(dir => [dir, dir === 'apps/cli' && !cliComplete ? null : []])),
+  });
+
+  assert.equal(await run(true), 0);
+  await commit('apps/cli/src/index.ts', 'export const value = 3;');
+  time += 179 * 60 * 1000;
+  assert.equal(await run(false), 2);
+  assert.ok(!posts.some(post => post.includes('3 hours without a completed package typecheck')));
+  time += 60 * 1000;
+  assert.equal(await run(false), 2);
+  assert.equal(await run(false), 2);
+  const alerts = posts.filter(post => post.includes('3 hours without a completed package typecheck'));
+  assert.equal(alerts.length, 1);
+  assert.match(alerts[0], /apps\/cli/u);
+  assert.equal(await run(true), 0);
+});
+
+test('rolling HEAD publishes CLI and Server results while UI is still running', { timeout: 5000 }, async t => {
+  const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  for (const app of ['cli', 'server', 'ui']) {
+    if (app !== 'cli') {
+      await commit(`apps/${app}/package.json`, JSON.stringify({ name: `@x/${app}` }));
+      await commit(`apps/${app}/tsconfig.json`, '{}');
+    }
+    await commit(`apps/${app}/src/index.ts`, 'export const value = 2;');
+  }
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+  const state = join(repo, 'rolling-state');
+  const posts = [];
+  let releaseUi;
+  const ui = new Promise(resolve => { releaseUi = resolve; });
+  let roundsFinished = 0;
+  const timeout = setTimeout(releaseUi, 1000);
+  try {
+    const status = await runRollingHeadBatches({
+      repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state }, log: () => {},
+      post: text => {
+        posts.push(text);
+        if (/Rolling (?:apps\/cli|apps\/server) CLEAN/u.test(text) && ++roundsFinished === 2) releaseUi();
+      },
+      remoteForScope: scope => async (_tree, dirs) => {
+        if (scope === 'apps/ui') {
+          await ui;
+          assert.equal(roundsFinished, 2);
+          assert.doesNotMatch(await readFile(join(state, 'verdicts.log'), 'utf8'), /ROLLING-HEAD status=GREEN/u);
+        }
+        return new Map(dirs.map(dir => [dir, []]));
+      },
+    });
+    assert.equal(status, 0);
+    assert.ok(posts.filter(text => text.includes(head)).some(text => /Rolling apps\/ui CLEAN/u.test(text)));
+  } finally {
+    clearTimeout(timeout);
+  }
+});
+
     return rows;
   });
   assert.equal(status, 2);

@@ -56,7 +56,9 @@ fi
 list_execution_workers=0
 list_execution_workers_class=
 list_execution_workers_with_memory_floor=0
+select_git_worker=0
 case "${1-}" in
+  --select-git-worker) select_git_worker=1; shift ;;
   --execution-workers|--execution-workers=?*)
     [ "$#" -eq 1 ] || exit 64
     list_execution_workers=1
@@ -506,6 +508,7 @@ mark_public_typecheck_dispatch() {
 }
 
 run_local() {
+  [ "$select_git_worker" = 0 ] || exit 75
   if [ "${explicit_relative_cwd_set-0}" = 1 ]; then
     cd -- "${command_repo_root:-$repo_root}/$explicit_relative_cwd" || exit 1
     invoked_cwd=$(pwd -P) || exit 1
@@ -819,6 +822,7 @@ restart_launcher() {
     set -- --allow-target "--target=$explicit_target" "$@"
   fi
   [ -z "$command_repo_root" ] || set -- "--repo=$command_repo_root" "$@"
+  [ "$select_git_worker" = 0 ] || set -- --select-git-worker "$@"
   if [ "${restart_via_execution_host-0}" = 1 ]; then
     exec node "$script_dir/../scripts/execution_host_bridge.mjs" "--native-launcher=$launcher_path" -- "$@"
   fi
@@ -1054,7 +1058,7 @@ fi
 # this wrapper makes a second placement decision or reserves local capacity.
 # Explicit target/local requests retain their established placement semantics.
 if [ "${1-}" = -- ]; then shift; fi
-if [ "$list_execution_workers" = 0 ] && [ -z "$explicit_target" ] && [ "$explicit_relative_cwd_set" != 1 ]; then
+if [ "$select_git_worker" = 0 ] && [ "$list_execution_workers" = 0 ] && [ -z "$explicit_target" ] && [ "$explicit_relative_cwd_set" != 1 ]; then
   try_run_self_dispatching_package_command "$@"
 fi
 command_cwd_root=${command_repo_root:-$repo_root}
@@ -1236,7 +1240,7 @@ if [ "$list_execution_workers" = 1 ]; then
   exit $?
 fi
 
-if { [ -n "${CI-}" ] || [ "${command_mode-}" = local ]; } && [ -z "$explicit_target" ]; then
+if { { [ -n "${CI-}" ] && [ "$select_git_worker" = 0 ]; } || [ "${command_mode-}" = local ]; } && [ -z "$explicit_target" ]; then
   run_local "$@"
 fi
 
@@ -1319,12 +1323,12 @@ case "$policy_heavyClass" in
   entry-loads) coalescing_mode=reuse-running ;;
   compilation|compilation-*) coalescing_mode=fresh-follower ;;
 esac
-if [ -n "$coalescing_mode" ] && [ "${HAPPIER_CONTROLLER_COALESCED-}" != 1 ] && [ -z "$command_repo_root" ] \
+if [ "$select_git_worker" = 0 ] && [ -n "$coalescing_mode" ] && [ "${HAPPIER_CONTROLLER_COALESCED-}" != 1 ] && [ -z "$command_repo_root" ] \
     && [ "$explicit_tty" != 1 ] && [ "$control_stdin" != 1 ] \
     && [ -z "$runtime_build_target" ] && [ "$(uname -s 2>/dev/null || true)" = Linux ]; then
   run_controller_coalesced "$@"
 fi
-if [ "${policy_workspaceSync-1}" != 0 ] && ! command -v mutagen >/dev/null 2>&1; then
+if [ "$select_git_worker" = 0 ] && [ "${policy_workspaceSync-1}" != 0 ] && ! command -v mutagen >/dev/null 2>&1; then
   printf '%s\n' '[preferred-execution] controller synchronization requires mutagen on PATH; install Mutagen or restore the controller PATH before remote execution' >&2
   exit 127
 fi
@@ -1568,9 +1572,9 @@ remote_load_probe() {
   remote_cwd=$remote_repo
   [ -n "$relative_cwd" ] && remote_cwd="$remote_repo/$relative_cwd"
   probe_source_repo=$remote_repo
-  if [ -n "$command_repo_root" ]; then
-    # Observe the established executor until the selected command replica has
-    # crossed root admission and its current-source barrier.
+  if [ -n "$command_repo_root" ] || [ "$select_git_worker" = 1 ]; then
+    # Sibling command replicas and exact Git workers supply their own source.
+    # Observe the established executor before either creates a worktree.
     remote_cwd=$remote_executor_repo
     probe_source_repo=$remote_executor_repo
   fi
@@ -1801,6 +1805,7 @@ probe_target() {
       # Cached load can rank the worker, but only current disk can admit it.
       remote_load_probe "$number" disk-only >/dev/null 2>&1
       load_probe_status=$?
+  [ "$select_git_worker" = 0 ] || command_key="$command_key:git-tree"
       if [ "$load_probe_status" -ne 0 ]; then
         printf '%s %s 0 - 1 %s\n' "$number" "$name" "$(placement_probe_failure_reason "$load_probe_status")"
         return
@@ -1827,7 +1832,7 @@ EOF
     fi
   fi
   target_unavailable_reason=prerequisite
-  if sync_is_available "$name" "$number"; then
+  if [ "$select_git_worker" = 1 ] || sync_is_available "$name" "$number"; then
     if [ -n "$runtime_build_target" ]; then
       observation=$(remote_load_probe "$number")
     else
@@ -1973,7 +1978,7 @@ probe_children=
 # Heavy AUTO commands stay in the configured worker pool, even when an idle
 # controller would win load scoring. Explicit local placement and configured
 # unreachable-worker fallback retain their own admission paths.
-if [ "${include_local-0}" = 1 ] && [ -z "$explicit_target" ] \
+if [ "$select_git_worker" = 0 ] && [ "${include_local-0}" = 1 ] && [ -z "$explicit_target" ] \
   && { [ "$heavyweight_placement_required" -eq 0 ] || [ "$(uname -s 2>/dev/null || true)" != Linux ]; }; then
   cpu=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || printf 1)
   load_value=$(sysctl -n vm.loadavg 2>/dev/null | awk '{print $2}')
@@ -2397,6 +2402,11 @@ if [ "$selected_number" = 0 ]; then
       printf 'HSTACK_LOCAL_FALLBACK class=%s exclusions=%s\n' "$command_class" "$local_exclusions" >&2
     fi
   fi
+if [ "$select_git_worker" = 1 ]; then
+  release_placement_decision
+  printf '%s\n' "$selected_name"
+  exit 0
+fi
   release_placement_decision
   run_selected_local "$@"
 fi

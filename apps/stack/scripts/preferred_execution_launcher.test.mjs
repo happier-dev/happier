@@ -2216,6 +2216,23 @@ test('AUTO applies each worker resource-class allowlist before probing', async t
   assert.deepEqual(names('validation'), ['starved', 'roomy']);
 });
 
+test('Git-tree worker selection uses AUTO capacity and leaves payload dispatch to the caller', async t => {
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
+  fixture.config.targets[0].autoResourceClasses = ['validation'];
+  await writeFile(fixture.configPath, JSON.stringify(fixture.config));
+  await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'),
+    renderNativeExecutionProjection(fixture.config, { repoRoot }));
+
+  const result = spawnSync('/bin/sh', [launcher, '--select-git-worker', '--',
+    'apps/stack/bin/hstack-exec', '--heavyweight-admission', '--class=compilation', '--', 'node', '-e', 'process.exit(0)'],
+  fixture.invocation);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'roomy\n');
+  assert.match(result.stderr, /target=starved reason=resource-class class=compilation/u);
+  const trace = await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8');
+  assert.doesNotMatch(trace, /dispatch:|starved-host/u);
+});
+
 test('the worker connection query applies the dispatch pool and exclusions before SSH', async t => {
   const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
   fixture.config.targets[1].autoHostMemoryFloorKiB = 30 * 1024 * 1024;

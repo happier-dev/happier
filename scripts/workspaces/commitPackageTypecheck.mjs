@@ -61,9 +61,6 @@ const TYPECHECK_INCOMPLETE_EXIT = 2;
 const TYPECHECK_ATTRIBUTION_DEFERRED_EXIT = 3;
 const ATTRIBUTION_LANE = 'attribution';
 const ROLLING_VERDICT_SCOPES = ['apps/ui', 'apps/cli', 'apps/server', 'packages'];
-const ROLLING_WORKERS = Object.freeze({
-  'apps/ui': 'nl1', 'apps/cli': 'linux1', 'apps/server': 'nl3', packages: 'mac-host',
-});
 const ROLLING_INFO_AGE_MS = 30 * 60 * 1000;
 const ROLLING_STALE_MS = 2 * 60 * 60 * 1000;
 const rollingHeadSuperseded = Symbol('rolling HEAD superseded');
@@ -2073,10 +2070,24 @@ function typecheckWorkerConnections(repo, env, resourceClass) {
       connections.set(name, { alias, config, cliHomeDir, hostMemoryFloorKiB, remotePath: remotePath.split(':').filter(Boolean) });
     }
   }
-  // An explicit typecheck preference narrows and orders the executor's pool.
-  const override = env.HAPPIER_COMMIT_TYPECHECK_WORKERS;
-  if (!override) return connections;
-  return new Map(override.split(/\s+/u).filter(name => connections.has(name)).map(name => [name, connections.get(name)]));
+  return connections;
+}
+
+function selectGitTypecheckWorker(repo, env, scope, candidates, excluded, log) {
+  const primary = gitAt(repo)(['worktree', 'list', '--porcelain', '-z']).split('\0', 1)[0].slice('worktree '.length);
+  const launcher = join(primary, 'apps/stack/bin/hstack-exec');
+  const argv = isAppScope(scope)
+    ? [`--cwd=${scope}`, '--', 'pnpm', 'run', 'typecheck']
+    : ['--', 'apps/stack/bin/hstack-exec', '--heavyweight-admission', '--class=compilation',
+      '--', 'node', 'scripts/workspaces/commitPackageTypecheck.mjs', '--compiler-admitted'];
+  const blocked = [env.HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS, ...excluded].filter(Boolean).join(' ');
+  const selected = spawnSync(launcher, ['--select-git-worker', ...argv], {
+    cwd: primary, env: { ...env, HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS: blocked }, encoding: 'utf8',
+  });
+  const worker = selected.stdout?.trim();
+  if (selected.status === 0 && candidates.includes(worker)) return worker;
+  const detail = selected.error?.message ?? selected.stderr?.trim();
+  if (detail) log(`[rolling-head-typecheck] ${scope} worker selection unavailable: ${detail}`);
 }
 
 // Injected worker candidates still obey the executor's exclusion predicate.
@@ -2229,7 +2240,8 @@ async function dispatchAppWorker({ state, worker, app, pinned, signal, log, disp
   }
 }
 
-function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, transport, resourceClass, workerOffset = 0, publicationScope = '', rollingWorker, toolPaths, pinned = false }) {
+function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, transport, resourceClass, publicationScope = '',
+  rankingScope, activeWorkers, toolPaths, pinned = false }) {
   const slug = basename(state);
   const remoteRepo = `${WORKER_STATE}/${slug}/repo.git`;
   if (!/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..') throw new Error('Invalid commit typecheck state name');
@@ -2269,18 +2281,26 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
   const git = gitAt(repo);
   return async (treeIds, { label, args, unavailable, toolingTree, retry, signal, request, onStdoutLine }) => {
     const connections = transport ? undefined : typecheckWorkerConnections(repo, env, resourceClass);
+    // An explicit typecheck worker list restricts the executor pool.
+    const configured = env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u) ?? [...connections?.keys() ?? []];
     const candidates = transport ? filterExecutionWorkers(workers ?? [], env)
-      : workers ? workers.filter(worker => connections.has(worker)) : [...connections.keys()];
-    const offset = workerOffset % (candidates.length || 1);
-    const configured = workers ?? candidates;
-    const dedicated = rollingWorker && (Object.values(ROLLING_WORKERS).every(worker => configured.includes(worker))
-      || (!workers && !env.HAPPIER_COMMIT_TYPECHECK_WORKERS
-        && configured.some(worker => worker === ROLLING_WORKERS.packages || worker === ROLLING_WORKERS['apps/cli'])));
-    const ordered = dedicated ? candidates.filter(worker => worker === rollingWorker)
-      : [...candidates.slice(offset), ...candidates.slice(0, offset)];
+      : (workers ?? configured).filter(worker => connections.has(worker));
+    const remaining = new Set(candidates);
+    const select = transport?.selectWorker ?? ((eligible, excluded) =>
+      selectGitTypecheckWorker(repo, env, rankingScope, eligible, excluded, log));
     let lastFailure = unavailable('worker-unavailable');
-    for (const worker of ordered) {
+    while (remaining.size) {
       signal?.throwIfAborted();
+      const eligible = [...remaining];
+      const idle = activeWorkers ? eligible.filter(worker => !activeWorkers.has(worker)) : eligible;
+      const excluded = [...(connections?.keys() ?? candidates)].filter(worker => !remaining.has(worker));
+      const ranking = rankingScope && (!transport || transport.selectWorker);
+      const worker = ranking
+        ? (idle.length < eligible.length && idle.length
+          ? select(idle, [...excluded, ...eligible.filter(worker => activeWorkers.has(worker))])
+          : undefined) ?? select(eligible, excluded)
+        : eligible[0];
+      if (!remaining.delete(worker)) break;
       const ssh = transport ? io.ssh(worker) : connections.get(worker);
       if (!ssh) continue;
       const controllerTree = transport ? undefined : toolingTree ?? git(['rev-parse', 'HEAD^{tree}']).trim();
@@ -2321,15 +2341,6 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
         const stderr = (push.stderr ?? '').trim();
         log(`[rolling-head-typecheck] worker ${worker} Git push failed for ${label}: ${stderr}`);
         lastFailure = unavailable('worker-git-push-failed', worker);
-        if (dedicated && worker === rollingWorker && retry
-          && /^(?:ssh: connect to host .* port [0-9]+: Connection timed out|Connection to .* port [0-9]+ timed out)$/imu.test(stderr)) {
-          const standby = ROLLING_WORKERS['apps/server'];
-          const alternate = candidates.includes(standby) && standby !== worker ? standby : candidates.find(candidate => candidate !== worker);
-          if (alternate) {
-            log(`[rolling-head-typecheck] trying worker ${alternate} for ${label} after ${worker}'s SSH connection timed out`);
-            ordered.push(alternate);
-          }
-        }
         if (retry) continue;
         return lastFailure;
       }
@@ -2339,12 +2350,18 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       }
       const dispatchTurn = turn => io.dispatch(worker, [...args, `--slug=${slug}`, `--ref=${turnRef}`,
         ...(controllerTree ? [`--tooling-tree=${controllerTree}`] : [])], ssh, controllerTree, turn, { request, onStdoutLine });
-      const result = !lane && publicationScope
-        ? await dispatchAppWorker({ state, worker, app: publicationScope, pinned, signal, log, dispatch: dispatchTurn })
-        : await dispatchTurn(signal);
-      signal?.throwIfAborted();
-      lastFailure = { ...result, worker };
-      if (!retry?.(lastFailure)) return lastFailure;
+      const reserve = activeWorkers && !activeWorkers.has(worker);
+      if (reserve) activeWorkers.add(worker);
+      try {
+        const result = !lane && publicationScope
+          ? await dispatchAppWorker({ state, worker, app: publicationScope, pinned, signal, log, dispatch: dispatchTurn })
+          : await dispatchTurn(signal);
+        signal?.throwIfAborted();
+        lastFailure = { ...result, worker };
+        if (!retry?.(lastFailure)) return lastFailure;
+      } finally {
+        if (reserve) activeWorkers.delete(worker);
+      }
     }
     return lastFailure;
   };
@@ -2463,11 +2480,10 @@ export function workerCommitTypeCoherence({ repo, state, env = process.env,
  * Unreachable or failed: every package is null (INCOMPLETE in verdicts.log); never a controller compile.
  */
 export function workerTreeRows({ repo, state, env = process.env, log = message => process.stderr.write(`${message}\n`), scope = 'packages',
-  workers, lane = '', entry = 'scripts/workspaces/commitPackageTypecheck.mjs', transport, signal, pinned = false }) {
+  workers, lane = '', entry = 'scripts/workspaces/commitPackageTypecheck.mjs', transport, signal, pinned = false, activeWorkers }) {
   const dispatch = gitTreeWorker({ repo, state, env, log, workers, lane, entry, transport, pinned,
     resourceClass: lane === GATE_LANE ? GATE_PACKAGE_CHECK_CLASS : 'compilation',
-    workerOffset: lane || workers ? 0 : Math.max(0, ROLLING_VERDICT_SCOPES.indexOf(scope)),
-    rollingWorker: lane ? undefined : ROLLING_WORKERS[scope],
+    rankingScope: lane ? undefined : scope, activeWorkers,
     publicationScope: isAppScope(scope) ? scope.slice('apps/'.length) : '' });
   // `(treeId, dirs, side)` -> Map dir -> rows; `([treeIds], dirs, [sides])` -> Map treeId -> (Map dir -> rows), all trees in
   // one push and one worker request.
@@ -3685,7 +3701,7 @@ export async function rollingAppTypecheckRound({ repo, env = process.env, revisi
         `- Round for ${inlineCode(revision)} took ${duration}.`,
         ...outcomes.map(result => `- ${result.scope}: ${result.status} in ${elapsed(result.ms)}`
           + (result.status === 'INCOMPLETE'
-            ? ` (${ROLLING_WORKERS[result.scope]}: not run to completion, ${result.failures.map(({ code }) => code).join(', ') || 'missing compiler evidence'})`
+            ? ` (not run to completion, ${result.failures.map(({ code }) => code).join(', ') || 'missing compiler evidence'})`
             : ` (${result.diagnostics} compiler diagnostics)`)),
         ...rows.slice(0, 8).map(row => `- ${formatRollingDiagnostic(row)}`),
         ...(cascades ? [`- ${cascades} declaration cascade row(s) omitted. ${unmatched} had no captured upstream diagnostic.`] : []),
@@ -3702,6 +3718,41 @@ export async function rollingAppTypecheckRound({ repo, env = process.env, revisi
 
 const VERIFIED_ROLLING_REF = 'refs/happier/verified/v0.3';
 const ROLLING_HEAD_STALE_MS = 30 * 60 * 1000;
+const ROLLING_PACKAGE_STALE_MS = 3 * 60 * 60 * 1000;
+
+function rollingPackageProgress({ repo, state, git, lines, lastVerdict, lastJudged }) {
+  const completed = new Map();
+  const alerted = new Map();
+  if (lastJudged) {
+    const tree = git(['rev-parse', `${lastJudged}^{tree}`]).trim();
+    const at = Date.parse(lastVerdict.split(' ')[0]);
+    const dirs = rollingCompilerWorkspaces(repo, tree);
+    for (const dir of dirs) {
+      try {
+        if (lstatSync(resultCachePath(state, tree, dir)).mtimeMs <= at) completed.set(dir, { head: lastJudged, at });
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
+  }
+  for (const line of lines) {
+    const match = /^(\S+) ROLLING-PACKAGE-(COMPLETE|STALE) head=(\S+) packages=(\S+)$/u.exec(line);
+    if (!match) continue;
+    const [, stamp, kind, head, packages] = match;
+    for (const dir of packages.split(',')) {
+      if (kind === 'STALE') alerted.set(dir, head);
+      else if ((completed.get(dir)?.at ?? 0) <= Date.parse(stamp)) {
+        completed.set(dir, { head, at: Date.parse(stamp) });
+      }
+    }
+  }
+  return { completed, alerted };
+}
+
+function rollingCompilerWorkspaces(repo, tree) {
+  const { workspaces, typed } = commitWorkspaceCompilerInputs({ repo, base: EMPTY_TREE, tree });
+  return [...typed].map(name => workspaces.get(name).root);
+}
 
 function legacyRollingBoundary(git, lines, head) {
   const history = firstParentRevisions(git, head);
@@ -3720,7 +3771,7 @@ function legacyRollingBoundary(git, lines, head) {
   return history.get(packages) > history.get(apps) ? packages : apps;
 }
 
-async function judgeRollingBatch({ repo, state, env, revision, verified, baseline, log, remoteForScope }) {
+async function judgeRollingBatch({ repo, state, env, revision, verified, baseline, log, remoteForScope, onAccepted }) {
   const git = gitAt(repo);
   const tree = git(['rev-parse', `${revision}^{tree}`]).trim();
   const baselineTree = baseline === EMPTY_TREE ? EMPTY_TREE : git(['rev-parse', `${baseline}^{tree}`]).trim();
@@ -3733,9 +3784,10 @@ async function judgeRollingBatch({ repo, state, env, revision, verified, baselin
   ]);
   let files;
   let lockfile;
+  const activeWorkers = new Set();
   return Promise.all([...scopes].map(async ([scope, dirs]) => {
     if (!dirs.length) return { scope, red: [], failures: [] };
-    const remote = remoteForScope?.(scope) ?? workerTreeRows({ repo, state, env, log, scope });
+    const remote = remoteForScope?.(scope) ?? workerTreeRows({ repo, state, env, log, scope, activeWorkers });
     const { rowsAt } = treeTypechecker({ repo, state, env, log, remote });
     let rows;
     try {
@@ -3748,6 +3800,7 @@ async function judgeRollingBatch({ repo, state, env, revision, verified, baselin
     const failures = [];
     const mismatches = new Set();
     const dependencies = [];
+    const accepted = [];
     for (const dir of dirs) {
       const diagnostics = rows.get(dir);
       const detail = rows.failureDetails?.get(dir);
@@ -3777,12 +3830,16 @@ async function judgeRollingBatch({ repo, state, env, revision, verified, baselin
         const code = rows.failures?.get(dir) ?? (diagnostics ? 'compiler-global-diagnostic' : 'compiler-incomplete');
         const first = declarationDiagnostics.find(row => files?.has(row.file));
         failures.push(`${dir}: ${code}${first ? ` (${formatRollingDiagnostic(first)})` : ''}`);
-      } else if (diagnostics.length) {
-        red.push(dir);
-        const first = diagnostics.find(row => files?.has(row.file));
-        if (first) log(`[rolling-head-typecheck] ${revision} ${dir} ${diagnostics.length} diagnostic(s): ${formatRollingDiagnostic(first)}`);
+      } else {
+        accepted.push({ dir, diagnostics });
+        if (diagnostics.length) {
+          red.push(dir);
+          const first = diagnostics.find(row => files?.has(row.file));
+          if (first) log(`[rolling-head-typecheck] ${revision} ${dir} ${diagnostics.length} diagnostic(s): ${formatRollingDiagnostic(first)}`);
+        }
       }
     }
+    onAccepted(scope, accepted);
     if (red.length && baselineTree !== EMPTY_TREE && !failures.length && !mismatches.size) {
       let baselineRows;
       try {
@@ -3843,16 +3900,92 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
       }
       for (;;) {
         attempted = head();
+        const revision = attempted;
         const lines = readLedger();
         const lastVerdict = lines.findLast(line => / ROLLING-HEAD status=(?:GREEN|RED) /u.test(line));
         const lastJudged = lastVerdict?.match(/ head=([a-f0-9]+)/u)?.[1];
         const verified = git(['for-each-ref', '--format=%(objectname)', VERIFIED_ROLLING_REF]).trim();
+        const firstAttempt = lines.find(line => line.includes(' ROLLING-HEAD-START '));
+        const monitoringSince = Date.parse(firstAttempt?.split(' ')[0]) || now();
+        const batchDeadline = (lastVerdict ? Date.parse(lastVerdict.split(' ')[0]) : monitoringSince) + ROLLING_HEAD_STALE_MS;
+        const batchStaleKey = `ROLLING-HEAD-STALE lastJudged=${lastJudged ?? '-'}`;
+        let batchPending = lastJudged !== revision && !lines.some(line => line.includes(` ${batchStaleKey} `));
+        const { completed, alerted } = rollingPackageProgress({ repo, state, git, lines, lastVerdict, lastJudged });
+        const inventory = rollingCompilerWorkspaces(repo, revision);
+        const reportStalePackages = () => {
+          const groups = new Map();
+          let next;
+          for (const dir of inventory) {
+            const last = completed.get(dir);
+            const key = last?.head ?? '-';
+            if (alerted.get(dir) === key) continue;
+            const deadline = (last?.at ?? monitoringSince) + ROLLING_PACKAGE_STALE_MS;
+            if (deadline > now()) {
+              next = Math.min(next ?? deadline, deadline);
+              continue;
+            }
+            if (!groups.has(key)) groups.set(key, []);
+            groups.get(key).push(dir);
+          }
+          if (groups.size && announce('HOLD', 'Rolling has gone 3 hours without a completed package typecheck',
+            [`Newest HEAD: ${head()}.`, ...[...groups].map(([key, dirs]) =>
+              `- Last completed revision ${key === '-' ? 'unknown' : key}: ${dirs.join(', ')}.`)].join('\n'))) {
+            for (const [key, dirs] of groups) {
+              for (const dir of dirs) alerted.set(dir, key);
+              append(`ROLLING-PACKAGE-STALE head=${key} packages=${dirs.join(',')}`);
+            }
+          }
+          return next;
+        };
+        let freshnessTimer;
+        const refreshFreshness = () => {
+          clearTimeout(freshnessTimer);
+          let next = reportStalePackages();
+          if (batchPending) {
+            if (batchDeadline > now()) {
+              next = Math.min(next ?? batchDeadline, batchDeadline);
+            } else if (announce('HOLD', 'Rolling HEAD has gone 30 minutes without a verdict',
+              `Newest HEAD: ${head()}. Last complete verdict: ${lastJudged ?? 'none'}.`)) {
+              append(`${batchStaleKey} head=${head()}`);
+              batchPending = false;
+            }
+          }
+          if (next !== undefined) {
+            freshnessTimer = setTimeout(() => {
+              try {
+                refreshFreshness();
+              } catch (error) {
+                log(`[rolling-head-typecheck] freshness update failed: ${error.message}`);
+              }
+            }, Math.max(0, next - now()));
+          }
+        };
+        const onAccepted = (scope, accepted) => {
+          const fresh = accepted.filter(({ dir }) => completed.get(dir)?.head !== revision);
+          if (!fresh.length) return;
+          for (const { dir } of fresh) completed.set(dir, { head: revision, at: now() });
+          append(`ROLLING-PACKAGE-COMPLETE head=${revision} packages=${fresh.map(({ dir }) => dir).join(',')}`);
+          if (isAppScope(scope)) {
+            const [{ diagnostics }] = fresh;
+            const status = diagnostics.length ? 'RED' : 'CLEAN';
+            announce('CLAIM', `Rolling ${scope} ${status} at ${revision.slice(0, 11)}`,
+              [`Exact revision: ${revision}. ${diagnostics.length} compiler diagnostic(s).`,
+                ...diagnostics.slice(0, 5).map(row => `- ${formatRollingDiagnostic(row)}`)].join('\n'));
+          }
+          refreshFreshness();
+        };
         if (lastJudged === attempted) {
           if (!follow) {
+            reportStalePackages();
             log(`[rolling-head-typecheck] up to date at ${attempted}`);
             return lastVerdict.includes(' status=RED ') ? 10 : 0;
           }
-          await waitForNextHead(attempted);
+          try {
+            refreshFreshness();
+            await waitForNextHead(attempted);
+          } finally {
+            clearTimeout(freshnessTimer);
+          }
           continue;
         }
         if (verified && spawnSync('git', ['merge-base', '--is-ancestor', verified, attempted], { cwd: repo, env: gitEnv() }).status !== 0) {
@@ -3862,26 +3995,9 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
         const checkpoint = lastJudged || verified || legacyRollingBoundary(git, lines, attempted);
         const base = checkpoint && checkpoint !== attempted ? rollingBase(repo, checkpoint, attempted) : parent || EMPTY_TREE;
         const batch = `base=${base} head=${attempted}`;
-        const firstAttempt = lines.find(line => line.includes(' ROLLING-HEAD-START '));
         if (!firstAttempt) append(`ROLLING-HEAD-START ${batch}`);
-        const lastProgress = Date.parse((lastVerdict ?? firstAttempt)?.split(' ')[0]) || now();
-        const staleKey = `ROLLING-HEAD-STALE lastJudged=${lastJudged ?? '-'}`;
-        const reportStale = () => {
-          if (readLedger().some(line => line.includes(` ${staleKey} `))) return;
-          const revision = head();
-          if (announce('HOLD', 'Rolling HEAD has gone 30 minutes without a verdict',
-            `Newest HEAD: ${revision}. Last complete verdict: ${lastJudged ?? 'none'}.`)) {
-            append(`${staleKey} head=${revision}`);
-          }
-        };
-        let timer;
-        const remaining = lastProgress + ROLLING_HEAD_STALE_MS - now();
-        if (remaining <= 0) reportStale();
-        else timer = setTimeout(() => {
-          try { reportStale(); }
-          catch (error) { log(`[rolling-head-typecheck] could not record stale verdict: ${error.message}`); }
-        }, remaining);
         try {
+          refreshFreshness();
           log(`[rolling-head-typecheck] batch starting ${batch}`);
           // Bootstrap from the existing checkpoint and pin that comparison across
           // red batches until the first verified cut can be published.
@@ -3889,7 +4005,7 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
             ?.match(/ diagnosticBase=([a-f0-9]+)/u)?.[1] ?? base;
           const diagnosticBase = verified || bootstrapBase;
           const verdicts = await judgeRollingBatch({ repo, state, env, revision: attempted, verified,
-            baseline: diagnosticBase, log, remoteForScope });
+            baseline: diagnosticBase, log, remoteForScope, onAccepted });
           const mismatches = [...new Set(verdicts.flatMap(result => [...result.mismatches ?? []]))];
           if (mismatches.length) {
             log(`[rolling-head-typecheck] withheld verdict for ${attempted}: files absent from its tree: ${mismatches.join(', ')}`);
@@ -3926,10 +4042,13 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
           }
           if (head() !== attempted) continue;
           if (!follow) return verdict === 'GREEN' ? 0 : verdict === 'RED' ? 10 : TYPECHECK_INCOMPLETE_EXIT;
-          if (verdict !== 'INCOMPLETE') clearTimeout(timer);
+          if (verdict !== 'INCOMPLETE') {
+            batchPending = false;
+            refreshFreshness();
+          }
           await waitForNextHead(attempted);
         } finally {
-          clearTimeout(timer);
+          clearTimeout(freshnessTimer);
         }
       }
     });
