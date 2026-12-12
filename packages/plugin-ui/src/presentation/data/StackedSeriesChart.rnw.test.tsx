@@ -524,7 +524,9 @@ describe('neutral series dataset', () => {
         expect(find(adapter.container, 'adapter').getAttribute('aria-label')).toBe(find(native.container, 'native').getAttribute('aria-label'));
         act(() => find(adapter.container, 'adapter-values-toggle').click());
         act(() => find(native.container, 'native-values-toggle').click());
-        expect(find(adapter.container, 'adapter-values-row-0').getAttribute('aria-label')).toBe(find(native.container, 'native-values-row-0').getAttribute('aria-label'));
+        const values = (container: HTMLElement, id: string) => [...container.querySelectorAll(`[data-testid^="${id}-values-row-"]`)]
+          .map(row => row.getAttribute('aria-label'));
+        expect(values(adapter.container, 'adapter')).toEqual(values(native.container, 'native'));
       } finally { native.unmount(); adapter.unmount(); }
     }
   });

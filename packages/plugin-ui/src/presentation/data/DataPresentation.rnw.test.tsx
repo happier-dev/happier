@@ -406,20 +406,30 @@ describe('public data nodes through React Native Web', () => {
     }
   });
 
-  it('keeps exact values and bucket selection on the N=1 public chart', () => {
+  it('keeps exact values and the selected category when an earlier point is filtered', async () => {
     const context = createSurfaceContext();
     const points = [{ x: 'Mon', y: 214 }, { x: 'Tue', y: 236 }, { x: 'Wed', y: 183 }];
-    const mount = mountThroughReactNativeWeb(
-      <HappierDataChart testID="signups" theme={context.theme} label="Signups per day" style="bar" points={points} />,
+    const render = (visible: typeof points) => (
+      <HappierDataChart testID="signups" theme={context.theme} label="Signups per day" style="bar" points={visible} />
     );
+    const mount = mountThroughReactNativeWeb(render(points));
     try {
       const chart = query(mount.container, 'signups')!;
-      expect(query(mount.container, 'signups-bucket-1')!.getAttribute('role')).toBe('button');
       expect(chart.getAttribute('aria-label')).toContain('Tue: Signups per day 236');
-      act(() => query(mount.container, 'signups-bucket-1')!.click());
+      const tuesday = [...chart.querySelectorAll<HTMLElement>('[role="button"]')]
+        .find(node => node.getAttribute('aria-label')?.includes('Tue: Signups per day 236'));
+      expect(tuesday).toBeDefined();
+      act(() => tuesday!.click());
+      expect(query(mount.container, 'signups-readout')!.textContent).toContain('236');
+      await mount.render(render(points.slice(1)));
       expect(query(mount.container, 'signups-readout')!.textContent).toContain('236');
       act(() => query(mount.container, 'signups-values-toggle')!.click());
-      expect(query(mount.container, 'signups-values-row-2')!.getAttribute('aria-label')).toContain('Signups per day: 183');
+      const exactLabels = [...mount.container.querySelectorAll('[data-testid^="signups-values-row-"]')]
+        .map(row => row.getAttribute('aria-label'));
+      expect(exactLabels).toEqual([
+        expect.stringContaining('Signups per day: 236'),
+        expect.stringContaining('Signups per day: 183'),
+      ]);
     } finally {
       mount.unmount();
     }
@@ -428,12 +438,13 @@ describe('public data nodes through React Native Web', () => {
   it('draws one series in one ink: the public chart has no "latest" bucket to single out', () => {
     const context = createSurfaceContext();
     const mount = mountThroughReactNativeWeb(
-      <HappierDataChart testID="orders" theme={context.theme} label="Orders" style="bar" points={[{ x: 'Mon', y: 17 }, { x: 'Tue', y: 23 }]} />,
+      <HappierDataChart testID="orders" theme={context.theme} label="Orders" style="bar" points={[{ x: 'Mon', y: 17 }, { x: 'Mon', y: 23 }]} />,
     );
     try {
       const bars = [...mount.container.querySelectorAll<HTMLElement>('[data-testid^="orders-bar-"]')];
       expect(bars).toHaveLength(2);
       expect(new Set(bars.map(bar => `${bar.style.backgroundColor}|${bar.style.opacity}`)).size).toBe(1);
+      expect(query(mount.container, 'orders')!.getAttribute('aria-label')).toContain('Mon: Orders 17; Mon: Orders 23');
     } finally {
       mount.unmount();
     }

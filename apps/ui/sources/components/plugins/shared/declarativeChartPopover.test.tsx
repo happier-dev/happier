@@ -3,8 +3,11 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it } from 'vitest';
 
 import { pressTestInstance, renderScreen } from '@/dev/testkit';
+import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { ScrubLens } from '@/components/settings/usage/UsageScrubLens';
+import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { lightTheme } from '@/theme';
 
 import {
@@ -31,8 +34,11 @@ type LensGesture = Readonly<{
   __handlers: Record<string, (event: { x: number }) => void>;
 }>;
 
-async function renderMeasuredChart(node: unknown) {
-  const screen = await renderScreen(
+async function renderMeasuredChart(
+  node: unknown,
+  render: (children: React.ReactNode) => ReturnType<typeof renderScreen> = renderScreen,
+) {
+  const screen = await render(
     <>{renderDeclarativeNode(node, context)}</>,
   );
   // The chart measures its own width before it lays out its plot; give it a phone card's width.
@@ -102,7 +108,7 @@ describe('agent-made declarative charts', () => {
     ).toHaveLength(0);
     act(() =>
       pressTestInstance(
-        screen.findByTestId('plugin-declarative-chart-bucket-1'),
+        screen.findByTestId('plugin-declarative-chart-bucket-"Wed"'),
         'bucket',
       ),
     );
@@ -112,37 +118,49 @@ describe('agent-made declarative charts', () => {
   });
 
   it('follows the pointer with one row per series in each series’ own colour and a known total', async () => {
-    const screen = await renderMeasuredChart({
-      kind: 'chart',
-      path: 'root',
-      label: 'Builds',
-      style: 'bar',
-      rows: [],
-      series: { path: ['branch'], type: 'string' },
-      data: {
-        kind: 'value',
-        value: [
-          { day: 'Mon', branch: 'main', n: 4 },
-          { day: 'Mon', branch: 'dev', n: 9 },
-          { day: 'Tue', branch: 'main', n: 2 },
-          { day: 'Tue', branch: 'dev', n: 5 },
-        ],
-      },
-      x: { path: ['day'], type: 'string' },
-      value: { path: ['n'], type: 'number' },
-    });
-    const detector = screen.findByType('GestureDetector' as never);
-    const [hover] = (
-      detector.props.gesture as { gestures: readonly [LensGesture] }
-    ).gestures;
-    act(() => hover.__handlers.onBegin!({ x: 10 }));
-    const { texts, swatches } = lensRows(screen);
-    expect(texts).toEqual(['Mon', '13', 'main', '4', 'dev', '9']);
-    expect(swatches).toHaveLength(2);
-    expect(new Set(swatches).size).toBe(2);
-    act(() => hover.__handlers.onFinalize!({ x: 10 }));
-    expect(
-      screen.findAllHostsByTestId('plugin-declarative-chart-lens-lens'),
-    ).toHaveLength(0);
+    const storage = installLocalStorageMock();
+    const homes = await serveActionHomes({ homes: [{ key: 'chart', serverUrl: 'https://declarative-chart.test', accountId: 'chart-reader' }],
+      route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
+    try {
+      const home = homes.homes.chart!;
+      publishAppliedActiveServerSnapshot({ serverId: home.id, serverUrl: home.serverUrl, generation: 0 });
+      const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+      const screen = await renderMeasuredChart({
+        kind: 'chart',
+        path: 'root',
+        label: 'Builds',
+        style: 'bar',
+        rows: [],
+        series: { path: ['branch'], type: 'string' },
+        data: {
+          kind: 'value',
+          value: [
+            { day: 'Mon', branch: 'main', n: 4 },
+            { day: 'Mon', branch: 'dev', n: 9 },
+            { day: 'Tue', branch: 'main', n: 2 },
+            { day: 'Tue', branch: 'dev', n: 5 },
+          ],
+        },
+        x: { path: ['day'], type: 'string' },
+        value: { path: ['n'], type: 'number' },
+      }, renderMountedCurrentUiContext);
+      const detector = screen.findByType('GestureDetector' as never);
+      const [hover] = (
+        detector.props.gesture as { gestures: readonly [LensGesture] }
+      ).gestures;
+      await act(async () => { hover.__handlers.onBegin!({ x: 10 }); });
+      const { texts, swatches } = lensRows(screen);
+      expect(texts).toEqual(['Mon', '13', 'main', '4', 'dev', '9']);
+      expect(swatches).toHaveLength(2);
+      expect(new Set(swatches).size).toBe(2);
+      await act(async () => { hover.__handlers.onFinalize!({ x: 10 }); });
+      expect(
+        screen.findAllHostsByTestId('plugin-declarative-chart-lens-lens'),
+      ).toHaveLength(0);
+      await screen.unmount();
+    } finally {
+      await homes.dispose();
+      storage.restore();
+    }
   });
 });

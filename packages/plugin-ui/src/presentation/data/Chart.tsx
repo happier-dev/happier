@@ -1,5 +1,5 @@
 import type { HappierUiTheme } from '../../environment/types.js';
-import type { HappierDataPoint } from './dataModel.js';
+import { createHappierSeriesCategoryPoint, type HappierDataPoint } from './dataModel.js';
 import { StackedSeriesChart, type StackedSeriesChartProps } from './StackedSeriesChart.js';
 
 export type HappierDataChartProps = Readonly<{
@@ -21,7 +21,13 @@ export type HappierDataChartProps = Readonly<{
  * The caller marks incomplete points using the source's coverage.
  */
 export function HappierDataChart(props: HappierDataChartProps) {
-  const points = props.points.map((point, index) => ({ ...point, id: String(index) }));
+  const occurrences = new Map<string, number>();
+  const points = props.points.map(point => {
+    const category = createHappierSeriesCategoryPoint(point.x, point.y);
+    const occurrence = occurrences.get(category.id) ?? 0;
+    occurrences.set(category.id, occurrence + 1);
+    return { ...point, id: occurrence === 0 ? category.id : `${category.id}:${occurrence}` };
+  });
   const { partialLabel } = props;
   const partialIds = partialLabel === undefined ? [] : points.filter(point => point.partial).map(point => point.id);
   return <StackedSeriesChart theme={props.theme} label={props.label} variant={props.style} size="full" barEmphasis="none"
