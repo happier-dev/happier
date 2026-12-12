@@ -1,8 +1,10 @@
+import type { HealthResultProjectionPage } from '@happier-dev/plugins-machine-services/health-results';
 import type { DeploymentDomainHeaderV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import type { DeploymentHealthCurrentResultV1, ProjectReadinessFactOutcomeV1 } from '@happier-dev/protocol';
 import type { SavedHealthCheckSourceRead } from './readSavedHealthCheckSource';
 import { PROJECT_READINESS_HEALTH_CHECKS_OBSERVED_REASON_V1 } from '@happier-dev/protocol/projects/readinessV1';
 import type { HealthCheckResultV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { isWorkflowTriggerHealthSourceMemberV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 type ReadinessSource = Exclude<SavedHealthCheckSourceRead, { kind: 'available' }>
   | Pick<Extract<SavedHealthCheckSourceRead, { kind: 'available' }>, 'kind' | 'revision' | 'enabled' | 'source'>;
@@ -18,6 +20,21 @@ export type HealthCheckReadinessInput = Readonly<{
 
 export type SavedHealthCheckObservation = Readonly<{ kind: 'unavailable'; reason: string }>
   | Readonly<{ kind: 'available'; checks: readonly Readonly<{ checkId: string; status: HealthCheckResultV1['status'] }>[] }>;
+
+export function readSavedEnvironmentHealthCheckObservation(
+  source: Extract<SavedHealthCheckSourceRead, { kind: 'available' }>,
+  retained: HealthResultProjectionPage['items'][number] | undefined,
+): SavedHealthCheckObservation {
+  const subject = source.source.subject;
+  const pinned = retained?.source;
+  // The parsed checkpoint uses null-prototype records. Match the exact subject by its fields.
+  const matches = retained && (!pinned || (pinned.sourceInstanceId === source.sourceInstanceId
+    && pinned.subject.kind === 'environment' && subject.kind === 'environment'
+    && pinned.subject.environmentId === subject.environmentId))
+    && retained.projection.members.some(member => isWorkflowTriggerHealthSourceMemberV1(source, member));
+  return matches ? { kind: 'available', checks: retained.projection.checks.map(({ checkId, result }) => ({ checkId, status: result.status })) }
+    : { kind: 'unavailable', reason: 'health_check_observation_unavailable' };
+}
 
 /** The saved-check owner projects configured coverage; Project integrations only compose its outcome. */
 export function readHealthCheckReadiness(input: HealthCheckReadinessInput): ProjectReadinessFactOutcomeV1 {

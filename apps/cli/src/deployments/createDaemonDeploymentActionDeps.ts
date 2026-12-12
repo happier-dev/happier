@@ -37,9 +37,8 @@ import { createProjectReadinessActionForHost, projectReadinessEnvironmentFactFor
 import { readScmHostingProjectReadinessForHost } from '@/scm/hostingProviders/projectReadinessForHost';
 import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
 import { readSavedHealthCheckSourcesForHost } from './healthChecks/readSavedHealthCheckSource';
-import { readHealthCheckReadiness, resolveHealthAlertReadiness, type SavedHealthCheckObservation } from './healthChecks/readiness';
+import { readHealthCheckReadiness, readSavedEnvironmentHealthCheckObservation, resolveHealthAlertReadiness } from './healthChecks/readiness';
 import { HEALTH_RESULTS_ACTION_REF, healthResultCheckpointKey, healthResultProjectionPageSchema } from '@happier-dev/plugins-machine-services/health-results';
-import { isWorkflowTriggerHealthSourceMemberV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { CurrentDomainEdgeObservation } from './healthChecks/currentDomainEdgeObservation';
 import { readDeploymentHealthCurrentPlacementFailure } from './healthChecks/currentHealthPlacement';
 import { createCliNotificationCatalogForHost } from '@/session/actions/cliActionDeps/notifications';
@@ -2001,11 +2000,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                                         const observed = await (observations ??= readObservations());
                                         if (observed.kind === 'unavailable') return readHealthCheckReadiness({ ...coverage, observation: observed });
                                         const retained = observed.rows.get(healthResultCheckpointKey(sourceInstanceId));
-                                        const matches = retained && (!retained.source || isDeepStrictEqual(retained.source, { sourceInstanceId, subject }))
-                                            && retained.projection.members.some(member => isWorkflowTriggerHealthSourceMemberV1(source, member));
-                                        const observation: SavedHealthCheckObservation = matches
-                                            ? { kind: 'available', checks: retained.projection.checks.map(({ checkId, result }) => ({ checkId, status: result.status })) }
-                                            : { kind: 'unavailable', reason: 'health_check_observation_unavailable' };
+                                        const observation = readSavedEnvironmentHealthCheckObservation(source, retained);
                                         return readHealthCheckReadiness({ ...coverage, observation });
                                     } catch (error) {
                                         if (currentContext.signal?.aborted) throw error;

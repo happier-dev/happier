@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { HealthCheckSourceConfigV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { DeploymentHealthCurrentSuccessV1Schema } from '@happier-dev/protocol/deployments/deploymentReadsV1';
-import { readHealthCheckReadiness } from './readiness';
+import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
+import { workflowTriggerHealthSourceRevisionV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { healthResultCheckpointKey, healthResultProjectionPageSchema } from '@happier-dev/plugins-machine-services/health-results';
+import { readHealthCheckReadiness, readSavedEnvironmentHealthCheckObservation } from './readiness';
 
 const source = { kind: 'available' as const, revision: 'source-revision', enabled: true,
   source: HealthCheckSourceConfigV1Schema.parse({ v: 1, subject: { kind: 'environment', environmentId: 'environment' }, checks: [
@@ -28,6 +31,33 @@ describe('saved-check readiness owner', () => {
       .toMatchObject({ status: 'unavailable', reason: 'health_check_observation_unavailable' });
     expect(readHealthCheckReadiness({ ...input, observation: { kind: 'available', checks: [] } }))
       .toMatchObject({ status: 'unavailable', reason: 'health_check_observation_unavailable' });
+  });
+  it('uses the parsed checkpoint of the exact saved subject and current trigger revision', () => {
+    const subject = source.source.subject;
+    const sourceInstanceId = createHealthCheckSourceInstanceIdV1(subject);
+    const member = { automationId: 'automation', triggerId: 'trigger', triggerRevision: 2, sourceSelectorId: 'selector' };
+    const saved = { ...source, sourceInstanceId, automationId: member.automationId, triggerId: member.triggerId,
+      revision: workflowTriggerHealthSourceRevisionV1(member.automationId, member.triggerId, member.triggerRevision),
+      observer: { machineId: 'observer', machineInstallationId: 'installation',
+        pluginId: 'happier.machine.services', materializationId: 'runtime' } };
+    const read = ({ selectedSubject = subject, triggerRevision = member.triggerRevision, status = 'up' }: {
+      selectedSubject?: typeof subject; triggerRevision?: number; status?: 'up' | 'down';
+    } = {}) => {
+      const { items: [checkpoint] } = healthResultProjectionPageSchema.parse({ items: [{
+        key: healthResultCheckpointKey(sourceInstanceId), source: { sourceInstanceId, subject: selectedSubject },
+        projection: { v: 1, members: [{ ...member, triggerRevision }], checks: [{ checkId: 'http', result: {
+          status, observedAt: 123, evidence: { v: 1, items: [{ source: { kind: 'alert', label: 'HTTP' },
+            author: { kind: 'process' }, text: 'Retained observation' }] },
+        } }] },
+      }] });
+      return readHealthCheckReadiness({ source: saved, observerMachineId: 'observer', observerOnline: true, domains: [],
+        observation: readSavedEnvironmentHealthCheckObservation(saved, checkpoint) });
+    };
+    expect(read()).toMatchObject({ status: 'ready', reason: 'health_checks_observed' });
+    expect(read({ status: 'down' })).toMatchObject({ status: 'actionNeeded', reason: 'health_check_failed' });
+    expect(read({ selectedSubject: { kind: 'environment', environmentId: 'other' } }))
+      .toMatchObject({ status: 'unavailable', reason: 'health_check_observation_unavailable' });
+    expect(read({ triggerRevision: 1 })).toMatchObject({ status: 'unavailable', reason: 'health_check_observation_unavailable' });
   });
   it('preserves unavailable saved-source admission', () => {
     expect(readHealthCheckReadiness({ source: { kind: 'unavailable', code: 'source_unavailable' },
