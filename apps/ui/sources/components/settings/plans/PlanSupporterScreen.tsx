@@ -7,12 +7,13 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
-import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1, BILLING_REFRESH_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
+import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { SUPPORTER_GITHUB_LINK_ACTION_ID_V1, SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
 import { accountPlanOnHome, buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, monthlyPrice, planCheckoutActionFailure, shownHostedAmount } from '@/components/plans/planSurfaceCopy';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
+import { checkCheckoutReceipt } from '@/components/plans/offer/checkCheckoutReceipt';
 import { showSupporterThanks } from '@/components/plans/offer/SupporterThanks';
 import { PlanLadder, planLadderFootnote } from '@/components/plans/offer/PlanLadder';
 import { showPlanUpgradeSheet } from '@/components/plans/offer/PlanUpgradeSheet';
@@ -227,28 +228,19 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         setChecking(true);
         setInlineError(null);
         try {
-            const scope = pendingCheckout?.scope.scope;
-            const checkoutId = pendingCheckout?.checkoutId;
-            const result = await actions.execute(BILLING_REFRESH_ACTION_ID_V1, checkoutId ? { checkoutId } : {}, {
-                surface: 'ui', serverId: scope?.serverId, expectedAccountId: scope?.accountId,
-            });
-            if (pendingCheckout && (currentCheckout.current !== pendingCheckout || !pendingCheckout.scope.isCurrent())) return null;
-            if (!result.ok) {
-                setInlineError(t('planSurface.checkFailed'));
-                return t('planSurface.checkFailed');
+            const result = await checkCheckoutReceipt(actions, pendingCheckout, () => currentCheckout.current === pendingCheckout);
+            if (result.status === 'failed') {
+                setInlineError(result.message);
+                return result.message;
             }
-            const receipt = result.result.checkoutReceipt;
-            if (pendingCheckout && receipt?.status === 'settled') {
+            if (pendingCheckout && result.status === 'settled') {
                 clearPendingCheckout();
                 showSupporterThanks({ editionLabel: pendingCheckout.editionLabel, profileName: firstName ?? null });
-            } else if (receipt?.status === 'refused') {
+            } else if (result.status === 'refused') {
                 clearPendingCheckout();
-                setInlineError(formatPlanCheckoutActionError(receipt.reason));
+                setInlineError(result.message);
             }
             return null;
-        } catch {
-            setInlineError(t('planSurface.checkFailed'));
-            return t('planSurface.checkFailed');
         } finally {
             setChecking(false);
         }

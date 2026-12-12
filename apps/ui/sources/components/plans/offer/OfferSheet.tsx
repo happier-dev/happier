@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { SupporterOfferV1 } from '@happier-dev/protocol';
-import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_REFRESH_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
+import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 import { SUPPORTER_GITHUB_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -35,6 +35,7 @@ import { SUPPORTER_SHEET_PASS_WIDTH, useSupporterSheetRail } from './supporterSh
 import { AmountPicker, resolveAmountMinor, type AmountChoice } from './AmountPicker';
 import { PurchaseLegalFinePrint } from './PurchaseLegalFinePrint';
 import { supporterCodeApplyError } from './supporterCodeApplyCopy';
+import { checkCheckoutReceipt } from './checkCheckoutReceipt';
 
 type Interval = 'monthly' | 'once';
 
@@ -179,26 +180,18 @@ export function OfferSheet(props: OfferSheetProps) {
         setBusy(true);
         setError(null);
         try {
-            const result = await actions.execute(BILLING_REFRESH_ACTION_ID_V1, checkout?.checkoutId ? { checkoutId: checkout.checkoutId } : {}, {
-                surface: 'ui', serverId: checkout?.scope.scope.serverId, expectedAccountId: checkout?.scope.scope.accountId,
-            });
-            if (checkout && (checkout !== pendingCheckout.current || !checkout.scope.isCurrent())) return;
-            if (!result.ok) {
-                setError(t('planSurface.checkFailed'));
-                return;
-            }
-            const receipt = result.result.checkoutReceipt;
-            if (checkout && receipt?.status === 'settled') {
+            const result = await checkCheckoutReceipt(actions, checkout, () => checkout === pendingCheckout.current);
+            if (checkout && result.status === 'settled') {
                 pendingCheckout.current = null;
                 if (checkout.joinedAtStart) setStep('choose');
                 else setConfirmedFirstSupport(true);
-            } else if (receipt?.status === 'refused') {
+            } else if (result.status === 'refused') {
                 pendingCheckout.current = null;
                 setStep('choose');
-                setError(formatPlanCheckoutActionError(receipt.reason));
+                setError(result.message);
+            } else if (result.status === 'failed') {
+                setError(result.message);
             }
-        } catch {
-            setError(t('planSurface.checkFailed'));
         } finally {
             setBusy(false);
         }

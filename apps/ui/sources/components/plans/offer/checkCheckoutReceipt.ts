@@ -1,0 +1,35 @@
+import { BILLING_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
+
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { t } from '@/text';
+
+import { formatPlanCheckoutActionError } from '../planSurfaceCopy';
+
+type PendingCheckout = Readonly<{ checkoutId?: string; scope: ServerAccountScopeLifetime }>;
+type CheckoutCheck =
+    | { status: 'pending' | 'settled' | 'stale' }
+    | { status: 'refused' | 'failed'; message: string };
+
+export async function checkCheckoutReceipt(
+    actions: ReturnType<typeof createDefaultActionExecutor>,
+    checkout: PendingCheckout | null,
+    stillPending: () => boolean,
+): Promise<CheckoutCheck> {
+    try {
+        const scope = checkout?.scope.scope;
+        const checkoutId = checkout?.checkoutId;
+        const result = await actions.execute(BILLING_REFRESH_ACTION_ID_V1, checkoutId ? { checkoutId } : {}, {
+            surface: 'ui', serverId: scope?.serverId, expectedAccountId: scope?.accountId,
+        });
+        if (checkout && (!stillPending() || !checkout.scope.isCurrent())) return { status: 'stale' };
+        if (result.ok) {
+            const receipt = result.result.checkoutReceipt;
+            if (receipt?.status === 'refused') return { status: 'refused', message: formatPlanCheckoutActionError(receipt.reason) };
+            return { status: checkout && receipt?.status === 'settled' ? 'settled' : 'pending' };
+        }
+    } catch {
+        // A transport failure leaves the checkout available to check again.
+    }
+    return { status: 'failed', message: t('planSurface.checkFailed') };
+}
