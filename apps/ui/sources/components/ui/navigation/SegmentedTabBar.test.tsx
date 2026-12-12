@@ -2065,4 +2065,32 @@ describe('SegmentedTabBar press feedback (P03-TAB-SWITCH)', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  // The chosen icon steps up with the chosen label (Git "Show as": the chosen glyph read fainter than the other one).
+  // Icon-only, label-only and icon-plus-label bars each keep their own shape.
+  it.each([
+    ['icon-only', false],
+    ['icon plus label', true],
+  ] as const)('draws the chosen icon in the chosen label ink in an %s bar', async (_name, withLabel) => {
+    const { SegmentedTabBar } = await import('./SegmentedTabBar');
+    const { Icon } = await import('@/components/ui/icons/Icon');
+    const quiet = lightTheme.colors.text.secondary;
+    const tabs = TABS.map((tab) => ({ ...tab, icon: <Icon key={tab.id} name="list" size={14} color={quiet} /> }));
+    const screen = await renderScreen(
+      <SegmentedTabBar tabs={tabs} activeTabId="beta" onSelectTab={() => undefined} testIDPrefix="seg"
+        {...(withLabel ? { iconPlacement: 'leading' as const } : {})} />,
+    );
+    const inkOf = (id: string) => screen.findByTestId(`seg:${id}`)?.findByType(Icon as never).props.color;
+    expect({ chosen: inkOf('beta'), other: inkOf('alpha') })
+      .toEqual({ chosen: lightTheme.colors.text.primary, other: quiet });
+  });
+
+  it('keeps a deliberately toned chosen icon in its own tone', async () => {
+    const { SegmentedTabBar } = await import('./SegmentedTabBar');
+    const { Icon } = await import('@/components/ui/icons/Icon');
+    const tone = lightTheme.colors.state.danger.foreground;
+    const tabs = TABS.map((tab) => ({ ...tab, icon: <Icon key={tab.id} name="list" size={14} color={tone} /> }));
+    const screen = await renderScreen(<SegmentedTabBar tabs={tabs} activeTabId="beta" onSelectTab={() => undefined} testIDPrefix="seg" />);
+    expect(screen.findByTestId('seg:beta')?.findByType(Icon as never).props.color).toBe(tone);
+  });
 });

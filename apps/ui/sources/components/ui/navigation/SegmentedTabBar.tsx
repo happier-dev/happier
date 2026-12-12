@@ -3,6 +3,7 @@ import * as React from 'react';
 import { themeSurfaceDataSet, type SurfaceAddress } from '@happier-dev/plugin-ui';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import { tabBarLabelPaint } from './tabBarPaint';
+import type { Theme } from '@/theme';
 import { I18nManager, Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from 'react-native';
 import type { PressableProps, StyleProp, TextStyle, ViewStyle } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
@@ -1069,7 +1070,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                                     <View style={styles.summaryCaption}>
                                         <View style={styles.tabCaption}>
                                             {tab.icon ? <View {...{ dataSet: themeSurfaceDataSet('tab-bar', 'icon', surfaceState) }}
-                                                style={styles.summaryIcon}>{tab.icon}</View> : null}
+                                                style={styles.summaryIcon}>{chosenTabIcon(tab.icon, active, theme)}</View> : null}
                                             <Text variant="meta" numberOfLines={1}
                                                 style={[styles.summaryName, active ? styles.summaryNameActive : null]}>{tab.label}</Text>
                                         </View>
@@ -1086,13 +1087,13 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                                     </View>
                                 ) : iconOnly ? (
                                     <View {...{ dataSet: themeSurfaceDataSet('tab-bar', 'icon', surfaceState) }}
-                                        style={[styles.tabIcon, iconGlyphStyles?.icon ?? null, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tab-bar', part: 'icon', state: surfaceState } : undefined)]}>{tab.icon}</View>
+                                        style={[styles.tabIcon, iconGlyphStyles?.icon ?? null, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tab-bar', part: 'icon', state: surfaceState } : undefined)]}>{chosenTabIcon(tab.icon, active, theme)}</View>
                                 ) : (
                                     <View style={styles.tabCaption}>
                                     {/* A mark that identifies one option (a dashboard's owner) leads its label. */}
                                     {/* In a bar that fits itself, glyphs drop first when the names don't fit with them. */}
                                     {tab.icon && (!overflow || fit.icons) ? <View {...{ dataSet: themeSurfaceDataSet('tab-bar', 'icon', surfaceState) }}
-                                        style={[styles.tabIcon, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tab-bar', part: 'icon', state: surfaceState } : undefined)]}>{tab.icon}</View> : null}
+                                        style={[styles.tabIcon, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tab-bar', part: 'icon', state: surfaceState } : undefined)]}>{chosenTabIcon(tab.icon, active, theme)}</View> : null}
                                     <Text
                                         {...{ dataSet: themeSurfaceDataSet('tab-bar', 'label', surfaceState) }}
                                         // Value choices keep their full names visible when the row
@@ -1308,6 +1309,17 @@ function TabCount(props: Readonly<{ tab: Pick<SegmentedTab, 'count' | 'countTone
         : <Text style={[styles.tabCount, props.onInk ? styles.pillCountActive : null]}>{` ${props.tab.count}`}</Text>;
 }
 
+/**
+ * A chosen segment's glyph takes the ink of its chosen label, so the pair steps up together. A glyph the caller
+ * drew in the quiet ink (the default) follows; one in a deliberate tone (a danger mark, an identity mark) keeps it.
+ */
+function chosenTabIcon(icon: React.ReactNode, active: boolean, theme: Theme): React.ReactNode {
+    if (!active || !React.isValidElement<{ color?: string }>(icon) || icon.type !== Icon) return icon;
+    const quiet = tabBarLabelPaint(theme, false).color;
+    const given = icon.props.color;
+    return given === undefined || given === quiet ? React.cloneElement(icon, { color: tabBarLabelPaint(theme, true).color }) : icon;
+}
+
 function PlainTabCaption(props: Readonly<{
     tab: Pick<SegmentedTab, 'label' | 'icon' | 'count' | 'id' | 'countTone'> & Partial<Pick<SegmentedTab, 'badge' | 'shortcut'>>;
     icon: boolean;
@@ -1337,7 +1349,7 @@ function PlainTabCaption(props: Readonly<{
         <View style={[styles.tabCaption, styles.plainCaption]}>
             {props.icon && props.tab.icon ? <View
                 {...{ dataSet: themeSurfaceDataSet('tab-bar', 'icon', surfaceState) }}
-                style={[styles.tabIcon, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tab-bar', part: 'icon', state: surfaceState } : undefined)]}>{props.tab.icon}</View> : null}
+                style={[styles.tabIcon, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tab-bar', part: 'icon', state: surfaceState } : undefined)]}>{chosenTabIcon(props.tab.icon, props.active, theme)}</View> : null}
             {/* More's glyph carries the tab dot (`TabBadge`) in the worst tone behind it: rose for a failure, else amber. */}
             {props.more ? (
                 <View>
