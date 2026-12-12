@@ -1069,6 +1069,22 @@ Open it to see why it is waiting. To end the wait, choose **Stop** in the Run
 list or **Cancel** in the occurrence details. If the Run is waiting for capacity,
 its status reads **Waits for a free start slot on** followed by the Machine name.
 
+### Debug a failed Run in the editor (development source)
+
+When a step of a saved Workflow fails, open it in a Run you can read and
+choose **Debug in editor**. This works for private and Team Runs. The editor
+opens Step I/O for that step and shows the Run on the canvas. For a repeated
+step, choose the loop item you want to inspect. Output, its pin, **Test step**, and
+**Re-run from here** use the selected item when you are debugging that step.
+
+Fix the step and choose **Re-run from here**. The new Run uses your current
+draft, including unsaved edits, or the newer saved revision of the same
+Workflow. It starts at the selected occurrence with the source Run's inputs
+and workspace. Reused prerequisites carry their original results forward.
+The selected step and subsequent work can have real effects. The editor
+shows access or revision refusals. A change to a prerequisite can stop the
+new Run. The source Run stays in history.
+
 From a terminal:
 
 ```bash

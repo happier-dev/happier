@@ -20,8 +20,6 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useActiveMachineFacts, useSetting } from '@/sync/domains/state/storage';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
@@ -168,11 +166,6 @@ const styles = StyleSheet.create((theme) => ({
     root: {
         flex: 1,
         backgroundColor: glassSurfaceBackgroundColor(theme.colors.surface.base, 'content', true),
-    },
-    // "Debug in editor": why Re-run from here waits, in the row's quiet caption voice.
-    debugSaveFirst: {
-        ...Typography.variant('label', 'regular'),
-        color: theme.colors.text.secondary,
     },
 }));
 
@@ -2261,16 +2254,24 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     }, [cancelAutomationCheck, discardUndoLabel, draftIsEmpty, routeDraftDirty, saveFailure, savePending, saved, savedAtMs, savedByAgent]);
 
     /**
-     * "Re-run from here" (Plan D `UD4`): a new Run of this saved revision that reuses the debugged Run's results
-     * before the failed step and runs from it. The Run admission owner checks source read and destination use;
-     * this asks for exactly one cut, from the saved bytes, so unsaved edits are saved first.
+     * Re-run the edited draft from the debugged occurrence, reusing eligible results through Run admission.
      */
     const rerunDebuggedStep = React.useCallback(async () => {
         const draft = draftStore.get();
         const lifetime = accountLifetime;
-        if (debugRunSeed === null || debugRun === null || saved === null || routeDraftDirty || draft === null || lifetime === null) return;
-        const definition = validateWorkflowEditorDraft(draft).normalizedDefinition;
-        if (definition === undefined || rerunFromHere.isPending(rerunFromHere.pendingRunId ?? '')) return;
+        if (debugRunSeed === null || debugRun === null || saved === null || draft === null || lifetime === null
+            || rerunFromHere.isPending(rerunFromHere.pendingRunId ?? '')) return;
+        const retainedSource = rerunFromHere.retainedRequest?.input.source;
+        const definition = retainedSource === undefined ? validateWorkflowEditorDraft(draft).normalizedDefinition : undefined;
+        const source = retainedSource ?? (definition === undefined ? undefined : {
+            kind: 'inline' as const,
+            sourceArtifactId: saved.definitionId,
+            definition: { ...definition, inputs: [...definition.inputs], blocks: [...definition.blocks] },
+            replay: { runId: debugRun.runId, intent: 'from_occurrence' as const,
+                fromOccurrencePath: debugRun.fromOccurrencePath, sourceAttemptId: debugRun.sourceAttemptId,
+                ...(routeDraftDirty ? {} : { targetRevision: saved.revision }) },
+        });
+        if (source === undefined) return;
         const sourceIsCurrent = captureSourceGeneration();
         const isCurrent = () => lifetime.isCurrent() && sourceIsCurrent();
         let admitted: Awaited<ReturnType<typeof rerunFromHere.runNow>>;
@@ -2280,11 +2281,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 executionTarget: debugRunSeed.executionTarget,
                 project: debugRunSeed.project,
                 inputs: debugRunSeed.inputs,
-                source: { kind: 'inline', sourceArtifactId: saved.definitionId,
-                    definition: { ...definition, inputs: [...definition.inputs], blocks: [...definition.blocks] },
-                    replay: { runId: debugRun.runId, intent: 'from_occurrence',
-                        fromOccurrencePath: debugRun.fromOccurrencePath, sourceAttemptId: debugRun.sourceAttemptId,
-                        targetRevision: saved.revision } },
+                source,
                 isInvocationCurrent: isCurrent,
                 refusal: 'inline',
             });
@@ -2981,11 +2978,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                                     subtitle={t('workflows.run.debugRun.reuseNote')}
                                     subtitleLines={0}
                                     showChevron={false}
-                                    rightElement={routeDraftDirty || saved === null ? (
-                                        <Text testID="workflow-editor-debug-save-first" style={styles.debugSaveFirst}>
-                                            {t('workflows.run.debugRun.saveFirst')}
-                                        </Text>
-                                    ) : (
+                                    rightElement={saved === null ? undefined : (
                                         <RoundButton testID="workflow-editor-debug-rerun" size="small"
                                             title={t('workflows.run.debugRun.rerunFromHere')}
                                             loading={rerunPending} disabled={rerunPending}

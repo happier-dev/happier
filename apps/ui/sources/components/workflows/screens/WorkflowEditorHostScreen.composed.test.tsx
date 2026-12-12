@@ -6794,16 +6794,31 @@ describe('WorkflowEditorHostScreen Debug in editor (Plan D UD4)', () => {
         await screen.unmount();
     });
 
-    it('asks for a save before re-running edited steps, and never shows the debug context on another workflow', async () => {
+    it('re-runs the edited draft without saving and keeps the failed occurrence on its own workflow', async () => {
         await prepareRunAdmissionFixture();
+        setEditorMachines([createMachineFixture({ id: 'machine-1', activeAt: Date.now() })]);
         const seedId = await storeDebugSeed();
         const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved',
             definitionId: SAVED_TRIGGER_WORKFLOW_ID, debugRunSeedId: seedId }} />);
         await vi.waitFor(() => expect(readBodyProps()!.saveStatus).toMatchObject({ kind: 'saved' }));
-        await act(async () => readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get(), name: 'Fixed the failing step' }));
-        expect(screen.findByTestId('workflow-editor-debug-save-first')).not.toBeNull();
-        expect(screen.findByTestId('workflow-editor-debug-rerun')).toBeNull();
-        expect(runStartSpy).not.toHaveBeenCalled();
+        const editor = readBodyProps()!;
+        const draft = editor.draftStore.get();
+        const { updateWorkflowBlock } = await import('@happier-dev/protocol/workflows/workflowDefinitionEditV1');
+        await act(async () => editor.onChange(updateWorkflowBlock(draft, 'analyze', (block) => block.kind === 'step'
+            ? { ...block, document: { ...block.document, text: 'Record only the changed files' } }
+            : block)));
+        expect(readBodyProps()?.saveStatus.kind).toBe('unsaved');
+        await screen.pressByTestIdAsync('workflow-editor-debug-rerun');
+        await vi.waitFor(() => expect(runStartSpy).toHaveBeenCalledOnce());
+        const source = runStartSpy.mock.calls[0]![0].source;
+        expect(source).toMatchObject({ kind: 'inline', sourceArtifactId: SAVED_TRIGGER_WORKFLOW_ID,
+            definition: { blocks: expect.arrayContaining([expect.objectContaining({ id: 'analyze',
+                document: expect.objectContaining({ text: 'Record only the changed files' }) })]) },
+            replay: { intent: 'from_occurrence', runId: 'source-run', fromOccurrencePath, sourceAttemptId: 'source-attempt' },
+        });
+        expect(source).not.toHaveProperty('replay.targetRevision');
+        expect(definitionActions.update).not.toHaveBeenCalled();
+        expect(readBodyProps()?.saveStatus.kind).toBe('unsaved');
         await screen.unmount();
 
         const other = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved',
