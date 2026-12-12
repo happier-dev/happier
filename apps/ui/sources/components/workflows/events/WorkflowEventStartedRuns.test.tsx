@@ -50,6 +50,21 @@ describe('Started from it', () => {
     expect(screen.findByTestId('ev:started')).toBeNull();
   });
 
+  it('opens a Run started by the selected event through its exact occurrence address', async () => {
+    const screen = await renderScreen(
+      <WorkflowEventStartedRuns
+        runs={[{ ...run('run-a'), origin: { kind: 'automation', automationId: 'auto-a' } }]}
+        scope={{ serverId: 'home-1', accountId: 'account-1' } as never}
+        testID="ev"
+      />,
+    );
+
+    await screen.pressByTestIdAsync('ev:started:run-a');
+    expect(navigation.push.at(-1)).toBe(
+      '/workflows/runs/run-a?target=occurrence&automationId=auto-a&serverId=home-1',
+    );
+  });
+
   it('lists each started Run and opens it on its Home', async () => {
     const scope = { serverId: 'home-1', accountId: 'account-1' } as never;
     const screen = await renderScreen(

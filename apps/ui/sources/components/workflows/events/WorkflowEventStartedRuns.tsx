@@ -12,7 +12,7 @@ import {
 import { describeWorkflowRunProgress } from '@/components/workflows/presentation/workflowRunProgress';
 import { formatWorkflowRunStateLabel } from '@/components/workflows/run/workflowRunDetailPresentation';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { createWorkflowRunListRowRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { useWorkflowRun } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
@@ -90,9 +90,9 @@ const StartedRunRow = React.memo(function StartedRunRow(
           color={theme.colors.text.secondary}
         />
       }
-      onPress={() =>
-        router.push(createWorkflowRunRoute(props.run.id, serverId) as never)
-      }
+      onPress={() => router.push(createWorkflowRunListRowRoute({
+        id: props.run.id, summary: props.run, automation: null,
+      }, serverId) as never)}
     />
   );
 });
