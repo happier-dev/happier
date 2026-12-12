@@ -1,4 +1,4 @@
-import { useMemo, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
+import { useContext, useMemo, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { View } from 'react-native';
 import type { PluginUiActionBinding } from '@happier-dev/plugin-sdk/ui';
@@ -34,6 +34,7 @@ import {
   writeHappierActionInputPath,
 } from '../presentation/form/actionInputFields.js';
 import { HappierInputField } from '../presentation/form/InputField.js';
+import { HappierPageRowFieldLayoutContext } from '../presentation/layout/pageRowField.js';
 import { HAPPIER_SEGMENTED_METRICS, HappierSegmentedChoice } from '../presentation/form/SegmentedChoice.js';
 import { resolveHappierSegmentedChoiceRow } from '../presentation/form/SegmentedChoiceRow.js';
 import { PluginUiIconGlyph, type IconName } from './Icon.js';
@@ -217,6 +218,8 @@ function TextFieldControl(props: Omit<TextFieldProps, 'dictation'>): ReactElemen
   const focusBinding = usePluginUiFocusTargetBindingInternal(focusTarget);
   const theme = usePluginTheme();
   const palette = useOptionalHappierUiPalette(theme);
+  const withinField = useHappierIsWithinField();
+  const rowLayout = useContext(HappierPageRowFieldLayoutContext);
   const resolvedLabel = resolveAuthorText(translate, label, labelKey) ?? label;
   const resolvedPlaceholder = resolveAuthorText(translate, placeholder, placeholderKey);
   if (presentation === 'document') {
@@ -266,7 +269,7 @@ function TextFieldControl(props: Omit<TextFieldProps, 'dictation'>): ReactElemen
       />
     );
   }
-  return (
+  const control = (
     <HappierTextField
       {...rest}
       label={resolvedLabel}
@@ -275,6 +278,13 @@ function TextFieldControl(props: Omit<TextFieldProps, 'dictation'>): ReactElemen
       controlRef={focusBinding}
       theme={theme}
     />
+  );
+  // A form field draws its own name, as `Select` does; inside a Field or a page row, that owner already names it.
+  if (withinField || rowLayout !== null) return control;
+  return (
+    <HappierField label={resolvedLabel} required={rest.required} disabled={rest.disabled} theme={theme}>
+      {control}
+    </HappierField>
   );
 }
 
@@ -385,8 +395,17 @@ export function Select(props: SelectProps): ReactElement {
   const focusBinding = usePluginUiFocusTargetBindingInternal(focusTarget);
   const theme = usePluginTheme();
   const withinField = useHappierIsWithinField();
-  if (presentation === 'menu' || presentation === 'field') {
-    return <SelectMenu {...props} appearance={presentation} />;
+  const rowLayout = useContext(HappierPageRowFieldLayoutContext);
+  if (presentation === 'menu') return <SelectMenu {...props} appearance="menu" />;
+  if (presentation === 'field') {
+    const box = <SelectMenu {...props} appearance="field" />;
+    // The box shows only the choice; inside a Field or a page row that owner names it, otherwise the Select does.
+    if (withinField || rowLayout !== null) return box;
+    return (
+      <HappierField label={props.label} required={props.required} disabled={props.disabled} theme={theme}>
+        {box}
+      </HappierField>
+    );
   }
   if (presentation === 'segmented') return <SelectSegmented {...props} />;
   const control = (

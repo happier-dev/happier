@@ -7,6 +7,7 @@ import type { PluginUiActionBinding } from '@happier-dev/plugin-sdk/ui';
 import { HAPPIER_FIELD_BOX_METRICS } from '../presentation/form/FieldBox.js';
 import { HAPPIER_SMALL_BUTTON_HEIGHT } from '../presentation/interaction/buttonChrome.js';
 import { HAPPIER_SWITCH_METRICS } from '../presentation/form/Switch.js';
+import { HappierPageRowFieldLayoutContext } from '../presentation/layout/pageRowField.js';
 import { resolveHappierTypeScale } from '../presentation/text/typeScale.js';
 import { HappierSelect, HappierValidationMessage } from '../presentation/form/Fields.js';
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
@@ -506,6 +507,49 @@ describe('canonical Action Form presentation', () => {
       expect(mount.container.querySelector('[role="switch"]')?.getAttribute('aria-label'))
         .toBe('Change sync availability');
     } finally { mount.unmount(); }
+  });
+
+  it('draws a standalone text field\'s visible label once, and leaves an enclosing Field to name its own', () => {
+    const visibleTexts = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>('div[dir="auto"], span')]
+      .filter(node => node.children.length === 0).map(node => node.textContent ?? '');
+    const standalone = mountForm(
+      <Form.TextField label="Site URL" value="" onChange={() => undefined} testID="site-url" />,
+    );
+    const wrapped = mountForm(
+      <Form.Field label="Site name">
+        <Form.TextField label="Site name" value="" onChange={() => undefined} />
+      </Form.Field>,
+    );
+    try {
+      expect(visibleTexts(standalone.container).filter(text => text === 'Site URL')).toHaveLength(1);
+      expect(standalone.container.querySelector('[data-testid="site-url"]')?.tagName).toBe('INPUT');
+      expect(visibleTexts(wrapped.container).filter(text => text === 'Site name')).toHaveLength(1);
+    } finally {
+      standalone.unmount();
+      wrapped.unmount();
+    }
+  });
+
+  it('names a standalone field-box Select above its box, and leaves an enclosing Field to name its own', () => {
+    const visibleTexts = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>('div[dir="auto"], span')]
+      .filter(node => node.children.length === 0).map(node => node.textContent ?? '');
+    const options = [{ value: 'a', label: 'Studio Mac' }, { value: 'b', label: 'dev-box-2' }];
+    const standalone = mountForm(
+      <Form.Select label="History Machine" presentation="field" options={options} value="a" onChange={() => undefined} />,
+    );
+    const wrapped = mountForm(
+      <Form.Field label="Runs on">
+        <Form.Select label="Runs on" presentation="field" options={options} value="a" onChange={() => undefined} />
+      </Form.Field>,
+    );
+    try {
+      expect(visibleTexts(standalone.container)).toContain('History Machine');
+      expect(visibleTexts(standalone.container)).toContain('Studio Mac');
+      expect(visibleTexts(wrapped.container).filter(text => text === 'Runs on')).toHaveLength(1);
+    } finally {
+      standalone.unmount();
+      wrapped.unmount();
+    }
   });
 
   it('draws visible focus chrome around a Toggle', async () => {
@@ -1340,7 +1384,10 @@ describe('shared control visuals (D6)', () => {
         />
       );
     }
-    const mount = mountWithPalette(<Harness />);
+    // Placed in a page row, as a configuration row's accessory.
+    const mount = mountWithPalette(
+      <HappierPageRowFieldLayoutContext.Provider value={{ maxWidthPx: null, stacked: false }}><Harness /></HappierPageRowFieldLayoutContext.Provider>,
+    );
 
     // The row title names the field, so the box shows only the choice — or asks for one.
     let trigger = mount.container.querySelector<HTMLElement>('[aria-haspopup="menu"]');
