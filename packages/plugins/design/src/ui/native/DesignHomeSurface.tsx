@@ -88,6 +88,7 @@ import {
   useDesignCovers,
   type DesignCover,
 } from './DesignSpecimenCards.js';
+import { DesignCreateWorkSheet } from './DesignCreateWorkSheet.js';
 import {
   createAndOpenDesignWork,
   designExecute,
@@ -669,6 +670,7 @@ export function DesignHomePage({
   const [view, setView] = useState<'grid' | 'list'>('grid');
   const [busy, setBusy] = useState(false);
   const [redesignOpen, setRedesignOpen] = useState(false);
+  const [createWorkOpen, setCreateWorkOpen] = useState(false);
   const [notice, setNotice] = useState<Notice>();
   const rows = useMemo(
     () => [...works.catalog.page.rows, ...systems.catalog.page.rows],
@@ -807,7 +809,7 @@ export function DesignHomePage({
   const selectStarter = (starterId: DesignHomeStarterId) => {
     switch (starterId) {
       case 'blank':
-        createWork();
+        setCreateWorkOpen(true);
         return;
       case 'redesign':
         setRedesignOpen(true);
@@ -947,6 +949,15 @@ export function DesignHomePage({
       : [];
   });
 
+  const createWorkSheet = createWorkOpen ? (
+    <DesignCreateWorkSheet
+      onClose={() => setCreateWorkOpen(false)}
+      onCreate={(presetId) => {
+        setCreateWorkOpen(false);
+        createWork(presetId);
+      }}
+    />
+  ) : null;
   if (firstRun) {
     return (
       <>
@@ -965,6 +976,7 @@ export function DesignHomePage({
             </Stack>
           </ContentInset>
         </ScrollArea>
+        {createWorkSheet}
         <RedesignFlowSheet
           open={redesignOpen}
           onOpenChange={setRedesignOpen}
@@ -1120,6 +1132,7 @@ export function DesignHomePage({
         }
         detail={catalog}
       />
+      {createWorkSheet}
       <RedesignFlowSheet
         open={redesignOpen}
         onOpenChange={setRedesignOpen}

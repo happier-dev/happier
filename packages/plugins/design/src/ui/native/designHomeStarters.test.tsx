@@ -160,6 +160,7 @@ describe('DESIGN-C2 unified 7-starter and anchored New design popover flow', () 
     expect(view.opened.at(-1)).toEqual(studio('import', { starter: 'assets' }));
 
     await view.pressStarting('Blank');
+    await view.press('Create design');
     expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.create)).toHaveLength(1);
     expect(view.opened.at(-1)).toEqual(studio('work/created-work'));
   });
@@ -202,7 +203,16 @@ describe('DESIGN-C2 unified 7-starter and anchored New design popover flow', () 
     ]);
 
     await view.pressStarting('Blank', 'menuitem');
-    expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.create)).toHaveLength(1);
+    await view.pressStarting('Instagram feed portrait', 'radio');
+    expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.create)).toHaveLength(0);
+    await view.press('Create design');
+
+    const creates = view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.create);
+    expect(creates).toHaveLength(1);
+    const work = DesignWorkV1Schema.parse((creates[0]!.input as { work: unknown }).work);
+    expect(work.viewports).toEqual([
+      expect.objectContaining({ id: 'social-instagram-portrait', width: 1080, height: 1350 }),
+    ]);
     expect(view.opened.at(-1)).toEqual(studio('work/created-work'));
   });
 });

@@ -109,7 +109,7 @@ async function mount(
       await settle();
     },
     /** Press the first control of this role whose accessible name starts with `prefix` (a card adds its facts). */
-    pressStarting: async (prefix: string, role: 'button' | 'radio' | 'switch' = 'button') => {
+    pressStarting: async (prefix: string, role: 'button' | 'menuitem' | 'radio' | 'switch' = 'button') => {
       const targets = await page!.getAllByRole(role);
       const target = targets.find((candidate) => candidate.name?.startsWith(prefix));
       if (!target) throw new Error(`No ${role} named ${prefix}…: ${targets.map((candidate) => candidate.name).join(' | ')}`);
@@ -426,6 +426,7 @@ describe('Design Home (native)', () => {
     await view.pressStarting('Pricing');
     await view.press('New design');
     await view.pressStarting('Blank', 'menuitem');
+    await view.press('Create design');
     expect(view.opened).toEqual([studio('work/pricing', draft), studio('work/untitled', draft)]);
   });
 
@@ -434,6 +435,7 @@ describe('Design Home (native)', () => {
     await view.press('New design');
     expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.create)).toEqual([]);
     await view.pressStarting('Blank', 'menuitem');
+    await view.press('Create design');
     expect(
       view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.create),
     ).toEqual([
@@ -451,6 +453,7 @@ describe('Design Home (native)', () => {
     });
     await view.press('New design');
     await view.pressStarting('Blank', 'menuitem');
+    await view.press('Create design');
     expect(view.text()).toContain('Your Home is offline.');
     expect(view.opened).toEqual([]);
     await view.press('Retry');
@@ -490,6 +493,7 @@ describe('Design Home (native)', () => {
     await view.pressStarting('Import DESIGN.md');
     expect(view.opened).toEqual([studio('import')]);
     await view.pressStarting('Blank');
+    await view.press('Create design');
     expect(view.opened.at(-1)).toEqual(studio('work/untitled'));
     await view.pressStarting('Redesign a live page');
     await view.type('design.home.redesign.url', 'example.com/pricing');
