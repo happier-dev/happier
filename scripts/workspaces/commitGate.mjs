@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { commitLane } from '../board/postBoardEntry.mjs';
-import { actionDtoPathsTouched } from './actionDtoCommitInputs.mjs';
+import { actionDtoPathsTouched, sdkApiPathsTouched, SDK_API_CENSUS, SDK_ROOT } from './actionDtoCommitInputs.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from './commitLockfile.mjs';
 import { changedBundledManifestFindings, commitPluginManifests } from './commitPluginManifests.mjs';
 import { COMMIT_SOURCE_PATH, commitChangedPaths, commitLocalImportClosure,
@@ -177,15 +177,36 @@ export async function finalizeFrozenCommit({
   const originalTree = git(['rev-parse', `${candidate}^{tree}`]).trim();
   const gate = await runCommitGate({ repo, base, tree: originalTree });
   if (gate.verdict !== 'pass') return { gate };
+  const sdkApi = !mergeParents.length
+    && sdkApiPathsTouched(commitChangedPaths({ repo, base, tree: originalTree }).map(({ path }) => path));
+  const sdkApiEntry = `${SDK_ROOT}/scripts/apiSurfaceCli.mjs`;
+  const hasSdkApiWriter = tree => Boolean(git(['ls-tree', '--name-only', tree, '--', sdkApiEntry]).trim())
+    && git(['show', `${tree}:${sdkApiEntry}`]).includes('--write-source-api');
+  const renderSdkApi = async tree => {
+    const { regenerateCommitOutputs } = await import('./commitTreeEntryLoads.mjs');
+    let inputs;
+    const [[, output]] = await regenerateCommitOutputs({
+      repo, tree, outputs: [SDK_API_CENSUS], env: process.env, recordInputs: paths => {
+        inputs = [...paths, `:(exclude)${SDK_API_CENSUS}`];
+      },
+    });
+    if (!output) throw new Error(`SDK source projection did not produce ${SDK_API_CENSUS}`);
+    return { output, inputs };
+  };
+  const sdkApiPacket = sdkApi && hasSdkApiWriter(originalTree) ? await renderSdkApi(originalTree) : undefined;
   let scratch;
   let syncIndex = false;
-  const delta = mergeParents.length ? null : git(['diff', '--binary', '--full-index', '--no-renames',
-    '--no-ext-diff', '--no-textconv', '-U3', base, candidate], { encoding: 'buffer' });
+  const replayDelta = regenerateSdkApi => git(['diff', '--binary', '--full-index', '--no-renames',
+    '--no-ext-diff', '--no-textconv', '-U3', base, candidate, '--',
+    ...(regenerateSdkApi ? [`:(exclude)${SDK_API_CENSUS}`] : [])], { encoding: 'buffer' });
 
   const publish = async () => {
     const head = git(['rev-parse', '--verify', targetRef]).trim();
     let commit = candidate;
     let tree = originalTree;
+    const env = { ...process.env, GIT_INDEX_FILE: join(scratch, 'index') };
+    // Frozen packets authored before the writer landed can still replay over it.
+    const regenerateSdkApi = sdkApiPacket || (sdkApi && head !== base && hasSdkApiWriter(head));
     if (head !== base) {
       if (mergeParents.length) return { gate: refusal('merge_base_moved', [`Expected ${base}; found ${head}.`]) };
       try {
@@ -194,10 +215,10 @@ export async function finalizeFrozenCommit({
         if (error.status !== 1) throw error;
         return stale(`Packet base ${base} is no longer an ancestor of ${head}.`);
       }
-      const env = { ...process.env, GIT_INDEX_FILE: join(scratch, 'index') };
+      const delta = replayDelta(regenerateSdkApi);
       git(['read-tree', head], { env });
       try {
-        git(['-c', 'apply.ignoreWhitespace=false', 'apply', '--3way', '--cached', '--whitespace=nowarn', '-'],
+        if (delta.length) git(['-c', 'apply.ignoreWhitespace=false', 'apply', '--3way', '--cached', '--whitespace=nowarn', '-'],
           { input: delta, env });
       } catch (error) {
         if (error.status !== 1) throw error;
@@ -206,11 +227,24 @@ export async function finalizeFrozenCommit({
         return stale(conflicts.length ? `Patch conflicts with HEAD in: ${conflicts.join(', ')}.` : 'Patch could not be applied to HEAD.');
       }
       tree = git(['write-tree'], { env }).trim();
-      if (tree === git(['rev-parse', `${head}^{tree}`]).trim()) return stale('Patch is already present in HEAD.');
       // Action DTO generation preflights the frozen candidate outside the
       // writer lock. Rolling verification checks the published merge tree.
       const replayGate = await runCommitGate({ repo, base: head, tree, checkActionDtos: false });
       if (replayGate.verdict !== 'pass') return { gate: replayGate };
+    }
+    if (regenerateSdkApi) {
+      const inputsMoved = !sdkApiPacket || (tree !== originalTree
+        && Boolean(git(['diff', '--name-only', originalTree, tree, '--', ...sdkApiPacket.inputs]).trim()));
+      const { output: { mode, blob } } = inputsMoved ? await renderSdkApi(tree) : sdkApiPacket;
+      const retained = git(['ls-tree', tree, '--', SDK_API_CENSUS]).split(/\s+/u);
+      if (retained[0] !== mode || retained[2] !== blob) {
+        if (head === base) git(['read-tree', tree], { env });
+        git(['update-index', '--add', '--cacheinfo', mode, blob, SDK_API_CENSUS], { env });
+        tree = git(['write-tree'], { env }).trim();
+      }
+    }
+    if (head !== base || tree !== originalTree) {
+      if (tree === git(['rev-parse', `${head}^{tree}`]).trim()) return stale('Patch is already present in HEAD.');
       const [name, email, date] = git(['show', '-s', '--format=%an%x00%ae%x00%aI', candidate]).trimEnd().split('\0');
       const message = git(['cat-file', 'commit', candidate], { encoding: 'buffer' });
       commit = git(['commit-tree', ...(sign ? ['-S'] : []), tree, '-p', head, '-F', '-'], {

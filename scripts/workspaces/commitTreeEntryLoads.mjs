@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isPublicRuntimeImportDiagnostic, isRuntimeImportProgressLine, probeRuntimeImport } from '../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs';
 import { readProcessJobScopeOomCount } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
 import { withJsonOwnerFileLock } from '../../apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
-import { actionDtoPathsTouched, TEST_OR_DOC, SDK_ROOT, SDK_TOOLCHAIN_OUTPUT, PROTOCOL_POLICY_INPUTS } from './actionDtoCommitInputs.mjs';
+import { actionDtoPathsTouched, sdkApiPathsTouched, TEST_OR_DOC, SDK_API_CENSUS, SDK_ROOT, SDK_TOOLCHAIN_OUTPUT, PROTOCOL_POLICY_INPUTS } from './actionDtoCommitInputs.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { parsePnpmWorkspacePackages } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
 import { BUNDLED_MANIFEST_GRAPH, ENTRY_GRAPHS } from '../../apps/stack/scripts/perf/entry-graphs.mjs';
@@ -834,6 +834,7 @@ const CLI_REPLAY_OUTPUT = /^(?:apps\/cli\/src\/plugins\/projection\/registry\/so
 const DTO_REPLAY_OUTPUT = /^packages\/plugin-sdk\/src\/actions\/(?:actionTypeMap\.generated\.ts|dtos\/[^/]+\.generated\.ts)$/u;
 
 function generatedOutputProducer(path) {
+  if (path === SDK_API_CENSUS) return 'sdk-api';
   if (WEBSITE_REPLAY_OUTPUTS.has(path)) return 'website';
   if (CLI_REPLAY_OUTPUT.test(path)) return 'cli';
   if (DTO_REPLAY_OUTPUT.test(path)) return 'dto';
@@ -880,6 +881,7 @@ export async function regenerateCommitOutputs({ repo, tree, outputs, env, record
   const website = families.has('website');
   const cli = families.has('cli');
   const dto = families.has('dto');
+  const sdkApi = families.has('sdk-api');
   const workspaces = treeWorkspacePackages(git, tree);
   const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
   const roots = ['@happier-dev/cli-common', '@happier-dev/protocol',
@@ -891,6 +893,7 @@ export async function regenerateCommitOutputs({ repo, tree, outputs, env, record
   const inputs = [...new Set([...closure, ...PROTOCOL_POLICY_INPUTS, ...outputs,
     'packages/cli-common/registerSourceRuntime.mjs', 'package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml',
     'tsconfig.json', 'patches',
+    ...(sdkApi ? generatedOutputInputs(git, tree, { api: true }) : []),
     ...(website ? [...WEBSITE_ACTION_CATALOG_PATHS, 'apps/website/package.json', 'apps/cli/package.json'] : []),
     ...(dto ? ['scripts/workspaces', 'apps/stack/scripts/utils/proc/runtimeImportProbe.mjs'] : []),
     ...(cli ? ['apps/stack/scripts', 'scripts', 'packages/plugins'] : [])])];
@@ -919,6 +922,13 @@ export async function regenerateCommitOutputs({ repo, tree, outputs, env, record
         results.set(path, mode ? { mode, blob: git(['hash-object', '-w', '--stdin'], readFileSync(join(root, path))).toString().trim() } : null);
       }
     };
+    if (sdkApi) {
+      before = sourceSnapshot(dir);
+      await run(`${SDK_ROOT}/scripts/apiSurfaceCli.mjs`, ['--write-source-api']);
+      const after = sourceSnapshot(dir);
+      verifyRendererWrites(before, after, path => path === SDK_API_CENSUS);
+      retain('sdk-api', dir, after);
+    }
     if (dto) {
       before = sourceSnapshot(dir);
       const graph = ENTRY_GRAPHS.find(graph => graph.id === ACTION_DTO_GRAPH);
@@ -997,14 +1007,10 @@ function selectGeneratedOutputChecks(paths, hasWorkspace) {
   const sourceTouched = inputs => paths.some(path => !TEST_OR_DOC.test(path)
     && inputs.some(input => path === input || path.startsWith(`${input}/`)));
   const protocolSource = 'packages/protocol/src';
-  const sdkSourceTouched = paths.some(path => path.startsWith(`${SDK_ROOT}/src/`)
-    && path !== SDK_TOOLCHAIN_OUTPUT && !TEST_OR_DOC.test(path));
   const website = sourceTouched([...WEBSITE_ACTION_CATALOG_PATHS, 'apps/cli/package.json', 'pnpm-workspace.yaml',
     protocolSource, ...PROTOCOL_POLICY_INPUTS, 'packages/deployment-protocol/src', 'packages/brand/src'])
     && hasWorkspace('apps/website/package.json');
-  const api = (sdkSourceTouched || touched([`${SDK_ROOT}/API.md`, `${SDK_ROOT}/package.json`])
-    || paths.some(path => !TEST_OR_DOC.test(path) && /^packages\/plugin-sdk\/scripts\/(?:apiSurface|publicationSpec)/u.test(path)))
-    && hasWorkspace(`${SDK_ROOT}/package.json`);
+  const api = sdkApiPathsTouched(paths) && hasWorkspace(`${SDK_ROOT}/package.json`);
   const toolchain = (touched([...SDK_TOOLCHAIN_MANIFESTS, SDK_TOOLCHAIN_ENTRY, SDK_TOOLCHAIN_OUTPUT])
     || sourceTouched(['packages/protocol/src/plugins/publicToolchainFactsV1.ts', 'packages/protocol/src/plugins/manifest',
       'packages/protocol/src/plugins/ui']))

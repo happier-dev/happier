@@ -100,6 +100,7 @@ export function parseApiSurfaceCliArgs(args, cwd = process.cwd()) {
   let json = false;
   let materializeSource = false;
   let checkSourceProjections = false;
+  let writeSourceApi = false;
   let publishedVersion;
   let previousPublishedInventoryPath;
 
@@ -125,6 +126,10 @@ export function parseApiSurfaceCliArgs(args, cwd = process.cwd()) {
       checkSourceProjections = true;
       continue;
     }
+    if (argument === '--write-source-api') {
+      writeSourceApi = true;
+      continue;
+    }
     if (argument === '--package-root') {
       packageRoot = resolve(cwd, readArgumentValue(args, index, argument));
       index += 1;
@@ -144,9 +149,10 @@ export function parseApiSurfaceCliArgs(args, cwd = process.cwd()) {
   }
 
   if (write && check) throw new Error('--write and --check are mutually exclusive');
-  if (checkSourceProjections && (write || check || json || materializeSource || publishedVersion !== undefined
-    || previousPublishedInventoryPath !== undefined)) {
-    throw new Error('--check-source-projections only accepts --package-root');
+  if ((checkSourceProjections || writeSourceApi)
+    && (write || check || json || materializeSource || publishedVersion !== undefined
+      || previousPublishedInventoryPath !== undefined || (checkSourceProjections && writeSourceApi))) {
+    throw new Error(`${writeSourceApi ? '--write-source-api' : '--check-source-projections'} only accepts --package-root`);
   }
   const parsed = Object.freeze({
     packageRoot,
@@ -155,6 +161,7 @@ export function parseApiSurfaceCliArgs(args, cwd = process.cwd()) {
     json,
     materializeSource,
     checkSourceProjections,
+    writeSourceApi,
     publishedVersion,
     previousPublishedInventoryPath,
   });
@@ -2510,19 +2517,21 @@ function buildApiSurfaceOutputs(prepared, additionalOutputs) {
   ];
 }
 
-async function checkTrackedSourceProjections(options) {
+async function prepareTrackedSourceProjections(options, paths) {
   // The committed census and root browser barrel are pure source projections.
   // Declaration and realm validation still runs in the full publisher.
   const prepared = await prepareApiSurfaceMaterialization(options, { requireVendoredWorkspaceDeclarations: false });
   const outputs = buildApiSurfaceOutputs(prepared, []);
-  const paths = ['API.md', apiSurfaceEntrypointBrowserSourceModule('.')];
-  const checked = await Promise.all(paths.map(async path => {
+  return await Promise.all(paths.map(path => {
     const output = outputs.find(output => output.relativePath === path);
-    if (!output) return path;
-    const state = await preflightOutput(prepared.packageRoot, prepared.physicalPackageRoot, output);
-    return state.changed ? path : null;
+    if (!output) throw new Error(`SDK source projection is missing from the generation plan: ${path}`);
+    return preflightOutput(prepared.packageRoot, prepared.physicalPackageRoot, output);
   }));
-  const drift = checked.filter(Boolean).map(path => `packages/plugin-sdk/${path}`);
+}
+
+async function checkTrackedSourceProjections(options) {
+  const outputs = await prepareTrackedSourceProjections(options, ['API.md', apiSurfaceEntrypointBrowserSourceModule('.')]);
+  const drift = outputs.filter(output => output.changed).map(output => `packages/plugin-sdk/${output.relativePath}`);
   if (drift.length > 0) throw new SdkGeneratedOutputDriftError(drift);
 }
 
@@ -2753,6 +2762,10 @@ export function createApiSurfaceProgressReporter({
 export async function main(args = process.argv.slice(2)) {
   const options = parseApiSurfaceCliArgs(args);
   if (options.checkSourceProjections) return checkTrackedSourceProjections(options);
+  if (options.writeSourceApi) {
+    const outputs = await prepareTrackedSourceProjections(options, ['API.md']);
+    return await commitStagedOutputs(await stageChangedOutputs(outputs));
+  }
   const onProgress = createApiSurfaceProgressReporter();
   const report = options.materializeSource
     ? await runApiSurfaceMaterializer({ ...options, onProgress })

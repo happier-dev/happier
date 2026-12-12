@@ -1508,6 +1508,7 @@ test('candidate source check refuses stale API docs and a missing root browser b
   const current = check();
   assert.equal(current.status, 0, current.stderr);
 
+  const expectedApi = await readFile(join(root, 'API.md'), 'utf8');
   await writeFixtureFile(root, 'API.md', '# Stale API docs\n');
   await rm(join(root, 'src/index.browser.ts'));
   const stale = check();
@@ -1515,6 +1516,12 @@ test('candidate source check refuses stale API docs and a missing root browser b
   assert.equal(stale.status, 1, stale.stderr);
   assert.ok(stale.stderr.includes(`SdkGeneratedOutputDriftError: ${paths.map(path => Buffer.from(path).toString('hex')).join(',')}`), stale.stderr);
   assert.equal(await readFile(join(root, 'API.md'), 'utf8'), '# Stale API docs\n');
+  await assert.rejects(readFile(join(root, 'src/index.browser.ts')), { code: 'ENOENT' });
+  await assert.rejects(readFile(join(root, 'api-surface.json')), { code: 'ENOENT' });
+
+  const write = spawnSync(process.execPath, [CLI_PATH, '--package-root', root, '--write-source-api'], { encoding: 'utf8' });
+  assert.equal(write.status, 0, write.stderr);
+  assert.equal(await readFile(join(root, 'API.md'), 'utf8'), expectedApi);
   await assert.rejects(readFile(join(root, 'src/index.browser.ts')), { code: 'ENOENT' });
   await assert.rejects(readFile(join(root, 'api-surface.json')), { code: 'ENOENT' });
 });

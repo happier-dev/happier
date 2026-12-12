@@ -112,6 +112,47 @@ test('a queued candidate replays from Git objects onto a new parent and conflict
   assert.equal(git('rev-parse', 'HEAD'), head);
 });
 
+test('publication regenerates the SDK API census from the composed source tree', async t => {
+  const first = 'packages/plugin-sdk/scripts/publicationSpecFirst.mjs';
+  const second = 'packages/plugin-sdk/scripts/publicationSpecSecond.mjs';
+  const output = 'packages/plugin-sdk/API.md';
+  const generator = 'packages/plugin-sdk/scripts/apiSurfaceCli.mjs';
+  const { repo, base, git, commit } = fixture(t, {
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': '',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+    'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk"}',
+    [first]: 'export const first = 0;\n',
+    [second]: 'export const second = 0;\n',
+    [output]: '0 0\n',
+    [generator]: `
+      import { readFileSync, writeFileSync } from 'node:fs';
+      if (!process.argv.includes('--write-source-api')) throw new Error('expected source census write');
+      const read = name => readFileSync(new URL(name, import.meta.url), 'utf8').match(/= (\\d+)/u)[1];
+      writeFileSync(new URL('../API.md', import.meta.url),
+        read('./publicationSpecFirst.mjs') + ' ' + read('./publicationSpecSecond.mjs') + '\\n');
+    `,
+  });
+  const makePacket = (source, content, census) => {
+    git('read-tree', base);
+    commit(source, content);
+    return commit(output, census);
+  };
+  const queued = makePacket(first, 'export const first = 1;\n', '1 0\n');
+  const winner = makePacket(second, 'export const second = 2;\n', '0 2\n');
+  writeFileSync(join(repo, output), 'local uncommitted content\n');
+  const result = await finalizeFrozenCommit({ repo, candidate: queued }, undefined, async (_, publish) => {
+    git('update-ref', 'HEAD', winner, base);
+    return await publish();
+  });
+
+  assert.ok(result.commit, JSON.stringify(result));
+  assert.equal(git('rev-parse', 'HEAD^'), winner);
+  assert.equal(git('show', `HEAD:${output}`), '1 2');
+  assert.equal(readFileSync(join(repo, output), 'utf8'), 'local uncommitted content\n');
+});
+
 test('Action DTO input movement during publication', async t => {
   const schema = 'packages/protocol/src/execution/runs/responseSchemas.ts';
   const companion = 'packages/protocol/src/execution/runs/requestSchemas.ts';
