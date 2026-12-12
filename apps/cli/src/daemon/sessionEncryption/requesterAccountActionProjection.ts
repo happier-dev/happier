@@ -978,7 +978,11 @@ async function admitRequesterAccountActionContextForAccount(
     let accountSettingsContext: AccountSettingsContext | null;
     if (foreignInvocation) {
       const policy = input.invocation?.requesterPolicy;
-      if (policy?.actionId !== invocationRoot.actionId || policy.requestId !== invocationRoot.requestId) {
+      // This receiver cannot read the requester's Settings. The sealed decision stands
+      // only while the Home attests no Settings newer than the ones it was made from.
+      if (policy?.actionId !== invocationRoot.actionId || policy.requestId !== invocationRoot.requestId
+        || policy.settingsVersion === undefined || attestedSettingsVersion === null
+        || policy.settingsVersion < attestedSettingsVersion) {
         throw createRequesterSettingsUnavailableError('requester_actions_policy');
       }
       accountSettingsContext = null;

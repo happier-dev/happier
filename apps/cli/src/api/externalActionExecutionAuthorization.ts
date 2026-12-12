@@ -1742,7 +1742,8 @@ async function prepareOriginalAccountAction(
           authority: input.invocation?.authority ?? (pendingSessionResume ? 'account_automation' : 'present_user'),
         },
         requesterPolicy: { requestId: input.requestId, input: input.input,
-          settings: snapshot.settings.actionsSettingsV1, invocation: input.invocation },
+          settings: snapshot.settings.actionsSettingsV1, settingsVersion: snapshot.settingsVersion,
+          invocation: input.invocation },
       });
       if (!invocation) return fail('admission_unavailable', 'dispatch.requester_policy');
       if ('ok' in invocation) return invocation;

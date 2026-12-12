@@ -563,11 +563,12 @@ describe('captured Account Action response decoding', () => {
     }, 25_000);
 
     it.each([
-        { accountScopedWriteV2At: null, blockedBySettings: false },
-        { accountScopedWriteV2At: 1, blockedBySettings: false },
-        { accountScopedWriteV2At: 1, blockedBySettings: true },
-    ])('admits encrypted foreign Resume under requester policy (switch $accountScopedWriteV2At, refused $blockedBySettings)', async ({
-        accountScopedWriteV2At, blockedBySettings,
+        { accountScopedWriteV2At: null, saved: 'allowed' },
+        { accountScopedWriteV2At: 1, saved: 'allowed' },
+        { accountScopedWriteV2At: 1, saved: 'ask' },
+        { accountScopedWriteV2At: 1, saved: 'off' },
+    ] as const)('admits encrypted foreign Resume under the policy saved at the Home (switch $accountScopedWriteV2At, $saved)', async ({
+        accountScopedWriteV2At, saved,
     }) => {
         if (!account) throw new Error('Expected captured Account');
         const { deriveRecoveryContentKey } = await import('@/auth/storage/tokenStorage');
@@ -580,7 +581,19 @@ describe('captured Account Action response decoding', () => {
         const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
         const root = { ...binding, actionId: 'session.open' as const, requestId: 'guest-encrypted-resume' };
         const path = `/v1/actions/${root.actionId}`;
-        await homes.setActionPolicy(serverId, 'session.open', 'ui', blockedBySettings ? 'off' : 'allowed');
+        // This device still holds the older Direct choice; the Home has the newer saved one.
+        await homes.setActionPolicy(serverId, 'session.open', 'ui', 'allowed');
+        const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const savedSettingsVersion = 7;
+        homes.answer(serverId, '/v2/account/settings', { body: { version: savedSettingsVersion, content: { t: 'encrypted',
+            c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: getRandomBytes,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+                material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
+                payload: { actionsSettingsV1: { v: 1, actions: { 'session.open': {
+                    ...(saved === 'ask' ? { approvalRequiredSurfaces: ['ui'] } : {}),
+                    ...(saved === 'off' ? { disabledSurfaces: ['ui'] } : {}),
+                } } } } }) } } });
         homes.answer(serverId, `${path}/execution-authorization`, { select: body => {
             const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             return { body: { v: 1, token: 'resume-proof', binding: { ...root, machineId, installationId,
@@ -603,6 +616,8 @@ describe('captured Account Action response decoding', () => {
             const invocationMaterial = openExternalActionInvocationTransportKeyV1({ authorization: executionAuthorization,
                 machineId, installationId, serverIdentityId: binding.serverIdentityId, installationPrivateKey: installation.secretKey });
             if (accountScopedWriteV2At !== null) {
+                expect(received.invocation?.requesterPolicy).toEqual({ actionId: root.actionId, requestId: root.requestId,
+                    approvalRequired: saved === 'ask', settingsVersion: savedSettingsVersion });
                 expect(invocationMaterial).not.toBeNull();
                 expect(invocationMaterial?.machineKey).not.toEqual(predecessorMaterial.machineKey);
                 expect(openExternalActionRequestV2({ envelope: request, binding: root, material: predecessorMaterial,
@@ -623,7 +638,7 @@ describe('captured Account Action response decoding', () => {
             binding: root, input: { sessionId: result.sessionId, intent: 'resume' }, authority: 'present_user',
             machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian },
         });
-        if (blockedBySettings) {
+        if (saved === 'off') {
             expect(dispatched).toMatchObject({ ok: false, errorCode: 'action_disabled' });
             expect(homes.requestsFor(path)).toHaveLength(0);
             expect(homes.requestsFor(`${path}/execution-authorization`)).toHaveLength(0);

@@ -25,8 +25,11 @@ import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/
 import { pixiAdapter, pixiPlugin, pixiRuntime, importedPixiToolchain } from '../../../../../packages/plugin-sdk/fixtures/external-targeted-packages/project-native-source';
 
 import { createProjectSetupSuccessStore } from './projectSetupSuccess';
-import { prepareProjectSetup, reviewProjectSetupEffect, reviewProjectExecutionEnvironment, inspectProjectSetup, inspectProjectSetupReadiness, type ProjectSetupPreparationInput } from './projectSetupPreparation';
+import { admitReviewedProjectSetup, prepareProjectSetup, reviewProjectSetupEffect, reviewProjectExecutionEnvironment, inspectProjectSetup, inspectProjectSetupReadiness, type ProjectSetupPreparationInput } from './projectSetupPreparation';
 import { projectNativeSystemIo } from './projectNativeSystemIo';
+import { createDeploymentChildRequesterHarness } from '@/testkit/backends/deploymentChildRequesterHarness';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import * as scmProcess from '@/scm/runtime';
 import { performance } from 'node:perf_hooks';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -935,6 +938,40 @@ describe('current Project setup effect and preparation admission', () => {
         const before = await reviewed(input);
         await writeFile(join(root, 'cleanup.sh'), 'echo changed');
         expect((await reviewed(input)).reviewedEffectDigest).not.toBe(before.reviewedEffectDigest);
+    });
+
+    it('refuses Project setup when the admitted requester has no Settings, even with a fallback policy', async () => {
+        const { input } = await fixture({ version: 1, workspace: { setup: [{ kind: 'command', command: 'echo setup' }] } });
+        const plan = await reviewed(input);
+        const child = await createDeploymentChildRequesterHarness({ switchedRoot: true });
+        const channel = await createRequesterCurrentnessSocketHarness();
+        let prepared: Awaited<ReturnType<typeof child.prepare>> | undefined;
+        try {
+            vi.spyOn(axios, 'get').mockImplementation(async url => {
+                if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
+                if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: child.currentness };
+                throw new Error('Unexpected requester Home read');
+            });
+            prepared = await child.prepare();
+            expect(readRequesterAccountActionContext(prepared.authorization)?.accountSettingsContext).toBeNull();
+            const request = {
+                ...input,
+                requester: { authorization: prepared.authorization, credentials: child.bob, serverHttpBaseUrl: child.serverHttpBaseUrl },
+                approvalContext: { surface: 'agent' as const },
+                secretEnvironment: withSavedSecretMaterializer({
+                    accountSettings: { actionsSettingsV1: normalizeActionsSettingsV1({
+                        v: 1, approvalWaivedSurfaces: { 'projects.prepare': ['agent'] },
+                    }) },
+                    settingsSecretsReadKeys: [],
+                }),
+            };
+            await expect(admitReviewedProjectSetup(request, plan)).resolves.toEqual({
+                kind: 'refused', code: 'requester_account_material_unavailable',
+            });
+        } finally {
+            await prepared?.dispose();
+            await channel.close();
+        }
     });
 
     it('requires remembered lifecycle consent for unattended removal even when setup invocation approval is waived', async () => {

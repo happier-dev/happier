@@ -174,6 +174,7 @@ type ExternalActionRequesterInvocationV1Shape = {
     actionId: typeof ActionIdSchema;
     requestId: z.ZodMiniString;
     approvalRequired: z.ZodMiniBoolean;
+    settingsVersion: z.ZodMiniOptional<z.ZodMiniNumber>;
   }, z.core.$strict>>;
   reviewedParent: z.ZodMiniOptional<typeof WorkflowApprovedOperationParentV1Schema>;
   presentUserConfirmation: z.ZodMiniOptional<z.ZodMiniObject<{
@@ -222,6 +223,8 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
     actionId: ActionIdSchema,
     requestId: z.string().check(z.minLength(1)),
     approvalRequired: z.boolean(),
+    /** The saved Settings behind this decision; the receiver refuses one older than the Home attests. */
+    settingsVersion: z.optional(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))),
   })),
   /** Admitted host operation facts; the receiving issuer still matches the declared child plan. */
   reviewedParent: z.optional(WorkflowApprovedOperationParentV1Schema),
@@ -293,6 +296,8 @@ type RequesterPolicyProjection = Readonly<{
   requestId: string;
   input: unknown;
   settings: ActionsSettingsV1;
+  /** Home version that `settings` was read at. Absent facts are refused by a foreign receiver. */
+  settingsVersion?: number;
   invocation?: ExternalActionRequesterInvocationV1;
 }>;
 
@@ -309,7 +314,7 @@ export function projectExternalActionRequesterInvocationV1(args: RequesterInvoca
     ? { ...args, context: { ...args.context, actionCaller: { kind: 'host' } } }
     : args);
   if (!projection || !args.requesterPolicy) return projection;
-  const { requestId, input, settings, invocation = projection } = args.requesterPolicy;
+  const { requestId, input, settings, settingsVersion, invocation = projection } = args.requesterPolicy;
   const actionId = ActionIdSchema.safeParse(args.actionId);
   if (!actionId.success) return null;
   const spec = getActionSpec(actionId.data);
@@ -326,7 +331,8 @@ export function projectExternalActionRequesterInvocationV1(args: RequesterInvoca
   };
   const approval = resolveActionApprovalRouting({ actionId: actionId.data, spec, input, context, settings });
   return { ...invocation, requesterPolicy: { actionId: actionId.data, requestId,
-    approvalRequired: approval.required || approval.uiConfirmationRequired === true } };
+    approvalRequired: approval.required || approval.uiConfirmationRequired === true,
+    ...(settingsVersion === undefined ? {} : { settingsVersion }) } };
 }
 
 function projectRequesterInvocation(args: RequesterInvocationProjection): ExternalActionRequesterInvocationV1 | null {

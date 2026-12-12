@@ -291,7 +291,7 @@ import { createWorkflowActionExecutor } from '@happier-dev/protocol/actions/exec
 import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
 import { createWorkflowRunActionOwner } from '../../../../../../cli/src/session/actions/workflowRunActions';
 import { createWorkflowRunStorageClient } from '../../../../../../cli/src/daemon/workflows/workflowRunStorageClient';
-import { createUnavailableActionTransportDeps } from '../../../../../../cli/src/testkit/actionTransportDeps';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '../../../../../../cli/src/testkit/actionTransportDeps';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -6922,8 +6922,10 @@ describe("external Action execution authorization", () => {
     it.each([
         { custody: 'same', settings: 'absent' },
         { custody: 'foreign', settings: 'absent' },
-        { custody: 'foreign', settings: 'current' },
-    ] as const)('delivers an encrypted Resume after the Account write switch ($custody custodian, $settings Settings)', async ({ custody, settings }) => {
+        { custody: 'foreign', settings: 'unchanged Direct' },
+        { custody: 'foreign', settings: 'newer Ask (predecessor frame)' },
+        { custody: 'foreign', settings: 'newer Ask (current frame)' },
+    ] as const)('enforces Home approval on switched encrypted Resume ($custody custodian, $settings Settings)', async ({ custody, settings }) => {
         const fixture = await createFixture({ qualifiedPat: false });
         const { createSignedAccountContentBinding } = await import('@/testkit/accountEncryption');
         const { prepareRecipientSealedExternalActionTransportV2 } = await import('@happier-dev/protocol/actions/externalActionEncryption');
@@ -6935,14 +6937,23 @@ describe("external Action execution authorization", () => {
         const accountScopedWriteV2At = Date.now();
         const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At });
         const requesterMaterial = { type: 'contentRoot' as const, contentRoot };
+        const predecessorMaterial = { type: 'dataKey' as const, machineKey: predecessor.secretKey };
+        const direct = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'session.open': ['ui'] } });
+        const ask = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'session.open': { approvalRequiredSurfaces: ['ui'] } } });
+        const predecessorWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+        const newerAsk = settings.startsWith('newer Ask');
+        const currentFrame = settings !== 'newer Ask (predecessor frame)';
+        const sealSettings = (actionsSettingsV1: typeof direct, useCurrentFrame: boolean) => JSON.stringify({
+            t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                writePolicy: useCurrentFrame ? writePolicy : predecessorWritePolicy,
+                material: useCurrentFrame ? requesterMaterial : predecessorMaterial,
+                kind: 'account_settings', payload: { actionsSettingsV1 }, randomBytes,
+            }),
+        });
         const actor = await db.account.update({ where: { id: fixture.account.id }, data: {
             encryptionMode: 'e2ee', ...createSignedAccountContentBinding(predecessor.publicKey),
             accountScopedWriteV2At: new Date(accountScopedWriteV2At),
-            ...(settings === 'current' ? {
-                settings: JSON.stringify({ t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-                    writePolicy, material: requesterMaterial, kind: 'account_settings', payload: {}, randomBytes,
-                }) }), settingsVersion: 1,
-            } : {}),
+            ...(settings === 'absent' ? {} : { settings: sealSettings(direct, currentFrame), settingsVersion: 1 }),
         } });
         const custodian = custody === 'same' ? actor : await db.account.create({ data: { encryptionMode: 'plain' } });
         const { id: machineId, installationId } = fixture.machine;
@@ -7004,7 +7015,16 @@ describe("external Action execution authorization", () => {
                         ...request, purpose: { kind: 'external_action' }, machineId, installationId, installationPrivateKey: fixture.keyPair.secretKey,
                         serverId: localServerId, serverIdentityId: homeId, serverHttpBaseUrl,
                         ...(custody === 'same' ? { ownCredentials: credentials } : {}),
-                        createExecutor: () => executor, isCurrent: async () => true,
+                        createExecutor: admitted => settings === 'absent' ? executor : createActionExecutor({
+                            ...createUnavailableActionTransportDeps(),
+                            readActionsSettings: () => normalizeActionsSettingsV1(admitted.accountSettingsContext?.settings.actionsSettingsV1),
+                            actionAutomations: createEmptyActionAutomationPort(actor.id),
+                            sessionOpen: async value => {
+                                effects.push(value);
+                                return { ok: true, status: 'opened' };
+                            },
+                        }),
+                        isCurrent: async () => true,
                     }),
                     resolveEncryption: async () => ({ serverIdentityId: homeId, material: { type: 'contentRoot', contentRoot } }),
                     executor,
@@ -7018,7 +7038,8 @@ describe("external Action execution authorization", () => {
             const recipient = prepareRecipientSealedExternalActionTransportV2({ foreignCustodian: custody === 'foreign', writePolicy }, randomBytes);
             const transport = recipient ?? { material: requesterMaterial, writePolicy };
             const headers = { authorization: `Bearer ${token}`, ...currentAccountStoredContentCompatibilityHeaders };
-            const mintAndDeliver = async (id: string, selected: typeof transport, includeKey: boolean, includePolicy = true) => {
+            const mintAndDeliver = async (id: string, selected: typeof transport, includeKey: boolean, includePolicy = true,
+                saved: Readonly<{ policy: typeof direct; version?: number }> = { policy: direct, version: settings === 'absent' ? 0 : 1 }) => {
                 const exactBinding = { ...binding, requestId: id };
                 const envelope = sealExternalActionRequestV2({ binding: exactBinding, input, ...selected, randomBytes,
                     projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
@@ -7030,7 +7051,8 @@ describe("external Action execution authorization", () => {
                 const invocation = includePolicy ? projectExternalActionRequesterInvocationV1({ actionId,
                     account: { accountId: actor.id, serverId: homeId }, target,
                     context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } },
-                    requesterPolicy: { requestId: id, input, settings: { v: 1, actions: {} } },
+                    requesterPolicy: { requestId: id, input, settings: saved.policy,
+                        ...(saved.version === undefined ? {} : { settingsVersion: saved.version }) },
                 }) : null;
                 if (includePolicy && (!invocation || 'ok' in invocation)) throw new Error('Requester policy was not admitted');
                 const executionAuthorization = custody === 'same' ? authorization : sealExternalActionRequesterAccountContextV1({
@@ -7047,6 +7069,7 @@ describe("external Action execution authorization", () => {
                     const opened = open(fixture.keyPair.secretKey);
                     expect(opened?.credentials.encryption).toBeDefined();
                     expect(opened?.credentials.encryption).not.toHaveProperty('contentRoot');
+                    if (includePolicy) expect(opened?.invocation?.requesterPolicy?.approvalRequired).toBe(saved.policy === ask);
                     const openKey = (installationPrivateKey: Uint8Array) => openExternalActionInvocationTransportKeyV1({
                         authorization: executionAuthorization, machineId, installationId, serverIdentityId: homeId, installationPrivateKey,
                     });
@@ -7054,6 +7077,11 @@ describe("external Action execution authorization", () => {
                         ? { type: 'dataKey', machineKey: new Uint8Array(recipient.material.machineKey) } : null);
                     expect(openKey(tweetnacl.sign.keyPair().secretKey)).toBeNull();
                     expect(open(tweetnacl.sign.keyPair().secretKey)).toBeNull();
+                }
+                if (id === binding.requestId && newerAsk) {
+                    await db.account.update({ where: { id: actor.id }, data: {
+                        settings: sealSettings(ask, currentFrame), settingsVersion: 2,
+                    } });
                 }
                 const received = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers,
                     payload: { v: 1, machineId, envelope, executionAuthorization } });
@@ -7068,13 +7096,32 @@ describe("external Action execution authorization", () => {
                 const missingPolicy = await mintAndDeliver(crypto.randomUUID(), transport, true, false);
                 expect(missingPolicy.received.statusCode, missingPolicy.received.body).toBe(409);
                 expect(missingPolicy.received.json()).toMatchObject({ code: 'requester_account_material_unavailable' });
+                const unversioned = await mintAndDeliver(crypto.randomUUID(), transport, true, true, { policy: direct });
+                expect(unversioned.received.statusCode, unversioned.received.body).toBe(409);
+                expect(unversioned.received.json()).toMatchObject({ code: 'requester_account_material_unavailable' });
                 expect(effects).toEqual([]);
             }
             const { received, envelope, exactBinding } = await mintAndDeliver(binding.requestId, transport, true);
+            if (newerAsk) {
+                expect(received.statusCode, received.body).toBe(409);
+                expect(received.json()).toMatchObject({ code: 'requester_account_material_unavailable' });
+                expect(effects).toEqual([]);
+                // The sender's next press carries the saved Ask, which the receiver then enforces.
+                const next = await mintAndDeliver(crypto.randomUUID(), transport, true, true, { policy: ask, version: 2 });
+                expect(next.received.statusCode, next.received.body).toBe(200);
+                expect(openExternalActionResponseV2({ envelope: next.received.json(), request: next.envelope,
+                    binding: next.exactBinding, material: transport.material }))
+                    .toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+                expect(effects).toEqual([]);
+                return;
+            }
             expect(received.statusCode, received.body).toBe(200);
-            expect(openExternalActionResponseV2({ envelope: received.json(), request: envelope, binding: exactBinding,
-                material: transport.material })).toEqual(execution);
-            expect(effects).toEqual([input]);
+            const opened = openExternalActionResponseV2({ envelope: received.json(), request: envelope, binding: exactBinding,
+                material: transport.material });
+            if (settings === 'absent') expect(opened).toEqual(execution);
+            else expect(opened).toMatchObject({ ok: true });
+            expect(effects).toHaveLength(1);
+            expect(effects[0]).toMatchObject(input);
         } finally { restoreHttp(); await network.close(); await app.close(); }
     });
 

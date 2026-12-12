@@ -111,7 +111,7 @@ it.each([
       const invocation = switchedForeign ? projectExternalActionRequesterInvocationV1({ actionId,
         account: { accountId, serverId: homeId }, target,
         context: { surface: 'agent', actionCaller: { kind: 'host' }, authority: 'account_automation' },
-        requesterPolicy: { requestId, input: deployInput, settings: { v: 1, actions: {} } },
+        requesterPolicy: { requestId, input: deployInput, settings: { v: 1, actions: {} }, settingsVersion: 1 },
       }) : null;
       if (switchedForeign && (!invocation || 'ok' in invocation)) throw new Error('Requester policy was not admitted');
       const settingsReadsBeforeInvocation = requests.filter(url => url === '/v2/account/settings').length;

@@ -1,4 +1,5 @@
 import { resolveExecutorActionsSettingsV1 } from '@/sync/domains/settings/actionsSettings';
+import { settingsParse } from '@/sync/domains/settings/settings';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { uiRequestOrigin } from '@/sync/http/requestOrigin';
 import { dispatchDemoRpc } from '@/sync/runtime/demoDispatchSlots';
@@ -38,7 +39,7 @@ import { sealExternalActionRequesterAccountContextV1, sealManagedControllerActio
 import { computePluginUiSelectedActionInputDigestV1 } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
 import { projectPrivateMountedDatabaseReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { openExternalActionResponseV2, prepareRecipientSealedExternalActionTransportV2, projectExternalActionAccountMaterialV2, sealExternalActionRequestV2, type ExternalActionEncryptionBindingV2,
-    type ExternalActionRetainedWorkflowRootV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
+    type ExternalActionEncryptionMaterialV2, type ExternalActionInvocationMaterialV2, type ExternalActionRetainedWorkflowRootV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -74,7 +75,7 @@ import { serializeRequesterAccountCredentials } from '@/sync/ops/actions/request
 import { tellRequesterMachineUseOnce } from '@/sync/ops/account/requesterMachineNotice';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { AccountScopedContentRootRequiredError, admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { AccountScopedContentRootRequiredError, admitAccountWritePolicy, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { fetchAccountEncryptionIdentity, fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import { resolveAccountScopedCryptoMaterialFromCredentials, resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
@@ -434,9 +435,17 @@ export async function executeOriginalAccountActionTransport(params: OriginalAcco
     return await executeOriginalAccountActionTransportWithAdmission(params);
 }
 
-async function resolveExternalActionAccountCrypto(
+/** The Account's own material, sealed under its admitted write policy. */
+type ActionAccountOwnerCrypto = Readonly<{
+    kind: 'account_owner'; material: ExternalActionEncryptionMaterialV2; writePolicy: AdmittedAccountWritePolicy;
+}>;
+/** A one-request key for another Account's installation. It carries no Account material. */
+type ActionRecipientTransportCrypto = Readonly<{
+    kind: 'recipient_transport'; material: ExternalActionInvocationMaterialV2; writePolicy: 'invocation';
+}>;
+
+async function readActionAccountWriteAuthority(
     account: LazyActionAccountContext, signal: AbortSignal | undefined, usage: 'identity' | 'fresh-authority',
-    foreignCustodian: boolean | (() => Promise<boolean>) = false,
 ) {
     const { mode, identity } = await (async () => {
         try {
@@ -452,10 +461,28 @@ async function resolveExternalActionAccountCrypto(
     account.assertCurrent();
     signal?.throwIfAborted();
     if (mode !== 'e2ee') throw new AccountScopedContentRootRequiredError();
+    return { identity, writePolicy };
+}
+
+/** Request transport: another Account's installation gets a one-request key, every other target the Account's own material. */
+async function resolveActionTransportCrypto(
+    account: LazyActionAccountContext, signal: AbortSignal | undefined, usage: 'identity' | 'fresh-authority',
+    foreignCustodian: boolean | (() => Promise<boolean>),
+): Promise<ActionRecipientTransportCrypto | ActionAccountOwnerCrypto> {
+    const authority = await readActionAccountWriteAuthority(account, signal, usage);
+    const { writePolicy } = authority;
     const foreign = writePolicy.writeRule === 'current'
         && (typeof foreignCustodian === 'function' ? await foreignCustodian() : foreignCustodian);
     const recipientTransport = prepareRecipientSealedExternalActionTransportV2({ foreignCustodian: foreign, writePolicy }, getRandomBytes);
-    if (recipientTransport) return { mode, ...recipientTransport, recipientTransport: true as const };
+    if (recipientTransport) return { kind: 'recipient_transport', ...recipientTransport };
+    return await resolveActionAccountOwnerCrypto(account, signal, usage, authority);
+}
+
+async function resolveActionAccountOwnerCrypto(
+    account: LazyActionAccountContext, signal: AbortSignal | undefined, usage: 'identity' | 'fresh-authority',
+    authority?: Awaited<ReturnType<typeof readActionAccountWriteAuthority>>,
+): Promise<ActionAccountOwnerCrypto> {
+    const { identity, writePolicy } = authority ?? await readActionAccountWriteAuthority(account, signal, usage);
     if (identity?.rotatedContentKeyFingerprint) {
         const encryption = await resolveScopedAccountEncryption({ serverId: account.serverId, serverUrl: account.endpointUrl,
             credentials: account.credentials, observedIdentity: identity });
@@ -466,16 +493,16 @@ async function resolveExternalActionAccountCrypto(
         if (usage === 'identity' && 'legacyContentKey' in account.credentials && account.credentials.legacyContentKey) {
             const predecessor = resolveAccountScopedCryptoMaterialFromCredentials(account.credentials);
             if (predecessor.type === 'dataKey' && predecessor.predecessorReadOnly) {
-                return { mode, writePolicy, material: { ...predecessor, contentRoot } };
+                return { kind: 'account_owner', writePolicy, material: { ...predecessor, contentRoot } };
             }
         }
-        return { mode, writePolicy, material: { type: 'contentRoot' as const, contentRoot } };
+        return { kind: 'account_owner', writePolicy, material: { type: 'contentRoot', contentRoot } };
     }
     const material = identity ? resolveCurrentAccountScopedCryptoMaterialSnapshot({ credentials: account.credentials,
         accountCurrentness: identity, serverId: account.serverId, includeContentRoot: writePolicy.writeRule === 'current' })?.material
         : resolveAccountScopedCryptoMaterialFromCredentials(account.credentials);
     if (!material || writePolicy.writeRule === 'current' && !material.contentRoot) throw new AccountScopedContentRootRequiredError();
-    return { mode, writePolicy, material: projectExternalActionAccountMaterialV2(material) };
+    return { kind: 'account_owner', writePolicy, material: projectExternalActionAccountMaterialV2(material) };
 }
 
 const ACTION_REQUEST_ORIGIN = {
@@ -563,7 +590,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const sessionSpawnAdmission = spawnInput && (spawnInput.machineSetupPlanInput !== undefined || presetAcquisition)
         ? projectApiTokenSessionSpawnAdmissionV1(spawnInput, { managedPresetAcquisition: presetAcquisition }) : undefined;
     const retainedRoot = params.workflowPlacement?.retainedRoot;
-    let accountCrypto: Awaited<ReturnType<typeof resolveExternalActionAccountCrypto>> | undefined;
+    let accountCrypto: ActionRecipientTransportCrypto | ActionAccountOwnerCrypto | undefined;
     if (!codecMaterial && params.accountMode === 'e2ee') {
         try {
             // An exact build-log link can skip inventory for predecessor requests.
@@ -571,7 +598,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             const foreignCustodian = !retainedRoot && (buildLogInstallationId && receivingMachineId && !custody
                 ? async () => (await readActionMachineAtHome(account, receivingMachineId, params.signal)).row?.access?.custodian.accountId !== account.accountId
                 : foreignGuest || Boolean(deploymentReadCarrier && !custody));
-            accountCrypto = await resolveExternalActionAccountCrypto(account, params.signal, retainedRoot ? 'identity' : 'fresh-authority',
+            accountCrypto = await resolveActionTransportCrypto(account, params.signal, retainedRoot ? 'identity' : 'fresh-authority',
                 foreignCustodian);
         } catch (error) {
             if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
@@ -579,10 +606,13 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 ? error.code : 'content_unavailable');
         }
     }
-    const transportMaterial = accountCrypto?.recipientTransport ? accountCrypto.material : undefined;
+    const transportMaterial = accountCrypto?.kind === 'recipient_transport' ? accountCrypto.material : undefined;
     if (transportMaterial && 'authentication' in binding && !params.invocation?.requesterPolicy) {
         try {
-            const settings = resolveExecutorActionsSettingsV1(await account.readSettings());
+            // The receiver checks this decision against the Home's Settings version, so read both
+            // from the Home: held Settings can be older, or carry a change the Home has not saved.
+            const snapshot = await account.readRawSettingsSnapshot();
+            const settings = resolveExecutorActionsSettingsV1(settingsParse(snapshot.raw));
             account.assertCurrent();
             const invocation = projectExternalActionRequesterInvocationV1({ actionId: binding.actionId, account, target: binding.target,
                 authentication: binding.authentication, context: params.requesterContext ?? {
@@ -590,7 +620,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     surface: params.invocation?.surface ?? 'ui',
                     authority: params.invocation?.authority ?? params.authority ?? 'present_user',
                 },
-                requesterPolicy: { requestId: binding.requestId, input, settings, invocation: params.invocation },
+                requesterPolicy: { requestId: binding.requestId, input, settings, settingsVersion: snapshot.version,
+                    invocation: params.invocation },
             });
             if (!invocation) return failure('admission_unavailable');
             if ('ok' in invocation) return invocation;
@@ -659,8 +690,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         const signedForeign = root.custodianAccountId !== root.accountId;
         if (root.accountId !== account.accountId || root.serverIdentityId !== account.serverIdentityId
             || (transportMaterial && !signedForeign)
-            || (deploymentReadCarrier && !retainedRoot && accountCrypto?.writePolicy !== 'invocation'
-                && accountCrypto?.writePolicy.writeRule === 'current' && signedForeign)
+            || (deploymentReadCarrier && !retainedRoot && accountCrypto?.kind === 'account_owner'
+                && accountCrypto.writePolicy.writeRule === 'current' && signedForeign)
             || root.machineId !== receivingMachineId
             || (buildLogInstallationId !== undefined && root.installationId !== buildLogInstallationId)
             || (telemetryRead ? !root.telemetryCollectorCodec || !root.deploymentTelemetryRead || !sameStrictJsonValue(root.deploymentReadAdmission, telemetryRead)
@@ -684,7 +715,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 if (!verified || !spawnInput) return failure('admission_unavailable');
                 restrictedInstallationPublicKey = decodeBase64(verified.expected.installationEd25519Pk, 'base64url');
                 try {
-                    const { material: ownerMaterial, writePolicy } = await resolveExternalActionAccountCrypto(account, params.signal, 'fresh-authority');
+                    const { material: ownerMaterial, writePolicy } = await resolveActionAccountOwnerCrypto(account, params.signal, 'fresh-authority');
                     const contentRoot = ownerMaterial.contentRoot;
                     if (!contentRoot || writePolicy.writeRule !== 'current') return failure('requester_account_material_unavailable');
                     const projection = createSessionOwnerMetadataV1({ metadata: applyInitialSessionCreationFactsToMetadata({}, spawnInput) });
@@ -1116,7 +1147,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
             const mode = await account.resolveAccountMode(params.signal);
             workflowMode = mode;
             const material = mode === 'e2ee'
-                ? (await resolveExternalActionAccountCrypto(account, params.signal, 'identity')).material : undefined;
+                ? (await resolveActionAccountOwnerCrypto(account, params.signal, 'identity')).material : undefined;
             const prepared = await prepareUiManagedWorkflowPlacement({ account, start, project,
                 accountId: account.accountId, authentication, accountEncryptionMode: mode,
                 ...(material ? { material } : {}),

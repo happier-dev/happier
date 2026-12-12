@@ -362,6 +362,7 @@ it('uses the foreign installation transport after the requester Account switches
     installationPrivateKey: target.privateKey, serverIdentityId: homeIdentityId });
   expect(opened).not.toBeNull();
   expect(opened?.credentials.encryption).not.toHaveProperty('contentRoot');
+  expect(opened?.invocation?.requesterPolicy).toMatchObject({ actionId: 'agents.models.list', settingsVersion: 0 });
   const { requesterAccountContext: _transient, ...retainedAuthorization } = delivered.executionAuthorization;
   const replay = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(JSON.stringify({
     ...delivered, executionAuthorization: retainedAuthorization,

@@ -38,6 +38,7 @@ import { createProjectSetupTrustClient, type ProjectCheckoutTeardownConsent } fr
 import { createProjectSetupSuccessStore, type ProjectSetupSuccessBasis } from './projectSetupSuccess';
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { performance } from 'node:perf_hooks';
 import { logger } from '@/utils/logger';
@@ -589,14 +590,19 @@ async function readReviewedProjectSetupReadiness(input: ProjectSetupPreparationI
 
 /** Shared requester-bound settings input for Project setup and service-effect review. */
 export function readProjectActionApprovalSettings(input: Pick<ProjectSetupPreparationInput, 'approvalContext' | 'requester' | 'secretEnvironment'>): ActionsSettingsV1 {
+    const admitted = input.approvalContext?.actionsSettings;
+    if (admitted) return admitted;
     const requester = readRequesterAccountActionContext(input.requester.authorization);
-    return input.approvalContext?.actionsSettings ?? (requester
-        ? normalizeActionsSettingsV1(requester.accountSettingsContext.settings.actionsSettingsV1)
-        : input.secretEnvironment
-            ? normalizeActionsSettingsV1(input.secretEnvironment.accountSettings.actionsSettingsV1)
-            : input.requester.credentials
-                ? createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKey(input.requester.credentials) }).getActionsSettings()
-                : normalizeActionsSettingsV1(undefined));
+    if (requester) {
+        // A foreign requester's Settings never reach this Machine. No other Account's policy stands in.
+        if (!requester.accountSettingsContext) throw createRequesterSettingsUnavailableError('requester_actions_policy');
+        return normalizeActionsSettingsV1(requester.accountSettingsContext.settings.actionsSettingsV1);
+    }
+    return input.secretEnvironment
+        ? normalizeActionsSettingsV1(input.secretEnvironment.accountSettings.actionsSettingsV1)
+        : input.requester.credentials
+            ? createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKey(input.requester.credentials) }).getActionsSettings()
+            : normalizeActionsSettingsV1(undefined);
 }
 
 /** Produces an execution plan and consent facts. It never launches or records completion. */
