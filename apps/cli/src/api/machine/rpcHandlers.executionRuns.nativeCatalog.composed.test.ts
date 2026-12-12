@@ -1,4 +1,3 @@
-import axios from 'axios';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -26,6 +25,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/runs/startRequest';
 import { decodeBase64 } from '@/api/encryption';
 import { prepareRequesterAccountActionContext, readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -33,6 +33,8 @@ import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createDetachedRunTeamCredentialProviderBindingPreparer } from '@/daemon/providers/sessionTeamCredentialProviderBindingComposition';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
+import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
+import { removeTempDir } from '@/testkit/fs/tempDir';
 import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { registerMachineRpcHandlers, type MachineRpcHandlerDeps } from './rpcHandlers';
 
@@ -107,11 +109,24 @@ it.each([
   expect(waited, JSON.stringify(waited)).toMatchObject({ ok: true, status: 'failed', result: { run: { error: { code: refusal } } } });
 });
 
-it('uses admitted Workflow requester credentials and purpose ports for detached native model admission', async () => {
+it('uses admitted requester credentials and purpose ports for detached native structured model admission', async () => {
   onTestFinished(() => vi.restoreAllMocks());
-  const installed = await createInstalledProjectAgentLaunchFixture({ prepareProject: false });
-  const h = installed.f;
   const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+  const accounts = QualifiedConnectedAccountListResponseV4Schema.parse({ service, accounts: [{
+    ref: { service, accountId: 'workflow-account' }, authenticationModeId: 'oauth', status: 'connected',
+    revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+    configurationReady: true, configurationRevision: null, scopes: [],
+  }] });
+  const qualifiedAccountAuthorizations: unknown[] = [];
+  const installed = await createInstalledProjectAgentLaunchFixture({ prepareProject: false,
+    readAdditionalHttpResponse: async (url, options) => {
+      if (new URL(url).pathname !== '/v4/connect/qualified/accounts') return undefined;
+      qualifiedAccountAuthorizations.push(options?.headers?.Authorization);
+      return { status: 200, data: accounts };
+    } });
+  const h = installed.f;
+  const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'detached-native-catalog-' });
+  onTestFinished(() => removeTempDir(repository.rootPath));
   const pluginId = 'test.detached-native-catalog';
   const agentId = `${pluginId}/agent`;
   const plugin = definePlugin({ id: pluginId, version: '0.0.0', displayName: 'Native catalog fixture',
@@ -134,30 +149,18 @@ it('uses admitted Workflow requester credentials and purpose ports for detached 
   const purpose = createForegroundPurposeOwnerFixture({ consumer: { pluginId, localId: 'agent' }, service, accountId: 'workflow-account',
     materializeAccount: async () => { throw new Error('This catalog needs no launch material'); } });
   const api = await ApiClient.create(h.bootstrap.credentials);
-  const accounts = QualifiedConnectedAccountListResponseV4Schema.parse({ service, accounts: [{
-    ref: { service, accountId: 'workflow-account' }, authenticationModeId: 'oauth', status: 'connected',
-    revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
-    configurationReady: true, configurationRevision: null, scopes: [],
-  }] });
-  const homeGet = axios.get;
-  vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
-    if (new URL(String(url)).pathname === '/v4/connect/qualified/accounts') {
-      expect(options?.headers?.Authorization).toBe(`Bearer ${h.bootstrap.credentials.token}`);
-      return { status: 200, data: accounts };
-    }
-    return await homeGet(url, options);
-  });
   const readRequesterNativeOfferedModel = async (bootstrap: AdmittedRequesterSessionBootstrap,
     request: Parameters<typeof readNativeExecutionRunOfferedModel>[0], signal?: AbortSignal) =>
     await withAgentPreflightCatalog({ agentId, signal }, catalog => readNativeExecutionRunOfferedModel({ ...request, ...catalog, signal,
       promptCredentials: bootstrap.credentials, accountSettings: bootstrap.savedSecretOperationContext.readSnapshot()?.settings,
       preflightDependencies: { createApiClient: async () => api, activatePurposeBindings: purpose.owner.activatePurposeBindings,
         connectedAccountsOwner: purpose.owner } }));
-  const request = { backendTarget: { kind: 'builtInAgent' as const, agentId }, modelId: 'native-model', cwd: h.directory,
+  const request = { backendTarget: { kind: 'builtInAgent' as const, agentId }, modelId: 'native-model', cwd: repository.rootPath,
     connectedServices: { v: 2, bindingsByServiceId: { [`${service.pluginId}/${service.localId}`]: {
       source: 'connected', selection: 'profile', profileId: 'workflow-account' } } } };
   // Control: the selected Account and native catalog are available.
   await expect(readRequesterNativeOfferedModel(h.bootstrap, request)).resolves.toMatchObject({ id: 'native-model' });
+  qualifiedAccountAuthorizations.length = 0;
   // Substitute only the loopback daemon's HTTP boundary; keep its admission
   // client and response parser, as in the existing detached Run composition.
   const daemonHttp = createServer((request, response) => {
@@ -195,14 +198,17 @@ it('uses admitted Workflow requester credentials and purpose ports for detached 
       readRequesterNativeOfferedModel } });
   onTestFinished(() => registration.dispose());
   const response = await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
-    ...request, intent: 'review', instructions: 'Review the admitted Project.', permissionMode: 'read_only',
-    retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+    ...request, sessionId: null, intent: 'scm_diff_summary', kind: EXECUTION_RUN_KIND_BY_INTENT.scm_diff_summary,
+    permissionMode: 'read_only',
+    intentInput: { cwd: repository.rootPath, source: { kind: 'workingTree' }, outputs: ['summary'] },
+    retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
   }, { signal: h.signal, rpcContext: { callerAuthority: 'present_user', requesterSessionBootstrap: h.bootstrap,
     machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'requester', machineId: 'machine',
       installationId: h.installation.installationId, role: 'manage', encryptionMode: 'plain' },
     verifyMachineAdmissionCurrent: h.bootstrap.isCurrent } });
   expect(response, JSON.stringify(response)).toMatchObject({ ok: false, errorCode: 'model_structured_output_unsupported',
     details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+  expect(new Set(qualifiedAccountAuthorizations)).toEqual(new Set([`Bearer ${h.bootstrap.credentials.token}`]));
 });
 
 it.each(['person', 'agent Session'] as const)('dispatches a signed brokered detached Project Run for the Machine Use requester (%s)', async (requesterKind) => {
@@ -213,19 +219,19 @@ it.each(['person', 'agent Session'] as const)('dispatches a signed brokered deta
     sourceTurnId: 'start-turn', callerPermissionMode: 'default' as const, requestId: 'brokered-start' } : undefined;
   const { f, finite, machine } = await createInstalledProjectAgentLaunchFixture({ prepareProject: false,
     ...(sessionActionOrigin ? { boundSessionId: sessionActionOrigin.caller.sessionId } : {}),
-    machineAccess: { custodianAccountId: 'custodian', role: 'use' }, agentIsolationEnabled: false });
-  const nativeAxiosRequest = axios.request.bind(axios);
-  vi.spyOn(axios, 'request').mockImplementation(async config => {
-    if (config.url === `https://session-home.test${AUTOMATION_ACTION_INDEX_HTTP_PATH_V1}`) {
-      return { status: 200, data: { v: 1, rows: [] } };
-    }
-    if (config.url?.includes(`/v1/projects/sources/${projectSourceRef.sourceId}?`)) {
-      return { status: 200, data: { ok: true, source: { id: projectSourceRef.sourceId,
-        name: 'Team Project', revision: 1, owner: { kind: 'team', teamId: 'team' },
-        createdByAccountId: 'requester', audience: [] }, canManage: false } };
-    }
-    return nativeAxiosRequest(config);
-  });
+    machineAccess: { custodianAccountId: 'custodian', role: 'use' }, agentIsolationEnabled: false,
+    readAdditionalHttpResponse: async url => {
+      const { pathname } = new URL(url);
+      if (pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) {
+        return { status: 200, data: { v: 1, rows: [] } };
+      }
+      if (pathname === `/v1/projects/sources/${projectSourceRef.sourceId}`) {
+        return { status: 200, data: { ok: true, source: { id: projectSourceRef.sourceId,
+          name: 'Team Project', revision: 1, owner: { kind: 'team', teamId: 'team' },
+          createdByAccountId: 'requester', audience: [] }, canManage: false } };
+      }
+      return undefined;
+    } });
   await startRunAdmissionServer();
   const managed = await createManagedRunLaunchFixture({ directory: join(f.directory, 'provider'),
     happyHomeDir: f.directory, controller: pluginReloadController });
