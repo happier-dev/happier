@@ -1,6 +1,6 @@
 import type { IconName } from '@/components/ui/icons/Icon';
 import * as React from 'react';
-import { Dimensions, View } from 'react-native';
+import { Dimensions, Platform, View } from 'react-native';
 import { useCurrentUiContextLocalCommands, useRetainedCurrentUiContextNode, type CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useDestinationRouteNavigation as useNavigation } from '@/components/appShell/workspace/destinationInstanceContext';
 import { StyleSheet } from 'react-native-unistyles';
@@ -17,6 +17,7 @@ import { readHappierPageOperation } from '@happier-dev/plugin-ui/presentation';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { CLEARED_HEADER_RIGHT, ownChromeHeaderRight } from '@/components/navigation/ownChromeHeaderItems';
 import { useRetainedPluginSurfaceFocusNode } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { requireReactDOM } from '@/utils/web/reactDomCjs';
 
 /**
  * How a chooser (a header's Machine chip) reads once a phone bar folds it into "⋯": one ordinary row (its glyph and
@@ -43,6 +44,18 @@ function readHeaderFoldedChooser(node: React.ReactElement): HeaderFoldedChooser<
 }
 
 type FoldedChooser = Readonly<{ element: React.ReactElement; declaration: HeaderFoldedChooser<Record<string, unknown>> }>;
+
+/**
+ * Where a page's retained controls show inside the bar's "⋯" menu. The navigator mounts the bar outside the page,
+ * so controls drawn there would lose the page's React context (a plugin's own provider). On web the menu leaves
+ * this empty slot and the page's own tree portals the controls into it (`useNavigationHeaderActions`), so they stay
+ * mounted under the page's providers.
+ */
+function HeaderMenuContentSlot(props: Readonly<{ onNode: (node: Element | null) => void }>) {
+    const { onNode } = props;
+    const ref = React.useCallback((node: unknown) => onNode(typeof Element !== 'undefined' && node instanceof Element ? node : null), [onNode]);
+    return <View ref={ref} />;
+}
 
 function FoldedChooserCommands(props: Readonly<{ commands: readonly CurrentUiContextLocalCommand[] }>) {
     useCurrentUiContextLocalCommands(props.commands);
@@ -243,6 +256,9 @@ export function PageNavigationContextActionsProvider(props: Readonly<{ actions: 
  * layout drives that header), so the options go to this screen and to its parent; a hidden header
  * ignores them. The latest `onPress` is read through a ref, so a new callback identity does not
  * re-publish the header on every render.
+ *
+ * It returns the node the caller must render inside the page: the page's retained menu controls, portaled into the
+ * bar's menu so they keep the page's React context (web; elsewhere the bar draws them itself and this is `null`).
  */
 export function useNavigationHeaderActions(input: Readonly<{
     enabled: boolean;
@@ -259,7 +275,7 @@ export function useNavigationHeaderActions(input: Readonly<{
      * and the page that owns it takes it back (`PageHeader` draws it under its title instead).
      */
     onPrimaryDoesNotFit?: () => void;
-}>) {
+}>): React.ReactNode {
     const routeContextActions = React.useContext(PageNavigationContextActions);
     const navigation = useNavigation() as unknown as
         | (HeaderOptionsTarget & { getParent?: () => HeaderOptionsTarget | undefined })
@@ -308,6 +324,16 @@ export function useNavigationHeaderActions(input: Readonly<{
         if (foldedActions.barControls.length > 0 && !barControlsFolded) setBarControlsFoldedAt(Dimensions.get('window').width);
         else primaryDoesNotFitRef.current?.();
     };
+    // The controls the menu retains are the page's own: on web they are mounted by this hook's caller, inside the page.
+    const menuContent = React.useMemo(() => barControlsFolded && foldedActions.barControls.length > 0
+        ? <>{foldedActions.barControls}{foldedActions.content}</> : foldedActions.content,
+    [barControlsFolded, foldedActions]);
+    const [menuContentTarget, setMenuContentTarget] = React.useState<Element | null>(null);
+    const menuContentSlot = React.useMemo(() => <HeaderMenuContentSlot onNode={setMenuContentTarget} />, []);
+    const relaysMenuContent = Platform.OS === 'web' && typeof document !== 'undefined' && menuContent !== undefined;
+    const barMenuContent = relaysMenuContent ? menuContentSlot : menuContent;
+    const menuContentPortal = relaysMenuContent && menuContentTarget !== null
+        ? requireReactDOM().createPortal(menuContent, menuContentTarget) as React.ReactNode : null;
     const primaryKey = primary ? [primary.title, primary.disabled === true, primary.loading === true, primary.testID ?? '',
         primary.presentation ?? '', primary.preserveFocusOnPress === true] : null;
     const cancelKey = cancel ? [cancel.title, cancel.disabled === true, cancel.testID ?? ''] : null;
@@ -317,8 +343,6 @@ export function useNavigationHeaderActions(input: Readonly<{
         const screen = navigation;
         if ((!primary && !cancel && !actions && !trailing) || !screen || typeof screen.setOptions !== 'function') return undefined;
         const options: Record<string, unknown> = {};
-        const menuContent = barControlsFolded && foldedActions.barControls.length > 0
-            ? <>{foldedActions.barControls}{foldedActions.content}</> : foldedActions.content;
         const menuShown = Boolean(actions) && (foldedActions.operations.length > 0 || menuContent !== undefined);
         if (primary || actions || trailing) {
             // The bar's controls carry their own chrome, so iOS's shared item glass stays off (one chrome).
@@ -347,7 +371,7 @@ export function useNavigationHeaderActions(input: Readonly<{
                     {headerChoosers}
                     {menuShown || trailing ? (
                         <HeaderFitSlot end>
-                            {menuShown ? <PageHeaderMenu actions={foldedActions.operations} content={menuContent}
+                            {menuShown ? <PageHeaderMenu actions={foldedActions.operations} content={barMenuContent}
                                 openRequested={foldedActions.openRequested} testID="page-header-actions"
                                 interactiveTargetGapPx={HEADER_ACTIONS_GAP_PX} /> : null}
                             {trailing}
@@ -384,7 +408,8 @@ export function useNavigationHeaderActions(input: Readonly<{
         };
         // `key` carries the structured actions' rendered fields; context nodes keep their own props.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [navigation, key, actions, foldedActions, routeContextActions, trailing, barControlsFolded, headerChoosers]);
+    }, [navigation, key, actions, foldedActions, routeContextActions, trailing, barControlsFolded, headerChoosers, menuContent, barMenuContent]);
+    return menuContentPortal;
 }
 
 /**
@@ -419,9 +444,8 @@ const NavigationHeaderActionsPublisher = React.memo(function NavigationHeaderAct
     trailing?: React.ReactNode;
     onPrimaryDoesNotFit?: () => void;
 }>) {
-    useNavigationHeaderActions({ enabled: true, primary: props.primary, cancel: props.cancel, actions: props.actions, trailing: props.trailing,
+    return useNavigationHeaderActions({ enabled: true, primary: props.primary, cancel: props.cancel, actions: props.actions, trailing: props.trailing,
         onPrimaryDoesNotFit: props.onPrimaryDoesNotFit });
-    return null;
 });
 
 type FitReport = (slot: 'primary' | 'end', edge: Readonly<{ right: number }>) => void;
