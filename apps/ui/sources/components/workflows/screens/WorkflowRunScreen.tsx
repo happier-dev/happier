@@ -676,6 +676,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
         setSelectedInvocationId(requestedInvocationId ?? undefined);
         setView('flow');
         setLoadState('loading');
+        setFirstFailedInvocationResolution('loading');
         previousLifecyclesRef.current = new Map();
         loadedDetailRef.current = null;
         setAnnouncementsEnabled(false);
@@ -947,8 +948,20 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                         const page = await workflowRunDetailActions.listInvocations({ runId, lifecycles: ['failed'], limit: 1 }, controller.signal);
                         return resolveFirstFailedInvocation(page.invocations[0]?.id ?? null, page.parentRevision, page.invocations);
                     })();
-                // Awaited after the Run's pages land; a rejection before then is still handled there.
+                // Awaited after the Run's pages land; a rejection settles only failure discovery
+                // so a loaded Run never turns into a failed screen.
                 failedPromise.catch(() => undefined);
+                const settleFirstFailedInvocation = async () => {
+                    try {
+                        const failedPage = await failedPromise;
+                        if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
+                        getStorage().getState().setWorkflowRunFirstFailedInvocation({ runId, scope: lifetime.scope, invocation: failedPage });
+                        setFirstFailedInvocationResolution('resolved');
+                    } catch {
+                        if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
+                        setFirstFailedInvocationResolution('error');
+                    }
+                };
                 if (isBackgroundRefresh) {
                     // Keep structural invalidation pending until a successful
                     // replay. A neutral wake can supersede an in-flight pass.
@@ -961,8 +974,11 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                         }
                         return span;
                     })();
-                    const [page, failedPage, refreshedAttention] = await Promise.all([historyPromise, failedPromise, attentionRead]);
+                    const [page, refreshedAttention] = await Promise.all([historyPromise, attentionRead]);
                     if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
+                    if (loadedDetail.terminal === false && observedState.terminal) {
+                        setFirstFailedInvocationResolution('loading');
+                    }
                     const store = getStorage().getState();
                     store.applyWorkflowRunInvocationPage({
                         runId, scope: lifetime.scope,
@@ -984,8 +1000,6 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                         });
                         attentionRefreshNeededRef.current = false;
                     }
-                    store.setWorkflowRunFirstFailedInvocation({ runId, scope: lifetime.scope, invocation: failedPage });
-                    setFirstFailedInvocationResolution('resolved');
                     loadedDetailRef.current = {
                         contentIdentity: requestScopeKey,
                         revision: observedState.revision,
@@ -994,6 +1008,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                     setPagingFailure(previous => !refreshedAttention && previous?.window === 'attention' ? previous : null);
                     setLoadState('ready');
                     publishUsageFromLoadedPages();
+                    await settleFirstFailedInvocation();
                     return;
                 }
 
@@ -1031,10 +1046,6 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                 });
                 attentionPageCountRef.current = 1;
                 attentionRefreshNeededRef.current = false;
-                const failedPage = await failedPromise;
-                if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
-                getStorage().getState().setWorkflowRunFirstFailedInvocation({ runId, scope: lifetime.scope, invocation: failedPage });
-                setFirstFailedInvocationResolution('resolved');
                 loadedDetailRef.current = {
                     contentIdentity: requestScopeKey,
                     revision: observedState.revision,
@@ -1045,6 +1056,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                 setPagingFailure(null);
                 setLoadState('ready');
                 publishUsageFromLoadedPages();
+                await settleFirstFailedInvocation();
             } catch (error) {
                 if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
                 setLoadProblem(resolveWorkflowProblemPresentation(error));
@@ -1218,7 +1230,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
     // The Review this Run produced and whether it is the Run's result (a Hunt): the page shows that Review in place.
     const resultReview = useWorkflowRunResultReview({ runId, scope: activeAccountScope,
         result: visibleResult, enabled: activelyViewed && mayProduceReview });
-    const visibleFirstFailedInvocation = selectWorkflowRunFirstFailedInvocation(visibleInvocations);
+    const visibleFirstFailedInvocation = firstFailedInvocationResolution === 'resolved'
+        ? selectWorkflowRunFirstFailedInvocation(visibleInvocations)
+        : null;
     const visibleUsageLabel = contentBelongsToActiveScope ? usageLabel : null;
     const visibleProgressByInvocationId = contentBelongsToActiveScope
         ? progressByInvocationId
