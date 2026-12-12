@@ -113,8 +113,9 @@ export function createHostedDictationCapture(deps: Readonly<{
                         throw failure('provider_response_invalid');
                     }
                     const remainingMs = admission.expiresAtMs - Date.now();
-                    if (remainingMs <= 0) throw failure('voice_lease_expired');
-                    expires = setTimeout(() => fail(failure('voice_lease_expired')), remainingMs);
+                    const deadlineCause = admission.deadlineCause ?? 'voice_lease_expired';
+                    if (remainingMs <= 0) throw failure(deadlineCause);
+                    expires = setTimeout(() => fail(failure(deadlineCause)), remainingMs);
                     const endpoint = new URL(admission.endpointUrl);
                     if ((endpoint.protocol !== 'wss:' && endpoint.protocol !== 'ws:') || endpoint.username || endpoint.password || endpoint.hash) {
                         throw failure('provider_response_invalid');

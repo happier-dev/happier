@@ -407,6 +407,19 @@ describe('createElevenLabsSessionPreparationService', () => {
     expect(mocks.abortHostedConversation).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps a hosted allowance refusal available to the shared Voice presenter', async () => {
+    const reason = 'voice_no_allowance';
+    mocks.startHostedConversation.mockResolvedValueOnce({ allowed: false, reason });
+    const service = createService(vi.fn(() => settings({ billingMode: 'happier' })));
+    await expect(service.prepare({
+      controlSessionId: 'hosted-denied', requestedTargetSessionId: null,
+      settings: {}, credentials: Object.freeze({ phase: 'prepare', mediated: null, raw: null }),
+      hostedConversation: hostedConversation(), signal: new AbortController().signal,
+      platform: 'web', textOnly: false,
+    })).resolves.toMatchObject({ kind: 'declined', failure: { reason } });
+    expect(mocks.alert).not.toHaveBeenCalled();
+  });
+
   it('fails hosted mode closed when bundled hosted authority is unavailable', async () => {
     const service = createService(vi.fn(() => settings({ billingMode: 'happier' })));
     await expect(service.prepare({

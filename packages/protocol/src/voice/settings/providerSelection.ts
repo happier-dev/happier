@@ -117,6 +117,27 @@ export function applyVoiceDictationEngineChoice(
 export const voiceConversationsModes = ['hosted', 'local', 'external'] as const;
 export type VoiceConversationsMode = typeof voiceConversationsModes[number];
 
+export function hasAcceptedHostedVoiceProcessing(voice: VoiceSettings): boolean {
+  return voice.privacy.hostedProcessingAcceptedV1 === true;
+}
+
+export function acceptHostedVoiceProcessing(voice: VoiceSettings): VoiceSettings {
+  return { ...voice, privacy: { ...voice.privacy, hostedProcessingAcceptedV1: true } };
+}
+
+/** Unchanged historical selections may be edited. Their next actual start still requires acknowledgement. */
+export function needsHostedVoiceProcessingAcceptance(
+  before: VoiceSettings,
+  next: VoiceSettings,
+  registry: VoiceSettingsRegistry,
+): boolean {
+  if (hasAcceptedHostedVoiceProcessing(before)) return false;
+  if (next.dictation.sttBinding === 'hosted' && before.dictation.sttBinding !== 'hosted') return true;
+  const nextMode = resolveVoiceConversationsMode(next, registry);
+  return (nextMode === 'hosted' || nextMode === 'external')
+    && (before.providerId !== next.providerId || resolveVoiceConversationsMode(before, registry) !== nextMode);
+}
+
 function classifyVoiceConversationMode(providerId: string, readModeId: () => string | null): VoiceConversationsMode {
   if (providerId === 'local_conversation' || providerId === 'local_direct') return 'local';
   return readModeId() === 'happier' ? 'hosted' : 'external';

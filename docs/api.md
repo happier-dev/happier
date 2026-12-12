@@ -4082,6 +4082,14 @@ does not activate that unfinished admission path.
 ### Version and voice
 - `POST /v1/version`
 - `POST /v1/voice/token`
+- `POST /v1/voice/lease/mint`
+- `GET /v1/voice/balance`
+
+In 0.3 development, both Voice mint routes return the same admission result. An
+Account without an allowance receives HTTP 403 with `voice_no_allowance`. A used
+allowance returns `voice_balance_depleted`. On admission, Home includes
+`deadlineCause` in the response and signs the same cause into the lease so the
+bridge can report which limit ended the connection.
 
 ### Dev-only
 - `POST /logs-combined-from-cli-and-mobile-for-simple-ai-debugging` (only if enabled)

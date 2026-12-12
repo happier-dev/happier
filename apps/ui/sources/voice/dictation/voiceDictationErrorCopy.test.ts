@@ -18,8 +18,12 @@ const EXPECTED_FAILURE_KEYS = {
     transcription_failed: 'voiceAssistant.dictationErrors.transcriptionFailed',
     recorded_audio_size_unavailable: 'voiceAssistant.dictationErrors.recordedAudioSizeUnavailable',
     recorded_audio_limit_exceeded: 'voiceAssistant.dictationErrors.recordedAudioLimitExceeded',
+    voice_no_allowance: 'settingsVoice.pages.minutes.noMinutesYourPlan',
     voice_balance_depleted: 'settingsVoice.pages.conversations.balanceDepleted',
-    voice_lease_expired: 'errors.voiceSessionLimitExpired',
+    voice_session_cap_reached: 'errors.voiceSessionLimitExpired',
+    voice_daily_cap_reached: 'settingsVoice.pages.minutes.dailyCapReached',
+    voice_global_cap_reached: 'errors.voiceServiceUnavailable',
+    voice_lease_expired: 'settingsVoice.pages.minutes.leaseExpired',
 } as const satisfies Readonly<Record<VoiceDictationFailureReason, string>>;
 
 describe('voiceDictationErrorCopy', () => {

@@ -1,8 +1,8 @@
 import type { VoiceDictationFailureReason } from './VoiceDictationController';
+import { HOSTED_VOICE_STOP_COPY } from '@/voice/minutes/hostedVoiceStopCopy';
 
 const FAILURE_TRANSLATION_KEYS = {
-    voice_balance_depleted: 'settingsVoice.pages.conversations.balanceDepleted',
-    voice_lease_expired: 'errors.voiceSessionLimitExpired',
+    ...HOSTED_VOICE_STOP_COPY,
     capture_failed: 'voiceAssistant.dictationErrors.captureFailed',
     provider_unavailable: 'voiceAssistant.dictationErrors.providerUnavailable',
     transcription_credentials_required: 'voiceAssistant.dictationErrors.transcriptionCredentialsRequired',

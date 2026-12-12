@@ -14,6 +14,7 @@ import type { RecipientContractV1 } from '@happier-dev/protocol/plugins/recipien
 import { listVoiceToolActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { buildVoiceRealtimeAttemptPolicy } from '@happier-dev/agents/voice';
 import { resolveSelectedVoiceWelcomeText } from '@/voice/agent/voiceWelcomeText';
+import { ensureHostedVoiceDisclosure } from '@/voice/settings/confirmHostedVoiceDisclosure';
 import { resolveUiVoicePromptStackPreparation } from '@/voice/agent/resolveUiVoicePromptStackBlocks';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -622,6 +623,9 @@ export function createExternalProtocol(
       exactMessage: declaration.capabilities.turn.exactMessage ?? false,
     }),
     async preflight(preflightInput) {
+      if (!createInvocationHostedConversation && !await ensureHostedVoiceDisclosure(preflightInput.signal)) {
+        return { kind: 'declined' as const, code: 'voice_hosted_processing_disclosure_required' };
+      }
       const read = await readProviderConfig(preflightInput.request, preflightInput.signal);
       if (read.kind === 'declined') return read;
       const { snapshot } = read;

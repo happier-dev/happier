@@ -1,6 +1,6 @@
 import jwt from "jsonwebtoken";
 import {
-    defaultHappierVoicePersonaId, defaultHostedVoicePurpose, type HappierVoicePersonaId, type HostedVoicePurpose,
+    defaultHappierVoicePersonaId, defaultHostedVoicePurpose, type HappierVoicePersonaId, type HostedVoicePurpose, type HostedVoiceDeadlineCause,
 } from "@happier-dev/protocol/voice/hostedVoice";
 
 export const hostedRealtimeBridgeProviderId = "hosted_realtime_bridge";
@@ -25,9 +25,9 @@ export function createHostedRealtimeBridge(env: NodeJS.ProcessEnv) {
 
     return {
         endpointUrl: config.endpointUrl,
-        mintLease(leaseId: string, expiresAt: Date, options?: { personaId: HappierVoicePersonaId; purpose: HostedVoicePurpose }) {
-            const { personaId = defaultHappierVoicePersonaId, purpose = defaultHostedVoicePurpose } = options ?? {};
-            return jwt.sign({ leaseId, exp: expiresAt.getTime() / 1000, personaId, purpose }, config.signingSecret, {
+        mintLease(leaseId: string, expiresAt: Date, options?: { personaId: HappierVoicePersonaId; purpose: HostedVoicePurpose; deadlineCause?: HostedVoiceDeadlineCause }) {
+            const { personaId = defaultHappierVoicePersonaId, purpose = defaultHostedVoicePurpose, deadlineCause } = options ?? {};
+            return jwt.sign({ leaseId, exp: expiresAt.getTime() / 1000, personaId, purpose, deadlineCause }, config.signingSecret, {
                 algorithm: "HS256",
                 noTimestamp: true,
             });

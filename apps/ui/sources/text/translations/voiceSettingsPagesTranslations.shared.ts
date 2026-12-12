@@ -10,6 +10,8 @@ export type VoiceSettingsPagesCopy = Readonly<{
     }>;
     minutes: Readonly<{
       minLeft: (params: { minutes: number }) => string;
+      dailyCapReached: string;
+      leaseExpired: string;
       atATime: (params: { count: number }) => string;
       monthLegend: (params: { left: number; total: number }) => string;
       packLegend: (params: { minutes: number }) => string;
@@ -103,6 +105,8 @@ export type VoiceSettingsPagesCopy = Readonly<{
       messagesUnit: string;
       secondsUnit: string;
       servicePolicy: string;
+      hostedProcessingTitle: string;
+      hostedProcessingNotice: string;
       noMicrophoneAudio: string;
       yourEndpoint: string;
       endpointOperator: string;
@@ -345,6 +349,8 @@ export const en: VoiceSettingsPagesCopy = {
     },
     minutes: {
       minLeft: ({ minutes }) => `${minutes} min left`,
+      dailyCapReached: 'You reached the daily Happier Voice limit. Try again tomorrow.',
+      leaseExpired: 'This Voice connection expired. Start a new conversation or dictation.',
       atATime: ({ count }) => count === 1 ? '1 conversation at a time' : `${count} conversations at a time`,
       monthLegend: ({ left, total }) => `${left} of ${total} this month`,
       packLegend: ({ minutes }) => `${minutes} from a pack, used after`,
@@ -438,6 +444,8 @@ export const en: VoiceSettingsPagesCopy = {
       messagesUnit: "messages",
       secondsUnit: "seconds",
       servicePolicy: "Follows your service account settings and terms.",
+      hostedProcessingTitle: 'Hosted voice processing',
+      hostedProcessingNotice: 'Hosted speech and realtime services may process microphone audio, dictation and conversation content outside Happier’s end-to-end encryption. The selected service may also receive the Voice context and tool information you allow.',
       noMicrophoneAudio: "No microphone audio; reply text only.",
       yourEndpoint: "Your configured endpoint",
       endpointOperator: "Your endpoint operator",

@@ -507,7 +507,8 @@ describe('VoiceProviderSection', () => {
         const { VoiceProviderSection } = await import('./VoiceProviderSection');
         const { Modal } = await import('@/modal');
         const { applyVoiceConversationsMode, resolveVoiceConversationsMode } = await import('@happier-dev/protocol/voice/settings/providerSelection');
-        const { HAPPIER_HOSTED_VOICE_CONTRIBUTION } = await import('@happier-dev/protocol/voice/settings/hostedConversation');
+        const { hostedVoiceProcessingNotice } = await import('../confirmHostedVoiceDisclosure');
+        const { useVoiceSettingsMutable } = await import('../useVoiceSettingsMutable');
         const { createDefaultVoiceProviderRegistry } = await import('@/voice/registry/defaultRegistry');
         const registry = createDefaultVoiceProviderRegistry();
         const voice = applyVoiceConversationsMode(accountFixture.settings.voice, registry, 'local');
@@ -515,19 +516,24 @@ describe('VoiceProviderSection', () => {
         // The person reads the disclosure in the shared confirmation; the answer is theirs.
         const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(accepted);
         onTestFinished(() => confirm.mockRestore());
-        const setVoice = vi.fn();
-        const screen = await renderScreen(<VoiceProviderSection voice={voice} setVoice={setVoice} happierVoiceSupported={true} platformOs="web" />);
+        storageBoundary.settings = { ...accountFixture.settings, voice };
+        function Page() {
+            const [settings, setVoice] = useVoiceSettingsMutable();
+            return <VoiceProviderSection voice={settings} setVoice={setVoice} happierVoiceSupported={true} platformOs="web" />;
+        }
+        const screen = await renderScreen(<Page />);
         await screen.pressByTestIdAsync('settings.voice.mode.hosted');
         // Either the person is asked, or (the defect) the selection applies straight away.
-        await vi.waitFor(() => expect(confirm.mock.calls.length + setVoice.mock.calls.length).toBeGreaterThan(0));
+        await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
         expect(confirm).toHaveBeenCalledTimes(1);
-        expect(confirm.mock.calls[0]?.[1]).toBe(HAPPIER_HOSTED_VOICE_CONTRIBUTION.declaration.settings.privacyDisclosure);
+        expect(confirm.mock.calls[0]?.[1]).toBe(hostedVoiceProcessingNotice());
         if (accepted) {
-            await vi.waitFor(() => expect(setVoice).toHaveBeenCalledTimes(1));
-            expect(resolveVoiceConversationsMode(setVoice.mock.calls[0]![0], registry)).toBe('hosted');
+            await waitForTestEvent(accountFixture.subscribe, () =>
+                expect(resolveVoiceConversationsMode(accountFixture.persistedSettings.voice, registry)).toBe('hosted'));
+            expect(accountFixture.persistedSettings.voice.privacy.hostedProcessingAcceptedV1).toBe(true);
         } else {
             await act(async () => { await Promise.resolve(); });
-            expect(setVoice).not.toHaveBeenCalled();
+            expect(resolveVoiceConversationsMode(accountFixture.persistedSettings.voice, registry)).toBe('local');
         }
         await screen.unmount();
     });
@@ -1991,7 +1997,7 @@ describe('VoiceProviderSection', () => {
         await act(async () => {
             row?.props.onPress?.();
         });
-        expect(setVoice).toHaveBeenCalledWith(expect.objectContaining({
+        expect(setVoice.mock.calls.map(([next]) => next)).toContainEqual(expect.objectContaining({
             providerId: OPENAI_PROVIDER_ID,
         }));
 
@@ -2095,7 +2101,7 @@ describe('VoiceProviderSection', () => {
                 expect(providerChoiceDetail(row)).toContain(tLoose('voice.readiness.credential_missing'));
             }
             await pressTestInstanceAsync(row);
-            expect(setVoice).toHaveBeenCalledWith(expect.objectContaining({
+            expect(setVoice.mock.calls.map(([next]) => next)).toContainEqual(expect.objectContaining({
                 providerId,
                 providers: expect.objectContaining({
                     [providerId]: expect.objectContaining({
@@ -2571,7 +2577,7 @@ describe('VoiceProviderSection', () => {
             expect(JSON.stringify(voice)).toBe(before);
 
             offRow?.props.onPress?.();
-            expect(setVoice).toHaveBeenCalledWith(expect.objectContaining({
+            expect(setVoice.mock.calls.map(([next]) => next)).toContainEqual(expect.objectContaining({
                 providerId: null,
                 providers: expect.objectContaining({ [providerId]: envelope }),
             }));
@@ -2755,7 +2761,7 @@ describe('VoiceProviderSection', () => {
 
         expect(isChoiceDisabled(localRow)).toBe(false);
         localRow?.props?.onPress?.();
-        expect(setVoice).toHaveBeenCalledWith(expect.objectContaining({
+        expect(setVoice.mock.calls.map(([next]) => next)).toContainEqual(expect.objectContaining({
             providerId: 'local_conversation',
             providers: expect.objectContaining({
                 local_conversation: expect.objectContaining({ schemaVersion: 1 }),
@@ -2791,7 +2797,7 @@ describe('VoiceProviderSection', () => {
         const localRow = findModeRow(tree, 'local');
         expect(isChoiceDisabled(localRow)).toBe(false);
         localRow?.props?.onPress?.();
-        expect(setVoice).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'local_conversation' }));
+        expect(setVoice.mock.calls.map(([next]) => next)).toContainEqual(expect.objectContaining({ providerId: 'local_conversation' }));
     });
 
     it('allows explicit Local selection while its reachable daemon model facts are still loading', async () => {
@@ -2822,7 +2828,7 @@ describe('VoiceProviderSection', () => {
         const localRow = findModeRow(tree, 'local');
         expect(isChoiceDisabled(localRow)).toBe(false);
         localRow?.props?.onPress?.();
-        expect(setVoice).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'local_conversation' }));
+        expect(setVoice.mock.calls.map(([next]) => next)).toContainEqual(expect.objectContaining({ providerId: 'local_conversation' }));
     });
 
     it.each([
@@ -3639,7 +3645,7 @@ describe('VoiceProviderSection', () => {
             'Bright',
         ]);
         await act(async () => row?.props.onChange(JSON.stringify('bright')));
-        expect(setVoice).toHaveBeenCalledWith(expect.objectContaining({
+        expect(setVoice.mock.calls.map(([next]) => next)).toContainEqual(expect.objectContaining({
             providerId,
             providers: expect.objectContaining({
                 [providerId]: {

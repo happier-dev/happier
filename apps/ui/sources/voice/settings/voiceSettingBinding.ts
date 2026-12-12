@@ -8,6 +8,10 @@ import type { VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
 import type { SettingStorageBinding } from '@/components/settings/catalog/settingDeclarations';
 import { rebaseVoiceSettingsEdit } from './voiceSettingsEdit';
 import { resolveLocalNeuralExecutionPolicy } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
+import { acceptHostedVoiceProcessing, needsHostedVoiceProcessingAcceptance } from '@happier-dev/protocol/voice/settings/providerSelection';
+import { confirmHostedVoiceDisclosure } from './confirmHostedVoiceDisclosure';
+
+const registry = createDefaultVoiceProviderRegistry();
 
 /** The mounted editor's one compound edit uses the same admitted Account CAS as field Actions. */
 export const voiceSettingsEditBinding = {
@@ -15,23 +19,29 @@ export const voiceSettingsEditBinding = {
     read: () => null,
     parse: value => value === null ? { success: true, value: null } : { success: false },
     mutate: () => null,
-    prepare: async (_settings, _value, services, context) => {
+    prepare: async (settings, _value, services, context) => {
         const edit = services.voiceSettingsEdit;
         if (!edit) return null;
+        const proposed = rebaseVoiceSettingsEdit(settings.voice, edit.before, edit.next);
+        const required = needsHostedVoiceProcessingAcceptance(settings.voice, proposed, registry);
+        const accepted = required && await confirmHostedVoiceDisclosure(context);
+        if (required && !accepted) return null;
         return settings => {
             if (context?.signal?.aborted || context?.isCurrent() === false) return null;
             if (edit.before.assistantLanguage !== edit.next.assistantLanguage && !edit.isLanguageOwnerCurrent(settings.voice)) {
                 throw new Error('voice_settings_provider_changed');
             }
-            return { voice: rebaseVoiceSettingsEdit(settings.voice, edit.before, edit.next) };
+            const voice = rebaseVoiceSettingsEdit(settings.voice, edit.before, edit.next);
+            if (!needsHostedVoiceProcessingAcceptance(settings.voice, voice, registry)) return { voice };
+            return accepted ? { voice: acceptHostedVoiceProcessing(voice) } : null;
         };
     },
 } satisfies SettingStorageBinding;
 
-const registry = createDefaultVoiceProviderRegistry();
 export const { voiceConversationsModeBinding, voiceAgentEffortBinding, voiceServiceChoiceBinding, voiceConversationLanguageBinding, voiceSettingBinding, voiceLocalConversationBinding, voiceGreetingBinding, voiceAgentSelectionBinding, voiceAgentConnectedServicesBinding, voiceCustomAgentBinding, updateVoiceConversationLanguagePreference, updateVoiceLocalConversationSetting,
  voiceMemoryRestoreBinding, resolveVoiceMemoryRestoreChoice, applyVoiceMemoryRestoreChoice, voiceExecutionMachineBinding, voiceDiagnosticsCaptureBinding } = createVoiceSettingBindingsV1<Settings>({
  owner: voiceSettingsOwner, registry, unavailableValue: SETTING_VALUE_UNAVAILABLE,
+ confirmHostedProcessing: confirmHostedVoiceDisclosure,
  resolveDictationNeuralExecution: requestedExecution => resolveLocalNeuralExecutionPolicy({ requestedExecution }).preferredExecution,
  captureLanguageOwner: (providerId, capturedRegistry) => captureConversationLanguagePreferenceOwner(providerId, capturedRegistry as VoiceProviderRegistry),
 });

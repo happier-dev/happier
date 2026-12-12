@@ -51,7 +51,11 @@ it("admits a Voice session against a monthly grant on Cloud plans with no includ
             } });
             const headers = { "x-test-user-id": account.id };
             const mint = () => app.inject({ method: "POST", url: "/v1/voice/token", headers, payload: {} });
-            expect((await mint()).json()).toEqual({ allowed: false, reason: "voice_balance_depleted" });
+            const emptyBalance = await app.inject({ method: "GET", url: "/v1/voice/balance", headers });
+            expect(emptyBalance.json()).toMatchObject({ status: "no_minutes_on_plan", remainingSeconds: 0, planId: plan });
+            const refusal = await mint();
+            expect(refusal.statusCode).toBe(403);
+            expect(refusal.json()).toEqual({ allowed: false, reason: "voice_no_allowance" });
             await inTx(tx => applyUsageGrantInTx(tx, {
                 ownerKind: "account", ownerId: account.id, meter: "voice_seconds", amount: 240, now: new Date(),
             }));
@@ -59,12 +63,81 @@ it("admits a Voice session against a monthly grant on Cloud plans with no includ
             expect(balance.json()).toMatchObject({ remainingSeconds: 240, monthlyIncludedSeconds: 240 });
             const admitted = await mint();
             expect(admitted.statusCode, admitted.body).toBe(200);
-            expect(admitted.json()).toMatchObject({ reservedSeconds: 120 });
+            expect(admitted.json()).toMatchObject({ reservedSeconds: 120, deadlineCause: "voice_session_cap_reached" });
+            expect(jwt.verify(admitted.json().token, "test-signing", { algorithms: ["HS256"] }))
+                .toMatchObject({ deadlineCause: "voice_session_cap_reached" });
             const concurrent = await mint();
             expect(concurrent.statusCode).toBe(429);
             expect(concurrent.json()).toEqual({ allowed: false, reason: "too_many_sessions" });
         }
     } finally {
+        await app.close();
+        await harness.close();
+    }
+});
+
+it("keeps session and daily caps separate from depletion through mint, completion and the pack offer", async () => {
+    const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-cap-journey-", env: {
+        HAPPIER_FEATURE_VOICE__ENABLED: "true",
+        VOICE_FREE_MINUTES_PER_MONTH: "2",
+        VOICE_MAX_SESSION_SECONDS: "30",
+        VOICE_MAX_MINUTES_PER_DAY: "1",
+        VOICE_BRIDGE_WS_URL: "ws://localhost/v1/realtime",
+        VOICE_BRIDGE_SIGNING_SECRET: "test-signing",
+        VOICE_BRIDGE_INTERNAL_SECRET: "test-internal",
+        POLAR_ACCESS_TOKEN: "fixture",
+        POLAR_WEBHOOK_SECRET: "fixture",
+        HAPPIER_VOICE_PACKS__CONFIG: JSON.stringify({ v: 1, packs: [
+            { minutes: 75, amountMinor: 600, currency: "usd", polarProductId: randomUUID() },
+        ] }),
+    } });
+    const app = createAuthenticatedTestApp();
+    app.register(fastifyRateLimit, { global: false });
+    voiceRoutes(app, () => true);
+    const internalApp = createAuthenticatedTestApp();
+    registerVoiceBridgeLeaseRoutes(internalApp);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-11T12:00:00Z"));
+    try {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const headers = { "x-test-user-id": account.id };
+        const mint = () => app.inject({ method: "POST", url: "/v1/voice/token", headers, payload: {} });
+        const balance = async () => hostedVoiceBalanceSchema.parse((await app.inject({ method: "GET", url: "/v1/voice/balance", headers })).json());
+        const finishAtDeadline = async (durationSeconds: number, deadlineCause: string) => {
+            const admission = await mint();
+            expect(admission.statusCode, admission.body).toBe(200);
+            const { leaseId, token, expiresAtMs } = admission.json();
+            expect(admission.json()).toMatchObject({ reservedSeconds: durationSeconds, deadlineCause });
+            expect(jwt.verify(token, "test-signing", { algorithms: ["HS256"] })).toMatchObject({ deadlineCause });
+            const sessionId = randomUUID();
+            const callback = (action: string, payload: object) => internalApp.inject({
+                method: "POST", url: `/internal/voice/leases/${leaseId}/${action}`,
+                headers: { authorization: "Bearer test-internal" }, payload: { sessionId, ...payload },
+            });
+            const startedAtMs = Date.now();
+            expect((await callback("claim", {})).statusCode).toBe(200);
+            vi.setSystemTime(expiresAtMs);
+            expect((await callback("close", { startedAtMs, endedAtMs: expiresAtMs, durationSeconds })).statusCode).toBe(200);
+            const response = await app.inject({ method: "POST", url: "/v1/voice/session/complete", headers,
+                payload: { leaseId, providerConversationId: sessionId } });
+            expect(response.json()).toEqual({ ok: true, durationSeconds });
+        };
+        expect(await balance()).toMatchObject({ remainingSeconds: 120 });
+        await finishAtDeadline(30, "voice_session_cap_reached");
+        expect(await balance()).toMatchObject({ remainingSeconds: 90 });
+        await finishAtDeadline(30, "voice_daily_cap_reached");
+        expect((await mint()).json()).toEqual({ allowed: false, reason: "voice_daily_cap_reached" });
+        expect(await balance()).toMatchObject({ remainingSeconds: 60 });
+
+        vi.setSystemTime(new Date("2026-12-12T12:00:00Z"));
+        harness.resetEnv({ VOICE_MAX_SESSION_SECONDS: "120", VOICE_MAX_MINUTES_PER_DAY: "0" });
+        await finishAtDeadline(60, "voice_lease_expired");
+        expect((await mint()).json()).toEqual({ allowed: false, reason: "voice_balance_depleted" });
+        expect(await balance()).toMatchObject({ status: "depleted", remainingSeconds: 0, canPurchaseTopUp: true,
+            packOffers: [{ minutes: 75, amountMinor: 600, currency: "USD" }] });
+    } finally {
+        vi.useRealTimers();
+        await internalApp.close();
         await app.close();
         await harness.close();
     }
@@ -140,7 +213,7 @@ it("projects the authenticated account balance and admits only known personas an
         });
         harness.resetEnv({ VOICE_FREE_MINUTES_PER_MONTH: "0" });
         expect((await balance()).json()).toMatchObject({ status: "no_minutes_on_plan", remainingSeconds: 0, monthlyIncludedSeconds: 0 });
-        expect((await mint({})).json()).toEqual({ allowed: false, reason: "voice_balance_depleted" });
+        expect((await mint({})).json()).toEqual({ allowed: false, reason: "voice_no_allowance" });
     } finally {
         await internalApp.close();
         await app.close();
@@ -350,7 +423,7 @@ it.each([
             expect(await balance()).toMatchObject({ status: "no_minutes_on_plan", remainingSeconds: 0 });
             const refusal = await mint();
             expect(refusal.statusCode, refusal.body).toBe(403);
-            expect(refusal.json()).toEqual({ allowed: false, reason: "voice_balance_depleted" });
+            expect(refusal.json()).toEqual({ allowed: false, reason: "voice_no_allowance" });
             harness.resetEnv({ HAPPIER_PLANS__CONFIG: configuredPlan });
         }
         await inTx(tx => reconcileVoicePackOrdersInTx(tx, account.id, [{ id: randomUUID(), grantSeconds: 60, refund: null }]));
@@ -441,6 +514,7 @@ it("keeps an active Team's monthly Voice through a scheduled cancellation period
         const periodEnd = new Date(Date.now() + 86_400_000);
         const subscription = {
             id: `sub-${randomUUID()}`, product_id: productId, status: "active", units: 1,
+            recurring_interval: "month", recurring_interval_count: 1,
             current_period_end: periodEnd.toISOString(), cancel_at_period_end: false,
             metadata: { team_id: team.id }, product: { metadata: { happier_kind: "team" } },
         };

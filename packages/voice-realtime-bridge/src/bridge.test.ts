@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import WebSocket, { WebSocketServer } from 'ws';
 import { afterEach, expect, it, vi } from 'vitest';
-import { voiceHeartbeatGraceMs } from '@happier-dev/protocol/voice/hostedVoice';
+import { voiceHeartbeatGraceMs, type HostedVoiceDeadlineCause } from '@happier-dev/protocol/voice/hostedVoice';
 import * as bridgeModule from './index.js';
 
 type Wire = { type: string; [key: string]: any }; // Deliberately loose external wire fixture.
@@ -46,7 +46,7 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
   budget?: bridgeModule.VoiceProviderBudget, initialUsage?: bridgeModule.VoiceProviderUsage, omitUsage = false,
   options: { measurePrompt?: boolean; allowReconnect?: boolean; ttsFailure?: {
     transport: 'http' | 'cartesia_message' | 'cartesia_upgrade'; status: number; code?: string;
-  }; interruptCartesia?: boolean } = {}) {
+  }; interruptCartesia?: boolean; deadlineCause?: HostedVoiceDeadlineCause } = {}) {
   const requests: Array<{ messages: unknown[]; tools?: unknown[]; max_tokens?: number }> = [];
   const synthesis: string[] = [];
   const closed = { llm: false, tts: false };
@@ -178,7 +178,8 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
   const closedLeases: bridgeModule.VoiceSessionAttestation[] = [];
   const bridge = bridgeModule.createVoiceRealtimeBridge({
     verifyLease: token => ['lease-token', 'second-token', 'dictation-token'].includes(token)
-      ? { leaseId: token, exp, purpose: token === 'dictation-token' ? 'dictation' as const : 'conversation' as const } : null,
+      ? { leaseId: token, exp, purpose: token === 'dictation-token' ? 'dictation' as const : 'conversation' as const,
+        ...(options.deadlineCause === undefined ? {} : { deadlineCause: options.deadlineCause }) } : null,
     async claimLease({ leaseId }) {
       if (claimed.has(leaseId)) return { ok: false, reason: 'already_claimed' };
       claimed.add(leaseId);
@@ -528,8 +529,9 @@ it.each(['speech onset', 'response.cancel'])('aborts both upstream transports on
   }));
 });
 
-it('rejects invalid and parallel admission, hard-stops at expiry and reports final duration', async () => {
-  const f = await fixture(1350);
+it.each([undefined, 'voice_session_cap_reached', 'voice_daily_cap_reached'] as const)(
+  'closes the live socket with its signed deadline cause (%s), and attests the elapsed duration', async deadlineCause => {
+  const f = await fixture(1350, false, {}, false, undefined, undefined, false, { deadlineCause });
   const denied = f.connect('invalid');
   await denied.closed;
   expect(denied.events).toEqual([]);
@@ -538,8 +540,9 @@ it('rejects invalid and parallel admission, hard-stops at expiry and reports fin
   const duplicate = f.connect();
   await duplicate.closed;
   expect(duplicate.events).toEqual([]);
-  expect(await once(client.ws, 'close')).toEqual([4001, Buffer.from('voice_lease_expired')]);
-  expect((await client.event('error')).error.code).toBe('voice_lease_expired');
+  const cause = deadlineCause ?? 'voice_lease_expired';
+  expect(await once(client.ws, 'close')).toEqual([4001, Buffer.from(cause)]);
+  expect((await client.event('error')).error.code).toBe(cause);
   expect(f.closedLeases).toHaveLength(1);
   const attested = f.closedLeases[0]!;
   expect(attested).toMatchObject({ sessionId: session.id, leaseId: 'lease-token', startedAtMs: expect.any(Number),

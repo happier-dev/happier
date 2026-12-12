@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod/mini";
 import {
-    defaultHappierVoicePersonaId, defaultHostedVoicePurpose, happierVoicePersonaIdSchema, hostedVoicePurposeSchema,
+    defaultHappierVoicePersonaId, defaultHostedVoicePurpose, happierVoicePersonaIdSchema, hostedVoiceDeadlineCauseSchema, hostedVoicePurposeSchema,
+    type HostedVoiceDeadlineCause,
 } from "@happier-dev/protocol/voice/hostedVoice";
 import { log } from "@/utils/logging/log";
 import { afterTx, type Tx } from "@/storage/inTx";
@@ -22,7 +23,9 @@ import { hostedVoiceBilledSeconds, hostedVoiceMaxDurationSeconds } from "@/app/v
 type VoiceDenyReason =
     | "voice_disabled"
     | "quota_exceeded"
+    | "voice_no_allowance"
     | "voice_balance_depleted"
+    | "voice_daily_cap_reached"
     | "voice_global_cap_reached"
     | "too_many_sessions"
     | "misconfigured"
@@ -89,6 +92,7 @@ export function registerVoiceMintRoute(
                     personaId: happierVoicePersonaIdSchema,
                     purpose: hostedVoicePurposeSchema,
                     reservedSeconds: z.number().check(z.int(), z.minimum(1)),
+                    deadlineCause: hostedVoiceDeadlineCauseSchema,
                 }),
                 403: z.object({
                     allowed: z.boolean(),
@@ -164,25 +168,24 @@ export function registerVoiceMintRoute(
                     }
                     return { ok: false as const, statusCode: 403 as const, reason: "quota_exceeded" satisfies VoiceDenyReason };
                 }
-
                 if (!quota.selfHosted && providerDollarCapSeconds === null) {
                     return { ok: false as const, statusCode: 503 as const, reason: "misconfigured" satisfies VoiceDenyReason };
                 }
 
                 const { periodKey, maxSessionSeconds, maxConcurrentSessions, admissionSeconds } = quota;
-                const depleted = { ok: false as const, statusCode: 403 as const, reason: "voice_balance_depleted" satisfies VoiceDenyReason };
                 if (admissionSeconds <= 0) {
-                    return quota.monthlySessionLimitReached
-                        ? { ok: false as const, statusCode: 403 as const, reason: "quota_exceeded" satisfies VoiceDenyReason }
-                        : depleted;
+                    const reason = quota.monthlySessionLimitReached ? "quota_exceeded"
+                        : quota.balance.status === "no_minutes_on_plan" ? "voice_no_allowance" : "voice_balance_depleted";
+                    return { ok: false as const, statusCode: 403 as const, reason: reason satisfies VoiceDenyReason };
                 }
 
                 const dailyRemainingSeconds = maxMinutesPerDay > 0
                     ? maxMinutesPerDay * 60 - await readDailyHostedVoiceUsage(tx, now, userId)
-                    : maxSessionSeconds;
-                const accountRemainingSeconds = Math.min(maxSessionSeconds,
-                    hostedVoiceMaxDurationSeconds(admissionSeconds, purpose), dailyRemainingSeconds);
-                if (accountRemainingSeconds <= 0) return depleted;
+                    : Infinity;
+                if (dailyRemainingSeconds <= 0) {
+                    return { ok: false as const, statusCode: 403 as const, reason: "voice_daily_cap_reached" satisfies VoiceDenyReason };
+                }
+                const creditDurationSeconds = hostedVoiceMaxDurationSeconds(admissionSeconds, purpose);
 
                 if (quota.activeSessions >= maxConcurrentSessions) {
                     return { ok: false as const, statusCode: 429 as const, reason: "too_many_sessions" satisfies VoiceDenyReason };
@@ -190,12 +193,18 @@ export function registerVoiceMintRoute(
 
                 // Serializable admission makes this census and its new reservation one
                 // operation across accounts. Settlement transfers usage under the same isolation.
-                const reservedSeconds = Number.isFinite(globalCapSeconds)
-                    ? Math.min(accountRemainingSeconds, globalCapSeconds - await readDailyHostedVoiceUsage(tx, now))
-                    : accountRemainingSeconds;
+                const globalRemainingSeconds = Number.isFinite(globalCapSeconds)
+                    ? globalCapSeconds - await readDailyHostedVoiceUsage(tx, now)
+                    : Infinity;
+                const reservedSeconds = Math.min(maxSessionSeconds, creditDurationSeconds, dailyRemainingSeconds, globalRemainingSeconds);
                 if (reservedSeconds <= 0) {
                     return { ok: false as const, statusCode: 503 as const, reason: "voice_global_cap_reached" satisfies VoiceDenyReason };
                 }
+                const deadlineCause: HostedVoiceDeadlineCause =
+                    reservedSeconds === dailyRemainingSeconds ? "voice_daily_cap_reached"
+                    : reservedSeconds === globalRemainingSeconds ? "voice_global_cap_reached"
+                    : reservedSeconds === maxSessionSeconds ? "voice_session_cap_reached"
+                    : "voice_lease_expired";
 
                 const bindingNonce = createVoiceProviderBindingNonce();
                 const billedSeconds = hostedVoiceBilledSeconds(reservedSeconds, purpose);
@@ -219,7 +228,7 @@ export function registerVoiceMintRoute(
                     select: { id: true },
                 });
                 if (onLeaseCommitted) afterTx(tx, onLeaseCommitted);
-                return { ok: true as const, leaseId, bindingNonce, expiresAt, reservedSeconds };
+                return { ok: true as const, leaseId, bindingNonce, expiresAt, reservedSeconds, deadlineCause };
             }, { accountId: userId, globalMintCap: Number.isFinite(globalCapSeconds) });
 
             if (!result.ok) {
@@ -228,7 +237,7 @@ export function registerVoiceMintRoute(
 
             return reply.send({
                 allowed: true,
-                token: bridge.mintLease(result.leaseId, result.expiresAt, { personaId, purpose }),
+                token: bridge.mintLease(result.leaseId, result.expiresAt, { personaId, purpose, deadlineCause: result.deadlineCause }),
                 personaId,
                 purpose,
                 leaseId: result.leaseId,
@@ -236,6 +245,7 @@ export function registerVoiceMintRoute(
                 expiresAtMs: result.expiresAt.getTime(),
                 endpointUrl: bridge.endpointUrl,
                 reservedSeconds: result.reservedSeconds,
+                deadlineCause: result.deadlineCause,
             });
         } catch {
             log({ module: "voice" }, "Failed to mint hosted voice session lease");

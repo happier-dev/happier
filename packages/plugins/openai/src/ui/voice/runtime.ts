@@ -1,4 +1,5 @@
 import type { PluginApi } from '@happier-dev/plugin-sdk';
+import type { HostedVoiceDeadlineCause } from '@happier-dev/protocol/voice/hostedVoice';
 import type {
   VoiceConnectionMediaHost,
   RealtimeVoiceProviderRuntime,
@@ -42,7 +43,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
     | { kind: 'official'; auth: VoiceClientAuthArtifact }
     | { kind: 'custom'; bearer: string; pcm: PcmAdmission }
     | { kind: 'hosted'; auth: VoiceClientAuthArtifact; pcm: PcmAdmission; hostedConversation: VoiceHostedConversationService;
-      reservedSeconds?: number; identity: { providerSessionId: string | null } }
+      reservedSeconds?: number; deadlineCause?: HostedVoiceDeadlineCause; identity: { providerSessionId: string | null } }
   >;
   type PcmMedia = ReturnType<VoiceConnectionMediaHost['createPcmConnection']>;
   const preparedAuthByAttemptId = new Map<number, Readonly<{
@@ -80,6 +81,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
       ...(preparation.admission.kind !== 'hosted' ? {} : {
         billingMode: 'happier', expiresAtMs: preparation.admission.auth.expiresAtMs,
         ...(preparation.admission.reservedSeconds === undefined ? {} : { reservedSeconds: preparation.admission.reservedSeconds }),
+        ...(preparation.admission.deadlineCause === undefined ? {} : { deadlineCause: preparation.admission.deadlineCause }),
       }),
     }),
   });
@@ -156,14 +158,15 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
         const endpoint = readOpenAiRealtimeWebSocketEndpoint(admission.endpointUrl);
         if (signal.aborted || !endpoint || admission.expiresAtMs <= Date.now()) {
           const outcome = signal.aborted ? { kind: 'aborted' as const }
-            : { kind: 'declined' as const, code: endpoint ? 'voice_auth_expired' : 'provider_response_invalid' };
+            : { kind: 'declined' as const, code: endpoint ? admission.deadlineCause ?? 'voice_lease_expired' : 'provider_response_invalid' };
           await hostedConversation.abort();
           return outcome;
         }
         preparedAdmission = { kind: 'hosted',
           auth: { kind: 'bearer_token', placement: 'authorization_header', value: admission.token, expiresAtMs: admission.expiresAtMs },
           pcm: { endpoint, platform, sessionSettings: createOpenAiRealtimeSessionSettings(sessionSettings) },
-          hostedConversation, reservedSeconds: admission.reservedSeconds, identity: { providerSessionId: null } };
+          hostedConversation, reservedSeconds: admission.reservedSeconds, deadlineCause: admission.deadlineCause,
+          identity: { providerSessionId: null } };
       } else if (settings.billingMode === 'custom') {
         if (!settings.providerConnectionId || !providerConnections) return { kind: 'declined', code: 'provider_connection_not_found' };
         const connection = await providerConnections.resolveBearer({ connectionId: settings.providerConnectionId,

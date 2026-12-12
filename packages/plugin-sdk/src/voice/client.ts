@@ -1,7 +1,7 @@
 /** @moduleRealm client */
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import type { HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
+import type { HostedVoiceDeadlineCause, HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
 import type {
     AgentSessionRealtimeAvailability,
     AgentSessionRealtimeStartInput,
@@ -433,6 +433,7 @@ export type VoiceHostedConversationService = Readonly<{
             purpose?: HostedVoicePurpose;
             /** Seconds reserved by hosted admission when reported by the server. */
             reservedSeconds?: number;
+            deadlineCause?: HostedVoiceDeadlineCause;
         }>
         | Readonly<{
             allowed: false;

@@ -1,7 +1,7 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import { isHostedVoiceStopCause } from '@happier-dev/protocol/voice/hostedVoice';
+import { isHostedVoiceStopCause, type HostedVoiceStopCause } from '@happier-dev/protocol/voice/hostedVoice';
 
 import { normalizeRecognizedTranscriptText } from '@/voice/transcript/normalizeRecognizedTranscriptText';
 import type {
@@ -43,8 +43,7 @@ const TRANSCRIPTION_CANCELLED = Symbol('voice_dictation_transcription_cancelled'
 export type VoiceDictationFailureReason =
     | 'capture_failed'
     | 'provider_unavailable'
-    | 'voice_balance_depleted'
-    | 'voice_lease_expired'
+    | HostedVoiceStopCause
     | 'transcription_credentials_required'
     | 'transcription_machine_unavailable'
     | 'transcription_model_not_installed'

@@ -262,9 +262,9 @@ describe("voiceRoutes (integration, sqlite)", () => {
         expect(succeeded).toBeLessThanOrEqual(maxMinutesPerDay);
         expect(succeeded).toBeGreaterThanOrEqual(1);
         expect(succeeded + denied).toBe(burst);
-        // Quota denials identify the depleted balance.
+        // The operator's daily cap can be reached while there is still credit.
         for (const r of results.filter((res) => res.statusCode === 403)) {
-            expect((r.json() as any).reason).toBe("voice_balance_depleted");
+            expect((r.json() as any).reason).toBe("voice_daily_cap_reached");
         }
         // Persisted leases must match the granted sessions exactly (over-budget losers rolled back).
         const leases = await db.voiceSessionLease.count({ where: { accountId: user.id } });

@@ -1,5 +1,6 @@
 import '@/dev/testkit/harness/syncSingletonLoader';
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -25,10 +26,12 @@ import {
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import type { VoiceProviderLocalAvailability } from '@/voice/settings/voiceProviderLocalAvailability';
 
-// The server is the HTTP boundary (balance); the Dictation owners below it run for real.
+// The server is the HTTP boundary (balance, plan); the Dictation owners below it run for real.
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { getStorage } = await import('@/sync/domains/state/storage');
+const { resetAccountPlanResourceForTests } =
+  await import('@/sync/domains/plans/accountPlanResource');
 const { t } = await import('@/text');
 const { DictationSettingsSection } = await import('./DictationSettingsSection');
 
@@ -53,10 +56,36 @@ function balance(overrides: Partial<HostedVoiceBalance>): HostedVoiceBalance {
     resetsAt: '2027-01-01T00:00:00Z',
     planId: 'plus',
     canPurchaseTopUp: true,
+    packOffers: [{ minutes: 75, amountMinor: 875, currency: 'EUR' }],
     status: 'ready',
     ...overrides,
   };
 }
+
+const plan = (name: string | null) => ({
+  plan: name
+    ? {
+        id: name.toLowerCase(),
+        name,
+        via: 'account',
+        source: null,
+        endsAt: null,
+        renews: false,
+        graceEndsAt: null,
+        overdue: false,
+      }
+    : null,
+  limits: {
+    sessionRetentionDays: 60,
+    subagentRetentionDays: 7,
+    toolOutputRetentionDays: null,
+    pinnedSessions: 10,
+    artifactStorageBytes: null,
+  },
+  usage: { pinnedSessions: 0, artifactStorageBytes: null },
+  supporter: { active: false, since: null, number: null, recurringSince: null },
+  supporterRing: false,
+});
 
 function hostedDictation(): VoiceSettings {
   return {
@@ -66,13 +95,16 @@ function hostedDictation(): VoiceSettings {
 }
 
 describe('Dictation: Happier Voice', () => {
+  const originalPlatform = Platform.OS;
   const initialStorage = getStorage().getState();
   const initialApplied = getAppliedActiveServerSnapshot();
   const initialAvailable = isAppliedActiveServerRuntimeAvailable();
   let serverId: string;
 
   beforeEach(async () => {
+    Platform.OS = 'web';
     await homes.reset();
+    resetAccountPlanResourceForTests();
     serverId = await homes.addHome({
       name: 'Voice Home',
       serverUrl: 'https://voice.example.test',
@@ -94,6 +126,7 @@ describe('Dictation: Happier Voice', () => {
   });
 
   afterEach(async () => {
+    Platform.OS = originalPlatform;
     standardCleanup();
     getStorage().setState(initialStorage, true);
     await homes.reset();
@@ -103,9 +136,11 @@ describe('Dictation: Happier Voice', () => {
   async function render(
     voice: VoiceSettings,
     reply: HostedVoiceBalance,
+    planName: string | null,
     setVoice = vi.fn(),
   ) {
     homes.answer(serverId, '/v1/voice/balance', { body: reply });
+    homes.answer(serverId, '/v1/account/plan', { body: plan(planName) });
     const screen = await renderScreen(
       <DictationSettingsSection
         voice={voice}
@@ -160,6 +195,7 @@ describe('Dictation: Happier Voice', () => {
     const screen = await render(
       voiceSettingsDefaults,
       balance({}),
+      'Plus',
       setVoice,
     );
     const ids = engines(screen).props.options.map((option: { testID: string }) => option.testID);
@@ -168,7 +204,7 @@ describe('Dictation: Happier Voice', () => {
       'settings.voice.dictation.engine.hosted',
     ]);
     expect(row(screen, 'hosted').description).toBe(
-      t('settingsVoice.pages.minutes.minLeft', { minutes: 18 }),
+      t('settingsVoice.pages.minutes.includedWith', { plan: 'Plus' }),
     );
 
     await press(screen, 'hosted');
@@ -177,7 +213,7 @@ describe('Dictation: Happier Voice', () => {
   });
 
   it('stays collapsed with minutes left: Ready, and no Add minutes', async () => {
-    const screen = await render(hostedDictation(), balance({}));
+    const screen = await render(hostedDictation(), balance({}), 'Plus');
     expect(chosen(screen)).toBe('hosted');
     expect(row(screen, 'hosted').trailing).toBe(t('settingsVoice.pages.pipeline.ready'));
     // Collapsed: a ready chosen Happier Voice row opens nothing.
@@ -185,35 +221,32 @@ describe('Dictation: Happier Voice', () => {
     expect(addMinutes(screen)).toHaveLength(0);
   });
 
-  it('at a confirmed 0 shows the balance without a purchase action', async () => {
-    const out = await render(
-      hostedDictation(),
+  it.each([
+    { chosen: true, offered: true, actions: 1 },
+    { chosen: true, offered: false, actions: 0 },
+    { chosen: false, offered: true, actions: 0 },
+  ])('at zero minutes with chosen=$chosen and offered=$offered renders $actions Add minutes actions', async (scenario) => {
+    const screen = await render(
+      scenario.chosen ? hostedDictation() : voiceSettingsDefaults,
       balance({
         remainingSeconds: 0,
         monthlyIncludedSeconds: 0,
         planId: null,
         status: 'no_minutes_on_plan',
+        canPurchaseTopUp: scenario.offered,
+        ...(scenario.offered ? {} : { packOffers: undefined }),
+      }),
+      null,
+    );
+    expect(row(screen, 'hosted').description).toBe(
+      t('settingsVoice.pages.minutes.noMinutesManaged', {
+        plan: t('planSurface.free'),
       }),
     );
-    expect(row(out, 'hosted').description).toBe(
-      t('settingsVoice.pages.minutes.noMinutesMeta'),
-    );
-    expect(row(out, 'hosted').trailing).toBe(t('settingsVoice.pages.minutes.noMinutesMeta'));
-    expect(addMinutes(out)).toHaveLength(0);
-    expect(homes.requestsFor('/v1/account/plan')).toHaveLength(0);
-    standardCleanup();
-
-    // Not chosen: the row states it, without the action.
-    const unchosen = await render(
-      voiceSettingsDefaults,
-      balance({
-        remainingSeconds: 0,
-        monthlyIncludedSeconds: 0,
-        planId: null,
-        status: 'no_minutes_on_plan',
-      }),
-    );
-    expect(addMinutes(unchosen)).toHaveLength(0);
+    expect(row(screen, 'hosted').trailing).toBe(t('settingsVoice.pages.minutes.noMinutesMeta'));
+    const actions = addMinutes(screen);
+    expect(actions).toHaveLength(scenario.actions);
+    if (scenario.actions) expect(actions[0]!.props.display).toBe('secondary');
   });
 
   it('says Same as voice conversations uses Happier Voice when Voice conversations runs on it', async () => {
@@ -230,6 +263,7 @@ describe('Dictation: Happier Voice', () => {
         dictation: { ...hosted.dictation, sttBinding: 'same_as_local' },
       },
       balance({}),
+      'Plus',
     );
     expect(row(screen, 'same_as_local').description).toBe(
       t('settingsVoice.pages.dictation.sameAsConversationsUses', {

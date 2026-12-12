@@ -1,38 +1,41 @@
-import { resolveVoiceConversationsMode } from '@happier-dev/protocol/voice/settings/providerSelection';
+import { SETTINGS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
+import { acceptHostedVoiceProcessing, hasAcceptedHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
+import type { VoiceSettingsPreparationContextV1 } from '@happier-dev/protocol/voice/settings/voiceSettingBindings';
 
 import { Modal } from '@/modal';
-import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
+import { getStorage } from '@/sync/domains/state/storageStore';
 import { t } from '@/text';
-import type { VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
 
-import { localizeVoiceDisclosure, projectVoiceProcessingDisclosures } from './projectVoiceProcessingDisclosures';
-
-function modeOf(voice: VoiceSettings, registry: VoiceProviderRegistry) {
-  return voice.providerId === null
-    ? null
-    : resolveVoiceConversationsMode(voice, registry);
+/** Persistent presentation reads the same notice as the first-use prompt. */
+export function hostedVoiceProcessingNotice() {
+  return t('settingsVoice.pages.privacy.hostedProcessingNotice');
 }
 
-/**
- * Happier Voice runs conversations through processors outside Happier's end-to-end encryption, so choosing it
- * names that first (owner ruling Q2, voice plan 2026-12-02). The text is the Happier Voice declaration's own
- * disclosure, read through the disclosure owner for the settings this choice would produce. Staying on Happier
- * Voice, or choosing anything else, has nothing to name (null), and applies at once.
- */
-export function hostedVoiceDisclosureFor(
-  current: VoiceSettings,
-  next: VoiceSettings,
-  registry: VoiceProviderRegistry,
-): string | null {
-  if (modeOf(next, registry) !== 'hosted' || modeOf(current, registry) === 'hosted') return null;
-  const disclosure = projectVoiceProcessingDisclosures(next, registry).find(
-    (entry) => entry.roles.includes('conversation'),
-  )?.disclosure;
-  return disclosure ? localizeVoiceDisclosure(disclosure) : null;
-}
-
-export function confirmHostedVoiceDisclosure(disclosure: string): Promise<boolean> {
-  return Modal.confirm(t('settingsVoice.pages.conversations.hostedModeTitle'), disclosure, {
+export async function confirmHostedVoiceDisclosure(context?: VoiceSettingsPreparationContextV1): Promise<boolean> {
+  if (context?.actionContext?.surface !== 'ui' || context.signal?.aborted || !context.isCurrent()) return false;
+  const accepted = await Modal.confirm(t('settingsVoice.pages.privacy.hostedProcessingTitle'), hostedVoiceProcessingNotice(), {
     confirmText: t('common.continue'),
   });
+  return accepted && context.isCurrent() && !context.signal?.aborted;
+}
+
+/** Retained hosted selections pass the same disclosure before the first provider effect. */
+export async function ensureHostedVoiceDisclosure(signal: AbortSignal): Promise<boolean> {
+  const scope = captureActiveServerAccountScopeLifetime();
+  if (!scope?.isCurrent() || signal.aborted) return false;
+  const { settingsScope, settings } = getStorage().getState();
+  if (!areAccountSettingsScopesEqual(settingsScope, scope.scope)) return false;
+  const before = settings.voice;
+  if (hasAcceptedHostedVoiceProcessing(before)) return true;
+  const actionContext = { surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId, signal } as const;
+  if (!await confirmHostedVoiceDisclosure({ signal, isCurrent: scope.isCurrent, actionContext })) return false;
+  const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+  if (!scope.isCurrent() || signal.aborted) return false;
+  const executor = createDefaultActionExecutor({ voiceSettingsEdit: {
+    before, next: acceptHostedVoiceProcessing(before), isLanguageOwnerCurrent: () => true,
+  } });
+  const result = await executor.execute(SETTINGS_SET_ACTION_ID_V1, { anchor: 'voiceConversations.edit', value: null }, actionContext);
+  return result.ok && scope.isCurrent() && !signal.aborted;
 }

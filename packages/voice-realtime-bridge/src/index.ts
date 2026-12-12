@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import WebSocket, { WebSocketServer } from 'ws';
-import { defaultHappierVoicePersonaId, defaultHostedVoicePurpose, voiceHeartbeatGraceMs, voiceHeartbeatIntervalMs, type HappierVoicePersonaId, type HostedVoiceConversationStopCause, type HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
+import { defaultHappierVoicePersonaId, defaultHostedVoicePurpose, voiceHeartbeatGraceMs, voiceHeartbeatIntervalMs, type HappierVoicePersonaId, type HostedVoiceConversationStopCause, type HostedVoiceDeadlineCause, type HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
 import type { Tts, TtsSession } from './adapters.js';
 import { openVoiceSession, type Providers } from './session.js';
 import { defaultVoiceBridgeLimits, type VoiceBridgeLimits } from './limits.js';
@@ -13,7 +13,7 @@ export type { VoiceBridgeLimits } from './limits.js';
 export type { VoiceProviderBudget, VoiceProviderUsage } from './usage.js';
 
 // exp is the admitted budget deadline, in Unix seconds.
-export type VerifiedVoiceLease = Readonly<{ leaseId: string; exp: number; personaId?: HappierVoicePersonaId; purpose?: HostedVoicePurpose }>;
+export type VerifiedVoiceLease = Readonly<{ leaseId: string; exp: number; personaId?: HappierVoicePersonaId; purpose?: HostedVoicePurpose; deadlineCause?: HostedVoiceDeadlineCause }>;
 export type VoiceSessionAttestation = Readonly<{
   sessionId: string; leaseId: string; startedAtMs: number; endedAtMs: number; durationSeconds: number;
   providerUsage?: VoiceProviderUsage;
@@ -79,6 +79,7 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
     let lease: LeaseSession;
     let purpose: HostedVoicePurpose;
     let personaId: HappierVoicePersonaId;
+    let deadlineCause: HostedVoiceDeadlineCause | undefined;
     try {
       let claims: VerifiedVoiceLease | null = null;
       try { if (token) claims = await options.verifyLease(token); } catch { /* Invalid lease. */ }
@@ -87,6 +88,7 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
       if (!claims?.leaseId || !Number.isSafeInteger(deadline) || deadline <= Date.now()) { reject('401 Unauthorized'); return; }
       purpose = claims.purpose ?? defaultHostedVoicePurpose;
       personaId = claims.personaId ?? defaultHappierVoicePersonaId;
+      deadlineCause = claims.deadlineCause;
       lease = { sessionId: randomUUID(), leaseId: claims.leaseId };
       claimSentAt = Date.now();
       claim = await options.claimLease(lease);
@@ -130,7 +132,7 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
         const durationSeconds = Math.min(claim.reservedSeconds, alreadyAttested + Math.max(0, Math.floor((sentAt - startedAtMs) / 1000)));
         heartbeat = options.heartbeatLease({ ...lease, durationSeconds, providerUsage: { ...providerUsage } }).then(result => {
           if (finished) return;
-          if (result === 'not_found') expire(sentAt);
+          if (result === 'not_found') stop('voice_lease_expired', sentAt, 4001);
           else {
             // The request starts before Home updates the fence. Using its send time
             // also stops a partitioned replica before Home can accept a new socket.
@@ -165,7 +167,11 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
           socket.close(closeCode, code);
         }
       };
-      const expire = (expiredAt: number) => stop('voice_lease_expired', expiredAt, 4001);
+      const expire = (expiredAt: number) => stop(
+        expiredAt === deadline ? deadlineCause ?? 'voice_lease_expired' : 'voice_lease_expired',
+        expiredAt,
+        4001,
+      );
       const stillAdmitted = () => {
         if (Date.now() >= liveDeadline()) expire(liveDeadline());
         return !finished;

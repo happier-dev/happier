@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createHmac, createSecretKey, timingSafeEqual } from 'node:crypto';
-import { defaultHappierVoicePersonaId, defaultHostedVoicePurpose, happierVoicePersonaIdSchema, hostedVoicePurposeSchema, type HappierVoicePersonaId } from '@happier-dev/protocol/voice/hostedVoice';
+import { defaultHappierVoicePersonaId, defaultHostedVoicePurpose, happierVoicePersonaIdSchema, hostedVoiceDeadlineCauseSchema, hostedVoicePurposeSchema, type HappierVoicePersonaId } from '@happier-dev/protocol/voice/hostedVoice';
 import {
   createCartesiaTts,
   createDeepgramStt,
@@ -37,6 +37,7 @@ function createLeaseVerifier(secret: string) {
         leaseId: claims.leaseId, exp: claims.exp,
         personaId: happierVoicePersonaIdSchema.parse('personaId' in claims ? claims.personaId : defaultHappierVoicePersonaId),
         purpose: hostedVoicePurposeSchema.parse('purpose' in claims ? claims.purpose : defaultHostedVoicePurpose),
+        ...('deadlineCause' in claims ? { deadlineCause: hostedVoiceDeadlineCauseSchema.parse(claims.deadlineCause) } : {}),
       };
     } catch {
       return null;

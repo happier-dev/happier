@@ -7,6 +7,7 @@ import {
   type VoiceRuntimePlatform,
   type VoiceRealtimeAttemptPolicy,
 } from '@happier-dev/plugin-sdk/voice/client';
+import { isHostedVoiceStopCause } from '@happier-dev/protocol/voice/hostedVoice';
 import type {
   VoiceCredentialAccess,
 } from '@happier-dev/plugin-sdk/voice';
@@ -153,6 +154,9 @@ export function createElevenLabsSessionPreparationService(deps: Readonly<{
       };
     }
     await input.hostedConversation.abort();
+    if (isHostedVoiceStopCause(response.reason)) {
+      return { kind: 'declined', failure: { reason: response.reason } };
+    }
     if (response.reason === 'authentication_required') {
       deps.alert('common.error', 'errors.authenticationFailed');
       return {

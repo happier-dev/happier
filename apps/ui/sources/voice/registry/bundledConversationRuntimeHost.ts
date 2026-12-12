@@ -39,6 +39,7 @@ import {
 } from '@/sync/domains/settings/voiceSettings';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
+import { ensureHostedVoiceDisclosure } from '@/voice/settings/confirmHostedVoiceDisclosure';
 import { sessionRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import {
@@ -285,6 +286,12 @@ export function createBundledHostedConversationService(input: Readonly<{
           state = 'idle';
           return Object.freeze({ allowed: false as const, reason: 'authentication_required' });
         }
+        if (!await ensureHostedVoiceDisclosure(controller.signal)) {
+          state = 'idle';
+          detachUpstreamAbort();
+          return Object.freeze({ allowed: false as const, reason: 'voice_hosted_processing_disclosure_required' });
+        }
+        assertCurrent();
         admittedCredentials = credentials;
         admittedBalanceAccount = balanceAccount;
         admittedRequest = createServerFetchAtEndpoint({
@@ -330,6 +337,7 @@ export function createBundledHostedConversationService(input: Readonly<{
           ...(response.endpointUrl === undefined ? {} : { endpointUrl: response.endpointUrl }),
           ...(response.purpose === undefined ? {} : { purpose: response.purpose }),
           ...(response.reservedSeconds === undefined ? {} : { reservedSeconds: response.reservedSeconds }),
+          ...(response.deadlineCause === undefined ? {} : { deadlineCause: response.deadlineCause }),
         });
       } catch (error) {
         if (leaseId) {

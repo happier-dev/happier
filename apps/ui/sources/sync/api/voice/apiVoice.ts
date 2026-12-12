@@ -2,9 +2,11 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
 import {
     hostedVoiceBalanceSchema,
+    hostedVoiceDeadlineCauseSchema,
     hostedVoicePurposeSchema,
     type HappierVoicePersonaId,
     type HostedVoiceBalance,
+    type HostedVoiceDeadlineCause,
     type HostedVoicePurpose,
 } from '@happier-dev/protocol/voice/hostedVoice';
 
@@ -17,6 +19,7 @@ export type VoiceTokenResponse =
         expiresAtMs: number;
         endpointUrl?: string;
         reservedSeconds?: number;
+        deadlineCause?: HostedVoiceDeadlineCause;
         purpose?: HostedVoicePurpose;
     }
     | {
@@ -34,6 +37,7 @@ function isVoiceTokenResponse(value: unknown): value is VoiceTokenResponse {
             typeof response.leaseId === 'string' &&
             typeof response.bindingNonce === 'string' &&
             typeof response.expiresAtMs === 'number' &&
+            (response.deadlineCause === undefined || hostedVoiceDeadlineCauseSchema.safeParse(response.deadlineCause).success) &&
             (response.purpose === undefined || hostedVoicePurposeSchema.safeParse(response.purpose).success) &&
             (endpointUrl === undefined || typeof endpointUrl === 'string') &&
             (reservedSeconds === undefined ||

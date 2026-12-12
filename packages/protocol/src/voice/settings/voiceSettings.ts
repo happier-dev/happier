@@ -76,6 +76,7 @@ const VoiceCredentialBindingsSchema = z.array(VoiceCredentialBindingV1Schema).ch
 export type { VoiceCredentialBindingV1 };
 
 const VoicePrivacySchema = z.object({
+  hostedProcessingAcceptedV1: z.optional(z.literal(true)),
   shareSessionSummary: z._default(z.boolean(), true),
   shareRecentMessages: z._default(z.boolean(), true),
   recentMessagesCount: z._default(z.number().check(z.int(), z.nonnegative()), 3),
@@ -98,6 +99,7 @@ export function voicePrivacySettingsParse(rawValue: unknown): VoiceSettings['pri
   const privacy = VoicePrivacySchema.parse({});
   if (rawValue && typeof rawValue === 'object') {
     const p = rawValue as Record<string, unknown>;
+    if (p.hostedProcessingAcceptedV1 === true) privacy.hostedProcessingAcceptedV1 = true;
     const parseBool = (k: keyof typeof privacy) => z.boolean().safeParse(p[k as string]);
     const parseInt = (k: keyof typeof privacy) => z.number().check(z.int()).safeParse(p[k as string]);
 

@@ -1,3 +1,4 @@
+import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
 import { waitForTestEvent } from '@/dev/testkit';
 import * as React from 'react';
@@ -459,6 +460,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       credentialSource: context.task.suite?.name === CONNECTED_ACCOUNT_CREDENTIAL_SUITE ? 'connectedAccount' : 'savedSecret',
       voiceRequest,
     });
+    await environment.configureVoice(acceptHostedVoiceProcessing(voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1)));
     ({ transcriptRequest, sessionHttp, homeRequest, allowedTranscriptMessageUrls, accountConnection, purposes } = environment);
   });
   afterEach(async () => { await environment?.dispose(); });
@@ -633,6 +635,55 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       capture.mockRestore();
       browser.restore();
       vi.unstubAllGlobals();
+    }
+  });
+
+  it('shows the Home refusal when the Account has no Voice allowance', async () => {
+    const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
+    const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
+    const { t } = await import('@/text');
+    const browser = installVoiceWebRtcBrowserBoundary();
+    const reason = 'voice_no_allowance';
+    voiceRequest.mockImplementation(path => {
+      if (path === '/v1/voice/token') return Response.json({ allowed: false, reason }, { status: 403 });
+      if (path === '/v1/voice/balance') return Response.json({
+        remainingSeconds: 0, monthlyIncludedSeconds: 0, packRemainingSeconds: 0, planId: null,
+        resetsAt: new Date().toISOString(), status: 'no_minutes_on_plan', canPurchaseTopUp: false,
+      });
+    });
+    const providerId = openAiEntry().providerId;
+    const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+    const provider = voice.providers[providerId]!;
+    await environment.configureVoice({ ...voice, providers: { ...voice.providers, [providerId]: {
+      ...provider, config: { ...provider.config as Readonly<Record<string, unknown>>, billingMode: 'happier' },
+    } } });
+    const composed = await environment.createRuntime(browser);
+    const lifecycle = createVoiceSessionLifecycleController({ getRegistry: getVoiceAdapterRegistry });
+    lifecycle.setConfiguredProviderId(HAPPIER_HOSTED_VOICE_PROVIDER_ID);
+    setVoiceSessionLifecycleController(lifecycle);
+    const unsubscribe = lifecycle.subscribe(() => setVoiceSessionSnapshot(lifecycle.getSnapshot()));
+    function Dock() {
+      const model = useVoiceSurfaceModel({ variant: 'sidebar', sessionId: null });
+      return model ? React.createElement(VoiceGlance, { model, presentation: 'companion' }) : null;
+    }
+    const dock = await renderScreen(React.createElement(Dock));
+    try {
+      await act(async () => { await lifecycle.toggle(null); });
+      expect(voiceRequest).toHaveBeenCalledWith('/v1/voice/token');
+      expect(getVoiceSessionSnapshot()).toMatchObject({
+        status: 'error', errorCode: reason, errorMessage: reason, errorRecoveryAction: 'none',
+      });
+      expect(dock.getTextContent()).toContain(t('settingsVoice.pages.minutes.noMinutesYourPlan'));
+      expect(dock.findByTestId('voice-glance-add-minutes')).toBeNull();
+      expect(browser.peers).toHaveLength(0);
+    } finally {
+      await dock.unmount();
+      unsubscribe();
+      await lifecycle.dispose();
+      setVoiceSessionLifecycleController(null);
+      await composed.runtime.dispose();
+      composed.hostLease.revoke();
+      browser.restore();
     }
   });
 

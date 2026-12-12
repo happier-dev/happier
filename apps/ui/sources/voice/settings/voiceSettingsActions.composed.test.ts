@@ -3,6 +3,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
+import { SETTINGS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { AccountSettingsStoredContentEnvelopeSchema } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { SpeechOptions } from 'expo-speech';
@@ -36,6 +37,99 @@ async function pressTtsSample(screen: Awaited<ReturnType<typeof renderScreen>>) 
 }
 
 describe('Voice declarations through the default Settings Action and Account persistence', () => {
+    it('keeps an unacknowledged hosted mode out of Account settings even with agent approval waived', async () => {
+        const account = await createVoiceSettingsAccountTestHarness(settingsParse({
+            voice: { providerId: 'local_conversation' },
+            actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'settings.set': ['agent'] } },
+        }));
+        onTestFinished(account.dispose);
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'agent' as const, authority: 'account_automation' as const,
+            serverId: account.scope.serverId, expectedAccountId: account.scope.accountId };
+        expect(await executor.execute('settings.set', { anchor: 'voiceConversations.mode', value: 'hosted' }, context))
+            .toMatchObject({ ok: false });
+        expect(account.persistedSettings.voice.providerId).toBe('local_conversation');
+    });
+
+    it.each([
+        { anchor: 'voiceConversations.mode', value: 'hosted' },
+        { anchor: 'voiceConversations.mode', value: 'external' },
+        { anchor: 'voiceDictation.provider', value: 'hosted' },
+    ])('asks before $anchor changes to $value and saves one Account acknowledgement', async ({ anchor, value }) => {
+        const account = await createVoiceSettingsAccountTestHarness(settingsParse({ voice: { providerId: 'local_conversation' } }));
+        onTestFinished(account.dispose);
+        const { Modal } = await import('@/modal');
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        onTestFinished(() => { confirm.mockRestore(); });
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'ui' as const, serverId: account.scope.serverId, expectedAccountId: account.scope.accountId };
+        const set = () => executor.execute(SETTINGS_SET_ACTION_ID_V1, { anchor, value }, context);
+        expect(await set()).toMatchObject({ ok: false });
+        expect(account.writes).toHaveLength(0);
+        expect(await set()).toMatchObject({ ok: true });
+        expect(account.persistedSettings.voice.privacy.hostedProcessingAcceptedV1).toBe(true);
+        expect(account.writes).toHaveLength(1);
+        expect(await executor.execute(SETTINGS_SET_ACTION_ID_V1, { anchor: 'voiceDictation.sttBinding', value: 'hosted' }, context))
+            .toMatchObject({ ok: true });
+        expect(confirm).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['conversation', 'dictation'] as const)('gates a retained hosted %s before Home receives a lease request', async (purpose) => {
+        const account = await createVoiceSettingsAccountTestHarness(settingsParse({ voice: { dictation: { sttBinding: 'hosted' } } }));
+        onTestFinished(account.dispose);
+        const { Modal } = await import('@/modal');
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        onTestFinished(() => { confirm.mockRestore(); });
+        const request = account.request.getMockImplementation()!;
+        const minted: unknown[] = [];
+        account.request.mockImplementation(async (input, init) => {
+            if (new URL(String(input)).pathname !== '/v1/voice/token') return request(input, init);
+            expect(account.persistedSettings.voice.privacy.hostedProcessingAcceptedV1).toBe(true);
+            minted.push(JSON.parse(String(init?.body)));
+            return Response.json({ allowed: false, reason: 'voice_daily_cap_reached' }, { status: 403 });
+        });
+        const { createBundledHostedConversationService } = await import('@/voice/registry/bundledConversationRuntimeHost');
+        const start = () => createBundledHostedConversationService({ purpose, signal: new AbortController().signal,
+            isCurrent: () => true }).start({ sessionId: null });
+        expect(await start()).toMatchObject({ allowed: false, reason: 'voice_hosted_processing_disclosure_required' });
+        expect(minted).toHaveLength(0);
+        expect(await start()).toMatchObject({ allowed: false, reason: 'voice_daily_cap_reached' });
+        expect(minted).toEqual([{ purpose }]);
+    });
+
+    it('gates retained External Realtime before the provider preflight', async () => {
+        const { BUNDLED_FIRST_PARTY_VOICE_CONTRIBUTIONS } = await import('@/voice/registry/generatedBundledVoiceEntries');
+        const entry = BUNDLED_FIRST_PARTY_VOICE_CONTRIBUTIONS.find(candidate =>
+            candidate.pluginId === 'happier.voice.openai' && candidate.declaration.kind === 'conversation');
+        if (!entry || entry.declaration.kind !== 'conversation') throw new Error('Missing External Realtime test provider');
+        const account = await createVoiceSettingsAccountTestHarness(settingsParse({ voice: { providerId: entry.providerId,
+            providers: { [entry.providerId]: { schemaVersion: 1, config: {} } } } }));
+        onTestFinished(account.dispose);
+        const { Modal } = await import('@/modal');
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        onTestFinished(() => { confirm.mockRestore(); });
+        const { createBundledConversationRuntimeHostLease } = await import('@/voice/registry/bundledConversationRuntimeHost');
+        const { createExternalProtocol } = await import('@/voice/registry/externalVoiceProviderActivation');
+        const lease = createBundledConversationRuntimeHostLease();
+        onTestFinished(() => lease.revoke());
+        // The plugin entry is the outbound provider boundary; the adapter, scope and Account write are real.
+        const providerPreflight = vi.fn(async () => {
+            expect(account.persistedSettings.voice.privacy.hostedProcessingAcceptedV1).toBe(true);
+            return { kind: 'ready' as const };
+        });
+        const protocol = createExternalProtocol(lease.host, entry.providerId, 'web', entry.declaration, {
+            preflight: providerPreflight,
+            prepare: async () => ({ kind: 'prepared', session: { config: {}, safeMetadata: null } }),
+            decodeControl: () => [], encodeTurnControl: () => null,
+        });
+        const preflight = () => protocol.preflight!({ controlSessionId: 'external-disclosure', attemptId: 1,
+            request: {}, signal: new AbortController().signal });
+        expect(await preflight()).toMatchObject({ kind: 'declined', code: 'voice_hosted_processing_disclosure_required' });
+        expect(providerPreflight).toHaveBeenCalledTimes(0);
+        expect(await preflight()).toMatchObject({ kind: 'ready' });
+        expect(providerPreflight).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps the reply language live in both directions and binds every writable Voice declaration', async () => {
         const account = await createVoiceSettingsAccountTestHarness(settingsParse({
             voice: { providerId: 'local_conversation' },

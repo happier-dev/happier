@@ -5,6 +5,7 @@ import { formatMoment } from '@/utils/datetime/formatMoment';
 import { readLegacyExecutionRunFailureMessage } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
+import { HOSTED_VOICE_STOP_COPY } from '@/voice/minutes/hostedVoiceStopCopy';
 
 /** The daemon owns retry scheduling; a provider reset alone promises no automatic retry. */
 export function presentVoiceUsageLimitMessage(usageLimit: VoiceMachineError['usageLimit']): string {
@@ -52,8 +53,7 @@ export const VOICE_MACHINE_ERROR_TRANSLATION_KEYS = {
  * raw reason code or transport text is never shown.
  */
 export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
-    voice_balance_depleted: 'settingsVoice.pages.conversations.balanceDepleted',
-    voice_lease_expired: 'errors.voiceSessionLimitExpired',
+    ...HOSTED_VOICE_STOP_COPY,
     voice_provider_token_limit: 'session.usageLimitRecovery.banner.title',
     voice_provider_dollar_limit: 'session.usageLimitRecovery.banner.title',
     voice_capture_recovered: 'voice.readiness.voice_capture_recovered',

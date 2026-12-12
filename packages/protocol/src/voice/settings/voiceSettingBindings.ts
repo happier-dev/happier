@@ -11,6 +11,7 @@ import { VoiceAgentConnectedServicesSchema, VoiceAgentEffortSchema, VoiceLocalCo
 import { applyVoiceWelcomeSelection, resolveVoiceWelcomeSelection } from './welcome.js';
 import { applyVoiceAgentSelectionV1, resolveVoiceAgentCatalogSelectionV1, type VoiceAgentCatalogEntryV1 } from './voiceAgentSelection.js';
 import { applyVoiceConversationsMode, applyVoiceDictationEngineChoice, projectVoiceProviderSelectionRows, resolveVoiceConversationsMode, selectVoiceProviderOption, voiceConversationsModes } from './providerSelection.js';
+import { acceptHostedVoiceProcessing, needsHostedVoiceProcessingAcceptance } from './providerSelection.js';
 import type { VoiceSettingsRegistry as VoiceProviderRegistry } from './providerRegistry.js';
 import { projectConversationLanguagePreference, updateConversationLanguagePreference } from './conversationLanguage.js';
 import type { VoiceSpeechDiagnosticsSettingsV1 } from '../diagnostics.js';
@@ -64,6 +65,7 @@ export function createVoiceSettingBindingsV1<T extends {voice: VoiceSettings}>(i
  owner: VoiceSettingsOwner; registry: VoiceProviderRegistry; unavailableValue: unknown;
  captureLanguageOwner?: (providerId: string | null, registry: VoiceProviderRegistry) => ((voice: VoiceSettings) => boolean);
  resolveDictationNeuralExecution?: (requested: VoiceSettings['dictation']['stt']['localNeural']['execution']) => 'device' | 'daemon';
+ confirmHostedProcessing?: (context: VoiceSettingsPreparationContextV1 | undefined) => Promise<boolean>;
 }>) {
  const { owner, registry: choiceRegistry, unavailableValue: SETTING_VALUE_UNAVAILABLE } = input;
  const { CanonicalVoiceSettingsSchema, readVoiceProviderSettingsConfig, readLocalConversationVoiceSettings, writeLocalConversationVoiceSettings } = owner;
@@ -74,6 +76,26 @@ export function createVoiceSettingBindingsV1<T extends {voice: VoiceSettings}>(i
 const serviceChoiceSchema = z.strictObject({ providerId: z.string().check(z.minLength(1)), optionId: z.string().check(z.minLength(1)) });
 const voiceGreetingChoiceSchema = z.enum(['off', 'immediate', 'on_first_turn']);
 
+function withHostedProcessingDisclosure(binding: VoiceSettingBindingV1<T>): VoiceSettingBindingV1<T> {
+    const apply = (settings: T, value: SettingDomainValueV1, accepted: boolean) => {
+        const next = binding.mutate(settings, value);
+        if (!next || !needsHostedVoiceProcessingAcceptance(settings.voice, next.voice, choiceRegistry)) return next;
+        return accepted ? { voice: acceptHostedVoiceProcessing(next.voice) } : null;
+    };
+    return {
+        ...binding,
+        mutate: (settings, value) => apply(settings, value, false),
+        prepare: async (settings, value, _services, context) => {
+            const next = binding.mutate(settings, value);
+            if (!next) return null;
+            const required = needsHostedVoiceProcessingAcceptance(settings.voice, next.voice, choiceRegistry);
+            const accepted = required && await input.confirmHostedProcessing?.(context) === true;
+            if (required && !accepted) return null;
+            return latest => context?.signal?.aborted || context?.isCurrent() === false ? null : apply(latest, value, accepted);
+        },
+    };
+}
+
 function decodeServiceChoice(value: unknown) {
     if (typeof value !== 'string') return null;
     try {
@@ -83,7 +105,7 @@ function decodeServiceChoice(value: unknown) {
 }
 
 /** The selected service and its published billing/mode option are one choice. */
-const voiceServiceChoiceBinding: VoiceSettingBindingV1<T> = {
+const voiceServiceChoiceBinding = withHostedProcessingDisclosure({
     scope: 'account', kind: 'owner', access: 'read_write',
     read: (settings) => {
         if (settings.voice.providerId === null) return null;
@@ -104,7 +126,7 @@ const voiceServiceChoiceBinding: VoiceSettingBindingV1<T> = {
         const voice = choice && selectVoiceProviderOption(settings.voice, choiceRegistry, choice.providerId, choice.optionId);
         return voice ? { voice } : null;
     },
-};
+});
 
 
 
@@ -190,7 +212,7 @@ function voiceConversationLanguageBinding(registry: VoiceProviderRegistry = choi
 
 /** Paths are admitted by typed declarations, never accepted from an Action input. */
 const conversationsModeSchema = z.nullable(z.enum(voiceConversationsModes));
-const voiceConversationsModeBinding: VoiceSettingBindingV1<T> = {
+const voiceConversationsModeBinding = withHostedProcessingDisclosure({
     scope: 'account', kind: 'owner', access: 'read_write', allowedValues: [...voiceConversationsModes, null],
     read: settings => resolveVoiceConversationsMode(settings.voice, choiceRegistry),
     parse: value => parseScalar(conversationsModeSchema, value),
@@ -201,7 +223,7 @@ const voiceConversationsModeBinding: VoiceSettingBindingV1<T> = {
         const voice = applyVoiceConversationsMode(settings.voice, choiceRegistry, mode.data);
         return voice ? { voice } : null;
     },
-};
+});
 const voiceAgentEffortBinding: VoiceSettingBindingV1<T> = {
     scope: 'account', kind: 'owner', access: 'read_write',
     read: settings => readLocalConversationVoiceSettings(settings.voice).agent.sessionConfigOptionOverrides ?? null,
@@ -224,7 +246,7 @@ function voiceSettingBinding(path: VoicePreferencePath): VoiceSettingBindingV1<T
     if (path === 'assistantLanguage') return voiceConversationLanguageBinding();
     if (path === 'dictation.sttBinding') {
         const schema = z.enum(voiceDictationSttBindings);
-        return {
+        return withHostedProcessingDisclosure({
             scope: 'account', kind: 'owner', access: 'read_write', allowedValues: voiceDictationSttBindings,
             read: settings => settings.voice.dictation.sttBinding,
             parse: value => parseScalar(schema, value),
@@ -236,9 +258,9 @@ function voiceSettingBinding(path: VoicePreferencePath): VoiceSettingBindingV1<T
                     input.resolveDictationNeuralExecution?.(settings.voice.dictation.stt.localNeural.execution));
                 return voice ? { voice } : null;
             },
-        };
+        });
     }
-    if (path === 'dictation.stt.provider') return {
+    if (path === 'dictation.stt.provider') return withHostedProcessingDisclosure({
         scope: 'account', kind: 'owner', access: 'read_write',
         read: (settings) => settings.voice.dictation.sttBinding === 'explicit' ? settings.voice.dictation.stt.provider : settings.voice.dictation.sttBinding,
         parse: (value) => {
@@ -252,7 +274,7 @@ function voiceSettingBinding(path: VoicePreferencePath): VoiceSettingBindingV1<T
                 input.resolveDictationNeuralExecution?.(settings.voice.dictation.stt.localNeural.execution));
             return voice ? { voice } : null;
         },
-    };
+    });
     if (path.startsWith('dictation.stt.')) {
         const local = voiceLocalConversationBinding(path.slice('dictation.'.length) as LocalConversationPreferencePath);
         if (!('kind' in local) || local.kind !== 'owner') throw new Error('Expected the local speech owner');

@@ -30,7 +30,6 @@ import type { VoiceCredentialSourceSelection } from '@happier-dev/protocol/accou
 import type { VoiceProviderContribution } from '@happier-dev/protocol/plugins/contributions/voice';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { Modal } from '@/modal';
-import { confirmHostedVoiceDisclosure, hostedVoiceDisclosureFor } from '@/voice/settings/confirmHostedVoiceDisclosure';
 import {
   resolvePluginProjectionEditableSettingsGroup,
   type PluginProjectionEditableSettingField,
@@ -399,16 +398,7 @@ export function useVoiceConversationsReadinessModel(props: {
     if (before) props.setVoice(next, before);
     else props.setVoice(next);
   });
-  // Every choice on this page and in Voice setup arrives here, so Happier Voice's disclosure is asked once, here.
-  // A choice that waits for the person applies as an edit of the settings it was made from, so a newer
-  // edit from another device that lands while the disclosure is open is kept. Every other choice applies
-  // at once, from the settings on screen.
-  const select = useEventCallback((next: VoiceSettings) => {
-    const before = props.voice;
-    const disclosure = hostedVoiceDisclosureFor(before, next, registry);
-    if (disclosure === null) return apply(next);
-    void confirmHostedVoiceDisclosure(disclosure).then((accepted) => { if (accepted) apply(next, before); });
-  });
+  const select = useEventCallback((next: VoiceSettings) => apply(next, props.voice));
 
   // Account settings already materialize this typed projection. Re-parsing here
   // replaces unchanged provider inputs on every unrelated presentation update.

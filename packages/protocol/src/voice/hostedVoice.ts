@@ -55,10 +55,10 @@ export const hostedVoiceDeadlineCauseSchema = z.enum([
     "voice_lease_expired",
 ]);
 export type HostedVoiceDeadlineCause = z.infer<typeof hostedVoiceDeadlineCauseSchema>;
-export type HostedVoiceStopCause = "voice_balance_depleted" | HostedVoiceDeadlineCause;
+export type HostedVoiceStopCause = "voice_no_allowance" | "voice_balance_depleted" | HostedVoiceDeadlineCause;
 
 export function isHostedVoiceStopCause(value: unknown): value is HostedVoiceStopCause {
-    return value === "voice_balance_depleted" || hostedVoiceDeadlineCauseSchema.safeParse(value).success;
+    return value === "voice_no_allowance" || value === "voice_balance_depleted" || hostedVoiceDeadlineCauseSchema.safeParse(value).success;
 }
 
 const hostedVoiceConversationLimitSchema = z.enum([

@@ -7,6 +7,7 @@ import type {
   BundledVoiceProviderMediaPort,
 } from './bundledConversationRuntimeContract';
 import { readVoiceProviderCredentialRemediationCode } from '@happier-dev/protocol/voice/providerOperations';
+import { hostedVoiceDeadlineCauseSchema, type HostedVoiceDeadlineCause } from '@happier-dev/protocol/voice/hostedVoice';
 import type { VoiceRealtimeJsonValue } from '@happier-dev/protocol/voice/realtime/events';
 import type {
   PluginVoiceAgentSessionRealtimeService,
@@ -280,6 +281,7 @@ export function createBundledRealtimeProviderRuntime(
   let activeHostedLease: Readonly<{
     controlSessionId: string;
     expiresAtMs: number;
+    deadlineCause: HostedVoiceDeadlineCause;
     reservedSeconds?: number;
   }> | null = null;
   let hostedLeaseWarningTimer: ReturnType<typeof setTimeout> | null = null;
@@ -321,7 +323,7 @@ export function createBundledRealtimeProviderRuntime(
     }
     hostedLeaseExpiryTimer = setTimeout(() => {
       if (lease.reservedSeconds !== undefined && runtime?.getOwnedControlSessionId() === controlSessionId) {
-        fireAndForget(runtime.fail('voice_lease_expired'), { tag: 'VoiceConversation.hostedLeaseExpiry' });
+        fireAndForget(runtime.fail(lease.deadlineCause), { tag: 'VoiceConversation.hostedLeaseExpiry' });
         return;
       }
       host.presentHostedLeaseNotice({
@@ -898,6 +900,7 @@ export function createBundledRealtimeProviderRuntime(
         && typeof safeMetadata.expiresAtMs === 'number'
         && Number.isFinite(safeMetadata.expiresAtMs)
         ? Object.freeze({ controlSessionId, expiresAtMs: safeMetadata.expiresAtMs,
+            deadlineCause: hostedVoiceDeadlineCauseSchema.safeParse(safeMetadata.deadlineCause).data ?? 'voice_lease_expired',
             ...(typeof safeMetadata.reservedSeconds === 'number' ? { reservedSeconds: safeMetadata.reservedSeconds } : {}) })
         : null;
       let execution: VoiceProviderExecutionAuthority;
