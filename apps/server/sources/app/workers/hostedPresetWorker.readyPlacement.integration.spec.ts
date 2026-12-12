@@ -42,7 +42,7 @@ import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedS
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { registerHostedDataViewRoutes } from '@/app/api/routes/automations/registerHostedDataViewRoutes';
-import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
+import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HOSTED_DATA_VIEW_REMOVE_PATH_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, createPrivateBrokerDataViewArmSigningInputV1,
     type PrivateBrokerDataViewArmV1 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import { createBrokerTestDatabase } from '@/app/deployments/privateBroker/privateBroker.testFixture';
@@ -1037,6 +1037,24 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             await expect(current.delivery.openCredential()).rejects.toMatchObject({ code: custodyRequired.code });
             expect(await runHostedDataViewDelivery({ ...input, claim: current.claim }, fetchTelegram)).toEqual(custodyRequired);
             expect(providerRequests).toHaveLength(3);
+
+            if (rotated) {
+                const readArm = () => db.automation.findUniqueOrThrow({
+                    where: { id: automationId }, select: { armedWorkflowGrant: true },
+                });
+                expect((await readArm()).armedWorkflowGrant).toMatchObject({
+                    issuerMode: 'hosted_escrow', hostedDelivery: { dataViewId: view.id },
+                });
+                const remove = await app.inject({
+                    method: 'POST', url: HOSTED_DATA_VIEW_REMOVE_PATH_V1,
+                    headers: { 'x-test-user-id': accountId }, payload: { viewArtifactId: artifact.id },
+                });
+                expect(remove.statusCode, remove.body).toBe(200);
+                expect(remove.json()).toEqual({ ok: true });
+                expect(await db.dataView.findUnique({ where: { id: view.id } })).toBeNull();
+                expect(await db.automationTrigger.count({ where: { id: triggerId } })).toBe(1);
+                expect((await readArm()).armedWorkflowGrant === null, 'View removal must erase the sealed delivery arm').toBe(true);
+            }
         });
     });
 

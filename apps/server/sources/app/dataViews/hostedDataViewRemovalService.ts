@@ -2,22 +2,30 @@ import type { z } from 'zod/mini';
 import type { HostedDataViewRemoveResultV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { acquireArtifactPublicationLocksInTx, resolveArtifactAccessInTx } from '@/app/artifacts/artifactAccessService';
 import { inTx, type Tx } from '@/storage/inTx';
+import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { workflowRunSqlIdentifier } from '@/app/workflows/workflowRunAttention';
 
-/** Erase the hosted source and its retained projections under the Artifact publication lock. */
+/** Erase the hosted source, its sealed delivery arms, and retained projections under the Artifact publication lock. */
 export async function removeHostedDataViewsForArtifactInTx(tx: Tx, input: Readonly<{
     viewArtifactId: string;
     accountId: string;
 }>): Promise<void> {
+    const { accountId } = input;
     const views = await tx.dataView.findMany({ where: input, select: { id: true } });
     if (views.length === 0) return;
     const ids = views.map(view => view.id);
-    for (const idChunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 4 })) {
-        await tx.dataView.deleteMany({ where: { accountId: input.accountId, id: { in: [...idChunk] } } });
+    for (const idChunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 6 })) {
+        const viewIds = { in: [...idChunk] };
+        await tx.dataView.deleteMany({ where: { accountId, id: viewIds } });
+        await tx.automation.updateMany({
+            where: { accountId, cloudJobKind: 'data_view_run', cloudDataViewId: viewIds,
+                armedWorkflowGrant: jsonPathEquals(['issuerMode'], 'hosted_escrow') },
+            data: { armedWorkflowGrant: prismaRuntime.DbNull },
+        });
         await tx.automationRun.updateMany({
-            where: { accountId: input.accountId, cloudDataViewId: { in: [...idChunk] },
+            where: { accountId, cloudDataViewId: viewIds,
                 dataViewResultCiphertext: { not: null } },
             data: { dataViewResultCiphertext: null, dataViewResultRowCount: null },
         });
