@@ -1,0 +1,158 @@
+import axios from 'axios';
+import { io } from 'socket.io-client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { socketRpcCodec } from '@happier-dev/sync-client';
+
+import { decodeStoredCredentials } from '@/persistence';
+import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+
+import { captureConsoleText } from '@/testkit/logger/captureOutput';
+import { handleSessionCommand } from './handleSessionCommand';
+
+vi.mock('socket.io-client', () => ({ io: vi.fn() }));
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+const target = ['--machine-id', 'private-machine-id', '--path', '/private/project', '--agent', 'codex'];
+
+describe('session preflight', () => {
+  it('reports the signed-out state without disclosing the target or guessing remote readiness', async () => {
+    const output = captureConsoleText();
+    const exitCode = process.exitCode;
+    try {
+      await handleSessionCommand(['preflight', ...target, '--json'], { readCredentialsFn: async () => null });
+
+      expect(JSON.parse(output.text())).toEqual({
+        v: 1, kind: 'session_preflight', ok: true, data: {
+          relayAuth: { status: 'not_ready', code: 'not_authenticated' },
+          localDaemon: { status: expect.stringMatching(/^(ready|not_ready|unknown)$/u) },
+          remoteMachine: { status: 'unknown' },
+          workspacePath: { status: 'unknown' },
+          agent: { status: 'unknown' },
+        },
+      });
+      expect(process.exitCode).toBe(1);
+    } finally {
+      process.exitCode = exitCode;
+      output.restore();
+    }
+  });
+
+  it.each([
+    { scenario: 'missing directory and signed-out Agent', directory: 'missing', inventory: 'signedOut', expected: {
+      remoteMachine: { status: 'ready' },
+      workspacePath: { status: 'not_ready', code: 'directory_creation_required' },
+      agent: { status: 'not_ready', code: 'needsSignIn' },
+    } },
+    { scenario: 'malformed directory and unsupported Agent', directory: 'malformed', inventory: 'unsupported', expected: {
+      remoteMachine: { status: 'ready' },
+      workspacePath: { status: 'unknown' },
+      agent: { status: 'unknown', code: 'unsupported' },
+    } },
+    { scenario: 'RPC deadlines', directory: 'timeout', inventory: 'timeout', expected: {
+      remoteMachine: { status: 'unknown' },
+      workspacePath: { status: 'unknown' },
+      agent: { status: 'unknown' },
+    } },
+    { scenario: 'explicit Machine unavailability', directory: 'unavailable', inventory: 'timeout', expected: {
+      remoteMachine: { status: 'not_ready', code: 'machine_unavailable' },
+      workspacePath: { status: 'unknown' },
+      agent: { status: 'unknown' },
+    } },
+  ])('reports $scenario without preparing a Session', async ({ directory, inventory, expected }) => {
+    const machineId = 'private-machine-id';
+    const accountId = 'requester';
+    const subject = Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url');
+    const credentials = decodeStoredCredentials({ token: `e30.${subject}.signature` });
+    if (!credentials) throw new Error('Invalid stored credential fixture');
+    const content = { mode: 'plain' as const };
+    const methods: string[] = [];
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (new URL(url).pathname === '/v1/account/profile') return Response.json({ id: accountId });
+      throw new Error('Unexpected Home request');
+    });
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (new URL(String(url)).pathname !== `/v1/machines/${machineId}`) throw new Error('Unexpected Home read');
+      return { status: 200, data: { machine: { id: machineId, active: true, kind: 'persistent', storageMode: 'plain',
+        installationId: 'installation-1', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+        revokedAt: null, replacedByMachineId: null } } };
+    });
+    bindApiSessionSocketMock(vi.mocked(io), createApiSessionSocketStub({ emitWithAck: async (event, raw) => {
+      if (event !== SOCKET_RPC_EVENTS.CALL || !raw || typeof raw !== 'object'
+        || !('method' in raw) || typeof raw.method !== 'string' || !('params' in raw)) throw new Error('Unexpected RPC');
+      expect(raw.method).toMatch(new RegExp(`^${machineId}:`, 'u'));
+      const method = raw.method.slice(machineId.length + 1);
+      const decoded = await socketRpcCodec.decodeRequestParams(content, raw.params, raw.method);
+      methods.push(method);
+      let result: unknown;
+      switch (method) {
+        case RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT:
+          expect(decoded.params).toEqual({ directory: { kind: 'path', path: '/private/project' } });
+          if (directory === 'timeout') throw new Error('operation has timed out');
+          if (directory === 'unavailable') return { ok: false, error: 'private raw diagnostic', errorCode: 'machine_unavailable' };
+          result = directory === 'malformed' ? { ok: true, directory: '/private/invalid-reply' }
+            : { ok: true, directory: '/private/project', directoryKind: 'path', directoryCreationRequired: true, checkout: null };
+          break;
+        case RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE:
+          result = { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: {
+            codex: { id: 'codex', title: 'Codex', capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } },
+          } } };
+          break;
+        case RPC_METHODS.CAPABILITIES_DETECT:
+          expect(decoded.params).toEqual({ requests: [{ id: 'cli.codex', params: { includeLoginStatus: true } }] });
+          if (inventory === 'timeout') throw new Error('operation has timed out');
+          result = { protocolVersion: 1, results: { 'cli.codex': { ok: true, checkedAt: 1, data: {
+            installed: true, version: '1.2.3', latestVersion: '1.2.4', update: { supported: false, command: null },
+            signIn: { status: 'signedOut', loginSupport: 'unsupported' },
+            platform: inventory === 'unsupported' ? { supported: false, reason: 'os' } : { supported: true },
+            install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [],
+          } } } };
+          break;
+        default: throw new Error(`Unexpected RPC ${method}`);
+      }
+      return { ok: true, result: await socketRpcCodec.encodeResponse(content, result, decoded.callId) };
+    } }));
+
+    const output = captureConsoleText();
+    const exitCode = process.exitCode;
+    try {
+      await handleSessionCommand(['preflight', ...target, '--json'], { readCredentialsFn: async () => credentials });
+      expect(methods.sort()).toEqual([
+        RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT,
+        RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
+        RPC_METHODS.CAPABILITIES_DETECT,
+      ].sort());
+      expect(JSON.parse(output.text())).toMatchObject({ v: 1, ok: true, data: {
+        relayAuth: { status: 'ready' },
+        ...expected,
+      } });
+      expect(output.text()).not.toMatch(/\/private\/|private raw diagnostic|private-machine-id/u);
+      expect(process.exitCode).toBe(1);
+    } finally {
+      process.exitCode = exitCode;
+      output.restore();
+    }
+  });
+
+  it('refuses a missing path before reading credentials', async () => {
+    const output = captureConsoleText();
+    const exitCode = process.exitCode;
+    const readCredentialsFn = vi.fn(async () => null);
+    try {
+      await handleSessionCommand(['preflight', '--machine-id', 'remote', '--agent', 'codex', '--json'], { readCredentialsFn });
+      expect(JSON.parse(output.text())).toMatchObject({
+        v: 1, kind: 'session_preflight', ok: false, error: { code: 'invalid_arguments' },
+      });
+      expect(readCredentialsFn).not.toHaveBeenCalled();
+    } finally {
+      process.exitCode = exitCode;
+      output.restore();
+    }
+  });
+});

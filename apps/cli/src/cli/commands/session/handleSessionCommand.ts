@@ -69,7 +69,7 @@ export async function handleSessionCommand(
     // release), not an Action-owned one-shot command. Do not make its argument
     // validation or help wait for the dynamic Action/plugin catalog only to
     // discover that the dedicated path is excluded there.
-    const compiledCommand = subcommand === 'history'
+    const compiledCommand = subcommand === 'history' || subcommand === 'preflight'
       ? null
       : await resolveAdmittedActionCliCommand(compiledArgv);
     if (compiledCommand) {
@@ -100,6 +100,11 @@ export async function handleSessionCommand(
       case 'create': {
         const { cmdSessionCreate } = await import('./create');
         await cmdSessionCreate(argv, { readCredentialsFn, ...(deps?.signal ? { signal: deps.signal } : {}) });
+        return;
+      }
+      case 'preflight': {
+        const { cmdSessionPreflight } = await import('./preflight');
+        await cmdSessionPreflight(argv, { readCredentialsFn, ...(deps?.signal ? { signal: deps.signal } : {}) });
         return;
       }
       case 'history': {

@@ -31,6 +31,7 @@ const SESSION_CREATE_HELP = [
 export const SESSION_HELP_LINES = {
   resume: SESSION_RESUME_HELP_LABEL,
   create: SESSION_CREATE_HELP,
+  preflight: 'happier session preflight --machine-id <machine-id> --path <path> --agent <agent-id> [--json]',
   history: 'happier session history <session-id-or-prefix-or-tag> [--machine-id <machineId>] ([--tail N|--limit N] [--format compact|raw] [--raw] [--include-meta] [--include-structured-payload] [--json] | --follow [--jsonl])',
   reviewStart: 'happier session review start <session-id-or-prefix-or-tag> --engines <id1,id2> --instructions <text> [--json]',
   planStart: 'happier session plan start <session-id-or-prefix-or-tag> --backends <id1,id2> --instructions <text> [--machine-id <machineId>] [--json]',
@@ -44,6 +45,7 @@ export const SESSION_HELP_LINES = {
 
 export const SESSION_TOP_LEVEL_HELP_LINES = [
   SESSION_HELP_LINES.create,
+  SESSION_HELP_LINES.preflight,
   SESSION_HELP_LINES.history,
   SESSION_HELP_LINES.reviewStart,
   SESSION_HELP_LINES.planStart,
@@ -58,6 +60,7 @@ export const SESSION_TOP_LEVEL_HELP_LINES = [
 
 export const SESSION_SUBCOMMAND_HELP_LINES: Record<string, readonly string[]> = {
   create: [SESSION_HELP_LINES.create],
+  preflight: [SESSION_HELP_LINES.preflight],
   history: [SESSION_HELP_LINES.history],
   review: [SESSION_HELP_LINES.reviewStart],
   plan: [SESSION_HELP_LINES.planStart],

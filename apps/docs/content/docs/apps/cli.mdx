@@ -1158,6 +1158,28 @@ useful with an API Token when more than one current machine is available.
 Deep reference: [CLI sessions](/apps/cli-sessions), including the shared full-id,
 prefix, or tag selector.
 
+### Check a session target before starting
+
+In 0.3 development, use a read-only preflight for a selected Machine, workspace, and native Agent. Supply the path as it appears on the target Machine.
+
+```bash
+hdev session preflight --machine-id <machine-id> --path /path/to/repo --agent codex --json
+```
+
+The JSON response has `v: 1` and `kind: "session_preflight"`. A report has `ok: true` and five checks under `data`. Each has a `status` of `ready`, `not_ready`, or `unknown`, with a short `code` when a failure was classified.
+
+| Check | What it observes |
+| --- | --- |
+| `relayAuth` | Whether the selected Home accepts the CLI's stored sign-in |
+| `localDaemon` | Whether the selected Home's local daemon answered its liveness probe |
+| `remoteMachine` | Whether the selected Machine answered its workspace or Agent inventory read |
+| `workspacePath` | Whether the existing directory is usable on the selected Machine |
+| `agent` | Whether the selected native Agent is runnable and its sign-in is known to be ready |
+
+An inconclusive or unsupported read is `unknown`. Each read uses its existing timeout. For example, the relay profile request defaults to 5 seconds and an exact Machine RPC defaults to 20 seconds. The command leaves the selected Home, services, directories, and sessions alone. It never logs in or launches Agent work. The report excludes credentials, IDs, paths, and raw diagnostics.
+
+Exit status `0` means all five checks are `ready`. Exit status `1` means one or more checks need attention or the arguments were invalid. An invalid invocation returns `ok: false` with `error.code: "invalid_arguments"`. A ready report describes the observation at the time of the read.
+
 ### Create a session (scriptable)
 
 ```bash

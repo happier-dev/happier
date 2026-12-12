@@ -7,7 +7,6 @@ import { SessionSpawnNewInputV2BaseSchema, type SessionSpawnNewInputV2 } from '@
 import type { AcpConfigOptionOverridesV1, ConnectedServiceBindingsV2, SpawnConfigOptionValue } from '@happier-dev/protocol';
 
 import { readCommandPositionals, readFlagValue, readRawFlagValue, hasFlag } from '@/cli/commands/shared/argvFlags';
-import { normalizeBackendTargetKeysFromCsv } from '@/cli/commands/session/shared/normalizeBackendTargetKeys';
 import { resolveRequestedSessionDirectory } from '@/agent/runtime/resolveRequestedSessionDirectory';
 import {
   parseConnectedServicesLaunchAuth,
@@ -15,6 +14,7 @@ import {
 } from '@/cli/connectedServicesLaunchAuth';
 import { readProviderConnectionFlag } from '../shared/readProviderConnectionFlag';
 import { assertSessionCommandArguments } from '../shared/assertSessionCommandArguments';
+import { readSessionTargetFlags } from '../shared/readSessionTargetFlags';
 
 /**
  * CLI argv projection only. `normalizeSessionCreateSpawnRequest` owns its
@@ -230,9 +230,8 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
       '--skill', '--no-skill', '--mcp', '--no-mcp', '--startup-instructions-json', '--agent-args-json',
     ],
   });
-  const path = resolveRequestedSessionDirectory({
-    requestedDirectory: readRawFlagValue(argv, '--path'),
-  });
+  const { backendRaw, backendTargetKey, machineId, requestedDirectory } = readSessionTargetFlags(argv);
+  const path = resolveRequestedSessionDirectory({ requestedDirectory });
   const title = (readFlagValue(argv, '--title') ?? '').trim();
   const flagInitialPrompt = (readFlagValue(argv, '--message') ?? readFlagValue(argv, '--prompt') ?? '').trim();
   if (flagInitialPrompt && positionalInitialPrompt) {
@@ -243,9 +242,6 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
     value => SessionSpawnNewInputV2BaseSchema.shape.agentSessionStartupInstructionsV1.parse(value));
   const agentArgs = readParsedJsonFlag(argv, '--agent-args-json',
     value => SessionSpawnNewInputV2BaseSchema.shape.agentArgs.parse(value));
-  const backendRaw = (readFlagValue(argv, '--backend') ?? readFlagValue(argv, '--agent') ?? '').trim();
-  const backendTargetKeys = normalizeBackendTargetKeysFromCsv(backendRaw);
-  const backendTargetKey = backendTargetKeys.length === 1 ? backendTargetKeys[0] : null;
   const modelId = readRawFlagValue(argv, '--model');
   const providerConnectionId = readProviderConnectionFlag(argv);
   if (providerConnectionId !== undefined && !modelId?.trim()) {
@@ -259,7 +255,6 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
     throw new Error('Choose only one of --launch-profile or --profile.');
   }
   const profileId = (launchProfileId ?? legacyProfileId ?? '').trim();
-  const machineId = (readFlagValue(argv, '--machine-id') ?? '').trim();
   const serverId = (readFlagValue(argv, '--server-id') ?? '').trim();
   // Request identities reuse the Protocol-owned opaque identifier schema at
   // this sole validation point: 1-128 code units, Unicode allowed, no local

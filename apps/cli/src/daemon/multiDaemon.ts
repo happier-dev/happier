@@ -100,6 +100,7 @@ async function resolveDaemonStateForServer(serverId: string): Promise<Readonly<{
   daemonStatePath: string;
   state: NormalizedDaemonState | null;
   presence: Awaited<ReturnType<typeof inspectPublishedDaemonPresence>> | null;
+  invalidPublication?: true;
 }>> {
   const candidatePaths = resolveDaemonStateCandidatePaths({
     serverDir: join(configuration.serversDir, serverId),
@@ -139,7 +140,14 @@ async function resolveDaemonStateForServer(serverId: string): Promise<Readonly<{
     daemonStatePath: candidatePaths[0]!,
     state: null,
     presence: null,
+    ...(candidateEntries.some(({ entry }) => entry.status === 'invalid') ? { invalidPublication: true as const } : {}),
   };
+}
+
+/** Observe the selected Home's daemon without reclaiming a stale publication. */
+export async function readDaemonPresenceForServerId(serverId: string): Promise<DaemonStatusEntry['daemon']['presence']> {
+  const { presence, invalidPublication } = await resolveDaemonStateForServer(serverId);
+  return presence?.status ?? (invalidPublication ? 'unverified' : 'not_running');
 }
 
 /** The daemon state in `serverId`'s lifecycle directory and whether its process is alive; `null` when none. */

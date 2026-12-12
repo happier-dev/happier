@@ -29,9 +29,10 @@ export type MachineInventoryProviderIsolationObserver = Readonly<{
 
 export function createCliMachineInventoryActionDeps(
   params: Pick<CliActionDepsParams, 'credentials' | 'machineActionDirectTargetTransport' | 'serverHttpBaseUrl'>,
-  { callMachineAction, inventoryDeps }: Readonly<{
+  { callMachineAction, inventoryDeps, includeLatestVersion }: Readonly<{
     callMachineAction: CliMachineActionCall;
-    inventoryDeps: ReturnType<typeof createCliActionInventoryDeps>;
+    inventoryDeps?: Pick<ReturnType<typeof createCliActionInventoryDeps>, 'readAccountAcpCatalog'>;
+    includeLatestVersion?: boolean;
   }>,
 ): Pick<ActionExecutorDeps, 'machineAgentSignInStart' | 'machineAgentSignInStatus' | 'machineAgentSignInCancel' | 'machineAgentSignInRestart' | 'workflowEventsList'> & {
   machinePluginProjectionRead(args: Parameters<NonNullable<ActionExecutorDeps['machinePluginProjectionRead']>>[0] & { selection?: 'agents' },
@@ -104,10 +105,11 @@ export function createCliMachineInventoryActionDeps(
           const binding = context.externalActionExecutionAuthorization?.binding;
           const isForeignBinding = Boolean(binding && binding.accountId !== binding.custodianAccountId);
           const needsAccountCatalog = !isForeignBinding && (!args.agentId || Boolean(args.definitionId)) && !catalog;
+          if (needsAccountCatalog && !inventoryDeps) throw new MachineAgentInventoryUnavailableError(args.agentId ?? 'unknown');
           const catalogPromise = needsAccountCatalog
             ? (() => {
                 try {
-                  return Promise.resolve(inventoryDeps.readAccountAcpCatalog({ signal: context.signal }));
+                  return Promise.resolve(inventoryDeps!.readAccountAcpCatalog({ signal: context.signal }));
                 } catch (error) {
                   return Promise.reject(error);
                 }
@@ -135,7 +137,7 @@ export function createCliMachineInventoryActionDeps(
             ? { ...observedDefinitions, definitions: observedDefinitions.definitions?.filter(definition => definition.definitionId === args.definitionId) }
             : observedDefinitions;
           const request = buildMachineAgentsDetectRequest({
-            agents, ...definitionInventory, refresh: args.refresh, readinessOnly, sessionSource: args.sessionSource,
+            agents, ...definitionInventory, refresh: args.refresh, readinessOnly, includeLatestVersion, sessionSource: args.sessionSource,
           });
           if (request.requests?.length === 0) return { items: [],
             ...('definitionCatalog' in definitionInventory && definitionInventory.definitionCatalog ? { definitionCatalog: definitionInventory.definitionCatalog } : {}) };
