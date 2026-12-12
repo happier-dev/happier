@@ -22,6 +22,7 @@
     "resume-provider-sessions",
     "browse-and-import-sessions",
     "direct-sessions",
+    "export-and-local-copies",
     "session-handoff",
     "session-forking",
     "continue-with-another-agent",

@@ -1,0 +1,37 @@
+---
+title: Export sessions and manage local copies
+description: Save readable transcripts on your device and check the Agent history kept on a connected machine.
+---
+
+Save a readable transcript before you need it elsewhere, or open **Local history** to see what an Agent still keeps on its machine. These controls are in unreleased 0.3 development builds.
+
+## Save a transcript
+
+- For all hosted sessions this account can export, open **Settings → Storage** and choose **Export everything** under **Your history**. Happier saves a ZIP with one file per session.
+- For part of a hosted session, select messages from its transcript, then choose **Export selected**. Choose **This session** in the export sheet to save the whole transcript instead.
+
+Choose Markdown or JSON and decide whether to include subagent transcripts. Happier writes a readable, unencrypted copy on your device. Attachment references can appear in the export. Keep the saved files somewhere private if they contain sensitive material.
+
+If an archive has unreadable sessions, **Try these again** retries the failures. The export reads hosted transcripts and skips External sessions.
+
+## Check what the Agent keeps
+
+From **Settings → Storage**, choose **Local history**, pick the machine, then open its **Storage** tab and **Local history**. You need permission to manage that machine. On supported rows, **Never** lengthens the Agent's cleanup period. Kept sessions that are due for another decision appear in the same view. If the machine or a history source is unavailable, bring it back online and try again.
+
+If your Home removes the hosted copy and leaves the session under **External**, opening it depends on an online machine with an accessible Agent log. When the session offers **Convert to Happier**, use it to create a hosted transcript from the available local history. Changing local retention applies to future cleanup. It cannot recover an already deleted log.
+
+### Observed Agent behavior
+
+These observations come from isolated test homes on November 3, 2026. Other versions or installations may behave differently.
+
+| Agent version | What the test found |
+| --- | --- |
+| Claude Code 2.1.317 | With the default period, cleanup removed logs older than 30 days. The **Never** choice sets 36,500 days (100 years). A longer period can use more disk. Managed or project settings can affect the real cutoff. |
+| Codex 0.166.0 | The tested version stored plain and compressed rollout logs. The test did not find a built-in retention sweep. |
+| Pi 0.84.3 | The test found file-based transcripts and observed that the picker kept the original activity date after a file's modification time changed. The test did not find a built-in retention sweep. |
+
+## Related
+
+- [Browse and import provider sessions](/sessions/browse-and-import-sessions)
+- [Storage](/accounts/storage)
+- [Claude Code local session retention](/agents/claude#local-session-retention-development-source)
