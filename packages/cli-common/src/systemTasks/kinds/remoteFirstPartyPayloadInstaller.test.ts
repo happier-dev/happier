@@ -46,6 +46,50 @@ async function extractTarFixture(params: Readonly<{ archivePath: string }>): Pro
 describe('installRemoteFirstPartyComponent', () => {
   afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
+  it.each(['x64', 'arm64'] as const)('prepares the advertised Home archive without finalized local metadata (%s)', async arch => {
+    vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', '');
+    vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA', undefined);
+    const bytes = Buffer.from('pinned Home archive');
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const target = { os: 'linux', arch } as const;
+    const archiveUrl = `https://home.example/v1/runtime/guest-cli/payloads/linux/${arch}`;
+    const requests: string[] = [];
+    const fetchImpl: typeof fetch = async (url, options) => {
+      requests.push(String(url));
+      expect(options).toMatchObject({ credentials: 'omit', redirect: 'error' });
+      if (String(url).endsWith('/v1/features')) return Response.json({ capabilities: { guestCli: {
+        source: 'home-payload', line: '0.3', channel: 'publicdev', payloads: [
+          { target: { os: 'darwin', arch }, sha256: 'b'.repeat(64), url: '/wrong-target' },
+          { target, sha256, url: new URL(archiveUrl).pathname },
+        ],
+      } } });
+      expect(String(url)).toBe(archiveUrl);
+      return new Response(bytes);
+    };
+    const request = { homeUrl: 'https://home.example', target, fetchImpl };
+    const identity = await resolveManagedGuestCliBuildIdentity({ ...request,
+      readLocalPayloadMetadata: readManagedGuestCliLocalBuildPayloadMetadata });
+    expect(identity).toEqual({ identity: `home-payload:${sha256}`, versionId: `local-${sha256}`, target });
+    expect(requests).toEqual(['https://home.example/v1/features']);
+    const build = await prepareManagedGuestCliBuildInput({ ...request, prepareLocalPayload: prepareManagedGuestCliLocalBuildPayload });
+    expect(build).toMatchObject({ identity: identity.identity, versionId: identity.versionId,
+      files: [{ path: 'happier-cli-payload.tar.gz', contentsBase64: bytes.toString('base64') }] });
+    expect(build.installScript).toContain(sha256);
+    expect(build.installScript).not.toContain(archiveUrl);
+    expect(requests).toEqual(['https://home.example/v1/features', 'https://home.example/v1/features', archiveUrl]);
+  });
+
+  it('fails closed without finalized local metadata or an advertised Home archive', async () => {
+    vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', '');
+    vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA', undefined);
+    const request = { homeUrl: 'https://home.example', target: { os: 'linux', arch: 'x64' } as const,
+      fetchImpl: async () => Response.json({ capabilities: { guestCli: { source: 'home-payload', line: '0.3', channel: 'publicdev' } } }) };
+    await expect(resolveManagedGuestCliBuildIdentity({ ...request,
+      readLocalPayloadMetadata: readManagedGuestCliLocalBuildPayloadMetadata })).rejects.toMatchObject({ code: 'guest_cli_identity_unavailable' });
+    await expect(prepareManagedGuestCliBuildInput({ ...request,
+      prepareLocalPayload: prepareManagedGuestCliLocalBuildPayload })).rejects.toMatchObject({ code: 'guest_cli_identity_unavailable' });
+  });
+
   it.skipIf(process.platform === 'win32')('reads the current target identity without archiving, then archives once for a Home image build', async () => {
     const fixture = await createPayloadRootFixture();
     try {

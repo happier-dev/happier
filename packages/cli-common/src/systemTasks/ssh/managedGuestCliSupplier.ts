@@ -146,6 +146,12 @@ async function resolveManagedGuestCliBuildSelection<Local extends ManagedGuestCl
     return { kind: 'guest-download' as const, payload, channel, target,
       identity: `home-payload:${payload.sha256}`, versionId: `local-${payload.sha256}` };
   }
+  // Match enrollment: the Home's pinned export takes precedence over controller material.
+  if (identity.payloads) {
+    const payload = selectManagedGuestCliPayload({ guestCli: identity, homeUrl: input.homeUrl, target });
+    return { kind: 'home-archive' as const, payload, channel, target,
+      identity: `home-payload:${payload.sha256}`, versionId: `local-${payload.sha256}` };
+  }
   const local = await input.readLocalPayload?.(target);
   if (!local || local.target.os !== target.os || local.target.arch !== target.arch) {
     throw new SystemTaskExecutionError('guest_payload_missing', 'The Home CLI payload for this image target is unavailable.');
@@ -182,10 +188,15 @@ export async function prepareManagedGuestCliBuildInput(input: Omit<ManagedGuestC
     return { identity: selection.identity, versionId: plan.versionId, binaryPath: plan.binaryPath,
       installScript: plan.command, files: [] };
   }
-  if (selection.kind === 'guest-download') {
-    const plan = buildManagedGuestCliPayloadInstallPlan({ guestCliPayload: selection.payload, channel, remoteHomeDir: input.remoteHomeDir });
+  if (selection.kind === 'guest-download' || selection.kind === 'home-archive') {
+    const archivePath = selection.kind === 'home-archive' ? 'happier-cli-payload.tar.gz' : undefined;
+    const plan = buildManagedGuestCliPayloadInstallPlan({ guestCliPayload: selection.payload, channel,
+      remoteHomeDir: input.remoteHomeDir, archivePath });
+    const files = archivePath ? [{ path: archivePath, contentsBase64: Buffer.from(await (
+      await readManagedGuestCliPayloadResponse(selection.payload, input)
+    ).arrayBuffer()).toString('base64') }] : [];
     return { identity: selection.identity, versionId: plan.versionId, binaryPath: plan.binaryPath,
-      installScript: plan.command, files: [] };
+      installScript: plan.command, files };
   }
   const { local } = selection;
   const versionId = `local-${local.identity}`;
@@ -334,10 +345,7 @@ export async function installManagedGuestCliViaRemoteDownload(input: Readonly<{
         if (directStage && ![5, 6, 7, 35, 127].includes(staged.status)) {
           throw new SystemTaskExecutionError('guest_payload_missing', `The guest could not download the admitted Home CLI archive (exit ${staged.status}).`);
         }
-        const response = await (input.fetchImpl ?? globalThis.fetch)(guestCliPayload.url, {
-          credentials: 'omit', redirect: 'error', signal: input.signal,
-        });
-        if (!response.ok) throw new SystemTaskExecutionError('guest_payload_missing', `The admitted Home CLI archive could not be read (HTTP ${response.status}).`);
+        const response = await readManagedGuestCliPayloadResponse(guestCliPayload, input);
         await input.transferArchive({ path: archivePath, chunks: readArchiveChunks(response) });
       }
       input.signal?.throwIfAborted();
@@ -371,6 +379,15 @@ export async function installManagedGuestCliViaRemoteDownload(input: Readonly<{
   } finally {
     if (cleanupUpload) await (input.cleanupRemoteText ?? input.runRemoteText)(cleanupUpload).catch(() => undefined);
   }
+}
+
+async function readManagedGuestCliPayloadResponse(payload: GuestCliPayloadV1,
+  input: Readonly<{ fetchImpl?: typeof fetch; signal?: AbortSignal }>): Promise<Response> {
+  const response = await (input.fetchImpl ?? globalThis.fetch)(payload.url, {
+    credentials: 'omit', redirect: 'error', signal: input.signal,
+  });
+  if (!response.ok) throw new SystemTaskExecutionError('guest_payload_missing', `The admitted Home CLI archive could not be read (HTTP ${response.status}).`);
+  return response;
 }
 
 async function* readArchiveChunks(response: Response): AsyncGenerator<Uint8Array> {
