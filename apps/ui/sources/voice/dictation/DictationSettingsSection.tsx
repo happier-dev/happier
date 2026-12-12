@@ -67,7 +67,8 @@ import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { VoiceMarkArt } from '@/components/voice/presence/VoiceMark';
-import { useHappierVoiceMinutes } from '@/voice/minutes/happierVoiceMinutes';
+import { useHappierVoiceMinutes, useHappierVoicePlanName } from '@/voice/minutes/happierVoiceMinutes';
+import { HostedVoiceProcessingLine } from '@/voice/settings/panels/VoiceProcessingLine';
 import { showHappierVoiceMinutesSheet } from '@/voice/minutes/showHappierVoiceMinutesSheet';
 
 const voiceProviderRegistry = createDefaultVoiceProviderRegistry();
@@ -410,7 +411,9 @@ export function DictationSettingsSection(props: Parameters<typeof useVoiceDictat
       </View>
     ) : null;
     const settings = selected ? renderSelectedEngineSettings() : null;
-    const open = selected && (readinessOpen || addMinutes !== null || settings !== null);
+    // Happier Voice by its own row or through Same as voice conversations: the audio leaves end-to-end encryption.
+    const processing = selected && pipelineStt.providerId === 'hosted' ? <HostedVoiceProcessingLine testID="settings.voice.dictation.processing" /> : null;
+    const open = selected && (readinessOpen || addMinutes !== null || settings !== null || processing !== null);
     return {
       id: option.id,
       title: option.title,
@@ -437,6 +440,7 @@ export function DictationSettingsSection(props: Parameters<typeof useVoiceDictat
           ) : null}
           {addMinutes}
           {settings}
+          {processing}
         </>
       ) : undefined,
     };

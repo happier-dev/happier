@@ -24,6 +24,7 @@ import {
   type VoiceProviderSelectionRow,
 } from '@/voice/registry/providerSelection';
 import type { VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
+import { HostedVoiceProcessingLine } from '@/voice/settings/panels/VoiceProcessingLine';
 import { VOICE_CONVERSATIONS_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
 
 const OFF_ID = 'off' as const;
@@ -94,6 +95,8 @@ export function VoiceConversationModeChoices(
   // The chosen mode's row opens its readiness first, then its own settings.
   const withReadiness = (mode: VoiceConversationsMode, detail: React.ReactNode) =>
     current === mode && props.readiness ? <>{props.readiness}{detail}</> : detail;
+  // Both run on a speech service: the line stays in view while one is chosen, not only at the first choice.
+  const processing = <HostedVoiceProcessingLine testID="settings.voice.mode.processing" />;
   const externalSubtitle = t(
     'settingsVoice.pages.conversations.externalModeSubtitle',
   );
@@ -106,7 +109,7 @@ export function VoiceConversationModeChoices(
         t('settingsVoice.pages.conversations.hostedModeSubtitle'),
       leading: <VoiceMarkArt pose="ready" size={16} still />,
       disabled: !choosable('hosted'),
-      detail: withReadiness('hosted', props.hostedDetail),
+      detail: withReadiness('hosted', <>{props.hostedDetail}{processing}</>),
       testID: 'settings.voice.mode.hosted',
     },
     {
@@ -129,7 +132,7 @@ export function VoiceConversationModeChoices(
           : externalSubtitle,
       leading: glyph('radio'),
       disabled: !choosable('external'),
-      detail: withReadiness('external', props.externalDetail),
+      detail: withReadiness('external', <>{props.externalDetail}{processing}</>),
       testID: 'settings.voice.mode.external',
     },
     {

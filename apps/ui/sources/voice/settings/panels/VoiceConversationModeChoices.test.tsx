@@ -12,6 +12,7 @@ import {
   type VoiceSettings,
 } from '@/sync/domains/settings/voiceSettings';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
+import { hostedVoiceProcessingNotice } from '@/voice/settings/confirmHostedVoiceDisclosure';
 import { VoiceConversationModeChoices } from './VoiceConversationModeChoices';
 
 afterEach(standardCleanup);
@@ -51,6 +52,7 @@ describe('VoiceConversationModeChoices', () => {
     expect(screen.findByTestId('detail.local')).toBeTruthy();
     expect(screen.findByTestId('detail.hosted')).toBeNull();
     expect(screen.findByTestId('detail.external')).toBeNull();
+    expect(screen.findByTestId('settings.voice.mode.processing')).toBeNull();
     await screen.unmount();
   });
 
@@ -66,6 +68,15 @@ describe('VoiceConversationModeChoices', () => {
     expect(next).toEqual(
       applyVoiceConversationsMode(voice, registry, 'hosted'),
     );
+    await screen.unmount();
+  });
+
+  it.each(['hosted', 'external'] as const)('keeps saying %s audio leaves end-to-end encryption while that mode is chosen', async (mode) => {
+    const voice = applyVoiceConversationsMode(voiceSettingsDefaults, registry, mode);
+    if (!voice) throw new Error(`expected the ${mode} Voice selection`);
+    const screen = await render(voice);
+    expect(screen.findByTestId('settings.voice.mode.processing')).toBeTruthy();
+    expect(screen.getTextContent()).toContain(hostedVoiceProcessingNotice());
     await screen.unmount();
   });
 

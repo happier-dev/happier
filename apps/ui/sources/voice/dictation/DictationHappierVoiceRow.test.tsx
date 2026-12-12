@@ -212,12 +212,11 @@ describe('Dictation: Happier Voice', () => {
     expect(setVoice.mock.calls[0]![0].dictation.sttBinding).toBe('hosted');
   });
 
-  it('stays collapsed with minutes left: Ready, and no Add minutes', async () => {
+  it('says where the audio goes while chosen, with minutes left: Ready, and no Add minutes', async () => {
     const screen = await render(hostedDictation(), balance({}), 'Plus');
     expect(chosen(screen)).toBe('hosted');
     expect(row(screen, 'hosted').trailing).toBe(t('settingsVoice.pages.pipeline.ready'));
-    // Collapsed: a ready chosen Happier Voice row opens nothing.
-    expect((row(screen, 'hosted') as { detail?: unknown }).detail).toBeUndefined();
+    expect(screen.findByTestId('settings.voice.dictation.processing')).toBeTruthy();
     expect(addMinutes(screen)).toHaveLength(0);
   });
 
