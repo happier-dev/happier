@@ -72,7 +72,7 @@ export function registerManagedRepositoryHookFromHome(input: Readonly<{
                         const declaration = lease.registry.contributes.automationEligibleEvents?.find(({ event }) =>
                             event.identity.pluginId === binding.eventRef.pluginId && event.identity.localId === binding.eventRef.localId
                             && event.automation.source.supportedObservationTransports.includes('durablePush'));
-                        if (!declaration) return unavailable;
+                        if (!declaration || !lease.registry.resolveCurrentPluginMaterializationRef) return unavailable;
                         if (!lease.registry.resolveCurrentPluginMaterializationRef(binding.eventRef.pluginId)) {
                             await lease.registry.activateContributionsOnDemand([{ pluginId: binding.eventRef.pluginId,
                                 family: 'actions', localId: declaration.setupAction.identity.localId }]);

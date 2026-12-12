@@ -1,4 +1,5 @@
 import { createDaemonMcpEventActivationOwner, type DaemonMcpEventActivationOwner, type DaemonMcpEventActivationOwnerOptions, type DaemonMcpEventRegistryHandle } from '@/daemon/automation/mcpEventActivation';
+import type { McpEventHistoryGapSource } from '@/mcp/events/declaredMachineMcpEvents';
 import { buildMcpEventSourceIdentity } from '@/mcp/events/sep3415EventSourceIdentity';
 import { buildMcpEventContributionLocalId } from '@/mcp/events/projectMcpEventsToAutomationCatalog';
 import { McpSep3415AutomationEventSourceConfigV1Schema, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
@@ -17,6 +18,7 @@ import type { WorkflowTriggerHealthSourceV1 } from '@happier-dev/protocol/workfl
 import type { SavedHealthCheckSourceRead } from '@/deployments/healthChecks/readSavedHealthCheckSource';
 import type { MachinePresenceAutomationOccurrenceV1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { createAutomationEventActionExecutor } from '../automations/automationEventActionExecutor';
 import { MachinePresenceReadResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { AutomationEventSourceDefinitionV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
@@ -156,7 +158,7 @@ export function assembleAutomationRuntime(input: Readonly<{
                         triggerRevision: definition.triggerRevision, sourceSelectorId: definition.sourceSelectorId }],
                 },
             });
-            return 'results' in result && Array.isArray(result.results) && result.results.length === 1 && result.results[0]?.checkpointSafe === true
+            return isRecord(result) && Array.isArray(result.results) && result.results.length === 1 && result.results[0]?.checkpointSafe === true
                 ? { kind: 'checkpointSafe' }
                 : { kind: 'unsettled', reason: 'unsettled_admission' };
         };
@@ -250,7 +252,7 @@ export function assembleAutomationRuntime(input: Readonly<{
             getMcpEventOpenConnectionCount: assembly.getMcpEventOpenConnectionCount,
         }, release() {} }),
     });
-    function mcpEventSubscriptionId(definition: AutomationEventSourceDefinitionV1, sourceIdentity: string): string {
+    function mcpEventSubscriptionId(definition: Pick<McpEventHistoryGapSource, 'automationId' | 'triggerId' | 'triggerRevision'>, sourceIdentity: string): string {
         return computeCanonicalDomainSeparatedDigest('happier.mcp.event.subscription.v1',
             [definition.automationId, definition.triggerId, String(definition.triggerRevision), sourceIdentity]);
     }
@@ -264,7 +266,7 @@ export function assembleAutomationRuntime(input: Readonly<{
         return null;
     }
     async function acknowledgeMcpHistoryGap(
-        definition: AutomationEventSourceDefinitionV1,
+        definition: McpEventHistoryGapSource,
         signal: AbortSignal,
         reportBaseline: (signal: AbortSignal) => Promise<void>,
     ): Promise<PluginEventAutomationHistoryGapResetActionResultV1> {

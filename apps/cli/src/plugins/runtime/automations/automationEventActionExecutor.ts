@@ -36,7 +36,8 @@ import {
   recordCurrentPluginWebhookAutomationAdmissionResultV1,
 } from '../webhooks/pluginWebhookInvocationReference';
 
-type ExecuteAutomationEventAction = NonNullable<ActionExecutorDeps['automationEventAction']>;
+type AutomationEventActionArgs = Parameters<NonNullable<ActionExecutorDeps['automationEventAction']>>[0];
+type ExecuteAutomationEventAction = (args: Omit<AutomationEventActionArgs, 'input'> & { input: unknown }) => Promise<unknown>;
 
 const INSTALLED_AUTOMATION_EVENT_ACTION_PRODUCERS_V1: ReadonlySet<AutomationEventActionIdV1> = new Set(AUTOMATION_EVENT_ACTION_IDS_V1);
 

@@ -13,7 +13,7 @@ import { decodePluginWebhookActionRawBody, PluginWebhookActionInputSchema, type 
 import type { AutomationEventSourceDefinitionV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/automations/event-setup-result';
 import { buildSep3415EventSourceInstanceIdV1, McpEventEnvelopeV1Schema, McpSep3415AutomationEventSourceConfigV1Schema, SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
-    SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1, SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+    SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1, SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1, type McpEventDefinitionV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { readMcpServersFromCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 import { readMachineMcpServerEventsObservationV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -33,7 +33,16 @@ import { buildMcpEventDedupeKey, buildMcpEventSourceIdentity, readMcpEventOccurr
 const pluginId = SEP3415_MCP_EVENTS_PLUGIN_ID_V1;
 const webhookHandlerLocalId = SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1;
 
-export function readDeclaringMachineMcpEventSources(snapshot: ActiveAccountSettingsSnapshot | null, machineId: string) {
+type DeclaringMachineMcpEventSource = Readonly<{
+    id: string;
+    title: string;
+    descriptors: readonly McpEventDefinitionV1[];
+}>;
+
+export type McpEventHistoryGapSource = Pick<AutomationEventSourceDefinitionV1,
+    'automationId' | 'triggerId' | 'triggerRevision' | 'sourceSelectorId' | 'eventRef' | 'sourceConfig' | 'observationTransport'>;
+
+export function readDeclaringMachineMcpEventSources(snapshot: ActiveAccountSettingsSnapshot | null, machineId: string): readonly DeclaringMachineMcpEventSource[] {
     if (!snapshot?.mcpServerCatalog) return [];
     const read = readMcpServersFromCatalogSnapshotV1({ snapshot: snapshot.mcpServerCatalog, strictMode: false });
     if (read.status !== 'ready') return [];
@@ -52,7 +61,7 @@ export function declareMachineMcpEvents(input: Readonly<{
     version: string;
     readHistoryGapTransport(selector: PluginEventAutomationHistoryGapResetActionInputV1): 'checkpointedPull' | 'socket' | null;
     acknowledgeHistoryGap(
-        definition: AutomationEventSourceDefinitionV1,
+        definition: McpEventHistoryGapSource,
         signal: AbortSignal,
         reportBaseline: (signal: AbortSignal) => Promise<void>,
     ): Promise<PluginEventAutomationHistoryGapResetActionResultV1>;
