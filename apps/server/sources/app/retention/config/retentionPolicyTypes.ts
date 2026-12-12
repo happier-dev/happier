@@ -9,10 +9,13 @@ export type DeleteOlderThanRetentionPolicy = Readonly<{
     days: number;
 }>;
 
-export type InactiveSessionRetentionPolicy = Readonly<{
-    mode: typeof INACTIVE_SESSION_RETENTION_MODES[number];
-    inactivityDays: number;
-}>;
+type InactiveSessionRetentionMode = typeof INACTIVE_SESSION_RETENTION_MODES[number];
+export type InactiveSessionRetentionPolicy = {
+    [Mode in InactiveSessionRetentionMode]: Readonly<{
+        mode: Mode;
+        inactivityDays: number;
+    }>;
+}[InactiveSessionRetentionMode];
 
 export type RetentionAgePolicy = KeepForeverRetentionPolicy | DeleteOlderThanRetentionPolicy;
 export type SessionRetentionPolicy = KeepForeverRetentionPolicy | InactiveSessionRetentionPolicy;
