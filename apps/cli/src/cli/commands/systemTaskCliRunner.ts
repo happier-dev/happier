@@ -14,7 +14,12 @@ export type CliSystemTasksRunnerAdapter = Readonly<{
     result: SystemTaskResult | null;
     pendingPrompt: Readonly<{ kind: string; data: SystemTaskJsonObject }> | null;
   }>>;
-  respond: (params: Readonly<{ taskId: string; answer: unknown }>) => Promise<SystemTaskJsonValue | void>;
+  respond: (params: Readonly<{
+    taskId: string;
+    answer: unknown;
+    expectedPromptKind?: string;
+    expectedPromptId?: string;
+  }>) => Promise<SystemTaskJsonValue | void>;
   cancel?: (params: Readonly<{ taskId: string }>) => Promise<void>;
 }>;
 
@@ -90,7 +95,12 @@ export async function runSystemTaskToCompletion(params: Readonly<{
           continue;
         }
         try {
-          await params.runner.respond({ taskId, answer });
+          const promptId = prompt.data?.promptId;
+          await params.runner.respond({
+            taskId,
+            answer,
+            ...(typeof promptId === 'string' ? { expectedPromptKind: prompt.kind, expectedPromptId: promptId } : {}),
+          });
         } catch (error) {
           // Cancellation can settle a task while its CLI prompt is being answered. Prefer the
           // runner's terminal result over surfacing a stale-prompt error from that race.

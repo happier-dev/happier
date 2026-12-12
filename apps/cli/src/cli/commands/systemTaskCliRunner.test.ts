@@ -1,10 +1,52 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { createSystemTasksRunner } from '@happier-dev/cli-common/systemTasks/interactiveTaskKinds';
 import { SYSTEM_TASK_PROTOCOL_VERSION, type SystemTaskResult } from '@happier-dev/protocol';
 
 import { runSystemTaskToCompletion } from './systemTaskCliRunner';
 
 describe('runSystemTaskToCompletion', () => {
+  it('settles an administrator password answer against the exact task prompt', async () => {
+    const kind = 'test.enrollment.v1';
+    const prompt = {
+      kind: 'administrator.establish',
+      message: 'Set the administrator password.',
+      data: { promptId: 'native-bootstrap-question', administratorUsername: 'fixture-admin' },
+    };
+    const runner = createSystemTasksRunner({
+      kinds: {
+        [kind]: {
+          run: async ({ prompt: requestAnswer }) => {
+            const answer = await requestAnswer(prompt);
+            return { administratorEstablished: typeof answer === 'object' && answer !== null && 'password' in answer && answer.password === 'fixture-password' };
+          },
+        },
+      },
+    });
+    const onPrompt = vi.fn(async () => ({ password: 'fixture-password' }));
+
+    await expect(runSystemTaskToCompletion({
+      runner: {
+        start: async ({ spec }) => await runner.start({ taskId: 'task-1', kind: spec.kind, params: spec.params }),
+        poll: async (params) => {
+          const snapshot = await runner.poll(params);
+          const pending = snapshot.pendingPrompt;
+          return {
+            ...snapshot,
+            pendingPrompt: pending && pending.data && typeof pending.data === 'object' && !Array.isArray(pending.data)
+              ? { kind: pending.kind, data: pending.data }
+              : null,
+          };
+        },
+        respond: runner.respond,
+        cancel: runner.cancel,
+      },
+      spec: { protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION, kind, params: {} },
+      onPrompt,
+    })).resolves.toMatchObject({ ok: true, data: { administratorEstablished: true } });
+    expect(onPrompt).toHaveBeenCalledExactlyOnceWith({ kind: prompt.kind, data: prompt.data }, prompt.message);
+  });
+
   it('starts once and advances the shared event cursor until completion', async () => {
     const result: SystemTaskResult = {
       protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
