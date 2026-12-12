@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -287,7 +289,7 @@ describe('Design collaboration', () => {
         }
     });
 
-    it('E-R-03: authors expression-only comments, renders admitted pack assets and consented GIFs, and falls back when denied/unavailable', async () => {
+    it('E-R-03: authors expression-only comments and keeps the posted reference readable after asset access is withdrawn', async () => {
         const work = createPricingWork();
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
         const admittedSticker = {
@@ -333,13 +335,15 @@ describe('Design collaboration', () => {
             }],
         };
         const onComment = vi.fn();
-        const editor = await mount({
+        let canReadTeamPack = true;
+        const props: Partial<DesignCanvasEditorProps> = {
             work,
             comments: [thread],
             onComment,
             initialSelection: null,
             expressionHost: {
-                resolvePackAsset: async (ref) => ref.packId === 'party-pack'
+                resolvePackAsset: async (ref) => canReadTeamPack && ref.packId === admittedSticker.packId
+                    && ref.assetId === admittedSticker.assetId && ref.version === admittedSticker.version
                     ? { mediaType: 'image/png', dataUrl: 'data:image/png;base64,iVBORw0KGgo=' }
                     : null,
                 resolveLinkedGif: async (ref, options) => {
@@ -349,7 +353,8 @@ describe('Design collaboration', () => {
                 },
                 openExpressionPicker: async () => admittedSticker,
             },
-        });
+        };
+        const editor = await mount(props);
         await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-pin')!.click());
         const popover = editor.container.querySelector('.dce-thread')!;
 
@@ -385,7 +390,7 @@ describe('Design collaboration', () => {
                 author: 'guest',
                 content: {
                     parts: buildDesignCommentParts({ text: '', expressions: [admittedSticker] }) as readonly Readonly<{ t: string; text?: string; attachment?: unknown; reference?: unknown }>[],
-                    publicReview: { name: 'Guest' },
+                    publicReview: { name: 'Guest', pin: { frameId: 'pricing-page', nodeId: cta } },
                 },
             },
         ], { artifactId: 'work-1', shareId: 'share-1' }, work);
@@ -393,5 +398,15 @@ describe('Design collaboration', () => {
         expect(projected[0]?.messages[0]?.parts?.[0]?.expression).toEqual(admittedSticker);
 
         await editor.unmount();
+        canReadTeamPack = false;
+        const reopened = await mount({ ...props, comments: projected });
+        try {
+            await act(async () => reopened.container.querySelector<HTMLButtonElement>('.dce-pin')!.click());
+            const postedComment = reopened.container.querySelector('.dce-thread')!;
+            expect(postedComment.textContent).toContain(':Ship it:');
+            expect(postedComment.querySelector('img.dce-expr-img')).toBeNull();
+        } finally {
+            await reopened.unmount();
+        }
     });
 });
