@@ -29,6 +29,7 @@ import { StopSessionResultSchema } from '@happier-dev/protocol/sessionStop';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { AgentExecutionTargetV1Schema, CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { AcpCatalogRecordV1Schema, type AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1, SessionBirthLaunchWitnessV1Schema } from '@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1';
 import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { configuration } from '@/configuration';
 import { ApiClient } from '@/api/api';
@@ -576,6 +577,38 @@ function createFixturePlainSession(body: unknown, sessionId: string,
   return V2SessionByIdResponseSchema.parse({ session: { ...base, id: sessionId,
     encryptionMode: body.encryptionMode, metadataLayoutVersion: body.metadataLayoutVersion,
     share: null, ownerMetadata, agentState, metadata: sharedMetadata.ciphertext } }).session;
+}
+
+function installPlainCommandLaunchHomeBoundary() {
+  const fetchHome = globalThis.fetch;
+  const homeOrigin = new URL(configuration.serverUrl).origin;
+  const features = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.origin === homeOrigin && url.pathname === '/v1/features') {
+      return Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {
+        encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' },
+      } }));
+    }
+    return fetchHome(input, init);
+  });
+  const postToHome = vi.mocked(axios.post).getMockImplementation()!;
+  vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
+    const target = new URL(String(url));
+    if (target.origin === homeOrigin && target.pathname === '/v1/sessions') {
+      const session = createFixturePlainSession(body, 'cplaincommand00000000001');
+      const launchWitness = config?.headers?.[SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1] === '1'
+        ? SessionBirthLaunchWitnessV1Schema.parse({
+          v: 1, accountEncryptionMode: 'plain', acceptedTeamCredentialBinding: null, projectKey: null, pendingExecutionRunIds: [],
+        })
+        : undefined;
+      return homeResponse({ session, created: true, organizationPlacement: { folderId: null, tagIds: [] }, launchWitness });
+    }
+    return postToHome(url, body, config);
+  });
+  onTestFinished(() => {
+    vi.mocked(axios.post).mockImplementation(postToHome);
+    features.mockRestore();
+  });
 }
 
 function installFixturePluginAvailabilityBoundary() {
@@ -3899,6 +3932,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
   });
 
   it('validates the selected command on the supplied launch PATH', async () => {
+    installPlainCommandLaunchHomeBoundary();
     const bin = await mkdtemp(join(storage.home, 'bin-'));
     const command = 'df38-path-only-agent';
     await writeExecutableShim({ dir: bin, fileName: command,
@@ -3919,6 +3953,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
   });
 
   it('validates a relative configured command from the Session directory', async () => {
+    installPlainCommandLaunchHomeBoundary();
     const command = 'df38-relative-agent';
     await writeExecutableShim({ dir: storage.home, fileName: command,
       contents: process.platform === 'win32' ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n' });
