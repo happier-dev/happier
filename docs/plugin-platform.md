@@ -285,6 +285,11 @@ An unexpected handler exception returns a generic message with the typed failure
 cause. The daemon writes the exception message and first available stack frame to
 its local file log after invocation-scoped secret redaction.
 
+In 0.3 development source, remote structured plugin log reads and follow
+requests return records for the admitted Account. The installed Account can
+also read older or unattributed records from the active daemon log. The host
+keeps requester attribution in the file and omits it from the RPC response.
+
 When Account recipient preparation prevents an Action from sealing an approval
 Artifact, dispatch returns `recipient_key_unavailable` with the recipient
 owner's reason in `details.reason`.

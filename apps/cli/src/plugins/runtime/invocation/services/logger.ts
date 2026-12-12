@@ -3,6 +3,7 @@ import type { SensitiveDiagnosticTextRedactor, SensitiveDiagnosticValuesLease } 
 import { isBaseCredentialDiagnosticKey, splitSensitiveDiagnosticKeySegments } from '@happier-dev/protocol/diagnostics/sensitive-keys';
 import type { JsonValue, PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import type { LoggerService as PluginLoggerService } from '@happier-dev/plugin-sdk';
+import { readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
 
 import type { PluginInvocationServicesSeed } from './types';
 import { projectTargetActionDiagnosticIssue } from '../diagnostics';
@@ -41,7 +42,7 @@ export type PluginInvocationLogRecord = Readonly<{
 }>;
 
 export type PluginInvocationLogSink = Readonly<{
-    write(record: PluginInvocationLogRecord): void;
+    write(record: PluginInvocationLogRecord, requesterAccountId?: string): void;
 }>;
 
 export type PluginInvocationSecretRedactionScope = Readonly<{
@@ -323,6 +324,12 @@ export function createPluginInvocationLogger(params: Readonly<{
     secretRedactor?: PluginInvocationSecretRedactor;
 }>): PluginLoggerService {
     let sequence = 0;
+    const requesterAccountId = params.seed.admittedRequesterAccountId === null ? undefined
+        : params.seed.admittedRequesterAccountId
+            ?? params.seed.hostEventAccountAudience?.accountId
+            ?? params.seed.actionRequestAttributionV1?.requester?.accountId
+            ?? readAdmittedActionRequesterAccountId(params.seed.approvalContext,
+                params.seed.externalActionContext?.externalActionExecutionAuthorization);
     const context = Object.freeze({
         plugin: Object.freeze({
             id: redactText(params.seed.plugin.id),
@@ -377,7 +384,7 @@ export function createPluginInvocationLogger(params: Readonly<{
             });
             if (params.seed.signal.aborted || !params.seed.isOccurrenceCurrent()) return;
             sequence = nextSequence;
-            params.sink.write(record);
+            params.sink.write(record, requesterAccountId);
         } catch {
             // Diagnostics are strictly failure-isolated from plugin work.
         }

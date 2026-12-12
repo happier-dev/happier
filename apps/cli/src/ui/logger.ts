@@ -141,6 +141,11 @@ export type PluginInvocationLogQuery = Readonly<{
   limit?: number
 }>
 
+export type PluginInvocationLogAccountScope = Readonly<{
+  accountId: string
+  includeUnattributed: boolean
+}>
+
 export type PluginInvocationLogReadResult = Readonly<{
   kind: 'available'
   records: readonly PluginInvocationLogRecord[]
@@ -489,9 +494,9 @@ export class Logger {
     }
   }
 
-  appendPluginInvocationLogRecord(record: Readonly<Record<string, unknown>>): void {
+  appendPluginInvocationLogRecord(record: Readonly<Record<string, unknown>>, requesterAccountId?: string): void {
     try {
-      const line = `${JSON.stringify(record)}\n`
+      const line = `${JSON.stringify(requesterAccountId === undefined ? record : { ...record, requesterAccountId })}\n`
       this.hasPendingFileWritesSincePrune = true
       this.fileAppender.append(this.redactFileOutput
         ? redactBugReportSensitiveText(line)
@@ -509,7 +514,7 @@ export class Logger {
    * fragments and discards that line until its delimiter. Follow waits below
    * use the same reader and cursor, not a second diagnostic store.
    */
-  readPluginInvocationLogRecords(query: PluginInvocationLogQuery): PluginInvocationLogReadResult {
+  readPluginInvocationLogRecords(query: PluginInvocationLogQuery, account?: PluginInvocationLogAccountScope): PluginInvocationLogReadResult {
     const limit = normalizePluginInvocationLogReadLimit(query.limit)
     const requestedCursor = normalizePluginInvocationLogReadCursor(query.cursor)
     try {
@@ -564,8 +569,12 @@ export class Logger {
           if (line.length === 0) continue
           try {
             const parsed: unknown = JSON.parse(line.toString('utf8'))
-            if (isPluginInvocationLogRecord(parsed) && recordMatchesPluginInvocationLogQuery(parsed, query)) {
-              records.push(parsed)
+            if (!parsed || typeof parsed !== 'object' || !('kind' in parsed) || parsed.kind !== 'plugin_invocation_log') continue
+            const { requesterAccountId, ...record } = parsed as Record<string, unknown>
+            if (account && requesterAccountId !== account.accountId
+              && !(requesterAccountId === undefined && account.includeUnattributed)) continue
+            if (isPluginInvocationLogRecord(record) && recordMatchesPluginInvocationLogQuery(record, query)) {
+              records.push(record)
               if (records.length >= limit) break
             }
           } catch {
@@ -589,7 +598,7 @@ export class Logger {
   }
 
   /** Park a diagnostic observer on canonical append/file invalidations. */
-  waitForPluginInvocationLogRecords(query: PluginInvocationLogQuery, signal?: AbortSignal): Promise<PluginInvocationLogReadResult> {
+  waitForPluginInvocationLogRecords(query: PluginInvocationLogQuery, signal?: AbortSignal, account?: PluginInvocationLogAccountScope): Promise<PluginInvocationLogReadResult> {
     signal?.throwIfAborted()
     return new Promise((resolve, reject) => {
       let currentQuery = query
@@ -612,7 +621,7 @@ export class Logger {
         if (finished) return
         const result: PluginInvocationLogReadResult = unavailable
           ? { kind: 'unavailable' }
-          : this.readPluginInvocationLogRecords(currentQuery)
+          : this.readPluginInvocationLogRecords(currentQuery, account)
         if (result.kind === 'unavailable' || result.cursorReset || result.records.length > 0
           || (result.hasMore && result.cursor !== (currentQuery.cursor ?? 0))) {
           detach()

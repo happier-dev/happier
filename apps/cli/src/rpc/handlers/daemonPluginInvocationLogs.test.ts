@@ -12,6 +12,9 @@ import { DaemonPluginInvocationLogReadRequestV1Schema } from '@happier-dev/proto
 
 import { createDaemonPluginInvocationLogReadHandler } from './daemonPluginInvocationLogs';
 import { logger } from '@/ui/logger';
+import { createPluginInvocationLogger } from '@/plugins/runtime/invocation/services/logger';
+import { createFilePluginInvocationLogSink } from '@/plugins/runtime/invocation/services/sink';
+import type { RpcHandlerContext } from '@/api/rpc/types';
 
 function expectNoLogRead(): void {
   expect(filesystem.statSync.mock.calls.filter(([path]) => path === logger.getLogPath())).toHaveLength(0);
@@ -34,6 +37,40 @@ describe('daemon plugin invocation log RPC handler', () => {
   beforeEach(() => {
     filesystem.statSync.mockClear();
   });
+
+  it('returns only the admitted Account’s records, retaining legacy logs for the custodian', async () => {
+    const handler = createDaemonPluginInvocationLogReadHandler({ resolveCurrentTarget: async () => request.target });
+    const read = { ...request, query: { pluginId: 'fixture.requester.logs' } };
+    const context = (actorAccountId: string): RpcHandlerContext => ({
+      signal: new AbortController().signal,
+      machineAdmission: { actorAccountId, custodianAccountId: 'alice', machineId: request.target.machineId,
+        installationId: 'fixture-installation', role: actorAccountId === 'alice' ? 'manage' : 'use', encryptionMode: 'plain' },
+    });
+    const emit = (message: string, admittedRequesterAccountId?: string) => {
+      createPluginInvocationLogger({
+        sink: createFilePluginInvocationLogSink(),
+        seed: { plugin: { id: read.query.pluginId, version: '1.0.0' }, contribution: { id: 'run', qualifiedId: 'fixture/logs/run' },
+          occurrenceId: 'fixture-occurrence', correlationId: message, surface: 'cli',
+          signal: new AbortController().signal, isOccurrenceCurrent: () => true, admittedRequesterAccountId },
+      }).info(message);
+    };
+    emit('legacy');
+    emit('owner', 'alice');
+    emit('guest', 'bob');
+
+    const guest = await handler(read, context('bob'));
+    const owner = await handler(read, context('alice'));
+    expect(guest.kind === 'available' && guest.records.map(row => row.message)).toEqual(['guest']);
+    expect(owner.kind === 'available' && owner.records.map(row => row.message)).toEqual(['legacy', 'owner']);
+    if (guest.kind !== 'available') throw new Error('Guest log cursor is unavailable');
+    const followed = handler({ ...read, waitForChanges: true,
+      query: { ...read.query, cursor: guest.cursor, logId: guest.logId } }, context('bob'));
+    emit('owner-follow', 'alice');
+    emit('guest-follow', 'bob');
+    const page = await followed;
+    expect(page.kind === 'available' && page.records.map(row => row.message)).toEqual(['guest-follow']);
+  });
+
   it('rejects a stale or cross-machine target before the canonical logger can read', async () => {
     const handler = createDaemonPluginInvocationLogReadHandler({
       resolveCurrentTarget: async () => ({

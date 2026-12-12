@@ -3,6 +3,7 @@ import type { DaemonPluginInvocationLogReadResponseV1 } from '@happier-dev/proto
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
+import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { logger } from '@/ui/logger';
 
 export type DaemonPluginInvocationLogTarget = Readonly<{
@@ -59,9 +60,11 @@ export function createDaemonPluginInvocationLogReadHandler(options: DaemonPlugin
             return unavailable('plugin_log_target_mismatch');
         }
 
+        const admission = context?.machineAdmission;
+        const account = admission && { accountId: admission.actorAccountId, includeUnattributed: isCustodianMachineAdmission(admission) };
         const result = request.data.waitForChanges
-            ? await logger.waitForPluginInvocationLogRecords(request.data.query, context?.signal)
-            : logger.readPluginInvocationLogRecords(request.data.query);
+            ? await logger.waitForPluginInvocationLogRecords(request.data.query, context?.signal, account)
+            : logger.readPluginInvocationLogRecords(request.data.query, account);
         throwIfAborted(context?.signal);
         if (request.data.waitForChanges) {
             const resumedTarget = await options.resolveCurrentTarget({ signal: context?.signal });

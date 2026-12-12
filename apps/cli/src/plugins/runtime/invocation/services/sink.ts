@@ -4,8 +4,8 @@ import type { PluginInvocationLogSink } from './logger';
 
 export function createFilePluginInvocationLogSink(): PluginInvocationLogSink {
     return Object.freeze({
-        write(record) {
-            logger.appendPluginInvocationLogRecord(record);
+        write(record, requesterAccountId) {
+            logger.appendPluginInvocationLogRecord(record, requesterAccountId);
         },
     });
 }
