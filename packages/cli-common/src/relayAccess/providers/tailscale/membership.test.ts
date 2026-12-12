@@ -68,22 +68,28 @@ describe('reviewed builtin Tailscale membership through the native interpreter',
         expect(await applyMachineSetupEffectPlan({ plan: reviewed, backend: f.backend })).toMatchObject({ status: 'applied' });
         expect(f.nativeEffects).toEqual([['up']]);
     });
-    it('does not change an adopted Running profile’s operator without a selected key', async () => {
-        const prepared = await tailscaleRelayAccessProvider.inspect?.({ membershipIntent: 'join', config: null, ctx: {
-                env: { HAPPIER_TAILSCALE_BIN: '/fixture/tailscale' }, upstreamUrl: null, platform: 'linux',
-                runCommand: async request => ({ command: request.command, args: request.args, exitCode: 0,
-                    stdout: request.args[0] === 'status' ? '{"BackendState":"Running","HaveNodeKey":true}'
-                        : '[{"id":"existing-profile","selected":true}]', stderr: '' }),
+    it.each(['linux', 'darwin', 'win32'] as const)('reviews a Running profile with isolation off on %s', async platform => {
+        const commands: string[][] = [];
+        const prepared = await tailscaleRelayAccessProvider.inspect?.({ membershipIntent: 'join', agentIsolationEnabled: false, config: null, ctx: {
+                env: { HAPPIER_TAILSCALE_BIN: '/fixture/tailscale' }, upstreamUrl: null, platform,
+                runCommand: async request => {
+                    commands.push([...request.args]);
+                    return { command: request.command, args: request.args, exitCode: 0, stderr: '',
+                        stdout: request.args[0] === 'status' ? '{"BackendState":"Running","HaveNodeKey":true}'
+                            : request.args[0] === 'switch' ? '[{"id":"existing-profile","selected":true}]'
+                            : 'drwxr-xr-x 2 0 0 60 /run/tailscale\nsrw-rw-rw- 1 0 0 0 /run/tailscale/tailscaled.sock\n' };
+                },
             } });
         expect(prepared).toMatchObject({ kind: 'confirmed', facts: { membership: {
             profileId: 'existing-profile', flags: [],
         } } });
+        expect(commands).toEqual([['status', '--json'], ['switch', '--list', '--json']]);
     });
 
     it.each(['needsAuth', 'stopped'] as const)('does not launch interactive up without a selected key and usable native login (%s)', async state => {
         const commands: string[][] = [];
-        const result = await tailscaleRelayAccessProvider.inspect?.({ membershipIntent: 'join', config: null,
-            ctx: { env: { HAPPIER_TAILSCALE_BIN: '/fixture/tailscale' }, upstreamUrl: null,
+        const result = await tailscaleRelayAccessProvider.inspect?.({ membershipIntent: 'join', agentIsolationEnabled: false, config: null,
+            ctx: { env: { HAPPIER_TAILSCALE_BIN: '/fixture/tailscale' }, upstreamUrl: null, platform: 'linux',
                 runCommand: async request => {
                     commands.push([...request.args]);
                     return { command: request.command, args: request.args, exitCode: 0,

@@ -169,7 +169,8 @@ async function prepare(input: MachineReachabilityInspectInputV1 | MachineReachab
     try {
       observation = await observeMachineReachability({ state, providers,
         additionalSelection: selected.selection, isCurrent: deps.isCurrent,
-        membership: { intent: change.intent, observe: facts => { membershipFacts = facts; } } });
+        membership: { intent: change.intent, agentIsolationEnabled: deps.agentIsolation.read()?.enabled,
+          observe: facts => { membershipFacts = facts; } } });
     } catch (error) {
       if (!(error instanceof SelectedProfileRefusal)) throw error;
       return { ok: false as const, errorCode: error.code, error: error.code, effectAttempted: false };

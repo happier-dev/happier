@@ -1652,7 +1652,10 @@ export async function journey(occurrence: 'external', managementProviders: Acces
 }
 
 export async function createGenericDefaultFactoryJourney(fixture: Awaited<ReturnType<typeof journey>>,
-  options: Readonly<{ manageGranteeAccountId?: string }> = {}) {
+  options: Readonly<{ manageGranteeAccountId?: string; agentIsolationEnabled?: boolean }> = {}) {
+  const agentIsolationEnabled = options.agentIsolationEnabled ?? true;
+  const agentIsolationStatus = MachineAgentIsolationStatusV1Schema.parse(agentIsolationEnabled
+    ? { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } : { kind: 'disabled' });
   let requesterCredentials: ReturnType<typeof decodeStoredCredentials> = null;
   // The public constructor's existing in-hand credential reader models the
   // standalone requester, without aliasing the Home or replacing daemon disk.
@@ -1865,9 +1868,9 @@ export async function createGenericDefaultFactoryJourney(fixture: Awaited<Return
         role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
     const machine = { ...machineBootstrap, encryptionMode: 'plain' as const, metadataVersion: 1, daemonStateVersion: 0,
       daemonState: StoredMachinePublishedDaemonStateV1Schema.parse({ status: 'running', runtimeId,
-        agentIsolation: MachineAgentIsolationStatusV1Schema.parse({ kind: 'effective', platform: 'linux', agentUser: 'happier-agent' }) }),
+        agentIsolation: agentIsolationStatus }),
       metadata: StoredMachinePublishedMetadataV1Schema.parse({ ...fixture.metadata.read().metadata,
-        agentIsolation: MachineAgentIsolationPolicyV1Schema.parse({ enabled: true }),
+        agentIsolation: MachineAgentIsolationPolicyV1Schema.parse({ enabled: agentIsolationEnabled }),
         host: 'generic-fixture', platform: 'linux', happyCliVersion: 'dev', homeDir: fixture.directory,
         happyHomeDir: fixture.happyHomeDir }) } satisfies Machine;
     fixture.home.bindMachine(() => machine);
@@ -2036,8 +2039,7 @@ export async function createGenericDefaultFactoryJourney(fixture: Awaited<Return
     installed.registerMachineReachabilityRoutes(createDaemonMachineReachabilityRoutes({ target: () => target,
       homeIdentity: () => homeIdentity,
       getMachineClient: () => installed, agentIsolation: { read: () => ({ ...installed.getAgentIsolationSnapshot(), workspaceRoots: [] }) }, adminAccess }));
-    expect(installed.getAgentIsolationSnapshot()).toEqual({ enabled: true,
-      status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } });
+    expect(installed.getAgentIsolationSnapshot()).toEqual({ enabled: agentIsolationEnabled, status: agentIsolationStatus });
     let requestNumber = 0;
     const invoke = async (method: string, input: unknown) => {
       if (method === 'machines.reachability.inspect') {

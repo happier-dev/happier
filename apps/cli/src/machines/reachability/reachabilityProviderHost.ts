@@ -21,7 +21,7 @@ type Capture = Readonly<{
 }>;
 type PrepareHook = NonNullable<ActionExecutorDeps['prepareHostReviewedChildren']>;
 type RoleOptions = Readonly<{ setupCredentialFile?: string; target?: 'machine' | 'domainRoute' | 'homeRelay';
-  route?: AccessProviderRouteV1; membershipIntent?: AccessProviderMembershipIntentV1 }>;
+  route?: AccessProviderRouteV1; membershipIntent?: AccessProviderMembershipIntentV1; agentIsolationEnabled?: boolean }>;
 export type HomeRelayRoleTarget = Readonly<{ route: AccessProviderRouteV1; currentSelection: AccessProviderSelectionV1 | null;
   currentRoute?: AccessProviderRouteV1 }>;
 const unavailable = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
@@ -169,7 +169,8 @@ export function createReachabilityProviderHost(input: Capture & Readonly<{
         }
         if (role !== 'inspect' || !codec.inspect) return unavailable('access_provider_target_unsupported');
         return { ok: true as const, result: await codec.inspect({
-          config: selected.selection, ctx: input.native, signal: input.context.signal, membershipIntent: options.membershipIntent }) };
+          config: selected.selection, ctx: input.native, signal: input.context.signal,
+          membershipIntent: options.membershipIntent, agentIsolationEnabled: options.agentIsolationEnabled }) };
       }
       const port = input.context.hostReviewedChild;
       if (!port) return unavailable('admission_unavailable');

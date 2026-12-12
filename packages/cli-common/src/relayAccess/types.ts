@@ -168,7 +168,7 @@ export type RelayAccessProvider = Readonly<{
     descriptor: RelayAccessProviderDescriptor;
     prepareTemporary?: PrepareTemporaryRelayAccess;
     inspect?: (params: Readonly<{ config: RelayAccessConfig | null; ctx: RelayAccessExecutionContext;
-        membershipIntent?: AccessProviderMembershipIntentV1 } & RelayAccessProviderStatusOptions>) => Promise<BuiltinAccessProviderRoleResult>;
+        membershipIntent?: AccessProviderMembershipIntentV1; agentIsolationEnabled?: boolean } & RelayAccessProviderStatusOptions>) => Promise<BuiltinAccessProviderRoleResult>;
     status: (params: Readonly<{ config: RelayAccessConfig | null; ctx: RelayAccessExecutionContext } & RelayAccessProviderStatusOptions>) => Promise<RelayAccessStatus> | RelayAccessStatus;
     configure?: (params: Readonly<{ config: RelayAccessConfig; ctx: RelayAccessExecutionContext } & RelayAccessProviderStatusOptions>) => Promise<RelayAccessStatus> | RelayAccessStatus;
     disable?: (params: Readonly<{ config: RelayAccessConfig; ctx: RelayAccessExecutionContext } & RelayAccessProviderStatusOptions>) => Promise<void> | void;

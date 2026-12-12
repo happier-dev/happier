@@ -20,14 +20,14 @@ const builtin = (withKey: boolean): AccessProviderSelectionV1 => ({
 });
 
 describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Machine reachability through the reviewed host Actions', () => {
-  async function fixture(withKey: boolean) {
+  async function fixture(withKey: boolean, agentIsolationEnabled = true) {
     // An unrelated installed contribution remains present, proving that a
     // builtin selection neither fabricates nor borrows its plugin identity.
     const authoredProvider = createDockerNetworkAuthoredProvider(false, true);
     const selected = builtin(withKey);
     const f = await journey('external', [], { authoredProvider, providerSelection: selected, builtinTailscale: true });
     await f.os.installEngineProbeTools();
-    const api = await createGenericDefaultFactoryJourney(f);
+    const api = await createGenericDefaultFactoryJourney(f, { agentIsolationEnabled });
     // Adoption must not opportunistically change a different existing operator;
     // a managed key join must bind operator setup to the captured daemon identity.
     f.hostNative.setTailscaleOperator('another-operator');
@@ -789,6 +789,20 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
     } finally { await api.dispose(); }
   });
   });
+
+  it('reviews a stock Tailscale service when the Machine has Agent isolation off', async () => {
+    const { f, api, selected } = await fixture(false, false);
+    try {
+      f.hostNative.setTailscaleLocalApiMode('drwxr-xr-x');
+      const change = { kind: 'privateNetwork', intent: 'join', selection: selected } as const;
+      const result = await api.inspectOriginalCli({ serverId: f.home.serverIdentityId, machineId, change });
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      if (!result.ok) throw new Error(result.errorCode);
+      expect(parseReachabilityInspectResult(result.result).plan?.basis.change).toEqual(change);
+      expect(f.elevation.launches).toEqual([]);
+      expect(f.hostNative.tailscaleMutations).toEqual([]);
+    } finally { await api.dispose(); }
+  }, 120_000);
 
   describe('with a selected key', () => {
     let prepared: Awaited<ReturnType<typeof fixture>>;

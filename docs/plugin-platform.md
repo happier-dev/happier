@@ -1860,6 +1860,15 @@ already-ready profile must not change native state. A selected new key on a
 ready profile reviews Switch (down, then up with forced authentication), even when the observed
 profile id stays the same. Native profile identity is part of the parent's
 reviewed basis; changed observations require a new review before effects.
+When Agent isolation is enabled, Tailscale Join requires the host to verify that
+the Agent user cannot reach the LocalAPI socket. `local_admin_api_accessible`
+means the socket is exposed. Have the Machine administrator apply the managed
+Tailscale socket setup or restrict the LocalAPI to the daemon user, then review
+Join again. `local_admin_api_containment_unavailable` means the host could not
+verify socket permissions on this service. Verify the supported private socket
+configuration before retrying, or choose another access method if the Machine
+cannot provide it. With isolation off, Join follows normal membership review.
+Discovery and Leave remain available in either mode.
 Caddy inspection consumes the existing native listener observation, not a
 configured hostname or a new endpoint-health probe. A built-in reference alone
 does not establish ingress readiness.

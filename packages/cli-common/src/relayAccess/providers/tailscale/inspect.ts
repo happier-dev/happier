@@ -6,7 +6,8 @@ import { classifyRelayAccessDiagnosticCode } from '../../diagnostics.js';
 export async function inspectBuiltinTailscaleAccessProvider(
     params: Parameters<typeof runTailscaleStatusJson>[0] = {},
     deps: Parameters<typeof runTailscaleStatusJson>[1] = {},
-    membership?: Readonly<{ intent: AccessProviderMembershipIntentV1; hasJoinCredential: boolean; platform: NodeJS.Platform }>,
+    membership?: Readonly<{ intent: AccessProviderMembershipIntentV1; hasJoinCredential: boolean;
+        agentIsolationEnabled: boolean; platform: NodeJS.Platform }>,
 ): Promise<AccessProviderRoleResultV1> {
     try {
         const snapshot = await runTailscaleStatusJson(params, deps);
@@ -15,7 +16,7 @@ export async function inspectBuiltinTailscaleAccessProvider(
         let reviewedMembership: Extract<AccessProviderRoleResultV1, { kind: 'confirmed' }>['facts']['membership'];
         if (membership) {
             if (state === 'unavailable') return { kind: 'refused', code: 'provider_unreachable' };
-            if (membership.intent === 'join') {
+            if (membership.intent === 'join' && membership.agentIsolationEnabled) {
                 if (membership.platform !== 'linux') return { kind: 'refused', code: 'local_admin_api_containment_unavailable' };
                 const containment = await readTailscaleLocalApiContainment(params, deps);
                 if (containment !== 'protected') return { kind: 'refused', code: containment };

@@ -32,6 +32,7 @@ describe('built-in Tailscale native role observation', () => {
         ['drwxr-xr-x', 'local_admin_api_accessible'],
         ['drwxr-x---+', 'local_admin_api_containment_unavailable'],
         ['drwxr-x---', null],
+        ['drwxr-x---.', null],
     ])('qualifies the adopted LocalAPI against native directory permissions %s', async (mode, code) => {
         const f = fixture(running);
         const runCommand = f.deps.runCommand;
@@ -46,7 +47,7 @@ describe('built-in Tailscale native role observation', () => {
                 return { command: request.command, args: request.args, exitCode: 0, stderr: '',
                     stdout: `${mode} 2 0 ${process.getgid?.()} 60 /run/tailscale\nsrw-rw-rw- 1 0 0 0 /run/tailscale/tailscaled.sock\n` };
             },
-        }, { intent: 'join', hasJoinCredential: false, platform: 'linux' });
+        }, { intent: 'join', hasJoinCredential: false, agentIsolationEnabled: true, platform: 'linux' });
         if (code) expect(result).toEqual({ kind: 'refused', code });
         else expect(result).toMatchObject({ kind: 'confirmed', facts: { state: 'ready', membership: { profileId: 'fixture' } } });
     });

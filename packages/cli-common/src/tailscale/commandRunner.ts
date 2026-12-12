@@ -413,8 +413,8 @@ export async function readTailscaleLocalApiContainment(
   if (params.socketPath && params.socketPath !== socket) return unavailable;
   const signal = resolveTailscaleCommandSignal(params);
   try {
-    // GNU ls marks an extended access ACL with a '+' after the mode. Do not
-    // treat group/other mode bits alone as proof on an administrator's service.
+    // GNU ls marks a security context alone with '.', and an extended access
+    // ACL with '+'. Mode bits alone do not prove containment with an ACL.
     const result = await resolveCommandRunner(deps)({
       command: '/usr/bin/ls', args: ['-ldn', '--', directory, socket],
       env: { ...sanitizeTailscaleEnv(params.env ?? process.env), LC_ALL: 'C' },
@@ -425,7 +425,7 @@ export async function readTailscaleLocalApiContainment(
     const [parent, endpoint, ...rest] = result.stdout.trim().split('\n').map(line => line.split(/\s+/));
     if (!parent || !endpoint || rest.length || !parent[0]?.startsWith('d') || !endpoint[0]?.startsWith('s')) return unavailable;
     if (parent[0][9] === 'x' && endpoint[0][8] === 'w') return 'local_admin_api_accessible';
-    return parent[0] === 'drwxr-x---' && parent[2] === '0' && parent[3] === String(process.getgid?.())
+    return (parent[0] === 'drwxr-x---' || parent[0] === 'drwxr-x---.') && parent[2] === '0' && parent[3] === String(process.getgid?.())
       && endpoint[2] === '0' ? 'protected' : unavailable;
   } catch {
     signal?.throwIfAborted();

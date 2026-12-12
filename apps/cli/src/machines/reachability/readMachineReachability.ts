@@ -113,7 +113,8 @@ export async function observeMachineReachability(input: Readonly<{
   state: Awaited<ReturnType<typeof readMachineReachabilityMetadata>>;
   providers: ReturnType<typeof createReachabilityProviderHost>;
   additionalSelection?: AccessProviderSelectionV1;
-  membership?: Readonly<{ intent: AccessProviderMembershipIntentV1; observe(facts: AccessProviderMembershipFactsV1): void }>;
+  membership?: Readonly<{ intent: AccessProviderMembershipIntentV1; agentIsolationEnabled: boolean | undefined;
+    observe(facts: AccessProviderMembershipFactsV1): void }>;
   isCurrent(): Promise<boolean>;
 }>): Promise<MachineReachabilityObservationV1> {
   if (!await input.isCurrent()) return refuse('approval_stale');
@@ -142,7 +143,8 @@ export async function observeMachineReachability(input: Readonly<{
         || selected.ok && selected.definition.capabilities.includes('privateNetwork'));
       if (!selected.ok) return { selection, networkRequired, state: 'unavailable' as const, code: selected.errorCode };
       const membership = additional && sameStrictJsonValue(additional, selection) ? input.membership : undefined;
-      const outcome = await input.providers.invoke(selected.selection, 'inspect', membership ? { membershipIntent: membership.intent } : {});
+      const outcome = await input.providers.invoke(selected.selection, 'inspect', membership
+        ? { membershipIntent: membership.intent, agentIsolationEnabled: membership.agentIsolationEnabled } : {});
       if (!outcome.ok) {
         if (outcome.errorCode === 'plugin_exec_termination_incomplete') throw new PluginError({
           code: outcome.errorCode, message: 'Native process termination is incomplete', retryable: false,

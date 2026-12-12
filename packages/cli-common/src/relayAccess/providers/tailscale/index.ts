@@ -11,10 +11,11 @@ function nativeDependencies(ctx: Parameters<RelayAccessProvider['status']>[0]['c
     };
 }
 
-const inspect: NonNullable<RelayAccessProvider['inspect']> = async ({ config, ctx, membershipIntent, ...options }) =>
+const inspect: NonNullable<RelayAccessProvider['inspect']> = async ({ config, ctx, membershipIntent, agentIsolationEnabled, ...options }) =>
     inspectBuiltinTailscaleAccessProvider(resolveTailscaleRelayAccessCommandParams(ctx, options), nativeDependencies(ctx),
         membershipIntent ? { intent: membershipIntent,
             hasJoinCredential: config?.credentialRefs.some(ref => ref.purpose === 'network.join') ?? false,
+            agentIsolationEnabled: agentIsolationEnabled ?? true,
             platform: ctx.platform ?? process.platform } : undefined);
 
 /** Only this native leaf knows Tailscale commands and platform variation.
