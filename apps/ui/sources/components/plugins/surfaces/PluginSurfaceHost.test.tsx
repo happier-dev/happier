@@ -2,6 +2,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { TriageSourcesContributionProtocolV1 } from '@happier-dev/triage-protocol/v1';
+import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema } from '@happier-dev/protocol/sessions';
 // Resolve the actual lazily consumed document module during collection, not
 // inside any mounted-frame readiness budget. This primes no product state.
 import '../hostedWeb/guestBootstrap.generated';
@@ -1508,6 +1509,9 @@ installDisconnectedServerSocketBoundary((socket) => {
     configureConnectedServerSocketBoundary(socket);
     vi.spyOn(socket, 'emit').mockReturnValue(socket);
     vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event, payload: unknown) => {
+        if (event === SESSION_CONSUMPTION_REPLACE_EVENT) {
+            return { ok: true, ...SessionConsumptionReplaceV1Schema.parse(payload) };
+        }
         if (event !== 'rpc-call') return { v: 1, ok: true, admittedSessionIds: [] };
         if (!payload || typeof payload !== 'object' || !('method' in payload)
             || typeof payload.method !== 'string' || !('params' in payload)) {
