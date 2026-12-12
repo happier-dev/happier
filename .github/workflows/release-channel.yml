@@ -281,7 +281,7 @@ jobs:
     uses: ./.github/workflows/promote-branch.yml
     secrets: inherit
     with:
-      source: ${{ (inputs.confirm == 'release preview to main' || inputs.confirm == 'reset main from preview') && 'preview' || 'dev' }}
+      source: ${{ fromJSON(needs.plan.outputs.value || '{}').source_ref }}
       source_sha: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
       target: main
       mode: ${{ (inputs.confirm == 'reset main from preview' || inputs.confirm == 'reset main from dev') && 'reset' || 'fast_forward' }}
@@ -290,8 +290,8 @@ jobs:
       confirm: |-
         ${{
           (inputs.confirm == 'reset main from preview' || inputs.confirm == 'reset main from dev')
-            && format('reset main from {0}', ((inputs.confirm == 'reset main from preview') && 'preview' || 'dev'))
-            || format('promote main from {0}', ((inputs.confirm == 'release preview to main') && 'preview' || 'dev'))
+            && format('reset main from {0}', fromJSON(needs.plan.outputs.value || '{}').source_ref)
+            || format('promote main from {0}', fromJSON(needs.plan.outputs.value || '{}').source_ref)
         }}
 
   prepare_ui:
