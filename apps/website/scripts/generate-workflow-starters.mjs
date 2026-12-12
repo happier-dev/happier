@@ -73,6 +73,7 @@ const PLUGIN_EVENT = {
   'automation/pull-request-checks-failed-v1': ['m:github', 'PR checks fail'],
   'automation/pull-request-lifecycle-v1': ['m:github', 'A pull request opens'],
   'issue-transition': ['m:sentry', 'A new Sentry issue'],
+  'folder-file-arrived': ['folder', 'A file arrives in a folder'],
 };
 const unknown = [];
 

@@ -1744,8 +1744,8 @@ export const WORKFLOW_STARTERS = [
   "text": "Classify a settled file in a watched folder with a tool-free decision step, then summarize and notify when it needs attention.",
   "session": false,
   "trigger": {
-   "g": "tag",
-   "label": "A Task gets a label",
+   "g": "folder",
+   "label": "A file arrives in a folder",
    "note": "event"
   },
   "nodes": [
