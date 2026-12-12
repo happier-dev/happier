@@ -7,9 +7,9 @@ type RawImage = Readonly<{
     channels: number;
 }>;
 
-type Segmenter = ((image: RawImage) => Promise<readonly (RawImage & {
+type Segmenter = ((image: RawImage) => Promise<RawImage & {
     save(path: string): Promise<unknown>;
-})[]>) & { dispose(): Promise<void> };
+}>) & { dispose(): Promise<void> };
 
 export type BackgroundRemovalRuntime = Readonly<{
     env: { allowRemoteModels: boolean };
@@ -55,7 +55,7 @@ export async function createBackgroundRemovalModel(runtime: BackgroundRemovalRun
             const source = await runtime.RawImage.fromBlob(new Blob([toBlobBytes(inputBytes)]));
             // RGB preprocessing replaces the RawImage pixel buffer. Keep the decoded RGBA buffer.
             const sourceRgba = source.channels === 4 ? source.data : undefined;
-            const [cutout] = await segment(source);
+            const cutout = await segment(source);
             signal.throwIfAborted();
             if (!cutout || cutout.width !== source.width || cutout.height !== source.height || cutout.channels !== 4) {
                 throw Object.assign(new Error('The model returned an invalid cutout.'), { code: 'local_inference_failed' });

@@ -12,7 +12,7 @@ describe('background removal task', () => {
         { source: [0, 128, 255], mask: [255, 128, 255], expected: [0, 64, 255] },
         { source: [255, 255, 255], mask: [0, 0, 0], expected: null },
         { source: [0, 255, 0], mask: [255, 0, 255], expected: null },
-    ])('encodes the source-masked cutout and refuses empty foreground ($mask)', async ({ source, mask, expected }) => {
+    ])('encodes a single Transformers cutout and refuses empty foreground ($mask)', async ({ source, mask, expected }) => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-cutout-'));
         const rgba = (alpha: number[]) => Uint8Array.from(alpha.flatMap(value => [200, 150, 100, value]));
         const png = (bytes: Uint8Array) => sharp(bytes, { raw: { width: 3, height: 1, channels: 4 } }).png();
@@ -24,7 +24,7 @@ describe('background removal task', () => {
             image.channels = 3;
             image.data = new Uint8ClampedArray(9);
             const data = rgba(mask);
-            return [{ data, channels: 4, width: 3, height: 1, save: (path: string) => png(data).toFile(path) }];
+            return { data, channels: 4, width: 3, height: 1, save: (path: string) => png(data).toFile(path) };
         }, { dispose: async () => {} });
         const model = await createBackgroundRemovalModel({
             env: { allowRemoteModels: true },

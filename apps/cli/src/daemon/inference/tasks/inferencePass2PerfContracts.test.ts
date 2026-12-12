@@ -51,7 +51,7 @@ describe('W28-F Local Inference & Vision Pass 2 cost contracts', () => {
                 }),
             },
             pipeline: async () => Object.assign(
-                async () => [{ data: trackedCutout, width, height, channels: 4, save }],
+                async () => ({ data: trackedCutout, width, height, channels: 4, save }),
                 { dispose: async () => {} },
             ),
         }, dir);
@@ -103,7 +103,7 @@ describe('W28-F Local Inference & Vision Pass 2 cost contracts', () => {
                 }),
             },
             pipeline: async () => Object.assign(
-                async () => [{ data: cutoutData, width, height, channels: 4, save }],
+                async () => ({ data: cutoutData, width, height, channels: 4, save }),
                 { dispose: async () => {} },
             ),
         }, dir);
