@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isPublicRuntimeImportDiagnostic, isRuntimeImportProgressLine, probeRuntimeImport } from '../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs';
 import { readProcessJobScopeOomCount } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
 import { withJsonOwnerFileLock } from '../../apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
-import { actionDtoPathsTouched, sdkApiPathsTouched, TEST_OR_DOC, SDK_API_CENSUS, SDK_ROOT, SDK_TOOLCHAIN_OUTPUT, PROTOCOL_POLICY_INPUTS } from './actionDtoCommitInputs.mjs';
+import { actionDtoPathsTouched, readActionDtoOutputInventory, sdkApiPathsTouched, TEST_OR_DOC, SDK_API_CENSUS, SDK_ROOT, SDK_TOOLCHAIN_OUTPUT, PROTOCOL_POLICY_INPUTS } from './actionDtoCommitInputs.mjs';
 import { BUNDLED_MANIFEST_ASSET, selectBundledManifestChecks } from './commitPluginManifests.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { parsePnpmWorkspacePackages } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
@@ -849,13 +849,13 @@ const SDK_TOOLCHAIN_MANIFESTS = ['apps/cli/package.json', 'apps/ui/package.json'
 
 const WEBSITE_REPLAY_OUTPUTS = new Set(WEBSITE_ACTION_CATALOG_PATHS.slice(2, 5));
 const CLI_REPLAY_OUTPUT = /^(?:apps\/cli\/src\/plugins\/projection\/registry\/sources\/generatedBundled(?:PluginManifests|ActionCliHelp|CliHelpFacts|ActionCliCommandPaths)\.ts|apps\/cli\/assets\/bundled-plugin-manifests\/[a-z0-9-]+\.json)$/u;
-const DTO_REPLAY_OUTPUT = /^packages\/plugin-sdk\/src\/actions\/(?:actionTypeMap\.generated\.ts|dtos\/[^/]+\.generated\.ts)$/u;
+const SDK_DTO_OUTPUT = /^packages\/plugin-sdk\/src\/actions\/(?:actionTypeMap\.generated\.ts|dtos\/[^/]+\.generated\.ts)$/u;
 
 function generatedOutputProducer(path) {
   if (path === SDK_API_CENSUS) return 'sdk-api';
   if (WEBSITE_REPLAY_OUTPUTS.has(path)) return 'website';
   if (CLI_REPLAY_OUTPUT.test(path)) return 'cli';
-  if (DTO_REPLAY_OUTPUT.test(path)) return 'dto';
+  if (SDK_DTO_OUTPUT.test(path)) return 'dto';
 }
 
 export function isCommitRegenerableOutput(path) {
@@ -895,7 +895,10 @@ function verifyRendererWrites(before, after, owns) {
  * only the named, producer-owned files from this disposable source capture. */
 export async function regenerateCommitOutputs({ repo, tree, outputs, env, recordInputs, installDir = repo, capturePaths }) {
   const git = gitAt(repo);
-  const families = new Set(outputs.map(generatedOutputProducer));
+  // The Action writer can project outside the SDK. It claims remaining
+  // requested paths only if its exact output inventory includes them.
+  const replayProducer = path => generatedOutputProducer(path) ?? 'dto';
+  const families = new Set(outputs.map(replayProducer));
   const website = families.has('website');
   const cli = families.has('cli');
   const dto = families.has('dto');
@@ -935,7 +938,7 @@ export async function regenerateCommitOutputs({ repo, tree, outputs, env, record
     verifyRendererWrites(before, sourceSnapshot(dir), path => path === EMBEDDED_FEATURE_POLICIES_OUTPUT);
     const results = new Map();
     const retain = (family, root, files) => {
-      for (const path of outputs.filter(path => generatedOutputProducer(path) === family)) {
+      for (const path of outputs.filter(path => replayProducer(path) === family)) {
         const mode = files.get(path)?.mode;
         results.set(path, mode ? { mode, blob: git(['hash-object', '-w', '--stdin'], readFileSync(join(root, path))).toString().trim() } : null);
       }
@@ -953,7 +956,13 @@ export async function regenerateCommitOutputs({ repo, tree, outputs, env, record
       await run(graph.entry, ['--write'], { cwd: join(dir, graph.cwd),
         runnerEnv: pluginSdkPreparedScriptEnv(treeEnvironment(dir, env)) });
       const after = sourceSnapshot(dir);
-      verifyRendererWrites(before, after, path => DTO_REPLAY_OUTPUT.test(path));
+      const declared = readActionDtoOutputInventory(dir);
+      verifyRendererWrites(before, after, path => declared.has(path));
+      for (const path of outputs) {
+        if (replayProducer(path) === 'dto' && !declared.has(path)) {
+          throw new Error(`Action generator did not declare requested output: ${path}`);
+        }
+      }
       retain('dto', dir, after);
     }
     if (cli) {
@@ -1287,7 +1296,7 @@ function firstGeneratorInputChange(git, base, head, inputs) {
 
 export function generatedOutputDriftRepair({ repo, base, head, failure }) {
   const { check, path } = failure ?? {};
-  const dtoOutput = path && (DTO_REPLAY_OUTPUT.test(path)
+  const dtoOutput = path && (SDK_DTO_OUTPUT.test(path)
     || path === 'packages/protocol/src/actions/clientRoutedActionIds.generated.ts'
     || path === 'packages/protocol/src/tools/autoApprovedNames.generated.ts');
   const git = gitAt(repo);

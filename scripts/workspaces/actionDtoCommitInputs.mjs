@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
+
 export const TEST_OR_DOC = /(?:^|\/)(?:__tests__|__snapshots__|docs)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|\.mdx?$/iu;
 export const SDK_ROOT = 'packages/plugin-sdk';
 export const SDK_API_CENSUS = `${SDK_ROOT}/API.md`;
@@ -24,4 +27,27 @@ export function actionDtoPathsTouched(paths) {
     (path.startsWith(SDK_ROOT + '/src/') && path !== SDK_TOOLCHAIN_OUTPUT)
     || inputs.some(input => path === input || path.startsWith(input + '/'))
   ));
+}
+
+/** Read the prepared output map recorded by the Action writer in its private capture cache. */
+export function readActionDtoOutputInventory(root) {
+  const cache = JSON.parse(readFileSync(resolve(root, SDK_ROOT, 'node_modules/.cache/happier-action-type-map.json'), 'utf8'));
+  const output = resolve(root, SDK_ROOT, 'src/actions/actionTypeMap.generated.ts');
+  if (cache?.version !== 1 || cache.outputPath !== output || !Array.isArray(cache.outputDigests)) {
+    throw new Error('Action generator did not declare outputs for this source capture');
+  }
+  const outputs = new Set(cache.outputDigests.map(([path]) => {
+    if (typeof path !== 'string' || !isAbsolute(path)) {
+      throw new Error('Action generator declared an invalid output path');
+    }
+    const name = relative(root, path).split(sep).join('/');
+    if (!name || isAbsolute(name) || name === '..' || name.startsWith('../')) {
+      throw new Error('Action generator declared an output outside its source capture');
+    }
+    return name;
+  }));
+  if (!cache.outputDigests.some(([path]) => path === output)) {
+    throw new Error('Action generator did not declare its public type map');
+  }
+  return outputs;
 }

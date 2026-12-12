@@ -295,6 +295,55 @@ test('bundled manifest parent verdict is shared by writers and changes with gene
   assert.equal(count(changedBytes), 1, 'tracked input changes invalidate the parent verdict');
 });
 
+test('Action replay accepts only writes declared by the frozen renderer', async t => {
+  const sdkOutput = 'packages/plugin-sdk/src/actions/actionTypeMap.generated.ts';
+  const metadataOutput = 'packages/protocol/src/tools/autoApprovedNames.generated.ts';
+  const futureOutput = 'packages/protocol/src/actions/newCatalogProjection.generated.ts';
+  const undisclosedOutput = 'packages/plugin-sdk/src/actions/dtos/undeclared.generated.ts';
+  for (const extra of [null, undisclosedOutput]) {
+    const { repo, tree } = miniatureRevision(t, {
+      'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+      'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+      'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+      'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk"}',
+      'packages/protocol/scripts/generate-embedded-feature-policies.mjs': `
+        export function writeEmbeddedFeaturePolicies() {}
+      `,
+      [sdkOutput]: 'old',
+      [metadataOutput]: 'old',
+      [futureOutput]: 'old',
+      [undisclosedOutput]: 'old',
+      'packages/plugin-sdk/scripts/generateActionTypeMap.mjs': `
+        import { createHash } from 'node:crypto';
+        import { mkdirSync, writeFileSync } from 'node:fs';
+        import { dirname, resolve } from 'node:path';
+        const root = resolve('../..');
+        const outputs = ${JSON.stringify([sdkOutput, metadataOutput, futureOutput])}.map(path => resolve(root, path));
+        const digest = createHash('sha256').update('rendered').digest('hex');
+        for (const path of outputs) writeFileSync(path, 'rendered');
+        const extra = ${JSON.stringify(extra)};
+        if (extra) writeFileSync(resolve(root, extra), 'undeclared');
+        const cache = resolve('node_modules/.cache/happier-action-type-map.json');
+        mkdirSync(dirname(cache), { recursive: true });
+        writeFileSync(cache, JSON.stringify({
+          version: 1, outputPath: outputs[0], outputDigests: outputs.map(path => [path, digest]),
+        }));
+      `,
+    });
+    const result = regenerateCommitOutputs({ repo, tree, outputs: [sdkOutput, metadataOutput], env: process.env, recordInputs() {} });
+    if (extra) {
+      await assert.rejects(result, { message: `generator wrote an unexpected path: ${extra}` });
+    } else {
+      const entries = new Map(await result);
+      assert.deepEqual([...entries.keys()], [sdkOutput, metadataOutput]);
+      for (const { blob } of entries.values()) {
+        assert.equal(execFileSync('git', ['cat-file', 'blob', blob], { cwd: repo, encoding: 'utf8' }), 'rendered');
+      }
+      assert.equal(fs.readFileSync(path.join(repo, metadataOutput), 'utf8'), 'old');
+    }
+  }
+});
+
 test('bundled manifest regeneration reports the failure from its private projection root', async t => {
   const asset = 'apps/cli/assets/bundled-plugin-manifests/devcontainer.json';
   const diagnostic = `generated manifest is stale: ${asset}`;
