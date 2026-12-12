@@ -1873,6 +1873,22 @@ describe('workflow editor body', () => {
         expect(screen.findByTestId('workflow-editor-flow-unavailable')?.props.accessibilityRole).toBe('alert');
     });
 
+    it('draws an unfinished draft in the phone Flow instead of only naming what it still needs', async () => {
+        viewport.window = { width: 390, height: 844 };
+        paneState.detailsAvailable = false;
+        const harness = await loadHarness();
+        // A new workflow: its first step has no prompt yet.
+        const draft = harness.setWorkflowDefaultField(harness.createWorkflowEditorDraft({
+            draftId: 'phone-draft', name: '', blocks: [{
+                kind: 'step', id: 'first', document: { text: '', references: [], attachments: [] }, input: [], result: { kind: 'text' },
+            }],
+        } as never), 'agentTarget', AGENT_TARGET);
+        const screen = await renderBody(harness, { draft, view: 'flow', onRunNow: () => {} });
+        expect(screen.findByTestId('workflow-editor-flow-node-first')).not.toBeNull();
+        expect(screen.findByTestId('workflow-editor-flow-unavailable')).toBeNull();
+        await screen.unmount();
+    });
+
     it('opens the evaluator step on its Step tab when its Flow node is pressed', async () => {
         const harness = await loadHarness();
         const changeView = vi.fn();

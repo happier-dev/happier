@@ -864,31 +864,28 @@ function WorkflowEditorFlowContent(props: Readonly<{
     const facts = useWorkflowEditorSelector(props.draftStore, (draft) => {
         const validation = props.readValidation(draft);
         const blockingIssue = firstBlockingWorkflowIssue(validation);
-        const candidateDefinition = validation.normalizedDefinition
-            ?? (props.canvas !== undefined ? buildWorkflowDefinitionCandidate(draft) : null);
-        return { definition: validation.normalizedDefinition ?? null,
-            candidateDefinition,
+        return { valid: validation.normalizedDefinition !== undefined,
+            drawn: validation.normalizedDefinition ?? buildWorkflowDefinitionCandidate(draft),
             blockingIssueText: blockingIssue === null ? '' : formatWorkflowIssueText(blockingIssue, draft) };
     }, sameFlowFacts);
-    // The Canvas is where steps are added and moved, so a mid-edit or brand-new draft (a step with no prompt yet)
-    // still draws its live candidate map rather than collapsing to a blank page. Reading views draw only a valid draft.
+    // A mid-edit or brand-new draft (a step with no prompt yet) still draws its live candidate map, on the Canvas and on
+    // a phone, rather than collapsing to one line about what it needs: the step itself asks for that.
     const editableLists = props.canvas !== undefined;
-    const drawn = facts.candidateDefinition;
+    const { drawn } = facts;
     const flowChildren = useWorkflowFlowChildren(drawn, true);
     const flowProjection = React.useMemo(
-        () => (drawn === null ? null : projectWorkflowFlow(drawn, flowChildren.children, {}, { editableLists })),
+        () => projectWorkflowFlow(drawn, flowChildren.children, {}, { editableLists }),
         [drawn, editableLists, flowChildren.children],
     );
-    const blockingIssue = facts.definition !== null ? null : (
+    const blockingIssue = facts.valid || props.revealIssues !== true ? null : (
         <Text testID={`${testIDPrefix}-flow-unavailable`} accessibilityRole="alert" style={styles.reason}>
             {facts.blockingIssueText}
         </Text>
     );
-    if (flowProjection === null || drawn === null) return blockingIssue;
     return (
         <>
             {/* On the Canvas the reason floats in the map's top inset, so revealing it never pushes the map down. */}
-            {props.canvas === undefined || props.revealIssues !== true || blockingIssue === null ? null
+            {props.canvas === undefined || blockingIssue === null ? blockingIssue
                 : <View style={styles.canvasReason} pointerEvents="none">{blockingIssue}</View>}
             {flowChildren.problem === null ? null : (
                 <View>
@@ -926,11 +923,11 @@ function WorkflowEditorFlowContent(props: Readonly<{
     );
 }
 const sameFlowFacts = (
-    left: Readonly<{ definition: unknown; candidateDefinition: unknown; blockingIssueText: string }>,
-    right: Readonly<{ definition: unknown; candidateDefinition: unknown; blockingIssueText: string }>,
+    left: Readonly<{ valid: boolean; drawn: unknown; blockingIssueText: string }>,
+    right: Readonly<{ valid: boolean; drawn: unknown; blockingIssueText: string }>,
 ) => left.blockingIssueText === right.blockingIssueText
-    && retainDeep(left.definition, right.definition) === left.definition
-    && retainDeep(left.candidateDefinition, right.candidateDefinition) === left.candidateDefinition;
+    && left.valid === right.valid
+    && retainDeep(left.drawn, right.drawn) === left.drawn;
 
 /** The save line reads the local draft only to show it beside a conflicting save. */
 function WorkflowEditorSaveStatus(props: Omit<React.ComponentProps<typeof WorkflowSaveStatus>, 'localDraft'> & Readonly<{ draftStore: WorkflowEditorDraftStore }>) {
