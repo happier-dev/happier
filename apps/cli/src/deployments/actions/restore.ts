@@ -88,15 +88,17 @@ export function createDeploymentRestoreActionForHost(host: Readonly<{
             || (result.data.recovery && !isDeepStrictEqual(result.data.recovery.input, input))) return failure('stale_input');
         return { recovery: { ...point.data, destination } };
     };
-    const readRetained = async (input: Confirm, context: ActionExecutorContext) => {
-        const operation = await host.readPreparation?.(input.prepareOperationId, context);
+    const readPreparedEvidence = async (operationId: string, context: ActionExecutorContext) => {
+        const operation = await host.readPreparation?.(operationId, context);
         const result = DeploymentBackupRestoreResultV1Schema.safeParse(operation?.result);
         if (operation?.actionId !== DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 || operation.state !== 'succeeded'
-            || !result.success || result.data.kind !== 'prepared' || result.data.operationId !== input.prepareOperationId) {
-            return failure('restore_prepare_required');
-        }
-        const evidence = result.data.evidence;
-        if (!isRecord(evidence)) return failure('restore_prepare_required');
+            || !result.success || result.data.kind !== 'prepared' || result.data.operationId !== operationId
+            || !isRecord(result.data.evidence)) return null;
+        return result.data.evidence;
+    };
+    const readRetained = async (input: Confirm, context: ActionExecutorContext) => {
+        const evidence = await readPreparedEvidence(input.prepareOperationId, context);
+        if (!evidence) return failure('restore_prepare_required');
         const original = DeploymentBackupRestoreInputV1Schema.safeParse(evidence.input);
         const { prepareOperationId: _prepareOperationId, snapshot: _snapshot, snapshotReview: _snapshotReview, ...operands } = input;
         if (!original.success || original.data.mode !== 'prepare'
@@ -116,19 +118,15 @@ export function createDeploymentRestoreActionForHost(host: Readonly<{
             return { input, preview: normalizeStrictJsonValue({ summary: summarizeDeploymentRestoreReviewV1(input) }) };
         }
         // Presentation reads the retained offer; exact operand/native admission stays at execute.
-        const operation = await host.readPreparation?.(input.prepareOperationId, context);
-        const result = DeploymentBackupRestoreResultV1Schema.safeParse(operation?.result);
-        if (operation?.actionId !== DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 || operation.state !== 'succeeded'
-            || !result.success || result.data.kind !== 'prepared' || result.data.operationId !== input.prepareOperationId
-            || !isRecord(result.data.evidence))
-            return failure('restore_prepare_required');
-        const raw = result.data.evidence.snapshot;
+        const evidence = await readPreparedEvidence(input.prepareOperationId, context);
+        if (!evidence) return failure('restore_prepare_required');
+        const raw = evidence.snapshot;
         const parsed = raw === undefined ? null : DeploymentNativeSnapshotOfferV1Schema.safeParse(raw);
         if (parsed && !parsed.success) return failure('restore_prepare_required');
         const offer = parsed?.success ? parsed.data : null;
         const { snapshotReview: _suppliedReview, ...authored } = input;
         const reviewed = offer ? { ...authored, snapshot: input.snapshot !== false, snapshotReview: offer } : authored;
-        const unavailable = DeploymentNativeSnapshotUnavailableV1Schema.safeParse(result.data.evidence.snapshotUnavailable);
+        const unavailable = DeploymentNativeSnapshotUnavailableV1Schema.safeParse(evidence.snapshotUnavailable);
         const summary = summarizeDeploymentRestoreReviewV1(reviewed, unavailable.success ? unavailable.data : null);
         return { input: reviewed, preview: normalizeStrictJsonValue({ summary, snapshot: offer,
             ...(unavailable.success ? { snapshotUnavailable: unavailable.data } : {}) }) };
