@@ -236,6 +236,9 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-history-popover>.dce-ib{align-self:flex-end;margin:6px 6px 0}
 .dce-history{display:flex;flex-direction:column;align-items:stretch;gap:8px;padding:12px;min-height:0;overflow:auto}
 .dce-history-selection{display:flex;flex-direction:column;gap:8px}
+.dce-history-preview{position:absolute;inset:0;z-index:15;display:grid;align-content:center;background:var(--dce-canvas);text-align:center}
+.dce-history-preview>p{margin:0 12px 8px;color:var(--dce-text2)}
+.dce-touch .dce-history-preview{align-content:start;padding-top:var(--dce-touch-top,72px)}
 .dce-tools{left:50%;bottom:16px;transform:translateX(-50%);height:48px;border-radius:24px;display:flex;align-items:center;gap:2px;padding:0 6px}
 .dce-tools .tb{position:relative;width:36px;height:36px;border-radius:18px;display:grid;place-items:center;color:var(--dce-text)}
 .dce-tools .tb:hover:not(.on){background:var(--dce-row-sel)}

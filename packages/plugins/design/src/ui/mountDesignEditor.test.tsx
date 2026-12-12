@@ -1555,8 +1555,10 @@ describe('hosted Studio parity', () => {
         await act(async () => button('Version 1', history).click());
         expect(history.textContent).toContain('Original pricing');
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.read, { ref, revision: prior }, expect.anything());
-        const retainedCanvas = () => history.querySelector('.dpc-preview');
+        const canvas = host.querySelector('[aria-label="Design canvas"]')!;
+        const retainedCanvas = () => canvas.querySelector('[aria-label="Historical version 1"]');
         expect(retainedCanvas()?.querySelector('.dpc-host')?.shadowRoot?.textContent).toContain('Start a Team');
+        expect(history.querySelector('.dpc-preview')).toBeNull();
         await act(async () => button('Back to current', history).click());
         expect(retainedCanvas()).toBeNull();
         expect(host.querySelector('[data-dce-placement]')?.shadowRoot?.textContent).toContain('Start a Team');

@@ -559,6 +559,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const [libraryTarget, setLibraryTarget] = useState<DesignLayerInsertTarget | null>();
   const [librarySource, setLibrarySource] = useState<Readonly<{ frameId: string; nodeId: string; name: string }> | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyPreviewHost, setHistoryPreviewHost] = useState<HTMLDivElement | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const studioMenu = useRef<HTMLDivElement>(null);
@@ -1525,7 +1526,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           onFrameMenu={setFrameMenu}
           onSelect={select}
           onEdit={onEdit}
-          readOnly={!canEditWork}
+          readOnly={!canEditWork || sheet === 'history'}
           readOnlyFrameIds={readOnlyFrameIds}
           mixParts={mix?.parts ?? []}
           onPress={onPress}
@@ -1542,6 +1543,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         >
           {markupLayer}
           {strokes.length && !sheet ? markupBar : null}
+          {sheet === 'history' ? <div ref={setHistoryPreviewHost} /> : null}
         </Canvas>
         <DesignTouchTopBar title={props.title} onBack={props.onBack} onShare={shareNow} onMore={quickBar || sheet || threadOpen ? undefined : openMore}
           {...(surfaceSwitch ? { center: surfaceSwitch } : {})} />
@@ -1590,7 +1592,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {exportBody()}
         </DesignSheet> : null}
         {sheet === 'history' && props.history ? <DesignSheet label="History" detent="fit" onClose={() => setSheet(null)}>
-          <DesignWorkHistory actions={props.history} frameId={activeFrameId} modeId={modeId} onRestored={() => setSheet(null)} />
+          <DesignWorkHistory actions={props.history} frameId={activeFrameId} modeId={modeId} previewHost={historyPreviewHost} onRestored={() => setSheet(null)} />
         </DesignSheet> : null}
         {threadOpen ? <DesignSheet label="Comment thread" detent="fit" onClose={() => setThread(null)}>{threadPopover}</DesignSheet> : null}
         {sheet === 'layers' ? <DesignSheet label="Layers" detent="large" onClose={() => setSheet(null)}>{layersBody}</DesignSheet> : null}
@@ -1824,7 +1826,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           onFrameMenu={setFrameMenu}
           onSelect={select}
           onEdit={onEdit}
-          readOnly={!canEditWork || playing}
+          readOnly={!canEditWork || playing || historyOpen}
           readOnlyFrameIds={readOnlyFrameIds}
           mixParts={mix?.parts ?? []}
           onPress={onPress}
@@ -1855,9 +1857,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {markupLayer}
           {markupBar}
           {threadPopover}
+          {historyOpen ? <div ref={setHistoryPreviewHost} /> : null}
           {historyOpen && props.history ? <div className="dce-flt dce-thread dce-history-popover" role="dialog" aria-label="History">
             <button type="button" className="dce-ib" aria-label="Close History" onClick={() => setHistoryOpen(false)}><DesignIcon name="x" /></button>
-            <DesignWorkHistory actions={props.history} frameId={activeFrameId} modeId={modeId} onRestored={() => setHistoryOpen(false)} />
+            <DesignWorkHistory actions={props.history} frameId={activeFrameId} modeId={modeId} previewHost={historyPreviewHost} onRestored={() => setHistoryOpen(false)} />
           </div> : null}
           {focus ? (
             <button

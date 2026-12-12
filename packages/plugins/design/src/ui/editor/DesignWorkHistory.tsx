@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { PluginError } from '@happier-dev/plugin-sdk';
 import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { DesignFramePreview, type DesignPanelPreview } from '../designPanelCard.js';
@@ -17,10 +18,11 @@ export type DesignHistoryActions = Readonly<{
     restore(expectedRevision: ArtifactRevisionV1, bodyVersion: number): Promise<DesignHistoryRestoreResult>;
 }>;
 
-export function DesignWorkHistory({ actions, frameId, modeId, onRestored }: {
+export function DesignWorkHistory({ actions, frameId, modeId, previewHost, onRestored }: {
     actions: DesignHistoryActions;
     frameId: string | null;
     modeId: string | null;
+    previewHost: HTMLElement | null;
     onRestored(): void;
 }) {
     const [history, setHistory] = useState<Awaited<ReturnType<DesignHistoryActions['list']>>>();
@@ -92,8 +94,13 @@ export function DesignWorkHistory({ actions, frameId, modeId, onRestored }: {
             disabled={busy} aria-pressed={selected?.version === version} onClick={() => void read(version)}>Version {version}</button>)}
         {selected ? <div className="dce-history-selection">
             <span>{selected.title} · {retainedFrames.length} {retainedFrames.length === 1 ? 'frame' : 'frames'}</span>
-            {retainedFrameId ? <DesignFramePreview {...selected.preview} frameId={retainedFrameId} modeId={modeId}
-                height={240} fit="content" /> : null}
+            {previewHost ? createPortal(
+                <section className="dce-history-preview" aria-label={`Historical version ${selected.version}`}>
+                    <p role="status">Viewing version {selected.version} · {selected.title}</p>
+                    {retainedFrameId ? <DesignFramePreview {...selected.preview} frameId={retainedFrameId} modeId={modeId}
+                        height={240} fit="content" /> : null}
+                </section>, previewHost,
+            ) : null}
             <button type="button" className="dce-btn ghost" disabled={busy} onClick={() => {
                 setSelected(undefined);
                 setRestoreResult(undefined);
