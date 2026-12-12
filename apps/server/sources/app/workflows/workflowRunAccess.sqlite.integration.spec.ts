@@ -3,6 +3,10 @@ import * as privacyKit from "privacy-kit";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
 import tweetnacl from "tweetnacl";
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, serializeWorkflowStoredContentEnvelopeV1, type WorkflowDefinitionV1 } from "@happier-dev/protocol/workflows";
+import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { encodeAutomationRunCause } from '@/app/automations/automationRunCauseCodec';
+import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import { WorkflowRunSummaryV1Schema } from "@happier-dev/protocol/workflows/workflowProgressV1";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -206,6 +210,38 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         expect(stored.run).not.toHaveProperty('approvedOperation');
         await db.teamMembership.update({ where: { id: f.membership.id }, data: { status: 'suspended' } });
         await expect(getWorkflowRun({ accountId: f.viewer.id, runId: f.runId })).rejects.toMatchObject({ code: 'run_not_found' });
+    });
+
+    it('returns the typed pre-execution refusal only on the owning Account’s exact Run read', async () => {
+        const { owner, viewer, runId } = await fixture();
+        const automation = await db.automation.create({ data: {
+            accountId: owner.id, name: 'Scheduled Workflow', targetType: null, templateCiphertext: '{}',
+        } });
+        const envelope = JSON.stringify(sealAutomationRunFailureDetailStoredEnvelopeV1({
+            mode: 'plain', correspondence: { automationId: automation.id, runId }, detail: 'Private refusal',
+            failureCause: { phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'invalid_input',
+                httpStatus: null, workflowInputReason: 'unknown_field' },
+        }));
+        const triggerId = AutomationTriggerIdSchema.parse(crypto.randomUUID());
+        const occurredAt = Date.now();
+        const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId,
+            evidence: { v: 1, kind: 'schedule', scheduledFor: occurredAt } });
+        await db.automationRun.update({ where: { id: runId }, data: {
+            automationId: automation.id, originKind: 'automation', state: 'failed', workflowCustodyState: 'settled',
+            ...encodeAutomationRunCause({ kind: 'trigger', triggerId, triggerKind: 'schedule', triggerRevision: 0,
+                occurredAt, occurrenceKey, evidence: { scheduledFor: occurredAt } }),
+            workflowAcceptedSnapshotEnvelope: null, errorCode: 'invalid_input', errorMessage: envelope,
+        } });
+        await withAuthenticatedTestApp(app => registerWorkflowRunStorageRoutes(app), async app => {
+            const read = (accountId: string) => app.inject({ method: 'POST', url: '/v3/automations/runs/workflow-storage',
+                headers: { 'x-test-user-id': accountId }, payload: { operation: 'get', runId } });
+            const own = await read(owner.id);
+            expect(own.statusCode, own.body).toBe(422);
+            expect(own.json()).toMatchObject({ error: 'invalid_input', preExecutionFailure: { automationId: automation.id, envelope } });
+            const shared = await read(viewer.id);
+            expect(shared.statusCode).toBeGreaterThanOrEqual(400);
+            expect(shared.json()).not.toHaveProperty('preExecutionFailure');
+        });
     });
 
     it('keeps failure seen owner-only, rejects stale observations, and preserves independent holds and new failures', async () => {

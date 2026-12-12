@@ -147,22 +147,21 @@ it('reads the admitted Workflow parent once per exact control or invocation inte
         .rejects.toMatchObject({ code: 'run_not_found' });
 });
 
-it.each(['target_unavailable', 'invalid_input'] as const)('returns a failed Run’s private %s refusal only on its requester’s exact content reads', async (errorCode) => {
+it('returns a failed Run’s private pre-execution refusal only on its requester’s exact content reads', async () => {
     const { run, accountId, runId, invocationId } = retainedInvocationFixture();
     const envelope = JSON.stringify(sealAutomationRunFailureDetailStoredEnvelopeV1({ mode: 'plain',
         correspondence: { automationId: run.automationId, runId }, detail: 'Private detail',
-        failureCause: { phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode, httpStatus: null,
-            ...(errorCode === 'target_unavailable' ? { diagnostic: { reason: 'session_unavailable' as const } }
-                : { workflowInputReason: 'unknown_field' as const }) },
+        failureCause: { phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'target_unavailable',
+            httpStatus: null, diagnostic: { reason: 'session_unavailable' } },
     }));
-    Object.assign(run, { workflowAcceptedSnapshotEnvelope: null, state: 'failed', errorCode, errorMessage: envelope });
+    Object.assign(run, { workflowAcceptedSnapshotEnvelope: null, state: 'failed', errorCode: 'target_unavailable', errorMessage: envelope });
     const reads = (actor: string) => [
         () => getWorkflowRun({ accountId: actor, runId }),
         () => getWorkflowRunInvocation({ accountId: actor, runId, invocationId }),
         () => listWorkflowRunInvocations({ accountId: actor, runId, progressEnvelopes: true, pageByteLimit: 4096 }),
     ];
     for (const read of reads(accountId)) {
-        await expect(read()).rejects.toMatchObject({ code: errorCode,
+        await expect(read()).rejects.toMatchObject({ code: 'target_unavailable',
             preExecutionFailure: { automationId: run.automationId, envelope } });
     }
     for (const read of reads('machine-owner-other-account')) {
