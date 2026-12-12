@@ -1,4 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import {
     buildAccountStoredContentCompatibilityHttpHeadersV1,
     buildAccountStoredContentCompatibilitySocketAuthV1,
@@ -8,26 +11,52 @@ import {
     deriveSessionRecordAssociationKeyV1, SESSION_RECORD_ASSOCIATION_CONFLICT, SESSION_RECORD_HISTORY_PATH_V1,
     SessionRecordHistoryResponseV1Schema,
 } from '@happier-dev/protocol/sessions/listing/recordHistory';
+import { SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createPlainSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 
 import { db } from '@/storage/db';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { eventRouter, type ClientConnection } from '@/app/events/eventRouter';
 import { evaluateAccountStoredContentSocketCompatibility, writeAccountStoredContentCompatibilityForSocket } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { createFakeSocket } from '../../testkit/socketHarness';
 import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
+import { encodeBase64, encrypt } from '../../../../../../cli/src/api/encryption';
 import { sessionRoutes } from './sessionRoutes';
 
 const authentication = { authentication: 'real' } as const;
 
-async function createAccount() {
-    const { id } = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
+async function createAccount(encryptionMode: 'plain' | 'e2ee' = 'plain') {
+    const binding = encryptionMode === 'e2ee' ? createSignedAccountContentBinding() : null;
+    const accountContentKey = binding ? randomBytes(32) : undefined;
+    const { id } = await db.account.create({ data: { ...binding, encryptionMode }, select: { id: true } });
     const token = await createAccountTokenForTests(id, { kind: 'account', authority: 'present_user' });
-    return { id, headers: {
-        authorization: `Bearer ${token}`,
-        ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
-    } };
+    return {
+        id,
+        birth(tag: string, recordAssociationKey?: string) {
+            const plain = birthPayload(tag, recordAssociationKey);
+            if (!binding || !accountContentKey) return plain;
+            const sessionDataKey = randomBytes(32);
+            return {
+                ...plain,
+                encryptionMode,
+                sharedMetadata: { ciphertext: encodeBase64(encrypt(sessionDataKey, 'dataKey', { v: 1 })) },
+                ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: { v: 1 },
+                    material: { type: 'legacy', secret: accountContentKey }, randomBytes,
+                    writePolicy: admitAccountWritePolicy({ mode: encryptionMode, accountScopedWriteV2At: null }) }),
+                dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy',
+                    dataKey: sessionDataKey, recipientPublicKey: binding.contentPublicKey, randomBytes })),
+            };
+        },
+        accountContentKey,
+        headers: {
+            authorization: `Bearer ${token}`,
+            ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+            ...(binding ? { [SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1]: '1' } : {}),
+        },
+    };
 }
 
 function birthPayload(tag: string, recordAssociationKey?: string) {
@@ -68,8 +97,8 @@ describe('record Session history over the ordinary Session routes', () => {
         try {
             await withAuthenticatedTestApp(sessionRoutes, async app => {
                 const births = [
-                    await app.inject({ method: 'POST', url: '/v1/sessions', headers: owner.headers, payload: birthPayload(tag, key) }),
-                    await app.inject({ method: 'POST', url: '/v1/sessions', headers: owner.headers, payload: birthPayload(tag, key) }),
+                    await app.inject({ method: 'POST', url: '/v1/sessions', headers: owner.headers, payload: owner.birth(tag, key) }),
+                    await app.inject({ method: 'POST', url: '/v1/sessions', headers: owner.headers, payload: owner.birth(tag, key) }),
                 ];
                 for (const birth of births) expect(birth.statusCode, birth.body).toBe(200);
                 const { id, createdAt } = births[0]!.json<{ session: { id: string; createdAt: number } }>().session;
@@ -85,40 +114,37 @@ describe('record Session history over the ordinary Session routes', () => {
         }
     });
 
-    it('reopens one Account’s exact record from bodyless persisted Session rows', async () => {
-        const owner = await createAccount();
-        const other = await createAccount();
-        const key = deriveSessionRecordAssociationKeyV1({ accountId: owner.id, record: { kind: 'workflow', id: 'opaque-record-id' } });
-        const anotherKey = deriveSessionRecordAssociationKeyV1({ accountId: owner.id, record: { kind: 'artifact', id: 'opaque-record-id' } });
+    it.each(['plain', 'e2ee'] as const)('reopens one %s Account’s exact record from bodyless persisted Session rows', async mode => {
+        const [owner, other] = await Promise.all([createAccount(mode), createAccount(mode)]);
+        const record = { kind: 'workflow', id: 'opaque-record-id' };
+        const association = { accountId: owner.id, record, accountContentKey: owner.accountContentKey };
+        const key = deriveSessionRecordAssociationKeyV1(association);
+        const anotherKey = deriveSessionRecordAssociationKeyV1({ ...association, record: { ...record, kind: 'artifact' } });
         const matchingIds: string[] = [];
 
         await withAuthenticatedTestApp(sessionRoutes, async app => {
-            const wrongMode = {
-                accountId: owner.id, record: { kind: 'workflow', id: 'opaque-record-id' },
-                accountContentKey: new Uint8Array(32).fill(13),
-            };
+            const wrongMode = { ...association, accountContentKey: mode === 'plain' ? randomBytes(32) : undefined };
             const mismatchedMode = await app.inject({ method: 'POST', url: '/v1/sessions', headers: owner.headers,
-                payload: birthPayload(`wrong-mode-${crypto.randomUUID()}`, deriveSessionRecordAssociationKeyV1(wrongMode)) });
+                payload: owner.birth(`wrong-mode-${crypto.randomUUID()}`, deriveSessionRecordAssociationKeyV1(wrongMode)) });
             expect(mismatchedMode.statusCode, mismatchedMode.body).toBe(400);
 
-            for (const [prefix, associationKey, headers] of [
-                ['matching-one', key, owner.headers], ['matching-two', key, owner.headers],
-                ['wrong-record', anotherKey, owner.headers], ['other-account', key, other.headers],
-                ['ordinary', undefined, owner.headers],
+            for (const [prefix, associationKey, account] of [
+                ['matching-one', key, owner], ['matching-two', key, owner],
+                ['wrong-record', anotherKey, owner], ['other-account', key, other],
+                ['ordinary', undefined, owner],
             ] as const) {
                 const tag = `${prefix}-${crypto.randomUUID()}`;
-                const birth = await app.inject({ method: 'POST', url: '/v1/sessions', headers,
-                    payload: birthPayload(tag, associationKey) });
+                const payload = account.birth(tag, associationKey);
+                const birth = await app.inject({ method: 'POST', url: '/v1/sessions', headers: account.headers, payload });
                 expect(birth.statusCode, birth.body).toBe(200);
                 const { id } = birth.json<{ session: { id: string } }>().session;
                 if (prefix.startsWith('matching')) matchingIds.push(id);
                 if (prefix === 'matching-one') {
-                    const retry = await app.inject({ method: 'POST', url: '/v1/sessions', headers,
-                        payload: birthPayload(tag, associationKey) });
+                    const retry = await app.inject({ method: 'POST', url: '/v1/sessions', headers: account.headers, payload });
                     expect(retry.statusCode, retry.body).toBe(200);
                     expect(retry.json().session.id).toBe(id);
-                    const conflictingRetry = await app.inject({ method: 'POST', url: '/v1/sessions', headers,
-                        payload: birthPayload(tag, anotherKey) });
+                    const conflictingRetry = await app.inject({ method: 'POST', url: '/v1/sessions', headers: account.headers,
+                        payload: { ...payload, recordAssociationKey: anotherKey } });
                     expect(conflictingRetry.statusCode).toBe(409);
                     expect(conflictingRetry.json()).toEqual({ error: SESSION_RECORD_ASSOCIATION_CONFLICT });
                 }
