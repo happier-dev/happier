@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { HAPPIER_COLLECTION_LIST_METRICS, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
-import { EmptyState } from '@/components/ui/empty/EmptyState';
+import { EmptyState, type EmptyStatePrimaryAction } from '@/components/ui/empty/EmptyState';
 import { WorkflowEventMark } from './WorkflowEventMark';
 import {
   CollectionNavigationRow,
@@ -178,6 +178,7 @@ const ScopedWorkflowEventsRows = React.memo(function ScopedWorkflowEventsRows(
     surface: 'plane' | 'page';
     active: boolean;
     testID: string;
+    emptyAction?: EmptyStatePrimaryAction;
     /** The companion expands a row in place; the column opens it in the main pane. */
     renderExpanded?: (key: string) => React.ReactNode;
   }>,
@@ -290,6 +291,7 @@ const ScopedWorkflowEventsRows = React.memo(function ScopedWorkflowEventsRows(
                 ? t('workflows.events.empty')
                 : t('workflows.events.emptyFiltered')
             }
+            primaryAction={feed.keys.length === 0 ? props.emptyAction : undefined}
           />
         </View>
         {continuation}

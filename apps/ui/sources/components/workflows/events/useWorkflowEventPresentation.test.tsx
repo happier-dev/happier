@@ -32,7 +32,8 @@ import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogPr
 import { useWorkflowEventPresentation } from './useWorkflowEventPresentation';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+const routerPush = vi.hoisted(() => vi.fn());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routerPush } }).module);
 
 await initializeRealAppRuntimeForTests();
 
@@ -225,6 +226,34 @@ it('settles the first Events history failure and recovers to an empty feed on Re
     await vi.waitFor(() => expect(screen.findByTestId('test-events:empty')).not.toBeNull());
     expect(warning()).toBeUndefined();
   } finally { history.resolve(); await screen.unmount(); }
+});
+
+it('opens the existing Folder Watch setup from the empty Events feed', async () => {
+  const { WorkflowsColumnEventsRows } = await import('./WorkflowsColumnEvents');
+  const { useWorkflowEventsFeed } = await import('./WorkflowEventsList');
+  const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
+  const { getWorkflowStarterExamplesV1 } = await import('@happier-dev/protocol/workflows/builtins/examples');
+  const lifetime = captureActiveServerAccountScopeLifetime()!;
+  routerPush.mockClear();
+  workflowResponse = async actionId => {
+    expect(actionId).toBe('workflow.run.list');
+    return { ok: true, result: { runs: [], metadataByRunId: {}, projection: 'activity' } };
+  };
+  function Events() {
+    const { feed, scope } = useWorkflowEventsFeed(true);
+    return <WorkflowsColumnEventsRows feed={feed} scope={scope} filter="all" surface="plane" active />;
+  }
+  const screen = await renderScreen(<Events />);
+  await vi.waitFor(() => expect(screen.findByTestId('workflows-column:events:empty')).not.toBeNull());
+  expect(screen.findByTestId('workflows-column:events:watch-folder')).not.toBeNull();
+  await screen.pressByTestIdAsync('workflows-column:events:watch-folder');
+  expect(routerPush).toHaveBeenCalledOnce();
+  const route = routerPush.mock.calls[0]?.[0];
+  expect(route).toMatchObject({ pathname: '/workflows/[id]', params: { id: 'new', serverId: lifetime.scope.serverId } });
+  const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'summarize-arrived-file');
+  if (!starter?.eventSeed) throw new Error('Expected the contributed Folder Event starter');
+  expect(readWorkflowDefinitionDraftSeed(route.params.definitionDraftSeedId, lifetime.scope)).toMatchObject({ eventSeed: starter.eventSeed });
+  await screen.unmount();
 });
 
 it('batches cold Events Session display demand for the viewport and pinned row only', async () => {

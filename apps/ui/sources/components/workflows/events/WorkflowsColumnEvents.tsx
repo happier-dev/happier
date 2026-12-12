@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 
 import {
   usePathname,
@@ -11,12 +12,15 @@ import { PageFrame } from '@/components/ui/layout/PageFrame';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { prepareWorkflowSentenceEditorEntry } from '@/components/workflows/authoring/workflowSentenceAuthoring';
 import {
   createWorkflowEventRoute,
   isWorkflowEventsPath,
   WORKFLOWS_EVENTS_ROUTE,
 } from '@/components/workflows/workflowsRoutes';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { t, tLoose } from '@/text';
 
 import {
   WorkflowEventsFilters,
@@ -102,6 +106,15 @@ export const WorkflowsColumnEventsRows = React.memo(
     const onSelect = useEventCallback((key: string) => {
       router.push(createWorkflowEventRoute(key) as never);
     });
+    const watchFolder = useEventCallback(() => {
+      const lifetime = captureActiveServerAccountScopeLifetime();
+      if (!lifetime || !areServerAccountScopesEqual(props.scope, lifetime.scope)) return;
+      const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'summarize-arrived-file');
+      if (!starter?.eventSeed) return;
+      const route = prepareWorkflowSentenceEditorEntry({ name: tLoose(starter.titleKey), definition: starter.definition,
+        description: tLoose(starter.descriptionKey), eventSeed: starter.eventSeed }, lifetime);
+      if (route) router.push(route as never);
+    });
     return (
       <WorkflowEventsRows
         testID="workflows-column:events"
@@ -113,6 +126,8 @@ export const WorkflowsColumnEventsRows = React.memo(
         hrefForKey={createWorkflowEventRoute}
         surface={props.surface}
         active={props.active}
+        emptyAction={props.active && props.scope ? { testID: 'workflows-column:events:watch-folder',
+          label: t('workflows.triggers.guided.starter.folderWatch'), onPress: watchFolder } : undefined}
       />
     );
   },
