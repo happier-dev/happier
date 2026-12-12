@@ -62,6 +62,7 @@ export type HappyMcpExecutionRunService = Readonly<{
 }>;
 
 export type HappyMcpSessionClient = {
+    readCodingPromptBehavior?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['readCodingPromptBehavior'];
     publishHappierSessionTasks?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['publishHappierSessionTasks'];
     /** Installed host identity, supplied by runtime startup rather than Session target metadata. */
     runtimeActionMachineId?: string;

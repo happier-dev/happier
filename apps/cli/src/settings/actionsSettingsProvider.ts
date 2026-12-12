@@ -1,3 +1,5 @@
+import { resolveEffectiveCodingPromptBehaviorV1 } from '@happier-dev/protocol/prompts/effectiveCodingPromptBehaviorV1';
+import { usesBackgroundSessionTitleV1, type CodingPromptBehaviorV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveProfiledActionsSettingsV1, resolveSessionApprovalProfileReferenceV1, type BoundApprovalProfileV1, type ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { bindApprovalProfileV1, listReadableApprovalProfilesV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
@@ -172,25 +174,50 @@ export function createActionSettingsProvider(params: Readonly<{
 const VOICE_HANDOFF_ACTION_SETTINGS = normalizeActionsSettingsV1(undefined);
 
 export function createSessionActionSettingsView(provider: RuntimeActionSettingsProvider,
-  readSessionMetadata: () => Readonly<{ approvalProfileId?: unknown; approvalProfileTeamOrGroupDerived?: unknown }> | null | undefined,
+  readSessionMetadata: () => Readonly<{ approvalProfileId?: unknown; approvalProfileTeamOrGroupDerived?: unknown; createdAsBot?: unknown; profileId?: unknown }> | null | undefined,
   surface?: 'agent' | 'voice',
+  readCodingPromptBehavior?: () => CodingPromptBehaviorV1 | null | undefined,
 ): RuntimeActionSettingsProvider {
   // A Voice Run Session is the carrier. The App default executor reads the bound Session's profile at admission.
   if (surface === 'voice') return { ...provider, getActionsSettings: () => VOICE_HANDOFF_ACTION_SETTINGS };
+  let lastTitleSettings: Readonly<{ settings: AccountSettings | null | undefined; profileId: string | null; behavior: CodingPromptBehaviorV1 }> | undefined;
   let last: Readonly<{ settings: ActionsSettingsV1; profileId: unknown; derived: boolean;
-    catalog: readonly ReadableApprovalProfileV1[] | undefined; effective: ActionsSettingsV1 }> | undefined;
+    catalog: readonly ReadableApprovalProfileV1[] | undefined; backgroundTitle: boolean; effective: ActionsSettingsV1 }> | undefined;
   return { ...provider, getActionsSettings: () => {
     const settings = provider.getActionsSettings();
     const metadata = readSessionMetadata();
     const catalog = provider.getApprovalProfiles?.();
+    let behavior = readCodingPromptBehavior?.();
+    if (readCodingPromptBehavior && !behavior) {
+      const accountSettings = provider.getAccountSettings?.();
+      const profileId = typeof metadata?.profileId === 'string' ? metadata.profileId : null;
+      if (!lastTitleSettings || lastTitleSettings.settings !== accountSettings || lastTitleSettings.profileId !== profileId) {
+        lastTitleSettings = { settings: accountSettings, profileId,
+          behavior: resolveEffectiveCodingPromptBehaviorV1({ settings: accountSettings, profileId }) };
+      }
+      behavior = lastTitleSettings.behavior;
+    }
+    const backgroundTitle = behavior != null && usesBackgroundSessionTitleV1(behavior, metadata?.createdAsBot === true);
     // Enablement runs once per tool per listing; rebuild only when a fact changed.
     if (last?.settings === settings && last.profileId === metadata?.approvalProfileId
-      && last.catalog === catalog && last.derived === (metadata?.approvalProfileTeamOrGroupDerived === true)) return last.effective;
+      && last.catalog === catalog && last.backgroundTitle === backgroundTitle && last.derived === (metadata?.approvalProfileTeamOrGroupDerived === true)) return last.effective;
     const approvalProfileId = metadata ? resolveSessionApprovalProfileReferenceV1(metadata) : null;
+    const profiled = resolveProfiledActionsSettingsV1(settings, approvalProfileId,
+      { boundProfile: approvalProfileId ? bindApprovalProfileV1(catalog ?? [], approvalProfileId) : null,
+        approvalProfileTeamOrGroupDerived: metadata?.approvalProfileTeamOrGroupDerived === true }).settings;
+    const title = profiled.actions?.['session.title.set'];
+    const effective: ActionsSettingsV1 = backgroundTitle ? {
+      ...profiled,
+      actions: {
+        ...profiled.actions,
+        'session.title.set': {
+          ...title,
+          toolExposureModes: { ...title?.toolExposureModes, agent: 'discoverable_only' },
+        },
+      },
+    } : profiled;
     last = { settings, profileId: metadata?.approvalProfileId, derived: metadata?.approvalProfileTeamOrGroupDerived === true,
-      catalog, effective: resolveProfiledActionsSettingsV1(settings, approvalProfileId,
-        { boundProfile: approvalProfileId ? bindApprovalProfileV1(catalog ?? [], approvalProfileId) : null,
-          approvalProfileTeamOrGroupDerived: metadata?.approvalProfileTeamOrGroupDerived === true }).settings };
+      catalog, backgroundTitle, effective };
     return last.effective;
   } };
 }

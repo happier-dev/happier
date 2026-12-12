@@ -38,6 +38,7 @@ import { MCP_FOUND_DESTINATION_SETTINGS } from '@/components/settings/mcpServers
 import { SKILLS_SETTINGS } from '@/components/settings/skills/skillsSettings';
 import { PLUGINS_SETTINGS } from '@/components/settings/plugins/pluginsSettings';
 import { PROMPTS_CONTEXT_SETTINGS } from '@/components/settings/prompts/context/promptsContextSettings';
+import { BACKGROUND_TASKS_SETTINGS } from '@/components/settings/llmTasks/backgroundTasksSettings';
 import { MEMORY_SETTINGS } from '@/components/settings/memory/memorySettings';
 import { SEARCH_SETTINGS } from '@/components/settings/search/searchSettings';
 import { ACTIONS_CREATE_SESSION_SETTINGS, ACTIONS_PROMPT_DOCUMENT_SETTINGS } from '@/components/settings/actions/actionsSettings';
@@ -168,6 +169,7 @@ export const SETTINGS_PAGE_DECLARATIONS: readonly SettingsPageDeclaration[] = [
     ...SKILLS_SETTINGS,
     PLUGINS_SETTINGS,
     MEMORY_SETTINGS,
+    BACKGROUND_TASKS_SETTINGS,
     SEARCH_SETTINGS,
     ACTIONS_CREATE_SESSION_SETTINGS,
     ACTIONS_PROMPT_DOCUMENT_SETTINGS,

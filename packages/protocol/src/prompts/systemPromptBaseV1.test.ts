@@ -13,12 +13,21 @@ describe('native prompt echo display text', () => {
     expect(isHappierSessionTitleInstructionEchoV1('Improve the change_title tool for Bots')).toBe(false);
   });
 
+  it('keeps title guidance out of a fresh default prompt while preserving explicit Agent modes and Bots', () => {
+    expect(buildHappierBaseSystemPromptV1()).not.toContain('change_title');
+    for (const sessionTitleUpdates of ['initial', 'ongoing']) {
+      expect(buildHappierBaseSystemPromptV1({ settings: { codingPromptBehaviorV1: { sessionTitleUpdates } } }))
+        .toContain('change_title');
+    }
+    expect(buildHappierBaseSystemPromptV1({ createdAsBot: true })).toContain('change_title');
+  });
+
   it('lets custom title generation own account-configured title events', () => {
     const settings = { codingPromptBehaviorV1: { sessionTitleUpdates: 'ongoing', sessionTitleInstructions: 'Use plain language.' } };
     expect(buildHappierSessionTitleGuidanceV1({ settings })).toBe('');
     expect(buildHappierSessionTitleGuidanceV1({ settings, createdAsBot: true })).toContain('change_title');
     expect(buildHappierSessionTitleGuidanceV1({ settings: { codingPromptBehaviorV1: { sessionTitleInstructions: ' ' } } }))
-      .toContain('change_title');
+      .toBe('');
   });
   it('includes question guidance only when Happier tools are enabled and removes it from prompt echoes', () => {
     const enabled = buildHappierBaseSystemPromptV1();
@@ -57,7 +66,7 @@ describe('native prompt echo display text', () => {
       buildHappierBaseSystemPromptV1({ createdAsBot: true }),
       buildHappierBaseSystemPromptV1({ settings: { codingPromptBehaviorV1: { sessionTitleUpdates: 'initial' } } }),
       buildHappierBaseSystemPromptV1({ sessionTitleToolAvailable: false }),
-      buildHappierSessionTitleGuidanceV1({ preferredToolName: 'change_title' }),
+      buildHappierSessionTitleGuidanceV1({ preferredToolName: 'change_title', settings: { codingPromptBehaviorV1: { sessionTitleUpdates: 'initial' } } }),
     ]) {
       for (const text of [`${prefix}\n\nReview the release branch`, `${prefix}\n\nReview the release branch`.replace(/\s+/g, ' ')]) {
         expect(readSessionInputPromptUserTextV1(text)).toBe('Review the release branch');
@@ -259,11 +268,8 @@ Use session_needs_you_raise when you need an answer. Choose wait if you cannot p
     expect(HAPPIER_BASE_SYSTEM_PROMPT_V1).toContain('`@path`');
   });
 
-  it('mentions change_title for session titles', () => {
-    expect(HAPPIER_BASE_SYSTEM_PROMPT_V1).toContain('change_title');
-    expect(HAPPIER_BASE_SYSTEM_PROMPT_V1).toContain('first user message');
-    expect(HAPPIER_BASE_SYSTEM_PROMPT_V1).toContain('MUST');
-    expect(HAPPIER_BASE_SYSTEM_PROMPT_V1).toContain('Prefer "mcp__happier__change_title"');
+  it('keeps the exported default base prompt free of title tool instructions', () => {
+    expect(HAPPIER_BASE_SYSTEM_PROMPT_V1).not.toContain('change_title');
   });
 
   it('documents attachment blocks so referenced files are read before answering', () => {
@@ -311,13 +317,13 @@ Use session_needs_you_raise when you need an answer. Choose wait if you cannot p
       expect(buildHappierSessionTitleGuidanceV1({ ...args, createdAsBot: true })).toContain('persona name');
     }
     for (const sessionMetadata of [null, { summary: { text: '  ' } }, { summary: { text: 123 } }]) {
-      expect(buildHappierSessionTitleGuidanceV1({ sessionMetadata })).toContain('change_title');
+      expect(buildHappierSessionTitleGuidanceV1({ sessionMetadata, settings: { codingPromptBehaviorV1: { sessionTitleUpdates: 'initial' } } })).toContain('change_title');
     }
   });
 
   it('honors explicit tool constraints in ordinary and persona title guidance', () => {
     for (const createdAsBot of [false, true]) {
-      expect(buildHappierBaseSystemPromptV1({ createdAsBot })).toMatch(/constrain[\s\S]*skip[\s\S]*title/i);
+      expect(buildHappierBaseSystemPromptV1({ createdAsBot, settings: { codingPromptBehaviorV1: { sessionTitleUpdates: 'initial' } } })).toMatch(/constrain[\s\S]*skip[\s\S]*title/i);
     }
   });
 });

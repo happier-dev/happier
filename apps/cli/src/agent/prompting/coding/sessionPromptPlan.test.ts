@@ -230,8 +230,14 @@ describe('session prompt-plan producer', () => {
   it('stops initial naming when the Session has a title before a fresh native conversation', async () => {
     let metadata = createTestMetadata({ flavor: 'claude' });
     let nativeSessionId = 'first-native';
+    const credentials = { token: 'title-context-token', encryption: null };
+    const rawSettings = { codingPromptBehaviorV1: { v: 1, sessionTitleUpdates: 'initial' } };
+    const snapshot = { source: 'network' as const, scopeKey: resolveAccountSettingsScopeKey(credentials),
+      settings: accountSettingsParse(rawSettings), rawSettings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] };
+    setActiveAccountSettingsSnapshot({ ...snapshot,
+      promptLibraryCatalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] } });
     const resolve = createSessionPromptPlanResolver({
-      opts: { credentials: { token: 'title-context-token', encryption: null } },
+      opts: { credentials, accountSettingsContext: { ...snapshot, whenRefreshed: null } },
       session: Object.assign(createApiSessionClientFixture(), { sessionId: 'retained-title', getMetadataSnapshot: () => metadata }),
       agentId: 'codex', machineId: 'test-machine', directory: '/tmp/project',
       memoryRecallGuidanceEnabled: false, readNativeSessionId: () => nativeSessionId, daemonBridge,
@@ -249,8 +255,14 @@ describe('session prompt-plan producer', () => {
   it('keeps the delivered plan unchanged when the Agent fulfils initial naming in the same native conversation', async () => {
     let metadata = createTestMetadata({ flavor: 'codex' });
     let nativeSessionId: string | null = null;
+    const credentials = { token: 'title-fulfilled-token', encryption: null };
+    const rawSettings = { codingPromptBehaviorV1: { v: 1, sessionTitleUpdates: 'initial' } };
+    const snapshot = { source: 'network' as const, scopeKey: resolveAccountSettingsScopeKey(credentials),
+      settings: accountSettingsParse(rawSettings), rawSettings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] };
+    setActiveAccountSettingsSnapshot({ ...snapshot,
+      promptLibraryCatalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] } });
     const resolve = createSessionPromptPlanResolver({
-      opts: { credentials: { token: 'title-fulfilled-token', encryption: null } },
+      opts: { credentials, accountSettingsContext: { ...snapshot, whenRefreshed: null } },
       session: Object.assign(createApiSessionClientFixture(), { sessionId: 'title-fulfilled', getMetadataSnapshot: () => metadata }),
       agentId: 'codex', machineId: 'test-machine', directory: '/tmp/project',
       memoryRecallGuidanceEnabled: false, readNativeSessionId: () => nativeSessionId, daemonBridge,

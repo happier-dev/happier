@@ -1,5 +1,5 @@
 import { isSessionHappierToolsEnabled } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
-import { resolveCodingPromptBehaviorV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
+import { resolveCodingPromptBehaviorV1, usesBackgroundSessionTitleV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 import {
   formatProjectComputeAgentGuidanceV1,
   type ProjectComputeAgentGuidanceInputV1,
@@ -71,7 +71,7 @@ export function resolveCodingToolDeliveryBlocks(args: Readonly<{
       text: buildHappierToolsPromptAppendix({
         sessionId: args.sessionId,
         directory: args.directory,
-        sessionTitleUpdatesMode: behavior.sessionTitleUpdates,
+        sessionTitleUpdatesMode: usesBackgroundSessionTitleV1(behavior, args.createdAsBot) ? 'background' : behavior.sessionTitleUpdates,
         visualSuggestions: behavior.visualSuggestions,
         sessionTitleToolAvailable: args.sessionTitleToolAvailable,
         createdAsBot: args.createdAsBot,

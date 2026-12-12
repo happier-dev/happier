@@ -27,12 +27,14 @@ Call this tool again if the task changes significantly.`);
 
   describe('buildChangeTitleInstructionV1', () => {
     it('includes the preferred tool name when provided', () => {
-      const text = buildChangeTitleInstructionV1({ preferredToolName: 'mcp__happier__change_title' });
+      const text = buildChangeTitleInstructionV1({ preferredToolName: 'mcp__happier__change_title',
+        settings: { codingPromptBehaviorV1: { sessionTitleUpdates: 'initial' } } });
       expect(text).toContain('mcp__happier__change_title');
     });
 
     it('instructs the agent to set a title before answering when tools are allowed', () => {
-      const text = buildChangeTitleInstructionV1({ preferredToolName: 'mcp__happier__change_title' });
+      const text = buildChangeTitleInstructionV1({ preferredToolName: 'mcp__happier__change_title',
+        settings: { codingPromptBehaviorV1: { sessionTitleUpdates: 'initial' } } });
       expect(text.toLowerCase()).toContain('before you respond');
       expect(text.toLowerCase()).toContain('call');
       expect(text.toLowerCase()).toContain('change-title');

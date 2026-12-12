@@ -78,7 +78,6 @@ const SESSION_PAGE = defineSettingsPage({
         agentPersonalization: {
             titleKey: 'settingsSession.rootGroups.agentPersonalization.title',
             settings: {
-                renameSessions: {},
                 suggestCompaction: {},
                 planStepsGuidance: {},
                 visualSuggestions: {},

@@ -5,7 +5,7 @@ import { SessionOwnerCompatibilityViewV1Schema } from '../sessions/metadata/sess
 import { readLeadingCodingPromptPlanV1 } from './promptPlanV1.js';
 import {
   isCodingPromptResponseOptionsEnabled,
-  readCustomSessionTitleInstructionsV1,
+  usesBackgroundSessionTitleV1,
   resolveCodingPromptBehaviorV1,
 } from './codingPromptBehaviorV1.js';
 
@@ -61,7 +61,7 @@ export function buildHappierSessionTitleGuidanceV1(args: HappierSessionTitleGuid
   const behavior = resolveCodingPromptBehaviorV1(args.settings);
   const mode = behavior.sessionTitleUpdates;
   if (!isSessionHappierToolsEnabled(args.sessionMetadata) || args.sessionTitleToolAvailable === false || mode === 'disabled') return '';
-  if (readCustomSessionTitleInstructionsV1(behavior, args.createdAsBot)) return '';
+  if (usesBackgroundSessionTitleV1(behavior, args.createdAsBot)) return '';
   const titled = args.sessionTitled ?? hasSessionTitleInMetadata(args.sessionMetadata);
   if (args.createdAsBot !== true && mode === 'initial' && titled) return '';
   const guidance = args.createdAsBot === true
@@ -218,7 +218,7 @@ const HAPPIER_BASE_SYSTEM_PROMPT_DISPLAY_BLOCKS_V1 = (() => {
     HAPPIER_SESSION_COMPACTION_NUDGE_V1,
     HAPPIER_SESSION_COMPACTION_NUDGE_V1.replace('`session_compact`', '`mcp__happier__session_compact`'),
     buildHappierSessionTitleGuidanceV1({ createdAsBot: true }),
-    buildHappierSessionTitleGuidanceV1(),
+    buildHappierSessionTitleGuidanceV1({ settings: { codingPromptBehaviorV1: { sessionTitleUpdates: 'ongoing' } } }),
     buildHappierSessionTitleGuidanceV1({ settings: { codingPromptBehaviorV1: { sessionTitleUpdates: 'initial' } } }),
     HAPPIER_BASE_SYSTEM_PROMPT_BOT_FIRST_MESSAGE_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_BOT_TITLE_V1,

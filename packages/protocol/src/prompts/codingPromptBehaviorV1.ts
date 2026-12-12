@@ -4,16 +4,16 @@ import { z } from '../zodRuntimePolicy.js';
 export const CodingPromptBehaviorModeV1Schema = lazyZodSchema(() => z.enum(['agent', 'disabled']));
 export type CodingPromptBehaviorModeV1 = z.infer<typeof CodingPromptBehaviorModeV1Schema>;
 
-export const CodingPromptSessionTitleUpdatesModeV1Schema = lazyZodSchema(() => z.enum(['disabled', 'initial', 'ongoing']));
+export const CodingPromptSessionTitleUpdatesModeV1Schema = lazyZodSchema(() => z.enum(['disabled', 'initial', 'ongoing', 'background', 'session_agent']));
 export type CodingPromptSessionTitleUpdatesModeV1 = z.infer<typeof CodingPromptSessionTitleUpdatesModeV1Schema>;
 
 const CodingPromptSessionTitleUpdatesInputV1Schema = lazyZodSchema(() => z.pipe(z
-  .enum(['agent', 'disabled', 'initial', 'ongoing']), z.transform((mode): CodingPromptSessionTitleUpdatesModeV1 => (mode === 'agent' ? 'ongoing' : mode))));
+  .enum(['agent', 'disabled', 'initial', 'ongoing', 'background', 'session_agent']), z.transform((mode): CodingPromptSessionTitleUpdatesModeV1 => (mode === 'agent' ? 'ongoing' : mode))));
 
-export const CodingPromptBehaviorV1Schema = lazyZodSchema(() => z.catch(z
+export const CodingPromptBehaviorV1Schema = lazyZodSchema(() => z.catch(z.pipe(z
   .object({
     v: z._default(z.literal(1), 1),
-    sessionTitleUpdates: z._default(CodingPromptSessionTitleUpdatesInputV1Schema, 'initial'),
+    sessionTitleUpdates: z.optional(CodingPromptSessionTitleUpdatesInputV1Schema),
     /** Background generation is chosen when custom title instructions are present. */
     sessionTitleInstructions: z.optional(z.string()),
     sessionCompactionNudge: z._default(z.boolean(), false),
@@ -22,9 +22,12 @@ export const CodingPromptBehaviorV1Schema = lazyZodSchema(() => z.catch(z
     sessionStatusGuidance: z._default(z.boolean(), true),
     decisionRequests: z._default(z.boolean(), true),
     responseOptions: z._default(CodingPromptBehaviorModeV1Schema, 'agent'),
-  }), {
+  }), z.transform((behavior) => ({
+    ...behavior,
+    sessionTitleUpdates: behavior.sessionTitleUpdates ?? (behavior.sessionTitleInstructions?.trim() ? 'initial' : 'background'),
+  }))), {
     v: 1,
-    sessionTitleUpdates: 'initial',
+    sessionTitleUpdates: 'background',
     sessionCompactionNudge: false,
     planStepsGuidance: true,
     visualSuggestions: true,
@@ -117,8 +120,13 @@ export function readCustomSessionTitleInstructionsV1(
   behavior: CodingPromptBehaviorV1,
   createdAsBot?: boolean,
 ): string | null {
-  return behavior.sessionTitleUpdates === 'disabled' || createdAsBot === true
+  return behavior.sessionTitleUpdates === 'disabled' || behavior.sessionTitleUpdates === 'session_agent' || createdAsBot === true
     ? null : behavior.sessionTitleInstructions?.trim() || null;
+}
+
+export function usesBackgroundSessionTitleV1(behavior: CodingPromptBehaviorV1, createdAsBot?: boolean): boolean {
+  return createdAsBot !== true
+    && (behavior.sessionTitleUpdates === 'background' || readCustomSessionTitleInstructionsV1(behavior) !== null);
 }
 
 export function isCodingPromptResponseOptionsEnabled(settingsLike: unknown): boolean {

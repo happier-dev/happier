@@ -1,14 +1,44 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { resolveCodingPromptBehaviorV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
+import { generateBackgroundSessionTitle } from '@/agent/executionRuns/tasks/sessionTitle';
 import { setSessionTitle } from './setSessionTitle';
 
-const { updateSessionMetadataForTargetMock } = vi.hoisted(() => ({
+const { updateSessionMetadataForTargetMock, runTitleModel } = vi.hoisted(() => ({
   updateSessionMetadataForTargetMock: vi.fn(),
+  runTitleModel: vi.fn(),
 }));
 
 vi.mock('./updateSessionMetadataForTarget', () => ({
   updateSessionMetadataForTarget: (...args: unknown[]) => updateSessionMetadataForTargetMock(...args),
 }));
+
+// Remote execution and metadata transport boundaries. The title policy and write are real.
+vi.mock('@/agent/runtime/bridges/executionRun/runtime/textPrompt', () => ({
+  runEphemeralExecutionRunTextPrompt: runTitleModel,
+}));
+
+it('writes the background title from the first prompt with default settings', async () => {
+  runTitleModel.mockResolvedValueOnce('Fix the build');
+  let metadata: Record<string, unknown> = {};
+  updateSessionMetadataForTargetMock.mockImplementationOnce(async ({ updater }: {
+    updater: (metadata: Record<string, unknown>) => Record<string, unknown>;
+  }) => ({ ok: true, sessionId: 's1', version: 3, metadata: metadata = updater(metadata) }));
+
+  const input = {
+    credentials: { token: 'token' } as never,
+    behavior: resolveCodingPromptBehaviorV1({}),
+    requester: {}, metadata: null, sessionId: 's1', sessionAgentTargetKey: 'agent:codex',
+    userText: 'Fix the build on Linux', signal: new AbortController().signal, isCurrent: () => true,
+  };
+  await generateBackgroundSessionTitle(input);
+  expect(runTitleModel).toHaveBeenCalledWith(expect.objectContaining({
+    intentInput: { taskId: 'session_title', input: {
+      userText: input.userText, currentTitle: null, sessionAgentTargetKey: input.sessionAgentTargetKey,
+    } },
+  }));
+  expect(metadata.summary).toMatchObject({ text: 'Fix the build', source: 'background_task' });
+});
 
 describe('setSessionTitle', () => {
   it('preserves a manual rename made while the background request was running', async () => {

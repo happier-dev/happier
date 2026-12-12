@@ -126,6 +126,7 @@ export function resolveSessionNativeToolDescriptors(params: Readonly<{
   profileId?: string | null;
   codingPromptBehavior?: CodingPromptBehaviorV1 | null;
   sessionId: string;
+  createdAsBot?: boolean;
   happierToolsEnabled?: boolean;
   sessionMachineId?: string | null;
   sessionRootPath?: string | null;
@@ -139,8 +140,12 @@ export function resolveSessionNativeToolDescriptors(params: Readonly<{
   pluginToolCatalog?: readonly ProjectedPluginToolCatalogEntry[];
 }>): readonly AgentSessionNativeToolDescriptor[] {
   const accountActionsSettings = resolveActionsSettingsWithEnvironmentOverride(params.accountSettings);
+  const behavior = params.codingPromptBehavior === undefined ? resolveEffectiveCodingPromptBehaviorV1({
+    settings: params.accountSettings,
+    profileId: params.profileId ?? null,
+  }) : params.codingPromptBehavior;
   const actionsSettings = createSessionActionSettingsView({ getActionsSettings: () => accountActionsSettings },
-    () => null, params.surface).getActionsSettings();
+    () => ({ createdAsBot: params.createdAsBot }), params.surface, () => behavior).getActionsSettings();
   const resolvedSurface = params.surface ?? 'agent';
   const suppressSessionTasks = resolvedSurface === 'agent' && agentHasNativeTaskWorkStateSource(params.agentId);
   const isActionEnabled = (actionId: ActionId) => (
@@ -155,7 +160,7 @@ export function resolveSessionNativeToolDescriptors(params: Readonly<{
     toolName: 'change_title',
     accountSettings: params.accountSettings,
     profileId: params.profileId,
-    codingPromptBehavior: params.codingPromptBehavior,
+    codingPromptBehavior: behavior,
     actionsSettings,
     surface: params.surface,
   });

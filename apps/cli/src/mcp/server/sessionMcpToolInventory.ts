@@ -197,7 +197,7 @@ export function createSessionMcpToolInventory(params: Readonly<{
         return daemonCatalog.read(signal);
     };
     const sessionActionSettings = createSessionActionSettingsView(params.actionSettingsProvider,
-        () => params.client.getMetadataSnapshot?.(), surface);
+        () => params.client.getMetadataSnapshot?.(), surface, params.client.readCodingPromptBehavior);
     const readInputs = (pluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[]) => {
         const location = params.client.getCurrentSessionLocation?.();
         const metadata = params.client.getMetadataSnapshot?.();

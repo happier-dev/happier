@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { resolveCodingPromptBehaviorV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { LlmTaskRunnerChoiceV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
 
@@ -12,6 +13,7 @@ import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHead
 import { SettingAnchor, SettingRow, SettingSection, useRequestedSettingAnchor } from '@/components/settings/shell/SettingRow';
 import { SettingTextInput } from '@/components/settings/shell/SettingTextInput';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -25,6 +27,7 @@ import { t } from '@/text';
 import { BACKGROUND_RUNNER_SETTINGS, BACKGROUND_TASKS_SETTINGS } from './backgroundTasksSettings';
 import { LlmTaskRunnerPicker } from './LlmTaskRunnerPicker';
 import { backgroundRunnerSummary } from './backgroundRunnerSummary';
+import { getSessionTitleGeneratorChoices, readSessionTitleGeneratorChoice } from './sessionTitleGeneratorChoices';
 
 const refs = BACKGROUND_TASKS_SETTINGS.settings;
 
@@ -62,7 +65,13 @@ export function BackgroundTasksSettingsView() {
     const titleRunner = useSetting('sessionTitleRunnerV1');
     const commitRunner = useSetting('scmCommitMessageGeneratorRunnerV1');
     const voiceRunner = useSetting('voiceCleanupRunnerV1');
-    const instructions = useSetting('codingPromptBehaviorV1')?.sessionTitleInstructions;
+    const codingPromptBehaviorV1 = useSetting('codingPromptBehaviorV1');
+    const behavior = resolveCodingPromptBehaviorV1({ codingPromptBehaviorV1 });
+    const instructions = behavior.sessionTitleInstructions;
+    const titleGenerator = readSessionTitleGeneratorChoice(behavior);
+    const backgroundTitleNote = titleGenerator === 'background' ? undefined : t('settingsBackgroundTasks.titleBackgroundOnly');
+    const [titleMenuOpen, setTitleMenuOpen] = React.useState(false);
+    const titleChoices = getSessionTitleGeneratorChoices();
     const { setSetting } = useSettingActionFeedback();
     const requested = useRequestedSettingAnchor();
     const revealedRunner = requested === refs.memoryModel.anchor || requested === refs.memoryPermissions.anchor
@@ -91,6 +100,7 @@ export function BackgroundTasksSettingsView() {
         return <React.Fragment key={setting.anchor}>
             <SettingRow setting={setting} testID={`background-tasks-${setting.anchor}`}
                 onPress={() => setExpansion({ request: requested, anchor: open ? null : setting.anchor })}
+                subtitle={setting === refs.sessionTitleRunner ? backgroundTitleNote : undefined}
                 detail={isMemory ? t('settingsBackgroundTasks.perMachine') : backgroundRunnerSummary(summaryChoice, unset)} />
             {open && (isMemory ? <MemoryRunnerEditor /> : <>
                 <LlmTaskRunnerPicker task={task} value={choice} unsetMeansAuto={isDefault}
@@ -115,10 +125,29 @@ export function BackgroundTasksSettingsView() {
                 {rows.slice(0, 1).map(renderRunner)}
             </ItemGroup>
             <ItemGroup title={t('settingsBackgroundTasks.tasksTitle')} description={t('settingsBackgroundTasks.tasksDescription')}>
+                <SettingAnchor setting={refs.sessionTitleGenerator}>
+                    <DropdownMenu
+                        open={titleMenuOpen} onOpenChange={setTitleMenuOpen}
+                        variant="selectable" search={false} showCategoryTitles={false}
+                        matchTriggerWidth connectToTrigger rowKind="item"
+                        selectedId={titleGenerator} items={titleChoices}
+                        itemTrigger={{
+                            title: t(refs.sessionTitleGenerator.titleKey),
+                            itemProps: { testID: 'background-tasks-session-title-generator', accessoryLayout: 'adaptive' },
+                        }}
+                        onSelect={id => {
+                            if (id !== titleGenerator && titleChoices.some(choice => choice.id === id)) {
+                                void setSetting(refs.sessionTitleGenerator, id);
+                            }
+                            setTitleMenuOpen(false);
+                        }}
+                    />
+                </SettingAnchor>
                 {rows.slice(1).map(renderRunner)}
             </ItemGroup>
             <ItemGroup title={t('settingsBackgroundTasks.instructionsTitle')} description={t('settingsBackgroundTasks.instructionsDescription')}>
-                <SettingRow setting={refs.sessionTitleInstructions} accessoryLayout="stacked" showChevron={false}
+                <SettingRow setting={refs.sessionTitleInstructions} subtitle={backgroundTitleNote}
+                    accessoryLayout="stacked" showChevron={false}
                     rightElement={<SettingTextInput accessibilityLabel={t(refs.sessionTitleInstructions.titleKey)} value={instructions ?? ''}
                         multiline autoCapitalize="sentences" onCommit={next => setSetting(refs.sessionTitleInstructions, next)} />} />
             </ItemGroup>

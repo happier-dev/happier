@@ -171,6 +171,8 @@ import { createWorkspaceWritesPolicyPreparation } from '@/session/roles/workspac
 import { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
 import { createRoleSourceReader } from '@/session/roles/roleSources';
 import { createSessionPromptPlanResolver, type SessionPromptPlanResolver } from '@/agent/prompting/coding/sessionPromptPlan';
+import { usesBackgroundSessionTitleV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
+import { generateBackgroundSessionTitle, isSessionTitleInputForAccount } from '@/agent/executionRuns/tasks/sessionTitle';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { registerHappierSessionAgentToolRpc } from '@/mcp/sessionAgentToolRpc';
@@ -1357,6 +1359,7 @@ async function runHostedSessionRuntime(
     | Readonly<{ attachedToExistingSession: boolean }>
     | null = null;
   let sessionIsNew: boolean | undefined;
+  let firstBackgroundTitleInputAccepted = false;
   let initialSessionId: string | undefined;
   let pendingAttachedProviderBindingMetadataUpdate = false;
 
@@ -1466,7 +1469,10 @@ async function runHostedSessionRuntime(
     }
     session = newSession;
     workerUpdatePublication?.bind(newSession);
-    if (roleContext) applyRunnerMcpSessionContext(newSession, { getSessionRoleContext: roleContext });
+    if (roleContext || previousMcp?.readCodingPromptBehavior) applyRunnerMcpSessionContext(newSession, {
+      ...(roleContext ? { getSessionRoleContext: roleContext } : {}),
+      ...(previousMcp?.readCodingPromptBehavior ? { readCodingPromptBehavior: previousMcp.readCodingPromptBehavior } : {}),
+    });
     if (previousSession !== newSession && previousMcp?.publishHappierSessionTasks) {
       applyRunnerMcpSessionContext(newSession, { publishHappierSessionTasks: makeSessionTaskPublisher(newSession) });
     }
@@ -2987,6 +2993,7 @@ async function runHostedSessionRuntime(
     const runnerMcpSession = applyRunnerMcpSessionContext(currentLifecycleSession, {
       ...(agentToolsDelivery !== 'unsupported' ? { publishHappierSessionTasks: makeSessionTaskPublisher(session) } : {}),
       getSessionRoleContext: () => sessionRoleContext,
+      readCodingPromptBehavior: () => resolveFreshSessionSystemPrompt?.readCodingPromptBehavior?.() ?? null,
       getCurrentSessionSkillItems: () => runnerSkills && !runnerSkills.unavailable
         ? runnerSkills.plan.items.filter(item => item.state === 'delivered')
           .map(({ skillId, name, digest }) => ({ skillId, name, digest }))
@@ -4478,6 +4485,34 @@ async function runHostedSessionRuntime(
         : null,
       runtimeState,
       registerProviderAcceptedEffect,
+      prepareAcceptedTitleInput: (input) => {
+        const credentials = sessionOpenContext.credentials;
+        const behavior = resolveFreshSessionSystemPrompt?.readCodingPromptBehavior?.();
+        if (!credentials || !behavior || !isSessionOpenAccountCurrent()) return;
+        const target = session;
+        if (!usesBackgroundSessionTitleV1(behavior, target.getMetadataSnapshot()?.createdAsBot === true)) return;
+        const firstPromptOnly = behavior.sessionTitleUpdates === 'background';
+        if (firstPromptOnly && (!sessionIsNew || target.sessionId !== initialSessionId || firstBackgroundTitleInputAccepted)) return;
+        const accountId = readAccountIdFromToken(credentials.token);
+        if (!accountId || !isSessionTitleInputForAccount(input, accountId, target.getServerIdentityId())) return;
+        const signal = startupRegistrationLifetime.signal;
+        const isCurrent = () => !signal.aborted && session === target && isSessionOpenAccountCurrent();
+        return () => {
+          if (!isCurrent() || (firstPromptOnly && firstBackgroundTitleInputAccepted)) return;
+          if (firstPromptOnly) firstBackgroundTitleInputAccepted = true;
+          void runWithServerHttpBaseUrl(sessionOpenContext.home.serverUrl, async () => {
+            await generateBackgroundSessionTitle({ credentials, behavior, metadata: target.getMetadataSnapshot(),
+              sessionId: target.sessionId, sessionAgentTargetKey: modelTargetKey, userText: input.text, signal, isCurrent,
+              requester: { machineId,
+                ...(sessionOpenContext.home.serverId ? { home: { serverId: sessionOpenContext.home.serverId,
+                  serverApiUrl: sessionOpenContext.home.serverUrl } } : {}),
+                savedSecretOperationContext: readSessionOpenAccountOperation(),
+                actionRequestAttributionV1: input.actionRequestAttributionV1 } });
+          }).catch(() => {
+            if (isCurrent()) logger.debug(`${config.uiLogPrefix} Background Session title generation did not complete`);
+          });
+        };
+      },
       resolveSessionRolePromptContext,
       resolveFreshSessionSystemPrompt,
       prepareSessionRolePromptPolicy,

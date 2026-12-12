@@ -8,10 +8,8 @@ import { SessionListLayoutPreview } from '@/components/settings/session/SessionL
 import React from 'react';
 import { Platform } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import {
-    CodingPromptBehaviorV1Schema,
-    type CodingPromptSessionTitleUpdatesModeV1,
-} from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
+
+import { CodingPromptBehaviorV1Schema } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -41,7 +39,6 @@ export const WorkspaceRouteBody = React.memo(function SessionSettingsScreen() {
     const preferredLanguage = usePreferredLanguage();
     const router = useRouter();
     const popoverBoundaryRef = React.useRef<any>(null);
-    const [codingPromptBehavior] = useSettingMutable('codingPromptBehaviorV1');
     const { setSetting } = useSettingActionFeedback();
     const [rememberLastProjectSessionSelections, setRememberLastProjectSessionSelections] = useSettingMutable('rememberLastProjectSessionSelections');
     const [rememberLastEngineSelections, setRememberLastEngineSelections] = useSettingMutable('rememberLastEngineSelectionsV1');
@@ -71,37 +68,10 @@ export const WorkspaceRouteBody = React.memo(function SessionSettingsScreen() {
     const [openSessionHeaderIdentityDisplayMenu, setOpenSessionHeaderIdentityDisplayMenu] = React.useState(false);
     const [openSessionListActiveColorModeMenu, setOpenSessionListActiveColorModeMenu] = React.useState(false);
     const [openSessionListBackgroundWorkAttentionModeMenu, setOpenSessionListBackgroundWorkAttentionModeMenu] = React.useState(false);
-    const [openTitleUpdatesModeMenu, setOpenTitleUpdatesModeMenu] = React.useState(false);
     const rememberProjectSelectionsEnabled = rememberLastProjectSessionSelections !== false;
     const rememberEngineSelectionsEnabled = rememberLastEngineSelections !== false;
+    const [codingPromptBehavior] = useSettingMutable('codingPromptBehaviorV1');
     const normalizedCodingPromptBehavior = React.useMemo(() => CodingPromptBehaviorV1Schema.parse(codingPromptBehavior), [codingPromptBehavior]);
-    const titleUpdatesModeItems = React.useMemo(() => [
-        {
-            id: 'disabled',
-            title: t('settingsSession.promptPersonalization.askAgentToRenameSessionsNeverTitle'),
-            subtitle: t('settingsSession.promptPersonalization.askAgentToRenameSessionsNeverSubtitle'),
-        },
-        {
-            id: 'initial',
-            title: t('settingsSession.promptPersonalization.askAgentToRenameSessionsInitialTitle'),
-            subtitle: t('settingsSession.promptPersonalization.askAgentToRenameSessionsInitialSubtitle'),
-        },
-        {
-            id: 'ongoing',
-            title: t('settingsSession.promptPersonalization.askAgentToRenameSessionsOngoingTitle'),
-            subtitle: t('settingsSession.promptPersonalization.askAgentToRenameSessionsOngoingSubtitle'),
-        },
-    ], [preferredLanguage]);
-    const setSessionTitleUpdatesMode = React.useCallback(
-        (mode: CodingPromptSessionTitleUpdatesModeV1) => {
-            void setSetting(SESSION_SETTINGS.settings.renameSessions, mode);
-        },
-        [setSetting],
-    );
-    const handleSessionTitleUpdatesModeSelect = React.useCallback((itemId: string) => {
-        if (itemId !== 'disabled' && itemId !== 'initial' && itemId !== 'ongoing') return;
-        setSessionTitleUpdatesMode(itemId);
-    }, [setSessionTitleUpdatesMode]);
     const setCodingPromptResponseOptionsEnabled = React.useCallback(
         (enabled: boolean) => {
             void setSetting(SESSION_SETTINGS.settings.suggestReplyOptions, enabled);
@@ -538,34 +508,6 @@ export const WorkspaceRouteBody = React.memo(function SessionSettingsScreen() {
                 title={t('settingsSession.rootGroups.agentPersonalization.title')}
                 description={t('settingsSession.rootGroups.agentPersonalization.footer')}
             >
-                <SettingAnchor setting={SESSION_SETTINGS.settings.renameSessions}>
-                    <DropdownMenu
-                        open={openTitleUpdatesModeMenu}
-                        onOpenChange={setOpenTitleUpdatesModeMenu}
-                        variant="selectable"
-                        search={false}
-                        selectedId={normalizedCodingPromptBehavior.sessionTitleUpdates}
-                        showCategoryTitles={false}
-                        matchTriggerWidth={true}
-                        connectToTrigger={true}
-                        rowKind="item"
-                        popoverBoundaryRef={popoverBoundaryRef}
-                        itemTrigger={{
-                            title: t(SESSION_SETTINGS.settings.renameSessions.titleKey),
-                            subtitle: t(
-                                normalizedCodingPromptBehavior.sessionTitleUpdates === 'disabled'
-                                    ? 'settingsSession.promptPersonalization.askAgentToRenameSessionsDisabledSubtitle'
-                                    : normalizedCodingPromptBehavior.sessionTitleUpdates === 'initial'
-                                        ? 'settingsSession.promptPersonalization.askAgentToRenameSessionsInitialSelectedSubtitle'
-                                        : 'settingsSession.promptPersonalization.askAgentToRenameSessionsOngoingSelectedSubtitle',
-                            ),
-                            showSelectedSubtitle: false,
-                            itemProps: { testID: 'settings-session-title-updates-mode-trigger' },
-                        }}
-                        items={titleUpdatesModeItems}
-                        onSelect={handleSessionTitleUpdatesModeSelect}
-                    />
-                </SettingAnchor>
                 <SettingAnchor setting={SESSION_SETTINGS.settings.suggestCompaction}>
                     <Item
                         testID="settings-session-compaction-nudge"

@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 
+import { resolveCodingPromptBehaviorV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
+import { isActionAvailableOnToolSurface } from '@/agent/tools/happierTools/actionToolCatalog';
+import { listBuiltInHappierTools } from '@/agent/tools/happierTools/listBuiltInHappierTools';
 import { createMcpActionEnablement } from '@/mcp/server/createMcpActionEnablement';
 import { createSessionActionSettingsView } from './actionsSettingsProvider';
 
@@ -51,4 +54,23 @@ describe('Session advertisement under an approval profile', () => {
     expect(view.getActionsSettings()).toBe(first);
     expect(first).not.toBe(account);
   });
+
+  it('hides the direct title tool in background mode while keeping the title Action available', () => {
+    let createdAsBot = false;
+    let behavior = resolveCodingPromptBehaviorV1({});
+    const view = createSessionActionSettingsView(provider, () => ({ createdAsBot }), 'agent', () => behavior);
+    const toolNames = () => listBuiltInHappierTools({ surface: 'agent', actionsSettings: view.getActionsSettings() })
+      .map(tool => tool.name);
+
+    expect(toolNames()).not.toContain('change_title');
+    expect(toolNames()).toEqual(expect.arrayContaining(['action_spec_search', 'action_execute']));
+    expect(isActionAvailableOnToolSurface({ actionId: 'session.title.set', surface: 'agent',
+      actionsSettings: view.getActionsSettings() })).toBe(true);
+    createdAsBot = true;
+    expect(toolNames()).toContain('change_title');
+    createdAsBot = false;
+    behavior = resolveCodingPromptBehaviorV1({ codingPromptBehaviorV1: { sessionTitleUpdates: 'initial' } });
+    expect(toolNames()).toContain('change_title');
+  });
+
 });

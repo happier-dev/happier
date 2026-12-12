@@ -53,11 +53,24 @@ describe('resolveEffectiveCodingPromptBehaviorV1', () => {
     {},
     { codingPromptBehaviorV1: {} },
     { codingPromptBehaviorV1: { sessionTitleUpdates: 'invalid' } },
-  ])('defaults absent or invalid Account title preferences to session start for %j', (settings) => {
+  ])('defaults absent or invalid Account title preferences to background generation for %j', (settings) => {
     expect(resolveEffectiveCodingPromptBehaviorV1({ settings, profileId: null }))
-      .toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'agent', sessionCompactionNudge: false, planStepsGuidance: true, visualSuggestions: true,
+      .toEqual({ v: 1, sessionTitleUpdates: 'background', responseOptions: 'agent', sessionCompactionNudge: false, planStepsGuidance: true, visualSuggestions: true,
       sessionStatusGuidance: true, decisionRequests: true });
-    expect(DEFAULT_CODING_PROMPT_BEHAVIOR_V1.sessionTitleUpdates).toBe('initial');
+    expect(DEFAULT_CODING_PROMPT_BEHAVIOR_V1.sessionTitleUpdates).toBe('background');
+  });
+
+  it('preserves stored custom title behavior and explicit predecessor modes', () => {
+    const sessionTitleInstructions = 'Use plain language';
+    const settings = { codingPromptBehaviorV1: { sessionTitleInstructions } };
+    expect(resolveEffectiveCodingPromptBehaviorV1({ settings })).toMatchObject({
+      sessionTitleUpdates: 'initial', sessionTitleInstructions,
+    });
+    for (const [storedMode, resolvedMode] of [['ongoing', 'ongoing'], ['agent', 'ongoing'], ['disabled', 'disabled']] as const) {
+      expect(resolveEffectiveCodingPromptBehaviorV1({
+        settings: { codingPromptBehaviorV1: { sessionTitleUpdates: storedMode, sessionTitleInstructions } },
+      })).toMatchObject({ sessionTitleUpdates: resolvedMode, sessionTitleInstructions });
+    }
   });
 
   it('applies a sparse profile override on top of the Account default', () => {

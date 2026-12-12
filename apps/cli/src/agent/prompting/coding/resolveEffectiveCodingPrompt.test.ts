@@ -40,7 +40,7 @@ describe('compaction prompt delivery', () => {
       const result = await resolveEffectiveCodingPromptPlan({ ...base, toolDelivery });
       expect(result.text).toContain(`call \`${name}\`.`);
       expect(result.text.match(/In long sessions,/g)).toHaveLength(1);
-      expect(result.text).toContain('change_title');
+      expect(result.text).not.toContain('change_title');
     }
     for (const toolDelivery of ['shell_bridge', 'unsupported'] as const) {
       expect((await resolveEffectiveCodingPromptPlan({ ...base, toolDelivery,
@@ -703,7 +703,7 @@ describe('resolveEffectiveCodingPromptText', () => {
     expect(out).not.toContain('# Session title');
   });
 
-  it.each([undefined, 'initial'] as const)('uses start-only shell-bridge title guidance for %s title updates', async (sessionTitleUpdates) => {
+  it('uses start-only shell-bridge title guidance for explicit initial mode', async () => {
     const credentials = createCredentials();
 
     const out = await resolveEffectiveCodingPromptText({
@@ -711,7 +711,7 @@ describe('resolveEffectiveCodingPromptText', () => {
       settings: {
         codingPromptBehaviorV1: {
           v: 1,
-          sessionTitleUpdates,
+          sessionTitleUpdates: 'initial',
           responseOptions: 'disabled',
         },
       },

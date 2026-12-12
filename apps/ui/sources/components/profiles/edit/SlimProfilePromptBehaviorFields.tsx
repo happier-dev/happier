@@ -2,21 +2,15 @@ import * as React from 'react';
 import {
     resolveCodingPromptBehaviorV1,
     type CodingPromptBehaviorOverridesV1,
-    type CodingPromptSessionTitleUpdatesModeV1,
 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 
+import { getSessionTitleGeneratorChoices, readSessionTitleGeneratorChoice } from '@/components/settings/llmTasks/sessionTitleGeneratorChoices';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useSetting } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
 const INHERIT = '__account__';
-
-function titleModeLabel(mode: CodingPromptSessionTitleUpdatesModeV1): string {
-    if (mode === 'disabled') return t('settingsSession.promptPersonalization.askAgentToRenameSessionsNeverTitle');
-    if (mode === 'initial') return t('settingsSession.promptPersonalization.askAgentToRenameSessionsInitialTitle');
-    return t('settingsSession.promptPersonalization.askAgentToRenameSessionsOngoingTitle');
-}
 
 export function SlimProfilePromptBehaviorFields(props: Readonly<{
     value: CodingPromptBehaviorOverridesV1 | undefined;
@@ -34,6 +28,14 @@ export function SlimProfilePromptBehaviorFields(props: Readonly<{
     }, [props]);
 
     const titleOverride = props.value?.sessionTitleUpdates;
+    const titleChoices = getSessionTitleGeneratorChoices();
+    const accountTitleChoice = readSessionTitleGeneratorChoice(accountBehavior);
+    const accountTitleLabel = titleChoices.find(choice => choice.id === accountTitleChoice)?.title ?? '';
+    const legacyTitleLabel = titleOverride === 'initial'
+        ? t('settingsSession.promptPersonalization.askAgentToRenameSessionsInitialTitle')
+        : titleOverride === 'ongoing'
+            ? t('settingsSession.promptPersonalization.askAgentToRenameSessionsOngoingTitle')
+            : null;
     const responseOverride = props.value?.responseOptions;
 
     return <ItemGroup
@@ -49,43 +51,27 @@ export function SlimProfilePromptBehaviorFields(props: Readonly<{
             matchTriggerWidth
             connectToTrigger
             rowKind="item"
-            selectedId={titleOverride ?? INHERIT}
+            selectedId={legacyTitleLabel ? null : titleOverride ?? INHERIT}
             itemTrigger={{
-                title: t('settingsSession.promptPersonalization.askAgentToRenameSessionsTitle'),
-                subtitle: titleOverride
-                    ? titleModeLabel(titleOverride)
-                    : t('profiles.defaultPermissions.accountDefaultSubtitle', {
-                        label: titleModeLabel(accountBehavior.sessionTitleUpdates),
-                    }),
+                title: t('settingsBackgroundTasks.sessionTitleGenerator'),
+                subtitle: titleOverride === undefined
+                    ? t('profiles.defaultPermissions.accountDefaultSubtitle', { label: accountTitleLabel })
+                    : undefined,
                 showSelectedSubtitle: false,
-                itemProps: { testID: 'profile-prompt-title-updates-trigger' },
+                detailFormatter: (selected) => legacyTitleLabel ?? selected?.title ?? null,
+                itemProps: { testID: 'profile-prompt-title-updates-trigger', accessoryLayout: 'adaptive' },
             }}
             items={[
                 {
                     id: INHERIT,
                     title: t('profiles.defaultPermissions.useAccountDefault'),
-                    subtitle: t('profiles.defaultPermissions.currently', {
-                        label: titleModeLabel(accountBehavior.sessionTitleUpdates),
-                    }),
+                    subtitle: t('profiles.defaultPermissions.currently', { label: accountTitleLabel }),
                 },
-                {
-                    id: 'disabled',
-                    title: titleModeLabel('disabled'),
-                    subtitle: t('settingsSession.promptPersonalization.askAgentToRenameSessionsNeverSubtitle'),
-                },
-                {
-                    id: 'initial',
-                    title: titleModeLabel('initial'),
-                    subtitle: t('settingsSession.promptPersonalization.askAgentToRenameSessionsInitialSubtitle'),
-                },
-                {
-                    id: 'ongoing',
-                    title: titleModeLabel('ongoing'),
-                    subtitle: t('settingsSession.promptPersonalization.askAgentToRenameSessionsOngoingSubtitle'),
-                },
+                ...titleChoices.map(choice => ({ ...choice, testID: `profile-prompt-title-generator:${choice.id}` })),
             ]}
             onSelect={(id) => {
-                update({ sessionTitleUpdates: id === INHERIT ? undefined : id as CodingPromptSessionTitleUpdatesModeV1 });
+                const choice = titleChoices.find(option => option.id === id);
+                if (id === INHERIT || choice) update({ sessionTitleUpdates: choice?.id });
                 setOpenMenu(null);
             }}
         />

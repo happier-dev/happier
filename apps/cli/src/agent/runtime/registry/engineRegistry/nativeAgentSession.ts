@@ -982,6 +982,7 @@ export function createNativeAgentSessionHostServices(params: Readonly<{
                     codingPromptBehavior: params.promptPlan ? params.promptPlan.readCodingPromptBehavior?.() ?? null
                         : params.readCodingPromptBehavior?.(),
                     sessionId: params.sessionId,
+                    createdAsBot: params.session.getMetadataSnapshot?.()?.createdAsBot === true,
                     sessionMachineId: params.sessionMachineId ?? null,
                     sessionRootPath: params.directory,
                     sessionWorkspace: resolveSessionDefaultWorkspaceAddress({

@@ -10,7 +10,6 @@ import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storageStore';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import {
     installSessionSettingsEntryModuleMocks,
     resetSessionSettingsEntryState,
@@ -70,16 +69,10 @@ describe('Session settings (prompt personalization)', () => {
                 planStepsGuidance: true, visualSuggestions: true, sessionStatusGuidance: true, decisionRequests: true,
             }));
         });
-        const title = screen.findAllByType(DropdownMenu).find(node => node.props.itemTrigger?.testID === 'settings-session-title-updates-mode-trigger'
-            || node.props.itemTrigger?.itemProps?.testID === 'settings-session-title-updates-mode-trigger');
-        await act(async () => { await title!.props.onSelect('initial'); });
-        await vi.waitFor(() => expect(storage.getState().settings.codingPromptBehaviorV1).toMatchObject({
-            sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: true,
-        }));
         await act(async () => {
             compaction()!.props.onPress();
             await vi.waitFor(() => expect(storage.getState().settings.codingPromptBehaviorV1).toMatchObject({
-                sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: false,
+                sessionTitleUpdates: 'ongoing', responseOptions: 'disabled', sessionCompactionNudge: false,
             }));
         });
     });
@@ -128,27 +121,8 @@ describe('Session settings (prompt personalization)', () => {
 
         const groupTitles = screen.findAllByType(ItemGroup).map((group) => group.props.title);
         expect(groupTitles).toContain('settingsSession.rootGroups.agentPersonalization.title');
-        expect(screen.findRowByTitle('settingsSession.promptPersonalization.askAgentToRenameSessionsTitle')).toBeTruthy();
+        expect(screen.findRowByTitle('settingsSession.promptPersonalization.askAgentToRenameSessionsTitle')).toBeNull();
         expect(screen.findRowByTitle('settingsSession.promptPersonalization.askAgentToSuggestReplyOptionsTitle')).toBeTruthy();
-
-        const dropdowns = screen.findAllByType(DropdownMenu);
-        const titleDropdown = dropdowns.find((node: any) =>
-            node.props?.itemTrigger?.title === 'settingsSession.promptPersonalization.askAgentToRenameSessionsTitle');
-        expect(titleDropdown).toBeTruthy();
-        expect(titleDropdown?.props?.selectedId).toBe('ongoing');
-        expect(titleDropdown?.props?.items?.map((item: any) => item.id)).toEqual(['disabled', 'initial', 'ongoing']);
-
-        await act(async () => { await titleDropdown!.props.onSelect('initial'); });
-        await vi.waitFor(() => expect(storage.getState().settings.codingPromptBehaviorV1).toEqual({
-            v: 1,
-            sessionTitleUpdates: 'initial',
-            sessionCompactionNudge: false,
-            planStepsGuidance: true,
-            visualSuggestions: true,
-            sessionStatusGuidance: true,
-            decisionRequests: true,
-            responseOptions: 'agent',
-        }));
     });
 
     it('selects the custom resume prompt mode while preserving the saved custom text', async () => {

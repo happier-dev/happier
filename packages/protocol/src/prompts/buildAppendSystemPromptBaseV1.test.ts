@@ -128,12 +128,12 @@ describe('buildAppendSystemPromptBaseV1', () => {
     expect(out).toContain('# Attachments');
   });
 
-  it.each([undefined, 'initial'] as const)('uses start-only session title instructions for %s title updates', (sessionTitleUpdates) => {
+  it('uses start-only session title instructions for the persisted initial mode', () => {
     const out = buildAppendSystemPromptBaseV1({
       settings: {
         codingPromptBehaviorV1: {
           v: 1,
-          sessionTitleUpdates,
+          sessionTitleUpdates: 'initial',
           responseOptions: 'disabled',
         },
       },

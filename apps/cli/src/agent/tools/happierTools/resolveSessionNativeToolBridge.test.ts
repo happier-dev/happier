@@ -192,12 +192,12 @@ describe('resolveSessionNativeToolDescriptors', () => {
       memoryRecallGuidanceEnabled: false,
     });
     expect(base.map((tool) => tool.name)).toEqual(expect.arrayContaining([
-      'change_title',
       'action_spec_search',
       'action_spec_get',
       'action_execute',
     ]));
     expect(base.map((tool) => tool.name)).not.toContain('memory_search');
+    expect(base.map((tool) => tool.name)).not.toContain('change_title');
 
     const withMemory = resolveSessionNativeToolDescriptors({
       accountSettings: {},
@@ -276,7 +276,7 @@ describe('resolveSessionNativeToolDescriptors', () => {
       resolve({ isServerFeatureEnabled: () => { throw new Error('malformed feature snapshot'); } }),
     ]) {
       expect(names).not.toEqual(expect.arrayContaining(boardTools));
-      expect(names).toEqual(expect.arrayContaining(['change_title', 'session_presentation_apply']));
+      expect(names).toContain('session_presentation_apply');
     }
 
     expect(resolve({ isServerFeatureEnabled: (featureId) => featureId === 'sessions.board' }))

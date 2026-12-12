@@ -226,6 +226,41 @@ async function enabledClearControl(screen: SearchSettingsScreen) {
 }
 
 describe('SearchSettingsView', () => {
+    it('explains when Account title runner and instructions apply', async () => {
+        const { resolveCodingPromptBehaviorV1 } = await import('@happier-dev/protocol/prompts/codingPromptBehaviorV1');
+        const { BackgroundTasksSettingsView } = await import('../llmTasks/BackgroundTasksSettingsView');
+        const { SettingRow } = await import('@/components/settings/shell/SettingRow');
+        const screen = await renderScreen(<BackgroundTasksSettingsView />);
+        const row = (anchor: string) => screen.findAllByType(SettingRow).find(item => item.props.setting.anchor === anchor);
+        const titleRows = ['backgroundTasks.sessionTitleRunner', 'backgroundTasks.sessionTitleInstructions'];
+        for (const mode of ['session_agent', 'disabled', 'background'] as const) {
+            await act(async () => storage.setState(state => ({
+                settings: { ...state.settings, codingPromptBehaviorV1: resolveCodingPromptBehaviorV1({
+                    codingPromptBehaviorV1: { sessionTitleUpdates: mode },
+                }) },
+            })));
+            for (const anchor of titleRows) {
+                expect(row(anchor)?.props.subtitle).toBe(mode === 'background'
+                    ? undefined : 'settingsBackgroundTasks.titleBackgroundOnly');
+            }
+        }
+        expect(screen.findHostByTestId('background-tasks-session-title-generator')).not.toBeNull();
+    });
+
+    it('offers the Account title-generation choices in a Profile with a stored start-only preference', async () => {
+        const { SlimProfilePromptBehaviorFields } = await import('@/components/profiles/edit/SlimProfilePromptBehaviorFields');
+        const onChange = vi.fn();
+        const screen = await renderScreen(<SlimProfilePromptBehaviorFields value={{ sessionTitleUpdates: 'initial' }} onChange={onChange} />);
+        expect(screen.getTextContent()).toContain('settingsSession.promptPersonalization.askAgentToRenameSessionsInitialTitle');
+        await screen.pressByTestIdAsync('profile-prompt-title-updates-trigger');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('settingsBackgroundTasks.titleGeneratorAgent'));
+        expect(screen.getTextContent()).toContain('settingsBackgroundTasks.off');
+        expect(screen.getTextContent()).not.toContain('settingsSession.promptPersonalization.askAgentToRenameSessionsOngoingTitle');
+        await screen.pressByTestIdAsync('profile-prompt-title-generator:session_agent');
+        await flushHookEffects({ runOnlyPendingTimers: true });
+        expect(onChange).toHaveBeenCalledWith({ sessionTitleUpdates: 'session_agent' });
+    });
+
     it('saves the background Memory hint runner through Search settings Action policy on the selected Machine', async () => {
         const auto = { v: 1, mode: 'auto', permissionMode: 'no_tools' } as const;
         const daemons = installDaemons({ hints: { summarizerRunner: auto } }, {

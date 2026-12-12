@@ -1,5 +1,5 @@
 import type { CodingPromptBehaviorV1, SessionMetadata } from '@happier-dev/protocol';
-import { readCustomSessionTitleInstructionsV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
+import { usesBackgroundSessionTitleV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 import { readLlmTaskPermissionModeV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
 import { readSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
 import { projectSessionSummaryV1, SessionOwnerCompatibilityViewV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -22,7 +22,7 @@ export function isSessionTitleInputForAccount(input: PermissionModeQueuedPrompt,
   return provenance?.kind === 'cli' || provenance?.kind === 'voice';
 }
 
-export async function generateCustomSessionTitle(params: Readonly<{
+export async function generateBackgroundSessionTitle(params: Readonly<{
   credentials: StoredCredentials;
   requester: EphemeralExecutionRunTextPromptRequester;
   behavior: CodingPromptBehaviorV1;
@@ -35,9 +35,9 @@ export async function generateCustomSessionTitle(params: Readonly<{
 }>): Promise<void> {
   const { behavior, metadata } = params;
   const createdAsBot = SessionOwnerCompatibilityViewV1Schema.shape.createdAsBot.safeParse(metadata?.createdAsBot).data;
-  if (!readCustomSessionTitleInstructionsV1(behavior, createdAsBot)) return;
+  if (!usesBackgroundSessionTitleV1(behavior, createdAsBot)) return;
   const currentTitle = readSessionTitleInMetadata(metadata);
-  if (currentTitle !== null && (behavior.sessionTitleUpdates === 'initial'
+  if (currentTitle !== null && (behavior.sessionTitleUpdates !== 'ongoing'
     || projectSessionSummaryV1(metadata?.summary)?.source !== 'background_task')) return;
   const startedAt = Date.now();
   if (!params.isCurrent()) return;

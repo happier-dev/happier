@@ -151,7 +151,6 @@ describe('Session settings (Permissions entry)', () => {
             ['settingsSession.sessionList.workspaceFaviconsTitle', 'settingsSession.rootGroups.rowDetails.title'],
             ['settingsSession.sessionList.attentionPlacementTitle', 'settingsSession.rootGroups.activitySignals.title'],
             ['settingsSession.mobileWorkspaceExperience.title', 'settingsSession.rootGroups.mobileLayout.title'],
-            ['settingsSession.promptPersonalization.askAgentToRenameSessionsTitle', 'settingsSession.rootGroups.agentPersonalization.title'],
             ['settingsSession.promptPersonalization.askAgentToSuggestReplyOptionsTitle', 'settingsSession.rootGroups.agentPersonalization.title'],
         ]);
 

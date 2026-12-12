@@ -13,6 +13,7 @@ export const BACKGROUND_TASKS_SETTINGS = defineSettingsPage({
                 sessionTitleRunner: {},
                 voiceCleanupRunner: {},
                 sessionTitleInstructions: {},
+                sessionTitleGenerator: { anchor: 'session.renameSessions' },
                 commitMessageRunner: { anchor: 'sourceControl.commitMessageAgent', storage: commitMessageAgentStorage },
                 memoryRunner: { anchor: 'memory.summarizerBackend' },
                 memoryModel: { anchor: 'memory.summarizerModel' },

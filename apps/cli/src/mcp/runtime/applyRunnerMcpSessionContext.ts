@@ -12,6 +12,7 @@ type WorkspaceWritesPolicyPreparation = (workspaceWrites: 'allow' | 'deny', cont
 
 export type RunnerMcpSessionContextAccessors = Readonly<{
   publishHappierSessionTasks?: ReturnType<typeof bindHappierSessionTasks>;
+  readCodingPromptBehavior?: () => import('@happier-dev/protocol/prompts/codingPromptBehaviorV1').CodingPromptBehaviorV1 | null;
   getSessionRoleContext?: () => import('@/session/roles/sessionRoleContext').SessionRoleContext;
   getPluginMcpRuntimeRegistry?: () => import('@/plugins/runtime/resolveExecutablePluginRuntimeRegistry').ResolvedExecutablePluginRuntimeRegistry | null;
   getPluginMcpPort?: () => import('./pluginMcpPort').PluginMcpPort | null;
@@ -36,6 +37,7 @@ export type RunnerMcpSessionContextAccessors = Readonly<{
 
 export type RunnerMcpSessionWithContext<TSession> = TSession & {
   publishHappierSessionTasks?: RunnerMcpSessionContextAccessors['publishHappierSessionTasks'];
+  readCodingPromptBehavior?: RunnerMcpSessionContextAccessors['readCodingPromptBehavior'];
   getSessionRoleContext?: RunnerMcpSessionContextAccessors['getSessionRoleContext'];
   getPluginMcpRuntimeRegistry?: RunnerMcpSessionContextAccessors['getPluginMcpRuntimeRegistry'];
   getPluginMcpPort?: RunnerMcpSessionContextAccessors['getPluginMcpPort'];
@@ -65,6 +67,7 @@ export function applyRunnerMcpSessionContext<TSession extends object>(
 ): RunnerMcpSessionWithContext<TSession> {
   const target = session as RunnerMcpSessionWithContext<TSession>;
   if (accessors.publishHappierSessionTasks) target.publishHappierSessionTasks = accessors.publishHappierSessionTasks;
+  if (accessors.readCodingPromptBehavior) target.readCodingPromptBehavior = accessors.readCodingPromptBehavior;
   if (accessors.getSessionRoleContext) target.getSessionRoleContext = accessors.getSessionRoleContext;
   if (accessors.getCurrentSessionSkillItems) target.getCurrentSessionSkillItems = accessors.getCurrentSessionSkillItems;
   if (accessors.getPluginMcpRuntimeRegistry) target.getPluginMcpRuntimeRegistry = accessors.getPluginMcpRuntimeRegistry;
