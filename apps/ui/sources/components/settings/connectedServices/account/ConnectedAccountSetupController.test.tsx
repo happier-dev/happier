@@ -456,9 +456,8 @@ describe('ConnectedAccountSetupController real ownership', () => {
             expect(needsYou?.findAll(node => typeof node.type === 'string' && node.props.testID === work)).toHaveLength(0);
             expect(screen.findHostByTestId(work)).not.toBeNull();
             await screen.pressByTestIdAsync('connected-services-connect-more:browse.action');
-            await screen.pressByTestIdAsync('connected-service-setup:group:plugins');
             await vi.waitFor(() => expect(screen.findHostByTestId(
-                `connected-service-setup:connect:${unconnected.pluginId}/${unconnected.localId}`), screen.getTextContent()).not.toBeNull());
+                `connected-service-setup:service:${unconnected.pluginId}/${unconnected.localId}`), screen.getTextContent()).not.toBeNull());
             expect(authenticationCommands).toEqual([]);
         } finally { await screen.unmount(); }
     });
@@ -717,21 +716,16 @@ describe('ConnectedAccountSetupController real ownership', () => {
     });
 
     it('retains the connect request identity in transport failure details before an attempt exists', async () => {
-        let requestId: string | undefined;
-        vi.spyOn(apiSocket, 'machineRPC').mockImplementation(async <R, A>(machineId: string, method: string, payload: A,
-            options?: Parameters<typeof apiSocket.machineRPC>[3]): Promise<R> => {
-            if (method === CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD) {
-                requestId = options?.requestId;
-                throw new RpcError('private transport diagnostics', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE);
-            }
-            return await answerConnectedCommand(machineId, method, payload) as R;
-        });
+        handleAuthentication = () => {
+            throw new RpcError('private transport diagnostics', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE);
+        };
         const screen = await renderScreen(element());
         try {
             await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token')).not.toBeNull());
             await act(async () => screen.changeTextByTestId('connected-account-manual:token', 'dummy-test-value'));
             await screen.pressByTestIdAsync('connected-account-manual:submit');
             await vi.waitFor(() => expect(screen.findHostByTestId('connected-account:error')).not.toBeNull());
+            const requestId = authenticationRequestIds.at(-1);
             expect(requestId).toEqual(expect.any(String));
             await screen.pressByTestIdAsync('connected-account:error-details-toggle');
             expect(screen.getTextContent()).toContain(requestId!);
@@ -826,10 +820,10 @@ describe('ConnectedAccountSetupController real ownership', () => {
         const browse = 'connected-services-connect-more:browse.action';
         await vi.waitFor(() => expect(screen.findHostByTestId(browse), screen.getTextContent()).not.toBeNull());
         await screen.pressByTestIdAsync(browse);
-        await screen.pressByTestIdAsync('connected-service-setup:group:plugins');
-        const connect = `connected-service-setup:connect:${service.pluginId}/${service.localId}`;
+        const connect = `connected-service-setup:service:${service.pluginId}/${service.localId}`;
         await vi.waitFor(() => expect(screen.findHostByTestId(connect), screen.getTextContent()).not.toBeNull());
         await screen.pressByTestIdAsync(connect);
+        await screen.pressByTestIdAsync('connected-service-setup:catalog-continue');
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token'), screen.getTextContent()).not.toBeNull());
         await act(async () => screen.changeTextByTestId('connected-account-manual:token', 'retained-inline-draft'));
         const began = authenticationCommands.filter(command => command.operation === 'beginConnect').length;
