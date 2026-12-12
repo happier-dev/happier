@@ -616,6 +616,33 @@ describe('portable managed reconciliation', () => {
         expect(run.read().enrolledMachineId).toBeUndefined();
     });
 
+    it('retains a SystemTaskExecutionError managedNative cause on the reported bootstrap observation', async () => {
+        const run = boundary({ ...machine, allocation: 'bound', resource });
+        const nativeCause = {
+            localCause: 'native_command_failed' as const,
+            command: 'run' as const,
+            exitCode: 127,
+            failureCause: {
+                phase: 'guest_cli.auth.request',
+                errorClass: 'Error' as const,
+                errorCode: 'remote_command_failed',
+                httpStatus: null,
+            },
+            stderr: 'error while loading shared libraries: libatomic.so.1',
+        };
+        const failure = new SystemTaskExecutionError('remote_command_failed', 'Remote Home enrollment failed during auth request (exit 127).', {
+            details: { kind: 'managedNative', nativeCause },
+        });
+        await expect(reconcileManagedMachine({ ...run.input, bootstrap: { ...run.input.bootstrap,
+            enroll: async () => { throw failure; },
+        } })).rejects.toBe(failure);
+        expect(run.read().observation).toMatchObject({
+            availability: 'unavailable',
+            reason: 'bootstrap.remote_command_failed',
+            nativeCause,
+        });
+    });
+
     it.each<import('@happier-dev/protocol/machines/managed/providerFactsV1').ProviderObservationV1>([
         { observedAt: 2, availability: 'present', power: 'running' },
         { observedAt: 2, availability: 'present', power: 'stopped' },

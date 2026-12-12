@@ -658,7 +658,8 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
         if (error instanceof ManagedMachineControllerError && error.code === 'native_resource_unavailable') throw error;
         // Only typed producer codes and privacy-projected native facts are public; exception text stays private.
         const code = error instanceof ManagedMachineControllerError || error instanceof SystemTaskExecutionError ? error.code : 'failed';
-        const nativeCause = error instanceof ManagedMachineControllerError && error.details?.kind === 'managedNative'
+        const nativeCause = (error instanceof ManagedMachineControllerError || error instanceof SystemTaskExecutionError)
+            && error.details?.kind === 'managedNative'
             ? error.details.nativeCause : undefined;
         const carrierFailure = (error instanceof ManagedMachineControllerError || error instanceof SystemTaskExecutionError)
             && error.details?.kind === 'managedGuestHome' ? error.details.carrierFailure : undefined;

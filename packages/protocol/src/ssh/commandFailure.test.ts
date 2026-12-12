@@ -51,4 +51,41 @@ describe('guest enrollment diagnostics at Action settlement', () => {
     expect(ActionOperationFailureV1Schema.parse(wire)).toEqual(wire);
     expect(json).not.toContain('private_token');
   });
+
+  it('retains closed managedNative details on remote_command_failed enrollment errors and drops untrusted details', () => {
+    const message = 'Remote Home enrollment failed during auth request (exit 127).';
+    const validDetails = {
+      kind: 'managedNative' as const,
+      nativeCause: {
+        localCause: 'native_command_failed' as const,
+        command: 'run' as const,
+        exitCode: 127,
+        failureCause: {
+          phase: 'guest_cli.auth.request',
+          errorClass: 'Error' as const,
+          errorCode: 'remote_command_failed',
+          httpStatus: null,
+        },
+        stderr: 'error while loading shared libraries: libatomic.so.1',
+      },
+    };
+    const failure = normalizeActionExecutorThrownError(
+      Object.assign(new Error(message), { code: 'remote_command_failed', details: validDetails }),
+      'machines.managed.acquire',
+    );
+    expect(failure).toMatchObject({
+      errorCode: 'remote_command_failed',
+      error: message,
+      details: validDetails,
+    });
+    const wire: unknown = JSON.parse(JSON.stringify(failure));
+    expect(ActionOperationFailureV1Schema.parse(wire)).toEqual(wire);
+
+    const untrusted = normalizeActionExecutorThrownError(
+      Object.assign(new Error(message), { code: 'remote_command_failed', details: { kind: 'managedNative', secret: 'private_token' } }),
+      'machines.managed.acquire',
+    );
+    expect(untrusted.details).toBeUndefined();
+    expect(JSON.stringify(untrusted)).not.toContain('private_token');
+  });
 });

@@ -14,7 +14,7 @@ import type { MachineEnrollmentCorrelationV1, ManagedEnrollmentMachineMetadataV1
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { formatGuestAuthCarrierFailure, formatRemoteEnrollmentCommandFailure, formatHomeAuthorityMismatchFacts, readGuestCliFailure, readGuestCliFailureOutput,
   type GuestCliFailureFacts } from '@happier-dev/protocol/ssh/commandFailure';
-import { projectRemoteHomeEnrollmentFailure, projectGuestHomeReachabilityFailure } from './remoteHomeEnrollmentFailure.js';
+import { projectRemoteHomeEnrollmentFailure, projectGuestHomeReachabilityFailure, projectRemoteEnrollmentNativeFailureDetails } from './remoteHomeEnrollmentFailure.js';
 
 export type RemoteHomeEnrollmentPairingRequest = Readonly<{
   publicKey: string;
@@ -332,10 +332,12 @@ export async function runRemoteHomeEnrollmentFlow(params: Readonly<{
       }
       if (result.status !== 0 || (isRecord(response) && response.ok === false)) {
         if (result.status === 137) {
+          const phase = args[1] === 'wait' ? 'auth.wait' : 'auth.request';
+          const details = projectRemoteEnrollmentNativeFailureDetails({ phase, exitStatus: result.status });
           throw new SystemTaskExecutionError('remote_command_failed', formatRemoteEnrollmentCommandFailure({
-            phase: args[1] === 'wait' ? 'auth.wait' : 'auth.request', exitStatus: result.status,
+            phase, exitStatus: result.status,
             stdoutPresent: Boolean(result.stdout.trim()), stderrPresent: Boolean(result.stderr.trim()),
-          }));
+          }), details ? { details } : undefined);
         }
         const readFailure = (value: unknown) => isRecord(value) && value.v === 1 && value.ok === false
           && value.kind === `auth_${args[1]}` && isRecord(value.error) ? { envelope: value, error: value.error } : null;
@@ -383,7 +385,17 @@ export async function runRemoteHomeEnrollmentFlow(params: Readonly<{
         const carrier = formatGuestAuthCarrierFailure(guestCode, guestFailure?.carrierFailure);
         if (carrier) fields.push(carrier.slice(2));
         if (guestFailure?.homeAuthority) fields.push(formatHomeAuthorityMismatchFacts(guestFailure.homeAuthority));
-        throw new SystemTaskExecutionError('remote_command_failed', `Remote Home enrollment failed during auth ${args[1]} (${fields.join('; ')}).`);
+        const details = !guestFailure?.homeAuthority
+          ? projectRemoteEnrollmentNativeFailureDetails({
+            phase: args[1] === 'wait' ? 'auth.wait' : 'auth.request',
+            exitStatus: result.status,
+            stderr: result.stderr,
+            guestCliCode: guestCode,
+            guestHttpStatus: guestFailure?.guestHttpStatus,
+          })
+          : undefined;
+        throw new SystemTaskExecutionError('remote_command_failed', `Remote Home enrollment failed during auth ${args[1]} (${fields.join('; ')}).`,
+          details ? { details } : undefined);
       }
       return response;
     };

@@ -1,11 +1,42 @@
 import { formatRemoteEnrollmentCommandFailure, readGuestAuthErrorCode, readGuestCliFailureOutput,
   remoteEnrollmentElapsedBucket, type GuestCliFailureFacts, type RemoteEnrollmentFailureFacts } from '@happier-dev/protocol/ssh/commandFailure';
+import type { ManagedNativeFailureDetailsV1 } from '@happier-dev/protocol/actions/operations/v1';
 
 import { resolveDescriptorApplicationOrigin } from '../../homeEnrollment/homeCarrierPolicy.js';
 import type { HomeTargetInput } from '../../homeTarget/homeTarget.js';
 
 import type { HappierTextResult } from '../executors/happierJsonExecutor.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
+
+/** Only closed process/loader facts cross this boundary; raw auth stderr stays private. */
+export function projectRemoteEnrollmentNativeFailureDetails(params: Readonly<{
+  phase: 'auth.request' | 'auth.wait' | 'auth.enroll-remote';
+  exitStatus?: number;
+  stderr?: string;
+  guestCliCode?: string;
+  guestHttpStatus?: number;
+}>): ManagedNativeFailureDetailsV1 | undefined {
+  if (params.exitStatus === undefined) return undefined;
+  const library = typeof params.stderr === 'string'
+    ? /error while loading shared libraries:\s*([A-Za-z0-9_.+-]+):/u.exec(params.stderr)?.[1]
+    : undefined;
+  return {
+    kind: 'managedNative',
+    nativeCause: {
+      localCause: 'native_command_failed',
+      command: 'run',
+      exitCode: params.exitStatus,
+      failureCause: {
+        phase: `guest_cli.${params.phase.replaceAll('-', '_')}`,
+        errorClass: 'Error',
+        errorCode: 'remote_command_failed',
+        ...(params.guestCliCode ? { nativeErrorCode: params.guestCliCode } : {}),
+        httpStatus: params.guestHttpStatus ?? null,
+      },
+      ...(library ? { stderr: `error while loading shared libraries: ${library}` } : {}),
+    },
+  };
+}
 
 /** Consume the guest's closed transport facts, never infer authentication from raw output. */
 export function projectGuestHomeReachabilityFailure(target: HomeTargetInput, observed: GuestCliFailureFacts | null): SystemTaskExecutionError | null {
@@ -42,15 +73,25 @@ export function projectRemoteHomeEnrollmentFailure(params: Readonly<{
   const category: RemoteEnrollmentFailureFacts['controllerAbortCategory'] = params.signal?.aborted || params.code === 'cancelled' ? 'caller_abort'
     : params.code === 'auth_enrollment_timeout' ? 'enrollment_deadline'
     : params.code === 'auth_request_expired' ? 'pairing_deadline' : 'none';
+  const guestCliCode = readGuestAuthErrorCode(observed?.guestCliCode);
+  const details = params.code === 'remote_command_failed' && !observed?.homeAuthority
+    ? projectRemoteEnrollmentNativeFailureDetails({
+      phase: 'auth.enroll-remote',
+      exitStatus: params.result?.status,
+      stderr: params.result?.stderr,
+      guestCliCode,
+      guestHttpStatus: observed?.guestHttpStatus,
+    })
+    : undefined;
   return new SystemTaskExecutionError(params.code, formatRemoteEnrollmentCommandFailure({
     phase: 'auth.enroll-remote', ...(params.result ? { exitStatus: params.result.status,
       stdoutPresent: Boolean(params.result.stdout.trim()), stderrPresent: Boolean(params.result.stderr.trim()) } : {}),
     elapsedBucket: remoteEnrollmentElapsedBucket(Date.now() - params.startedAtMs),
     requestEventSeen: params.requestEventSeen, finalResultEventSeen: params.finalResultEventSeen,
-    guestCliCode: readGuestAuthErrorCode(observed?.guestCliCode), guestAuthCategory: observed?.guestAuthCategory ?? 'unknown',
+    guestCliCode, guestAuthCategory: observed?.guestAuthCategory ?? 'unknown',
     ...(observed?.guestHttpStatus !== undefined ? { guestHttpStatus: observed.guestHttpStatus } : {}),
     ...(observed?.carrierFailure ? { carrierFailure: observed.carrierFailure } : {}),
     ...(observed?.homeAuthority ? { homeAuthority: observed.homeAuthority } : {}),
     controllerAbortCategory: category,
-  }));
+  }), details ? { details } : undefined);
 }

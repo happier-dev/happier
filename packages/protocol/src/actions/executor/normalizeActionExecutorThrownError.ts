@@ -123,8 +123,12 @@ function classifyActionExecutorThrownError(
   const sshFailure = readSshCommandFailure(errorRecord.code, errorRecord.message);
   if (sshFailure) return withClassifiedCause({ errorCode: sshFailure.code, error: sshFailure.message });
   const enrollmentFailure = readRemoteEnrollmentCommandFailure(errorRecord.code, errorRecord.message);
-  if (enrollmentFailure) return withClassifiedCause({ errorCode: enrollmentFailure.code, error: enrollmentFailure.message,
-    ...(enrollmentFailure.details ? { details: enrollmentFailure.details } : {}) });
+  if (enrollmentFailure) {
+    const nativeDetails = !enrollmentFailure.details ? ManagedNativeFailureDetailsV1Schema.safeParse(errorRecord.details) : null;
+    const enrollmentDetails = enrollmentFailure.details ?? (nativeDetails?.success ? nativeDetails.data : undefined);
+    return withClassifiedCause({ errorCode: enrollmentFailure.code, error: enrollmentFailure.message,
+      ...(enrollmentDetails ? { details: enrollmentDetails } : {}) });
+  }
   const rawDetails = errorRecord.details;
   if (isRpcError(error)) {
     const finite = readFiniteCommandFailureDetailsV1(error.rpcErrorCode, rawDetails);

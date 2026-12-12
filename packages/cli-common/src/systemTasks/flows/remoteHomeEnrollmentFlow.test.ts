@@ -792,4 +792,68 @@ describe('runRemoteHomeEnrollmentFlow', () => {
     })).rejects.toMatchObject({ code: 'home_identity_mismatch' });
     expect(approvePairingRequest).not.toHaveBeenCalled();
   });
+
+  it.each(['buffered', 'streaming'] as const)('projects a missing native shared library loader failure over %s IO without disclosing raw stderr', async processIO => {
+    const loaderFailure = await runRemoteHomeEnrollmentFlow({
+      processIO,
+      homeTargetInput: { kind: 'descriptor', descriptor, authority: 'trusted_enrollment' },
+      executor: {
+        runHappierJson: async () => { throw new Error('not used'); },
+        runHappierText: async () => ({
+          status: 127,
+          stdout: '',
+          stderr: '/root/.happier/cli-dev/current/happier: error while loading shared libraries: libatomic.so.1: cannot open shared object file: No such file or directory\nprivate-secret-tail',
+        }),
+      },
+      approvePairingRequest: async () => undefined,
+    }).catch((error: unknown) => error);
+    expect(loaderFailure).toMatchObject({
+      code: 'remote_command_failed',
+      details: {
+        kind: 'managedNative',
+        nativeCause: {
+          localCause: 'native_command_failed',
+          command: 'run',
+          exitCode: 127,
+          failureCause: {
+            phase: processIO === 'buffered' ? 'guest_cli.auth.request' : 'guest_cli.auth.enroll_remote',
+            errorClass: 'Error',
+            errorCode: 'remote_command_failed',
+            httpStatus: null,
+          },
+          stderr: 'error while loading shared libraries: libatomic.so.1',
+        },
+      },
+    });
+    expect(JSON.stringify(loaderFailure)).not.toContain('private-secret-tail');
+    expect(JSON.stringify(loaderFailure)).not.toContain('/root/.happier');
+
+    const opaqueFailure = await runRemoteHomeEnrollmentFlow({
+      processIO,
+      homeTargetInput: { kind: 'descriptor', descriptor, authority: 'trusted_enrollment' },
+      executor: {
+        runHappierJson: async () => { throw new Error('not used'); },
+        runHappierText: async () => ({ status: 127, stdout: '', stderr: 'private-secret-stderr' }),
+      },
+      approvePairingRequest: async () => undefined,
+    }).catch((error: unknown) => error);
+    expect(opaqueFailure).toMatchObject({
+      code: 'remote_command_failed',
+      details: {
+        kind: 'managedNative',
+        nativeCause: {
+          localCause: 'native_command_failed',
+          command: 'run',
+          exitCode: 127,
+          failureCause: {
+            phase: processIO === 'buffered' ? 'guest_cli.auth.request' : 'guest_cli.auth.enroll_remote',
+            errorClass: 'Error',
+            errorCode: 'remote_command_failed',
+            httpStatus: null,
+          },
+        },
+      },
+    });
+    expect(JSON.stringify(opaqueFailure)).not.toContain('private-secret-stderr');
+  });
 });
