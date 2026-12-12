@@ -22,6 +22,8 @@ import {
 import { isSignedRootActionSpec } from "@happier-dev/protocol/actions/actionSpecNormalization";
 import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actions/actionToolExposure";
 import { zodSchemaToJsonSchemaObject } from "@happier-dev/protocol/actions/actionInputJsonSchema";
+import type { ActionExecuteFailure } from "@happier-dev/protocol/actions/actionExecutionResult";
+import { actionInputValidationFailure } from "@happier-dev/protocol/actions/executor/actionInputValidation";
 import {
     isExternalActionRequestVersionAllowedForAccountModeV1,
     type ExternalActionRequestEnvelope,
@@ -285,6 +287,10 @@ function formatMcpToolError(
     };
 }
 
+function formatMcpActionFailure({ ok: _ok, errorCode, error, ...details }: ActionExecuteFailure) {
+    return formatMcpToolError(errorCode, { ...details, ...(error === errorCode ? {} : { message: error }) });
+}
+
 function createRequestAbortSignal(reply: FastifyReply): AbortSignal {
     const controller = new AbortController();
     const abortIfUnfinished = () => {
@@ -324,7 +330,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     const spec = getActionSpec(actionId);
     const parsedInput = spec.inputSchema.safeParse(args);
     if (!parsedInput.success) {
-        return formatMcpToolError("invalid_parameters", { details: parsedInput.error.issues });
+        return formatMcpActionFailure(actionInputValidationFailure(parsedInput.error));
     }
     const placement = resolveActionExecutionPlacementForInput(spec, parsedInput.data, undefined, "mcp");
     const homeAccountRead = placement === "account" ? resolveHomeAccountRead(actionId) : undefined;
@@ -428,9 +434,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     }
     if (homeAccountRead) {
         const result = await executeHomeAccountRead(homeAccountRead, admittedInput, request, admission, signal, app);
-        if (result.ok) return formatMcpToolSuccess(result.result);
-        const { ok: _ok, errorCode, error, ...details } = result;
-        return formatMcpToolError(errorCode, { ...details, ...(error === errorCode ? {} : { message: error }) });
+        return result.ok ? formatMcpToolSuccess(result.result) : formatMcpActionFailure(result);
     }
     if (!isExternalActionRequestVersionAllowedForAccountModeV1({
         accountEncryptionMode: admission.encryptionMode,

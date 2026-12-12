@@ -19,7 +19,7 @@ import { BrowserBridgeStatusResultV1Schema } from "@happier-dev/protocol/actions
 import { SIDE_CHAT_ACTION_IDS } from "@happier-dev/protocol/actions/sideChatActionIds";
 import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actions/actionToolExposure";
 import { isHomeDomainActionIdV1 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
-import { WorkflowActionOutputSchemasV1 } from "@happier-dev/protocol/workflows/actionsV1";
+import { WORKFLOW_ACTION_IDS_V1, WorkflowActionOutputSchemasV1 } from "@happier-dev/protocol/workflows/actionsV1";
 import { prepareExternalActionResponseEnvelopeV1 } from "@happier-dev/protocol/actions";
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from "@happier-dev/protocol/reports/reportDigestActionV1";
 import {
@@ -632,28 +632,121 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             label: await preparePlainAccountApiTokenLabel(account.id, "Workflow Run membership parity"),
         });
         const app = createComposedParityApp();
-        const headers = { authorization: `Bearer ${pat.token}` };
+        const toolName = getActionSpec(actionId).bindings?.mcpToolName;
         const input = { projection: "membership" };
+        const callMcp = async (token: string, args: object) => {
+            const response = await app.inject(remoteMcpTestRequest({
+                method: "POST", url: "/mcp", headers: { authorization: `Bearer ${token}` },
+                payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: toolName, arguments: args } },
+            }));
+            expect(response.statusCode).toBe(200);
+            const { result } = readRemoteMcpTestResponse(response) as { result: { isError?: boolean; content: [{ text: string }] } };
+            return { isError: result.isError, data: JSON.parse(result.content[0].text) };
+        };
+        const callHttp = (token: string, args: object, requestId = crypto.randomUUID()) => app.inject({
+            method: "POST", url: `/v1/actions/${actionId}`, headers: { authorization: `Bearer ${token}` },
+            payload: { v: 1, requestId, input: args },
+        });
         try {
-            const mcp = await app.inject({
-                method: "POST", url: "/mcp", headers,
-                payload: { jsonrpc: "2.0", id: 1, method: "tools/call",
-                    params: { name: getActionSpec(actionId).bindings?.mcpToolName, arguments: input } },
-            });
-            expect(mcp.statusCode).toBe(200);
-            const mcpResult = mcp.json().result;
-            expect(mcpResult.isError).toBeUndefined();
-            const result = WorkflowActionOutputSchemasV1[actionId].parse(JSON.parse(mcpResult.content[0].text));
+            const mcp = await callMcp(pat.token, input);
+            expect(mcp.isError).toBeUndefined();
+            const result = WorkflowActionOutputSchemasV1[actionId].parse(mcp.data);
             expect(result).toMatchObject({ projection: "membership", runs: [] });
 
             const requestId = crypto.randomUUID();
-            const http = await app.inject({
-                method: "POST", url: `/v1/actions/${actionId}`, headers,
-                payload: { v: 1, requestId, input },
-            });
+            const http = await callHttp(pat.token, input, requestId);
             expect(http.statusCode).toBe(200);
             expect(http.json()).toMatchObject({ v: 1, actionId, requestId, execution: { ok: true, result } });
             WorkflowActionOutputSchemasV1[actionId].parse(http.json().execution.result);
+
+            const { accountId } = await createRotatedE2eeAccount({ seed: 58 });
+            const tokenId = crypto.randomUUID();
+            const encryptedPat = await auth.createApiToken({ accountId, tokenId,
+                label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, "Workflow Run membership refusal") });
+            const deniedHttp = await callHttp(encryptedPat.token, input);
+            expect(deniedHttp.statusCode).toBe(200);
+            const refusal = deniedHttp.json().execution;
+            expect(refusal).toMatchObject({ ok: false, errorCode: "e2ee_machine_required" });
+            const deniedMcp = await callMcp(encryptedPat.token, input);
+            expect(deniedMcp.isError).toBe(true);
+            expect(deniedMcp.data).toMatchObject({
+                errorCode: refusal.errorCode, message: refusal.error,
+            });
+
+            const invalidInput = { projection: "unsupported" };
+            const invalidMcp = await callMcp(pat.token, invalidInput);
+            expect(invalidMcp.isError).toBe(true);
+            expect(invalidMcp.data).toMatchObject({ errorCode: "invalid_parameters" });
+            const invalidHttp = await callHttp(pat.token, invalidInput);
+            expect(invalidHttp.statusCode).toBe(200);
+            expect(invalidHttp.json().execution).toMatchObject({
+                ok: false, errorCode: invalidMcp.data.errorCode, details: invalidMcp.data.details,
+            });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("discovers every catalog Workflow Action through remote MCP without a hand-maintained tool list", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const pat = await auth.createApiToken({
+            accountId: account.id,
+            tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "Workflow tool discovery parity"),
+        });
+        const app = createComposedParityApp();
+        try {
+            const response = await app.inject(remoteMcpTestRequest({
+                method: "POST", url: "/mcp",
+                headers: { authorization: `Bearer ${pat.token}`, "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 },
+                payload: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+            }));
+            expect(response.statusCode).toBe(200);
+            const tools: Array<{ name: string; annotations: object }> = response.json().result.tools;
+            const byName = new Map(tools.map(tool => [tool.name, tool.annotations]));
+            for (const id of WORKFLOW_ACTION_IDS_V1) {
+                const spec = getActionSpec(id);
+                expect(PublicActionIdSchema.safeParse(id).success, id).toBe(true);
+                expect(spec.surfaces, id).toMatchObject({ ui: true, cli: true, agent: true, mcp: true, api: true });
+                expect(byName.get(spec.bindings?.mcpToolName ?? ""), id).toMatchObject({ destructiveHint: spec.safety === "danger" });
+            }
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("lists and resolves Workflow starters with an encrypted Account PAT and no connected Machine", async () => {
+        const { accountId } = await createRotatedE2eeAccount({ seed: 59 });
+        const tokenId = crypto.randomUUID();
+        const { token } = await auth.createApiToken({ accountId, tokenId,
+            label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, "Workflow starter catalog parity") });
+        const app = createComposedParityApp();
+        const headers = { authorization: `Bearer ${token}` };
+        const runOnBoth = async (actionId: ActionId, input: object) => {
+            const mcp = await app.inject(remoteMcpTestRequest({
+                method: "POST", url: "/mcp", headers,
+                payload: { jsonrpc: "2.0", id: 1, method: "tools/call",
+                    params: { name: getActionSpec(actionId).bindings?.mcpToolName, arguments: input } },
+            }));
+            expect(mcp.statusCode).toBe(200);
+            const { result } = mcp.json();
+            expect(result.isError).toBeUndefined();
+            const value = getActionSpec(actionId).outputSchema?.parse(JSON.parse(result.content[0].text));
+            const http = await app.inject({
+                method: "POST", url: `/v1/actions/${actionId}`, headers,
+                payload: { v: 1, requestId: crypto.randomUUID(), input },
+            });
+            expect(http.statusCode).toBe(200);
+            expect(http.json().execution).toMatchObject({ ok: true, result: value });
+            return value;
+        };
+        try {
+            const catalog = await runOnBoth("workflow.starters.list", { query: "ask-once", limit: 1 });
+            expect(catalog).toMatchObject({ examples: [expect.objectContaining({ key: "ask-once" })] });
+            const resolved = await runOnBoth("workflow.starters.resolve", { key: "ask-once" });
+            expect(resolved).toMatchObject({ status: "ready", example: { key: "ask-once" } });
+            await expect(runOnBoth("workflow.starters.resolve", { key: "triage-session-questions" }))
+                .resolves.toEqual({ status: "requires_session" });
         } finally {
             await app.close();
         }

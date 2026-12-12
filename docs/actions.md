@@ -9804,6 +9804,15 @@ mutations send the remaining fields; GET encodes the remaining fields as query p
 external entry; a per-Action server route is the Home's data operation, never a second way to
 invoke the Action.
 
+In 0.3 development, the Action HTTP endpoint and remote MCP can list and resolve
+Workflow starters without a connected Machine, including for end-to-end encrypted
+Accounts. Starters are public catalog data, and a Session-bound starter returns
+`requires_session` until the caller supplies the Session target. Targetless
+Workflow Run listing reads Plaintext Account data from the Home. An encrypted
+Account must route the protected Run read to a Machine with the Account keys.
+With a valid targetless request envelope, malformed input for these Actions
+returns `invalid_parameters` with repair details.
+
 Action Workflow triggers in unreleased 0.3 source observe executor invocations.
 An authenticated request sent directly to a Home data route bypasses them (P02
 D6). For example, a direct profile mutation at `/v1/account/profile` does not

@@ -28,7 +28,8 @@ import { timeWebLatencyPhase, withWebLatencyTrace } from '@/utils/webLatencyTrac
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { ExternalActionTargetRefusalPhase } from '@happier-dev/protocol/actions/externalActionApi';
 import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
-import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionFailureCauseV1, type ActionExecuteResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HTTP_PATH_TEMPLATE_V1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_VERIFY_HTTP_PATH_TEMPLATE_V1, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionActionIdV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, ExternalActionExecutionAuthorizationRequestV1Schema, externalActionExecutionAuthorizationRequestSchemaForActionV1, ExternalActionRequestEnvelopeSchema, isExternalActionRequestWithinLimit, isExternalActionRequestVersionAllowedForAccountModeV1, type ExternalActionCredentialScopeDiagnosticV1, type ExternalActionServerPrincipalV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionRequestEnvelope, type PreparedExternalActionResponseEnvelope, projectExternalActionHttpError, projectExternalActionResponseEnvelopeV1, type ExternalActionHttpErrorCode, prepareExternalActionResponseEnvelopeV1, readExternalActionProtectedRequestId } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, HandoffFiniteCarrierClaimV1Schema, OwnedHandoffFiniteCarrierClaimV1Schema } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -1440,26 +1441,29 @@ export function registerExternalActionRoutes(
                 const nativeHomeRead = spec && !read && isNativeHomeReadActionSpecV1(spec);
                 if (publicAction.success && spec && (read?.externalHttp || nativeHomeRead)) {
                     const input = spec.inputSchema.safeParse(envelope.input);
-                    if (!input.success) return sendExternalActionHttpError(reply, 'invalid_envelope', envelope.requestId);
-                    if (resolveActionExecutionPlacementForInput(spec, input.data, undefined, 'api') === 'account') {
+                    let execution: ActionExecuteResult | null = null;
+                    if (!input.success) {
+                        if (!read) return sendExternalActionHttpError(reply, 'invalid_envelope', envelope.requestId);
+                        execution = actionInputValidationFailure(input.error);
+                    } else if (resolveActionExecutionPlacementForInput(spec, input.data, undefined, 'api') === 'account') {
                         if ('grant' in principal && !evaluateApiTokenGrantV1({ grant: principal.grant, actionId: publicAction.data }).ok) {
                             return sendExternalActionCredentialScopeRefusal(reply, request, 'credential_action_admission', envelope.requestId);
                         }
                         const admission = await admitHeadlessAction({ actionId: publicAction.data,
                             actionInput: input.data, principal, surface: 'api' });
-                        const execution = !admission.ok
+                        execution = !admission.ok
                             ? { ok: false as const, errorCode: admission.errorCode, error: admission.errorCode }
                             : read
                                 ? await executeHomeAccountRead(read, input.data, request, admission, lifetime.signal, app)
                                 : await executeAdmittedHomeDomainAction(app, request, publicAction.data, input.data);
-                        if (execution) {
-                            const response = projectExternalActionResponseEnvelopeV1({
-                                v: 1, actionId: publicAction.data, requestId: envelope.requestId,
-                                execution,
-                            });
-                            if (!response) throw new Error('Protocol rejected external Home Action response');
-                            return sendExternalActionResponse(reply, prepareExternalActionResponseEnvelopeV1(response));
-                        }
+                    }
+                    if (execution) {
+                        const response = projectExternalActionResponseEnvelopeV1({
+                            v: 1, actionId: publicAction.data, requestId: envelope.requestId,
+                            execution,
+                        });
+                        if (!response) throw new Error('Protocol rejected external Home Action response');
+                        return sendExternalActionResponse(reply, prepareExternalActionResponseEnvelopeV1(response));
                     }
                 }
             }

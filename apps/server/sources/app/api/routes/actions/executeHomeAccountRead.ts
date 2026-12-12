@@ -266,6 +266,16 @@ const accountReadPorts = new Map<ActionId, HomeAccountRead>([
     ["deployments.domains.list", { content: "account", execute: listHomeDeploymentDomains }],
     ["deployments.domains.page", { content: "account", execute: pageHomeDeploymentDomains }],
     ["deployments.data.page", { content: "account", execute: pageHomeDeploymentData }],
+    ["workflow.starters.list", {
+        content: "catalog",
+        externalHttp: true,
+        execute: (input, _request, context) => getCatalogActionExecutor().execute("workflow.starters.list", input, context),
+    }],
+    ["workflow.starters.resolve", {
+        content: "catalog",
+        externalHttp: true,
+        execute: (input, _request, context) => getCatalogActionExecutor().execute("workflow.starters.resolve", input, context),
+    }],
     ["action.spec.search", {
         content: "catalog",
         execute: (input, _request, context) => getCatalogActionExecutor().execute("action.spec.search", input, context),
