@@ -120,12 +120,13 @@ describe('Studio component library', () => {
     const revision = { headerVersion: 1, bodyVersion: 1 };
     let personalHeader: Record<string, unknown> | undefined;
     const create = vi.fn((value: unknown) => {
-      const { header, body } = ArtifactActionInputSchemasV1['artifact.create'].parse(value);
-      expect(header).toMatchObject({ kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Personal library' });
-      const [saved] = JSON.parse(body as string).blocks;
+      const created = ArtifactActionInputSchemasV1['artifact.create'].parse(value);
+      expect(created.header).toMatchObject({ kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Personal library' });
+      if (!('body' in created)) throw new Error('Expected the inline System body');
+      const [saved] = JSON.parse(created.body).blocks;
       expect(saved).toMatchObject({ title: 'Hero', parameters: [parameter] });
       expect(saved.layerTree.nodes[subheadId]).toEqual(subhead);
-      personalHeader = { ...header, title: 'My saved components' };
+      personalHeader = { ...created.header, title: 'My saved components' };
       return { artifactId: 'personal', revision };
     });
     const context = {
