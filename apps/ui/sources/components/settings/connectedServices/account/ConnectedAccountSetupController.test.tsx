@@ -38,7 +38,6 @@ import { installConnectedAccountDescriptorProjection, retireConnectedAccountDesc
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
-import { readConnectedAccountCatalog } from '@/sync/api/account/apiConnectedAccountCatalog';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createManagedResourceDependencyFixture } from '@/dev/testkit/fixtures/managedResourceDependencyFixtures';
@@ -1054,7 +1053,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         installAccountLabelBoundary(saved);
         const actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1,
             approvalWaivedSurfaces: { 'connectedServices.accounts.revoke': ['ui'] } });
-        await seedPurposeDefaults({ kind: 'account', account: saved.ref }, actionsSettingsV1);
+        seedPurposeDefaults({ kind: 'account', account: saved.ref }, actionsSettingsV1);
         installConnectedAccountDescriptorProjection({ scopeKey: getActiveServerSnapshot().serverId,
             status: 'ready', descriptors: [], conflicts: [], errorReason: null }, captureActiveServerAccountScopeLifetime());
         const removals: unknown[] = [];
@@ -1077,7 +1076,6 @@ describe('ConnectedAccountSetupController real ownership', () => {
             }
             return previousHttp(input, init);
         };
-        await transferPurposeDefaults();
         const screen = await focusedScreen(true);
         await vi.waitFor(() => expect(screen.findHostByTestId('qualified-account-detail:action:disconnect'),
             screen.getTextContent()).not.toBeNull());
@@ -1179,51 +1177,43 @@ describe('ConnectedAccountSetupController real ownership', () => {
 
     function installPurposeBoundary(bindings: Extract<ConnectedAccountCatalogRecordV1, { key: 'purposes' }>['value']['bindings'],
         actionsSettingsV1: ReturnType<typeof ActionsSettingsV1Schema.parse>) {
-        let record: Extract<ConnectedAccountCatalogRecordV1, { key: 'purposes' }> | null = null;
-        let revision = 0;
+        // These journeys exercise removal after the Home has activated the purposes row.
+        let record: Extract<ConnectedAccountCatalogRecordV1, { key: 'purposes' }> = { key: 'purposes', value: { v: 1, bindings } };
+        let revision = 1;
         let settingsVersion = 3;
-        let raw: Readonly<Record<string, unknown>> | null = null;
+        let settings: Readonly<Record<string, unknown>> = { actionsSettingsV1 };
         const rowWrites: Array<Extract<ConnectedAccountCatalogRecordV1, { key: 'purposes' }>> = [];
-        // The Home stores Settings sparsely: only what the person set. A full defaults document would make the
-        // Sync engine's storage normalization rewrite it (a Settings POST) between the source read and the row write.
-        const source = () => raw ??= { actionsSettingsV1, connectedAccountPurposeBindingsV1: { v: 1, bindings } };
         return {
-            readBindings: () => record?.value.bindings,
-            readSource: source,
+            readBindings: () => record.value.bindings,
+            readSettingsVersion: () => settingsVersion,
             rowWrites,
             request(path: string, init?: RequestInit): Response | null {
+                if (path === '/v1/account/encryption/currentness') {
+                    return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion }));
+                }
                 if (path === '/v2/account/settings') {
                     if (init?.method === 'POST') {
                         const mutation = AccountSettingsV2UpdateRequestSchema.parse(JSON.parse(String(init.body)));
                         expect(mutation.expectedVersion).toBe(settingsVersion);
-                        if (mutation.content?.t !== 'plain') throw new Error('Expected plain predecessor Settings');
-                        raw = mutation.content.v;
+                        if (mutation.content?.t !== 'plain') throw new Error('Expected plain Account Settings');
+                        settings = mutation.content.v;
                         return Response.json({ success: true, version: ++settingsVersion });
                     }
-                    return Response.json({ content: { t: 'plain', v: source() }, version: settingsVersion });
+                    return Response.json({ content: { t: 'plain', v: settings }, version: settingsVersion });
                 }
                 if (path !== `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`) return null;
-                if (init?.method !== 'POST') return Response.json(record
-                    ? { status: 'present', revision, content: { t: 'plain', v: record } } : { status: 'absent' });
+                if (init?.method !== 'POST') return Response.json({ status: 'present', revision, content: { t: 'plain', v: record } });
                 const mutation = ConnectedAccountCatalogRowMutationV1Schema.parse(JSON.parse(String(init.body)));
-                expect(mutation.expectedRevision).toBe(record ? revision : 'absent');
-                if (mutation.sourceSettingsVersion !== undefined) expect(mutation.sourceSettingsVersion).toBe(settingsVersion);
+                expect(mutation.expectedRevision).toBe(revision);
                 if (mutation.content?.t !== 'plain' || mutation.content.v.key !== 'purposes') throw new Error('Expected plain purposes row');
                 record = mutation.content.v;
                 rowWrites.push(record);
-                if (mutation.settingsMutation) {
-                    expect(mutation.settingsMutation.expectedSettingsVersion).toBe(settingsVersion);
-                    if (mutation.settingsMutation.content?.t !== 'plain') throw new Error('Expected plain Settings retirement');
-                    raw = mutation.settingsMutation.content.v;
-                    settingsVersion += 1;
-                }
-                return Response.json({ status: 'updated', revision: ++revision, cursor: revision,
-                    ...(mutation.settingsMutation ? { settingsVersion } : {}) });
+                return Response.json({ status: 'updated', revision: ++revision, cursor: revision });
             },
         };
     }
 
-    async function seedPurposeDefaults(target: QualifiedConnectedAccountPurposeBindingTargetV1,
+    function seedPurposeDefaults(target: QualifiedConnectedAccountPurposeBindingTargetV1,
         actionsSettingsV1 = storage.getState().settings.actionsSettingsV1) {
         const bindings = [
             { purpose: { consumer: { pluginId: 'custom.agent', localId: 'one' }, purpose: 'model' }, target },
@@ -1231,19 +1221,9 @@ describe('ConnectedAccountSetupController real ownership', () => {
             { purpose: { consumer: { pluginId: 'custom.agent', localId: 'other' }, purpose: 'model' },
                 target: { kind: 'account' as const, account: { service, accountId: 'account-2' } } },
         ];
-        const predecessorSettings = { ...storage.getState().settings,
-            actionsSettingsV1,
-            connectedAccountPurposeBindingsV1: { v: 1, bindings },
-        };
-        storage.getState().applySettings(predecessorSettings, 2);
         purposeBoundary = installPurposeBoundary(bindings, actionsSettingsV1);
+        storage.getState().applySettings({ ...storage.getState().settings, actionsSettingsV1 }, purposeBoundary.readSettingsVersion());
         return bindings;
-    }
-
-    async function transferPurposeDefaults() {
-        const result = await readConnectedAccountCatalog({ serverId: account.home.id, accountId: 'account-a' }, 'purposes');
-        expect(result, JSON.stringify({ result, requests: httpRequests.map(url => url.pathname) })).toMatchObject({ status: 'ready' });
-        expect(purposeBoundary!.readSource()).not.toHaveProperty('connectedAccountPurposeBindingsV1');
     }
 
     beforeEach(async () => {
@@ -4149,13 +4129,12 @@ describe('ConnectedAccountSetupController real ownership', () => {
         const saved = QualifiedConnectedAccountProfileV4Schema.parse({ ref: { service, accountId: 'account-1' },
             status: 'needs_reauth', authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision,
             configurationReady: true, configurationRevision: null });
-        const bindings = await seedPurposeDefaults({ kind: 'account', account: saved.ref });
+        const bindings = seedPurposeDefaults({ kind: 'account', account: saved.ref });
         installDescription({ ...described, accounts: [saved], descriptor: { ...described.descriptor,
             authentication: { defaultModeId: 'oauth', modes: [{ id: 'oauth', kind: 'oauthAuthorizationCode',
                 callbackUrl: 'http://127.0.0.1:4000/auth/callback', pkce: 'required', outcomeReconciliation: 'none' }] } } });
         storage.getState().applyProfile({ ...profileDefaults, id: 'account-a', connectedAccountsV4: [saved] });
         const approvals = installApprovalBoundary();
-        await transferPurposeDefaults();
         platform.confirm.mockResolvedValue(false);
         const screen = await focusedScreen(true);
         const signInId = 'qualified-account-detail:signed-out-banner:sign-in-again';
@@ -4181,13 +4160,12 @@ describe('ConnectedAccountSetupController real ownership', () => {
         const actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1,
             actions: { 'connectedServices.accounts.revoke': { approvalRequiredSurfaces: ['ui'] } },
         });
-        const bindings = await seedPurposeDefaults({ kind: 'account', account: targetAccount.ref }, actionsSettingsV1);
+        const bindings = seedPurposeDefaults({ kind: 'account', account: targetAccount.ref }, actionsSettingsV1);
         installDescription({ ...described, accounts: [targetAccount] });
         const approvals = installApprovalBoundary();
         handleControl = command => command.operation === 'revokeAccount'
             ? { status: 'revoked', account: targetAccount.ref, remoteStatus: 'remoteUnsupported' }
             : command.operation === 'listPendingAttempts' ? { status: 'pendingAttempts', attempts: [] } : description;
-        await transferPurposeDefaults();
         platform.confirm.mockResolvedValue(accepted);
         const screen = await focusedScreen();
         await vi.waitFor(() => expect(screen.findHostByTestId('qualified-account-detail:action:disconnect')).not.toBeNull());
@@ -4214,7 +4192,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         const actionsSettingsV1 = ActionsSettingsV1Schema.parse({
             v: 1, approvalWaivedSurfaces: { 'connectedServices.accounts.revoke': ['ui'] },
         });
-        const bindings = await seedPurposeDefaults({ kind: 'account', account: targetAccount.ref }, actionsSettingsV1);
+        const bindings = seedPurposeDefaults({ kind: 'account', account: targetAccount.ref }, actionsSettingsV1);
         installDescription({ ...described, accounts: [targetAccount] });
         storage.getState().applySettings({ ...storage.getState().settings, actionsSettingsV1 }, 3);
         const resource = createManagedResourceDependencyFixture();
@@ -4239,7 +4217,6 @@ describe('ConnectedAccountSetupController real ownership', () => {
             return command.operation === 'listPendingAttempts' ? { status: 'pendingAttempts', attempts: [] } : description;
         };
         platform.confirm.mockResolvedValueOnce(true).mockResolvedValue(confirmed);
-        await transferPurposeDefaults();
         const screen = await focusedScreen();
         await vi.waitFor(() => expect(screen.findHostByTestId('qualified-account-detail:action:disconnect')).not.toBeNull());
         await screen.pressByTestIdAsync('qualified-account-detail:action:disconnect');
@@ -4354,7 +4331,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
             capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 }, credentialDelete: { revisionGuard: true } } },
         });
         const actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1 });
-        const bindings = await seedPurposeDefaults({ kind: 'account', account: targetAccount.ref }, actionsSettingsV1);
+        const bindings = seedPurposeDefaults({ kind: 'account', account: targetAccount.ref }, actionsSettingsV1);
         // A declared brand names the provider's own site ("sign out at Vercel", not "at Vercel account").
         installDescription({ ...described, descriptor: { ...described.descriptor, ui: { shortName: 'Acme' } }, accounts: [targetAccount, otherAccount] });
         const credentialRead = () => Response.json({
@@ -4382,7 +4359,6 @@ describe('ConnectedAccountSetupController real ownership', () => {
             return command.operation === 'listPendingAttempts' ? { status: 'pendingAttempts', attempts: [] } : description;
         };
         platform.confirm.mockResolvedValueOnce(outcome !== 'declined');
-        await transferPurposeDefaults();
         resetServerFeaturesClientForTests();
         primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features } });
         await publishServedPoolGroups();
@@ -4450,7 +4426,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         storage.getState().applySettingsLocal({ machineAdministrationTargetsLocalV1: {} });
         const settings = ActionsSettingsV1Schema.parse({ v: 1,
             approvalWaivedSurfaces: { 'connectedServices.accounts.revoke': ['ui'] } });
-        await seedPurposeDefaults({ kind: 'account', account: saved.ref }, settings);
+        seedPurposeDefaults({ kind: 'account', account: saved.ref }, settings);
         const previousHttp = handleHttp;
         const deletions: unknown[] = [];
         const resource = createManagedResourceDependencyFixture();
@@ -4827,7 +4803,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
             policy: ConnectedServiceAuthGroupPolicyV2Schema.parse({}), activeConnectedAccountId: null,
             generation: 1, runtimeStateRevision: 0, state: {}, createdAt: 0, updatedAt: 0, members: [],
         });
-        const bindings = await seedPurposeDefaults({ kind: 'group', ...group.ref });
+        const bindings = seedPurposeDefaults({ kind: 'group', ...group.ref });
         QualifiedConnectedAccountGroupListResponseV4Schema.parse({ groups: [group] });
         resetServerFeaturesClientForTests();
         primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({
@@ -4858,7 +4834,6 @@ describe('ConnectedAccountSetupController real ownership', () => {
             if (request.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             return new Response('{}', { status: 404 });
         };
-        await transferPurposeDefaults();
         platform.params = { ...service, groupId: group.ref.groupId };
         await publishServedPoolGroups();
         const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}><ConnectedAccountServiceView /></InjectedAuthProvider>);
