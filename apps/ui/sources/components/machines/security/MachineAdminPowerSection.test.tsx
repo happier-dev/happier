@@ -414,6 +414,8 @@ describe('Administrator access → Preauthorized while the Machine still denies 
 
   it('holds the notice’s place while the steps are read, and says when they could not be read', () => {
     expect(describeAdminAccessPreauthorization({ ...base, read: { settled: null, checking: true } })).toEqual({ kind: 'reading' });
+    // Nothing read yet and nothing asked: the card offers Check again instead of a read that never started.
+    expect(describeAdminAccessPreauthorization({ ...base, read: { settled: null, checking: false } })).toEqual({ kind: 'unread' });
     expect(describeAdminAccessPreauthorization({ ...base, read: { settled: { kind: 'failed', code: 'rpc_timeout' }, checking: false } }))
       .toEqual({ kind: 'readFailed', code: 'rpc_timeout', checking: false });
   });

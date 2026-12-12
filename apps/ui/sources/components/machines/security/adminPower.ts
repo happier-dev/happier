@@ -143,6 +143,8 @@ export type AdminAccessPreauthorizationRead = Readonly<{
 
 export type AdminAccessPreauthorizationNotice =
   | Readonly<{ kind: 'reading' }>
+  /** Nothing read yet: the steps are read when the person asks, never on open (P20-R05). */
+  | Readonly<{ kind: 'unread' }>
   | Readonly<{ kind: 'steps'; cause: MachinePreauthorizationIssueV1['cause']; command: string; sudoersRule: string; checking: boolean }>
   | Readonly<{ kind: 'noSteps'; cause: MachinePreauthorizationIssueV1['cause']; checking: boolean }>
   | Readonly<{ kind: 'readFailed'; code: string; checking: boolean }>;
@@ -176,7 +178,7 @@ export function describeAdminAccessPreauthorization(
 ): AdminAccessPreauthorizationNotice | null {
   if (!needsAdminAccessPreauthorizationSteps(input)) return null;
   const { settled, checking } = input.read;
-  if (settled === null) return { kind: 'reading' };
+  if (settled === null) return checking ? { kind: 'reading' } : { kind: 'unread' };
   if (settled.kind === 'failed')
     return { kind: 'readFailed', code: settled.code, checking };
   // A fresh read with no issue is newer than the pushed denial; the republished observation follows.

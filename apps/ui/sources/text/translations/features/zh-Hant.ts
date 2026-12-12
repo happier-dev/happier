@@ -10906,6 +10906,8 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                     inapplicableTitle: '不適用',
                     reviewControl: '查看…',
                     recoverAdminAccess: '設定管理員存取…',
+                    checkAsAdministrator: "以管理員身分檢查",
+                    checkAsAdministratorFailed: "無法以管理員身分檢查。",
                     reasons: {
                         sshRootReachabilityUnobserved: 'Happier 尚未讀取 root 能否透過 SSH 登入。',
                         sshPasswordReachabilityUnobserved: 'Happier 尚未讀取 SSH 是否接受密碼。',

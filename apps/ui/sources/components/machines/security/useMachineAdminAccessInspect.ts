@@ -23,8 +23,8 @@ const idle: AdminAccessPreauthorizationRead = {
 };
 
 /**
- * The Machine's own passwordless sudo issue and console steps: one `machines.setup.adminAccess.inspect` when the
- * section needs them (`enabled`), again on Check again, never on a timer. A save that settled with the Machine's
+ * The Machine's own passwordless sudo issue and console steps: one `machines.setup.adminAccess.inspect` on each
+ * Check again while the section shows the notice (`enabled`), never on open or on a timer. A save that settled with the Machine's
  * issue hands it over through `adopt`, so the latest typed answer is the one shown. Inspect also republishes a
  * changed observation, which is what clears the notice once the Machine allows it.
  */
@@ -64,14 +64,13 @@ export function useMachineAdminAccessInspect(
     setRead({ settled: settleAdminAccessInspect(result), checking: false });
   }, [abort, execute, input.machineId, input.serverId, run]);
 
+  // Reading the steps runs sudo on the Machine, so it happens only when the person asks (P20-R05); leaving the
+  // notice drops what was read.
   React.useEffect(() => {
-    if (!input.enabled) return;
-    void check();
-    return () => {
-      abort();
-      setRead(idle);
-    };
-  }, [input.enabled, check, abort]);
+    if (input.enabled) return;
+    abort();
+    setRead(idle);
+  }, [input.enabled, abort]);
 
   const adopt = React.useCallback(
     (issue: MachinePreauthorizationIssueV1 | null) => {

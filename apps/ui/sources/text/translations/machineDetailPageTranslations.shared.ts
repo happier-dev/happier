@@ -486,6 +486,8 @@ export const english = {
                 reviewUpdates: 'Review updates…',
                 reviewControl: 'Review…',
                 recoverAdminAccess: 'Set administrator access…',
+                checkAsAdministrator: "Check as administrator",
+                checkAsAdministratorFailed: "Couldn't check as administrator.",
                 reasons: {
                     sshRootReachabilityUnobserved: 'Happier hasn\'t read whether root can sign in over SSH yet.',
                     sshPasswordReachabilityUnobserved: 'Happier hasn\'t read whether SSH accepts passwords yet.',

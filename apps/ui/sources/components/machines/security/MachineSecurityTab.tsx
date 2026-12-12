@@ -13,7 +13,10 @@ import { useMachineNetwork } from '@/components/machines/security/network/useMac
 import { useMachineNetworkProviderTitle } from '@/components/machines/security/network/useMachineNetworkProviderTitle';
 import { deriveMachineNetworkLead, describeNetworkRowSummary, useMachineNetworkRowFacts } from '@/components/machines/security/network/useMachineNetworkLead';
 import { MachineSecuritySection } from '@/components/machines/security/MachineSecuritySection';
-import { MachineSecurityGradeSummary, machineSecurityGradeSays, machineSecurityGradeView } from '@/components/machines/security/grade/MachineSecurityGradeSummary';
+import { MachineSecurityGradeSummary, machineSecurityGradeSays, machineSecurityGradeView, type MachineSecurityAdministratorCheckControl } from '@/components/machines/security/grade/MachineSecurityGradeSummary';
+import { ActionOperationSudoQuestion } from '@/components/inbox/actionOperations/ActionOperationSudoQuestion';
+import { readActionOperationTaskQuestion } from '@/sync/domains/actionOperations/actionOperationSelectors';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useMachineSecurityObservation } from '@/components/machines/security/useMachineSecurityObservation';
 import { MachineRolesSection } from '@/components/machines/security/MachineRolesSection';
 import { describeMachineIsolationAvailability, MachineIsolationOfflineLine } from '@/components/machines/security/isolation/MachineIsolationAvailability';
@@ -76,6 +79,18 @@ export function MachineSecurityTab(props: MachinePageTabBodyProps) {
     enabled: machine != null && page == null, reachable: props.online });
   if (!machine) return null;
   const machineName = target.machineSentenceName;
+  const { administratorCheck: adminRun } = security;
+  const adminQuestion = adminRun.operation ? readActionOperationTaskQuestion(adminRun.operation.snapshot) : null;
+  const administratorCheck: MachineSecurityAdministratorCheckControl = {
+    onCheck: () => { void adminRun.run(); },
+    checking: adminRun.state.kind === 'checking',
+    question: adminRun.operation && adminQuestion ? (
+      <ActionOperationSudoQuestion key={adminQuestion.id} operation={adminRun.operation} presentation="rows"
+        machineName={machineName} />
+    ) : null,
+    failure: adminRun.state.kind === 'failed' ? resolveActionExecutionErrorMessage(adminRun.state.failure,
+      t('machineDetailPage.security.grade.checkAsAdministratorFailed')) : null,
+  };
   const gradeView = security.status === 'unsupported' ? null : machineSecurityGradeView(security);
   const needsManage =
     !canManageMachine(machine);
@@ -150,7 +165,8 @@ export function MachineSecurityTab(props: MachinePageTabBodyProps) {
           else if (repair.actionId === MACHINE_AGENT_ISOLATION_ACTION_IDS[1]) open('isolation');
         }}
         renderGrade={gradeView ? (fix) => (
-          <MachineSecurityGradeSummary view={gradeView} machineName={machineName} fix={fix} />
+          <MachineSecurityGradeSummary view={gradeView} machineName={machineName} fix={fix}
+            administratorCheck={administratorCheck} />
         ) : undefined}
         reach={
           <>

@@ -11027,6 +11027,8 @@ const machineDetailPageTranslations = { fr: translated({
                     inapplicableTitle: 'Sans objet',
                     reviewControl: 'Vérifier…',
                     recoverAdminAccess: 'Choisir l’accès administrateur…',
+                    checkAsAdministrator: "Vérifier en tant qu’administrateur",
+                    checkAsAdministratorFailed: "Impossible de vérifier en tant qu’administrateur.",
                     reasons: {
                         sshRootReachabilityUnobserved: 'Happier n’a pas encore lu si root peut se connecter par SSH.',
                         sshPasswordReachabilityUnobserved: 'Happier n’a pas encore lu si SSH accepte les mots de passe.',

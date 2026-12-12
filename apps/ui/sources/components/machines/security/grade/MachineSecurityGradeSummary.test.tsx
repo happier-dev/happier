@@ -260,4 +260,21 @@ describe('Machine Security grade summary', () => {
     const words = screen.findAll((node) => typeof node.props?.children === 'string').map((node) => node.props.children as string);
     expect(words.filter((word) => ['A', 'B', 'C', 'D', 'F', '?'].includes(word))).toEqual([]);
   });
+
+  it('offers Check as administrator on Not checked only where a fact waits on administrator access, for a manager', async () => {
+    const onCheck = vi.fn();
+    const control = { onCheck, checking: false, question: null, failure: null };
+    const screen = await renderScreen(<MachineSecurityGradeSummary view={{ kind: 'ready', result: failing() }} machineName="shop-prod"
+      fix={{ onFix: vi.fn(), onRecover: vi.fn(), busy: false, canFix: true, canRecheck: true }} administratorCheck={control} />);
+    await act(async () => { screen.findByTestId('machine-security-grade-check-administrator')?.props.onPress(); });
+    expect(onCheck).toHaveBeenCalledTimes(1);
+    const reader = await renderScreen(<MachineSecurityGradeSummary view={{ kind: 'ready', result: failing() }} machineName="shop-prod"
+      fix={{ onFix: vi.fn(), onRecover: vi.fn(), busy: false, canFix: false, canRecheck: true }} administratorCheck={control} />);
+    expect(reader.findByTestId('machine-security-grade-check-administrator')).toBeNull();
+    const nothingProtected = await renderScreen(<MachineSecurityGradeSummary view={{ kind: 'ready', result: { ...failing(),
+      rows: failing().rows.filter(row => row.state !== 'unread') } }} machineName="shop-prod"
+      fix={{ onFix: vi.fn(), onRecover: vi.fn(), busy: false, canFix: true, canRecheck: true }} administratorCheck={control} />);
+    expect(nothingProtected.findByTestId('machine-security-grade-check-administrator')).toBeNull();
+  });
+
 });

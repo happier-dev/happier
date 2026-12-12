@@ -11035,6 +11035,8 @@ const machineDetailPageTranslations = { ru: translated({
                     inapplicableTitle: 'Неприменимо',
                     reviewControl: 'Проверить…',
                     recoverAdminAccess: 'Настроить доступ администратора…',
+                    checkAsAdministrator: "Проверить от имени администратора",
+                    checkAsAdministratorFailed: "Не удалось выполнить проверку от имени администратора.",
                     reasons: {
                         sshRootReachabilityUnobserved: 'Happier ещё не прочитал, может ли root входить по SSH.',
                         sshPasswordReachabilityUnobserved: 'Happier ещё не прочитал, принимает ли SSH пароли.',

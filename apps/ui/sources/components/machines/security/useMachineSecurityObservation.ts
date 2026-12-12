@@ -2,7 +2,23 @@ import * as React from 'react';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useMachineFields } from '@/sync/store/hooks';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MachineSetupPlanResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import type { MachineSecurityInspectResultV1 } from '@happier-dev/protocol/machines/security/machineSecurityInspectV1';
+import { randomUUID } from '@/platform/randomUUID';
+import { useActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { useMachineUpdates, type UseMachineUpdatesInput } from './useMachineUpdates';
+import { useScopedActionRun } from './useScopedActionRun';
+
+const execute = createFrontDoorActionExecute();
+
+/** Check as administrator: idle, running (its operation may ask for the administrator password), or its typed failure. */
+export type MachineSecurityAdministratorCheckState =
+  | Readonly<{ kind: 'idle' }>
+  | Readonly<{ kind: 'checking'; requestId: string }>
+  | Readonly<{ kind: 'failed'; failure: Extract<ActionExecuteResult, { ok: false }> }>;
 
 const SECURITY_OBSERVATION_FIELDS = [
   { section: 'daemonState', field: 'adminAccess' },
@@ -41,9 +57,65 @@ export function useMachineSecurityObservation(input: UseMachineUpdatesInput) {
     }
     void refresh('settled');
   }, [admin, adminMode, isolation, isolationPolicy, options.enabled, projection?.updates, publishedUpdates, reachability, refresh]);
+  const administratorCheck = useMachineSecurityAdministratorCheck(input);
+  const key = JSON.stringify([input.serverId, input.machineId]);
+  const checked = administratorCheck.result?.key === key ? administratorCheck.result.projection : null;
+  const { clear } = administratorCheck;
+  // Check again asks the Machine afresh, so the administrator's one-off result gives way to the new passive read.
+  const explicitRefresh = React.useCallback((observation?: 'settled') => {
+    if (!observation) clear();
+    return refresh(observation);
+  }, [clear, refresh]);
+  const shown = checked ?? projection;
   const status: 'offline' | 'ready' | 'failed' | 'unsupported' | 'reading' = input.reachable === false ? 'offline'
-    : projection ? 'ready'
+    : shown ? 'ready'
     : failure ? 'failed'
     : updates.read.kind === 'settled' ? 'unsupported' : 'reading';
-  return { projection, updates, status, failure, refresh };
+  return {
+    projection: shown, updates: { ...updates, projection: shown, refresh: explicitRefresh }, status, failure,
+    refresh: explicitRefresh, administratorCheck,
+  };
+}
+
+/**
+ * The one visible elevation on Security (P20-R05): the setup Plan check with `checkAccess: 'administrator'`, one
+ * elevation in its own operation, whose `security` is the same projection the passive read gives with the protected
+ * facts read. The result stays on this screen; it is never fetched again through the passive inspect.
+ */
+function useMachineSecurityAdministratorCheck(input: UseMachineUpdatesInput) {
+  const { lifetime, run, abort } = useScopedActionRun(input.serverId);
+  const key = JSON.stringify([input.serverId, input.machineId]);
+  const [state, setState] = React.useState<MachineSecurityAdministratorCheckState>({ kind: 'idle' });
+  const [result, setResult] = React.useState<Readonly<{ key: string; projection: MachineSecurityInspectResultV1 }> | null>(null);
+  React.useEffect(() => () => { abort(); setState({ kind: 'idle' }); }, [abort, key]);
+  const check = React.useCallback(async () => {
+    if (!lifetime || state.kind === 'checking') return;
+    const requestId = randomUUID();
+    const actionInput = { homeId: lifetime.scope.serverId, machineId: input.machineId, mode: 'check',
+      checkAccess: 'administrator' } as const;
+    setState({ kind: 'checking', requestId });
+    const settled = await run(MACHINE_SETUP_PLAN_ACTION_ID_V1, actionInput, (signal, bound) =>
+      execute(MACHINE_SETUP_PLAN_ACTION_ID_V1, actionInput, { surface: 'ui', serverId: input.serverId,
+        expectedAccountId: bound.scope.accountId, actionRequestId: requestId, signal }), () => {});
+    if (!settled) return;
+    if (!settled.ok) {
+      const declined = settled.errorCode === 'cancelled' || settled.errorCode === 'approval_canceled'
+        || settled.errorCode === 'approval_declined';
+      setState(declined ? { kind: 'idle' } : { kind: 'failed', failure: settled });
+      return;
+    }
+    const parsed = MachineSetupPlanResultV1Schema.safeParse(settled.result);
+    if (!parsed.success || !parsed.data.security) {
+      setState({ kind: 'failed', failure: { ok: false, errorCode: 'action_invalid_output', error: 'action_invalid_output' } });
+      return;
+    }
+    setResult({ key, projection: parsed.data.security });
+    setState({ kind: 'idle' });
+  }, [input.machineId, input.serverId, key, lifetime, run, state.kind]);
+  // While it runs, the operation owner carries the administrator-password question (the System Task card).
+  const operation = useActionOperation(null, state.kind === 'checking' ? {
+    machineId: input.machineId, actionId: MACHINE_SETUP_PLAN_ACTION_ID_V1, lifetime, requestId: state.requestId,
+  } : undefined);
+  const clear = React.useCallback(() => setResult(null), []);
+  return { state, run: check, operation: state.kind === 'checking' ? operation : null, result, clear };
 }

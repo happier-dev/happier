@@ -10946,6 +10946,8 @@ const machineDetailPageTranslations = { ja: translated({
                     inapplicableTitle: '対象外',
                     reviewControl: '確認…',
                     recoverAdminAccess: '管理者アクセスを設定…',
+                    checkAsAdministrator: "管理者として確認",
+                    checkAsAdministratorFailed: "管理者として確認できませんでした。",
                     reasons: {
                         sshRootReachabilityUnobserved: 'Happier は root が SSH でサインインできるかをまだ読み取っていません。',
                         sshPasswordReachabilityUnobserved: 'Happier は SSH がパスワードを受け付けるかをまだ読み取っていません。',

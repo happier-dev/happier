@@ -471,7 +471,7 @@ function AdminAccessPreauthorizationCard(
         layout="inline"
         title={t(steps ? `${s}.preauthorizedStepsTitle` : `${s}.preauthorizedAllowTitle`, { machine })}
         reason={t(notice.kind === 'readFailed' ? `${s}.preauthorizedStepsUnread` : `${s}.preauthorizedSudoAsks`)}
-        diagnosticCode={notice.kind === 'reading' ? null : notice.kind === 'readFailed' ? notice.code : notice.cause}
+        diagnosticCode={notice.kind === 'reading' || notice.kind === 'unread' ? null : notice.kind === 'readFailed' ? notice.code : notice.cause}
         body={notice.kind === 'steps' ? (
           <View style={{ gap: theme.space.s8, alignSelf: 'stretch' }}>
             <Text variant="body" style={step}>{t(`${s}.preauthorizedOpenSudoSettings`)}</Text>
@@ -489,7 +489,7 @@ function AdminAccessPreauthorizationCard(
         action={{
           label: t('machineDetailPage.security.checkAgain'),
           testID: 'machine-security-admin-preauthorization-check',
-          busy: notice.kind === 'reading' || notice.checking,
+          busy: notice.kind === 'reading' || (notice.kind !== 'unread' && notice.checking),
           onPress: onCheckAgain,
         }}
       />

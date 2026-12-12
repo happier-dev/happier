@@ -10992,6 +10992,8 @@ const machineDetailPageTranslations = { ca: translated({
                     inapplicableTitle: 'No s’aplica',
                     reviewControl: 'Revisa…',
                     recoverAdminAccess: 'Tria l’accés d’administrador…',
+                    checkAsAdministrator: "Comprova com a administrador",
+                    checkAsAdministratorFailed: "No s’ha pogut comprovar com a administrador.",
                     reasons: {
                         sshRootReachabilityUnobserved: 'El Happier encara no ha llegit si root pot iniciar sessió per SSH.',
                         sshPasswordReachabilityUnobserved: 'El Happier encara no ha llegit si SSH accepta contrasenyes.',

@@ -255,3 +255,33 @@ it('reads updates on visible demand, joins refreshes, and consumes pushes withou
   await act(async () => { await hook.getCurrent().refresh(); });
   expect(requests).toHaveLength(2);
 });
+
+it('Check as administrator settles through the setup Plan check and shows its Security result in place until Check again', async () => {
+  const { useMachineSecurityObservation } = await import('./useMachineSecurityObservation');
+  const homeId = 'srv_security_admin_check';
+  const serverId = await homes.addHome({ name: 'Security admin check', serverUrl: 'https://security-admin-check.test',
+    serverIdentityId: homeId, accountId: 'updates-owner', currentAccount: true });
+  const machineId = 'updates-machine';
+  const machineRow = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'updates-owner' }), installationId: 'installation-a' };
+  homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+    body: await createMachineReadBatchResponseFixture(body, () => machineRow).json(),
+  }) });
+  const updates = { status: 'satisfied', pendingAll: 0, pendingSecurity: 0, rebootNeeded: false } as const;
+  const checked = { grade: { kind: 'graded', band: 'A' }, updates, rows: [{ check: 'firewall', state: 'pass' }] };
+  const planInputs: unknown[] = [];
+  homes.answer(serverId, '/v1/actions/machines.setup.plan', { select: async body => {
+    const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
+    planInputs.push(envelope.input);
+    return { body: { v: 1, actionId: 'machines.setup.plan', requestId: envelope.requestId, execution: { ok: true,
+      result: { desiredRevision: 0, sources: [{ kind: 'direct', setup: {} }], exclusions: [], support: [], security: checked } } } };
+  } });
+  storage.getState().applyMachines([createMachineFixture({ id: machineId, daemonState: { status: 'running' } })], true,
+    { sourceServerId: serverId });
+  const hook = await renderHook(() => useMachineSecurityObservation({ machineId, serverId, enabled: true, reachable: true }));
+  await act(async () => { await hook.getCurrent().administratorCheck.run(); });
+  expect(planInputs).toEqual([expect.objectContaining({ homeId, machineId, mode: 'check', checkAccess: 'administrator' })]);
+  expect(hook.getCurrent()).toMatchObject({ projection: checked, status: 'ready', administratorCheck: { state: { kind: 'idle' } } });
+  await act(async () => { await hook.getCurrent().refresh(); });
+  expect(hook.getCurrent().projection).not.toEqual(checked);
+  await hook.unmount();
+});

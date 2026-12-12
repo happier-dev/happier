@@ -10887,6 +10887,8 @@ const machineDetailPageTranslations = { es: translated({
                     inapplicableTitle: 'No se aplica',
                     reviewControl: 'Revisar…',
                     recoverAdminAccess: 'Elegir el acceso de administrador…',
+                    checkAsAdministrator: "Comprobar como administrador",
+                    checkAsAdministratorFailed: "No se pudo comprobar como administrador.",
                     reasons: {
                         sshRootReachabilityUnobserved: 'Happier aún no ha leído si root puede iniciar sesión por SSH.',
                         sshPasswordReachabilityUnobserved: 'Happier aún no ha leído si SSH acepta contraseñas.',

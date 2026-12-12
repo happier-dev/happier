@@ -38,6 +38,17 @@ export type MachineSecurityGradeView =
   | Readonly<{ kind: 'failed'; message: string; onRetry: () => void }>
   | Readonly<{ kind: 'ready'; result: Result }>;
 
+/**
+ * Check as administrator (P20-R05): the one control that reads the protected facts, in its own operation. Its
+ * password question, when the Machine asks one, is that operation's existing System Task question.
+ */
+export type MachineSecurityAdministratorCheckControl = Readonly<{
+  onCheck: () => void;
+  checking: boolean;
+  question: React.ReactNode;
+  failure: string | null;
+}>;
+
 /** Fix controls come from the section that owns each repair's review (`MachineSecuritySection`). */
 export type MachineSecurityFixControls = MachineSecurityRepairControls;
 
@@ -79,6 +90,7 @@ export function MachineSecurityGradeSummary(
     view: MachineSecurityGradeView;
     machineName: string;
     fix: MachineSecurityFixControls;
+    administratorCheck?: MachineSecurityAdministratorCheckControl;
   }>,
 ): React.ReactElement {
   const { view } = props;
@@ -94,6 +106,10 @@ export function MachineSecurityGradeSummary(
   const visible = view.result.rows.filter(
     (row) => row.state !== 'inapplicable',
   );
+  // Offered only where a fact waits on administrator access and the person can manage the Machine.
+  const adminCheck = props.administratorCheck && props.fix.canFix
+    && view.result.rows.some((row) => row.state === 'unread' && ADMIN_REASONS.has(row.reason))
+    ? props.administratorCheck : null;
   return (
     <>
       <GradeCard
@@ -106,23 +122,47 @@ export function MachineSecurityGradeSummary(
         const rows = view.result.rows.filter((row) => row.state === state);
         if (rows.length === 0) return null;
         return (
+          <React.Fragment key={state}>
           <ItemGroup
-            key={state}
             testID={`machine-security-grade-${state}`}
             title={t(SECTION_TITLE[state])}
             titleAccessory={<SectionCount count={rows.length} />}
+            {...(state === 'unread' && adminCheck ? { action: (
+              <RoundButton
+                testID="machine-security-grade-check-administrator"
+                size="small"
+                display="secondary"
+                title={t('machineDetailPage.security.grade.checkAsAdministrator')}
+                loading={adminCheck.checking}
+                disabled={adminCheck.checking || props.fix.busy}
+                onPress={adminCheck.onCheck}
+              />
+            ) } : {})}
           >
+            {state === 'unread' && adminCheck?.question ? adminCheck.question : null}
             {rows.map((row, index) => (
               <CheckRow key={row.repair ? JSON.stringify(row.repair.target) + row.check : `${row.check}:${index}`}
                 row={row} fix={props.fix} suffix={row.check === 'privateExposure' && rows[index - 1]?.check === row.check
                   ? `-${index}` : ''} />
             ))}
           </ItemGroup>
+          {state === 'unread' && adminCheck?.failure ? (
+            <SurfaceStateCard
+              testID="machine-security-grade-check-administrator-failed"
+              kind="error"
+              size="line"
+              title={adminCheck.failure}
+              action={{ label: t('common.retry'), onPress: adminCheck.onCheck }}
+            />
+          ) : null}
+          </React.Fragment>
         );
       })}
     </>
   );
 }
+
+const ADMIN_REASONS: ReadonlySet<string> = new Set(['needs_admin_to_check', 'admin_access_unavailable']);
 
 const SECTION_TITLE = {
   fail: 'machineDetailPage.security.grade.toFixTitle',

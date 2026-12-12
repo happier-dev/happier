@@ -10886,6 +10886,8 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                     inapplicableTitle: '不适用',
                     reviewControl: '查看…',
                     recoverAdminAccess: '设置管理员访问…',
+                    checkAsAdministrator: "以管理员身份检查",
+                    checkAsAdministratorFailed: "无法以管理员身份检查。",
                     reasons: {
                         sshRootReachabilityUnobserved: 'Happier 尚未读取 root 能否通过 SSH 登录。',
                         sshPasswordReachabilityUnobserved: 'Happier 尚未读取 SSH 是否接受密码。',
