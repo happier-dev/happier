@@ -69,6 +69,34 @@ describe('registerPermissionModeMessageQueueBinding', () => {
     expect(prepared.requiredPrompt).toContain(`<happier_reaction emoji="👍" actor_account_id="${actorAccountId}">\n> Continue?\n</happier_reaction>`);
   });
 
+  it('queues an admitted reaction behind earlier input without clearing or steering it', async () => {
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode', {
+      batcher: combinePermissionModeQueuedPrompts,
+    });
+    const harness = createSessionHarness();
+    let busy = false;
+    const steerText = vi.fn(async () => {});
+    registerPermissionModeMessageQueueBinding({ session: harness.session, queue,
+      getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {},
+      inFlightSteer: { isTurnInFlight: () => busy, supportsInFlightSteer: () => true,
+        steerText, registerProviderAcceptedEffect() {} },
+    });
+    harness.emit({ role: 'user', localId: 'earlier', content: { type: 'text', text: 'Earlier instruction' }, meta: {} });
+    busy = true;
+    harness.emit({
+      ...buildSessionReactionWakeMessageV1({ emoji: '👎', changedFrom: '👍', quote: 'Continue?' }),
+      localId: `${SESSION_REACTION_WAKE_LOCAL_ID_PREFIX_V1}replacement`,
+      inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'editor-account',
+        sessionRelationship: 'sharedEditor', eventKind: 'reaction' },
+      pendingProviderAction: 'send', pendingRequestedAction: { v: 1, kind: 'enqueue' },
+    });
+    expect(queue.size()).toBe(2);
+    expect((await queue.waitForMessagesAndGetAsString())?.message.text).toBe('Earlier instruction');
+    expect((await queue.waitForMessagesAndGetAsString())?.message.text)
+      .toContain('<happier_reaction emoji="👎" changed_from="👍" actor_account_id="editor-account">');
+    expect(steerText).not.toHaveBeenCalled();
+  });
+
   describe.each([
     { kind: 'structured', meta: { happierStructuredInputV1: { v: 1,
       skillMentions: [{ name: 'review', path: '/skills/review/SKILL.md' }] } } },
