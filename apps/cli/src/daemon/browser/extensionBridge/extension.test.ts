@@ -540,10 +540,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     const mock = createMockChrome();
     mock.tabs.set(20, { id: 20, url: 'https://example.com', title: 'Example', groupId: -1, windowId: 1 });
     mock.chrome.tabs.query.mockResolvedValue([mock.tabs.get(20)!]);
-    mock.chrome.scripting.executeScript
-      .mockResolvedValueOnce([{ result: { __happierCaptureNotInstalled: true } }])
-      .mockResolvedValueOnce([{ result: undefined }])
-      .mockResolvedValueOnce([{ result: { kind: 'element', cancelled: true } }]);
+    mock.chrome.scripting.executeScript.mockResolvedValueOnce([{ result: { kind: 'element', cancelled: true } }]);
 
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
     const controller = createExtensionController(mock.chrome);
@@ -690,7 +687,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
 
   it('capture.js collects recent performance resource failures (HTTP >= 400) for console_errors when unattached', async () => {
     const vm = await import('node:vm');
-    const source = readFileSync(join(EXTENSION_DIR, 'capture.js'), 'utf8');
+    const { runActiveTabCapture } = await import('../../../../../browser-extension/capture.js');
     const win: Record<string, unknown> = {
       getSelection: () => '',
       addEventListener: () => {},
@@ -713,8 +710,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       Array,
       String,
     };
-    vm.runInNewContext(source, sandbox);
-    const runCapture = win.__happierRunActiveTabCapture as (mode: string) => {
+    const runCapture = vm.runInNewContext(`(${runActiveTabCapture.toString()})`, sandbox) as (mode: string) => {
       kind: string;
       errors: Array<{ text: string; status?: number }>;
     };
@@ -725,39 +721,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     expect(result.errors[1]?.text).toContain('500');
   });
 
-  it('prepares click-only capture without reading or listening to an unattached page', async () => {
-    const vm = await import('node:vm');
-    const source = readFileSync(join(EXTENSION_DIR, 'capture.js'), 'utf8');
-    let innerTextReads = 0;
-    const addEventListener = vi.fn();
-    const win: Record<string, unknown> = {
-      getSelection: () => '',
-      addEventListener,
-    };
-    const body = {};
-    Object.defineProperty(body, 'innerText', {
-      get() {
-        innerTextReads += 1;
-        return 'heavy page content';
-      },
-    });
-    const sandbox = {
-      window: win,
-      document: { title: 'Heavy Page', body, addEventListener: () => {} },
-      location: { href: 'https://example.com/heavy' },
-      performance: { getEntriesByType: () => [] },
-      Date,
-      Array,
-      String,
-    };
-    const evalResult = vm.runInNewContext(source, sandbox);
-    expect(evalResult).toBeUndefined();
-    expect(innerTextReads).toBe(0);
-    expect(addEventListener).not.toHaveBeenCalled();
-    expect(typeof win.__happierRunActiveTabCapture).toBe('function');
-  });
-
-  it('triggerActiveTabCapture avoids re-injecting capture.js when already installed and injects once when missing', async () => {
+  it('captures on the first click and subsequent clicks with one script execution each', async () => {
     const mock = createMockChrome();
     mock.tabs.set(25, { id: 25, url: 'https://example.com', title: 'Ex', groupId: -1, windowId: 1 });
     mock.chrome.tabs.query.mockResolvedValue([mock.tabs.get(25)!]);
@@ -766,27 +730,51 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     const controller = createExtensionController(mock.chrome);
     await controller.init();
 
-    // First capture: not installed -> probes, injects capture.js, invokes helper once.
-    mock.chrome.scripting.executeScript
-      .mockResolvedValueOnce([{ result: { __happierCaptureNotInstalled: true } }])
-      .mockResolvedValueOnce([{ result: undefined }])
-      .mockResolvedValueOnce([{ result: { kind: 'tab', textExcerpt: 'first' } }]);
-
-    const first = await controller.triggerActiveTabCapture({ mode: 'tab', destination: 'active_session' });
-    expect(first).toEqual({ ok: true });
-    expect(mock.chrome.scripting.executeScript).toHaveBeenCalledTimes(3);
-    expect(mock.chrome.scripting.executeScript).toHaveBeenNthCalledWith(2, {
-      target: { tabId: 25 },
-      files: ['capture.js'],
+    const vm = await import('node:vm');
+    const page = vm.createContext({
+      window: { getSelection: () => 'selected text' },
+      document: { title: 'Capture fixture', body: { innerText: 'page text' } },
+      location: { href: 'https://example.com/' },
+    });
+    mock.chrome.scripting.executeScript.mockImplementation(async (...[injection]: unknown[]) => {
+      const { func, args = [], files } = injection as {
+        func?: (...args: unknown[]) => unknown;
+        args?: unknown[];
+        files?: string[];
+      };
+      if (files) {
+        for (const file of files) vm.runInContext(readFileSync(join(EXTENSION_DIR, file), 'utf8'), page);
+        return [];
+      }
+      return [{ result: await vm.runInContext(`(${String(func)})(...${JSON.stringify(args)})`, page) }];
     });
 
-    // Second capture: already installed -> single executeScript call, no re-injection of capture.js.
-    mock.chrome.scripting.executeScript.mockClear();
-    mock.chrome.scripting.executeScript.mockResolvedValueOnce([{ result: { kind: 'tab', textExcerpt: 'second' } }]);
+    expect(mock.chrome.scripting.executeScript).not.toHaveBeenCalled();
+    for (let click = 1; click <= 2; click += 1) {
+      await expect(controller.triggerActiveTabCapture({ mode: 'tab', destination: 'active_session' }))
+        .resolves.toEqual({ ok: true });
+      expect(mock.postedNativeMessages.filter(
+        (message) => (message as { kind?: string }).kind === 'capture_submit',
+      )).toHaveLength(click);
+      expect(mock.postedNativeMessages).toContainEqual(expect.objectContaining({
+        kind: 'capture_submit',
+        payload: expect.objectContaining({ textExcerpt: 'page text', selection: 'selected text' }),
+      }));
+      expect(mock.chrome.scripting.executeScript).toHaveBeenCalledTimes(click);
+    }
+  });
 
-    const second = await controller.triggerActiveTabCapture({ mode: 'tab', destination: 'active_session' });
-    expect(second).toEqual({ ok: true });
-    expect(mock.chrome.scripting.executeScript).toHaveBeenCalledTimes(1);
+  it('refuses a capture when the browser returns no main-frame result', async () => {
+    const mock = createMockChrome();
+    mock.chrome.tabs.query.mockResolvedValue([{ id: 25, url: 'https://example.com', title: 'Ex', groupId: -1, windowId: 1 }]);
+    mock.chrome.scripting.executeScript.mockResolvedValueOnce([]);
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+
+    await expect(controller.triggerActiveTabCapture({ mode: 'tab', destination: 'active_session' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'capture_page_unavailable' });
+    expect(mock.postedNativeMessages).not.toContainEqual(expect.objectContaining({ kind: 'capture_submit' }));
   });
 
   it('settles a capture click when the browser withdraws activeTab access', async () => {
@@ -1097,7 +1085,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
 
   it('capture.js masks sensitive text and URLs BEFORE truncation at the 24k tab and 4k element boundaries (browser-r2)', async () => {
     const vm = await import('node:vm');
-    const source = readFileSync(join(EXTENSION_DIR, 'capture.js'), 'utf8');
+    const { runActiveTabCapture } = await import('../../../../../browser-extension/capture.js');
 
     class FakeElement {
       tagName: string;
@@ -1215,8 +1203,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       String,
     };
 
-    vm.runInNewContext(source, sandbox);
-    const runCapture = win.__happierRunActiveTabCapture as (mode: string) => unknown;
+    const runCapture = vm.runInNewContext(`(${runActiveTabCapture.toString()})`, sandbox) as (mode: string) => unknown;
 
     // 1. Tab capture: secret spanning 24,000 boundary MUST be masked before truncation -> zero prefix survives.
     const tabCapture = runCapture('tab') as {
@@ -1317,7 +1304,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
 
   it('capture.js masks HTML-entity-containing secrets in DOM text nodes and attributes BEFORE outerHTML serialization (AUDIT-W6A)', async () => {
     const vm = await import('node:vm');
-    const source = readFileSync(join(EXTENSION_DIR, 'capture.js'), 'utf8');
+    const { runActiveTabCapture } = await import('../../../../../browser-extension/capture.js');
 
     const escapeHtmlText = (s: string) =>
       s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -1444,7 +1431,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       replaceSync() {}
     }
 
-    vm.runInNewContext(source, {
+    const runCapture = vm.runInNewContext(`(${runActiveTabCapture.toString()})`, {
       Element: FakeElement,
       CSSStyleSheet: FakeCSSStyleSheet,
       URLSearchParams,
@@ -1457,9 +1444,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       Array,
       Set,
       String,
-    });
-
-    const runCapture = win.__happierRunActiveTabCapture as (mode: string) => Promise<{
+    }) as (mode: string) => Promise<{
       text: string;
       outerHTML: string;
     }>;
@@ -1547,11 +1532,8 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
   });
 
   it('AUDIT-W7A: masks already-HTML-escaped sensitive text in clone before serialization so it cannot survive double-escaping into outerHTML', async () => {
-    const fs = await import('node:fs/promises');
-    const path = await import('node:path');
     const vm = await import('node:vm');
-    const capturePath = path.resolve(__dirname, '../../../../../browser-extension/capture.js');
-    const source = await fs.readFile(capturePath, 'utf8');
+    const { runActiveTabCapture } = await import('../../../../../browser-extension/capture.js');
 
     const escapeHtml = (value: string) =>
       value
@@ -1675,7 +1657,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       replaceSync() {}
     }
 
-    vm.runInNewContext(source, {
+    const runCapture = vm.runInNewContext(`(${runActiveTabCapture.toString()})`, {
       Element: FakeElement,
       CSSStyleSheet: FakeCSSStyleSheet,
       URLSearchParams,
@@ -1688,9 +1670,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       Array,
       Set,
       String,
-    });
-
-    const runCapture = win.__happierRunActiveTabCapture as (mode: string) => Promise<{
+    }) as (mode: string) => Promise<{
       text: string;
       outerHTML: string;
     }>;

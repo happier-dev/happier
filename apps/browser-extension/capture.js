@@ -1,4 +1,5 @@
-(() => {
+// The browser serializes this function for activeTab. Keep its page dependencies inside it.
+export function runActiveTabCapture(mode) {
   const MAX_TEXT_LENGTH = 24_000;
   const SENSITIVE_AUTOCOMPLETE = new Set([
     'current-password',
@@ -356,9 +357,7 @@
     });
   }
 
-  window.__happierRunActiveTabCapture = (mode) => {
-    if (mode === 'element') return startElementPicker();
-    if (mode === 'console' || mode === 'console_errors') return captureConsoleErrors();
-    return captureCurrentTab();
-  };
-})();
+  if (mode === 'element') return startElementPicker();
+  if (mode === 'console' || mode === 'console_errors') return captureConsoleErrors();
+  return captureCurrentTab();
+}

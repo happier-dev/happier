@@ -7,7 +7,7 @@ Open the capture menu with the toolbar button or its browser shortcut (suggested
 ## Security & Architecture Guarantees
 
 - **Zero host permissions:** Neither `manifest.json` (Chromium) nor `manifest.firefox.json` (Firefox) requests `<all_urls>` or `*://*/*`. No background `content_scripts` are injected into web pages.
-- **Zero E2EE keys in browser storage:** All session encryption, DOM privacy masking (`snapshotMasking.ts`), and network/console redaction (`redaction.ts`) stay on the local Happier daemon.
+- **Zero E2EE keys in browser storage:** Session encryption stays with Happier. On-demand capture masks sensitive fields before sending the payload to the local daemon. The daemon applies its own egress redaction before delivery.
 - **Per-session tab-group sandbox (`happier · <session>`):** Automated tabs live inside a visible Chromium tab group with Chrome's native debugging infobar and a closed-ShadowRoot `"Happier"` agent pointer (CSP-safe via `adoptedStyleSheets`).
 - **Tab ownership (`mine`):** Closing a Happier view removes only tabs opened by Happier (`mine = true`). Existing user tabs dragged into the group or attached via `attachTab` (`mine = false`) are only detached and ungrouped—never closed.
 - **Instant revocation:** Clicking Chrome's native **Cancel** debugging bar or dragging a tab out of `happier · <session>` immediately detaches `chrome.debugger`, clears the pointer overlay, and settles in-flight daemon commands with typed `user_revoked`.

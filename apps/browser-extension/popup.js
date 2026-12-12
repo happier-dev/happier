@@ -115,7 +115,7 @@ export function derivePopupViewModel(status, ui = {}) {
     }
   }
 
-  let privacyText = 'Happier sees only the tabs in its groups.';
+  let privacyText = 'Happier sees grouped tabs and what you send.';
   if (!connected) {
     privacyText = 'Your tab groups stay in Chrome while it’s disconnected.';
   } else if (!supportsCdpAutomation) {

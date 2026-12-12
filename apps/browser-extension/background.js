@@ -1,3 +1,5 @@
+import { runActiveTabCapture } from './capture.js';
+
 export const NATIVE_HOST_NAME = 'dev.happier.browser';
 export const KEEPALIVE_ALARM_NAME = 'happier-debugger-keepalive';
 const STORAGE_SESSION_KEY = 'happierAttachedTabsV1';
@@ -951,32 +953,20 @@ export function createExtensionController(chromeApi) {
       return { ok: false, errorCode: 'scripting_unavailable', error: 'Scripting API unavailable.' };
     }
     const captureMode = mode || 'tab';
-    const invokeCapture = () =>
-      chromeApi.scripting.executeScript({
-        target: { tabId: activeTab.id },
-        func: async (selectedMode) => {
-          if (typeof window.__happierRunActiveTabCapture !== 'function') {
-            return { __happierCaptureNotInstalled: true };
-          }
-          return await window.__happierRunActiveTabCapture(selectedMode);
-        },
-        args: [captureMode],
-      });
-
+    const pageUnavailable = { ok: false, errorCode: 'capture_page_unavailable', error: 'Happier cannot capture this page.' };
     let payload;
     try {
-      payload = (await invokeCapture())?.[0]?.result;
-      if (payload && typeof payload === 'object' && payload.__happierCaptureNotInstalled === true) {
-        await chromeApi.scripting.executeScript({
-          target: { tabId: activeTab.id },
-          files: ['capture.js'],
-        });
-        payload = (await invokeCapture())?.[0]?.result;
-      }
+      const result = await chromeApi.scripting.executeScript({
+        target: { tabId: activeTab.id },
+        func: runActiveTabCapture,
+        args: [captureMode],
+      });
+      payload = result?.[0]?.result;
     } catch {
-      return { ok: false, errorCode: 'capture_page_unavailable', error: 'Happier cannot capture this page.' };
+      return pageUnavailable;
     }
 
+    if (!payload || typeof payload !== 'object') return pageUnavailable;
     if (payload && typeof payload === 'object' && payload.cancelled === true) {
       return { ok: false, cancelled: true };
     }
