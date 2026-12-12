@@ -14,6 +14,7 @@ import { registerDiscussionRoutes } from "@/app/api/routes/discussions/registerD
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { inTx } from "@/storage/inTx";
 import { readWorkflowRunKeyProjectionsInTx, readWorkflowRunRecipientCensusInTx, resolveWorkflowRunAdmissionVisibilityInTx } from "./workflowRunAccess";
 import { readTeamSummaryForActorInTx } from "@/app/teams/lifecycle";
@@ -1018,25 +1019,18 @@ describe("Workflow Run live Team access (real SQLite)", () => {
 
     it("refuses E2EE replay admission and census when destination audience includes an Account absent from source Run recipients (SEC D14)", async () => {
         const f = await fixture();
-        const owner = await db.account.update({ where: { id: f.owner.id }, data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
-        const viewer = await db.account.update({ where: { id: f.viewer.id }, data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
-        await db.teamMembership.create({ data: { teamId: f.team.id, accountId: owner.id, role: "member" } });
+        const owner = await createRotatedE2eeAccount({ existingAccountId: f.owner.id, seed: 61 });
+        const viewer = await createRotatedE2eeAccount({ existingAccountId: f.viewer.id, seed: 73 });
+        await db.teamMembership.create({ data: { teamId: f.team.id, accountId: owner.accountId, role: "member" } });
         const key = tweetnacl.randomBytes(32);
+        const recipients = await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [owner.accountId, viewer.accountId]));
         const envelopeFor = (account: typeof owner, runKey = key) => {
-            const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
-            if (readiness.status !== "available") throw new Error("fixture recipient binding unavailable");
-            return {
-                recipientAccountId: account.id,
-                recipientContentPublicKeyFingerprint: readiness.binding.contentPublicKeyFingerprint,
-                encryptedDataKey: privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
-                    purpose: "workflow-run", suite: "legacy", dataKey: runKey,
-                    recipientPublicKey: readiness.binding.contentPublicKey, randomBytes: tweetnacl.randomBytes,
-                }))),
-            };
+            const recipient = recipients.get(account.accountId)?.recipient;
+            if (!recipient) throw new Error("fixture recipient binding unavailable");
+            return sealAccountRecipientDataKey({ purpose: "workflow-run", dataKey: runKey, randomBytes: tweetnacl.randomBytes,
+                recipient: { kind: "other", recipient } });
         };
-        const ownerEnvelope = envelopeFor(owner);
-        const viewerEnvelope = envelopeFor(viewer);
-        for (const envelope of [ownerEnvelope, viewerEnvelope]) {
+        for (const envelope of await Promise.all([envelopeFor(owner), envelopeFor(viewer)])) {
             await db.workflowRunDataKeyEnvelope.create({
                 data: { runId: f.runId, ...envelope, encryptedDataKey: new Uint8Array(privacyKit.decodeBase64(envelope.encryptedDataKey)) },
             });
@@ -1052,9 +1046,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         });
         if (accepted.kind !== "available") throw new Error(accepted.kind);
 
-        const ownerReadiness = deriveAccountRecipientEnvelopeReadinessFromRow(owner);
-        if (ownerReadiness.status !== "available") throw new Error("owner readiness unavailable");
-        const makeReplay = (accountCurrentness: Awaited<ReturnType<typeof readWorkflowRunRecipientCensusInTx>>["ownerAccountCurrentness"]) => {
+        const makeReplay = async (accountCurrentness: Awaited<ReturnType<typeof readWorkflowRunRecipientCensusInTx>>["ownerAccountCurrentness"]) => {
             const runId = crypto.randomUUID();
             const destKey = tweetnacl.randomBytes(32);
             const executionAdmission = { kind: "replay" as const, seededFromRunId: f.runId, sourceAttemptId: attemptId };
@@ -1062,14 +1054,14 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                 mode: "e2ee",
                 runDataKey: destKey,
                 randomBytes: tweetnacl.randomBytes,
-                binding: { v: 1, purpose: "accepted_snapshot", accountId: owner.id, runId },
+                binding: { v: 1, purpose: "accepted_snapshot", accountId: owner.accountId, runId },
                 acceptedSnapshot: accepted.content,
             }));
             return {
                 runId,
                 executionAdmission,
                 admitInput: {
-                    accountId: owner.id,
+                    accountId: owner.accountId,
                     runId,
                     origin: { kind: "direct" as const },
                     machineId: f.machine.id,
@@ -1077,7 +1069,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                     sourceArtifactId: f.artifact.id,
                     executionAdmission,
                     acceptedEnvelope,
-                    recipientKeyEnvelopes: [envelopeFor(owner, destKey), envelopeFor(viewer, destKey)],
+                    recipientKeyEnvelopes: await Promise.all([envelopeFor(owner, destKey), envelopeFor(viewer, destKey)]),
                 },
             };
         };
@@ -1086,23 +1078,23 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         const matchingRunId = crypto.randomUUID();
         const matchingAdmission = { kind: "replay" as const, seededFromRunId: f.runId, sourceAttemptId: attemptId };
         const matchingCensus = await inTx(tx => readWorkflowRunRecipientCensusInTx(tx, {
-            actorAccountId: owner.id,
+            actorAccountId: owner.accountId,
             runId: matchingRunId,
             sourceArtifactId: f.artifact.id,
             executionAdmission: matchingAdmission,
         }));
         expect(matchingCensus).toMatchObject({ visibleTeamId: f.team.id });
-        const matching = makeReplay(matchingCensus.ownerAccountCurrentness);
+        const matching = await makeReplay(matchingCensus.ownerAccountCurrentness);
         await expect(admitWorkflowRun(matching.admitInput)).resolves.toMatchObject({
             kind: "created", run: { visibleTeamId: f.team.id },
         });
 
         // Adding a new Team member after the source Run expands destination audience beyond source recipients -> refused.
-        const late = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
-        const lateMembership = await db.teamMembership.create({ data: { teamId: f.team.id, accountId: late.id, role: "member" } });
-        const expanded = makeReplay(matchingCensus.ownerAccountCurrentness);
+        const late = await createRotatedE2eeAccount({ seed: 57 });
+        const lateMembership = await db.teamMembership.create({ data: { teamId: f.team.id, accountId: late.accountId, role: "member" } });
+        const expanded = await makeReplay(matchingCensus.ownerAccountCurrentness);
         await expect(inTx(tx => readWorkflowRunRecipientCensusInTx(tx, {
-            actorAccountId: owner.id,
+            actorAccountId: owner.accountId,
             runId: expanded.runId,
             sourceArtifactId: f.artifact.id,
             executionAdmission: expanded.executionAdmission,
@@ -1110,9 +1102,9 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         await expect(admitWorkflowRun(expanded.admitInput)).rejects.toMatchObject({ code: "run_access_denied" });
 
         // Caller lacking their own source envelope still receives typed waiting_for_keys (distinct from subset refusal).
-        const lateCensusAttempt = makeReplay(matchingCensus.ownerAccountCurrentness);
+        const lateCensusAttempt = await makeReplay(matchingCensus.ownerAccountCurrentness);
         await expect(inTx(tx => readWorkflowRunRecipientCensusInTx(tx, {
-            actorAccountId: late.id,
+            actorAccountId: late.accountId,
             runId: lateCensusAttempt.runId,
             sourceArtifactId: f.artifact.id,
             executionAdmission: lateCensusAttempt.executionAdmission,
@@ -1120,9 +1112,9 @@ describe("Workflow Run live Team access (real SQLite)", () => {
 
         // Once the late member is removed from the live Team, destination audience is again a subset -> succeeds.
         await db.teamMembership.update({ where: { id: lateMembership.id }, data: { status: "suspended" } });
-        const restored = makeReplay(matchingCensus.ownerAccountCurrentness);
+        const restored = await makeReplay(matchingCensus.ownerAccountCurrentness);
         await expect(inTx(tx => readWorkflowRunRecipientCensusInTx(tx, {
-            actorAccountId: owner.id,
+            actorAccountId: owner.accountId,
             runId: restored.runId,
             sourceArtifactId: f.artifact.id,
             executionAdmission: restored.executionAdmission,
