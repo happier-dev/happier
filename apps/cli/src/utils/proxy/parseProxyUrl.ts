@@ -2,14 +2,17 @@ function stripTrailingSlash(value: string): string {
   return value.endsWith('/') ? value.slice(0, -1) : value;
 }
 
-// URL.username / URL.password are already percent-encoded. Decode them once so
-// encodeURIComponent below does not encode the escapes a second time; keep a
-// value that is not valid percent-encoding (a stray "%") as it is.
-function decodeUserinfo(value: string): string {
+// URL.username / URL.password are already percent-encoded, except that a "%"
+// not followed by two hex digits is left as it is. Escape those stray signs,
+// decode once, and encode again, so an escape is never encoded a second time.
+// A value that still does not decode (an escape that is not UTF-8, "%FF") is
+// returned escaped as it is.
+function encodeUserinfo(value: string): string {
+  const escaped = value.replace(/%(?![0-9A-Fa-f]{2})/g, '%25');
   try {
-    return decodeURIComponent(value);
+    return encodeURIComponent(decodeURIComponent(escaped));
   } catch {
-    return value;
+    return escaped;
   }
 }
 
@@ -36,7 +39,7 @@ export function normalizeProxyUrl(raw: string | undefined | null): string | null
       : '443';
 
   const auth = url.username
-    ? `${encodeURIComponent(decodeUserinfo(url.username))}${url.password ? `:${encodeURIComponent(decodeUserinfo(url.password))}` : ''}@`
+    ? `${encodeUserinfo(url.username)}${url.password ? `:${encodeUserinfo(url.password)}` : ''}@`
     : '';
 
   // WHATWG URL keeps the brackets on an IPv6 hostname ("[::1]").

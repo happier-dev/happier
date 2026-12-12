@@ -25,6 +25,15 @@ describe('normalizeProxyUrl', () => {
     expect(normalizeProxyUrl('http://alice:p%ss@proxy.local:3128')).toBe('http://alice:p%25ss@proxy.local:3128');
   });
 
+  it('keeps a stray percent sign literal next to an encoded character', () => {
+    expect(normalizeProxyUrl('http://alice:p@ss%@proxy.local:3128')).toBe('http://alice:p%40ss%25@proxy.local:3128');
+    expect(normalizeProxyUrl('http://al%ice:p%40ss@proxy.local:3128')).toBe('http://al%25ice:p%40ss@proxy.local:3128');
+  });
+
+  it('keeps an escape that is not UTF-8 encoded once', () => {
+    expect(normalizeProxyUrl('http://alice:p%FFss@proxy.local:3128')).toBe('http://alice:p%FFss@proxy.local:3128');
+  });
+
   it('keeps an IPv6 proxy host bracketed once', () => {
     expect(normalizeProxyUrl('http://[::1]:3128')).toBe('http://[::1]:3128');
     expect(normalizeProxyUrl('[fd00::5]')).toBe('http://[fd00::5]:80');
