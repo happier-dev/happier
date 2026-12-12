@@ -52,13 +52,13 @@ For the exact routing behavior, see [Notification routing](/extras/notifications
 
 **Development builds:** request previews can include the requested command or file path and any supplied explanation. Question previews include the question text, answer options and their descriptions, and whether multiple selections or a custom answer are allowed. Happier formats supported request fields rather than sending raw tool-input JSON. Supported requests can also include a plan for approval, a history-import explanation, or a web URL or search query.
 
-Remote request previews are on by default. Disable **Request previews** in notification settings to omit this content from push notifications. Each webhook destination has its own request-preview switch, and the shared attention privacy policy can also restrict previews. Device-local request previews have a separate preference and follow the local attention policy.
+Request previews in push notifications are off by default. Turn on **Request previews** in notification settings to include this content. Each webhook destination has its own request-preview switch, which starts on for a destination you add in settings, and the shared attention privacy policy can also restrict previews. Device-local request previews have a separate preference and follow the local attention policy.
 
 For inline push replies, the push payload also contains the question key and exact option values needed to submit a choice. Disable request previews to omit that answer mapping.
 
 Request details may appear on the lock screen or be received by your webhook endpoint. Disable request previews to omit command and question content from the notification and webhook request details. See [Attention surfaces](/organize/attention-surfaces) for the shared privacy controls.
 
-Push notifications from your machines carry the Session title, and any preview you allow, through Expo's push service to Apple or Google. Live Activity remote updates send the Session title, status and allowed preview to your Home, which forwards them to Apple. Turn off request previews, or lower the preview limit in the shared attention privacy policy, to share less.
+By default, push notifications from your machines say what happened without the Session title. If you turn on previews, they carry the Session title and the preview through Expo's push service to Apple or Google. Live Activity remote updates follow the shared attention privacy policy. They start as status only, and your Home forwards them to Apple.
 
 In development builds, one question with up to three choices can offer numbered answer buttons, and one short text question can offer a native `Reply` field. Request previews must be enabled. Multiple questions, multiple selections and longer forms keep the full session flow. Home-owned closed-app session alerts retain their existing open-session behavior.
 
