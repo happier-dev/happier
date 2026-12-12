@@ -27,7 +27,7 @@ import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 
-import { PlanHistoryBody } from './PlanHistorySection';
+import { PlanHistoryBody, PlanHistorySection } from './PlanHistorySection';
 import { PlanSupporterScreen } from './PlanSupporterScreen';
 
 vi.mock('@/components/qr', () => ({ QRCode: () => null }));
@@ -102,6 +102,7 @@ describe('PlanSupporterScreen', () => {
     let leaving: () => Response;
     let summary: () => Response;
     let planReads = 0;
+    let lastPlanPath = '';
 
     it.each([true, false])('uses plans.paid=%s for the ladder on a custom Home URL', async (paid) => {
         await upsertAndActivateServer({ serverUrl: 'https://qa-plans.example.test' });
@@ -114,6 +115,34 @@ describe('PlanSupporterScreen', () => {
         expect(texts(screen.root as never)).toContain(paid ? 'You’re on Free' : 'Support Happier');
         expect(screen.findAllHostsByTestId('plan-ladder').length > 0).toBe(paid);
         expect(screen.findAllHostsByTestId('plan-funding-entry').length > 0).toBe(paid);
+        await screen.unmount();
+    });
+
+    it('shows storage and pin limits on a base-only Home with unlimited retention', async () => {
+        await upsertAndActivateServer({ serverUrl: 'https://qa-plans.example.test' });
+        publishPlansFeatures(getActiveServerSnapshot().serverId, false);
+        const base = freeOnCloud([]);
+        const configured = { ...limits(null, null, 61), artifactStorageBytes: 2_000_000_000 };
+        respond = () => Response.json({
+            ...base,
+            limits: configured,
+            usage: { artifactStorageBytes: 1_000_000_000, pinnedSessions: 31 },
+            offers: { ...base.offers!, baseLimits: configured, supporter: null },
+        });
+        let retentionReads = 0;
+        leaving = summary = () => {
+            retentionReads += 1;
+            return new Response('{}', { status: 404 });
+        };
+        const screen = await renderScreen(<PlanHistorySection />);
+        await vi.waitFor(() => expect(planReads).toBe(1));
+        await flush();
+        const shown = screen.getTextContent();
+        expect(shown).toContain('61');
+        expect(shown).toMatch(/\b2\sGB\b/);
+        expect(retentionReads).toBe(0);
+        expect(planReads).toBe(1);
+        expect(lastPlanPath).toBe('/v1/account/plan');
         await screen.unmount();
     });
 
@@ -190,12 +219,15 @@ describe('PlanSupporterScreen', () => {
         await upsertAndActivateServer({ serverUrl: HAPPIER_CLOUD_SERVER_URL });
         const features = publishPlansFeatures(getActiveServerSnapshot().serverId, true);
         planReads = 0;
+        lastPlanPath = '';
         leaving = () => new Response('{}', { status: 404 });
         summary = () => new Response('{}', { status: 404 });
         setRuntimeFetch(async (input) => {
             if (String(input).endsWith('/v1/features')) return Response.json(features);
             if (String(input).replace(/\?.*$/, '').endsWith('/v1/account/plan')) {
                 planReads += 1;
+                const url = new URL(String(input));
+                lastPlanPath = url.pathname + url.search;
                 return respond();
             }
             if (String(input).includes('/v2/sessions/leaving')) return leaving();

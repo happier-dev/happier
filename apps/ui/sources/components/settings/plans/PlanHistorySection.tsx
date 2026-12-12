@@ -100,55 +100,63 @@ export function PlanHistoryBody() {
     const { serverUrl } = useActiveServerSnapshot();
     const isOfficialCloud = isHappierCloudServerUrl(serverUrl);
     const compact = useDeviceType() === 'phone';
-    // The history card is about what the server lets go. Happier Cloud always has a rule; a self-hosted server shows
-    // it only when its operator set one.
-    const historyLimited = data ? data.limits.sessionRetentionDays !== null : false;
-    const showHistory = Boolean(data) && (isOfficialCloud || historyLimited);
-    const summaryState = useRetentionSummaryOnOpen(showHistory);
+    const showRetention = data !== null && (isOfficialCloud || data.limits.sessionRetentionDays !== null);
+    const summaryState = useRetentionSummaryOnOpen(showRetention);
     if (!data) return <YourHistoryGroup totalSessions={null} />;
-    const isMember = data.plan !== null;
-    const sessionsPeriod = data.limits.sessionRetentionDays;
+    const summary = showRetention ? summaryState.summary : null;
+    const { sessionRetentionDays: sessionsPeriod, pinnedSessions: pinLimit, artifactStorageBytes: fileLimit } = data.limits;
+    const fileUsage = data.usage.artifactStorageBytes;
+    const showPins = showRetention || pinLimit !== null;
+    const showFiles = fileUsage !== null && fileLimit !== null;
     return (
         <>
-        {showHistory ? (
-        <LeavingSessionsProvider enabled>
+        {showPins || showFiles ? (
+        <LeavingSessionsProvider enabled={showRetention}>
         <ItemGroup title={t(isOfficialCloud ? 'planSurface.historyTitle' : 'planSurface.selfHistoryTitle')}>
             <View style={[styles.historyTop, compact ? styles.historyTopCompact : null]} testID="plan-history-stats">
-                {summaryState.summary ? (
+                {summary ? (
                     <View style={styles.stat}>
-                        <Text style={styles.statValue}>{String(summaryState.summary.sessions)}</Text>
+                        <Text style={styles.statValue}>{String(summary.sessions)}</Text>
                         <Text style={styles.statLabel}>{t(isOfficialCloud ? 'planSurface.statSessions' : 'planSurface.statSessionsSelf')}</Text>
                     </View>
                 ) : null}
-                <View style={styles.stat}>
-                    <Text style={styles.statValue}>{formatPinLimit(data.usage.pinnedSessions)}</Text>
-                    <Text style={styles.statLabel}>
-                        {data.limits.pinnedSessions === null
-                            ? t('planSurface.statPins')
-                            : t('planSurface.statPinsOf', { limit: formatPinLimit(data.limits.pinnedSessions) })}
-                    </Text>
-                </View>
-                {data.usage.artifactStorageBytes !== null && data.limits.artifactStorageBytes !== null ? (
+                {showPins ? (
                     <View style={styles.stat}>
-                        <Text style={styles.statValue}>{formatStorageBytes(data.usage.artifactStorageBytes)}</Text>
-                        <Text style={styles.statLabel}>{t('planSurface.statFilesOf', { limit: formatStorageBytes(data.limits.artifactStorageBytes) })}</Text>
+                        <Text style={styles.statValue}>{formatPinLimit(data.usage.pinnedSessions)}</Text>
+                        <Text style={styles.statLabel}>
+                            {pinLimit === null
+                                ? t('planSurface.statPins')
+                                : t('planSurface.statPinsOf', { limit: formatPinLimit(pinLimit) })}
+                        </Text>
                     </View>
                 ) : null}
-                <View style={styles.grow} />
-                <HistoryChip isMember={isMember} keptForLabel={sessionsPeriod !== null
-                    ? t('planSurface.keptFor', { period: formatRetentionPeriod(sessionsPeriod) })
-                    : null}
-                />
+                {showFiles ? (
+                    <View style={styles.stat}>
+                        <Text style={styles.statValue}>{formatStorageBytes(fileUsage)}</Text>
+                        <Text style={styles.statLabel}>{t('planSurface.statFilesOf', { limit: formatStorageBytes(fileLimit) })}</Text>
+                    </View>
+                ) : null}
+                {showRetention ? (
+                    <>
+                    <View style={styles.grow} />
+                    <HistoryChip isMember={data.plan !== null} keptForLabel={sessionsPeriod !== null
+                        ? t('planSurface.keptFor', { period: formatRetentionPeriod(sessionsPeriod) })
+                        : null}
+                    />
+                    </>
+                ) : null}
             </View>
+            {showRetention ? (
+            <>
             <View style={styles.ribbonWrap}>
-                {summaryState.summary ? (
-                    <PlanHistoryRibbon summary={summaryState.summary} nowMs={summaryState.readAtMs} retentionDays={sessionsPeriod} compact={compact} />
+                {summary ? (
+                    <PlanHistoryRibbon summary={summary} nowMs={summaryState.readAtMs} retentionDays={sessionsPeriod} compact={compact} />
                 ) : summaryState.status === 'error' ? (
                     <Text variant="body" style={styles.secondary}>{t('planSurface.ribbonUnavailable')}</Text>
                 ) : null}
             </View>
             <View style={[styles.legend, { borderTopColor: theme.colors.border.default }]}>
-                {summaryState.summary ? (
+                {summary ? (
                     <>
                     <View style={styles.legendKey}>
                         <View style={[styles.keyTick, { backgroundColor: theme.colors.text.primary }]} />
@@ -158,7 +166,7 @@ export function PlanHistoryBody() {
                         <View style={[styles.keyDot, { backgroundColor: theme.colors.supporter.accent }]} />
                         <Text style={styles.legendText}>{t('planSurface.ribbonKeyPinned')}</Text>
                     </View>
-                    {summaryState.summary.ticks.some((tick) => tick.leaving) ? (
+                    {summary.ticks.some((tick) => tick.leaving) ? (
                         <View style={styles.legendKey}>
                             <View style={[styles.keyTick, styles.keyOutline, { borderColor: theme.colors.text.secondary }]} />
                             <Text style={styles.legendText}>{t('planSurface.ribbonKeyLeaving')}</Text>
@@ -169,10 +177,12 @@ export function PlanHistoryBody() {
                 <View style={styles.grow} />
                 <ReviewLeavingLink />
             </View>
+            </>
+            ) : null}
         </ItemGroup>
         </LeavingSessionsProvider>
         ) : null}
-        <YourHistoryGroup totalSessions={summaryState.summary?.sessions ?? null} />
+        <YourHistoryGroup totalSessions={summary?.sessions ?? null} />
         </>
     );
 }
