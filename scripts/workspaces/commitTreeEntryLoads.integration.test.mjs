@@ -123,6 +123,36 @@ test('rolling freshness checks prepare the exact candidate once for both generat
   assert.equal(preparations.length, 1, preparations.join('\n'));
 });
 
+test('a bundled plugin validation failure is a post-commit refusal and loader failures remain incomplete', async t => {
+  const writer = 'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts';
+  const input = 'packages/plugins/machine-railway/src/manifest.ts';
+  const { repo, tree: base, write } = miniatureRevision(t, {
+    'apps/cli/package.json': '{"name":"@happier-dev/cli"}',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+    'packages/plugins/machine-railway/package.json': '{"name":"@happier-dev/plugins-machine-railway"}',
+    [input]: 'export {};',
+    [writer]: 'export {};',
+  });
+  const candidate = source => {
+    write(writer, source);
+    execFileSync('git', ['add', '--', writer], { cwd: repo });
+    return execFileSync('git', ['write-tree'], { cwd: repo, encoding: 'utf8' }).trim();
+  };
+  const diagnostic = '@happier-dev/plugins-machine-railway: invalid registry source';
+  const judged = candidate(`throw new Error(${JSON.stringify('Bundled plugin package validation failed:\n- ' + diagnostic)});`);
+  const gate = fileURLToPath(new URL('./commitGate.mjs', import.meta.url));
+  const judge = promisify(execFile);
+  await assert.rejects(judge(process.execPath, [gate, '--post-commit', '--base=' + base, '--tree=' + judged], { cwd: repo }),
+    error => error.code === 10 && error.stderr.includes(diagnostic));
+
+  const unavailable = candidate("throw new Error('fixture loader failed to start');");
+  await assert.rejects(judge(process.execPath, [gate, '--post-commit', '--base=' + base, '--tree=' + unavailable], { cwd: repo }),
+    error => error.code === 75 && error.stderr.includes('fixture loader failed to start'));
+});
+
 test('a Protocol-only declaration change checks its bundled manifest at the candidate tree', async t => {
   const declaration = 'packages/protocol/src/plugins/webhooks/deliveryV1.ts';
   const asset = 'apps/cli/assets/bundled-plugin-manifests/channel-telegram.json';
@@ -399,9 +429,10 @@ test('scoped bundled manifest freshness reports the writer package failure', asy
   const c = await sharedCheckout(t);
   const input = 'packages/plugins/seo-dataforseo/src/manifest.ts';
   const tree = c.packet({ [input]: `${c.read(input)}\nthrow new Error('fixture manifest evaluation failed');\n` });
-  await assert.rejects(checkCommitBundledPluginManifestFreshness({
+  const findings = await checkCommitBundledPluginManifestFreshness({
     repo: c.dir, tree, paths: [input], env: process.env,
-  }), /Bundled plugin package validation failed:\n- @happier-dev\/plugins-seo-dataforseo: .*fixture manifest evaluation failed/u);
+  });
+  assert.match(findings.join('\n'), /Bundled plugin package validation failed:\n- @happier-dev\/plugins-seo-dataforseo: .*fixture manifest evaluation failed/u);
 });
 
 test('post-commit verification requires current website Actions and bundled plugin projections', async t => {

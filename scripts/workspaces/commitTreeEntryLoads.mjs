@@ -699,6 +699,12 @@ async function prepareBundledManifestCheck({ repo, git = gitAt(repo), tree, path
     });
     if (result.status === 'passed') return [];
     const detail = result.loadError.message.replaceAll(`${dir}/`, '');
+    // Historical exact trees use this diagnostic from the generator's check
+    // mode. A signal, spawn failure or other loader error remains incomplete.
+    const invalid = 'Bundled plugin package validation failed:';
+    if (result.exitCode === 1 && !result.signal && (detail === invalid || detail.startsWith(invalid + '\n'))) {
+      return [{ finding: detail }];
+    }
     if (result.loadError.name === 'BundledManifestDriftError') return detail.split(/\r?\n- /u).map(line => {
       const match = /^(?:generated manifest is stale: )?(apps\/cli\/assets\/bundled-plugin-manifests\/[a-z0-9-]+\.json)(?: ([a-f0-9]{64}))?$/u.exec(line);
       const finding = match?.[2] ? `generated manifest is stale: ${match[1]}` : line;
