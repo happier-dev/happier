@@ -46,11 +46,12 @@ import { TransactionAcquisitionUnavailableError } from "@/storage/inTx";
 const enqueuePendingMessageCompat = enqueuePendingMessage as unknown as (params: any) => Promise<any>;
 const updatePendingMessageCompat = updatePendingMessage as unknown as (params: any) => Promise<any>;
 const enqueueRequestedAction = { v: 1, kind: "enqueue" } as const;
+const publisherLastActiveAt = new Date("2026-07-19T00:00:00.000Z");
 const trustedPublisherFence = {
     accountId: "u1",
     machineId: "m1",
     sessionId: "s1",
-    committedFence: new Date("2026-07-19T00:00:00.000Z"),
+    publisherGeneration: 1n,
 };
 const resolveAcceptedPendingDelivery = (
     params: Omit<Parameters<typeof resolveAcceptedPendingDeliveryOwner>[0], "trustedPublisherFence">,
@@ -90,7 +91,9 @@ describe("pendingMessageService", () => {
                     accountId: "u1",
                     active: true,
                     archivedAt: null,
-                    lastActiveAt: trustedPublisherFence.committedFence,
+                    lastActiveAt: publisherLastActiveAt,
+                    publisherGeneration: trustedPublisherFence.publisherGeneration,
+                    publisherGenerationLastActiveAt: publisherLastActiveAt,
                     updatedAt: new Date("2026-07-19T00:00:01.000Z"),
                 })),
                 update: vi.fn(async () => ({ pendingQueueSeq: 1 })),
@@ -125,7 +128,9 @@ describe("pendingMessageService", () => {
                 accountId: "u1",
                 active: true,
                 archivedAt: null,
-                lastActiveAt: trustedPublisherFence.committedFence,
+                lastActiveAt: publisherLastActiveAt,
+                publisherGeneration: trustedPublisherFence.publisherGeneration,
+                publisherGenerationLastActiveAt: publisherLastActiveAt,
                 updatedAt: new Date("2026-07-19T00:00:01.000Z"),
             })
             .mockResolvedValueOnce({

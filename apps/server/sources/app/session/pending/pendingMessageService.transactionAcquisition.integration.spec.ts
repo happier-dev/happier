@@ -99,7 +99,7 @@ describe("pendingMessageService transaction acquisition", () => {
             completeActivitySnapshot: { state: "idle", activeCount: 0 },
         });
         if (registered.status !== "registered") throw new Error(`publisher registration failed: ${registered.status}`);
-        return { ...binding, committedFence: registered.committedFence };
+        return { ...binding, publisherGeneration: registered.publisherGeneration };
     };
 
     it("recovers one acquisition P2028 locally and keeps exact settlement idempotent", async () => {

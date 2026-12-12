@@ -1,3 +1,5 @@
+import type { Prisma } from "@prisma/client";
+
 import { inSessionWriteTx } from "@/app/session/inSessionWriteTx";
 import { type SessionParticipantCursor } from "@/app/session/changeTracking/markSessionParticipantsChanged";
 import { markPendingStateChangedParticipants } from "@/app/session/pending/markPendingStateChangedParticipants";
@@ -31,9 +33,9 @@ import { logger } from "@/utils/logging/log";
 import { readStoredSessionRuntimeActivityProjectionResult } from "@/app/session/runtimeActivity/projection";
 import {
     acquireTrustedPendingPublisherAuthority,
-    isTrustedPendingPublisherFenceCurrent,
+    readTrustedPublisherSession,
     type TrustedPendingPublisherFence,
-} from "@/app/session/pending/pendingPublisherAuthority";
+} from "@/app/presence/publisherWriteAuthority";
 import { reconcilePendingActivationAuthorizationForRemovedRequestInTx } from "@/app/session/pending/pendingActivationAuthorization";
 
 type ParticipantCursor = SessionParticipantCursor;
@@ -56,7 +58,7 @@ type RuntimeActivityPendingDeferredReason =
     | "runtime_activity_unknown";
 
 export type PendingForegroundState = "ready" | "active_steerable" | "active_unsteerable";
-export type { TrustedPendingPublisherFence } from "@/app/session/pending/pendingPublisherAuthority";
+export type { TrustedPendingPublisherFence } from "@/app/presence/publisherWriteAuthority";
 
 export type MaterializeNextPendingMessageResult =
     | {
@@ -93,9 +95,8 @@ function toSessionMessageContentFromPending(content: PrismaJson.SessionPendingMe
 
 async function tryRejoinProviderClaimInTx(params: Readonly<{
     tx: Tx;
-    actorUserId: string;
     sessionId: string;
-    trustedPublisherFence: TrustedPendingPublisherFence;
+    publisherSessionWhere: Prisma.SessionWhereInput;
 }>): Promise<MaterializeNextPendingMessageResult | null> {
         const tx = params.tx;
             const claimed = await tx.sessionPendingMessage.findFirst({
@@ -145,12 +146,7 @@ async function tryRejoinProviderClaimInTx(params: Readonly<{
                     },
                 });
                 const publisherFence = await tx.session.updateMany({
-                    where: {
-                        id: params.sessionId,
-                        active: true,
-                        archivedAt: null,
-                        lastActiveAt: params.trustedPublisherFence.committedFence,
-                    },
+                    where: params.publisherSessionWhere,
                     data: { pendingBlockedCount, pendingVersion: { increment: 1 } },
                 });
                 if (publisherFence.count !== 1) throw new PublisherAuthorityLostError();
@@ -316,17 +312,14 @@ async function materializeNextPendingMessageInTx(
     if (!params.trustedPublisherFence) {
         return { ok: false, error: "forbidden" };
     }
-    if (!await isTrustedPendingPublisherFenceCurrent({
-        tx,
-        actorUserId,
-        sessionId,
-        fence: params.trustedPublisherFence,
-    })) return { ok: false, error: "forbidden" };
+    const publisherSession = await readTrustedPublisherSession({
+        tx, actorUserId, sessionId, fence: params.trustedPublisherFence,
+    });
+    if (!publisherSession) return { ok: false, error: "forbidden" };
     const rejoinUnresolvedClaim = () => tryRejoinProviderClaimInTx({
         tx,
-        actorUserId,
         sessionId,
-        trustedPublisherFence: params.trustedPublisherFence,
+        publisherSessionWhere: publisherSession.where,
     });
     // An unresolved claim is normally rejoined before any new claim, so delivery stays one
     // provider invocation at a time. Steers are the exception: the provider queues them natively
@@ -431,17 +424,6 @@ async function materializeNextPendingMessageInTx(
                     updatedAt: true,
                 },
             });
-
-            if (
-                !await isTrustedPendingPublisherFenceCurrent({
-                    tx,
-                    actorUserId,
-                    sessionId,
-                    fence: params.trustedPublisherFence,
-                })
-            ) {
-                return { ok: false, error: "forbidden" } as const;
-            }
 
             if (
                 params.expectedPendingVersion !== undefined
@@ -740,10 +722,7 @@ async function materializeNextPendingMessageInTx(
                 } as const;
                 const sessionFence = await tx.session.updateMany({
                     where: {
-                        id: sessionId,
-                        active: true,
-                        archivedAt: null,
-                        lastActiveAt: params.trustedPublisherFence.committedFence,
+                        ...publisherSession.where,
                         ...(consumesRuntimeActivity
                             ? { runtimeActivityRevision: BigInt(params.expectedRuntimeActivityRevision!) }
                             : {}),

@@ -58,7 +58,7 @@ import { warn } from "@/utils/logging/log";
 import {
     acquireTrustedPendingPublisherAuthority,
     type TrustedPendingPublisherFence,
-} from "@/app/session/pending/pendingPublisherAuthority";
+} from "@/app/presence/publisherWriteAuthority";
 import {
     armPendingActivationAuthorizationInTx,
     markPendingActivationAuthorizationFailedInTx,

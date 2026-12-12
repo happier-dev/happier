@@ -4,7 +4,7 @@ import {
     resolveAcceptedPendingDelivery,
     type ResolveAcceptedPendingDeliveryResult,
 } from "@/app/session/pending/pendingMessageService";
-import type { TrustedPendingPublisherFence } from "@/app/session/pending/pendingPublisherAuthority";
+import type { TrustedPendingPublisherFence } from "@/app/presence/publisherWriteAuthority";
 import {
     emitPendingChanged,
     emitPendingResolvedMessage,

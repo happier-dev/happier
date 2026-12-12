@@ -927,7 +927,7 @@ export function sessionUpdateHandler(
                         ...(request.v === 2 ? { outcome: request.outcome } : {}),
                         trustedPublisherFence: {
                             ...trusted.binding,
-                            committedFence: publisher.committedFence,
+                            publisherGeneration: publisher.publisherGeneration,
                         },
                     }),
                 });
@@ -1056,7 +1056,7 @@ export function sessionUpdateHandler(
                         tx,
                         trustedPublisherFence: {
                             ...trusted.binding,
-                            committedFence: publisher.committedFence,
+                            publisherGeneration: publisher.publisherGeneration,
                         },
                     }),
                 });

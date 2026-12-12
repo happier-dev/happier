@@ -209,7 +209,7 @@ describe("accepted Pending settlement publisher replacement race on SQLite", () 
         await expect(db.sessionMessage.count({ where: { sessionId: session.id, localId } })).resolves.toBe(0);
     });
 
-    it("retires only the current publisher's exact provider claim on terminal handoff", async () => {
+    it("materializes across a heartbeat and retires only the exact provider claim on terminal handoff", async () => {
         const owner = await db.account.create({
             data: { publicKey: `pk-${randomUUID()}` },
             select: { id: true },
@@ -250,12 +250,13 @@ describe("accepted Pending settlement publisher replacement race on SQLite", () 
         })).resolves.toMatchObject({ status: "registered" });
         const current = await presence.resolveCurrentPublisher({ socket, binding });
         if (current.status !== "current") throw new Error("expected current publisher");
+        await expect(presence.touchPublisher({ socket })).resolves.toMatchObject({ status: "touched" });
         await expect(materializeNextPendingMessageForCurrentPublisher({
             actorUserId: owner.id,
             sessionId: session.id,
             deliveryTiming: "after_foreground_ready",
             foregroundState: "ready",
-            trustedPublisherFence: { ...binding, committedFence: current.committedFence },
+            trustedPublisherFence: { ...binding, publisherGeneration: current.publisherGeneration },
         })).resolves.toMatchObject({ ok: true, didMaterialize: true, message: { localId: claimed } });
         const connection = {
             connectionType: "session-scoped",
@@ -325,6 +326,13 @@ describe("accepted Pending settlement publisher replacement race on SQLite", () 
             pendingVersion: before.pendingVersion + 1,
             pendingActivationRequestId: null,
         });
+
+        await expect(presence.closePublisher({ socket })).resolves.toMatchObject({ status: "closed" });
+        await expect(materializeNextPendingMessageForCurrentPublisher({
+            actorUserId: owner.id,
+            sessionId: session.id,
+            trustedPublisherFence: { ...binding, publisherGeneration: current.publisherGeneration },
+        })).resolves.toEqual({ ok: false, error: "forbidden" });
     });
 
     it("returns typed overload without killing the socket event loop when publisher authority cannot acquire a transaction", async () => {

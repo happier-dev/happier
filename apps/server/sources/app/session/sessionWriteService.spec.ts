@@ -200,6 +200,7 @@ describe("sessionWriteService", () => {
             currentTx.session.findUnique.mockResolvedValue({
                 active: true,
                 archivedAt: null,
+                accountId: "u1",
                 lastActiveAt: new Date(2_000),
                 publisherGeneration: 2n,
                 publisherGenerationLastActiveAt: new Date(2_000),

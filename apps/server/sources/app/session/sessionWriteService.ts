@@ -54,8 +54,7 @@ import {
     parseStoredSessionTurns,
     type SessionTurnStoredRow,
 } from "./turns/parseSessionTurnState";
-import { readCurrentPublisherGeneration } from "@/app/presence/readCurrentPublisherGeneration";
-import { hasCurrentSessionScopedMachineAccessInTx } from "@/app/api/socket/sessionScopedBinding";
+import { readTrustedPublisherSession, type TrustedPublisherFence } from "@/app/presence/publisherWriteAuthority";
 import { loadSessionRollbackEligibleTurnStartsInTx } from "./turns/sessionRollbackEligibilityProjection";
 
 type ParticipantCursor = SessionParticipantCursor;
@@ -944,37 +943,11 @@ type CreateSessionMessageParamsBase = Readonly<{
     trustedSessionEventType?: "ready";
     trustedAttentionImpact?: SessionMessageAttentionImpact;
     /** Publisher registration resolved from the socket and checked inside the transcript write. */
-    trustedPublisherFence?: Readonly<{
-        accountId: string;
-        machineId: string;
-        sessionId: string;
-        publisherGeneration: bigint;
-    }>;
+    trustedPublisherFence?: TrustedPublisherFence;
     /** Source chronology accepted only from an authenticated, fenced transcript-observation producer. */
     trustedSourceTimestamps?: Readonly<{ createdAt: number; updatedAt: number }>;
     trustedTranscriptObservationProvenance?: SessionTranscriptObservationProvenanceV1;
 }>;
-
-async function canWriteFromTranscriptPublisher(
-    tx: Tx,
-    actorUserId: string,
-    sessionId: string,
-    publisher: NonNullable<CreateSessionMessageParamsBase["trustedPublisherFence"]>,
-): Promise<boolean> {
-    if (
-        publisher.accountId !== actorUserId
-        || publisher.sessionId !== sessionId
-        || !await hasCurrentSessionScopedMachineAccessInTx({ tx, ...publisher })
-    ) return false;
-    const session = await tx.session.findUnique({
-        where: { id: sessionId },
-        select: { active: true, archivedAt: true, lastActiveAt: true, publisherGeneration: true, publisherGenerationLastActiveAt: true },
-    });
-    return session !== null
-        && session.active
-        && session.archivedAt === null
-        && readCurrentPublisherGeneration(session) === publisher.publisherGeneration;
-}
 
 export async function createSessionMessage(
     params: CreateSessionMessageParamsBase &
@@ -1161,7 +1134,7 @@ export async function createSessionMessage(
         }
         return await inSessionWriteTx(sessionId, async (tx) => {
             if (params.trustedPublisherFence
-                && !await canWriteFromTranscriptPublisher(tx, actorUserId, sessionId, params.trustedPublisherFence)) {
+                && !await readTrustedPublisherSession({ tx, actorUserId, sessionId, fence: params.trustedPublisherFence })) {
                 return { ok: false, error: "forbidden" };
             }
             const access = await ensureSessionEditAccess(tx, { actorUserId, sessionId });
@@ -1334,7 +1307,7 @@ export async function createSessionMessage(
             try {
                 return await inSessionWriteTx(sessionId, async (tx) => {
                     if (params.trustedPublisherFence
-                        && !await canWriteFromTranscriptPublisher(tx, actorUserId, sessionId, params.trustedPublisherFence)) {
+                        && !await readTrustedPublisherSession({ tx, actorUserId, sessionId, fence: params.trustedPublisherFence })) {
                         return { ok: false, error: "forbidden" } as const;
                     }
                     const access = await ensureSessionEditAccess(tx, { actorUserId, sessionId });

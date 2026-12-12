@@ -53,9 +53,10 @@ const trustedPublisherFence = {
     accountId: "u1",
     machineId: "machine-1",
     sessionId: "s1",
-    committedFence: new Date("2026-07-13T12:00:00.000Z"),
+    publisherGeneration: 1n,
 } as const;
 
+const lastActiveAt = new Date("2026-07-13T12:00:00.000Z");
 const sessionRow = (overrides: Record<string, unknown> = {}) => ({
     encryptionMode: "e2ee",
     pendingCount: 1,
@@ -63,7 +64,9 @@ const sessionRow = (overrides: Record<string, unknown> = {}) => ({
     pendingVersion: 9,
     active: true,
     archivedAt: null,
-    lastActiveAt: trustedPublisherFence.committedFence,
+    lastActiveAt,
+    publisherGeneration: trustedPublisherFence.publisherGeneration,
+    publisherGenerationLastActiveAt: lastActiveAt,
     runtimeActivityState: "idle",
     runtimeActivityActiveCount: 0,
     runtimeActivityObservedAt: 1_000n,
@@ -82,7 +85,9 @@ function installSessionFindUniqueResponses(): void {
                 accountId: trustedPublisherFence.accountId,
                 active: true,
                 archivedAt: null,
-                lastActiveAt: trustedPublisherFence.committedFence,
+                lastActiveAt,
+                publisherGeneration: trustedPublisherFence.publisherGeneration,
+                publisherGenerationLastActiveAt: lastActiveAt,
             }
     ));
 }
@@ -224,14 +229,7 @@ describe("materializeNextPendingMessage current Pending owner", () => {
     });
 
     it("requires the exact idle revision for a current publisher before claiming ordinary work", async () => {
-        const committedFence = new Date("2026-07-13T12:00:00.000Z");
-        const idle = sessionRow({ lastActiveAt: committedFence });
-        const authority = {
-            accountId: "u1",
-            machineId: "machine-1",
-            sessionId: "s1",
-            committedFence,
-        };
+        const idle = sessionRow();
         selectedSessionRow = idle;
         txSessionPendingMessageFindFirst.mockResolvedValue(null);
         txSessionPendingMessageFindMany.mockResolvedValue([pendingRow("enqueue")]);
@@ -245,7 +243,7 @@ describe("materializeNextPendingMessage current Pending owner", () => {
             sessionId: "s1",
             deliveryTiming: "after_runtime_idle",
             expectedRuntimeActivityRevision: 11,
-            trustedPublisherFence: authority,
+            trustedPublisherFence,
         });
         expect(stale).toMatchObject({
             ok: true,
@@ -277,7 +275,7 @@ describe("materializeNextPendingMessage current Pending owner", () => {
             sessionId: "s1",
             deliveryTiming: "after_runtime_idle",
             expectedRuntimeActivityRevision: 12,
-            trustedPublisherFence: authority,
+            trustedPublisherFence,
         });
 
         expect(exact).toMatchObject({ ok: true, didMaterialize: false });
