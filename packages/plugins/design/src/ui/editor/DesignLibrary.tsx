@@ -5,6 +5,7 @@
  */
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 
+import { collectDesignBlockLayer, designBlockParameters } from '../../artifacts/designBlocks.js';
 import type { DesignParameterV1 } from '../../artifacts/designParameterSchema.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import type { DesignLayerInsertTarget } from './designLayerCommands.js';
@@ -173,17 +174,8 @@ type SaveSource = Readonly<{ frameId: string; nodeId: string; name: string }>;
 
 function boundParameters(work: DesignWorkV1, source: SaveSource) {
   const tree = work.frames[source.frameId]?.layerTree;
-  if (!tree) return [];
-  const keys = new Set<string>();
-  const visit = (id: string) => {
-    const node = tree.nodes[id];
-    if (node?.kind !== 'element') return;
-    const key = node.attributes['data-design-param'];
-    if (key) keys.add(key);
-    node.children.forEach(visit);
-  };
-  visit(source.nodeId);
-  return (work.parameters ?? []).filter((parameter) => keys.has(parameter.key));
+  if (!work.parameters?.length || !tree?.nodes[source.nodeId]) return [];
+  return designBlockParameters(collectDesignBlockLayer(tree, source.nodeId), work.parameters) ?? [];
 }
 
 const PARAMETER_GLYPH = {

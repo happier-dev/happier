@@ -99,13 +99,24 @@ const button = (root: ParentNode, text: string) =>
 
 describe('Studio component library', () => {
   it('lets a first-time designer save the selected layer to a Personal library', async () => {
-    const work = createPricingWork();
-    const nodeId = layerIdByName(work, frameId, 'Hero');
+    const pricing = createPricingWork();
+    const nodeId = layerIdByName(pricing, frameId, 'Hero');
+    const frame = pricing.frames[frameId]!;
+    const hero = frame.layerTree.nodes[nodeId];
+    if (hero?.kind !== 'element') throw new Error('Hero fixture must be an element');
+    const parameter = { kind: 'text', label: 'Hero title', key: 'headline' } as const;
+    const linkedHero = { ...hero, attributes: { ...hero.attributes, 'data-design-param': ' headline ' } };
+    const linkedTree = { ...frame.layerTree, nodes: { ...frame.layerTree.nodes, [nodeId]: linkedHero } };
+    const work: DesignWorkV1 = {
+      ...pricing,
+      parameters: [parameter],
+      frames: { ...pricing.frames, [frameId]: { ...frame, layerTree: linkedTree } },
+    };
     const revision = { headerVersion: 1, bodyVersion: 1 };
     const create = vi.fn((value: unknown) => {
       const { header, body } = ArtifactActionInputSchemasV1['artifact.create'].parse(value);
       expect(header).toMatchObject({ kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Personal library' });
-      expect(JSON.parse(body as string).blocks).toMatchObject([{ title: 'Hero' }]);
+      expect(JSON.parse(body as string).blocks).toMatchObject([{ title: 'Hero', parameters: [parameter] }]);
       return { artifactId: 'personal', revision };
     });
     const context = {
@@ -137,6 +148,7 @@ describe('Studio component library', () => {
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]')!.click());
     await act(async () => button(host.querySelector('[aria-label="Hero actions"]')!, 'Save to library…')!.click());
     const dialog = host.querySelector('[role=dialog][aria-label="Save to library"]')!;
+    expect(dialog.querySelector('[role=list]')?.textContent ?? '').toContain(parameter.label);
     const save = button(dialog, 'Save to library')!;
     expect(create).not.toHaveBeenCalled();
     expect(save.disabled).toBe(false);
