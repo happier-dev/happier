@@ -88,14 +88,14 @@ export function createAuthenticatedTestApp(
 }
 
 export async function withAuthenticatedTestApp(
-    registerRoutes: (app: ReturnType<typeof createAuthenticatedTestApp>) => void,
+    registerRoutes: (app: ReturnType<typeof createAuthenticatedTestApp>) => void | Promise<void>,
     run: (app: ReturnType<typeof createAuthenticatedTestApp>) => Promise<void>,
     options: Parameters<typeof createAuthenticatedTestApp>[0] = {},
 ): Promise<void> {
     const app = createAuthenticatedTestApp(options);
-    registerRoutes(app);
-    await app.ready();
     try {
+        await registerRoutes(app);
+        await app.ready();
         await run(app);
     } finally {
         await app.close();
