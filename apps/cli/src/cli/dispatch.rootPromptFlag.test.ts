@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 
 import type { TmuxCommandResult, TmuxSpawnOptions } from '@/integrations/tmux';
 import { captureConsoleText } from '@/testkit/logger/captureOutput';
+import { logger } from '@/ui/logger';
 import {
   spyFetchSessionById,
   spyResumeCommand,
@@ -69,6 +70,16 @@ describe('dispatchCli --prompt', () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
   });
+
+  it.each([['--prompt', 'first-message-sentinel'], ['--prompt=first-message-sentinel']])(
+    'omits an explicit first message from debug logs (%j)',
+    async (...args) => {
+      const debug = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+      await dispatch(args);
+      expect(runClaudeSpy.mock.calls[0]?.[1]?.initialPrompt).toBe('first-message-sentinel');
+      expect(JSON.stringify(debug.mock.calls)).not.toContain('first-message-sentinel');
+    },
+  );
 
   it('delivers the root --prompt value as the initial prompt, ahead of the provider flags', async () => {
     await dispatch(['--prompt', 'fix the bug']);
