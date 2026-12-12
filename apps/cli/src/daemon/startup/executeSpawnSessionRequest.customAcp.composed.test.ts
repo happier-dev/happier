@@ -579,13 +579,13 @@ function createFixturePlainSession(body: unknown, sessionId: string,
     share: null, ownerMetadata, agentState, metadata: sharedMetadata.ciphertext } }).session;
 }
 
-function fixturePlainSessionBirthResponse(session: V2SessionByIdResponse['session'], config?: AxiosRequestConfig) {
-  const launchWitness = config?.headers?.[SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1] === '1'
+function fixturePlainSessionBirthResponse(session: V2SessionByIdResponse['session'], config?: AxiosRequestConfig, created = true) {
+  const launchWitness = created && config?.headers?.[SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1] === '1'
     ? SessionBirthLaunchWitnessV1Schema.parse({
       v: 1, accountEncryptionMode: 'plain', acceptedTeamCredentialBinding: null, projectKey: null, pendingExecutionRunIds: [],
     })
     : undefined;
-  return homeResponse({ session, created: true, organizationPlacement: { folderId: null, tagIds: [] }, launchWitness });
+  return homeResponse({ session, created, organizationPlacement: { folderId: null, tagIds: [] }, launchWitness });
 }
 
 function installPlainLaunchHomeBoundary() {
@@ -763,7 +763,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
         targetEffects.push('birth');
         row = createFixturePlainSession(body, sessionId);
         await managedTarget?.bindSession();
-        return homeResponse({ session: row, created: true, organizationPlacement: { folderId: null, tagIds: [] } });
+        return fixturePlainSessionBirthResponse(row, config);
       }
       // Binding the requester's Session custody grants this Machine control of the new Session.
       if (path === `/v1/access-keys/${sessionId}/${attribution.machineId}`) return homeResponse({ accessKey: 'placed-machine-control' });
@@ -993,14 +993,14 @@ describe('Custom ACP fresh daemon launch composition', () => {
     });
     // Home HTTP is the persistence boundary. Keep the real creation, attach,
     // allocation, quota selector, failure cleanup and Resume composition.
-    const writes = vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
+    const writes = vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown, config) => {
       const path = new URL(String(url)).pathname;
       const availability = readBundledPluginAvailabilityHttpFixture(path, body);
       if (availability) return homeResponse(availability);
       if (path === '/v2/sessions/lookup-by-tags') return homeResponse({ sessions: [] });
       if (path === '/v1/sessions') {
         row = createFixturePlainSession(body, sessionId);
-        return homeResponse({ session: row, created: true, organizationPlacement: { folderId: null, tagIds: [] } });
+        return fixturePlainSessionBirthResponse(row, config);
       }
       if (path === `/v1/sessions/${sessionId}/turns/mutations`) {
         const mutation = SessionTurnMutationV1Schema.parse(body);
@@ -1179,14 +1179,14 @@ describe('Custom ACP fresh daemon launch composition', () => {
       if (originalGet) return await originalGet(url, options);
       throw new Error('Missing fixture Account read boundary');
     });
-    const writes = vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
+    const writes = vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown, config) => {
       const path = new URL(String(url)).pathname;
       const availability = readBundledPluginAvailabilityHttpFixture(path, body);
       if (availability) return homeResponse(availability);
       if (path === '/v2/sessions/lookup-by-tags') return homeResponse({ sessions: [] });
       if (path === '/v1/sessions') {
         row = createFixturePlainSession(body, sessionId);
-        return homeResponse({ session: row, created, organizationPlacement: { folderId: null, tagIds: [] } });
+        return fixturePlainSessionBirthResponse(row, config, created);
       }
       if (path === `/v1/sessions/${sessionId}/turns/mutations`) {
         const mutation = SessionTurnMutationV1Schema.parse(body);
@@ -1336,14 +1336,14 @@ describe('Custom ACP fresh daemon launch composition', () => {
       throw new Error(`Unexpected preflight GET ${path}`);
     });
     onTestFinished(() => get.mockRestore());
-    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown, config) => {
       const path = new URL(String(url)).pathname;
       const availability = readBundledPluginAvailabilityHttpFixture(path, body);
       if (availability) return homeResponse(availability);
       if (path === '/v2/sessions/lookup-by-tags') return homeResponse({ sessions: [] });
       if (path === '/v1/sessions') {
         createdSession = createFixturePlainSession(body, 'cmcovfirstowner00000000001');
-        return homeResponse({ session: createdSession, created: true, organizationPlacement: { folderId: null, tagIds: [] } });
+        return fixturePlainSessionBirthResponse(createdSession, config);
       }
       if (path.endsWith('/access-key')) return homeResponse({ success: true });
       if (path === '/v1/machines/df38-machine/admission/verify') {
