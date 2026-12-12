@@ -15,7 +15,6 @@ import {
 } from '@happier-dev/cli-common/homeEnrollment';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveHomeQrRendezvousVerifierV2, encodeHomeQrInviteV2Payload, type HomeQrInviteV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
-import qrcode from 'qrcode-terminal';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -37,6 +36,7 @@ import {
 import { resolveTerminalProvisioningMaterial } from '@/auth/terminalProvisioningMaterial';
 import { configuration } from '@/configuration';
 import { readSavedCliHomeProfile, resolveCliHomeTarget, resolveCurrentCliHomeTarget } from '@/server/homeTarget';
+import { printTerminalQRCode, renderTerminalQRCode } from '@/ui/qrcode';
 
 export type CliDirectHomeQrResult =
   | Readonly<{ kind: 'completed'; requestedDeviceLabel: string | null }>
@@ -72,24 +72,15 @@ function buildCliHomeQrPairLink(invite: HomeQrInviteV2): string {
   return `happier:///pair?v=2&payload=${encodeURIComponent(encodeHomeQrInviteV2Payload(invite))}`;
 }
 
-function renderTerminalQr(link: string): string | null {
-  let output: string | null = null;
-  try {
-    qrcode.generate(link, { small: true }, (value) => { output = value; });
-  } catch {
-    return null;
-  }
-  return output;
-}
-
-export function presentCliDirectHomeQrInvite(input: Readonly<{ link: string; copyLink: boolean }>): void {
-  const qrOutput = input.copyLink ? null : renderTerminalQr(input.link);
-  if (input.copyLink || qrOutput === null) {
+export function presentCliDirectHomeQrInvite(input: Readonly<{ link: string; copyLink: boolean; qrOutput?: string | null }>): void {
+  if (input.copyLink) {
     console.log(input.link);
     return;
   }
-  console.log('Scan this QR code with the phone or browser you want to add:');
-  console.log(qrOutput);
+  const qrOutput = input.qrOutput === undefined ? renderTerminalQRCode(input.link) : input.qrOutput;
+  if (!printTerminalQRCode(qrOutput, { title: 'Scan this QR code with the phone or browser you want to add:' })) {
+    console.log(input.link);
+  }
 }
 
 export function encodeCliDirectHomeQrTaskStreamEvent(event: CliDirectHomeQrTaskStreamEvent): string {
@@ -517,7 +508,7 @@ export async function runCliDirectHomeQr(input: Readonly<{
       } catch {
         return { ok: false, reason: 'invalid_invite' };
       }
-      qrOutput = renderTerminalQr(link);
+      qrOutput = renderTerminalQRCode(link);
       return qrOutput === null
         ? { ok: false, reason: 'qr_unavailable', link }
         : { ok: true, link, invite };
@@ -537,7 +528,7 @@ export async function runCliDirectHomeQr(input: Readonly<{
   if (input.onInvite) {
     input.onInvite({ link: started.link });
   } else {
-    presentCliDirectHomeQrInvite({ link: started.link, copyLink: input.copyLink || !started.qrAvailable || qrOutput === null });
+    presentCliDirectHomeQrInvite({ link: started.link, copyLink: input.copyLink, qrOutput });
   }
   try {
     return await started.completion;

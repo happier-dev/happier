@@ -1,19 +1,34 @@
 import qrcode from 'qrcode-terminal';
 
-/**
- * Display a QR code in the terminal for the given URL
- */
-export function displayQRCode(url: string, opts: Readonly<{ title?: string | null }> = {}): void {
-  console.log('='.repeat(80));
-  const title = typeof opts.title === 'string' ? opts.title.trim() : '';
-  if (title) {
-    console.log(title);
+export function renderTerminalQRCode(url: string): string | null {
+  let output: string | null = null;
+  try {
+    qrcode.generate(url, { small: true }, (value) => { output = value; });
+  } catch {
+    return null;
   }
-  console.log('='.repeat(80));
-  qrcode.generate(url, { small: true }, (qr) => {
-    for (let l of qr.split('\n')) {
-      console.log(' '.repeat(10) + l);
-    }
-  });
-  console.log('='.repeat(80));
-} 
+  return output;
+}
+
+export function printTerminalQRCode(qr: string | null, opts: Readonly<{ title?: string | null; framed?: boolean }> = {}): boolean {
+  if (qr === null) {
+    console.log('QR code unavailable. Use the link below.');
+    return false;
+  }
+  const title = typeof opts.title === 'string' ? opts.title.trim() : '';
+  const border = '='.repeat(80);
+  if (opts.framed) console.log(border);
+  if (title) console.log(title);
+  if (opts.framed) {
+    console.log(border);
+    for (const line of qr.split('\n')) console.log(' '.repeat(10) + line);
+    console.log(border);
+  } else {
+    console.log(qr);
+  }
+  return true;
+}
+
+export function displayQRCode(url: string, opts: Readonly<{ title?: string | null }> = {}): void {
+  printTerminalQRCode(renderTerminalQRCode(url), { ...opts, framed: true });
+}

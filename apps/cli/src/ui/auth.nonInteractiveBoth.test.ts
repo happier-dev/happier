@@ -15,7 +15,7 @@ const runTailscaleServeStatusMock = vi.fn<
   (params: Readonly<{ timeoutMs: number; env: NodeJS.ProcessEnv; tailscaleBin: string }>) => Promise<string>
 >();
 
-const displayQRCodeMock = vi.fn<(url: string) => void>();
+const displayQRCodeMock = vi.fn<typeof import('./qrcode').displayQRCode>();
 const acquireTerminalAuthEnrollmentRuntimeMock = vi.fn();
 const machineRegistrationMocks = vi.hoisted(() => ({
   apiCreate: vi.fn(async () => ({})),
@@ -54,7 +54,7 @@ vi.mock('@/integrations/tailscale/tailscaleCommand', () => ({
 }));
 
 vi.mock('./qrcode', () => ({
-  displayQRCode: (url: string) => displayQRCodeMock(url),
+  displayQRCode: (...args: Parameters<typeof displayQRCodeMock>) => displayQRCodeMock(...args),
 }));
 
 vi.mock('@/features/serverFeaturesClient', () => ({
@@ -407,7 +407,7 @@ describe.sequential('doAuth (non-interactive)', () => {
       expect(displayQRCodeMock).toHaveBeenCalledTimes(1);
       expect(displayQRCodeMock).toHaveBeenCalledWith(expect.stringContaining(
         'serverIdentityId=srv_interactive_auth_home',
-      ));
+      ), expect.objectContaining({ title: expect.any(String) }));
       expect(fetchServerFeaturesSnapshotMock).toHaveBeenCalledTimes(2);
       expect(fetchServerFeaturesSnapshotMock).toHaveBeenNthCalledWith(1, {
         serverUrl: 'https://server.example.test',

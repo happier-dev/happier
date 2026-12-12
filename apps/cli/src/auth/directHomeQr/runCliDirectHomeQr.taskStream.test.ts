@@ -62,4 +62,15 @@ describe('remote direct-Home QR task stream presentation', () => {
     expect(output.mock.calls.some(([value]) => value === link)).toBe(false);
     expect(output.mock.calls.length).toBeGreaterThan(1);
   });
+
+  it('prints the original invite once if the local encoder cannot render it', () => {
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const oversizedLink = `${link}${'a'.repeat(3200)}`;
+
+    presentCliDirectHomeQrInvite({ link: oversizedLink, copyLink: false });
+
+    expect(output.mock.calls).toHaveLength(2);
+    expect(output.mock.calls[0]?.[0]).toMatch(/QR code.*link/i);
+    expect(output.mock.calls[1]).toEqual([oversizedLink]);
+  });
 });

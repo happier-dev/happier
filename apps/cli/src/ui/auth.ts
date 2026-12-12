@@ -465,9 +465,8 @@ async function doBothAuth(params: InteractiveTerminalAuthContext): Promise<Termi
     }
 
     console.log('Mobile (recommended)');
-    console.log('Scan this QR code with your Happier mobile app:\n');
-    (await import('./qrcode')).displayQRCode(terminalLinks.mobileUrl);
-    console.log('\nOr manually open this URL:');
+    (await import('./qrcode')).displayQRCode(terminalLinks.mobileUrl, { title: 'Scan this QR code with your Happier mobile app:' });
+    console.log('\nMobile pairing link:');
     console.log(terminalLinks.mobileUrl);
     console.log('');
 
@@ -570,10 +569,9 @@ async function doMobileAuth(params: InteractiveTerminalAuthContext): Promise<Ter
         printMobileLinkMissingServerUrlHint({ serverUrl: configuration.serverUrl, kind: 'terminalConnect' });
     }
 
-    console.log('Scan this QR code with your Happier mobile app:\n');
-    (await import('./qrcode')).displayQRCode(terminalLinks.mobileUrl);
+    (await import('./qrcode')).displayQRCode(terminalLinks.mobileUrl, { title: 'Scan this QR code with your Happier mobile app:' });
 
-    console.log('\nCopy this link if you cannot scan the code:');
+    console.log('\nMobile pairing link:');
     console.log(terminalLinks.mobileUrl);
     console.log('');
     console.log('Prefer a browser? Cancel and run this command again, then choose Web browser.');
