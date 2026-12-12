@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import type { AutomationOccurrenceKeyV1 } from "@happier-dev/protocol/automations/automationOccurrenceV1";
 import {
     buildSep3415EventSourceIdentityV1 as buildCanonicalSep3415EventSourceIdentityV1,
     buildSep3415EventSourceInstanceIdV1,
@@ -28,7 +27,6 @@ import {
 } from "@/app/automations/automationEventAdmissionService";
 import { ensureAutomationEventCatalogStateTx } from "@/app/automations/automationEnabledTransition";
 import { rejoinAutomationOccurrenceInsertRace } from "@/app/automations/automationOccurrencePersistence";
-import type { AutomationRunAdmissionIneligibleReason } from "@/app/automations/automationRunAdmissionService";
 import { readAutomationTriggerDefinitionBinding, validateAutomationTriggerDefinitionEnvelopeOuterForMode } from "@/app/automations/automationStoredContentRead";
 import type { ForwardManagedPluginWebhookOperation } from "@/app/api/socket/managedPluginWebhookDispatcher";
 import { createOutboundFetch } from "@/app/net/outboundIdentityFetch";
@@ -51,27 +49,10 @@ import {
     writeSep3415ReplayCursorTx,
 } from "./sep3415SubscriptionMetadata";
 export type { Sep3415StoredSubscriptionMetadataV1 } from "./sep3415SubscriptionMetadata";
-import {
-    readPluginWebhookSignedVerifierV1,
-    STANDARD_WEBHOOKS_TIMESTAMP_WINDOW_SECONDS_V1,
-} from "./verifiers/catalog";
 
 export { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from "@happier-dev/protocol/mcp/protocol2026V1";
 const DEFAULT_SEP3415_RENEWAL_LEAD_MS_V1 = 15 * 60_000;
 const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
-
-function normalizeLowercaseHeaders(headers: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
-    const normalized: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(headers)) {
-        normalized[key.toLowerCase()] = value;
-    }
-    return normalized;
-}
-
-function readSingleHeader(headers: Readonly<Record<string, unknown>>, name: string): string | null {
-    const value = headers[name];
-    return typeof value === "string" ? value : null;
-}
 
 function parseEventOccurredAtMs(timestamp: string, fallback: Date): number {
     const parsed = Date.parse(timestamp);
@@ -119,45 +100,6 @@ export function wrapSep3415UntrustedExternalEventV1(params: Readonly<{
         receivedAtMs: params.receivedAtMs,
     };
 }
-
-export type Sep3415WebhookAdmissionResultV1 =
-    | Readonly<{
-        kind: "admitted";
-        runId: string;
-        occurrenceKey: AutomationOccurrenceKeyV1;
-        untrustedEvent: McpUntrustedExternalEventEnvelopeV1;
-    }>
-    | Readonly<{
-        kind: "duplicate";
-        runId: string;
-        occurrenceKey: AutomationOccurrenceKeyV1;
-        untrustedEvent: McpUntrustedExternalEventEnvelopeV1;
-    }>
-    | Readonly<{
-        kind: "skipped";
-        reason:
-            | "filtered"
-            | "outsideFreshness"
-            | "beforeObservationStart"
-            | "overlap_coalesced"
-            | "observationTargetChanged"
-            | "temporarilyUnavailable";
-        untrustedEvent: McpUntrustedExternalEventEnvelopeV1;
-    }>
-    | Readonly<{
-        kind: "ineligible";
-        reason: AutomationRunAdmissionIneligibleReason;
-        untrustedEvent: McpUntrustedExternalEventEnvelopeV1;
-    }>
-    | Readonly<{
-        kind: "rejected";
-        statusCode: 400 | 401 | 503;
-        code:
-            | "webhook_timestamp_out_of_window"
-            | "webhook_signature_invalid"
-            | "invalid_mcp_event_payload"
-            | "unavailable";
-    }>;
 
 function parseSep3415VerificationChallengeV1(rawBody: Uint8Array): string | null {
     let decodedJson: unknown;
@@ -295,97 +237,6 @@ function projectSep3415WebhookAdmission(
             deliveryId: eventId,
             duplicate: false,
         };
-    }
-    return { kind: "rejected", statusCode: 503, code: "unavailable" };
-}
-
-/**
- * Devices-off Always-On SEP-3415 Standard Webhooks ingress into Home's canonical
- * `automationEventAdmissionService` (`admitAutomationEventV1`):
- * 1. Enforces Standard Webhooks 5-minute replay window + `whsec_` HMAC-SHA256 signature
- *    via `standard_webhooks_v1` (0 DB writes on refusal).
- * 2. Validates the SEP-3415 event envelope and labels it explicitly untrusted
- *    (`McpUntrustedExternalEventEnvelopeV1Schema`).
- * 3. Delegates trigger opening, E2EE fail-closed checks, freshness, declarative filter,
- *    D.1 preflight, overlap policy, deduplication, and run admission to
- *    `automationEventAdmissionService`.
- */
-export async function admitSep3415StandardWebhookV1(params: Readonly<{
-    headers: Readonly<Record<string, unknown>>;
-    rawBody: Uint8Array;
-    signingSecrets: readonly string[];
-    sourceIdentity: string;
-    accountId: string;
-    automationId: string;
-    triggerId: string;
-    triggerRevision: number;
-    eventRef: Readonly<{ pluginId: string; localId: string }>;
-    sourceSelectorId: string;
-    now?: Date;
-}>): Promise<Sep3415WebhookAdmissionResultV1> {
-    const now = params.now ?? new Date();
-    const headers = normalizeLowercaseHeaders(params.headers);
-    const timestampHeader = readSingleHeader(headers, "webhook-timestamp");
-    if (
-        !timestampHeader
-        || !/^[0-9]+$/u.test(timestampHeader)
-        || Math.abs(Math.floor(now.getTime() / 1_000) - Number(timestampHeader)) > STANDARD_WEBHOOKS_TIMESTAMP_WINDOW_SECONDS_V1
-    ) {
-        return { kind: "rejected", statusCode: 401, code: "webhook_timestamp_out_of_window" };
-    }
-
-    const signedVerifier = readPluginWebhookSignedVerifierV1("standard_webhooks_v1");
-    if (!signedVerifier) {
-        return { kind: "rejected", statusCode: 401, code: "webhook_signature_invalid" };
-    }
-    const signatureHeader = readSingleHeader(headers, signedVerifier.signatureHeader);
-    const verified = params.signingSecrets.some((secret) => {
-        const verifier = signedVerifier.createVerifier(secret, { headers, now });
-        verifier.update(params.rawBody);
-        return verifier.verify(signatureHeader);
-    });
-    if (!verified) {
-        return { kind: "rejected", statusCode: 401, code: "webhook_signature_invalid" };
-    }
-
-    const parsedEvent = parseSep3415EventPayloadV1(params.rawBody);
-    if (!parsedEvent) {
-        return { kind: "rejected", statusCode: 400, code: "invalid_mcp_event_payload" };
-    }
-
-    const untrustedEvent = wrapSep3415UntrustedExternalEventV1({
-        sourceIdentity: params.sourceIdentity,
-        event: parsedEvent,
-        receivedAtMs: now.getTime(),
-    });
-    const admitted = await admitAutomationEventV1({
-        kind: "verifiedSep3415Webhook",
-        accountId: params.accountId,
-        event: {
-            triggerId: params.triggerId,
-            sourceIdentity: untrustedEvent.sourceIdentity,
-            routingSourceInstanceId: params.sourceIdentity,
-            eventId: untrustedEvent.eventId,
-            occurredAt: parseEventOccurredAtMs(untrustedEvent.timestamp, now),
-            observationReceivedAt: now.getTime(),
-            payload: untrustedEvent as Record<string, unknown>,
-        },
-    });
-
-    if (admitted.kind === "admitted") {
-        return { kind: "admitted", runId: admitted.runIds[0]!, occurrenceKey: admitted.occurrenceKey, untrustedEvent };
-    }
-    if (admitted.kind === "rejoined") {
-        return { kind: "duplicate", runId: admitted.runIds[0]!, occurrenceKey: admitted.occurrenceKey, untrustedEvent };
-    }
-    if (admitted.kind === "skipped") {
-        return { kind: "skipped", reason: admitted.reason, untrustedEvent };
-    }
-    if (admitted.kind === "ineligible") {
-        return { kind: "ineligible", reason: admitted.reason, untrustedEvent };
-    }
-    if (admitted.kind === "noMatchingTrigger") {
-        return { kind: "ineligible", reason: "automationNotFound", untrustedEvent };
     }
     return { kind: "rejected", statusCode: 503, code: "unavailable" };
 }

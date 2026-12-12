@@ -33,7 +33,7 @@ import {
 } from "./admission";
 import { createInitialPluginWebhookCredentialV1 } from "./credentialStore";
 import {
-    admitSep3415StandardWebhookV1,
+    admitVerifiedSep3415WebhookEndpointV1,
     buildSep3415EventSourceIdentityV1,
     evaluateSep3415WebhookSubscriptionRenewalV1,
     renewManagedSep3415WebhooksOnMachineOnline,
@@ -162,245 +162,6 @@ async function seedOfflineAutomationTriggerFixture(filter: AutomationEventFilter
 }
 
 describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
-    it("admits 1 canonical occurrence with every device offline, preserves untrusted envelope, and deduplicates replays", async () => {
-        const fixture = await seedOfflineAutomationTriggerFixture();
-        const now = new Date("2026-12-06T12:00:00.000Z");
-        const webhookTimestamp = String(Math.floor(now.getTime() / 1_000));
-        const sourceIdentity = buildSep3415EventSourceIdentityV1({
-            serverId: "linear-server",
-            eventName: "issues.opened",
-            inputArgs: { team: "ENG", priority: 1 },
-        });
-        const rawBody = Buffer.from(
-            JSON.stringify({
-                eventId: "evt_001",
-                name: "issues.opened",
-                timestamp: "2026-12-06T11:59:55.000Z",
-                data: { issueId: "ENG-42", title: "Fix flaky CI" },
-                cursor: "cur_001",
-            }),
-            "utf8",
-        );
-        const webhookId = "msg_001";
-        const headers = {
-            "webhook-id": webhookId,
-            "webhook-timestamp": webhookTimestamp,
-            "webhook-signature": signStandardWebhook({ webhookId, webhookTimestamp, rawBody }),
-        };
-
-        const first = await admitSep3415StandardWebhookV1({
-            headers,
-            rawBody,
-            signingSecrets: [SIGNING_SECRET],
-            sourceIdentity,
-            accountId: fixture.account.id,
-            automationId: fixture.automation.id,
-            triggerId: fixture.triggerId,
-            triggerRevision: 1,
-            eventRef: fixture.eventRef,
-            sourceSelectorId: fixture.sourceSelectorId,
-            now,
-        });
-
-        expect(first.kind).toBe("admitted");
-        if (first.kind !== "admitted") throw new Error("expected admitted");
-        expect(McpUntrustedExternalEventEnvelopeV1Schema.parse(first.untrustedEvent)).toEqual({
-            trust: "untrustedExternalEvent",
-            sourceIdentity,
-            eventId: "evt_001",
-            name: "issues.opened",
-            timestamp: "2026-12-06T11:59:55.000Z",
-            data: { issueId: "ENG-42", title: "Fix flaky CI" },
-            cursor: "cur_001",
-            receivedAtMs: now.getTime(),
-        });
-
-        const runsAfterFirst = await db.automationRun.findMany({
-            where: { automationId: fixture.automation.id },
-        });
-        expect(runsAfterFirst).toHaveLength(1);
-        expect(runsAfterFirst[0]!.id).toBe(first.runId);
-        // Persisted trigger evidence must preserve the explicit untrusted wrapper.
-        const storedEvidence = JSON.parse(runsAfterFirst[0]!.triggerEvidenceEnvelope!);
-        expect(storedEvidence.v.payload.trust).toBe("untrustedExternalEvent");
-        expect(storedEvidence.v.payload.sourceIdentity).toBe(sourceIdentity);
-        expect(storedEvidence.v.payload.eventId).toBe("evt_001");
-
-        // Replay with identical webhook-id AND replay with a new webhook-id carrying the same eventId:
-        // both must produce 0 new occurrences.
-        const replaySameWebhookId = await admitSep3415StandardWebhookV1({
-            headers,
-            rawBody,
-            signingSecrets: [SIGNING_SECRET],
-            sourceIdentity,
-            accountId: fixture.account.id,
-            automationId: fixture.automation.id,
-            triggerId: fixture.triggerId,
-            triggerRevision: 1,
-            eventRef: fixture.eventRef,
-            sourceSelectorId: fixture.sourceSelectorId,
-            now,
-        });
-        expect(replaySameWebhookId).toMatchObject({ kind: "duplicate", runId: first.runId });
-
-        const replayNewWebhookId = "msg_001_retry";
-        const replaySameEventId = await admitSep3415StandardWebhookV1({
-            headers: {
-                "webhook-id": replayNewWebhookId,
-                "webhook-timestamp": webhookTimestamp,
-                "webhook-signature": signStandardWebhook({
-                    webhookId: replayNewWebhookId,
-                    webhookTimestamp,
-                    rawBody,
-                }),
-            },
-            rawBody,
-            signingSecrets: [SIGNING_SECRET],
-            sourceIdentity,
-            accountId: fixture.account.id,
-            automationId: fixture.automation.id,
-            triggerId: fixture.triggerId,
-            triggerRevision: 1,
-            eventRef: fixture.eventRef,
-            sourceSelectorId: fixture.sourceSelectorId,
-            now,
-        });
-        expect(replaySameEventId).toMatchObject({ kind: "duplicate", runId: first.runId });
-
-        const runsAfterReplays = await db.automationRun.findMany({
-            where: { automationId: fixture.automation.id },
-        });
-        expect(runsAfterReplays).toHaveLength(1);
-        await expect(db.automationTriggerDisposition.findMany({
-            where: { automationId: fixture.automation.id },
-            select: { triggerId: true, runId: true, disposition: true },
-        })).resolves.toEqual([{ triggerId: fixture.triggerId, runId: first.runId, disposition: null }]);
-    });
-
-    it("rejects invalid signatures and stale timestamps with typed refusals and 0 DB writes", async () => {
-        const fixture = await seedOfflineAutomationTriggerFixture();
-        const now = new Date("2026-12-06T12:00:00.000Z");
-        const sourceIdentity = buildSep3415EventSourceIdentityV1({
-            serverId: "linear-server",
-            eventName: "issues.opened",
-        });
-        const rawBody = Buffer.from(
-            JSON.stringify({
-                eventId: "evt_bad",
-                name: "issues.opened",
-                timestamp: "2026-12-06T12:00:00.000Z",
-                data: { issueId: "ENG-99" },
-            }),
-            "utf8",
-        );
-
-        const freshTs = String(Math.floor(now.getTime() / 1_000));
-        const badSignatureResult = await admitSep3415StandardWebhookV1({
-            headers: {
-                "webhook-id": "msg_bad_sig",
-                "webhook-timestamp": freshTs,
-                "webhook-signature": "v1,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-            },
-            rawBody,
-            signingSecrets: [SIGNING_SECRET],
-            sourceIdentity,
-            accountId: fixture.account.id,
-            automationId: fixture.automation.id,
-            triggerId: fixture.triggerId,
-            triggerRevision: 1,
-            eventRef: fixture.eventRef,
-            sourceSelectorId: fixture.sourceSelectorId,
-            now,
-        });
-        expect(badSignatureResult).toEqual({
-            kind: "rejected",
-            statusCode: 401,
-            code: "webhook_signature_invalid",
-        });
-
-        const staleTs = String(Math.floor(now.getTime() / 1_000) - 301);
-        const staleResult = await admitSep3415StandardWebhookV1({
-            headers: {
-                "webhook-id": "msg_stale",
-                "webhook-timestamp": staleTs,
-                "webhook-signature": signStandardWebhook({
-                    webhookId: "msg_stale",
-                    webhookTimestamp: staleTs,
-                    rawBody,
-                }),
-            },
-            rawBody,
-            signingSecrets: [SIGNING_SECRET],
-            sourceIdentity,
-            accountId: fixture.account.id,
-            automationId: fixture.automation.id,
-            triggerId: fixture.triggerId,
-            triggerRevision: 1,
-            eventRef: fixture.eventRef,
-            sourceSelectorId: fixture.sourceSelectorId,
-            now,
-        });
-        expect(staleResult).toEqual({
-            kind: "rejected",
-            statusCode: 401,
-            code: "webhook_timestamp_out_of_window",
-        });
-
-        const runs = await db.automationRun.findMany({
-            where: { automationId: fixture.automation.id },
-        });
-        expect(runs).toHaveLength(0);
-    });
-
-    it("short-circuits before DB admission when a declarative trigger filter does not match", async () => {
-        const fixture = await seedOfflineAutomationTriggerFixture({
-            v: 1,
-            all: [{ field: "/data/severity", op: "eq", value: "critical" }],
-        });
-        const now = new Date("2026-12-06T12:00:00.000Z");
-        const webhookTimestamp = String(Math.floor(now.getTime() / 1_000));
-        const sourceIdentity = buildSep3415EventSourceIdentityV1({
-            serverId: "linear-server",
-            eventName: "issues.opened",
-        });
-        const rawBody = Buffer.from(
-            JSON.stringify({
-                eventId: "evt_filtered",
-                name: "issues.opened",
-                timestamp: "2026-12-06T12:00:00.000Z",
-                data: { severity: "low" },
-            }),
-            "utf8",
-        );
-        const webhookId = "msg_filtered";
-        const result = await admitSep3415StandardWebhookV1({
-            headers: {
-                "webhook-id": webhookId,
-                "webhook-timestamp": webhookTimestamp,
-                "webhook-signature": signStandardWebhook({ webhookId, webhookTimestamp, rawBody }),
-            },
-            rawBody,
-            signingSecrets: [SIGNING_SECRET],
-            sourceIdentity,
-            accountId: fixture.account.id,
-            automationId: fixture.automation.id,
-            triggerId: fixture.triggerId,
-            triggerRevision: 1,
-            eventRef: fixture.eventRef,
-            sourceSelectorId: fixture.sourceSelectorId,
-            now,
-        });
-        expect(result.kind).toBe("skipped");
-        if (result.kind !== "skipped") throw new Error("expected skipped");
-        expect(result.reason).toBe("filtered");
-        expect(result.untrustedEvent.trust).toBe("untrustedExternalEvent");
-
-        const runs = await db.automationRun.findMany({
-            where: { automationId: fixture.automation.id },
-        });
-        expect(runs).toHaveLength(0);
-    });
-
     it("honors OQ-MCP-3 TTL renewal policy (Home sweep only when no Machine-only secret is required)", () => {
         const now = new Date("2026-12-06T12:00:00.000Z");
         const soon = new Date(now.getTime() + 5 * 60_000).toISOString();
@@ -450,49 +211,6 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             expiresAt: soon,
             warningCode: "mcp_webhook_subscription_expiring_machine_required",
         });
-    });
-
-    it("produces the canonical protocol sourceIdentity shared with CLI and accepts mixed-case Standard Webhooks headers", async () => {
-        const fixture = await seedOfflineAutomationTriggerFixture();
-        const now = new Date("2026-12-06T12:10:00.000Z");
-        const webhookTimestamp = String(Math.floor(now.getTime() / 1_000));
-        const sourceIdentity = buildSep3415EventSourceIdentityV1({
-            serverId: "  linear-server ",
-            eventName: " issues.opened ",
-            inputArgs: { b: 2, a: 1, ignored: undefined },
-        });
-        expect(sourceIdentity).toBe('{"eventName":"issues.opened","input":{"a":1,"b":2},"serverId":"linear-server"}');
-
-        const rawBody = Buffer.from(
-            JSON.stringify({
-                eventId: "evt_mixed_case_1",
-                name: "issues.opened",
-                timestamp: now.toISOString(),
-                data: { issueId: "LIN-99" },
-            }),
-            "utf8",
-        );
-        const webhookId = "msg_mixed_case_1";
-        const signature = signStandardWebhook({ webhookId, webhookTimestamp, rawBody });
-
-        const result = await admitSep3415StandardWebhookV1({
-            headers: {
-                "Webhook-Id": webhookId,
-                "Webhook-Timestamp": webhookTimestamp,
-                "Webhook-Signature": signature,
-            },
-            rawBody,
-            signingSecrets: [SIGNING_SECRET],
-            sourceIdentity,
-            accountId: fixture.account.id,
-            automationId: fixture.automation.id,
-            triggerId: fixture.triggerId,
-            triggerRevision: 1,
-            eventRef: fixture.eventRef,
-            sourceSelectorId: fixture.sourceSelectorId,
-            now,
-        });
-        expect(result.kind).toBe("admitted");
     });
 
     it("admits an MCP webhook event into one Run with the same occurrence identity as Machine delivery", async () => {
@@ -585,9 +303,9 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                     headers: {
                         "content-type": "application/json",
                         "content-length": String(body.byteLength),
-                        "webhook-id": webhookId,
-                        "webhook-timestamp": timestamp,
-                        "webhook-signature": overrideSig ?? signStandardWebhook({ webhookId, webhookTimestamp: timestamp, rawBody: body }),
+                        "Webhook-Id": webhookId,
+                        "Webhook-Timestamp": timestamp,
+                        "Webhook-Signature": overrideSig ?? signStandardWebhook({ webhookId, webhookTimestamp: timestamp, rawBody: body }),
                     },
                     payload: body,
                 });
@@ -604,9 +322,12 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             const runsAfterFirst = await db.automationRun.findMany({ where: { automationId: fixture.automation.id } });
             expect(runsAfterFirst).toHaveLength(1);
             const storedEvidence = JSON.parse(runsAfterFirst[0]!.triggerEvidenceEnvelope!);
-            expect(storedEvidence.v.payload.trust).toBe("untrustedExternalEvent");
-            expect(storedEvidence.v.payload.sourceIdentity).toBe(sourceIdentity);
-            expect(storedEvidence.v.payload.eventId).toBe("evt_http_route_001");
+            expect(McpUntrustedExternalEventEnvelopeV1Schema.parse(storedEvidence.v.payload)).toEqual({
+                ...event,
+                trust: "untrustedExternalEvent",
+                sourceIdentity,
+                receivedAtMs: expect.any(Number),
+            });
             expect(storedEvidence.v.occurrenceId).toBe(buildSep3415EventDedupeKeyV1(sourceIdentity, "evt_http_route_001"));
 
             // 3. Replaying the same event (both same webhook-id and a new webhook-id with same eventId)
@@ -620,7 +341,11 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             const conflictingProviderEvent = Buffer.from(JSON.stringify({ ...event, cursor: "unadmitted-cursor", data: { issueId: "OTHER" } }));
             expect((await postSigned("msg_http_1_retry_with_different_event", conflictingProviderEvent)).statusCode).toBe(503);
             const runsAfterReplays = await db.automationRun.findMany({ where: { automationId: fixture.automation.id } });
-            expect(runsAfterReplays).toHaveLength(1);
+            expect(runsAfterReplays.map(({ id }) => id)).toEqual([runsAfterFirst[0]!.id]);
+            await expect(db.automationTriggerDisposition.findMany({
+                where: { automationId: fixture.automation.id },
+                select: { triggerId: true, runId: true, disposition: true },
+            })).resolves.toEqual([{ triggerId: fixture.triggerId, runId: runsAfterFirst[0]!.id, disposition: null }]);
             const checkpoint = await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: endpointId }, select: { routingPolicy: true } });
             expect(checkpoint.routingPolicy).toHaveProperty("sep3415ReplayCursor", "alternate-cursor");
 
