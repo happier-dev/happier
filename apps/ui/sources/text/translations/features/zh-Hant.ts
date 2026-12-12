@@ -18149,6 +18149,7 @@ const shareSheetTranslations = { 'zh-Hant': {
             oneLevel: "共用會將值提供給接收者。只有你可以管理。",
         },
         credentials: {
+            poolPaidCredits: "有權使用此集區的團隊成員可以使用你的付費額度。",
             title: '誰可以使用',
             levels: { canUse: '可以使用' },
             help: { use: '他們的代理透過你的機器執行，看不到它' },

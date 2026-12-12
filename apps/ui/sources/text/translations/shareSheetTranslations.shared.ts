@@ -43,6 +43,7 @@ export type ShareSheetTranslations = Readonly<{
         oneLevel: string;
     }>;
     credentials: Readonly<{
+        poolPaidCredits: string;
         title: string;
         levels: Readonly<{ canUse: string }>;
         help: Readonly<{ use: string }>;
@@ -216,6 +217,7 @@ export const shareSheetTranslationsEnglish = { en: {
             oneLevel: "Sharing gives recipients the value. Only you can manage it.",
         },
         credentials: {
+            poolPaidCredits: "Teammates with access to this pool can use your paid credits.",
             title: 'Who can use it',
             levels: { canUse: 'Can use it' },
             help: { use: 'their agents run through your machine; they never see it' },

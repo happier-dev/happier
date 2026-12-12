@@ -18063,6 +18063,7 @@ const shareSheetTranslations = { de: {
             oneLevel: "Beim Teilen erhalten Empfänger den Wert. Nur du kannst ihn verwalten.",
         },
         credentials: {
+            poolPaidCredits: "Teammitglieder mit Zugriff auf diesen Pool können deine bezahlten Guthaben nutzen.",
             title: 'Wer es nutzen kann',
             levels: { canUse: 'Kann es nutzen' },
             help: { use: 'ihre Agenten laufen über deine Maschine; sie sehen es nie' },

@@ -39,11 +39,12 @@ function createCredentialShareAdapter(source: TeamCredentialSourceHint): ShareSh
     label: t('shareSheet.credentials.levels.canUse'),
     help: t('shareSheet.credentials.help.use'),
   };
+  const description = credentialBrokeredSourceUseMessage(source.kind === 'connected_account' ? source.account.service
+    : source.kind === 'connected_pool' ? source.service : undefined) ?? t('shareSheet.credentials.description');
   return {
     namespace: 'credential-share',
     title: t('shareSheet.credentials.title'),
-    description: credentialBrokeredSourceUseMessage(source.kind === 'connected_account' ? source.account.service
-      : source.kind === 'connected_pool' ? source.service : undefined) ?? t('shareSheet.credentials.description'),
+    description: source.kind === 'connected_pool' ? `${t('shareSheet.credentials.poolPaidCredits')}\n${description}` : description,
     footnote: t('shareSheet.credentials.footnote'),
     // Credentials go to Teams only (the directory below lists no people), so the field says so.
     searchPlaceholder: t('shareSheet.credentials.searchPlaceholder'),

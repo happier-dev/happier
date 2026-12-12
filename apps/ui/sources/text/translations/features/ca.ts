@@ -18267,6 +18267,7 @@ const shareSheetTranslations = { ca: {
             oneLevel: "Compartir dona el valor als destinataris. Només tu el pots gestionar.",
         },
         credentials: {
+            poolPaidCredits: "Els membres de l’equip amb accés a aquest pool poden fer servir els teus crèdits de pagament.",
             title: 'Qui el pot fer servir',
             levels: { canUse: 'Pot fer-lo servir' },
             help: { use: 'els seus agents passen per la teva màquina; mai no el veuen' },

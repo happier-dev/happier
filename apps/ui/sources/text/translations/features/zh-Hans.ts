@@ -18129,6 +18129,7 @@ const shareSheetTranslations = { 'zh-Hans': {
             oneLevel: "共享会将值提供给接收者。只有你可以管理。",
         },
         credentials: {
+            poolPaidCredits: "有权使用此池的团队成员可以使用你的付费额度。",
             title: '谁可以使用',
             levels: { canUse: '可以使用' },
             help: { use: '他们的代理通过你的机器运行，看不到它' },

@@ -18189,6 +18189,7 @@ const shareSheetTranslations = { ja: {
             oneLevel: "共有すると相手に値が渡ります。管理できるのはあなただけです。",
         },
         credentials: {
+            poolPaidCredits: "このプールにアクセスできるチームメンバーは、あなたの有料クレジットを利用できます。",
             title: '使える人',
             levels: { canUse: '使用可' },
             help: { use: 'エージェントはあなたのマシン経由で実行し、内容は見えません' },
