@@ -909,6 +909,13 @@ synchronization follow publication. Before moving the checked-out ref, the
 writer logs the index recovery command with the candidate SHA for an
 interruption after publication.
 
+On `v0.3` with `origin` configured, the gate pushes the checked commit before
+advancing the local ref. If another writer publishes first, the gate fetches
+that commit, fast-forwards if the checkout permits it, and replays the packet
+through the same checks. A failed push leaves the packet uncommitted locally.
+If Git cannot fast-forward, reconcile the local work and the origin history
+before resubmitting the packet.
+
 For an authorized dependency packet, prefix the partial writer invocation with
 `P03_CP_EXACT_PREIMAGE=1`. Reconciliation applies the landed changes, including
 deletions, to paths that still match the landed parent's bytes and mode and

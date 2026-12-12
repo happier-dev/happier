@@ -154,6 +154,46 @@ export function formatCommitGateRefusal(result) {
   return `commit gate refused (${result.check}):\n${result.findings.map(row => `- ${row}`).join('\n')}`;
 }
 
+function publishToOrigin(git, { head, commit, ref, checkedOut }) {
+  const incomplete = (code, message) => ({ gate: {
+    verdict: 'incomplete', check: 'origin publication', reason: { code, message },
+  } });
+  try {
+    git(['push', '--no-follow-tags', '--recurse-submodules=no', 'origin', `${commit}:${ref}`]);
+    return;
+  } catch (error) {
+    const tracking = 'refs/remotes/origin/v0.3';
+    let remote;
+    try {
+      git(['fetch', '--no-tags', '--no-write-fetch-head', '--no-auto-maintenance', 'origin', `+${ref}:${tracking}`]);
+      remote = git(['rev-parse', '--verify', tracking]).trim();
+    } catch (fetchError) {
+      return incomplete('origin_unavailable', `Origin push and recovery fetch failed (Git exits ${error.status ?? 'unavailable'} and ${fetchError.status ?? 'unavailable'}). Replay the packet when origin is reachable.`);
+    }
+    // The receive side can finish before a transport failure reaches the writer.
+    if (remote === commit) return;
+    if (remote === head) {
+      return incomplete('origin_push_failed', `Origin rejected the push (Git exit ${error.status ?? 'unavailable'}). Check the configured push access and replay the packet.`);
+    }
+    try {
+      git(['merge-base', '--is-ancestor', head, remote]);
+    } catch {
+      return incomplete('origin_requires_reconciliation', `Local ${ref} at ${head} cannot fast-forward to origin at ${remote}. Reconcile both histories before replaying.`);
+    }
+    try {
+      if (checkedOut) {
+        // Git protects local index and worktree changes during a fast-forward.
+        git(['merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', remote]);
+      } else {
+        git(['update-ref', '-m', 'fast-forward from origin before publication', ref, remote, head]);
+      }
+    } catch {
+      return incomplete('origin_fast_forward_failed', `Could not fast-forward ${ref} to ${remote}. Preserve local changes and reconcile the checkout before replaying.`);
+    }
+    return { retryOrigin: true };
+  }
+}
+
 export async function finalizeFrozenCommit({
   repo, candidate, label = 'commit-partial', ref = 'HEAD', dry = false, sign = false,
 }, beforePublish, withPublicationLock = withCommitLock) {
@@ -161,6 +201,8 @@ export async function finalizeFrozenCommit({
   const [, base, ...mergeParents] = git(['rev-list', '--parents', '-1', candidate]).trim().split(' ');
   if (!base) throw new Error('a candidate must have a parent');
   const targetRef = git(['rev-parse', '--symbolic-full-name', ref]).trim();
+  const pushToOrigin = !dry && targetRef === 'refs/heads/v0.3'
+    && git(['remote']).split('\n').includes('origin');
   const gatePath = 'scripts/workspaces/commitGate.mjs';
   const checkTooling = head => {
     if (targetRef !== 'refs/heads/v0.3' || !git(['ls-tree', '--name-only', head, '--', gatePath]).trim()) return;
@@ -347,6 +389,10 @@ export async function finalizeFrozenCommit({
       beforePublish?.({ commit, head, tree });
       syncIndex = git(['rev-parse', '--symbolic-full-name', 'HEAD']).trim() === targetRef
         && git(['rev-parse', '--is-bare-repository']).trim() === 'false';
+      if (pushToOrigin) {
+        const remote = publishToOrigin(git, { head, commit, ref: targetRef, checkedOut: syncIndex });
+        if (remote) return remote;
+      }
       if (syncIndex) {
         // A killed process cannot report recovery after the ref has already moved.
         writeSync(2, `shared index: if interrupted after publication, run from the checkout: node scripts/git/commitFromPrivateIndex.mjs --sync-commit ${commit}\n`);
@@ -354,7 +400,11 @@ export async function finalizeFrozenCommit({
       try {
         git(['update-ref', '-m', label, targetRef, commit, head]);
       } catch (error) {
-        if (git(['rev-parse', '--verify', targetRef]).trim() !== head) return stale('HEAD advanced during compare-and-swap. Resubmit the patch.');
+        if (git(['rev-parse', '--verify', targetRef]).trim() !== head) {
+          if (pushToOrigin) return { gate: { verdict: 'incomplete', check: 'origin publication',
+            reason: { code: 'local_ref_moved_after_push', message: `Origin accepted ${commit}, but the local ref moved. Reconcile from origin.` } } };
+          return stale('HEAD advanced during compare-and-swap. Resubmit the patch.');
+        }
         throw error;
       }
     }
@@ -376,9 +426,9 @@ export async function finalizeFrozenCommit({
     }
     if (result?.gate?.check === 'publication tooling') return result;
     result = await attempt();
-    while (result.renderManifest || result.renderSdkApi) {
+    while (result.renderManifest || result.renderSdkApi || result.retryOrigin) {
       if (result.renderManifest) manifests = await renderManifestPacket(result.renderManifest);
-      else sdkApiPacket = await renderSdkApi(result.renderSdkApi);
+      else if (result.renderSdkApi) sdkApiPacket = await renderSdkApi(result.renderSdkApi);
       result = await attempt();
     }
   } catch (error) {

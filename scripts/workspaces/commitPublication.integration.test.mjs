@@ -166,6 +166,52 @@ test('publication waiting for its lock detects a gate replacement before publish
   assert.equal(git('rev-parse', 'refs/heads/v0.3'), newer);
 });
 
+test('v0.3 publication includes a worker push that wins while the controller packet is pending', async t => {
+  const { repo, base, git, commit } = fixture(t);
+  const ref = 'refs/heads/v0.3';
+  git('update-ref', ref, base);
+  git('symbolic-ref', 'HEAD', ref);
+  const origin = join(repo, 'origin.git');
+  git('init', '--bare', '-q', origin);
+  git('remote', 'add', 'origin', origin);
+  git('push', '-q', 'origin', ref);
+  const worker = commit('worker.txt', 'worker change\n');
+  git('read-tree', base);
+  rmSync(join(repo, 'worker.txt'));
+  const candidate = commit('controller.txt', 'controller change\n');
+  git('read-tree', base);
+  writeFileSync(join(repo, 'shared.txt'), 'unrelated working bytes\n');
+
+  let pushed = false;
+  const result = await finalizeFrozenCommit({ repo, candidate }, () => {
+    if (pushed) return;
+    git('push', '-q', 'origin', `${worker}:${ref}`);
+    pushed = true;
+  });
+
+  assert.ok(result.commit, JSON.stringify(result));
+  assert.equal(git('--git-dir', origin, 'rev-parse', ref), result.commit);
+  assert.equal(git('rev-parse', 'HEAD'), result.commit);
+  assert.equal(git('rev-parse', 'HEAD^'), worker);
+  assert.equal(git('show', 'HEAD:controller.txt'), 'controller change');
+  assert.equal(readFileSync(join(repo, 'worker.txt'), 'utf8'), 'worker change\n');
+  assert.equal(readFileSync(join(repo, 'shared.txt'), 'utf8'), 'unrelated working bytes\n');
+  assert.equal(git('diff', '--cached', '--name-only'), '');
+});
+
+test('v0.3 publication preserves the controller ref when origin cannot accept the packet', async t => {
+  const { repo, base, git, commit } = fixture(t);
+  git('update-ref', 'refs/heads/v0.3', base);
+  git('symbolic-ref', 'HEAD', 'refs/heads/v0.3');
+  git('remote', 'add', 'origin', join(repo, 'unreachable.git'));
+  const candidate = commit('controller.txt', 'controller change\n');
+
+  const result = await finalizeFrozenCommit({ repo, candidate });
+
+  assert.equal(result.gate?.verdict, 'incomplete', JSON.stringify(result));
+  assert.equal(git('rev-parse', 'HEAD'), base);
+});
+
 test('a queued candidate replays from Git objects onto a new parent and conflicts settle as stale_base', t => {
   const { git, base, commit, publish } = fixture(t);
   const disjoint = commit('disjoint.txt', 'landed\n');
