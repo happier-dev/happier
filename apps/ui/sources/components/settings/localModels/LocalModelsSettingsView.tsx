@@ -147,6 +147,7 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
                 selection={selection}
                 testIDPrefix="local-models-target"
                 presentation="chip"
+                groupTitle={t('localModels.showModelsOn')}
                 selectionPolicy="lastKnown"
                 chipOpen={chipOpen}
                 onChipOpenChange={handleChipOpenChange}
