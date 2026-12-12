@@ -5,7 +5,12 @@ import { createNodeIrohHomeTunnelSession, IrohError } from '@happier-dev/iroh-na
 
 import { configuration, reloadConfiguration } from '@/configuration';
 import { updateSettings } from '@/persistence';
+import { createAccountSessionClientTransport } from '@/api/client/createAccountSessionClientTransport';
 import { resolveServerHttpBaseUrl, resolveServerSocketIoTransports } from '@/api/client/serverHttpBaseUrl';
+import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { createRequesterSessionCredentialCustody, readRequesterSessionCredentialsForChild,
+  REQUESTER_SESSION_ID_ENV } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { readMcpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
@@ -174,6 +179,37 @@ describe('runWithRunnerHomeTransport', () => {
       await daemon.shutdown();
       await replacement?.shutdown();
     }
+    expect(boundary.listeners.size).toBe(0);
+    expect(boundary.endpoints.size).toBe(0);
+  });
+
+  it('keeps the Home used to admit requester custody when an added Session enters the runner command', async () => {
+    const sessionId = 'crunnerhomesession01';
+    const machineId = 'runner-machine';
+    const token = 'runner-requester-token';
+    await runWithRunnerHomeTransport(async () => {
+      const custody = await createRequesterSessionCredentialCustody({ happyHomeDir: homeDir, sessionId,
+        attribution: { serverId: SERVER_ID, accountId: 'runner-requester', machineId, installationId: 'runner-installation' },
+        credentials: { token, encryption: null }, homeServerIdentityId: DESCRIPTOR.homeServerIdentityId,
+      });
+      try {
+        await runAddedHostedSession({ environment: { [REQUESTER_SESSION_ID_ENV]: sessionId },
+          workingDirectory: homeDir, end: () => undefined }, async () => {
+          const credentials = await readRequesterSessionCredentialsForChild(custody.path);
+          if (!credentials?.requesterSessionCredentialScope?.requesterSession) throw new Error('Requester custody did not open');
+
+          await runWithRunnerHomeTransport(async () => {
+            const transport = createAccountSessionClientTransport(token);
+            await expect(readMcpExecutionSource({ credentials, catalogCredentials: credentials, sessionId, machineId,
+              serverHttpBaseUrl: transport.serverUrl,
+            })).resolves.toMatchObject({ kind: 'requester' });
+          });
+          expect(resolveServerHttpBaseUrl()).toBe(credentials.requesterSessionCredentialScope.serverHttpBaseUrl);
+        });
+      } finally {
+        await custody.cleanup();
+      }
+    });
     expect(boundary.listeners.size).toBe(0);
     expect(boundary.endpoints.size).toBe(0);
   });
