@@ -514,7 +514,7 @@ const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
         q: 'Do we need a cloud account to use Happier?',
         a: [
             'No. Agents run on machines you already have: your people’s computers and the machines you share with your Team. Connecting your company’s cloud for sandboxes is optional, and that provider bills you directly.',
-            'Happier Cloud charges only for what Happier operates for you: always-on connections, managed servers, hosted voice, analytics, retention and Team seats. Metered features stop at your limit; you are never billed past your plan.',
+            'Happier Cloud charges for always-on connections, managed servers, hosted voice, analytics and retention. Metered features stop at your limit. Happier never bills past your plan.',
         ],
     },
     {
@@ -1195,7 +1195,7 @@ export function R11EnterprisePage() {
                                 Run the Home on your own infrastructure under the MIT licence, or let Happier Cloud run it
                                 for you. Talk to us about SSO, MDM rollout and self-hosting.
                             </p>
-                            <p>{TEAM_PRICING_SUMMARY}</p>
+                            {TEAM_PRICING_SUMMARY && <p>{TEAM_PRICING_SUMMARY}</p>}
                             <div className="ed-acts" style={{ justifyContent: 'center', marginTop: 8 }}>
                                 <a className="btn btn--solid" href={CLOUD_HREF}>
                                     Start a team
@@ -1207,9 +1207,9 @@ export function R11EnterprisePage() {
                             <p className="ent-note">
                                 Export or self-host anytime. Metered features stop at your limit; you are never billed past
                                 your plan.{' '}
-                                <a className="ed-quiet" href="/plans#teams">
+                                {TEAM_PRICING_SUMMARY && <a className="ed-quiet" href="/plans#teams">
                                     Estimate your Team seats <span className="arrow" aria-hidden="true">→</span>
-                                </a>
+                                </a>}
                             </p>
                             <div className="ent-cta-links">
                                 <a className="ed-quiet" href="/plans">

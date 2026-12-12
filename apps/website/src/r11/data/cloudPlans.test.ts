@@ -32,16 +32,17 @@ it('uses live Cloud limits and retains the catalog fallback when the snapshot is
       ...plan,
       limits: plan.id === 'lite' ? { ...plan.limits, pinnedSessions: 123 } : plan.limits,
     })),
-    teams: { ...catalog.config.teams, freeSeats: 4, hostedAnalyticsEventsPerMonthPooled: 777 },
+    teams: { ...catalog.config.teams, freeSeats: 4, limits: catalog.config.plans.find(plan => plan.id === 'pro')!.limits, hostedAnalyticsEventsPerMonthPooled: 777 },
   });
 
   expect(live.free.limits.sessionRetentionDays).toBe(42);
   expect(live.config.plans.find((plan) => plan.id === 'lite')?.limits.pinnedSessions).toBe(123);
   expect(live.config.graceDays).toBe(25);
-  expect(live.team.freeMaxMembers).toBe(4);
-  expect(live.analytics.team.eventsPerMonthPooled).toBe(777);
-  expect(catalogWithPublicLimits({ v: 2 })).toBe(catalog);
-  expect(catalogWithPublicLimits(null)).toBe(catalog);
+  expect(live.team?.freeMaxMembers).toBe(4);
+  expect(live.analytics.team?.eventsPerMonthPooled).toBe(777);
+  for (const snapshot of [{ v: 2 }, null]) {
+    expect(catalogWithPublicLimits(snapshot)).toMatchObject({ free: catalog.free, team: null, analytics: { team: null } });
+  }
 });
 
 it('preserves a published subset and an absent Team offer', () => {
@@ -52,6 +53,8 @@ it('preserves a published subset and an absent Team offer', () => {
   expect(live.config.plans[0]?.limits.pinnedSessions).toBe(17);
   expect(live.config.plans[0]?.prices).toEqual(lite.prices);
   expect(live.config.teams).toBeNull();
+  expect(live.team).toBeNull();
+  expect(live.analytics.team).toBeNull();
 });
 
 it('retains the USD monthly fallback when a published tier has no usable monthly USD price', () => {

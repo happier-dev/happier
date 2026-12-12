@@ -5,7 +5,7 @@
  * Prerender only: page HTML modules (src/r11/pages/html/*.ts) import this, and client scripts read what that markup
  * carries (data attributes, text). Importing it from a client script would ship the catalog's schema validator.
  */
-import { CLOUD_TEAM_MEMBER_LIMITS, HAPPIER_CLOUD_PLANS_CATALOG_V1 as BASE_CATALOG } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 as BASE_CATALOG } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { AccountLimitsV1Schema, PlanPriceV1Schema, type AccountLimitsV1, type PlanDefinitionV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { planCompareFactIds, planFactAllowance, planPrintFactIds, type PlanFactId } from '@happier-dev/protocol/plans/planFactIds';
 import { SESSION_ORGANIZATION_MAX_PINNED_SESSIONS } from '@happier-dev/protocol/sessions/organization/constants';
@@ -40,17 +40,25 @@ function publishedMonthlyPrices(raw: unknown) {
   }) : [];
 }
 
-/** Use the live limits and checkout offer facts, with the bundled Cloud catalog as the offline fallback. */
+const fallbackCatalog = {
+  ...BASE_CATALOG,
+  config: { ...BASE_CATALOG.config, teams: null },
+  team: null,
+  teamLimits: null,
+  analytics: { ...BASE_CATALOG.analytics, team: null },
+};
+
+/** Use live limits and prices. The offline catalog carries no public Team offer. */
 export function catalogWithPublicLimits(raw: unknown) {
   if (!record(raw) || raw.v !== 1 || !Array.isArray(raw.plans)
-    || !Number.isInteger(raw.graceDays) || (raw.graceDays as number) < 0) return BASE_CATALOG;
+    || !Number.isInteger(raw.graceDays) || (raw.graceDays as number) < 0) return fallbackCatalog;
   const base = AccountLimitsV1Schema.safeParse(raw.baseLimits);
-  if (!base.success) return BASE_CATALOG;
+  if (!base.success) return fallbackCatalog;
   const livePlans = new Map<string, Pick<PlanDefinitionV1, 'limits' | 'prices'>>();
   for (const entry of raw.plans) {
-    if (!record(entry) || typeof entry.id !== 'string') return BASE_CATALOG;
+    if (!record(entry) || typeof entry.id !== 'string') return fallbackCatalog;
     const limits = AccountLimitsV1Schema.safeParse(entry.limits);
-    if (!limits.success || livePlans.has(entry.id)) return BASE_CATALOG;
+    if (!limits.success || livePlans.has(entry.id)) return fallbackCatalog;
     livePlans.set(entry.id, {
       limits: {
         ...limits.data,
@@ -59,7 +67,7 @@ export function catalogWithPublicLimits(raw: unknown) {
       prices: publishedMonthlyPrices(entry.prices),
     });
   }
-  if ([...livePlans.keys()].some(id => !BASE_CATALOG.config.plans.some(plan => plan.id === id))) return BASE_CATALOG;
+  if ([...livePlans.keys()].some(id => !BASE_CATALOG.config.plans.some(plan => plan.id === id))) return fallbackCatalog;
   const liveTeam = record(raw.teams) ? raw.teams : null;
   const liveAddOns = record(raw.addOns) ? raw.addOns : null;
   const publishedAddOns = {
@@ -74,30 +82,27 @@ export function catalogWithPublicLimits(raw: unknown) {
       ? [{ storageGb: tier.storageGb, amountMinor: price.data.amountMinor, interval: price.data.interval, currency: price.data.currency }]
       : [];
   }) : [];
-  const freeSeats = liveTeam && Number.isInteger(liveTeam.freeSeats) && (liveTeam.freeSeats as number) >= 0
-    ? liveTeam.freeSeats as number : BASE_CATALOG.team.freeMaxMembers;
-  const teamPlanId = liveTeam && typeof liveTeam.limitsFromPlanId === 'string'
-    && BASE_CATALOG.config.plans.some(plan => plan.id === liveTeam.limitsFromPlanId)
-    ? liveTeam.limitsFromPlanId : BASE_CATALOG.config.teams!.limitsFromPlanId;
+  const freeSeats = liveTeam?.freeSeats;
+  const teamPlan = BASE_CATALOG.config.plans.find(plan => plan.id === liveTeam?.limitsFromPlanId);
   const publishedTeamLimits = AccountLimitsV1Schema.safeParse(liveTeam?.limits);
-  const teamLimits = publishedTeamLimits.success ? {
-    ...publishedTeamLimits.data,
-    pinnedSessions: publishedTeamLimits.data.pinnedSessions ?? SESSION_ORGANIZATION_MAX_PINNED_SESSIONS,
-  } : {
-    ...(livePlans.get(teamPlanId)?.limits ?? BASE_CATALOG.config.plans.find(plan => plan.id === teamPlanId)!.limits),
-    ...CLOUD_TEAM_MEMBER_LIMITS,
-  };
   const seatPrices = publishedMonthlyPrices(liveTeam?.seatPrices);
-  const teamAnalytics = liveTeam && Number.isInteger(liveTeam.hostedAnalyticsEventsPerMonthPooled)
-    && (liveTeam.hostedAnalyticsEventsPerMonthPooled as number) >= 0
-    ? liveTeam.hostedAnalyticsEventsPerMonthPooled as number
-    : BASE_CATALOG.team.hostedAnalyticsEventsPerMonthPooled;
+  const pooledEvents = liveTeam?.hostedAnalyticsEventsPerMonthPooled;
+  const teamAnalytics = typeof pooledEvents === 'number' && Number.isInteger(pooledEvents) && pooledEvents >= 0 ? pooledEvents : 0;
+  const teamOffer = typeof freeSeats === 'number' && Number.isInteger(freeSeats) && freeSeats >= 0
+    && teamPlan && publishedTeamLimits.success && seatPrices[0]
+    ? {
+        freeSeats,
+        limitsFromPlanId: teamPlan.id,
+        limits: { ...publishedTeamLimits.data, pinnedSessions: publishedTeamLimits.data.pinnedSessions ?? SESSION_ORGANIZATION_MAX_PINNED_SESSIONS },
+        seatPrices,
+        hostedAnalyticsEventsPerMonthPooled: teamAnalytics,
+      }
+    : null;
   const analytics = BASE_CATALOG.analytics;
   const events = (id: string, fallback: number) => livePlans.get(id)?.limits.hostedAnalyticsEventsPerMonth ?? fallback;
   return {
     ...BASE_CATALOG,
     publishedAddOns,
-    teamLimits,
     addOns: { ...BASE_CATALOG.addOns, backupVault },
     free: { ...BASE_CATALOG.free, limits: base.data },
     config: {
@@ -111,15 +116,18 @@ export function catalogWithPublicLimits(raw: unknown) {
           prices: published.prices.length > 0 ? published.prices : plan.prices,
         }] : [];
       }),
-      teams: liveTeam ? { ...BASE_CATALOG.config.teams!, freeSeats, limitsFromPlanId: teamPlanId,
-        ...(seatPrices.length > 0 && { seatPrices }),
-        hostedAnalyticsEventsPerMonthPooled: teamAnalytics } : null,
+      teams: teamOffer,
     },
-    team: { ...BASE_CATALOG.team, freeMaxMembers: freeSeats,
-      seatPriceMinor: seatPrices[0]?.amountMinor ?? BASE_CATALOG.team.seatPriceMinor,
-      includedManagedServers: teamLimits.includedManagedServers ?? BASE_CATALOG.team.includedManagedServers,
-      voiceMinutesPerMemberPerMonth: teamLimits.voiceMinutesPerMonth ?? BASE_CATALOG.team.voiceMinutesPerMemberPerMonth,
-      hostedAnalyticsEventsPerMonthPooled: teamAnalytics },
+    team: teamOffer ? {
+      billableRoles: BASE_CATALOG.team.billableRoles,
+      freeMaxWorkspacesPerOwner: BASE_CATALOG.team.freeMaxWorkspacesPerOwner,
+      maxFreeGuestsPerPaidSeat: BASE_CATALOG.team.maxFreeGuestsPerPaidSeat,
+      freeMaxMembers: teamOffer.freeSeats,
+      seatPriceMinor: teamOffer.seatPrices[0]!.amountMinor,
+      includedManagedServers: teamOffer.limits.includedManagedServers ?? 0,
+      voiceMinutesPerMemberPerMonth: teamOffer.limits.voiceMinutesPerMonth ?? 0,
+    } : null,
+    teamLimits: teamOffer?.limits ?? null,
     analytics: {
       ...analytics,
       free: { ...analytics.free, eventsPerMonth: base.data.hostedAnalyticsEventsPerMonth ?? analytics.free.eventsPerMonth },
@@ -127,7 +135,7 @@ export function catalogWithPublicLimits(raw: unknown) {
       plus: { ...analytics.plus, eventsPerMonth: events('plus', analytics.plus.eventsPerMonth) },
       pro: { ...analytics.pro, eventsPerMonth: events('pro', analytics.pro.eventsPerMonth) },
       teamFree: { ...analytics.teamFree, eventsPerMonth: base.data.hostedAnalyticsEventsPerMonth ?? analytics.teamFree.eventsPerMonth },
-      team: { ...analytics.team, eventsPerMonthPooled: teamAnalytics },
+      team: teamOffer ? { ...analytics.team, eventsPerMonthPooled: teamAnalytics } : null,
     },
   };
 }
@@ -212,8 +220,8 @@ const monthly = (
 };
 
 const teams = CATALOG.config.teams;
-const teamLimits = teams ? ('teamLimits' in CATALOG ? CATALOG.teamLimits
-  : { ...plan(teams.limitsFromPlanId).limits, ...CLOUD_TEAM_MEMBER_LIMITS }) : null;
+const team = CATALOG.team;
+const teamLimits = CATALOG.teamLimits;
 
 /** Free, the catalog's paid plans in order, then Team: the app's plan ladder. */
 export const CLOUD_PLAN_COLUMNS: readonly CloudPlanColumn[] = [
@@ -237,20 +245,20 @@ export const CLOUD_PLAN_COLUMNS: readonly CloudPlanColumn[] = [
     voiceIncluded: (p.limits.voiceMinutesPerMonth ?? 0) > 0,
     perMember: false,
   })),
-  ...(teams && teamLimits ? [{
+  ...(team && teamLimits ? [{
     id: 'team',
     name: 'Team',
-    priceMinor: CATALOG.team.seatPriceMinor,
+    priceMinor: team.seatPriceMinor,
     per: 'a seat a month',
     limits: teamLimits,
-    managedServers: CATALOG.team.includedManagedServers,
-    voiceIncluded: CATALOG.team.voiceMinutesPerMemberPerMonth > 0,
+    managedServers: team.includedManagedServers,
+    voiceIncluded: team.voiceMinutesPerMemberPerMonth > 0,
     perMember: true,
   } satisfies CloudPlanColumn] : []),
 ];
 
 export const PRO_PLAN_NAME = plan('pro').name;
-export const TEAM_LIMITS_PLAN_NAME = plan(teams?.limitsFromPlanId ?? BASE_CATALOG.config.teams!.limitsFromPlanId).name;
+export const TEAM_LIMITS_PLAN_NAME = teams ? plan(teams.limitsFromPlanId).name : null;
 
 export interface PlanFactValue {
   value: string;
@@ -272,7 +280,7 @@ interface AnalyticsAllowance {
 }
 
 export type CloudAnalyticsAllowances = Record<Exclude<CloudPlanId, 'team'> | 'teamFree', AnalyticsAllowance> & {
-  team: { eventsPerMonthPooled: number; retentionDays: number };
+  team: { eventsPerMonthPooled: number; retentionDays: number } | null;
 };
 
 const selfHost = { value: 'Self-host' };
@@ -313,7 +321,7 @@ const FACTS = (analytics: CloudAnalyticsAllowances): Record<PlanFactId, Omit<Pla
     value: (c) =>
       c.voiceIncluded
         ? {
-            value: `${count(c.perMember ? CATALOG.team.voiceMinutesPerMemberPerMonth : c.limits.voiceMinutesPerMonth!)} min / month`,
+            value: `${count(c.limits.voiceMinutesPerMonth!)} min / month`,
             sub: c.perMember ? 'Per paid member' : undefined,
           }
         : { value: 'Dictation or own setup' },
@@ -330,6 +338,7 @@ const FACTS = (analytics: CloudAnalyticsAllowances): Record<PlanFactId, Omit<Pla
     label: 'Hosted product analytics',
     value: (c) => {
       const allowance = analytics[c.id];
+      if (!allowance) return selfHost;
       if ('eventsPerMonth' in allowance) {
         return analyticsFact(allowance.eventsPerMonth, allowance.retentionDays);
       }
@@ -386,7 +395,6 @@ function planTeaserPrice(id: 'lite' | 'plus') {
 export const LITE_PRICE = planTeaserPrice('lite');
 export const PLUS_PRICE = planTeaserPrice('plus');
 
-export const TEAM_SEAT_PRICE = money(CATALOG.team.seatPriceMinor);
-export const TEAM_GUESTS_PER_SEAT = CATALOG.team.maxFreeGuestsPerPaidSeat;
-export const TEAM_SEAT_BILLING = `Every active ${new Intl.ListFormat('en', { type: 'conjunction' }).format(CATALOG.team.billableRoles)} has a paid seat. Guests are free, up to ${TEAM_GUESTS_PER_SEAT} per seat.`;
-export const TEAM_PRICING_SUMMARY = `Team Free covers up to ${CATALOG.team.freeMaxMembers} people, including guests, in ${CATALOG.team.freeMaxWorkspacesPerOwner} workspace per owner. Paid Teams pay ${TEAM_SEAT_PRICE} per active owner, admin or member per month. Guests are free, up to ${TEAM_GUESTS_PER_SEAT} per seat.`;
+export const TEAM_SEAT_PRICE = team ? money(team.seatPriceMinor) : null;
+export const TEAM_SEAT_BILLING = team ? `Every active ${new Intl.ListFormat('en', { type: 'conjunction' }).format(team.billableRoles)} has a paid seat. Guests are free, up to ${team.maxFreeGuestsPerPaidSeat} per seat.` : null;
+export const TEAM_PRICING_SUMMARY = team ? `Team Free covers up to ${team.freeMaxMembers} people, including guests, in ${team.freeMaxWorkspacesPerOwner} workspace per owner. Paid Teams pay ${TEAM_SEAT_PRICE} per active owner, admin or member per month. Guests are free, up to ${team.maxFreeGuestsPerPaidSeat} per seat.` : null;

@@ -4,7 +4,6 @@ import { HAPPIER_CLOUD_PLANS_CATALOG_V1 as CATALOG } from '@happier-dev/protocol
 import { expect, it, vi } from 'vitest';
 
 import { render } from '../../../entry-server';
-import { HTML as enterprise } from './enterprise';
 import { HTML as features } from './features';
 
 const usd = (minor: number) => `$${minor % 100 === 0 ? minor / 100 : (minor / 100).toFixed(2)}`;
@@ -71,21 +70,36 @@ it('prerenders published monthly prices consistently across the site', async () 
     }
 });
 
-it('shows the catalog Team Free allowance and paid member seats with free guests', () => {
-    const price = usd(CATALOG.team.seatPriceMinor);
-    const legacy = new DOMParser().parseFromString(enterprise, 'text/html');
-    const card = legacy.querySelector('.price')?.textContent;
-    const faq = legacy.querySelector('[data-faq]')?.getAttribute('data-plan-summary');
-    const rendered = new DOMParser().parseFromString(render('/enterprise'), 'text/html');
-    const page = rendered.querySelector('main .ent-cta-box')?.textContent;
+it('shows published Team terms in both Enterprise views', async () => {
+    const teams = CATALOG.config.teams!;
+    const plan = CATALOG.config.plans.find(plan => plan.id === teams.limitsFromPlanId)!;
+    const freeSeats = 4;
+    const seatPrice = { interval: 'month', currency: 'usd', amountMinor: 2600 };
+    vi.stubGlobal('__HAPPIER_PUBLIC_PLANS__', {
+        ...CATALOG.config, baseLimits: CATALOG.free.limits,
+        teams: { ...teams, limits: plan.limits, freeSeats, seatPrices: [seatPrice] },
+    });
+    vi.resetModules();
+    try {
+        const { HTML } = await import('./enterprise');
+        const { render: renderWithHome } = await import('../../../entry-server');
+        const legacy = new DOMParser().parseFromString(HTML, 'text/html');
+        const card = legacy.querySelector('.price')?.textContent;
+        const faq = legacy.querySelector('[data-faq]')?.getAttribute('data-plan-summary');
+        const rendered = new DOMParser().parseFromString(renderWithHome('/enterprise'), 'text/html');
+        const page = rendered.querySelector('main .ent-cta-box')?.textContent;
 
-    expect(card).toContain(`Team Free for up to ${CATALOG.team.freeMaxMembers} members`);
-    expect(card).toContain(price);
-    expect(card).toContain('Guests are free');
-    for (const copy of [faq, page]) {
-        expect(copy).toContain(`Team Free covers up to ${CATALOG.team.freeMaxMembers} people, including guests`);
-        expect(copy).toContain(`${price} per active owner, admin or member per month`);
-        expect(copy).toMatch(/guests are free/i);
+        expect(card).toContain(`Team Free for up to ${freeSeats} members`);
+        expect(card).toContain(usd(seatPrice.amountMinor));
+        expect(card).toContain('Guests are free');
+        for (const copy of [faq, page]) {
+            expect(copy).toContain(`Team Free covers up to ${freeSeats} people, including guests`);
+            expect(copy).toContain(`${usd(seatPrice.amountMinor)} per active owner, admin or member per month`);
+            expect(copy).toMatch(/guests are free/i);
+        }
+    } finally {
+        vi.unstubAllGlobals();
+        vi.resetModules();
     }
 });
 

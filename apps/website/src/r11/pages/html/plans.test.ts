@@ -1,17 +1,31 @@
 // @vitest-environment jsdom
 
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 as CATALOG } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { planCompareFactIds, planPrintFactIds } from '@happier-dev/protocol/plans/planFactIds';
 
-import { catalogWithPublicLimits, CLOUD_PLAN_COLUMNS } from '../../data/cloudPlans';
-import { HTML, renderPlans } from './plans';
+let cloudPlans: typeof import('../../data/cloudPlans');
+let plansPage: typeof import('./plans');
+
+beforeAll(async () => {
+  const teams = CATALOG.config.teams!;
+  const seatPlan = CATALOG.config.plans.find(plan => plan.id === teams.limitsFromPlanId)!;
+  vi.stubGlobal('__HAPPIER_PUBLIC_PLANS__', {
+    ...CATALOG.config,
+    baseLimits: CATALOG.free.limits,
+    teams: { ...teams, limits: seatPlan.limits },
+    addOns: CATALOG.addOns,
+  });
+  cloudPlans = await import('../../data/cloudPlans');
+  plansPage = await import('./plans');
+  vi.unstubAllGlobals();
+});
 
 const dollars = (minor: number) =>
   `$${minor % 100 === 0 ? minor / 100 : (minor / 100).toFixed(2)}`;
 
-function page(html = HTML): Document {
+function page(html = plansPage.HTML): Document {
   const doc = document.implementation.createHTMLDocument('plans');
   doc.body.innerHTML = html;
   return doc;
@@ -27,9 +41,9 @@ describe('/plans reads the Happier Cloud catalog', () => {
 
   it('requires a published monitor offer when a live Plans response is available', () => {
     const publicPlans = { ...CATALOG.config, baseLimits: CATALOG.free.limits };
-    expect(catalogWithPublicLimits(publicPlans))
+    expect(cloudPlans.catalogWithPublicLimits(publicPlans))
       .toMatchObject({ publishedAddOns: { extraServerMonitors: false } });
-    expect(catalogWithPublicLimits({ ...publicPlans, addOns: { extraServerMonitors: CATALOG.addOns.extraServerMonitors } }))
+    expect(cloudPlans.catalogWithPublicLimits({ ...publicPlans, addOns: { extraServerMonitors: CATALOG.addOns.extraServerMonitors } }))
       .toMatchObject({ publishedAddOns: { extraServerMonitors: true } });
   });
 
@@ -100,7 +114,7 @@ describe('/plans reads the Happier Cloud catalog', () => {
       team: { eventsPerMonthPooled: 900_001, retentionDays: 56 },
       teamFree: { eventsPerMonth: 6_000, retentionDays: 10 },
     };
-    const changedPage = page(renderPlans(changed));
+    const changedPage = page(plansPage.renderPlans(changed));
     expect(cells(changedPage, 'free')).toEqual(['5,000 events / month', '14 days retention']);
     expect(cells(changedPage, 'pro')).toEqual(['432,100 events / month', '42 days retention']);
     expect(cells(changedPage, 'team')).toEqual([
@@ -110,7 +124,7 @@ describe('/plans reads the Happier Cloud catalog', () => {
   });
 
   it('compares every limit the protocol plan-fact owner lists, the printed ones first', () => {
-    const limits = CLOUD_PLAN_COLUMNS.map((column) => column.limits);
+    const limits = cloudPlans.CLOUD_PLAN_COLUMNS.map((column) => column.limits);
     const printed = planPrintFactIds(limits);
     const expected = [...printed, ...planCompareFactIds(limits).filter((id) => !printed.includes(id))];
     const doc = page();
@@ -144,6 +158,6 @@ describe('/plans reads the Happier Cloud catalog', () => {
     );
     for (const tier of addOns.backupVault)
       expect(addOn('backup-vault')).toContain(dollars(tier.amountMinor));
-    expect(HTML).not.toMatch(/Hosted Home/i);
+    expect(plansPage.HTML).not.toMatch(/Hosted Home/i);
   });
 });
