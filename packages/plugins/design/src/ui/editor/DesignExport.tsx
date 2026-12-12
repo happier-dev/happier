@@ -20,10 +20,14 @@ export type DesignRenderExports = Readonly<{
   sendToSocial?(targets: readonly DesignExportTarget[]): Promise<readonly DesignExportIssue[] | void>;
 }>;
 
-const DESIGN_DOWNLOADS: ReadonlyArray<Readonly<{ name: string; hint: string } & (
-  { format: DesignEditorExportFormat; type: string } | { type: 'image/png' | 'image/jpeg'; transparent?: boolean }
-  | { type: 'application/zip' | 'application/pdf'; scope: 'frame' | 'work' }
-)>> = [
+type DownloadFile = Readonly<{ name: string; hint: string } & (
+  | { format: DesignEditorExportFormat; type: string }
+  | { type: 'image/png' | 'image/jpeg'; transparent?: boolean }
+  | { type: 'application/zip'; scope: 'frame' | 'work' }
+  | { type: 'application/pdf'; scope: 'frame' | 'work' }
+)>;
+
+const DESIGN_DOWNLOADS: readonly DownloadFile[] = [
   { name: 'design.html', format: 'html-css', type: 'text/html', hint: 'Standalone page' },
   { name: 'design.svg', format: 'svg', type: 'image/svg+xml', hint: 'Vector image' },
   { name: 'tokens.css', format: 'css-tokens', type: 'text/css', hint: 'CSS custom properties' },
@@ -50,8 +54,6 @@ function saveDesignFile(name: string, blob: Blob) {
   setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
-
-type DownloadFile = typeof DESIGN_DOWNLOADS[number];
 
 function DownloadMenu({ files, download }: {
   files: readonly DownloadFile[];
