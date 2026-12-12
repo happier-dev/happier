@@ -1,12 +1,14 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import fastify from 'fastify';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import nacl from 'tweetnacl';
-import { expect, it, onTestFailed } from 'vitest';
+import { expect, it, onTestFailed, onTestFinished } from 'vitest';
 import { accountSettingsParse, FeaturesResponseSchema } from '@happier-dev/protocol';
-import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
@@ -17,10 +19,12 @@ import '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import '@/daemon/connectedServices/purposeBindings/createRequesterConnectedAccountPurposeBindingRuntime';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
+import { reloadConfiguration } from '@/configuration';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import type { StoredCredentials } from '@/persistence';
+import { updateSettings, type StoredCredentials } from '@/persistence';
 import { createHappierMcpServer } from './createHappierMcpServer';
 
 it.each(['plain', 'e2ee'] as const)('indexes a current-process Account Action approval under its initiating Session (%s)', async mode => {
@@ -30,21 +34,35 @@ it.each(['plain', 'e2ee'] as const)('indexes a current-process Account Action ap
   const app = fastify();
   const accountId = 'account-approval-owner';
   const sessionId = 'account-approval-session';
-  const serverId = 'account-approval-home';
-  const serverUrl = 'http://account-mcp-approval.test';
+  const serverId = 'srv_account_approval_home';
+  const serverUrl = 'https://account-mcp-approval.test';
   const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
-  const keys = mode === 'e2ee' ? nacl.box.keyPair() : null;
+  const accountSecret = mode === 'e2ee' ? nacl.randomBytes(32) : null;
+  const keys = accountSecret ? nacl.box.keyPair() : null;
   const credentials: StoredCredentials = { token, credentialProvenance: 'stored_session',
-    encryption: keys ? { type: 'dataKey', machineKey: keys.secretKey, publicKey: keys.publicKey } : null };
-  if (mode === 'plain') registerAccountHomeHttp(app, { accountId, serverId });
-  else {
+    encryption: accountSecret && keys ? { type: 'dataKey', machineKey: keys.secretKey, publicKey: keys.publicKey,
+      contentRoot: deriveAccountContentRootV2(accountSecret) } : null };
+  if (accountSecret) {
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID']);
+    env.patch({ HAPPIER_HOME_DIR: happyHomeDir, HAPPIER_ACTIVE_SERVER_ID: serverId });
+    onTestFinished(() => { env.restore(); reloadConfiguration(); });
+    reloadConfiguration();
+    await updateSettings(settings => ({ ...settings, activeServerId: serverId, servers: { [serverId]: {
+      id: serverId, name: 'Approval fixture Home', serverUrl, webappUrl: serverUrl,
+      createdAt: 1, updatedAt: 1, lastUsedAt: 1, homeConnectionDescriptorAuthority: 'exact',
+      homeConnectionDescriptor: { v: 1, homeServerIdentityId: serverId, canonicalServerUrl: serverUrl,
+        revision: 1, endpoints: [{ kind: 'https', url: serverUrl }] },
+    } } }));
+    const recipient = await createArtifactOwnerRecipientFixture({ homeId: serverId, accountId, accountSecret });
     app.get('/v1/account/encryption', async () => ({ mode, updatedAt: 1 }));
-    app.get('/v1/account/encryption/currentness', async () => ({ mode, version: 1,
-      signingKeyFingerprint: 'fixture-signing', contentKeyFingerprint: 'fixture-content', updatedAt: 1 }));
+    app.get('/v1/account/encryption/currentness', async request => ({
+      ...createAccountEncryptionCurrentnessFixture({ mode, version: 1, updatedAt: 1 }),
+      ...(new URL(request.url, serverUrl).searchParams.get('recipient') === 'seal' ? recipient : {}),
+    }));
     app.get('/v1/account/profile', async () => ({ id: accountId }));
     app.get('/v2/account/settings', async () => ({ content: prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: {},
       envelopeKind: 'encrypted', randomBytes: nacl.randomBytes }), version: 1 }));
-  }
+  } else registerAccountHomeHttp(app, { accountId, serverId });
   const authored = await registerAuthoredAccountActionRelease(app, accountId, { encryptionMode: mode });
   phase = 'release_registered';
   let observeApproval = false;
