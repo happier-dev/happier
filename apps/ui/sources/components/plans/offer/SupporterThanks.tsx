@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, useWindowDimensions, View, type PointerEvent } from 'react-native';
+import { Platform, useWindowDimensions, View, type PointerEvent, type ViewStyle } from 'react-native';
 import Animated, {
     cancelAnimation,
     Easing,
@@ -72,6 +72,11 @@ const TILT_MAX_DEG = { x: 7, y: 9 };
 /** How far either side of the pass the flights start; a wider sheet clips them at its own edge. */
 const SHEET_FLIGHT_HALF_WIDTH_MAX_PX = 380;
 const PASS_ASPECT_RATIO = 0.72;
+/**
+ * On the web the turning pass and its sheen are compositor layers: the browser rotates the rasterised
+ * art instead of repainting the dense SVG on every pointer frame. A web-only style, so not in the sheet.
+ */
+const PASS_LAYER = Platform.OS === 'web' ? ({ willChange: 'transform' } as unknown as ViewStyle) : null;
 
 type Flight = Readonly<{
     /** A digit is drawn as text; a mote is a small glowing point. */
@@ -365,11 +370,11 @@ export function SupporterThanks(props: Readonly<{
                         <Rect width={glowSize} height={glowSize} fill="url(#supporter-thanks-glow)" />
                     </Svg>
                 </Animated.View>
-                <Animated.View style={[styles.passLayer, passStyle]}>
+                <Animated.View style={[PASS_LAYER, passStyle]}>
                     <SupporterPass editionLabel={props.editionLabel ?? t('planSurface.passSupporterEdition')} identity={shownIdentity} width={passWidth} />
                     {tiltEnabled ? (
                         <View pointerEvents="none" style={[styles.sheenClip, { borderRadius: passRadius }]}>
-                            <Animated.View style={[styles.sheen, styles.passLayer, { width: passWidth * 1.8, height: passHeight * 1.6, left: -passWidth * 0.4, top: -passHeight * 0.3 }, sheenStyle]}>
+                            <Animated.View style={[styles.sheen, PASS_LAYER, { width: passWidth * 1.8, height: passHeight * 1.6, left: -passWidth * 0.4, top: -passHeight * 0.3 }, sheenStyle]}>
                                 <Svg width="100%" height="100%">
                                     <Defs>
                                         <LinearGradient id="supporter-thanks-sheen" x1="0" y1="0" x2="1" y2="1">
@@ -533,9 +538,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         shadowOpacity: 0.9,
         shadowOffset: { width: 0, height: 0 },
     },
-    // On the web the turning pass and its sheen are compositor layers: the browser rotates the
-    // rasterised art instead of repainting the dense SVG on every pointer frame.
-    passLayer: Platform.OS === 'web' ? { willChange: 'transform' } : {},
     rows: {
         alignSelf: 'stretch',
         gap: theme.space.s8,
