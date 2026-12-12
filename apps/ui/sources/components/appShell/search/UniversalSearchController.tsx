@@ -481,6 +481,10 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     const sessionEntities = React.useMemo<readonly UniversalSearchSessionEntity[]>(() => {
         if (source !== undefined || terminalScope !== null) return EMPTY_SESSION_ENTITIES;
         const nowMs = Date.now();
+        // A derived row keeps the answer it was derived with, so a publish reads work status only for rows it replaced.
+        const readNeedsYou = (session: NonNullable<ReturnType<typeof readSessionListRowsForServerId>>[string]): boolean =>
+            rowSessionEntities.get(session)?.needsYou
+            ?? isWorkStatusNeedsYou(resolveWorkStatusTone({ kind: 'session', facts: readSessionWorkStatusFacts(session, nowMs) }));
         const deriveSessionEntity = (
             binding: ServerCredentialAccountScopeBinding,
             canonicalServerId: string,
@@ -553,7 +557,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                 const rows = readSessionListRowsForServerId(sessionListRowsByServerId, canonicalServerId) ?? {};
                 for (const session of Object.values(rows)) {
                     if (!isSessionVisible({ serverId: canonicalServerId, sessionId: session.id })) continue;
-                    const needsYou = isWorkStatusNeedsYou(resolveWorkStatusTone({ kind: 'session', facts: readSessionWorkStatusFacts(session, nowMs) }));
+                    const needsYou = readNeedsYou(session);
                     const candidate = { binding, canonicalServerId, session, needsYou };
                     if (pinnedSet?.has(buildUniversalSearchSessionTitleKey(binding.accountId, canonicalServerId, session.id))) {
                         pinnedCandidates.push(candidate);
@@ -575,8 +579,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
             return Object.values(rows)
                 .filter(session => isSessionVisible({ serverId: canonicalServerId, sessionId: session.id }))
                 .map((session) => {
-                    const needsYou = isWorkStatusNeedsYou(resolveWorkStatusTone({ kind: 'session', facts: readSessionWorkStatusFacts(session, nowMs) }));
-                    return deriveSessionEntity(binding, canonicalServerId, session, needsYou);
+                    return deriveSessionEntity(binding, canonicalServerId, session, readNeedsYou(session));
                 });
         }).sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || b.updatedAt - a.updatedAt);
     }, [allHomeSessions, hasQuery, isSessionVisible, pinnedSessionSearchIds, rowSessionEntities, readRowWorkspace, sessionHomeNames, sessionMachineNamesByServerId, sessionCredentialBindings, sessionListRowsByServerId, sessionOrganizationListViewStates, source, terminalScope]);
