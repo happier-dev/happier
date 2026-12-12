@@ -126,7 +126,7 @@ function resolveBinding(parameter: Exclude<DesignParameterV1, { kind: 'mode' }>,
 }
 
 function resolveRow(workAssets: ReadonlySet<string>, existingAssets: DesignParameterAssets | undefined, row: ParameterRow, rowIndex: number,
-    parameters: ReadonlyMap<string, DesignParameterV1>, modes: ReadonlySet<string>) {
+    parameters: ReadonlyMap<string, DesignParameterV1>, applicable: readonly DesignParameterV1[], modes: ReadonlySet<string>) {
     const bindings = new Map<string, Binding>();
     const added = new Map<string, DesignPackageAssetV1>();
     for (const key of Object.keys(row.values)) {
@@ -134,7 +134,9 @@ function resolveRow(workAssets: ReadonlySet<string>, existingAssets: DesignParam
     }
     let modeId = row.modeId;
     if (modeId !== undefined && !modes.has(modeId)) invalidValue(rowIndex, 'modeId', 'The theme mode is missing.');
-    for (const [key, parameter] of parameters) {
+    for (const parameter of applicable) {
+        if (!designParameterIsShown(parameter, parameters, row.values)) continue;
+        const { key } = parameter;
         const supplied = Object.hasOwn(row.values, key);
         const value = supplied ? row.values[key] : parameter.kind === 'mode' && row.modeId !== undefined
             ? row.modeId : designParameterDefaultValue(parameter);
@@ -327,6 +329,45 @@ function planTemplateFrame(source: DesignFrameV1): TemplateFramePlan {
     return { source, locks: designLayerLocks(source.layerTree), activeNodeIds };
 }
 
+/** A condition reads the controlling switch's value or its declared default. */
+export function designParameterIsShown(parameter: DesignParameterV1,
+    parameters: ReadonlyMap<string, DesignParameterV1>, values: Readonly<Record<string, unknown>>): boolean {
+    if (!parameter.showWhen) return true;
+    const controller = parameters.get(parameter.showWhen);
+    // A component or copied selection can omit the controller from its original Work.
+    return controller?.kind !== 'boolean'
+        || (Object.hasOwn(values, controller.key) ? values[controller.key] : controller.defaultValue) === true;
+}
+
+function applicableTemplateParameters(parameters: readonly DesignParameterV1[], framePlans: Iterable<TemplateFramePlan>) {
+    const targets = new Map<string, { frame: TemplateFramePlan; nodeId: string }[]>();
+    for (const frame of framePlans) {
+        for (const nodeId of frame.activeNodeIds) {
+            const node = frame.source.layerTree.nodes[nodeId] as DesignElement;
+            const key = designBlockParameterKey(node);
+            if (!key) continue;
+            const existing = targets.get(key);
+            if (existing) existing.push({ frame, nodeId });
+            else targets.set(key, [{ frame, nodeId }]);
+        }
+    }
+    return parameters.filter(parameter => {
+        if (parameter.kind === 'mode' || ('token' in parameter && parameter.token && parameter.token !== `--param-${parameter.key}`)) {
+            return true;
+        }
+        const bound = targets.get(parameter.key);
+        if (!bound) return true;
+        return bound.some(({ frame, nodeId }) => !isDesignLayerEditLocked(
+            frame.locks.get(nodeId), parameter.kind === 'text' || parameter.kind === 'image',
+        ));
+    });
+}
+
+/** Fill and template/apply share the selected formats' lock and binding decision. */
+export function designFillParameters(work: DesignWorkV1): readonly DesignParameterV1[] {
+    return applicableTemplateParameters(work.parameters ?? [], Object.values(work.frames).map(planTemplateFrame));
+}
+
 function replaceText(tree: DesignLayerTreeV1, layer: DesignElement, text: string) {
     const existing = directParameterTextIds(tree, layer);
     const first = existing[0];
@@ -421,6 +462,7 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
     const modes = new Set(work.themeModes.map(mode => mode.id));
     const workAssets = new Set(work.assets);
     const framePlans = new Map(selected.map(id => [id, planTemplateFrame(work.frames[id]!)] as const));
+    const applicable = applicableTemplateParameters(work.parameters ?? [], framePlans.values());
     const perRow = output === 'per-row';
     const group = !perRow && rows.length > 1;
     const outputWorks: DesignParameterWork[] = [];
@@ -431,7 +473,7 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
     }
     const combined = perRow ? undefined : newWork(rows.length === 1 ? rows[0]!.title : undefined);
     for (const [rowIndex, row] of rows.entries()) {
-        const resolved = resolveRow(workAssets, existingAssets, row, rowIndex, parameters, modes);
+        const resolved = resolveRow(workAssets, existingAssets, row, rowIndex, parameters, applicable, modes);
         const result = combined ?? newWork(row.title);
         if (resolved.added.size > 0) {
             const assets = new Map(result.media?.assets);

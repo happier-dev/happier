@@ -17,6 +17,8 @@ import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 
 import {
   applyDesignParameters,
+  designFillParameters,
+  designParameterIsShown,
   designParameterDefaultValue as defaultOf,
   type DesignParameterMedia,
 } from '../../artifacts/designParameters.js';
@@ -52,10 +54,13 @@ export type DesignFillCreateRequest = Readonly<{
   title: string;
   rows: readonly DesignBulkRow[];
   frameIds?: readonly string[];
+  output?: 'per-row';
 }>;
 /** What the mount gives Fill: the Work's packaged media (images the parameters point at) and Create. */
 export type DesignFillControls = Readonly<{
   media?: DesignParameterMedia;
+  canCreatePerRow?: boolean;
+  onAskAgent?(frameId: string): void;
   onCreate(request: DesignFillCreateRequest): Promise<void>;
 }>;
 
@@ -523,8 +528,7 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined) {
   const entryAt = (index: number): BulkEntry | undefined =>
     editedEntries?.get(index) ?? baseComputed.baseEntries[index];
 
-  const load = (text: string, name: string) => {
-    const source = parseDesignBulkRows(text, name);
+  const loadSource = (source: DesignBulkSource, text: string) => {
     const emptyEdits = new Map<number, DesignBulkRecord>();
     editedRecordsRef.current = emptyEdits;
     setOverrides(null);
@@ -579,6 +583,14 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined) {
         },
     );
   };
+  const addRow = () => {
+    if (bulk) {
+      setBulk({ ...bulk, baseRecords: [...bulk.baseRecords, {}] });
+    } else {
+      const columns = designFillParameters(work).map(parameter => parameter.key);
+      loadSource({ name: 'Manual rows', columns, records: [{}] }, '');
+    }
+  };
   const collectRows = () =>
     Array.from({ length }, (_, index) => entryAt(index)!.row);
   return {
@@ -589,9 +601,10 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined) {
     entryAt,
     failedByIndex,
     collectRows,
+    addRow,
     format,
     setFormat: setFrameId,
-    load,
+    load: (text: string, name: string) => loadSource(parseDesignBulkRows(text, name), text),
     edit,
     map,
   };
@@ -925,6 +938,7 @@ function BulkTable(props: {
   selected: number;
   onSelect: (index: number) => void;
   onEdit: (index: number, column: string, value: string) => void;
+  onAddRow: () => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const { range, onScroll } = useDesignRowWindow(scrollRef, ROW_HEIGHT);
@@ -1046,6 +1060,7 @@ function BulkTable(props: {
           {count(props.length, 'row', 'rows')} · press a cell to
           edit
         </span>
+        <button type="button" className="dce-btn ghost" onClick={props.onAddRow}>Add row</button>
       </div>
       <div className="dcf-th" role="row" style={template}>
         <span role="columnheader" />
@@ -1073,6 +1088,34 @@ function BulkTable(props: {
       </div>
     </div>
   );
+}
+
+function BulkPhoneCells({ index, mapping, record, onEdit }: {
+  index: number;
+  mapping: DesignBulkMapping;
+  record: DesignBulkRecord;
+  onEdit: (index: number, column: string, value: string) => void;
+}) {
+  return <section aria-label={`Edit row ${index + 1}`}>
+    {Object.entries(mapping).flatMap(([column, parameter]) => {
+      if (parameter === null) return [];
+      const value = record[column];
+      const text = value == null ? '' : typeof value === 'string' ? value : JSON.stringify(value);
+      const commit = (next: string) => {
+        if (next !== text) onEdit(index, column, next);
+      };
+      return <label key={column} className="dcf-fld">
+        <span className="l">{column}</span>
+        <input className="dcf-in" aria-label={`Row ${index + 1} ${column}`} defaultValue={text}
+          onBlur={event => commit(event.currentTarget.value)}
+          onKeyDown={event => {
+            if (event.key !== 'Enter') return;
+            event.preventDefault();
+            commit(event.currentTarget.value);
+          }} />
+      </label>;
+    })}
+  </section>;
 }
 
 /** The phone's rows: number, first text and second text, windowed; a press picks the slide. */
@@ -1105,7 +1148,8 @@ function BulkPhoneRows(props: {
       <button
         key={index}
         type="button"
-        role="listitem"
+        aria-label={`Select row ${index + 1}`}
+        aria-pressed={index === props.selected}
         className={`dcf-prow${index === props.selected ? ' on' : ''}${failed ? ' err' : ''}`}
         style={{
           top: index * PHONE_ROW_HEIGHT,
@@ -1129,7 +1173,7 @@ function BulkPhoneRows(props: {
     <div
       ref={scrollRef}
       className="dcf-rows dcf-prows"
-      role="list"
+      role="group"
       aria-label="Rows"
       onScroll={onScroll}
     >
@@ -1162,14 +1206,19 @@ export function DesignFill(props: {
   const { work, controls } = props;
   const media = controls.media;
   const [kind, setKind] = useState<'single' | 'bulk'>('single');
+  const [perRow, setPerRow] = useState(false);
   const [values, setValues] = useState<Readonly<Record<string, DesignParameterValue>>>({});
   const [fileNames, setFileNames] = useState<Readonly<Record<string, string>>>(
     {},
   );
   const [creating, setCreating] = useState(false);
   const [selected, setSelected] = useState(0);
+  const [editingPhoneRow, setEditingPhoneRow] = useState(false);
   const bulk = useBulk(work, media);
   const parameters = bulk.parameters;
+  const byKey = useMemo(() => new Map(parameters.map(parameter => [parameter.key, parameter])), [parameters]);
+  const fillParameters = useMemo(() => designFillParameters(work), [work]);
+  const visibleParameters = fillParameters.filter(parameter => designParameterIsShown(parameter, byKey, values));
 
   // Single: the typed row through the owner, deferred so typing stays ahead of the preview.
   const deferred = useDeferredValue(values);
@@ -1209,6 +1258,7 @@ export function DesignFill(props: {
       title: props.title,
       rows: bulk.collectRows(),
       frameIds: [bulk.format],
+      ...(perRow ? { output: 'per-row' } : {}),
     });
   const replaceImage = (key: string, file: File) => {
     void file.arrayBuffer().then((bytes) => {
@@ -1236,7 +1286,7 @@ export function DesignFill(props: {
       onPick={setKind}
     />
   );
-  const fields = parameters.map((parameter) => (
+  const fields = visibleParameters.map((parameter) => (
               <DesignParameterField
       key={parameter.key}
       parameter={parameter}
@@ -1257,7 +1307,7 @@ export function DesignFill(props: {
   ));
   // A refusal that names no parameter (a frame the template cannot fill) is said once, above Create.
   const singleProblem =
-    !single.ok && !parameters.some((parameter) => parameter.key === single.key)
+    !single.ok && !visibleParameters.some((parameter) => parameter.key === single.key)
       ? single.reason
       : null;
   const createDesign = (
@@ -1271,6 +1321,20 @@ export function DesignFill(props: {
     </button>
   );
   const slides = bulk.length;
+  const askAgent = controls.onAskAgent ? (
+    <button type="button" className="dce-btn secondary" onClick={() => controls.onAskAgent?.(bulk.format)}>
+      Ask agent to fill rows
+    </button>
+  ) : null;
+  const addRow = (
+    <button type="button" className="dce-btn ghost" onClick={bulk.addRow}>Add row</button>
+  );
+  const phoneRecord = editingPhoneRow ? bulk.recordAt(selected) : undefined;
+  const outputChoice = controls.canCreatePerRow && slides > 0 ? (
+    <Segmented name="Bulk output" value={perRow ? 'per-row' : 'single-work'}
+      options={[['single-work', 'One Work'], ['per-row', 'One Work per row']]}
+      onPick={output => setPerRow(output === 'per-row')} />
+  ) : null;
   const createSlides = (
     <button
       type="button"
@@ -1279,7 +1343,7 @@ export function DesignFill(props: {
       onClick={createBulk}
     >
       {creating ? 'Creating…' : slides
-          ? `Create ${count(slides, 'slide', 'slides')}`
+          ? `Create ${perRow ? count(slides, 'design', 'designs') : count(slides, 'slide', 'slides')}`
           : 'Create slides'}
     </button>
   );
@@ -1421,10 +1485,19 @@ export function DesignFill(props: {
                     entryAt={bulk.entryAt}
                     parameters={parameters}
                     selected={selected}
-                    onSelect={setSelected}
+                    onSelect={index => {
+                      setSelected(index);
+                      setEditingPhoneRow(true);
+                    }}
                   />
                 ) : null}
+                {phoneRecord && bulk.bulk ? <BulkPhoneCells key={selected} index={selected}
+                  mapping={bulk.bulk.mapping} record={phoneRecord} onEdit={bulk.edit} /> : null}
                 <BulkSourceCard bulk={bulk.bulk} onLoad={bulk.load} compact />
+                {askAgent}
+                {formatPicker}
+                {outputChoice}
+                {addRow}
               </div>
               <div className="dcf-foot">{createSlides}</div>
             </DesignSheet>
@@ -1448,7 +1521,7 @@ export function DesignFill(props: {
               <div className="dcf-head">
                 <b>Fill parameters</b>
                 <span>
-                  {count(parameters.length, 'parameter', 'parameters')} · every
+                  {count(visibleParameters.length, 'parameter', 'parameters')} · every
                   format updates live
                 </span>
               </div>
@@ -1457,7 +1530,10 @@ export function DesignFill(props: {
           ) : (
             <>
               <BulkSourceCard bulk={bulk.bulk} onLoad={bulk.load} />
+              {askAgent}
+              {!bulk.bulk ? addRow : null}
               {formatPicker}
+              {outputChoice}
               {bulk.bulk ? (
                 <BulkMapping
                   bulk={bulk.bulk}
@@ -1528,6 +1604,7 @@ export function DesignFill(props: {
             selected={selected}
             onSelect={setSelected}
             onEdit={bulk.edit}
+            onAddRow={bulk.addRow}
           />
         </div>
       ) : (

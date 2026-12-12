@@ -19,7 +19,9 @@ const emptyDiscussions = {
 const revision = { headerVersion: 1, bodyVersion: 4 };
 
 /** The Studio on the launch kit, with `template/apply` and the page's open-created-Work hook as the host boundary. */
-async function mountKit(chrome: 'studio' | 'touch' = 'studio') {
+async function mountKit(chrome: 'studio' | 'touch' = 'studio', configure?: (work: ReturnType<typeof createFillTemplate>) => void) {
+  const work = createFillTemplate();
+  configure?.(work);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const host = document.createElement('div');
   document.body.append(host);
@@ -44,6 +46,7 @@ async function mountKit(chrome: 'studio' | 'touch' = 'studio') {
   });
   const onCreatedWork = vi.fn(async () => {});
   const onStatus = vi.fn();
+  const openSideChat = vi.fn(async () => {});
   let detach: (() => void) | undefined;
   onTestFinished(async () => {
     await act(async () => detach?.());
@@ -59,12 +62,13 @@ async function mountKit(chrome: 'studio' | 'touch' = 'studio') {
       serverId: 'home',
       chrome,
       canEdit: true,
+      hostApi: { openSideChat, publishCurrentUiContext() {} },
       opened: {
         artifactId: 'kit',
         revision,
         title: 'Launch kit',
         projectKey: 'launch',
-        work: createFillTemplate(),
+        work,
         media: {
           snapshot: '',
           assets: FILL_TEMPLATE_MEDIA.assets,
@@ -114,6 +118,7 @@ async function mountKit(chrome: 'studio' | 'touch' = 'studio') {
     applied,
     onCreatedWork,
     onStatus,
+    openSideChat,
     press,
     type,
     drawn,
@@ -293,6 +298,69 @@ describe('Design Fill', () => {
     console.info(`[R9] Bulk import of 500 rows: ${importMs.toFixed(0)} ms`);
   });
 
+  it('hides conditional and fully locked fields without blocking creation on their required values', async () => {
+    const kit = await mountKit('studio', work => {
+      const badge = work.parameters!.find(parameter => parameter.key === 'badge')!;
+      Object.assign(badge, { showWhen: 'showBadge', required: true });
+      delete (badge as { defaultValue?: unknown }).defaultValue;
+      for (const frame of Object.values(work.frames)) {
+        const node = Object.values(frame.layerTree.nodes).find(layer =>
+          layer.kind === 'element' && layer.attributes['data-design-param'] === 'subhead');
+        if (node?.kind === 'element') node.attributes['data-design-lock'] = 'full';
+      }
+      const subhead = work.parameters!.find(parameter => parameter.key === 'subhead')!;
+      Object.assign(subhead, { required: true });
+      delete (subhead as { defaultValue?: unknown }).defaultValue;
+    });
+    await kit.press('Fill');
+    expect(kit.host.querySelector('[aria-label="Badge"]')).not.toBeNull();
+    expect(kit.host.querySelector('[aria-label="Subhead"]')).toBeNull();
+    await kit.press('Show badge');
+    expect(kit.host.querySelector('[aria-label="Badge"]')).toBeNull();
+    await kit.press('Create design');
+    expect(kit.applied).toEqual([expect.objectContaining({ rows: [
+      expect.objectContaining({ values: { showBadge: false } }),
+    ] })]);
+  });
+
+  it('appends a row, fills it and creates one Work per row', async () => {
+    const kit = await mountKit();
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    await kit.press('Paste rows');
+    await kit.type(kit.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Rows to paste"]')!, 'headline\nFirst slide');
+    await kit.press('Use rows');
+    await kit.press('Add row');
+    await kit.press('Row 2 headline');
+    const editor = kit.host.querySelector<HTMLInputElement>('input[aria-label="Row 2 headline"]')!;
+    await kit.type(editor, 'Final slide');
+    await act(async () => editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    await kit.press('One Work per row');
+    await kit.press('Create 2 designs');
+    expect(kit.applied).toEqual([expect.objectContaining({ output: 'per-row', rows: [
+      { title: 'First slide', values: { headline: 'First slide' } },
+      { title: 'Final slide', values: { headline: 'Final slide' } },
+    ] })]);
+  });
+
+  it('starts a manual Bulk draft and hands its parameter keys to Side Chat', async () => {
+    const kit = await mountKit();
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    await kit.press('Ask agent to fill rows');
+    expect(kit.openSideChat).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'seed',
+      seed: expect.objectContaining({ currentUiContext: expect.objectContaining({
+        detail: expect.objectContaining({ parameters: expect.arrayContaining([
+          expect.objectContaining({ key: 'headline', kind: 'text' }),
+        ]) }),
+      }) }),
+    }));
+    await kit.press('Add row');
+    expect(kit.host.querySelector('[aria-label="Row 1 headline"]')).not.toBeNull();
+    expect(kit.applied).toEqual([]);
+  });
+
   it('phone: the formats swipe above the Fill form in its sheet, with Create design in the sheet footer', async () => {
     const kit = await mountKit('touch');
     await kit.press('Fill');
@@ -325,10 +393,10 @@ describe('Design Fill', () => {
 
     if (chrome === 'touch') {
       expect(kit.host.querySelector('.dcf-prows')?.textContent).toContain('Headline missing');
-      return;
+      await kit.press('Select row 2');
+    } else {
+      await kit.press('Row 2 headline');
     }
-
-    await kit.press('Row 2 headline');
     const editor = kit.host.querySelector<HTMLInputElement>('input[aria-label="Row 2 headline"]')!;
     await kit.type(editor, 'Middle slide');
     await act(async () => editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));

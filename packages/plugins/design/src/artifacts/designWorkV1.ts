@@ -111,6 +111,7 @@ export const DesignLayerEditV1Schema = z.discriminatedUnion('op', [
     z.strictObject({ op: z.literal('replace_html'), ...addressed, html: z.string() }),
     z.strictObject({ op: z.literal('set_stylesheet'), stylesheet: z.string() }),
     z.strictObject({ op: z.literal('set_parameters'), parameters: DesignParametersV1Schema }),
+    z.strictObject({ op: z.literal('rename_parameter'), from: DesignParameterKeyV1Schema, to: DesignParameterKeyV1Schema }),
     z.strictObject({ op: z.literal('make_token'), ...addressed, modeId: designId,
         token: DesignTokensV1Schema.keyType, value: DesignTokensV1Schema.valueType }),
     z.strictObject({ op: z.literal('restore_token_binding'), modeId: designId, token: DesignTokensV1Schema.keyType,
@@ -287,6 +288,36 @@ function remapPlacementParametersInLayer(layer: DesignLayerV1, oldSuffix: string
         styles[nextName] = nextValue;
     }
     if (changed) layer.styles = styles;
+}
+
+function remapFrameParameter(frame: DesignFrameV1, from: string, to: string): DesignFrameV1 {
+    const oldToken = `${designParameterTokenPrefix}${from}`;
+    const newToken = `${designParameterTokenPrefix}${to}`;
+    const remapCss = (value: string) => value.replace(/--param-[a-zA-Z0-9_-]+/gu,
+        token => token === oldToken ? newToken : token);
+    function remapStyles(current: Record<string, string>) {
+        const entries = Object.entries(current);
+        const replacements = entries.map(([name, value]) => [remapCss(name), remapCss(value)] as const);
+        return entries.some(([name, value], i) => name !== replacements[i]![0] || value !== replacements[i]![1])
+            ? Object.fromEntries(replacements)
+            : current;
+    }
+    let nodes = frame.layerTree.nodes;
+    for (const [id, layer] of Object.entries(nodes)) {
+        if (layer.kind !== 'element') continue;
+        const styles = remapStyles(layer.styles);
+        const attributes = layer.attributes[designParameterAttribute] === from
+            ? { ...layer.attributes, [designParameterAttribute]: to }
+            : layer.attributes;
+        if (attributes === layer.attributes && styles === layer.styles) continue;
+        if (nodes === frame.layerTree.nodes) nodes = { ...nodes };
+        nodes[id] = { ...layer, attributes, styles };
+    }
+    const styles = remapStyles(frame.styles);
+    const stylesheet = remapCss(frame.stylesheet);
+    return nodes !== frame.layerTree.nodes || styles !== frame.styles || stylesheet !== frame.stylesheet
+        ? { ...frame, styles, stylesheet, layerTree: { ...frame.layerTree, nodes } }
+        : frame;
 }
 
 function collectPlacementDescendantIds(tree: DesignLayerTreeV1, rootId: string): string[] {
@@ -517,6 +548,7 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
     }
     const inverse: DesignLayerEditV1[][] = [];
     const changedModes = new Map<string, DesignTokenModeV1>();
+    const parameterRenames: Array<{ from: string; to: string }> = [];
 
     function modeFor(modeId: string) {
         const mode = changedModes.get(modeId) ?? modes?.get(modeId);
@@ -703,6 +735,24 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
                 inverse.push([{ op: 'set_parameters', parameters: previous }]);
                 break;
             }
+            case 'rename_parameter': {
+                const previous = nextParameters ?? [];
+                if (!previous.some(parameter => parameter.key === edit.from)
+                    || previous.some(parameter => parameter.key === edit.to)) {
+                    invalidEdit('Choose a declared parameter and an unused key.');
+                }
+                nextParameters = previous.map(parameter => ({
+                    ...parameter,
+                    key: parameter.key === edit.from ? edit.to : parameter.key,
+                    ...(parameter.showWhen === edit.from ? { showWhen: edit.to } : {}),
+                    ...('token' in parameter && parameter.token === `${designParameterTokenPrefix}${edit.from}`
+                        ? { token: `${designParameterTokenPrefix}${edit.to}` } : {}),
+                }));
+                parametersChanged = true;
+                parameterRenames.push(edit);
+                inverse.push([{ op: 'rename_parameter', from: edit.to, to: edit.from }]);
+                break;
+            }
             case 'set_attributes':
                 inverse.push([{ ...edit, attributes: updateProperties(mutableElement(edit.nodeId).attributes, edit.attributes) }]);
                 break;
@@ -771,6 +821,7 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
         changedModes,
         parametersChanged,
         nextParameters,
+        parameterRenames,
     };
 }
 
@@ -782,7 +833,7 @@ export function editLayers(frame: DesignFrameV1, operations: readonly DesignLaye
 export function editDesignWorkLayers(work: DesignWorkV1, frameId: string, operations: readonly DesignLayerEditV1[], revision: number, options?: DesignLayerEditOptions) {
     const frame = work.frames[frameId];
     if (!frame) invalidEdit('The selected frame is missing.');
-    const { frame: replacement, inverse, changedModes, parametersChanged, nextParameters } = applyDesignLayerEdits(frame, operations, revision, options,
+    const { frame: replacement, inverse, changedModes, parametersChanged, nextParameters, parameterRenames } = applyDesignLayerEdits(frame, operations, revision, options,
         operations.some(designLayerEditUsesMode) ? new Map(work.themeModes.map(mode => [mode.id, mode])) : undefined, work.assets, work.parameters);
     const affected = changedModes.size
         ? advanceDesignFrameRevisions(work, revision, frame => frame.modeId !== undefined && changedModes.has(frame.modeId))
@@ -792,6 +843,13 @@ export function editDesignWorkLayers(work: DesignWorkV1, frameId: string, operat
         frames: { ...affected.frames, [frameId]: replacement },
         themeModes: changedModes.size ? work.themeModes.map(mode => changedModes.get(mode.id) ?? mode) : work.themeModes,
     };
+    if (parameterRenames.length) {
+        nextWork.frames = Object.fromEntries(Object.entries(nextWork.frames).map(([id, original]) => {
+            const renamed = parameterRenames.reduce((frame, edit) => remapFrameParameter(frame, edit.from, edit.to), original);
+            return [id, renamed === original || id === frameId ? renamed
+                : { ...renamed, frameRevision: Math.max(revision, original.frameRevision + 1) }];
+        }));
+    }
     if (parametersChanged) {
         if (nextParameters && nextParameters.length > 0) nextWork.parameters = nextParameters;
         else delete nextWork.parameters;

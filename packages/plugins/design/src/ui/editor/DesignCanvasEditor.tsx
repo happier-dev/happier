@@ -95,6 +95,7 @@ import { DesignWorkTitle, type DesignWorkPlacement } from './DesignWorkTitle.js'
 import { DesignFontControlsProvider, DesignFontFamilyField } from './DesignFontPicker.js';
 import { useDesignRowWindow } from './designRowWindow.js';
 import { DesignFill, type DesignFillControls } from './DesignFill.js';
+import { DesignParameterAuthoring } from './DesignParameterAuthoring.js';
 import { Segmented } from './designEffectControls.js';
 import {
   DESIGN_EDITOR_PARTS_CSS,
@@ -3869,6 +3870,10 @@ function InspectorBody(props: InspectorProps) {
                 </>
               ) : null;
             })()}
+            {props.onEdit ? (
+              <DesignParameterAuthoring key={`parameter:${frameId}:${layerId}`} work={work} layer={element} layerId={layerId}
+                onEdit={(edits) => props.onEdit?.(frameId, edits)} />
+            ) : null}
             <StyleSections
               key={`${frameId}:${layerId}`}
               frameId={frameId}

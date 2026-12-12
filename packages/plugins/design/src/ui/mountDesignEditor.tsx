@@ -73,7 +73,7 @@ import {
   type DesignShareChoice,
 } from './editor/DesignCanvasEditor.js';
 import type { DesignFillControls, DesignFillCreateRequest } from './editor/DesignFill.js';
-import type { DesignParameterValue } from './editor/designBulkRows.js';
+import type { DesignBulkRow, DesignParameterValue } from './editor/designBulkRows.js';
 import { designNextViewports, designWorkWithEffectiveViewports, type DesignFramePlacement } from './editor/designWorkProjection.js';
 import {
   buildDesignCommentParts,
@@ -1375,6 +1375,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     try {
       const result = await input.executeAction(DESIGN_ACTION_IDS.templateApply, {
         ref, revision, title: request.title, rows: request.rows as unknown as JsonValue,
+        ...(request.output ? { output: request.output } : {}),
         ...(request.frameIds ? { frameIds: [...request.frameIds] } : {}),
         ...(projectKey ? { projectKey } : {}),
       }, options);
@@ -1382,7 +1383,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const works = isRecord(result) && Array.isArray(result.works) ? result.works : [];
       const created = isRecord(works[0]) && isRecord(works[0].ref) ? works[0].ref.artifactId : undefined;
       if (typeof created !== 'string') throw new Error('The new design could not be opened.');
-      if (input.onCreatedWork) await input.onCreatedWork(created);
+      if (request.output === 'per-row' && works.length > 1) {
+        if (root && !input.signal.aborted) input.onStatus(`Created ${works.length} designs.`);
+      } else if (input.onCreatedWork) await input.onCreatedWork(created);
       else if (root && !input.signal.aborted) input.onStatus(`Created ${request.title}.`);
     } catch (error) {
       if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'The design could not be created.'));
@@ -1394,6 +1397,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!fill || fill.media !== media) fill = { media, controls: {
       ...(media ? { media: { assets: media.assets, fontFaces: media.fontFaces } } : {}),
       onCreate: createFromTemplate,
+      canCreatePerRow: !repo,
+      ...(input.hostApi ? { onAskAgent: (frameId: string) => {
+        void reportOperation(async () => {
+          await openAgent('Help me fill rows for this Design template. Ask for the brief if needed, then return a JSON array with one object per row using the template parameter keys. I can paste it into Bulk.', {
+            format: work.nodes[frameId]?.title ?? frameId,
+            parameters: (work.parameters ?? []) as JsonValue,
+          });
+        }, 'Could not open Side Chat.')();
+      } } : {}),
     } };
     return fill.controls;
   };

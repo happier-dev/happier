@@ -1,0 +1,186 @@
+import { useState, type FormEvent } from 'react';
+
+import { designBlockParameterKey } from '../../artifacts/designBlocks.js';
+import { DesignParameterV1Schema, type DesignParameterV1 } from '../../artifacts/designParameterSchema.js';
+import { isDesignCssProperty } from '../../artifacts/designMarkup.js';
+import type { DesignLayerEditV1, DesignLayerV1, DesignWorkV1 } from '../../artifacts/designWorkV1.js';
+
+const kinds = {
+  text: 'Text',
+  image: 'Image',
+  color: 'Colour',
+  range: 'Range',
+  enum: 'Choice',
+  boolean: 'Switch',
+  mode: 'Mode',
+} satisfies Record<DesignParameterV1['kind'], string>;
+
+function parameterDetails(parameter: DesignParameterV1): string {
+  if (parameter.kind === 'range') return `${parameter.min}–${parameter.max}${parameter.unit ?? ''}`;
+  if (parameter.kind === 'enum') return `${parameter.options.length} choices`;
+  if (parameter.kind === 'color' && parameter.swatches?.length) return parameter.swatches.join(', ');
+  return kinds[parameter.kind];
+}
+
+export function DesignParameterList({ parameters, onSelect }: {
+  parameters: readonly DesignParameterV1[];
+  onSelect: (key: string) => void;
+}) {
+  if (!parameters.length) return null;
+  return <section className="dce-sec" aria-label="Parameters">
+    <strong>Parameters</strong>
+    {parameters.map(parameter => <button key={parameter.key} type="button" className="dce-line"
+      onClick={() => onSelect(parameter.key)}>
+      {parameter.label} · {parameterDetails(parameter)}
+    </button>)}
+  </section>;
+}
+
+export function DesignParameterAuthoring({ work, layer, layerId, onEdit }: {
+  work: DesignWorkV1;
+  layer: Extract<DesignLayerV1, { kind: 'element' }>;
+  layerId: string;
+  onEdit: (edits: DesignLayerEditV1[]) => void;
+}) {
+  const parameters = work.parameters ?? [];
+  const boundKey = designBlockParameterKey(layer);
+  const bound = parameters.find(parameter => parameter.key === boundKey);
+  const [selected, setSelected] = useState<string | null>(null);
+  const existing = selected === '' ? undefined
+    : parameters.find(parameter => parameter.key === selected) ?? bound;
+  return <>
+    <DesignParameterList parameters={parameters} onSelect={setSelected} />
+    <section className="dce-sec" aria-label="Layer parameter">
+      {selected === null && !bound ? <button type="button" onClick={() => setSelected('')}>Declare parameter</button> : null}
+      {selected !== null || bound ? <ParameterForm key={existing?.key ?? ''} work={work} existing={existing}
+        boundKey={boundKey} imageLayer={layer.namespace === 'html' && layer.tag === 'img'}
+        onCancel={() => setSelected(null)}
+        onSave={(parameter, property) => {
+          const rename: DesignLayerEditV1[] = existing && existing.key !== parameter.key
+            ? [{ op: 'rename_parameter', from: existing.key, to: parameter.key }] : [];
+          const next = parameters.map(item => item.key === existing?.key ? parameter
+            : item.showWhen === existing?.key && existing ? { ...item, showWhen: parameter.key } : item);
+          if (!existing) next.push(parameter);
+          const operations: DesignLayerEditV1[] = [
+            ...rename,
+            { op: 'set_parameters', parameters: next },
+          ];
+          if (property) operations.push({
+            op: 'set_styles', nodeId: layerId, styles: {
+              [property]: `var(--param-${parameter.key})`,
+            },
+          });
+          if (parameter.kind !== 'mode' && boundKey !== (existing?.key ?? parameter.key)) {
+            operations.push({ op: 'set_attributes', nodeId: layerId, attributes: { 'data-design-param': parameter.key } });
+          }
+          onEdit(operations);
+          setSelected(null);
+        }} /> : null}
+    </section>
+  </>;
+}
+
+function ParameterForm({ work, existing, boundKey, imageLayer, onSave, onCancel }: {
+  work: DesignWorkV1;
+  existing?: DesignParameterV1 | undefined;
+  boundKey: string | undefined;
+  imageLayer: boolean;
+  onSave: (parameter: DesignParameterV1, property: string | undefined) => void;
+  onCancel: () => void;
+}) {
+  const [kind, setKind] = useState<DesignParameterV1['kind']>(existing?.kind ?? (imageLayer ? 'image' : 'text'));
+  const [error, setError] = useState('');
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const field = (name: string) => String(data.get(name) ?? '').trim() || undefined;
+    const number = (name: string) => field(name) === undefined ? undefined : Number(field(name));
+    const list = (name: string) => field(name)?.split('\n').map(line => line.trim()).filter(Boolean);
+    const key = field('key');
+    const property = field('property');
+    const config = {
+      key,
+      kind,
+      label: field('label'),
+      section: existing?.section,
+      description: existing?.description,
+      showWhen: field('showWhen'),
+    };
+    const required = data.has('required');
+    const token = property ? `--param-${key}`
+      : existing && 'token' in existing && existing.token === `--param-${existing.key}`
+        ? `--param-${key}` : existing && 'token' in existing ? existing.token : undefined;
+    const settings = (() => {
+      switch (kind) {
+        case 'text': return { required, defaultValue: field('default'), multiline: data.has('multiline') };
+        case 'image': return { required, defaultAssetId: field('asset') };
+        case 'color': return { required, token, defaultValue: field('default'), swatches: list('swatches') };
+        case 'range': return { required, token, min: number('min'), max: number('max'), step: number('step'),
+          unit: field('unit'), defaultValue: number('default') };
+        case 'enum': return { required, token, options: list('options'), defaultValue: field('default') };
+        case 'boolean': return { defaultValue: data.has('default') };
+        case 'mode': return { required, defaultModeId: field('mode') };
+      }
+    })();
+    const parsed = DesignParameterV1Schema.safeParse({ ...config, ...settings });
+    if (!parsed.success || (property && !isDesignCssProperty(property))) {
+      setError('Check the parameter key, label and settings.');
+      return;
+    }
+    if (work.parameters?.some(parameter => parameter.key === key && parameter.key !== existing?.key)) {
+      setError('This parameter key is already in use.');
+      return;
+    }
+    if ((kind === 'image' && !imageLayer) || (kind === 'text' && imageLayer)) {
+      setError(kind === 'image' ? 'Select an image layer to bind this parameter.' : 'Select a text-bearing layer to bind this parameter.');
+      return;
+    }
+    onSave(parsed.data, property);
+  }
+  const defaultValue = existing && 'defaultValue' in existing ? existing.defaultValue : undefined;
+  const switches = work.parameters?.filter(parameter => parameter.kind === 'boolean' && parameter.key !== existing?.key) ?? [];
+  return <form onSubmit={submit}>
+    <label>Key <input name="key" aria-label="Parameter key" defaultValue={existing?.key} required /></label>
+    <label>Label <input name="label" aria-label="Label in Fill" defaultValue={existing?.label} required /></label>
+    <label>Kind <select value={kind} disabled={Boolean(existing)} onChange={event => {
+      const value = event.currentTarget.value;
+      if (Object.hasOwn(kinds, value)) setKind(value as DesignParameterV1['kind']);
+    }}>{Object.entries(kinds).map(([name, label]) => <option key={name} value={name}>{label}</option>)}</select></label>
+    {kind !== 'boolean' ? <label><input name="required" type="checkbox"
+      defaultChecked={existing && 'required' in existing ? existing.required : false} /> Required</label> : null}
+    {kind === 'text' ? <label><input name="multiline" type="checkbox"
+      defaultChecked={existing?.kind === 'text' ? existing.multiline : false} /> Multiline</label> : null}
+    {kind === 'image' ? <label>Default image <select name="asset" defaultValue={existing?.kind === 'image' ? existing.defaultAssetId : ''}>
+      <option value="">None</option>
+      {work.assets.map((id, index) => <option key={id} value={id}>Image {index + 1}</option>)}
+    </select></label> : null}
+    {kind === 'mode' ? <label>Default mode <select name="mode" defaultValue={existing?.kind === 'mode' ? existing.defaultModeId : ''}>
+      <option value="">None</option>
+      {work.themeModes.map(mode => <option key={mode.id} value={mode.id}>{mode.name}</option>)}
+    </select></label> : null}
+    {kind === 'boolean' ? <label><input type="checkbox" name="default" defaultChecked={defaultValue === true} /> On by default</label> : null}
+    {kind === 'range' ? <>
+      <label>Minimum <input name="min" type="number" step="any" defaultValue={existing?.kind === 'range' ? existing.min : undefined} required /></label>
+      <label>Maximum <input name="max" type="number" step="any" defaultValue={existing?.kind === 'range' ? existing.max : undefined} required /></label>
+      <label>Step <input name="step" type="number" step="any" defaultValue={existing?.kind === 'range' ? existing.step : undefined} /></label>
+      <label>Unit <input name="unit" defaultValue={existing?.kind === 'range' ? existing.unit : undefined} /></label>
+    </> : null}
+    {kind === 'enum' ? <label>Choices, one per line <textarea name="options"
+      defaultValue={existing?.kind === 'enum' ? existing.options.join('\n') : undefined} required /></label> : null}
+    {kind === 'color' ? <label>Swatches, one per line <textarea name="swatches"
+      defaultValue={existing?.kind === 'color' ? existing.swatches?.join('\n') : undefined} /></label> : null}
+    {kind === 'color' || kind === 'range' || kind === 'enum' ? <label>Layer CSS property <input name="property"
+      placeholder={kind === 'color' ? 'color' : undefined} /></label> : null}
+    {kind === 'text' || kind === 'color' || kind === 'range' || kind === 'enum' ? <label>Default value
+      <input key={kind} name="default" type={kind === 'range' ? 'number' : 'text'} step={kind === 'range' ? 'any' : undefined}
+        defaultValue={typeof defaultValue === 'boolean' ? undefined : defaultValue} />
+    </label> : null}
+    {switches.length ? <label>Show when <select name="showWhen" defaultValue={existing?.showWhen ?? ''}>
+      <option value="">Always</option>
+      {switches.map(parameter => <option key={parameter.key} value={parameter.key}>{parameter.label}</option>)}
+    </select></label> : null}
+    <button type="submit">{existing && existing.key === boundKey ? 'Save parameter' : 'Bind parameter'}</button>
+    {(!existing || existing.key !== boundKey) ? <button type="button" onClick={onCancel}>Cancel</button> : null}
+    {error ? <p role="alert">{error}</p> : null}
+  </form>;
+}
