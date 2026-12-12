@@ -1,0 +1,60 @@
+import { randomUUID } from 'node:crypto';
+
+import { AccountPlanResponseV1Schema, type AccountPlanResponseV1 } from '@happier-dev/protocol';
+import { expect, it } from 'vitest';
+
+import { hostedVoiceBridgeTestEnv } from '@/app/api/routes/voice/hostedVoiceBridge.testkit';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { db } from '@/storage/db';
+import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { hostedRealtimeBridgeProviderId } from '@/voice/providers/hostedRealtimeBridge';
+
+import { formatUtcUsagePeriod } from './hostedUsageBucket';
+import { registerAccountPlanRoute } from './registerAccountPlanRoute';
+
+it('publishes the Home’s available Voice allowance and preserves recorded usage when disabled', async () => {
+    const harness = await createLightSqliteHarness({
+        tempDirPrefix: 'happier-account-plan-voice-', initAuth: false, initEncrypt: false, initFiles: false,
+    });
+    try {
+        Object.assign(process.env, hostedVoiceBridgeTestEnv, {
+            HAPPIER_PLANS__CONFIG: 'cloud',
+            HAPPIER_FEATURE_VOICE__ENABLED: 'true',
+        });
+        const account = await db.account.create({ data: {
+            publicKey: randomUUID(), plan: 'plus', planSource: 'manual',
+        } });
+        await db.voiceConversation.create({ data: {
+            accountId: account.id, providerId: hostedRealtimeBridgeProviderId,
+            providerConversationId: randomUUID(), durationSeconds: 30, billedUnits: 11,
+            grantedBy: 'subscription', grantPeriodKey: formatUtcUsagePeriod(new Date()),
+        } });
+
+        const readPlan = async (enabled: boolean) => {
+            process.env.HAPPIER_FEATURE_VOICE__ENABLED = String(enabled);
+            let plan: AccountPlanResponseV1 | undefined;
+            await withAuthenticatedTestApp(registerAccountPlanRoute, async (app) => {
+                const response = await app.inject({ method: 'GET', url: '/v1/account/plan?includeQuota=1',
+                    headers: { 'x-test-user-id': account.id } });
+                expect(response.statusCode).toBe(200);
+                plan = AccountPlanResponseV1Schema.parse(response.json());
+            });
+            if (!plan) throw new Error('No plan response');
+            return plan;
+        };
+
+        const available = await readPlan(true);
+        const unavailable = await readPlan(false);
+        const offer = (plan: typeof available) => plan.offers?.plans.find((item) => item.id === 'plus');
+        const meter = (plan: typeof available) => plan.quota?.meters.find((item) => item.metric === 'voice_seconds');
+        expect(available.limits.voiceMinutesPerMonth).toBeGreaterThan(0);
+        expect(offer(available)?.limits.voiceMinutesPerMonth).toBe(available.limits.voiceMinutesPerMonth);
+        expect(meter(available)?.baseLimit).toBeGreaterThan(0);
+        expect(unavailable.limits).toMatchObject({ voiceMinutesPerMonth: 0, voiceConcurrentSessions: 0 });
+        expect(offer(unavailable)?.limits).toMatchObject({ voiceMinutesPerMonth: 0, voiceConcurrentSessions: 0 });
+        expect(unavailable.offers?.baseLimits).toMatchObject({ voiceMinutesPerMonth: 0, voiceConcurrentSessions: 0 });
+        expect(meter(unavailable)).toMatchObject({ used: 11, baseLimit: 0, limit: 0, remaining: 0 });
+    } finally {
+        await harness.close();
+    }
+}, 120_000);

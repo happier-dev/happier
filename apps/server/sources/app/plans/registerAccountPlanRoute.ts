@@ -40,6 +40,7 @@ export function registerAccountPlanRoute(app: Fastify): void {
         const bits = {
             plans: readServerEnabledBit(features, "plans") === true,
             supporter: readServerEnabledBit(features, "supporter") === true,
+            hostedVoice: readServerEnabledBit(features, "voice.happierVoice") === true,
         };
         if (!bits.plans && !bits.supporter) return reply.code(404).send({ error: "not_found" });
         const response = await inReadSnapshot(tx => readAccountPlanInTx(tx, {
@@ -86,7 +87,7 @@ export function registerAccountPlanRoute(app: Fastify): void {
         try {
             const plan = await inReadSnapshot(tx => readAccountPlanInTx(tx, {
                 accountId: request.userId, env, includeQuota: true,
-                bits: { plans: true, supporter: false },
+                bits: { plans: true, supporter: false, hostedVoice: readServerEnabledBit(features, 'voice.happierVoice') === true },
             }));
             return reply.send(plan?.quota ? { ...receipt, quota: plan.quota } : receipt);
         } catch {

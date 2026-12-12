@@ -1,13 +1,13 @@
 import { markAccountsChanged } from "@/app/changes/markAccountChanged";
 import { afterTx, type Tx } from "@/storage/inTx";
-import { ACCOUNT_PLAN_CHANGE_ENTITY_ID } from "@happier-dev/protocol/plans/accountPlanV1";
+import { ACCOUNT_PLAN_CHANGE_ENTITY_ID, SANDBOX_PLAN_SOURCES, type AccountPlanSource } from "@happier-dev/protocol/plans/accountPlanV1";
 import { emitHostedPresetWake } from "@/app/automations/automationScheduleWake";
 import { publishTeamChangedInTx } from "@/app/teams/teamChanges";
 import { resumeParkedHomeMonitorsInTx } from "@/app/workers/homeMonitorWake";
 import { lockAlwaysOnCapacityInTx } from "./accountPlanAddOns";
 
-export const SANDBOX_PLAN_SOURCES = ["app_store_sandbox", "play_sandbox"] as const;
-export type AccountPlanSource = "polar" | "app_store" | "play" | "manual" | "team" | typeof SANDBOX_PLAN_SOURCES[number];
+export type { AccountPlanSource } from "@happier-dev/protocol/plans/accountPlanV1";
+export { SANDBOX_PLAN_SOURCES } from "@happier-dev/protocol/plans/accountPlanV1";
 
 export function isSandboxPlanSource(source: string | null | undefined): boolean {
     return SANDBOX_PLAN_SOURCES.some((candidate) => candidate === source);

@@ -1,4 +1,5 @@
 import type { HomeBillingEntitlementIssueV1 } from '@happier-dev/protocol/home/governance';
+import { planBillingSourceFilterValues, SANDBOX_PLAN_SOURCES } from '@happier-dev/protocol/plans/accountPlanV1';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import type { Prisma } from '@prisma/client';
 
@@ -7,7 +8,6 @@ import type { Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { storageSql, storedDateTimestamp } from '@/storage/storageSql';
 import { resolveLimitTable, type LimitTable } from './accountLimits';
-import { SANDBOX_PLAN_SOURCES } from './accountPlanState';
 import { nearLimitAccountCandidatesSql, nearLimitPredicateSql } from './nearLimitAccounts';
 
 type ResolvedLimitTable = Extract<LimitTable, { ok: true }>;
@@ -191,7 +191,7 @@ function accountEntitlementSelectionSql(table: LimitTable, input: AccountEntitle
           ${input.afterAccountId === undefined ? sql.sql`` : sql.sql`AND account.${id('id')} > ${input.afterAccountId}`}
           ${input.accountIds === undefined ? sql.sql`` : sql.sql`AND account.${id('id')} IN (${sql.join(input.accountIds)})`}
           ${input.planId === undefined ? sql.sql`` : sql.sql`AND ${planMatch}`}
-          ${input.source === undefined ? sql.sql`` : sql.sql`AND ${effective?.source ?? sql.sql`NULL`} = ${input.source}`}
+          ${input.source === undefined ? sql.sql`` : sql.sql`AND ${effective?.source ?? sql.sql`NULL`} IN (${sql.join([...planBillingSourceFilterValues(input.source)])})`}
           ${input.nearLimit ? sql.sql`AND ${table.ok ? nearLimitPredicateSql(table, input.now, hasTeam) : sql.sql`FALSE`}` : sql.sql``}
           ${queue ? sql.sql`AND ${queue.candidate}` : sql.sql``}
     ` };

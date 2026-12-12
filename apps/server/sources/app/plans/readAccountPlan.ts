@@ -1,6 +1,6 @@
 import { readBackupVaultGenerationStartInTx, readBackupVaultReplacementInTx } from '@/app/backupVault/lifecycle';
 import type { AccountPlanResponseV1, PlanPriceV1, SupporterOfferV1 } from "@happier-dev/protocol";
-import { SERVER_MONITOR_ADD_ON_PACK_SIZE } from "@happier-dev/protocol/plans/accountPlanV1";
+import { normalizePlanBillingSource, SERVER_MONITOR_ADD_ON_PACK_SIZE, withoutHostedVoiceAllowance } from "@happier-dev/protocol/plans/accountPlanV1";
 
 import { readArtifactStorageUsageInTx } from "@/app/artifacts/artifactStorageService";
 import { readPrivateRepairBrokerRelayToken } from '@/app/machines/privateRepairBrokerHome';
@@ -22,7 +22,7 @@ import { DEFAULT_SUPPORTER_PORTAL_URL, defaultSupporterOffer } from "./plansConf
 import { readAccountQuotaSnapshotInTx } from './planQuotaSnapshot';
 import { readScheduledPlanLowering } from './planEditor';
 
-export type PlanDisplayBits = Readonly<{ plans: boolean; supporter: boolean }>;
+export type PlanDisplayBits = Readonly<{ plans: boolean; supporter: boolean; hostedVoice: boolean }>;
 
 function withoutStorePrice({
     storeProductId: _product, storeProductIds: _products, storeOfferingId: _offering, ...price
@@ -123,15 +123,13 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     const customerReferralsAvailable = params.bits.plans && billingReference === 'account' && Boolean(polar)
         && hasCustomerReferralPrice(config);
 
-    return {
+    const response: AccountPlanResponseV1 = {
         plan: resolved.plan
             ? {
                 id: resolved.plan.id,
                 name: resolved.plan.name,
                 via: team ? "team" : "account",
-                source: team ? "team"
-                    : account.planSource === "app_store_sandbox" ? "app_store"
-                    : account.planSource === "play_sandbox" ? "play" : account.planSource,
+                source: team ? "team" : normalizePlanBillingSource(account.planSource),
                 endsAt,
                 renews,
                 ...(polarPlan?.interval && { interval: polarPlan.interval }),
@@ -215,4 +213,5 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
             } }),
         },
     };
+    return params.bits.hostedVoice ? response : withoutHostedVoiceAllowance(response);
 }

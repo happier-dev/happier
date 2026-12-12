@@ -79,6 +79,21 @@ describe("Home billing People", () => {
         ] } });
     });
 
+    it("finds sandbox purchases under their corresponding store filters", async () => {
+        await db.account.createMany({ data: [
+            { id: "store-apple", publicKey: "billing-store-apple", plan: "pro", planSource: "app_store_sandbox" },
+            { id: "store-play", publicKey: "billing-store-play", plan: "pro", planSource: "play_sandbox" },
+        ] });
+        const env = { ...process.env, HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
+        const now = new Date("2026-12-06T12:00:00.000Z");
+        for (const [source, accountId] of [["app_store", "store-apple"], ["play", "store-play"]]) {
+            const page = await inReadSnapshot((tx) => listHomeBillingPeopleInTx(tx, {
+                actorAccountId: "owner", filter: { source }, env, now,
+            }));
+            expect(page).toMatchObject({ status: "ok", result: { items: [{ accountId }], nextCursor: null } });
+        }
+    });
+
     it("names each person and projects only the asked page of people", async () => {
         const env = { ...process.env, HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
         const now = new Date("2026-12-06T12:00:00.000Z");

@@ -8,6 +8,23 @@ import { SupporterKindV1Schema } from './supporterV1.js';
 /** Account change entity for the plan and supporter read model. */
 export const ACCOUNT_PLAN_CHANGE_ENTITY_ID = 'plan';
 
+export const PLAN_BILLING_SOURCES = ['polar', 'app_store', 'play', 'manual', 'team'] as const;
+const SANDBOX_BILLING_SOURCE_BY_STORE = { app_store: 'app_store_sandbox', play: 'play_sandbox' } as const;
+export const SANDBOX_PLAN_SOURCES = Object.values(SANDBOX_BILLING_SOURCE_BY_STORE);
+export type AccountPlanSource = (typeof PLAN_BILLING_SOURCES)[number] | (typeof SANDBOX_PLAN_SOURCES)[number];
+
+export function normalizePlanBillingSource(source: string | null): string | null {
+  if (source === SANDBOX_BILLING_SOURCE_BY_STORE.app_store) return 'app_store';
+  if (source === SANDBOX_BILLING_SOURCE_BY_STORE.play) return 'play';
+  return source;
+}
+
+/** A public store filter includes its sandbox rows, which still expire without paid grace. */
+export function planBillingSourceFilterValues(source: string): readonly string[] {
+  if (source === 'app_store' || source === 'play') return [source, SANDBOX_BILLING_SOURCE_BY_STORE[source]];
+  return [source];
+}
+
 export const ACCOUNT_PLAN_SWITCH_ESTIMATE_PATH = '/v1/billing/plan-switch/estimate';
 export const AccountPlanSwitchEstimateV1Schema = lazyZodSchema(() => z.object({
   estimate: z.nullable(z.object({
@@ -592,3 +609,35 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
   })),
 }));
 export type AccountPlanResponseV1 = z.infer<typeof AccountPlanResponseV1Schema>;
+
+/** Remove the hosted Voice allowance while retaining measured usage and purchased grants. */
+export function withoutHostedVoiceAllowance(plan: AccountPlanResponseV1): AccountPlanResponseV1 {
+  const withoutVoice = (limits: AccountLimitsV1): AccountLimitsV1 => {
+    const { voiceMinutesPerMonth, voiceConcurrentSessions } = limits;
+    if (voiceMinutesPerMonth === undefined && voiceConcurrentSessions === undefined) return limits;
+    return {
+      ...limits,
+      ...(voiceMinutesPerMonth !== undefined && { voiceMinutesPerMonth: 0 }),
+      ...(voiceConcurrentSessions !== undefined && { voiceConcurrentSessions: 0 }),
+    };
+  };
+  return {
+    ...plan,
+    limits: withoutVoice(plan.limits),
+    ...(plan.quota ? {
+      quota: {
+        ...plan.quota,
+        meters: plan.quota.meters.map((meter) => meter.metric === 'voice_seconds'
+          ? { ...meter, baseLimit: 0, limit: meter.granted, remaining: Math.max(0, meter.granted - meter.used) }
+          : meter),
+      },
+    } : {}),
+    ...(plan.offers ? {
+      offers: {
+        ...plan.offers,
+        baseLimits: plan.offers.baseLimits ? withoutVoice(plan.offers.baseLimits) : null,
+        plans: plan.offers.plans.map((offer) => ({ ...offer, limits: withoutVoice(offer.limits) })),
+      },
+    } : {}),
+  };
+}

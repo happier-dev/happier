@@ -242,7 +242,7 @@ describe("Account plan state on a real database", () => {
             }
         });
         await client.$connect();
-        const params = { accountId: account.id, env: process.env, bits: { plans: true, supporter: false },
+        const params = { accountId: account.id, env: process.env, bits: { plans: true, supporter: false, hostedVoice: false },
             authentication: { env: process.env, authority: 'present_user' as const, authenticationEvidence: undefined } };
         try {
             statements.length = 0;
