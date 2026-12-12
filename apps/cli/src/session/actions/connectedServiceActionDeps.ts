@@ -458,7 +458,6 @@ export function createCliConnectedServiceAction(params: Readonly<{
         return await read({ resourceId, sessionId: binding?.sessionActionOrigin?.caller.sessionId, signal });
       },
       readQuota: async (input) => {
-        await assertReadCurrent();
         const { readProviderAccountUsageQuotaV4 } = await import('@/daemon/connectedServices/accountUsage/readQuota');
         await assertReadCurrent();
         const base = serverHttpBaseUrl;

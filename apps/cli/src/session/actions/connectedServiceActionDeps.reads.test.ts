@@ -130,6 +130,7 @@ it.each(['ready', 'partial'] as const)('reads a cold quota subscription with its
 it.each(['captured', 'cold', 'retired'] as const)('reads keyless plain quota with requester authorization only while the %s requester is current', async lifetime => {
   const credentials = { token: 'captured-quota-requester', encryption: null };
   let current = true;
+  let credentialCurrentnessChecksBeforeFirstRequest = 0;
   const source = { bindingKind: 'account' as const, ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'work' } };
   const targets = [{ id: 'personal-pace', scope: { kind: 'personal' as const }, utilizationFraction: 0.75 }];
   const operationContext = createInvocationSavedSecretOperationContextV1({ credentials,
@@ -160,7 +161,10 @@ it.each(['captured', 'cold', 'retired'] as const)('reads keyless plain quota wit
   vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => readBoundary(url, options?.headers, 'POST', body));
   vi.spyOn(axios, 'request').mockImplementation(async options => readBoundary(options.url, options.headers, options.method?.toUpperCase(), options.data));
   const action = createCliConnectedServiceAction({ credentials, serverHttpBaseUrl: 'https://work-quota.test', serverId: 'work-home',
-    ...(lifetime === 'captured' ? { operationContext } : {}), ...{ isCredentialCurrent: async () => current },
+    ...(lifetime === 'captured' ? { operationContext } : {}), isCredentialCurrent: async () => {
+      if (requests.length === 0) credentialCurrentnessChecksBeforeFirstRequest++;
+      return current;
+    },
     resolveHeaders(caller, actionId, request) {
       expect(caller).toBe(context); expect(actionId).toBe('connectedServices.quota.get');
       if (request.method === 'POST') expect(request).toEqual({ method: 'POST', path: '/v2/pending/reset-starts/read', body: { source } });
@@ -174,6 +178,7 @@ it.each(['captured', 'cold', 'retired'] as const)('reads keyless plain quota wit
     waitingWork: { status: 'available', entries: [] },
     unusedCapacity: { historyStatus: 'not_loaded', windows: [] } });
   expect(requests).toContain('/v4/connect/qualified/provider-account-usage/sources/resolve');
+  expect(credentialCurrentnessChecksBeforeFirstRequest, 'credential lifetime checks before a quota request').toBe(2);
 });
 
 it.each(['current', 'retired'] as const)('reads cold selector evidence without settings only while credentials are %s', async lifetime => {
