@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -37,7 +37,7 @@ test('analyzes runtime subpaths from workspace source and keeps the shared demo 
 });
 
 test('keeps the ZIP native entry host-loadable while refusing ordinary Node URL imports', async () => {
-  const packageRoot = await mkdtemp(join(tmpdir(), 'protocol-host-provided-zip-'));
+  const packageRoot = await realpath(await mkdtemp(join(tmpdir(), 'protocol-host-provided-zip-')));
   try {
     const zipScope = join(packageRoot, 'node_modules/@zip.js');
     const zipRoot = dirname(createRequire(import.meta.url).resolve('@zip.js/zip.js/package.json'));
@@ -46,7 +46,7 @@ test('keeps the ZIP native entry host-loadable while refusing ordinary Node URL 
     await mkdir(join(packageRoot, 'src/plugins/ui'), { recursive: true });
     await writeFile(join(packageRoot, HOST_PROVIDED_SUBPATHS_FILE), "'@happier-dev/protocol/archive'\n");
     await writeFile(join(packageRoot, 'src/archive.ts'), "export const loadZip = () => import('@zip.js/zip.js');\n");
-    await writeFile(join(packageRoot, 'src/nodeUrl.ts'), "export const loadUrl = () => require('url');\n");
+    await writeFile(join(packageRoot, 'src/nodeUrl.ts'), "export const loadUrl = () => require('node:url');\n");
 
     const { files } = await deriveHostProvidedProtocolModules({
       packageRoot, publicSources: new Set(['archive', 'nodeUrl']), exports: {},
