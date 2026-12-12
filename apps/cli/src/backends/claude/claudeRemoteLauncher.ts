@@ -1978,7 +1978,11 @@ export async function claudeRemoteLauncher(
                             await unifiedBinding.sessionOptions.onReady?.();
                             return;
                         }
-                        await unifiedBinding.recordPromptTurnCompleted();
+                        try {
+                            await session.client.sessionTurnLifecycle?.completeTurn({ provider: 'claude' });
+                        } catch (error) {
+                            logger.debug('[remote]: Failed to record Claude remote turn completion (non-fatal)', error);
+                        }
                         readyHandler(readyTurnContext);
                     },
                     onSubagentFlush: async () => {

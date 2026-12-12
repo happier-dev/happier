@@ -296,7 +296,7 @@ describe('bindClaudeUnifiedTerminalSession', () => {
       expect(sessionTurnLifecycle.cancelTurn).not.toHaveBeenCalled();
       expect(sessionTurnLifecycle.completeTurn).not.toHaveBeenCalled();
 
-      await binding.recordPromptTurnCompleted();
+      await binding.sessionOptions.onReady?.();
       expect(sessionTurnLifecycle.completeTurn).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();

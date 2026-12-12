@@ -420,6 +420,35 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
     }
   });
 
+  it.each([true, false])('closes the canonical turn opened for /clear (Agent SDK: %s)', async (agentSdkEnabled) => {
+    const { session, switchHandlerReady } = createHarness(undefined, { providerSessionId: null });
+    const mutations: SessionTurnMutationV1[] = [];
+    const lifecycle = createSessionTurnLifecycle({
+      sessionId: session.client.sessionId,
+      enqueueSessionTurn: async (mutation) => { mutations.push(mutation); },
+    });
+    Object.assign(session.client, { sessionTurnLifecycle: lifecycle });
+    mockClaudeRemoteAgentSdk.mockImplementation(actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk);
+    mockClaudeRemote.mockImplementation(actualClaudeRemote.claudeRemote);
+    session.queue.push('/clear', {
+      permissionMode: 'default',
+      claudeRemoteAgentSdkEnabled: agentSdkEnabled,
+      claudeUnifiedTerminalEnabled: false,
+    }, { userMessageLocalId: 'remote-clear' });
+
+    const launcher = claudeRemoteLauncher(session);
+    const switchHandler = await switchHandlerReady;
+    try {
+      await vi.waitFor(() => {
+        expect(mutations.map(({ action }) => action)).toEqual(['begin', 'complete']);
+        expect(lifecycle.hasActiveTurn()).toBe(false);
+      });
+      expect(mutations[1]?.turnId).toBe(mutations[0]?.turnId);
+    } finally {
+      await Promise.all([Promise.resolve(switchHandler({ to: 'local' })), session.cleanup(), launcher]);
+    }
+  });
+
   it('does not reimport the app prompt after switching from the SDK to the local transcript scanner', async () => {
     const { session, switchHandlerReady } = createHarness(undefined, { providerSessionId: null });
     Object.assign(session.client, {
