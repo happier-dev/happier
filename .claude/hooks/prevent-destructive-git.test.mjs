@@ -8,6 +8,7 @@ const claude = fileURLToPath(new URL('./prevent-destructive-git.sh', import.meta
 const codex = fileURLToPath(new URL('../../.codex/hooks/prevent-destructive-git.mjs', import.meta.url));
 const denied = [
   'git update-ref HEAD abc',
+  `bash -lc 'timeout 30 git update-ref HEAD abc'`,
   'git update-ref refs/heads/v0.3 abc',
   'git status; cd x && git update-ref HEAD abc',
   'git update-ref HEAD abc old; git update-ref HEAD def',
@@ -32,6 +33,8 @@ const searchDenied = [
   'cd "$(git rev-parse --show-toplevel)" && rg "needle"',
   'printf ok; rg "needle" .',
   'cd apps/cli && rg "needle" ../..',
+  `cd apps/cli && bash -lc 'cd ../.. && rg needle .'`,
+  `bash -lc 'cd apps/cli && rg needle src' && rg needle .`,
   'rg "needle" *',
   'find apps . -name package.json',
   'rg -e "needle" -g "*.ts"',
@@ -51,6 +54,7 @@ const searchDenied = [
 ];
 const allowed = [
   'git update-ref HEAD abc old',
+  `bash -lc 'timeout 30 git update-ref HEAD abc old'`,
   'cd x && git update-ref refs/heads/main abc old',
   'echo $(git update-ref HEAD abc old)',
   'git update-ref -m "write message" HEAD abc old',
@@ -70,6 +74,7 @@ const searchAllowed = [
   'find apps/ui/sources -name "*.tsx"',
   'du -sh apps/cli',
   './apps/stack/bin/hstack-exec -- rg "needle" .',
+  `cd apps/cli && bash -lc 'rg needle .'`,
   'cd . && ./apps/stack/bin/hstack-exec -- rg "needle" .',
   'git grep -n "needle"',
   'echo "rg needle ."',
