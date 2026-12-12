@@ -115,6 +115,12 @@ function abortReason(signal: AbortSignal): unknown {
     return signal.reason ?? Object.assign(new Error('Account observation reader cancelled'), { name: 'AbortError' });
 }
 
+function readPushedSettingsVersion(settings: unknown): number | undefined {
+    if (!settings || typeof settings !== 'object' || !('version' in settings)) return undefined;
+    const { version } = settings;
+    return typeof version === 'number' && Number.isSafeInteger(version) && version >= 0 ? version : undefined;
+}
+
 /**
  * The portable state extracted from the requester Account observation. The
  * existing authenticated transport owns scope, credential admission and retry;
@@ -134,6 +140,8 @@ export function createAccountEncryptionCurrentnessObservation(options: Readonly<
     const retirement = new AbortController();
     let pending: Promise<void> | null = null;
     let readError: unknown = null;
+    // A Settings push can overtake the in-flight bootstrap witness without changing encryption identity.
+    let pushedSettingsVersion = 0;
     const listeners = new Set<(witness: AccountEncryptionCurrentnessResponse | null) => void>();
     const publish = () => { for (const listener of listeners) listener(fact?.witness ?? null); };
     const invalidate = (announce = true) => {
@@ -224,25 +232,37 @@ export function createAccountEncryptionCurrentnessObservation(options: Readonly<
         connected(input?: Readonly<{ refresh?: boolean }>) {
             if (disposed) return;
             connected = true;
+            pushedSettingsVersion = 0;
             invalidate();
             if (input?.refresh !== false) refresh();
         },
-        disconnected() { connected = false; invalidate(); },
+        disconnected() { connected = false; pushedSettingsVersion = 0; invalidate(); },
         update(raw: unknown): boolean {
             if (!connected || disposed) return false;
             // Route before validating the shared Account feed. The strict
             // container remains the boundary for every matching publication.
             const body = raw && typeof raw === 'object' && 'body' in raw ? raw.body : null;
-            if (!body || typeof body !== 'object' || !('t' in body) || body.t !== 'update-account'
-                || !('id' in body) || body.id !== options.accountId || !('encryptionCurrentness' in body)) return false;
+            if (!body || typeof body !== 'object' || !('t' in body)) return false;
+            const ownAccount = body.t === 'update-account' && 'id' in body && body.id === options.accountId;
+            const hasEncryption = ownAccount && 'encryptionCurrentness' in body;
+            if (body.t !== 'account-settings-changed'
+                && !(ownAccount && ('settingsV2' in body || 'settings' in body || hasEncryption))) return false;
             const parsed = UpdateContainerSchema.safeParse(raw);
             if (!parsed.success) {
+                if (!hasEncryption) return false;
                 invalidate();
                 return true;
             }
-            if (parsed.data.body.t !== 'update-account' || parsed.data.body.id !== options.accountId
-                || !('encryptionCurrentness' in parsed.data.body)) return false;
-            return receiveWitness(parsed.data.body.encryptionCurrentness ?? null);
+            const update = parsed.data.body;
+            if (update.t === 'account-settings-changed') {
+                // This hint is already scoped by the authenticated Account socket.
+                pushedSettingsVersion = Math.max(pushedSettingsVersion, update.settingsVersion);
+                return false;
+            }
+            if (update.t !== 'update-account' || update.id !== options.accountId) return false;
+            const version = readPushedSettingsVersion(update.settingsV2 ?? update.settings);
+            if (version !== undefined) pushedSettingsVersion = Math.max(pushedSettingsVersion, version);
+            return hasEncryption ? receiveWitness(update.encryptionCurrentness ?? null) : false;
         },
         receiveWitness,
         subscribeWitness(listener: (witness: AccountEncryptionCurrentnessResponse | null) => void): () => void {
@@ -259,7 +279,12 @@ export function createAccountEncryptionCurrentnessObservation(options: Readonly<
         },
         /** The full response is retained for Settings floors, not identity currentness. */
         async readWitness(signal?: AbortSignal, input?: Readonly<{ refresh?: true }>): Promise<AccountEncryptionCurrentnessResponse> {
-            if (!input?.refresh) return (await readFact(signal)).witness;
+            if (!input?.refresh) {
+                const { witness } = await readFact(signal);
+                return pushedSettingsVersion > witness.settingsVersion
+                    ? { ...witness, settingsVersion: pushedSettingsVersion }
+                    : witness;
+            }
             if (signal?.aborted) throw abortReason(signal);
             if (disposed || !connected) throw options.unavailable();
             // Every admission owns its one full response and Settings floor.

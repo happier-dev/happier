@@ -48,6 +48,30 @@ describe('portable Account encryption observation', () => {
         } finally { observation.dispose(); }
     });
 
+    it('advances the held Settings version from authenticated Settings updates', async () => {
+        const fresh = Promise.withResolvers<AccountEncryptionCurrentnessResponse>();
+        const readFresh = vi.fn(() => fresh.promise);
+        const observation = createAccountEncryptionCurrentnessObservation({ accountId: 'account',
+            accountE2eeCustody: () => 'absent', readFresh, unavailable });
+        const settingsUpdate = (id: string, version: number) => ({ id: 'settings-update', seq: version, createdAt: version,
+            body: { t: 'update-account', id, settingsV2: { version, content: { t: 'plain', v: {} } } } });
+        try {
+            observation.connected({ refresh: false });
+            const reading = observation.readWitness();
+            await Promise.resolve();
+            observation.update(settingsUpdate('account', 3));
+            fresh.resolve(plain);
+            expect(await reading).toEqual({ ...plain, settingsVersion: 3 });
+            observation.update(settingsUpdate('other-account', 9));
+            observation.update({ id: 'settings-hint', seq: 4, createdAt: 4,
+                body: { t: 'account-settings-changed', settingsVersion: 4 } });
+            observation.update(settingsUpdate('account', 2));
+            expect(await observation.readWitness()).toEqual({ ...plain, settingsVersion: 4 });
+            expect(await observation.read()).toEqual(projectAccountEncryptionIdentity(plain));
+            expect(readFresh).toHaveBeenCalledTimes(1);
+        } finally { observation.dispose(); }
+    });
+
     it('sends a host the held fact, its replacement and synchronous retirement without a second HTTP read', async () => {
         const readFresh = vi.fn(async () => plain);
         const observation = createAccountEncryptionCurrentnessObservation({ accountId: 'account', accountE2eeCustody: () => 'absent', readFresh, unavailable });
