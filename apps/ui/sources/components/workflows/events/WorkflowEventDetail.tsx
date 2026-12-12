@@ -306,13 +306,30 @@ export function useWorkflowEventIntents(
   }, [pluginEvent, scope, title, router]);
   const automatePluginEvent = React.useCallback(() => {
     const presented = pluginPresentation.current;
-    void openPluginDraft().catch(() => false).then(opened => {
-      if (!opened && presented !== null && pluginPresentation.current === presented
-        && areServerAccountScopesEqual(scope, captureActiveServerAccountScopeLifetime()?.scope)) {
-        void Modal.alert(t('workflows.events.automatePluginEvent'), t('workflows.events.eventDraftUnavailable'));
-      }
-    });
-  }, [openPluginDraft, scope]);
+    const readCurrentLifetime = () => {
+      if (presented === null || pluginPresentation.current !== presented) return null;
+      const lifetime = captureActiveServerAccountScopeLifetime();
+      return areServerAccountScopesEqual(scope, lifetime?.scope) ? lifetime : null;
+    };
+    const startBlank = () => {
+      const lifetime = readCurrentLifetime();
+      if (lifetime === null) return;
+      const route = prepareWorkflowSentenceEditorEntry({}, lifetime);
+      if (route) router.push(route as never);
+    };
+    const retry = () => {
+      if (readCurrentLifetime() === null) return;
+      void openPluginDraft().catch(() => false).then(opened => {
+        if (opened || readCurrentLifetime() === null) return;
+        void Modal.alert(t('workflows.events.automatePluginEvent'), t('workflows.events.eventDraftUnavailable'), [
+          { text: t('common.cancel'), style: 'cancel' },
+          { text: t('workflows.events.startBlankDraft'), onPress: startBlank },
+          { text: t('common.retry'), onPress: retry },
+        ]);
+      });
+    };
+    retry();
+  }, [openPluginDraft, router, scope]);
   const addTo = React.useCallback(() => {
     setLinking(captureActiveServerAccountScopeLifetime());
   }, []);

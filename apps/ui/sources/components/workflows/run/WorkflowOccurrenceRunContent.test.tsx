@@ -994,7 +994,7 @@ describe('canonical Run page occurrence target', () => {
         expect(harness.requestsFor('/v3/automations/runs/workflow-storage')).toHaveLength(0);
     });
 
-    it.each([['Folder', 'person'], ['Folder', 'agent'], ['Webhook', 'person']] as const)(
+    it.each([['Folder', 'person'], ['Folder', 'agent'], ['Webhook', 'person'], ['Folder', 'retry'], ['Folder', 'blank']] as const)(
         'opens the ordinary editor from a selected %s Event for the %s with its exact disabled source', async (transport, caller) => {
         const { AutomationTriggerCreateRequestSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
         const { PluginWebhookEndpointIdV1Schema } = await import('@happier-dev/protocol/plugins/webhooks/endpointV1');
@@ -1029,9 +1029,12 @@ describe('canonical Run page occurrence target', () => {
         const write = AutomationTriggerCreateRequestSchema.parse({ triggerId, trigger });
         const stored = createWorkflowAutomationTriggerDetailFixture(automationId, write, 1);
         if (stored.kind !== 'pluginEvent') throw new Error('Expected configured Event source');
-        harness.answer(serverId, `/v3/automations/${automationId}`, { body: {
+        const detailPath = `/v3/automations/${automationId}`;
+        const source = { body: {
             ...createWorkflowAutomationDetailFixture({ id: automationId, revision: 1 }), triggers: [stored],
-        } });
+        } };
+        const recovering = caller === 'retry' || caller === 'blank';
+        harness.answer(serverId, detailPath, recovering ? { status: 404, body: { error: 'automation_not_found' } } : source);
         const occurredAt = 1234;
         const evidence = { v: 1, kind: 'pluginEvent', eventRef, sourceSelectorId: stored.sourceSelectorId,
             occurredAt, occurrenceId: 'observed-42', payload: transport === 'Folder' ? { relativePath: 'receipt.pdf', sizeBytes: 42 }
@@ -1080,14 +1083,28 @@ describe('canonical Run page occurrence target', () => {
             expect(await executor.execute('ui.current_context.command.invoke', { commandId: command.id }, agent)).toMatchObject({ ok: false });
         } else {
             const screen = await renderScreen(<ObservedEvent />);
-            expect(harness.requestsFor(`/v3/automations/${automationId}`)).toHaveLength(0);
+            expect(harness.requestsFor(detailPath)).toHaveLength(0);
             await screen.pressByTestIdAsync('automate-selected-event');
+            if (recovering) {
+                await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalled());
+                expect(routerPushSpy).not.toHaveBeenCalled();
+                const recovery = modalAlertSpy.mock.lastCall?.[2]?.find(button => button.text === (caller === 'retry'
+                    ? 'common.retry' : 'workflows.events.startBlankDraft'));
+                expect(recovery?.onPress).toBeTypeOf('function');
+                harness.answer(serverId, detailPath, source);
+                await act(async () => { recovery?.onPress?.(); });
+            }
         }
         await waitForHomeGovernance(() => expect(routerPushSpy).toHaveBeenCalledTimes(1));
         const route = routerPushSpy.mock.calls[0]?.[0];
         expect(route).toMatchObject({ pathname: '/workflows/[id]', params: { id: 'new', serverId: scope.serverId } });
         const seed = readWorkflowDefinitionDraftSeed(route.params.definitionDraftSeedId, scope);
-        if (observationTransport.kind === 'checkpointedPull') {
+        if (caller === 'blank') {
+            expect(seed).toBeDefined();
+            expect(seed?.trigger).toBeUndefined();
+            expect(seed?.retainedEvent).toBeUndefined();
+            expect(seed?.definition).toBeUndefined();
+        } else if (observationTransport.kind === 'checkpointedPull') {
             expect(seed).toMatchObject({ trigger: { ...trigger, enabled: false } });
         } else {
             expect(seed?.trigger).toBeUndefined();
@@ -1100,7 +1117,7 @@ describe('canonical Run page occurrence target', () => {
             const publicDraft = projectWorkflowDraftIncompleteTriggers(incomplete);
             expect(JSON.stringify(publicDraft)).not.toContain(observationTransport.webhookEndpointId);
         }
-        expect(harness.requestsFor(`/v3/automations/${automationId}`)).toHaveLength(1);
+        expect(harness.requestsFor(detailPath)).toHaveLength(caller === 'retry' ? 2 : 1);
         expect(harness.requestsFor('/v3/automations').filter(request => request.method === 'POST')).toHaveLength(0);
         expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(0);
     });
