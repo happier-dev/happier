@@ -124,6 +124,10 @@ const reviewMessageSelect = {
     publicReviewGuestHash: true,
 } as const;
 
+function reviewCommentAuthor(row: Pick<Prisma.DiscussionMessageGetPayload<{ select: typeof reviewMessageSelect }>, 'publicReviewGuestHash'>): 'guest' | 'owner' {
+    return row.publicReviewGuestHash === null ? 'owner' : 'guest';
+}
+
 function projectReviewComment(row: Prisma.DiscussionMessageGetPayload<{ select: typeof reviewMessageSelect }>, guestHash?: string): PublicShareReviewCommentV1 {
     const reply = row.replyTargetV1 as { kind?: unknown; messageId?: unknown } | null;
     return PublicShareReviewCommentV1Schema.parse({
@@ -160,7 +164,7 @@ export async function readGuestReviewCommentsInTx(tx: Tx, access: ReviewAccess, 
     const selected = rows.slice(0, page.limit);
     const matching = selected.flatMap(row => {
         const comment = projectReviewComment(row, access.guestHash);
-        return (comment.content.t === 'plain') === (access.mode === 'plain') ? [comment] : [];
+        return (comment.content.t === 'plain') === (access.mode === 'plain') ? [{ ...comment, author: reviewCommentAuthor(row) }] : [];
     });
     const targetIds = matching.map(comment => comment.id);
     const [accountFactsByTarget, guestFactsByTarget] = targetIds.length > 0
@@ -282,7 +286,7 @@ export async function readOwnerReviewCommentsInTx(tx: Tx, share: NonNullable<Rev
                     viewerAccountId: share.createdByUserId,
                 }),
                 hidden: row.publicReviewHidden,
-                author: row.publicReviewGuestHash ? 'guest' as const : 'owner' as const,
+                author: reviewCommentAuthor(row),
                 ...(row.publicReviewEmail ? { email: PublicShareReviewEmailV1Schema.parse(row.publicReviewEmail) } : {}),
             };
         }),

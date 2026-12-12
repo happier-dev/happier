@@ -233,9 +233,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         const node = element('div', { 'data-comment': '' });
         const top = element('div', { 'data-comment-head': '' });
         top.append(element('b', {}, comment.opened?.name ?? 'Unreadable comment'));
-        // The protocol lets only guests start a thread, so every thread starter is a guest by construction.
-        if (root) top.append(element('span', { 'data-guest-badge': '' }, 'Guest (unverified)'));
-        else if (comment.mine) top.append(element('span', { 'data-guest-badge': '' }, 'You'));
+        if (comment.author === 'guest') top.append(element('span', { 'data-guest-badge': '' }, 'Guest (unverified)'));
+        if (!root && comment.mine) top.append(element('span', { 'data-guest-badge': '' }, 'You'));
         top.append(element('time', { datetime: new Date(comment.createdAt).toISOString() }, ago(comment.createdAt, now)));
         node.append(top);
         if (editing?.id === comment.id) {

@@ -1,8 +1,45 @@
 // @vitest-environment jsdom
 
-import { describe, expect, it } from "vitest";
-import type { PublicShareGuestComment, PublicShareReviewClient } from "./publicShareReviewClient";
+import { describe, expect, it, vi } from "vitest";
+import { createPublicShareReviewClient, type PublicShareGuestComment, type PublicShareReviewClient } from "./publicShareReviewClient";
 import { mountPublicShareReviewPanel } from "./publicShareReviewPanel";
+
+it("marks replies from another guest as unverified while preserving owner attribution", async () => {
+  const review = {
+    commentMode: "view_only" as const,
+    commentVisibility: "everyone" as const,
+    sealedDiscussionKey: null,
+    email: { mode: "hidden" as const },
+  };
+  const comment = (id: string, name: string, author: "guest" | "owner", replyTo?: string) => ({
+    id, author, replyTo, mine: false, createdAt: 1,
+    content: { t: "plain", v: { v: 1, parts: [{ t: "text", text: `Reply from ${name}` }], publicReview: { name } } },
+  });
+  const client = createPublicShareReviewClient({
+    origin: "https://viewer.example.test", lookupId: "link", guestSecret: "unused-by-fixture", fragmentSecret: "",
+    consent: false, encrypted: false, review, randomBytes: length => new Uint8Array(length),
+    fetch: async () => Response.json({ ...review, nextBeforeSeq: null, comments: [
+      comment("original", "First guest", "guest"),
+      comment("guest-reply", "Second guest", "guest", "original"),
+      comment("owner-reply", "Owner", "owner", "original"),
+    ] }),
+  });
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  try {
+    mountPublicShareReviewPanel(panel, { client, review, encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => {
+      const replies = [...panel.querySelectorAll("[data-comment-reply]")];
+      expect(replies).toHaveLength(2);
+      expect(replies.find(reply => reply.textContent?.includes("Second guest"))?.querySelector("[data-guest-badge]")?.textContent)
+        .toBe("Guest (unverified)");
+      const ownerReply = replies.find(reply => reply.textContent?.includes("Reply from Owner"));
+      expect(ownerReply?.querySelector("[data-guest-badge]")).toBeNull();
+    });
+  } finally {
+    controller.abort();
+  }
+});
 
 async function forceGcAndSettle(): Promise<void> {
   for (let i = 0; i < 4; i += 1) {

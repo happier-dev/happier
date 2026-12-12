@@ -246,6 +246,11 @@ describe("stored-content public share owner (real SQLite)", () => {
             const directedReply = await app.inject({ method: 'POST', url: `${settings}/review-comments`, headers: ownerHeaders,
                 payload: { artifactId, comment: commentInput('Owner', otherReply.json().comment.id) } });
             expect(directedReply.statusCode, directedReply.body).toBe(200);
+            const sharedThread = await app.inject({ method: 'GET', url: `${url}/comments`, headers: a });
+            expect(sharedThread.json().comments).toEqual(expect.arrayContaining([
+                expect.objectContaining({ id: otherReply.json().comment.id, author: 'guest', mine: false }),
+                expect.objectContaining({ id: directedReply.json().comment.id, author: 'owner', mine: false }),
+            ]));
             expect((await setVisibility('own_and_replies')).statusCode).toBe(200);
             const replyId = directedReply.json().comment.id;
             const readGuestIds = async (headers: typeof a) =>

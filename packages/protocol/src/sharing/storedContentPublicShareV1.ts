@@ -104,16 +104,18 @@ export const PublicShareReviewCommentV1Schema = lazyZodSchema(() => z.strictObje
   createdAt: z.number().check(z.nonnegative(), z.int()),
   reactions: z.optional(z.array(PublicShareReviewCommentReactionV1Schema)),
 }));
+/** Who wrote a review comment, decided by the server from the guest and reply-target hashes. */
+export const PublicShareReviewAuthorV1Schema = lazyZodSchema(() => z.enum(['guest', 'owner']));
 export const PublicShareReviewGuestCommentsV1Schema = lazyZodSchema(() => z.extend(PublicShareReviewOpenV1Schema, {
   guestActorId: z.optional(z.string().check(z.minLength(1))),
-  comments: z.array(PublicShareReviewCommentV1Schema),
+  comments: z.array(z.extend(PublicShareReviewCommentV1Schema, {
+    author: z.optional(PublicShareReviewAuthorV1Schema),
+  })),
   nextBeforeSeq: z.nullable(z.number().check(z.int(), z.positive())),
 }));
 export const PublicShareReviewCommentResultV1Schema = lazyZodSchema(() => z.strictObject({
   comment: PublicShareReviewCommentV1Schema,
 }));
-/** Who wrote a review comment, decided by the server from the guest and reply-target hashes. */
-export const PublicShareReviewAuthorV1Schema = lazyZodSchema(() => z.enum(['guest', 'owner']));
 export const PublicShareReviewOwnerCommentsV1Schema = lazyZodSchema(() => z.strictObject({
   discussionId: z.nullable(z.string().check(z.minLength(1))),
   nextBeforeSeq: z.nullable(z.number().check(z.int(), z.positive())),

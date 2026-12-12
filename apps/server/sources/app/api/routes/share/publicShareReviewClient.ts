@@ -4,7 +4,7 @@ import {
     decodeBase64, deriveMessageReactionEqualityTokenV1, encodeBase64, openPublicShareDataKeyV1, openSessionDataKeyBundleV0, sealBoxBundle, sealSessionDataKeyBundleV0,
     DiscussionTextMessageContentV1Schema, MessageReactionV1Schema, PublicShareReviewCommentResultV1Schema, PublicShareReviewGuestCommentsV1Schema,
     PublicShareReviewMutationResultV1Schema, PublicShareReviewReactionMutationResponseV1Schema,
-    type MessageReactionV1, type PublicShareReviewCommentReactionV1, type PublicShareReviewCommentV1, type PublicShareReviewOpenV1,
+    type MessageReactionV1, type PublicShareReviewCommentReactionV1, type PublicShareReviewOpenV1,
 } from '@happier-dev/protocol/sharing/public-viewer';
 
 const UTF8_ENCODER = new TextEncoder();
@@ -42,8 +42,10 @@ export type PublicShareGuestReactionChange = Readonly<
     | { operation: 'add'; reaction: MessageReactionV1 }
     | { operation: 'remove'; equalityToken: string }
 >;
+type GuestReviewCommentWire = ReturnType<typeof PublicShareReviewGuestCommentsV1Schema.parse>['comments'][number];
 export type PublicShareGuestComment = Readonly<{
     id: string; replyTo: string | null; mine: boolean; createdAt: number;
+    author?: GuestReviewCommentWire['author'];
     /** Null when this device cannot open the comment (wrong key or a damaged body). */
     opened: Readonly<{ name: string; text: string; pin: PublicShareReviewPin | null }> | null;
     reactions: readonly PublicShareGuestCommentReaction[];
@@ -153,7 +155,7 @@ export function createPublicShareReviewClient(input: Readonly<{
         return [...groups.entries()].map(([k, group]) => ({ key: k, ...group }));
     }
 
-    async function open(row: PublicShareReviewCommentV1): Promise<PublicShareGuestComment> {
+    async function open(row: GuestReviewCommentWire): Promise<PublicShareGuestComment> {
         let value: unknown = null;
         try {
             if (row.content.t === 'plain') value = row.content.v;
@@ -167,6 +169,8 @@ export function createPublicShareReviewClient(input: Readonly<{
         const text = parsed.success ? parsed.data.parts.flatMap(part => part.t === 'text' ? [part.text] : []).join('') : '';
         return {
             id: row.id, replyTo: row.replyTo ?? null, mine: row.mine, createdAt: row.createdAt,
+            // Mutation results and older viewers' server responses omit author. Only guests start threads or post as this visitor.
+            author: row.author ?? (row.mine || row.replyTo === undefined ? 'guest' : undefined),
             opened: display && text ? { name: display.name, text, pin: display.pin ?? null } : null,
             reactions: await openReactions(row.id, row.reactions),
         };
