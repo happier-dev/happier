@@ -64,7 +64,7 @@ describe('Voice declarations through the default Settings Action and Account per
         const executor = createDefaultActionExecutor();
         const context = { surface: 'ui' as const, serverId: account.scope.serverId, expectedAccountId: account.scope.accountId };
         const set = () => executor.execute(SETTINGS_SET_ACTION_ID_V1, { anchor, value }, context);
-        expect(await set()).toMatchObject({ ok: false });
+        expect(await set()).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
         expect(account.writes).toHaveLength(0);
         expect(await set()).toMatchObject({ ok: true });
         expect(account.persistedSettings.voice.privacy.hostedProcessingAcceptedV1).toBe(true);
@@ -72,6 +72,21 @@ describe('Voice declarations through the default Settings Action and Account per
         expect(await executor.execute(SETTINGS_SET_ACTION_ID_V1, { anchor: 'voiceDictation.sttBinding', value: 'hosted' }, context))
             .toMatchObject({ ok: true });
         expect(confirm).toHaveBeenCalledTimes(2);
+    });
+
+    it('preserves a canceled hosted disclosure through the mounted Voice editor Action', async () => {
+        const account = await createVoiceSettingsAccountTestHarness(settingsParse({ voice: { providerId: 'local_conversation' } }));
+        onTestFinished(account.dispose);
+        const { Modal } = await import('@/modal');
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+        onTestFinished(() => { confirm.mockRestore(); });
+        const before = account.persistedSettings.voice;
+        const next = { ...before, dictation: { ...before.dictation, sttBinding: 'hosted' as const } };
+        const executor = createDefaultActionExecutor({ voiceSettingsEdit: { before, next, isLanguageOwnerCurrent: () => true } });
+        const context = { surface: 'ui' as const, serverId: account.scope.serverId, expectedAccountId: account.scope.accountId };
+        expect(await executor.execute(SETTINGS_SET_ACTION_ID_V1, { anchor: 'voiceConversations.edit', value: null }, context))
+            .toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+        expect(account.writes).toHaveLength(0);
     });
 
     it.each(['conversation', 'dictation'] as const)('gates a retained hosted %s before Home receives a lease request', async (purpose) => {

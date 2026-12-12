@@ -9,7 +9,7 @@ import type { SettingStorageBinding } from '@/components/settings/catalog/settin
 import { rebaseVoiceSettingsEdit } from './voiceSettingsEdit';
 import { resolveLocalNeuralExecutionPolicy } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
 import { acceptHostedVoiceProcessing, needsHostedVoiceProcessingAcceptance } from '@happier-dev/protocol/voice/settings/providerSelection';
-import { confirmHostedVoiceDisclosure } from './confirmHostedVoiceDisclosure';
+import { confirmHostedVoiceSettingWrite } from './confirmHostedVoiceDisclosure';
 
 const registry = createDefaultVoiceProviderRegistry();
 
@@ -24,7 +24,7 @@ export const voiceSettingsEditBinding = {
         if (!edit) return null;
         const proposed = rebaseVoiceSettingsEdit(settings.voice, edit.before, edit.next);
         const required = needsHostedVoiceProcessingAcceptance(settings.voice, proposed, registry);
-        const accepted = required && await confirmHostedVoiceDisclosure(context);
+        const accepted = required && await confirmHostedVoiceSettingWrite(context);
         if (required && !accepted) return null;
         return settings => {
             if (context?.signal?.aborted || context?.isCurrent() === false) return null;
@@ -41,7 +41,7 @@ export const voiceSettingsEditBinding = {
 export const { voiceConversationsModeBinding, voiceAgentEffortBinding, voiceServiceChoiceBinding, voiceConversationLanguageBinding, voiceSettingBinding, voiceLocalConversationBinding, voiceGreetingBinding, voiceAgentSelectionBinding, voiceAgentConnectedServicesBinding, voiceCustomAgentBinding, updateVoiceConversationLanguagePreference, updateVoiceLocalConversationSetting,
  voiceMemoryRestoreBinding, resolveVoiceMemoryRestoreChoice, applyVoiceMemoryRestoreChoice, voiceExecutionMachineBinding, voiceDiagnosticsCaptureBinding } = createVoiceSettingBindingsV1<Settings>({
  owner: voiceSettingsOwner, registry, unavailableValue: SETTING_VALUE_UNAVAILABLE,
- confirmHostedProcessing: confirmHostedVoiceDisclosure,
+ confirmHostedProcessing: confirmHostedVoiceSettingWrite,
  resolveDictationNeuralExecution: requestedExecution => resolveLocalNeuralExecutionPolicy({ requestedExecution }).preferredExecution,
  captureLanguageOwner: (providerId, capturedRegistry) => captureConversationLanguagePreferenceOwner(providerId, capturedRegistry as VoiceProviderRegistry),
 });
