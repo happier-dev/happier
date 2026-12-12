@@ -365,6 +365,29 @@ test('waits for an existing index.lock without deleting it', async (t) => {
   assert.equal(f.git('diff', '--cached', '--name-status', '--', 'unrelated'), '');
 });
 
+test('refuses a patch combined with working-tree paths without changing HEAD or the index', t => {
+  const f = fixture(t);
+  const head = f.git('rev-parse', 'HEAD');
+  f.write('changed', 'selected patch\n');
+  const patchFile = path.join(f.cwd, 'selected.patch');
+  f.write('selected.patch', f.git('diff', '--', 'changed'));
+  f.write('unrelated', 'foreign staged change\n');
+  f.git('add', '--', 'unrelated');
+  const index = f.git('ls-files', '--stage');
+  f.write('unrelated', 'foreign working-tree change\n');
+
+  const run = spawnSync(process.execPath, [
+    fileURLToPath(new URL('./commitFromPrivateIndex.mjs', import.meta.url)),
+    '--message-file', f.messageFile, '--patch-file', patchFile, '--', 'unrelated',
+  ], { cwd: f.cwd, encoding: 'utf8' });
+
+  assert.notEqual(run.status, 0, 'mixed input published a commit');
+  assert.match(run.stderr, /--patch-file.*working-tree paths/u);
+  assert.equal(f.git('rev-parse', 'HEAD'), head);
+  assert.equal(f.git('ls-files', '--stage'), index);
+  assert.equal(fs.readFileSync(path.join(f.cwd, 'unrelated'), 'utf8'), 'foreign working-tree change\n');
+});
+
 test('partial patches preserve excluded work and recovery synchronizes without a second commit', async (t) => {
   const f = fixture(t);
   f.write('changed', 'selected\n');

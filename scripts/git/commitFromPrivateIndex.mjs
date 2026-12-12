@@ -275,6 +275,7 @@ export async function reconcileExactTreeCheckout({ repo, commit }) {
 export async function commitFromPrivateIndex({
   cwd = process.cwd(), paths = [], messageFile, patchFile, syncCommit, laneBase = process.env.P03_CP_PACKET_BASE,
 }) {
+  if (patchFile && paths.length) throw new Error('Use either --patch-file or working-tree paths');
   const temp = allocateRegisteredScratch('commit-scratch', commitGateScratchRoot(), 'happier-commit-');
   const env = { ...process.env, GIT_LITERAL_PATHSPECS: '1', GIT_INDEX_FILE: path.join(temp, 'index') };
   const git = (...args) => gitAt(cwd, env)(...args).trim();
@@ -368,7 +369,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
       else if (args[i] === '--base') options.laneBase = args[++i];
       else if (args[i] === '--sync-commit') options.syncCommit = args[++i];
       else if (args[i] === '--') { options.paths = args.slice(i + 1); break; }
-      else throw new Error('Usage: node scripts/git/commitFromPrivateIndex.mjs --message-file FILE [--patch-file PATCH] [--base SHA] -- <exact files>; recovery: --sync-commit SHA');
+      else throw new Error('Usage: node scripts/git/commitFromPrivateIndex.mjs --message-file FILE [--base SHA] (--patch-file PATCH | -- <exact files>); recovery: --sync-commit SHA');
     }
     try {
       console.log(await commitFromPrivateIndex(options));

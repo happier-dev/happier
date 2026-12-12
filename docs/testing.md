@@ -900,6 +900,8 @@ focused runs are served in arrival order and later focused runs cannot starve it
 #### Publishing a partial commit
 
 Use `commit-partial.sh <message-file> - <patch-file>` for explicit hunks.
+The private-index writer accepts either `--patch-file` or exact working-tree
+paths. Put every intended change in the patch when using patch mode.
 Create the patch with `git diff` and keep its context. Whole-file entries are
 reserved for new files and deletions. The partial writer refuses changes
 under `.project`. A commit to `v0.3` needs one `Lane: <board name>` Git trailer
