@@ -10995,25 +10995,6 @@ export type ActionDtoShape_2de7d6282e72d1ab = [
         effectiveAt?: 'now' | 'renewal' | undefined;
     }
 ][0];
-export type ActionDtoShape_2dfeb0b4c67b45b3 = [
-    {
-        createdAt: number;
-        updatedAt: number;
-        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
-        artifactId: string;
-        header: Record<string, JsonValue>;
-        ownerAccountId: string;
-        seq: number;
-        publicAudience: 'none' | 'retained' | 'unknown';
-        body: ActionDtoShape_c1e23f91831b23bd;
-        revision: ActionDtoShape_968a7793d24a089b;
-        availability?: ActionDtoShape_43ff8ea337fa3619;
-        sharedWithTeamScope?: 'group' | 'team' | 'team_and_group' | undefined;
-        storedSizeBytes?: number | undefined;
-        provenance?: ActionDtoShape_13967b31fb9c1bf7;
-        shared?: boolean | undefined;
-    }
-][0];
 export type ActionDtoShape_2e09d0f13b0b9a4d = [
     {
         capabilities: ActionDtoShape_e217106c5b8caf9b;
@@ -36854,6 +36835,25 @@ export type ActionDtoShape_9d5c87c6ea12c567 = [
         enabled?: boolean | undefined;
         afterMs?: number | undefined;
         warnBeforeMs?: number | undefined;
+    }
+][0];
+export type ActionDtoShape_9d64015e1b5ea4bd = [
+    {
+        createdAt: number;
+        updatedAt: number;
+        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
+        header: Record<string, JsonValue>;
+        artifactId: string;
+        ownerAccountId: string;
+        seq: number;
+        publicAudience: 'none' | 'retained' | 'unknown';
+        body: ActionDtoShape_c1e23f91831b23bd;
+        revision: ActionDtoShape_968a7793d24a089b;
+        availability?: ActionDtoShape_43ff8ea337fa3619;
+        sharedWithTeamScope?: 'group' | 'team' | 'team_and_group' | undefined;
+        storedSizeBytes?: number | undefined;
+        provenance?: ActionDtoShape_13967b31fb9c1bf7;
+        shared?: boolean | undefined;
     }
 ][0];
 export type ActionDtoShape_9d700779ca11d976 = [

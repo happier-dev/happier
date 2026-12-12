@@ -34,6 +34,7 @@ import { homeDomainActionRow } from './homeDomainRow.js';
 import { SupporterCodeV1Schema } from '../../plans/supporterV1.js';
 import { GITHUB_STAR_ACTION_ID_V1, GITHUB_STAR_STATUS_ACTION_ID_V1, GithubStarResultV1Schema, GithubStarStatusResultV1Schema } from '../../plans/githubStarV1.js';
 import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
+import { SUPPORTER_GITHUB_LINK_ACTION_ID_V1, SUPPORTER_RING_SET_ACTION_ID_V1 } from '../actionIds.js';
 import { TeamRefInputV1Schema } from '../../teams/team.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 
@@ -526,7 +527,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     inputHints: { title: 'List supporter credits', fields: [] },
   },
   {
-    id: 'supporter.ring.set',
+    id: SUPPORTER_RING_SET_ACTION_ID_V1,
     title: 'Show supporter ring',
     description: 'Show or hide the supporter ring others see on your avatar. Agents ask first by default.',
     safety: 'safe',
@@ -547,7 +548,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     },
   },
   {
-    id: 'supporter.github.link',
+    id: SUPPORTER_GITHUB_LINK_ACTION_ID_V1,
     title: 'Link GitHub for supporter perks',
     description: 'Link a GitHub account for the supporter issue label and sponsor perks. UI only.',
     safety: 'safe',

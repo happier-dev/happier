@@ -11,7 +11,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { t } from '@/text';
-import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { useHappierVoiceMinutes } from '@/voice/minutes/happierVoiceMinutes';
 import { showHappierVoiceMinutesSheet } from '@/voice/minutes/showHappierVoiceMinutesSheet';
 
@@ -81,7 +81,7 @@ export function PlanAddOns(props: Readonly<{
             external: true,
         })) ?? [] : []),
         ...companyPassRows(props.companyPass),
-        ...(web ? [{ id: 'sponsors', icon: 'github-logo' as const, title: t('planSurface.addOnSponsorsTitle'), subtitle: t('planSurface.addOnSponsorsBody'), onPress: () => void openExternalUrl(GITHUB_SPONSORS_URL), external: true }] : []),
+        ...(web ? [{ id: 'sponsors', icon: 'github-logo' as const, title: t('planSurface.addOnSponsorsTitle'), subtitle: t('planSurface.addOnSponsorsBody'), onPress: () => void requestOpenExternalUrl(GITHUB_SPONSORS_URL), external: true }] : []),
     ];
     return (
         <ItemGroup title={t('planSurface.addOnsTitle')} testID="plan-add-ons">

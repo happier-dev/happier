@@ -1,7 +1,7 @@
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import { SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
-import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1, BILLING_REFRESH_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
+import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1, BILLING_REFRESH_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1, SUPPORTER_GITHUB_LINK_ACTION_ID_V1, SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/teams';
 import { HOSTED_VOICE_PACK_OFFER_PREFIX_V1 } from '@happier-dev/protocol/voice/hostedVoice';
 
@@ -187,7 +187,7 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
             });
             return { ok: true };
         }),
-        'supporter.ring.set': ({ input, context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
+        [SUPPORTER_RING_SET_ACTION_ID_V1]: ({ input, context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
             try {
                 const { visible } = await putSupporterRing(input.visible, { signal, request: account.request });
                 return { visible };
@@ -196,7 +196,7 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
                 throw error;
             }
         }),
-        'supporter.github.link': async () => {
+        [SUPPORTER_GITHUB_LINK_ACTION_ID_V1]: async () => {
             if (!await readFocusedPlan()) return refusal('plans_unavailable');
             return await claimGithubSponsorship(account.accountId) ? opened : refusal('github_link_unavailable');
         },

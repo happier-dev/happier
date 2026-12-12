@@ -3,7 +3,7 @@ import { z } from '../zodRuntimePolicy.js';
 import type { NotificationsNotifyMeInputV1 } from '../account/notifications/notifyMeV1.js';
 import { HealthCheckAlertChannelV1Schema } from '../deployments/healthCheckSourceV1.js';
 
-export const REPORTS_BOARD_DIGEST_ACTION_ID_V1 = 'reports.board.digest' as const;
+export { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '../actions/actionIds.js';
 
 export const ReportsBoardDigestInputV1Schema = lazyZodSchema(() => z.strictObject({
   boardId: z.string().check(z.trim(), z.minLength(1)),

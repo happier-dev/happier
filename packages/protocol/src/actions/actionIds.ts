@@ -1,5 +1,4 @@
 import { SCM_WORKTREE_CREATE_ACTION_ID_V1, SCM_WORKTREE_REMOVE_ACTION_ID_V1 } from './scmActionIdsV1.js';
-import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '../reports/reportDigestActionV1.js';
 import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_V1 } from '../plugins/data/collectionSharingActionIdsV1.js';
 import { PROJECT_STARTER_ACTION_IDS_V1 } from './specs/projectStartersActionIdsV1.js';
 import { ORGANIZATION_POLICY_ACTION_IDS } from './specs/organizationPolicyActionIdsV1.js';
@@ -20,6 +19,7 @@ export { PET_IMPORT_ACTION_ID_V1, PET_DELETE_ACTION_ID_V1, PET_ACTION_IDS_V1, is
 export { isProjectCheckoutRemovalActionIdV1 } from './projectActionIdsV1.js';
 export const SESSION_HANDOFF_ACTION_ID_V1 = 'session.handoff' as const;
 export const EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 = 'execution.run.ensure_or_start' as const;
+export const REPORTS_BOARD_DIGEST_ACTION_ID_V1 = 'reports.board.digest' as const;
 export const PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1 = 'plugins.sessionHooks.install' as const;
 export const MANAGED_SESSION_HOOKS_ACTION_ID_V1 = 'session.hooks.manage' as const;
 export const SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1 = 'session.messages.recent.get' as const;
@@ -56,6 +56,7 @@ export const BILLING_RESTORE_ACTION_ID_V1 = 'billing.restore' as const;
 export const BILLING_REFRESH_ACTION_ID_V1 = 'billing.refresh' as const;
 export const SUPPORTER_CODE_APPLY_ACTION_ID_V1 = 'supporter.code.apply' as const;
 export const SUPPORTER_GITHUB_LINK_ACTION_ID_V1 = 'supporter.github.link' as const;
+export const SUPPORTER_RING_SET_ACTION_ID_V1 = 'supporter.ring.set' as const;
 export const ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1 = 'billing.alwaysOn.addOns.set' as const;
 export const ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1 = 'machines.alwaysOn.enrollment.set' as const;
 export const HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1 = 'deployments.health.monitorPlacement.set' as const;
@@ -610,7 +611,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'supporter.profile.get',
     'supporter.profile.update',
     'supporter.credits.list',
-    'supporter.ring.set',
+    SUPPORTER_RING_SET_ACTION_ID_V1,
     SUPPORTER_GITHUB_LINK_ACTION_ID_V1,
     'supporter.ask.close',
     GITHUB_STAR_STATUS_ACTION_ID_V1,

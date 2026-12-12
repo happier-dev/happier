@@ -10,7 +10,7 @@ import {
 } from '@/constants/legalUrls';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
-import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
 /**
  * The quiet fine print under a purchase: what the billing does (`lead`), then the Privacy Policy and
@@ -29,7 +29,7 @@ export function PurchaseLegalFinePrint(
       <Text
         style={styles.link}
         accessibilityRole="link"
-        onPress={() => void openExternalUrl(HAPPIER_PRIVACY_POLICY_URL)}
+        onPress={() => void requestOpenExternalUrl(HAPPIER_PRIVACY_POLICY_URL)}
         testID="purchase-legal-privacy"
       >
         {t('planSurface.legalPrivacy')}
@@ -38,7 +38,7 @@ export function PurchaseLegalFinePrint(
       <Text
         style={styles.link}
         accessibilityRole="link"
-        onPress={() => void openExternalUrl(HAPPIER_TERMS_OF_SALE_URL)}
+        onPress={() => void requestOpenExternalUrl(HAPPIER_TERMS_OF_SALE_URL)}
         testID="purchase-legal-terms"
       >
         {t('planSurface.legalTerms')}
@@ -49,7 +49,7 @@ export function PurchaseLegalFinePrint(
           <Text
             style={styles.link}
             accessibilityRole="link"
-            onPress={() => void openExternalUrl(APPLE_STANDARD_EULA_URL)}
+            onPress={() => void requestOpenExternalUrl(APPLE_STANDARD_EULA_URL)}
             testID="purchase-legal-apple-eula"
           >
             {t('planSurface.legalTermsEula')}

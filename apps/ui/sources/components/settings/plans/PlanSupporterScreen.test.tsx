@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -113,6 +114,46 @@ describe('PlanSupporterScreen', () => {
         expect(screen.findAllHostsByTestId('plan-ladder').length > 0).toBe(paid);
         expect(screen.findAllHostsByTestId('plan-funding-entry').length > 0).toBe(paid);
         await screen.unmount();
+    });
+
+    it('honors the Account Action policy before changing the Supporter ring', async () => {
+        const accountId = 'supporter-ring-account';
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const serverId = await homes.addHome({
+            name: 'Supporter Home', serverUrl: HAPPIER_CLOUD_SERVER_URL, accountId,
+            accountEncryptionMode: 'plain', currentAccount: true, active: true, paidPlansEnabled: true,
+            credentials: { token: createServedHomeAccountToken(accountId, true) },
+        });
+        const previousScopes = { profileScope: storage.getState().profileScope, settingsScope: storage.getState().settingsScope };
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        storage.setState({ profileScope: { serverId, accountId }, settingsScope: { serverId, accountId } });
+        const features = publishPlansFeatures(serverId, true);
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        homes.answer(serverId, '/v1/account/plan', { body: {
+            ...freeOnCloud([]), supporter: { active: true, since: 1, number: 7, recurringSince: null },
+        } });
+        const ringRequests: unknown[] = [];
+        homes.answer(serverId, 'PUT /v1/account/supporter/ring', { select: input => {
+            ringRequests.push(input);
+            return { body: { visible: true } };
+        } });
+        try {
+            const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+            await vi.waitFor(() => expect(screen.findByTestId('plan-supporter-ring')).toBeTruthy());
+            await homes.setActionPolicy(serverId, SUPPORTER_RING_SET_ACTION_ID_V1, 'ui', 'off');
+            await screen.pressByTestIdAsync('plan-supporter-ring');
+            expect(ringRequests).toEqual([]);
+
+            await homes.setActionPolicy(serverId, SUPPORTER_RING_SET_ACTION_ID_V1, 'ui', 'allowed');
+            await screen.pressByTestIdAsync('plan-supporter-ring');
+            await vi.waitFor(() => expect(ringRequests).toEqual([{ visible: true }]));
+            await screen.unmount();
+        } finally {
+            await homes.reset();
+            storage.setState(previousScopes);
+        }
     });
 
     it('releases its quota demand while the mounted Plans screen is blurred', async () => {

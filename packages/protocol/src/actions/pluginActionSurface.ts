@@ -1,7 +1,8 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
-import { ACTION_ID_FAMILIES_V1, ACTION_IDS, ActionIdSchema, MCP_APP_RESOURCE_READ_ACTION_ID_V1, MCP_APP_TOOL_CALL_ACTION_ID_V1, SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1, type ActionId } from './actionIds.js';
+import { ACTION_ID_FAMILIES_V1, ACTION_IDS, ActionIdSchema, MCP_APP_RESOURCE_READ_ACTION_ID_V1, MCP_APP_TOOL_CALL_ACTION_ID_V1, SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1,
+  SUPPORTER_GITHUB_LINK_ACTION_ID_V1, type ActionId } from './actionIds.js';
 import { DISCUSSION_REACTION_MUTATE_ACTION_ID_V1 } from '../discussions/idsV1.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from './actionIdsReviewHumanV1.js';
 
@@ -86,7 +87,7 @@ export function readPluginSurfaceRefusal(actionId: ActionId) {
 export const PLUGIN_SURFACE_EXCLUSION_REASONS = Object.freeze({
   ...currentWindowPluginExclusions,
   'supporter.code.apply': 'A supporter code is a bearer credential entered by the present person.',
-  'supporter.github.link': 'Linking GitHub requires interactive OAuth on the current device.',
+  [SUPPORTER_GITHUB_LINK_ACTION_ID_V1]: 'Linking GitHub requires interactive OAuth on the current device.',
   'github.star': 'Starring requires a direct user interaction.',
   [REVIEW_HUMAN_ACTION_IDS_V1.submitVerdict]: 'Only the requested person may submit their own Review verdict.',
   'computer.secret.fill': 'Confidential filling belongs to the present person through its native input owner.',

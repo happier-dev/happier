@@ -9,6 +9,7 @@ import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1, BILLING_REFRESH_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { SUPPORTER_GITHUB_LINK_ACTION_ID_V1, SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
 import { buildPlanLadder, formatMinorAmount, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, includesHostedCustody, monthlyPrice, planCheckoutActionFailure, shownHostedAmount } from '@/components/plans/planSurfaceCopy';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
@@ -26,7 +27,7 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SUPPORTER_PACK_PERKS, SupporterOfferBlock, SupporterPackPerkGrid, type PerkGridItem } from '@/components/plans/offer/SupporterOfferBlock';
-import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { SupporterPass, type SupporterPassCard, type SupporterPassIdentity } from '@/components/plans/pass/SupporterPass';
 import { SupporterPassStylePicker } from '@/components/plans/pass/SupporterPassStylePicker';
 import { PassExportActions, type PassWalletAvailability } from '@/components/plans/pass/PassExportActions';
@@ -44,7 +45,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
-import { fetchAccountPlanSwitchEstimate, fetchAccountSupporter, fetchCloudNextSupporterNumber, putSupporterRing } from '@/sync/api/account/apiAccountPlan';
+import { fetchAccountPlanSwitchEstimate, fetchAccountSupporter, fetchCloudNextSupporterNumber } from '@/sync/api/account/apiAccountPlan';
 import { setClipboardStringSafe, writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { useHostActivelyFocusedEffect } from '@/utils/runtime/useHostActivelyViewed';
 import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
@@ -264,9 +265,11 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         void checkAgain();
     }, [checkAgain, planKnown, props.githubReturned]);
 
-    const setRing = React.useCallback((visible: boolean) => {
-        void putSupporterRing(visible).catch(() => setInlineError(t('planSurface.ringFailed')));
-    }, []);
+    const setRing = React.useCallback(async (visible: boolean) => {
+        setInlineError(null);
+        const result = await actions.execute(SUPPORTER_RING_SET_ACTION_ID_V1, { visible }, { surface: 'ui' });
+        if (!result.ok) setInlineError(t('planSurface.ringFailed'));
+    }, [actions]);
 
     const title = planSurfaceTitle({ paidPlans });
     const currentPlan = paidPlans && data?.plan ? data.plan : null;
@@ -616,7 +619,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                                 <TextLinkButton
                                     testID="plan-contributors-page"
                                     label={t('planSurface.contributorsPageLink')}
-                                    onPress={() => void openExternalUrl(CONTRIBUTORS_PAGE_URL)}
+                                    onPress={() => void requestOpenExternalUrl(CONTRIBUTORS_PAGE_URL)}
                                 />
                             </View>
                         </View>
@@ -829,7 +832,7 @@ function AlreadySupporterGroup(props: Readonly<{
         setGithubPending(true);
         setGithubFailed(false);
         try {
-            const result = await actions.execute('supporter.github.link', {}, { surface: 'ui' });
+            const result = await actions.execute(SUPPORTER_GITHUB_LINK_ACTION_ID_V1, {}, { surface: 'ui' });
             if (result.ok) onGitHubOpened();
             else setGithubFailed(true);
         } catch {

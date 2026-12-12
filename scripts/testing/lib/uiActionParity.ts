@@ -51,6 +51,11 @@ export function readUiActionParitySources(root: string): UiParitySource[] {
 }
 
 /** Shared finite first-party source index; no app/framework TypeChecker graph. */
+function isActionIdTypeOwner(path: string): boolean {
+  return /(?:^|\/)packages\/protocol\/src\/(?:actions\/actionIds[^/]*|home\/governance\/actionsV1)\.ts$/.test(path)
+    || path.endsWith('apps/ui/sources/sync/ops/home/homeGovernanceActionExecution.ts');
+}
+
 export function createParitySourceIndex(files: readonly UiParitySource[], sourceRoot?: string) {
   const contents = new Map(files.map(file => [file.filePath, file.content]));
   // Resolve first-party source operands without loading the framework type graph.
@@ -101,17 +106,20 @@ export function createParitySourceIndex(files: readonly UiParitySource[], source
     modules.set(path, result);
     for (const statement of source.statements) {
       if (ts.isFunctionDeclaration(statement) && statement.name) result.declarations.set(statement.name.text, statement);
-      if (ts.isFunctionDeclaration(statement) && statement.name && /^(execute|invoke|dispatch|call.*Action)/.test(statement.name.text)) {
+      if (ts.isFunctionDeclaration(statement) && statement.name
+        && /^(execute|invoke|dispatch|call.*Action|query.*Action|mutate.*ForValue|fetch)/.test(statement.name.text)) {
         // Resource adapters put the Action after their scope/input. Follow the
         // authored family type, including a generic constrained to that family.
         const actionType = (type: ts.TypeNode | undefined) => !!type && ts.isTypeReferenceNode(type)
-          && ts.isIdentifier(type.typeName) && /ActionId$/.test(type.typeName.text);
+          && ts.isIdentifier(type.typeName) && (/ActionId$/.test(type.typeName.text)
+            || /ActionIdV\d+$/.test(type.typeName.text)
+            && isActionIdTypeOwner(symbol(path, type.typeName.text, 'types')?.getSourceFile().fileName.replaceAll('\\', '/') ?? ''));
         const actionRequestType = (type: ts.TypeNode | undefined): boolean => {
           if (type && ts.isTypeReferenceNode(type) && type.typeName.getText() === 'Readonly') return actionRequestType(type.typeArguments?.[0]);
           return !!type && ts.isTypeLiteralNode(type)
             && type.members.some(member => ts.isPropertySignature(member) && member.name.getText() === 'actionId' && actionType(member.type)
               && member.type && ts.isTypeReferenceNode(member.type)
-              && symbol(path, member.type.typeName.getText(), 'types')?.getSourceFile().fileName.replaceAll('\\', '/').includes('/packages/protocol/src/actions/'))
+              && isActionIdTypeOwner(symbol(path, member.type.typeName.getText(), 'types')?.getSourceFile().fileName.replaceAll('\\', '/') ?? ''))
             && type.members.some(member => ts.isPropertySignature(member) && member.name.getText() === 'input');
         };
         const index = statement.parameters.findIndex(parameter => {
@@ -547,7 +555,7 @@ export function collectUiActionParity(files: readonly UiParitySource[], specs: r
       return undefined;
     }
     function isOwnedActionId(type: ts.TypeNode | undefined): boolean {
-      return !!type && /^packages\/protocol\/src\/actions\/actionIds[^/]*\.ts$/.test(relativePath(typeDefinition(type).getSourceFile().fileName));
+      return !!type && isActionIdTypeOwner(relativePath(typeDefinition(type).getSourceFile().fileName));
     }
     function isActionExecutorType(type: ts.TypeNode | undefined): boolean {
       if (!type) return false;
@@ -1144,7 +1152,9 @@ export function collectUiActionParity(files: readonly UiParitySource[], specs: r
         && definition.objectType.exprName.getText() === 'ACTION_IDS' && definition.indexType.kind === ts.SyntaxKind.NumberKeyword;
       // The forwarding parameter carries a family, not the concrete operand.
       // Resolve the request where the typed dispatcher is called.
-      if (binding?.parameter && (wholeCatalog || forwardedTuple || ts.isIdentifier(operand) && isOwnedActionId(annotation))) {
+      const forwardsActionId = (ts.isIdentifier(operand) || ts.isPropertyAccessExpression(operand) && operand.name.text === 'actionId')
+        && isOwnedActionId(annotation);
+      if (binding?.parameter && (wholeCatalog || forwardedTuple || forwardsActionId)) {
         exclusions.push({ ...location(node), reason: 'canonical ActionId forwarding parameter; concrete callers remain walked' });
       } else {
         const ids = strings(node);

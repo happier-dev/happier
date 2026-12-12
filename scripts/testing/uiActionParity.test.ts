@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readCurrentActionDispatchParity, readCurrentUiActionParity } from './validateUiActionParity.ts';
 import { listActionSpecsForCatalogSurface } from '../../packages/protocol/src/actions/actionCatalog.ts';
-import { ACTION_ID_FAMILIES_V1, MACHINE_LIST_ACTION_ID_V1, REVIEW_HUMAN_ACTION_IDS_V1, isWorkflowRunActionIdV1 } from '../../packages/protocol/src/actions/actionIds.ts';
+import { ACTION_ID_FAMILIES_V1, MACHINE_LIST_ACTION_ID_V1, REVIEW_HUMAN_ACTION_IDS_V1, SUPPORTER_RING_SET_ACTION_ID_V1, isWorkflowRunActionIdV1 } from '../../packages/protocol/src/actions/actionIds.ts';
 import { listActionSpecs } from '../../packages/protocol/src/actions/actionSpecs.ts';
+import { isApprovalRequiredByActionsSettings } from '../../packages/protocol/src/actions/actionApprovalPolicy.ts';
+import { ActionsSettingsV1Schema } from '../../packages/protocol/src/actions/actionSettings.ts';
 import { PROJECT_SOURCE_ACTION_SPECS_V1 } from '../../packages/protocol/src/actions/specs/projectSources.ts';
 import { PROJECT_CONTEXT_ACTION_SPECS } from '../../packages/protocol/src/actions/specs/projects.ts';
 import { PROJECT_READINESS_ACTION_SPECS_V1 } from '../../packages/protocol/src/actions/specs/projectReadiness.ts';
@@ -12,9 +14,57 @@ import { SCM_WORKTREE_REMOVE_ACTION_ID_V1 } from '../../packages/protocol/src/ac
 import { MACHINE_SERVICE_LOGS_READ_ACTION_ID } from '../../packages/protocol/src/local/services/actionIdsV1.ts';
 import { MachineGuardActivityWayBackV1Schema } from '../../packages/protocol/src/machines/guard/activityV1.ts';
 import { buildGuardStopWarningPushDataV1, readGuardStopWarningPushActionV1 } from '../../packages/protocol/src/activity/webhookPayload.ts';
+import {
+  HOME_ECONOMICS_ANALYSIS_READ_ACTION_ID_V1,
+  HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1,
+  HOME_ECONOMICS_FIXED_COSTS_APPLY_ACTION_ID_V1,
+  HOME_ECONOMICS_FIXED_COSTS_READ_ACTION_ID_V1,
+  HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1,
+  HOME_ECONOMICS_PERIOD_READ_ACTION_ID_V1,
+  HOME_ECONOMICS_RATES_APPLY_ACTION_ID_V1,
+  HOME_ECONOMICS_RATES_READ_ACTION_ID_V1,
+} from '../../packages/protocol/src/home/governance/actionIdsV1.ts';
 
 let uiReport: ReturnType<typeof readCurrentUiActionParity> | undefined;
 const report = () => uiReport ??= readCurrentUiActionParity();
+
+test('operator Economics controls dispatch their declared Home Actions', () => {
+  const reads = 'apps/ui/sources/sync/api/home/apiHomeEconomics.ts';
+  const costs = 'apps/ui/sources/sync/ops/home/homeEconomicsOperations.ts';
+  const economics = readCurrentUiActionParity([reads, costs]);
+  for (const [filePath, ids] of [
+    [reads, [HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1, HOME_ECONOMICS_ANALYSIS_READ_ACTION_ID_V1,
+      HOME_ECONOMICS_PERIOD_READ_ACTION_ID_V1, HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1]],
+    [costs, [HOME_ECONOMICS_RATES_READ_ACTION_ID_V1, HOME_ECONOMICS_RATES_APPLY_ACTION_ID_V1,
+      HOME_ECONOMICS_FIXED_COSTS_READ_ACTION_ID_V1, HOME_ECONOMICS_FIXED_COSTS_APPLY_ACTION_ID_V1]],
+  ] as const) {
+    assert.deepEqual(economics.findings.filter(site => site.filePath === filePath), []);
+    assert.deepEqual(new Set(economics.actions.filter(site => site.filePath === filePath).map(site => site.actionId)), new Set(ids));
+  }
+  const defaults = ActionsSettingsV1Schema.parse({ v: 1 });
+  for (const id of [HOME_ECONOMICS_RATES_APPLY_ACTION_ID_V1, HOME_ECONOMICS_FIXED_COSTS_APPLY_ACTION_ID_V1]) {
+    assert.ok(isApprovalRequiredByActionsSettings(id, defaults, { surface: 'agent', authority: 'account_automation' }));
+  }
+});
+
+test('paid plan information links use the shared external-link Action', () => {
+  const parity = readCurrentUiActionParity([
+    'apps/ui/sources/components/plans/offer/PurchaseLegalFinePrint.tsx',
+    'apps/ui/sources/components/settings/plans/PlanAddOns.tsx',
+    'apps/ui/sources/components/settings/plans/PlanSupporterScreen.tsx',
+  ]);
+  assert.deepEqual(parity.findings.filter(finding => finding.code === 'direct_external_link'), []);
+});
+
+test('the Plans Supporter ring uses the Account Action from Plans and the purchase thank-you', () => {
+  const paths = [
+    'apps/ui/sources/components/settings/plans/PlanSupporterScreen.tsx',
+    'apps/ui/sources/components/plans/offer/SupporterThanks.tsx',
+  ];
+  const parity = readCurrentUiActionParity(paths);
+  assert.deepEqual(new Set(parity.actions.filter(site => site.actionId === SUPPORTER_RING_SET_ACTION_ID_V1)
+    .map(site => site.filePath)), new Set(paths));
+});
 
 test('Team and Project Setup producers reach dispatch on every declared surface', context => {
   // Select the program's producers, rather than copying the historical audit's

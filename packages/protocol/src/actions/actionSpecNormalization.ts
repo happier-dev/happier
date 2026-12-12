@@ -12,6 +12,7 @@ import {
   DECISION_ACTION_IDS,
   MCP_APP_RESOURCE_READ_ACTION_ID_V1,
   MCP_APP_TOOL_CALL_ACTION_ID_V1,
+  SUPPORTER_GITHUB_LINK_ACTION_ID_V1,
   isRuntimeActionIdV1,
   type ActionId,
 } from './actionIds.js';
@@ -55,7 +56,7 @@ import { isRuntimeActionExecutorReal } from './surfaces.js';
 // list/revoke are user administration and are exposed to Agent and MCP.
 export const AGENT_ACTION_EXCLUSION_REASONS = Object.freeze({
   'supporter.code.apply': 'A supporter code is a bearer credential entered by the present person.',
-  'supporter.github.link': 'Linking GitHub requires interactive OAuth on the current device.',
+  [SUPPORTER_GITHUB_LINK_ACTION_ID_V1]: 'Linking GitHub requires interactive OAuth on the current device.',
   'github.star': 'Starring requires a direct user interaction.',
   [ACCOUNT_TERMINALS_APPROVE_ACTION_ID_V1]: 'Terminal pairing requires the person’s Approve press on an authenticated client.',
   'account.apiTokens.create': 'Token creation is human-only: the new bearer secret must never enter an Agent or MCP flow (owner ruling 2026-11-07).',

@@ -15,6 +15,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import Svg, { Defs, LinearGradient, RadialGradient, Rect, Stop } from 'react-native-svg';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -30,6 +31,7 @@ import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { ModalCloseButton } from '@/modal/components/card/ModalCloseButton';
 import { putSupporterRing } from '@/sync/api/account/apiAccountPlan';
 import { useAccountPlanValue, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
+import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { t } from '@/text';
 
 import { formatSupporterNumber } from '../planSurfaceCopy';
@@ -490,10 +492,12 @@ export function SupporterThanksForAccount(props: Readonly<{
         () => (number === null || number === undefined ? null : { number, name: props.profileName, sinceMs: since }),
         [number, props.profileName, since],
     );
-    const onRingChange = React.useCallback((visible: boolean) => {
+    const actions = React.useMemo(createDefaultActionExecutor, []);
+    const onRingChange = React.useCallback(async (visible: boolean) => {
         setError(null);
-        void putSupporterRing(visible).catch(() => setError(t('planSurface.ringFailed')));
-    }, []);
+        const result = await actions.execute(SUPPORTER_RING_SET_ACTION_ID_V1, { visible }, { surface: 'ui' });
+        if (!result.ok) setError(t('planSurface.ringFailed'));
+    }, [actions]);
     return (
         <SupporterThanks
             editionLabel={props.editionLabel}
