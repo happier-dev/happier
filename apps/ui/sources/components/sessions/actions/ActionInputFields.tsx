@@ -196,7 +196,7 @@ export function ActionInputFields(props: Readonly<{
                 const label = typeof field?.title === 'string' ? field.title : path;
                 const value = readHappierActionInputPath(props.input, path);
                 if (field.inputType && 'hostType' in field.inputType && field.inputType.hostType === 'hostedWorkerSecret') {
-                    const waiting = <MarkedActionChoice label={label} frame={props.frame} theme={presentationTheme} value={undefined}
+                    const waiting = <MarkedActionChoice label={label} frame={props.frame} required={field.required} theme={presentationTheme} value={undefined}
                         options={[]} placeholder={t('common.loading')} disabled testID={props.resolveFieldTestID?.(field)} onChange={() => {}} />;
                     return <View key={path} style={props.frame !== undefined && index === 0 ? undefined : FIELD_STYLE}>
                         <React.Suspense fallback={waiting}>
@@ -248,7 +248,7 @@ export function ActionInputFields(props: Readonly<{
                     && (markedChoiceLoading || ((optionState === undefined || optionState.status === 'ready')
                         && (choiceAction?.presentation === 'dropdown' || mark !== undefined
                             || (props.presentMarkedOptions && options.some(option => option.icon !== undefined)))))) {
-                    return <MarkedActionChoice key={path} label={label} frame={props.frame} theme={presentationTheme} value={selection}
+                    return <MarkedActionChoice key={path} label={label} frame={props.frame} required={field.required} theme={presentationTheme} value={selection}
                         status={props.resolveOptionStatus ? option => props.resolveOptionStatus!(field, option) : undefined}
                         footer={props.resolveChoiceFooter?.(field)}
                         mark={mark} placeholder={waitingReading ?? (markedChoiceLoading ? t('common.loading') : undefined)}
@@ -314,6 +314,7 @@ export function ActionInputFields(props: Readonly<{
 export function MarkedActionChoice(props: Readonly<{
     label: string;
     frame: 'field' | 'none' | undefined;
+    required?: boolean;
     theme: React.ComponentProps<typeof HappierField>['theme'];
     value: ActionInputOptionValue | readonly ActionInputOptionValue[] | undefined;
     options: readonly (HappierSelectOption<ActionInputOptionValue> & Pick<ActionFieldOption, 'icon'>)[];
@@ -353,7 +354,7 @@ export function MarkedActionChoice(props: Readonly<{
     };
     const accessibilityLabel = selected ? `${props.label}: ${selected.title}` : props.label;
     if (props.frame === 'field') {
-        return <HappierField label={props.label} theme={props.theme}>
+        return <HappierField label={props.label} required={props.required} theme={props.theme}>
             <DropdownMenu open={open} onOpenChange={setOpen} items={items} selectedId={selected?.id}
                 footerNote={props.footer} fieldAnchorRef={boxRef} popoverAccessibilityLabel={props.label}
                 trigger={({ open: menuOpen, toggle }) => <HappierPressable testID={props.testID} accessibilityRole="button"

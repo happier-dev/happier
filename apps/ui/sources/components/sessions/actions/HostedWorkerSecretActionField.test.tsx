@@ -344,3 +344,25 @@ it('asks for no Home-readable token when Telegram is polled', async () => {
     await view.close();
   }
 });
+
+// A mixed form marks only its optional fields, so a required hosted-secret field must carry its requiredness
+// when it asks for a new token.
+const optionalMark = (label: string) => new RegExp(`${label}\\s*optional`, 'i');
+
+it('does not mark the required status notice token or chat as optional when the new token form is shown', async () => {
+  const view = await openSetup(() => [], WEBHOOKS);
+  try {
+    await view.settle(() =>
+      expect(
+        view.screen.findByTestId(`action-input.hostedWorkerSecret.${FIELD}.save`),
+      ).toBeDefined(),
+    );
+    const text = view.screen.getTextContent();
+    // Control: the form does mark its genuinely optional field.
+    expect(text).toMatch(optionalMark('Receive messages'));
+    expect(text).not.toMatch(optionalMark('Telegram bot token'));
+    expect(text).not.toMatch(optionalMark('Private Telegram chat ID'));
+  } finally {
+    await view.close();
+  }
+});

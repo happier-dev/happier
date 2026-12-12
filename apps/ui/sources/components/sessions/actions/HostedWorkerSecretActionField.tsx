@@ -135,6 +135,7 @@ function AccountHostedWorkerSecretField(
         label={label}
         frame={props.frame}
         theme={props.theme}
+        required={field.required}
         value={adding ? CHOICE_ACTION_VALUE : (value ?? undefined)}
         options={[
           ...choices.map((entry) => ({
@@ -200,6 +201,7 @@ function AccountHostedWorkerSecretField(
               path: field.path,
               title: label,
               widget: 'secret',
+              required: field.required,
               ...(typeof field.placeholder === 'string'
                 ? { placeholder: field.placeholder }
                 : {}),
