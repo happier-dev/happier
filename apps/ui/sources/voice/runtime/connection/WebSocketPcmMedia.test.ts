@@ -48,7 +48,7 @@ describe('WebSocketPcmMedia', () => {
     const media = createWebSocketPcmMedia({
       mic,
       input: { sampleRate: 24_000, chunkMs: 100 },
-      output: { sampleRate: 24_000, retainedOutputMaxMs: 1_500 },
+      output: { sampleRate: 24_000 },
       onInputChunk, onInputError, onOutputLevel,
     });
     cleanups.push(async () => { await media.pcm.stop(); await mic.teardown(); browser.restore(); });
@@ -86,43 +86,50 @@ describe('WebSocketPcmMedia', () => {
     expect(harness.disconnectGain).toHaveBeenCalledOnce();
   });
 
-  it('ducks a long accepted burst during a candidate and clears every source on confirmed interruption', async () => {
+  it('silences a long accepted burst immediately and replays its exact tail only on a false alarm', async () => {
     const harness = await createBrowserPlaybackHarness();
     await harness.media.pcm.start(new AbortController().signal);
     expect(harness.enqueueSeconds(4, 1_000)).toBe(true);
     expect(harness.enqueueSeconds(4, 2_000)).toBe(true);
-    expect(harness.media.beginOutputInterruptionCandidate()).toBe('ducked');
-    expect(harness.sources.every((source) => source.stop.mock.calls.length === 0)).toBe(true);
-    expect(harness.gain.setTargetAtTime).toHaveBeenLastCalledWith(0.18, 0, 0.015);
+    harness.context.currentTime = 0.25;
+    expect(harness.media.beginOutputInterruptionCandidate()).toBe('retained');
+    expect(harness.sources.every((source) => source.stop.mock.calls.length === 1)).toBe(true);
+    expect(harness.media.outputLevel()).toBe(0);
     expect(harness.enqueueSeconds(4, 3_000)).toBe(true);
+    expect(harness.sources).toHaveLength(2);
+    harness.context.currentTime = 0.75;
+    expect(harness.media.playbackCursorMs()).toBe(250);
     harness.media.resolveOutputInterruptionCandidate('false_alarm');
-    expect(harness.sources).toHaveLength(3);
-    expect(harness.gain.setTargetAtTime).toHaveBeenLastCalledWith(1, 0, 0.015);
-    expect(harness.media.beginOutputInterruptionCandidate()).toBe('ducked');
+    expect(harness.sources.slice(2).map((source) => source.start.mock.calls[0]?.[0])).toEqual([0.75, 4.5, 8.5]);
+    expect(harness.sources[2]!.buffer?.samples.length).toBe(90_000);
+    expect(harness.sources.slice(2).map((source) => source.buffer?.samples[0])).toEqual([
+      expect.closeTo(1_000 / 32_767), expect.closeTo(2_000 / 32_767), expect.closeTo(3_000 / 32_767),
+    ]);
+    expect(harness.media.beginOutputInterruptionCandidate()).toBe('retained');
     const drain = harness.media.waitForOutputDrain(new AbortController().signal);
     harness.media.resolveOutputInterruptionCandidate('confirmed');
     expect(await drain).toBe('cancelled');
     expect(harness.sources.every((source) => source.stop.mock.calls.length === 1 && source.onended === null)).toBe(true);
     harness.media.resolveOutputInterruptionCandidate('false_alarm');
-    expect(harness.sources).toHaveLength(3);
+    expect(harness.sources).toHaveLength(5);
     await harness.media.pcm.stop();
     expect(harness.enqueueSeconds(1, 4_000)).toBe(false);
   });
 
-  it('promotes retained candidate audio to ducked playback when a burst outgrows retention without losing its tail', async () => {
+  it('keeps new provider audio silent while a candidate awaits a decision', async () => {
     const harness = await createBrowserPlaybackHarness();
     await harness.media.pcm.start(new AbortController().signal);
     expect(harness.enqueueSeconds(1, 1_000)).toBe(true);
     harness.context.currentTime = 0.25;
     expect(harness.media.beginOutputInterruptionCandidate()).toBe('retained');
     expect(harness.enqueueSeconds(4, 2_000)).toBe(true);
+    expect(harness.sources).toHaveLength(1);
+    expect(harness.media.outputLevel()).toBe(0);
+    harness.media.resolveOutputInterruptionCandidate('false_alarm');
     expect(harness.sources).toHaveLength(3);
     expect(harness.sources[1]!.start).toHaveBeenCalledWith(0.25);
     expect(harness.sources[2]!.start).toHaveBeenCalledWith(1);
     expect(harness.sources[1]!.buffer?.samples.length).toBe(18_000);
-    expect(harness.gain.setTargetAtTime).toHaveBeenLastCalledWith(0.18, 0.25, 0.015);
-    harness.media.resolveOutputInterruptionCandidate('false_alarm');
-    expect(harness.sources).toHaveLength(3);
     await harness.media.pcm.stop();
   });
 
@@ -180,11 +187,10 @@ describe('WebSocketPcmMedia', () => {
     expect(onOutputLevel).toHaveBeenLastCalledWith(expect.closeTo(0.5));
     context.currentTime = 0.012;
     expect(media.playbackCursorMs()).toBe(12);
-    expect(media.beginOutputInterruptionCandidate()).toBe('ducked');
-    expect(harness.gain.setTargetAtTime).toHaveBeenLastCalledWith(0.18, 0.012, 0.015);
-    expect(media.outputLevel()).toBeCloseTo(0.5);
+    expect(media.beginOutputInterruptionCandidate()).toBe('retained');
+    expect(media.outputLevel()).toBe(0);
     media.resolveOutputInterruptionCandidate('false_alarm');
-    expect(harness.gain.setTargetAtTime).toHaveBeenLastCalledWith(1, 0.012, 0.015);
+    expect(media.outputLevel()).toBeCloseTo(0.5);
     await media.pcm.stop();
     await media.pcm.stop();
     expect(harness.processor.disconnect).toHaveBeenCalledOnce();
@@ -298,7 +304,7 @@ describe('WebSocketPcmMedia', () => {
     }
   });
 
-  it('pauses PCM output on a candidate, retains only the bounded playable tail, and resumes it on a false alarm', async () => {
+  it('preserves independent output focus and resumes the unplayed PCM on a false alarm', async () => {
     const harness = await createBrowserPlaybackHarness();
     const { media, context, sources } = harness;
     const setTargetAtTime = harness.gain.setTargetAtTime;
@@ -318,8 +324,7 @@ describe('WebSocketPcmMedia', () => {
     expect(media.playbackCursorMs()).toBe(250);
     expect(media.outputLevel()).toBe(0);
 
-    // 750ms remains from the interrupted chunk. A second 750ms chunk reaches
-    // the canonical retention boundary and still resumes without ducking.
+    // The remaining 750 ms keeps its place ahead of the next accepted chunk.
     expect(media.enqueueOutput(encodePcm16LeBase64(new Int16Array(18_000)))).toBe(true);
 
     media.resolveOutputInterruptionCandidate('false_alarm');

@@ -994,10 +994,7 @@ export function createBundledRealtimeProviderRuntime(
           const pcmMedia = host.createWebSocketPcmMedia({
             mic,
             input: input.input,
-            output: {
-              ...input.output,
-              retainedOutputMaxMs: VOICE_RUNTIME_CONFIG_DEFAULTS.turnTaking.interruption.retainedOutputMaxMs,
-            },
+            output: input.output,
             onInputChunk: input.onInputChunk,
             ...(input.onInputError ? { onInputError: input.onInputError } : {}),
             onOutputLevel: (level) => {

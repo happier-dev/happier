@@ -210,10 +210,7 @@ export type BundledRealtimeProviderRuntimeHost = Readonly<{
   createWebSocketPcmMedia(input: Readonly<{
     mic: BundledVoiceMicSession;
     input: Readonly<{ sampleRate: number; chunkMs: number }>;
-    output: Readonly<{
-      sampleRate: number;
-      retainedOutputMaxMs: number;
-    }>;
+    output: Readonly<{ sampleRate: number }>;
     onInputChunk(base64Pcm16Le: string): void;
     onInputError?(code: BundledVoicePcmCaptureError): void;
     onOutputLevel(level: number): void;

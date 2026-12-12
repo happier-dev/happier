@@ -170,8 +170,7 @@ describe('public SDK PCM interruption conformance', () => {
     await conversation.context.sourceCreated(2);
     expect(conversation.context.sources).toHaveLength(3);
 
-    // The browser finishes the resumed tail before the next vendor output.
-    // Otherwise both tails legitimately exceed the owner's retention budget.
+    // Finish the resumed tail before starting the independent next response.
     conversation.context.currentTime = 1;
     conversation.context.sources[2]!.onended?.();
 

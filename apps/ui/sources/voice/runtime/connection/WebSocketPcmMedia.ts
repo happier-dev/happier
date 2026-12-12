@@ -42,7 +42,6 @@ type OutputScheduler = Readonly<{
 type CreateOutputScheduler = (input: Readonly<{
   context: AudioContext;
   sampleRate: number;
-  retainedOutputMaxMs?: number;
 }>) => OutputScheduler;
 
 export { decodePcm16LeBase64, encodePcm16LeBase64 } from './Pcm16LeBase64';
@@ -55,16 +54,11 @@ function createDefaultOutputScheduler(input: Parameters<CreateOutputScheduler>[0
   }>;
   const sources = new Set<ScheduledSource>();
   const retained: Int16Array[] = [];
-  const maxRetainedSamples = Math.max(1, Math.floor(
-    input.sampleRate * (input.retainedOutputMaxMs
-      ?? VOICE_RUNTIME_CONFIG_DEFAULTS.turnTaking.interruption.retainedOutputMaxMs) / 1_000,
-  ));
-  let retainedSamples = 0;
   let nextStart = input.context.currentTime;
   let playedSeconds = 0;
   let level = 0;
   let stopped = false;
-  let candidateMode: VoicePlaybackInterruptionMode | null = null;
+  let interruptionCandidateActive = false;
   let outputFocusState: VoiceOutputFocusState = 'active';
   let outputClearEpoch = 0;
   const gainNode = typeof input.context.createGain === 'function' ? input.context.createGain() : null;
@@ -83,38 +77,27 @@ function createDefaultOutputScheduler(input: Parameters<CreateOutputScheduler>[0
     if (!gainNode) return outputFocusState === 'active' ? 'applied' : 'unsupported';
     const gain = outputFocusState === 'suspended'
       ? 0
-      : outputFocusState === 'ducked' || candidateMode === 'ducked'
+      : outputFocusState === 'ducked'
         ? VOICE_RUNTIME_CONFIG_DEFAULTS.turnTaking.interruption.duckGain
         : 1;
     return setGain(gain) ? 'applied' : 'unsupported';
   };
   const drainWaiters = new Set<(result: VoiceOutputDrainResult) => void>();
   const settleDrain = () => {
-    if (sources.size > 0 || retainedSamples > 0) return;
+    if (sources.size > 0 || retained.length > 0) return;
     for (const resolve of drainWaiters) resolve('completed');
     drainWaiters.clear();
   };
-  const appendRetained = (samples: Int16Array, allowPartial: boolean): boolean => {
-    const available = Math.max(0, maxRetainedSamples - retainedSamples);
-    if (samples.length > available && !allowPartial) return false;
-    const accepted = Math.min(samples.length, available);
-    if (accepted > 0) {
-      retained.push(samples.slice(0, accepted));
-      retainedSamples += accepted;
-    }
-    return accepted === samples.length;
-  };
   const stopScheduled = (retainTail: boolean): void => {
     const now = input.context.currentTime;
-    const ordered = [...sources].sort((left, right) => left.startAt - right.startAt);
-    for (const scheduled of ordered) {
+    for (const scheduled of sources) {
       const elapsedSamples = Math.max(0, Math.min(
         scheduled.samples.length,
         Math.floor((now - scheduled.startAt) * input.sampleRate),
       ));
       playedSeconds += elapsedSamples / input.sampleRate;
       if (retainTail && elapsedSamples < scheduled.samples.length) {
-        appendRetained(scheduled.samples.subarray(elapsedSamples), true);
+        retained.push(scheduled.samples.subarray(elapsedSamples));
       }
       scheduled.source.onended = null;
       try { scheduled.source.stop(); } catch {}
@@ -124,17 +107,13 @@ function createDefaultOutputScheduler(input: Parameters<CreateOutputScheduler>[0
     nextStart = now;
     level = 0;
   };
-  const clearRetained = (): void => {
-    retained.length = 0;
-    retainedSamples = 0;
-  };
   const clear = (): void => {
     outputClearEpoch += 1;
     for (const resolve of drainWaiters) resolve('cancelled');
     drainWaiters.clear();
     stopScheduled(false);
-    clearRetained();
-    candidateMode = null;
+    retained.length = 0;
+    interruptionCandidateActive = false;
     applyOutputFocus();
     settleDrain();
   };
@@ -168,56 +147,34 @@ function createDefaultOutputScheduler(input: Parameters<CreateOutputScheduler>[0
     source.start(startAt);
     return true;
   };
-  const resumeRetained = (): void => {
-    const pending = retained.splice(0);
-    retainedSamples = 0;
-    for (const samples of pending) schedule(samples);
-  };
   const scheduler: OutputScheduler = Object.freeze({
     enqueue(samples: Int16Array): boolean {
       if (stopped || samples.length === 0) return false;
-      if (candidateMode === 'retained') {
-        if (appendRetained(samples, false)) return true;
-        // Retention is a candidate-interruption resource, not response
-        // admission. A fast provider burst continues through the existing
-        // ducked path rather than losing accepted speech or closing the call.
-        if (!gainNode) return false;
-        candidateMode = 'ducked';
-        applyOutputFocus();
-        resumeRetained();
+      if (interruptionCandidateActive) {
+        retained.push(samples);
+        return true;
       }
       return schedule(samples);
     },
     beginCandidate(): VoicePlaybackInterruptionMode {
       if (stopped) return 'unsupported';
-      if (candidateMode) return candidateMode;
-      const now = input.context.currentTime;
-      let pendingSamples = 0;
-      for (const scheduled of sources) {
-        const elapsed = Math.floor((now - scheduled.startAt) * input.sampleRate);
-        const remaining = scheduled.samples.length - (elapsed > 0 ? elapsed : 0);
-        if (remaining > 0) pendingSamples += remaining;
-      }
-      if (pendingSamples > maxRetainedSamples) {
-        if (!gainNode) return 'unsupported';
-        candidateMode = 'ducked';
-        applyOutputFocus();
-        return 'ducked';
-      }
-      candidateMode = 'retained';
+      if (interruptionCandidateActive) return 'retained';
+      // Keep views of the accepted PCM in playback order while the existing
+      // interruption coordinator decides whether to discard or resume it.
+      interruptionCandidateActive = true;
       stopScheduled(true);
       settleDrain();
       return 'retained';
     },
     resolveCandidate(resolution): void {
-      if (!candidateMode) return;
-      candidateMode = null;
+      if (!interruptionCandidateActive) return;
       if (resolution === 'confirmed') {
         clear();
         return;
       }
-      applyOutputFocus();
-      resumeRetained();
+      interruptionCandidateActive = false;
+      for (const samples of retained) schedule(samples);
+      retained.length = 0;
       settleDrain();
     },
     setOutputFocusState(state: VoiceOutputFocusState): VoiceOutputFocusApplication {
@@ -234,7 +191,7 @@ function createDefaultOutputScheduler(input: Parameters<CreateOutputScheduler>[0
     },
     async waitForDrain(signal: AbortSignal): Promise<VoiceOutputDrainResult> {
       if (signal.aborted || stopped) return 'cancelled';
-      if (sources.size === 0 && retainedSamples === 0) return 'completed';
+      if (sources.size === 0 && retained.length === 0) return 'completed';
       return await new Promise<VoiceOutputDrainResult>((resolve) => {
         const done = (result: VoiceOutputDrainResult) => { signal.removeEventListener('abort', aborted); drainWaiters.delete(done); resolve(result); };
         const aborted = () => done('cancelled');
@@ -262,7 +219,7 @@ function createDefaultOutputScheduler(input: Parameters<CreateOutputScheduler>[0
       }
       return Math.round((playedSeconds + activeSeconds) * 1_000);
     },
-    outputLevel: () => candidateMode === 'retained' || outputFocusState === 'suspended' ? 0 : level,
+    outputLevel: () => interruptionCandidateActive || outputFocusState === 'suspended' ? 0 : level,
   });
   return scheduler;
 }
@@ -270,10 +227,7 @@ function createDefaultOutputScheduler(input: Parameters<CreateOutputScheduler>[0
 export function createWebSocketPcmMedia(input: Readonly<{
   mic: CanonicalMicPort;
   input: Readonly<{ sampleRate: number; chunkMs: number }>;
-  output: Readonly<{
-    sampleRate: number;
-    retainedOutputMaxMs?: number;
-  }>;
+  output: Readonly<{ sampleRate: number }>;
   onInputChunk(base64Pcm16Le: string): void;
   onInputError?(error: WebPcmCaptureError): void;
   onOutputLevel?(level: number): void;
