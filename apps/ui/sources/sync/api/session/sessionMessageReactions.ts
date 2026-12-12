@@ -11,6 +11,7 @@ import {
 import {
     buildSessionReactionWakeMessageV1,
     formatMessageReactionV1,
+    type SessionReactionTargetPositionV1,
 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
@@ -188,6 +189,7 @@ export async function mutateSessionMessageReaction(input: Readonly<{
     encryption: SessionReactionEncryption | null;
     request: SessionReactionRequest;
     change: MessageReactionChangeV1;
+    targetPosition?: SessionReactionTargetPositionV1;
     quote?: string;
     signal?: AbortSignal;
 }>): Promise<SessionMessageReactionMutationOutcome> {
@@ -210,7 +212,7 @@ export async function mutateSessionMessageReaction(input: Readonly<{
             const changedFrom = replacedReaction ? formatMessageReactionV1(replacedReaction) : undefined;
             const wakeMessage = buildSessionReactionWakeMessageV1({
                 emoji,
-                target: { messageId, equalityToken: sealed.equalityToken },
+                target: { messageId, equalityToken: sealed.equalityToken, ...input.targetPosition },
                 ...(changedFrom ? { changedFrom } : {}),
                 ...(quote ? { quote } : {}),
             });
@@ -277,6 +279,7 @@ export async function reactToSessionMessageOnHome(input: Readonly<{
     home: Readonly<{ serverId: string; accountId?: string }>;
     sessionId: string;
     messageId: string;
+    targetPosition?: SessionReactionTargetPositionV1;
     change: MessageReactionChangeV1;
     /** Already-admitted Session encryption mode from the loaded Session context, avoiding a redundant pre-action read. */
     encryptionMode?: 'plain' | 'e2ee';
@@ -318,6 +321,7 @@ export async function reactToSessionMessageOnHome(input: Readonly<{
                 encryption,
                 request: authority.request,
                 change,
+                targetPosition: input.targetPosition,
                 ...(quote ? { quote } : {}),
                 ...(signal ? { signal } : {}),
             });

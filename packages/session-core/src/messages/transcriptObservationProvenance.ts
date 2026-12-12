@@ -18,6 +18,7 @@ export type TranscriptObservationMetadata = {
     sourceUpdatedAt?: number;
     transcriptObservationProvenance?: SessionTranscriptObservationProvenanceV1;
     deliveryResolution?: SessionMessageDeliveryResolutionV1;
+    reactionWithdrawn?: true;
     followDeliveryProjection?: FollowDeliveryProjectionV1;
     /** Opaque server-issued identity; runtime resolves its current action state. */
     messageActionReference?: MessageActionReferenceV1;
@@ -34,6 +35,7 @@ export function applyTranscriptObservationMetadata(
         target.transcriptObservationProvenance = source.transcriptObservationProvenance;
     }
     if (source?.deliveryResolution !== undefined) target.deliveryResolution = source.deliveryResolution;
+    if (source?.reactionWithdrawn === true) target.reactionWithdrawn = true;
     if (source) {
         if (source.followDeliveryProjection !== undefined) {
             const projection = FollowDeliveryProjectionV1Schema.safeParse(source.followDeliveryProjection);

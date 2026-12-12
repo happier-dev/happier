@@ -63,6 +63,7 @@ export function computeSessionMessagePageStructuralEtag(
         }
         if (m.reactions !== undefined) acc += `:rx${JSON.stringify(m.reactions)}`;
         if (m.deliveryResolution !== undefined) acc += `:dr${JSON.stringify(m.deliveryResolution)}`;
+        if (m.reactionWithdrawn === true) acc += ":reaction-withdrawn";
         if (m.followDeliveryProjection !== undefined) acc += `:fd${JSON.stringify(m.followDeliveryProjection)}`;
         if (m.transcriptObservationProvenance !== undefined) acc += `:tp${JSON.stringify(m.transcriptObservationProvenance)}`;
         if (m.surfaceItemReference !== undefined) {
@@ -434,6 +435,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
                         sidechainId: z.optional(z.nullable(z.string())),
                         messageRole: z.optional(z.nullable(SessionMessageRoleSchema)),
                         deliveryResolution: z.optional(SessionMessageDeliveryResolutionV1Schema),
+                        reactionWithdrawn: z.optional(z.literal(true)),
                         followDeliveryProjection: z.optional(FollowDeliveryProjectionV1Schema),
                         content: SessionStoredMessageContentSchema,
                         createdAt: z.number().check(z.int(), z.minimum(0)),
@@ -505,6 +507,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
                     const deliveryResolution = readStoredSessionMessageDeliveryResolutionV1(row.deliveryResolution);
                     return deliveryResolution ? { deliveryResolution } : {};
                 })(),
+                ...(row.deliveryResolution?.reactionWithdrawn === true ? { reactionWithdrawn: true as const } : {}),
                 ...projectSessionFollowWakeBatchDelivery(row),
                 createdAt: row.createdAt.getTime(),
                 updatedAt: row.updatedAt.getTime(),

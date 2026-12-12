@@ -4,9 +4,9 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1 } from '../../runtime/input/composerAttachmentV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import type { SessionInputAdmissionReceiptV1 } from './sessionInputAdmission.js';
+import { SessionTranscriptSourceTimestampMsSchema } from './transcriptSourceTimestampV1.js';
 
 export const SESSION_REACTION_WAKE_META_KEY_V1 = 'sessionReactionV1' as const;
-export const SESSION_REACTION_WAKE_TARGET_META_KEY_V1 = 'sessionReactionTargetV1' as const;
 export const SESSION_REACTION_WAKE_LOCAL_ID_PREFIX_V1 = 'reaction:';
 
 export function isSessionReactionWakeLocalIdV1(localId: string): boolean {
@@ -17,31 +17,30 @@ const matchesCompactExcerpt = (text: string) => text.length > 0
   && Array.from(text).length <= MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1
   && !/[\r\n\u2028\u2029]/u.test(text);
 
+export const SessionReactionTargetPositionV1Schema = lazyZodSchema(() => z.strictObject({
+  createdAt: z.optional(SessionTranscriptSourceTimestampMsSchema),
+  seq: z.optional(z.number().check(z.int(), z.minimum(0), z.maximum(Number.MAX_SAFE_INTEGER))),
+}));
+export type SessionReactionTargetPositionV1 = z.infer<typeof SessionReactionTargetPositionV1Schema>;
+
+const reactionTargetSchema = lazyZodSchema(() => z.extend(SessionReactionTargetPositionV1Schema, {
+  messageId: z.string().check(z.minLength(1)),
+  equalityToken: MessageReactionEqualityTokenV1Schema,
+}));
+
 /** Protected presentation data of the wake itself, never actor or execution authority. */
 export const SessionReactionWakeMetaV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   emoji: z.string().check(z.minLength(1)),
   changedFrom: z.optional(z.string().check(z.minLength(1))),
   quote: z.optional(z.string().check(z.refine(matchesCompactExcerpt))),
+  target: z.optional(reactionTargetSchema),
 }));
 export type SessionReactionWakeMetaV1 = z.infer<typeof SessionReactionWakeMetaV1Schema>;
 
 export function readSessionReactionWakeMetaV1(meta: unknown): SessionReactionWakeMetaV1 | null {
   if (!meta || typeof meta !== 'object' || !(SESSION_REACTION_WAKE_META_KEY_V1 in meta)) return null;
   const parsed = SessionReactionWakeMetaV1Schema.safeParse(meta[SESSION_REACTION_WAKE_META_KEY_V1]);
-  return parsed.success ? parsed.data : null;
-}
-
-export const SessionReactionWakeTargetV1Schema = lazyZodSchema(() => z.strictObject({
-  messageId: z.string().check(z.minLength(1)),
-  equalityToken: MessageReactionEqualityTokenV1Schema,
-}));
-type SessionReactionWakeTargetV1 = z.infer<typeof SessionReactionWakeTargetV1Schema>;
-
-/** Separate metadata keeps the existing strict wake readable by older clients and daemons. */
-export function readSessionReactionWakeTargetV1(meta: unknown): SessionReactionWakeTargetV1 | null {
-  if (!meta || typeof meta !== 'object' || !(SESSION_REACTION_WAKE_TARGET_META_KEY_V1 in meta)) return null;
-  const parsed = SessionReactionWakeTargetV1Schema.safeParse(meta[SESSION_REACTION_WAKE_TARGET_META_KEY_V1]);
   return parsed.success ? parsed.data : null;
 }
 
@@ -79,9 +78,7 @@ export function renderSessionReactionWakeV1(
   ].join('\n');
 }
 
-export function buildSessionReactionWakeMessageV1(input: Omit<SessionReactionWakeMetaV1, 'v'> & Readonly<{
-  target?: SessionReactionWakeTargetV1;
-}>) {
+export function buildSessionReactionWakeMessageV1(input: Omit<SessionReactionWakeMetaV1, 'v'>) {
   // Keep the existing one-line transcript quote presentation and its composer
   // label budget. Truncating by code point preserves supplementary Unicode.
   const quote = Array.from((input.quote ?? '').replace(/\s+/gu, ' ').trim())
@@ -91,11 +88,11 @@ export function buildSessionReactionWakeMessageV1(input: Omit<SessionReactionWak
     emoji: input.emoji,
     ...(input.changedFrom === undefined ? {} : { changedFrom: input.changedFrom }),
     ...(quote ? { quote } : {}),
+    ...(input.target ? { target: input.target } : {}),
   });
   return {
     role: 'user' as const,
     content: { type: 'text' as const, text: renderSessionReactionWakeV1(reaction) },
-    meta: { displayText: reaction.emoji, [SESSION_REACTION_WAKE_META_KEY_V1]: reaction,
-      ...(input.target ? { [SESSION_REACTION_WAKE_TARGET_META_KEY_V1]: SessionReactionWakeTargetV1Schema.parse(input.target) } : {}) },
+    meta: { displayText: reaction.emoji, [SESSION_REACTION_WAKE_META_KEY_V1]: reaction },
   };
 }

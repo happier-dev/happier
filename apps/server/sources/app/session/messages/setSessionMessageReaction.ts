@@ -23,6 +23,7 @@ function admittedReactionWakeContent(
     request: MessageReactionMutationV1,
     fact: ReactionFactV1,
     replaced: ReactionFactV1 | undefined,
+    target: { createdAt: Date; seq: number },
 ): PrismaJson.SessionPendingMessageContent | undefined {
     if (request.operation !== 'add' || request.wake?.t !== fact.encryptedPayload.t) return undefined;
     if (request.wake.t === 'encrypted') return normalizeSessionStoredMessageContentForStorage(request.wake) ? request.wake : undefined;
@@ -34,7 +35,7 @@ function admittedReactionWakeContent(
     if (metadata.emoji !== emoji || metadata.changedFrom !== changedFrom) return undefined;
     return { t: 'plain', v: buildSessionReactionWakeMessageV1({
         ...metadata, emoji, changedFrom,
-        target: { messageId: fact.targetId, equalityToken: fact.equalityToken },
+        target: { messageId: fact.targetId, equalityToken: fact.equalityToken, createdAt: target.createdAt.getTime(), seq: target.seq },
     }) };
 }
 
@@ -74,7 +75,7 @@ export async function setSessionMessageReaction(input: Readonly<{
             await lockSessionReactionTargetInTx(tx, sessionId, messageId);
             const target = await tx.sessionMessage.findFirst({
                 where: buildSessionMessagePublicationWhere({ where: { sessionId, id: messageId }, publication: row }),
-                select: { id: true, seq: true },
+                select: { id: true, seq: true, createdAt: true },
             });
             if (!target) return targetUnavailable;
             if (row.encryptionMode !== 'plain' && row.encryptionMode !== 'e2ee') {
@@ -88,7 +89,7 @@ export async function setSessionMessageReaction(input: Readonly<{
                 wake: {
                     add: (fact, replaced) => enqueueSessionReactionWakeInTx(tx, {
                         ...reactor, authentication, access: decision.access,
-                        content: admittedReactionWakeContent(request, fact, replaced),
+                        content: admittedReactionWakeContent(request, fact, replaced, target),
                     }),
                     withdraw: localId => withdrawSessionReactionWakeInTx(tx, { ...reactor, localId }),
                 },

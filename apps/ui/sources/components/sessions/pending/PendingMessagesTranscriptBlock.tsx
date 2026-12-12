@@ -1,5 +1,5 @@
 import { isSessionRuntimeRunning } from '@/sync/domains/session/attention/runtimePresentation';
-import { isSessionReactionWakeLocalIdV1, readSessionReactionWakeTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
+import { isSessionReactionWakeLocalIdV1, readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { executeSessionMessageReactionAction } from '@/components/sessions/transcript/reactions/executeSessionMessageReactionAction';
 import { reportMessageReactionMutationOutcome } from '@/components/sessions/transcript/reactions/MessageReactions';
 import * as React from 'react';
@@ -728,7 +728,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         const canSendAsNew = message.pendingRecovery?.canSendAsNew === true;
         const reactionWake = presentation.reactionWake && message.source === 'server_pending'
             && message.localId !== null && isSessionReactionWakeLocalIdV1(message.localId);
-        const reactionTarget = reactionWake ? readSessionReactionWakeTargetV1(message.rawRecord?.meta) : null;
+        const reactionTarget = reactionWake ? readSessionReactionWakeMetaV1(message.rawRecord?.meta)?.target : undefined;
         const reactionUndo = reactionTarget && visualState.kind === 'queued' && accountActorViewerScope
             && message.accountActor?.serverId === accountActorViewerScope.serverId
             && message.accountActor.accountId === accountActorViewerScope.accountId

@@ -26,6 +26,7 @@ import {
 import type { MessageReactionPillModel } from './messageReactionSummary';
 import { resolveMessageReactorPresentation } from './messageReactorPresentation';
 
+import type { SessionReactionTargetPositionV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { executeSessionMessageReactionAction } from './executeSessionMessageReactionAction';
 
 /**
@@ -37,6 +38,7 @@ export function SessionMessageReactionsStrip(props: Readonly<{
     viewerScope: ServerAccountScope | null;
     messageId: string;
     quote?: string;
+    targetPosition?: SessionReactionTargetPositionV1;
     readOnly?: boolean;
     quickReactOpen?: boolean;
     onCloseQuickReact?: () => void;
@@ -50,6 +52,7 @@ export function SessionMessageReactionsStrip(props: Readonly<{
         sessionId,
         messageId,
         quote,
+        targetPosition,
         readOnly = false,
         quickReactOpen = false,
         onCloseQuickReact,
@@ -71,8 +74,8 @@ export function SessionMessageReactionsStrip(props: Readonly<{
     const mutate = React.useCallback(async (change: MessageReactionChange) => {
         if (!homeServerId || !viewerAccountId) return { kind: 'failed', errorCode: 'session_content_unavailable' };
         return executeSessionMessageReactionAction({ serverId: homeServerId, accountId: viewerAccountId,
-            sessionId, messageId, change, quote });
-    }, [homeServerId, messageId, quote, sessionId, viewerAccountId]);
+            sessionId, messageId, change, quote, targetPosition });
+    }, [homeServerId, messageId, quote, sessionId, targetPosition, viewerAccountId]);
     const { pills, toggle, replace, busy } = useMessageReactionToggle({
         messageId,
         reactions,

@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1 } from '@happier-dev/protocol/discussions/api';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 import { MessageReactionMutationResponseV1Schema, type MessageReactionV1, type ReactionTargetKindV1 } from '@happier-dev/protocol/expressions/reactionsV1';
-import { buildSessionReactionWakeMessageV1, readSessionReactionWakeTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
+import { buildSessionReactionWakeMessageV1, readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
@@ -172,8 +172,8 @@ describe('Message reactions through Discussion and Session HTTP owners', () => {
             expect(queued).toHaveLength(1);
             const content = queued[0]?.content;
             const body = content?.t === 'plain' ? content.v : null;
-            const target = readSessionReactionWakeTargetV1(body && typeof body === 'object' && 'meta' in body ? body.meta : null);
-            expect(target).toEqual({ messageId: visible!.id, equalityToken: ownerReaction.equalityToken });
+            const target = readSessionReactionWakeMetaV1(body && typeof body === 'object' && 'meta' in body ? body.meta : null)?.target;
+            expect(target).toEqual({ messageId: visible!.id, equalityToken: ownerReaction.equalityToken, createdAt: visible!.createdAt.getTime(), seq: visible!.seq });
             const removed = await ownerReact({ operation: 'remove', equalityToken: target?.equalityToken });
             expect(removed.statusCode, removed.body).toBe(200);
             expect(removed.json()).toStrictEqual({ facts: result.json().facts, wakeStatus: 'removed' });
@@ -279,12 +279,25 @@ describe('Message reactions through Discussion and Session HTTP owners', () => {
             expect(readded.statusCode, readded.body).toBe(200);
             expect(MessageReactionMutationResponseV1Schema.parse(readded.json())).toMatchObject({ wakeStatus: 'queued' });
             // Finish the in-flight provider delivery. The same reaction fact can now have a new input occurrence.
-            expect(await accept(original.message.localId)).toMatchObject({ ok: true, didResolve: true });
+            const firstAccepted = await accept(original.message.localId);
+            if (!firstAccepted?.ok || !firstAccepted.didResolve || !firstAccepted.message) {
+                throw new Error(`Expected the original reaction to commit: ${JSON.stringify(firstAccepted)}`);
+            }
             const rejoined = await claim();
             if (!rejoined?.ok || !rejoined.didMaterialize) throw new Error(`Expected the re-added reaction claim: ${JSON.stringify(rejoined)}`);
             expect(rejoined.message.localId).not.toBe(original.message.localId);
-            expect(await accept(rejoined.message.localId)).toMatchObject({ ok: true, didResolve: true });
+            const secondAccepted = await accept(rejoined.message.localId);
+            if (!secondAccepted?.ok || !secondAccepted.didResolve || !secondAccepted.message) {
+                throw new Error(`Expected the re-added reaction to commit: ${JSON.stringify(secondAccepted)}`);
+            }
             expect(await remove()).toEqual({ facts: [], wakeStatus: 'already_delivered' });
+            const readOccurrence = async (id: string) => {
+                const exact = await app.inject({ url: `${path(next)}?messageId=${id}`, headers: accountHeaders(owner.id) });
+                expect(exact.statusCode, exact.body).toBe(200);
+                return exact.json().messages[0];
+            };
+            expect(await readOccurrence(secondAccepted.message.id)).toMatchObject({ reactionWithdrawn: true });
+            expect(await readOccurrence(firstAccepted.message.id)).not.toHaveProperty('reactionWithdrawn');
             expect(await claim()).toMatchObject({ ok: true, didMaterialize: false });
         });
     });

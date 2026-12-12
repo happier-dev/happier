@@ -23,7 +23,10 @@ import { selectDeliveredTranscriptApprovalRequest, selectToolApprovalRequestsFor
 import { ApprovalPromptCard } from '@/components/tools/shell/approvals/ApprovalPromptCard';
 import { presentsSettledPetImportApproval } from '@/components/tools/shell/approvals/transcriptSettledApprovalPresentations';
 import { readApprovalResultReceipt } from './references/approvalResultInput';
-import { readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
+import { readSessionReactionWakeMetaV1, type SessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
+import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { formatSessionReactionWakeDisplayText } from './userMessageDisplayText';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { readSavedAutomationDraft, SavedAutomationDraft } from './references/AutomationDraftActionResultReference';
 import { ApprovalCheckRunLink, readDeclinedApprovalCheckRunId } from '@/components/approvals/ApprovalAutomaticChecks';
 import { buildMessageRouteId } from "@happier-dev/session-core/messages";
@@ -655,6 +658,7 @@ export const MessageViewWithSessionCommon = React.memo(function MessageViewWithS
           message={props.message}
           isHostFollowInput={isHostFollowInput}
           returnedAnswer={returnedAnswer}
+          reactionWake={reactionWake}
           metadata={props.metadata}
           sessionId={props.sessionId}
           serverId={resolveTranscriptMessageServerId(props.sessionId, props.serverId, props.forkCommon.sessionForkSupportSource?.serverId)}
@@ -710,6 +714,7 @@ function HostOnboardingNotice(props: Readonly<{
 
 // RenderBlock function that dispatches to the correct component based on message kind
 function RenderBlock(props: {
+  reactionWake: SessionReactionWakeMetaV1 | null;
   isHostFollowInput: boolean;
   returnedAnswer: ReturnType<typeof readReturnedAnswer>;
   message: Message;
@@ -743,10 +748,19 @@ function RenderBlock(props: {
 }): React.ReactElement | null {
   const transcriptSource = useSessionTranscriptSource();
   switch (props.message.kind) {
-    case 'user-text':
-      if (!props.returnedAnswer && readSessionReactionWakeMetaV1(props.message.meta) !== null) {
+    case 'user-text': {
+      const reaction = !props.returnedAnswer ? props.reactionWake : null;
+      if (reaction) {
+        const { target, quote } = reaction;
+        const viewerScope = props.messageDisplayCommon.accountActorViewerScope;
         return <TranscriptTextNoticeRow message={props.message} sessionId={props.sessionId} serverId={props.serverId}
-          accountActorViewerScope={props.messageDisplayCommon.accountActorViewerScope} />;
+          accountActorViewerScope={viewerScope}
+          displayText={target ? formatSessionReactionWakeDisplayText({ ...reaction, quote: undefined }, props.message.accountActor, viewerScope) : undefined}
+          footer={<>
+            {target ? <TranscriptReactionTargetLink sessionId={props.sessionId} serverId={props.serverId}
+              target={target} quote={quote} /> : null}
+            {props.message.reactionWithdrawn === true ? <Text>{t('session.transcriptReactionRemoved')}</Text> : null}
+          </>} />;
       }
       if (props.isHostFollowInput && !props.returnedAnswer) {
         if (isHostOnboardingInputMeta(props.message.meta)) {
@@ -794,6 +808,8 @@ function RenderBlock(props: {
           messageDisplayCommon={props.messageDisplayCommon}
         />
       );
+
+    }
 
     case 'agent-text':
       if (!props.message.isThinking && isRuntimeIssueMessageMeta(props.message.meta)) {
@@ -888,6 +904,24 @@ function RenderBlock(props: {
   }
 }
 
+function TranscriptReactionTargetLink(props: Readonly<{
+  sessionId: string; serverId?: string | null; target: NonNullable<SessionReactionWakeMetaV1['target']>; quote?: string;
+}>) {
+  const { navigate, serverId: sourceServerId } = useSessionTranscriptSource();
+  const { messageId, seq, createdAt } = props.target;
+  const timestamp = createdAt === undefined ? null : formatTranscriptMessageTimestamp(createdAt);
+  const href = buildScopedSessionRouteHref({
+    sessionId: props.sessionId,
+    serverId: props.serverId ?? sourceServerId,
+    ...(seq ? { query: { jumpSeq: seq } } : { messageId }),
+  });
+  return <>
+    {navigate ? <TextLinkButton label={props.quote ?? t('common.open')} presentation="inline" size="meta" testID="transcript-reaction-open-target"
+      onPress={() => navigate(href)} /> : props.quote ? <Text>{props.quote}</Text> : null}
+    {timestamp ? <Text>{timestamp}</Text> : null}
+  </>;
+}
+
 /** Host notices reuse the event row without changing the persisted agent-input role. */
 function TranscriptTextNoticeRow(props: Readonly<{
   message: AgentTextMessage | UserTextMessage;
@@ -898,6 +932,7 @@ function TranscriptTextNoticeRow(props: Readonly<{
   displayText?: string;
   approvalReceipt?: OpenApprovalArtifactForSession;
   declinedCheckRunId?: string | null;
+  footer?: React.ReactNode;
 }>) {
   const transcriptSource = useSessionTranscriptSource();
   const find = useTranscriptFindRow(props.message.id);
@@ -949,7 +984,7 @@ function TranscriptTextNoticeRow(props: Readonly<{
           footer={props.declinedCheckRunId ? <ApprovalCheckRunLink
             runId={props.declinedCheckRunId} serverId={props.serverId ?? transcriptSource.serverId}
             onOpenRoute={transcriptSource.navigate} testID="transcript-approval-result-open-run"
-          /> : undefined}
+          /> : props.footer}
         />
       )}
     </TranscriptJumpAttention>

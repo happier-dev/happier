@@ -129,6 +129,7 @@ export const SessionTranscriptMessagePageResponseSchema = z.strictObject({
         sidechainId: z.optional(z.string().check(z.minLength(1))),
         messageRole: z.optional(SessionMessageRoleSchema),
         deliveryResolution: z.optional(SessionMessageDeliveryResolutionV1Schema),
+        reactionWithdrawn: z.optional(z.literal(true)),
         pendingOwnsTranscript: z.optional(z.literal(true)),
         followDeliveryProjection: z.optional(FollowDeliveryProjectionV1Schema),
         createdAt: z.number().check(z.int(), z.minimum(0)),
@@ -537,6 +538,9 @@ export function projectSessionMessagePage(input: Readonly<{
             const deliveryResolution = readStoredSessionMessageDeliveryResolutionV1(v.deliveryResolution);
             if (deliveryResolution) {
                 entry.deliveryResolution = deliveryResolution;
+            }
+            if (!externalShareableProjection && v.deliveryResolution.reactionWithdrawn === true) {
+                entry.reactionWithdrawn = true;
             }
         }
         if (!externalShareableProjection && !sessionListPreviewProjection) {

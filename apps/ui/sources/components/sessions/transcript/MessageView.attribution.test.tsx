@@ -890,14 +890,22 @@ describe('MessageView Account attribution', () => {
         }
     });
 
-    it('attributes a committed replacement reaction to its actual Account in the compact notice', async () => {
+    it.each([false, true])('attributes a committed replacement in the compact notice (removed: %s)', async (removed) => {
         const { buildSessionReactionWakeMessageV1 } = await import('@happier-dev/protocol/sessions/messages/sessionReactionWakeV1');
         const { TranscriptEventRow } = await import('./events/TranscriptEventRow');
         const { UserMessageBubble } = await import('./UserMessageBubble');
-        const wake = buildSessionReactionWakeMessageV1({ emoji: '👎', changedFrom: '👍', quote: 'Ship the change?' });
+        const { createTestSessionTranscriptSource, renderWithSessionTranscriptSource } = await import('@/dev/testkit/sessionTranscriptSource');
+        const { formatTranscriptMessageTimestamp } = await import('./MessageView');
+        const targetCreatedAt = 1797084000000;
+        const navigate = vi.fn();
+        const wake = buildSessionReactionWakeMessageV1({
+            emoji: '👎', changedFrom: '👍', quote: 'Ship the change?',
+            target: { messageId: 'old-proposal', equalityToken: 'A'.repeat(43), createdAt: targetCreatedAt, seq: 42 },
+        });
         const message: UserTextMessage = {
             kind: 'user-text', id: 'reaction-message', localId: 'reaction:change', createdAt: 1,
             text: wake.content.text, meta: wake.meta,
+            ...(removed ? { reactionWithdrawn: true as const } : {}),
             accountActor: {
                 v: 1, serverId: 'home-a', accountId: 'collaborator',
                 profile: { name: 'Alice Chen', firstName: 'Alice', lastName: 'Chen', username: null, avatarUrl: null },
@@ -917,6 +925,7 @@ describe('MessageView Account attribution', () => {
                 toolChromeCommon={settingsDefaults}
                 toolRouteCommon={{ reducerState: null }}
             />,
+            createTestSessionTranscriptSource({ sessionId: 'session-a', serverId: 'home-a', messages: [message], navigate }),
         );
         expect(screen.findAllByType(TranscriptEventRow)).toHaveLength(1);
         expect(screen.findAllByType(UserMessageBubble)).toHaveLength(0);
@@ -924,7 +933,15 @@ describe('MessageView Account attribution', () => {
         expect(screen.getTextContent()).toContain('👎');
         expect(screen.getTextContent()).toContain('👍');
         expect(screen.getTextContent()).toContain('Ship the change?');
+        expect(screen.getTextContent().includes('session.transcriptReactionRemoved')).toBe(removed);
         expect(screen.getTextContent()).not.toContain('<happier_reaction');
+        expect(screen.getTextContent()).toContain(formatTranscriptMessageTimestamp(targetCreatedAt));
+        const { TextLinkButton } = await import('@/components/ui/buttons/TextLinkButton');
+        const { pressTestInstanceAsync } = await import('@/dev/testkit/render/renderScreen');
+        const quoteLink = screen.findAllByType(TextLinkButton).find(button => button.props.testID === 'transcript-reaction-open-target');
+        expect(quoteLink?.props.label).toBe('Ship the change?');
+        await pressTestInstanceAsync(quoteLink);
+        expect(navigate).toHaveBeenCalledWith('/session/session-a?serverId=home-a&jumpSeq=42');
     });
 
     it('renders a single trusted human byline before the bubble while preserving recovered-history status', async () => {

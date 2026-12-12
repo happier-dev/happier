@@ -45,6 +45,7 @@ export function readTranscriptObservationMetadata(message: TranscriptObservation
             ? { transcriptObservationProvenance: message.transcriptObservationProvenance }
             : {}),
         ...(message.deliveryResolution !== undefined ? { deliveryResolution: message.deliveryResolution } : {}),
+        ...(message.reactionWithdrawn === true ? { reactionWithdrawn: true as const } : {}),
         ...(message.followDeliveryProjection !== undefined ? { followDeliveryProjection: message.followDeliveryProjection } : {}),
         ...(message.messageActionReference !== undefined ? { messageActionReference: message.messageActionReference } : {}),
     };
@@ -61,6 +62,7 @@ export function areTranscriptObservationMetadataEqual(
             right.transcriptObservationProvenance,
         )
         && areTranscriptSemanticValuesEqual(left.deliveryResolution, right.deliveryResolution)
+        && left.reactionWithdrawn === right.reactionWithdrawn
         && areTranscriptSemanticValuesEqual(left.followDeliveryProjection, right.followDeliveryProjection)
         && areMessageActionReferencesEqual(left.messageActionReference, right.messageActionReference);
 }

@@ -121,6 +121,7 @@ function projectReducerMessage(
         || reducerMsg.sourceUpdatedAt !== undefined
         || reducerMsg.transcriptObservationProvenance !== undefined
         || reducerMsg.deliveryResolution !== undefined
+        || reducerMsg.reactionWithdrawn === true
         || reducerMsg.followDeliveryProjection !== undefined
         || reducerMsg.messageActionReference !== undefined;
     const observationMetadata: TranscriptObservationMetadata | null = hasObservationMetadata ? {
@@ -132,6 +133,7 @@ function projectReducerMessage(
         ...(reducerMsg.deliveryResolution !== undefined
             ? { deliveryResolution: reducerMsg.deliveryResolution }
             : {}),
+        ...(reducerMsg.reactionWithdrawn === true ? { reactionWithdrawn: true as const } : {}),
         ...(reducerMsg.followDeliveryProjection !== undefined
             ? { followDeliveryProjection: reducerMsg.followDeliveryProjection }
             : {}),

@@ -22,7 +22,7 @@ import { SkillMentionV1Schema } from '../../runtime/input/skillMentionV1.js';
 import { ExecutionRunInputTurnV1Schema } from '../../execution/runs/responseSchemas.js';
 import { SessionFollowRuleSourceEvidenceV1Schema } from '../follow/sessionFollowRuleOccurrenceV1.js';
 import { SessionForkVisualOriginV1Schema } from '../board/forkVisualCopies.js';
-import { SESSION_REACTION_WAKE_META_KEY_V1, SESSION_REACTION_WAKE_TARGET_META_KEY_V1, SessionReactionWakeMetaV1Schema, SessionReactionWakeTargetV1Schema } from './sessionReactionWakeV1.js';
+import { SESSION_REACTION_WAKE_META_KEY_V1, SessionReactionWakeMetaV1Schema } from './sessionReactionWakeV1.js';
 import { SessionRuntimeIssueSourceV1Schema, SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
 import { SESSION_MESSAGE_MODEL_SELECTION_V1_META_KEY } from '../../providers/selection/v1.js';
 import {
@@ -161,7 +161,6 @@ export function createSessionMessageMetaSchema(zod: typeof z) {
       disallowedTools: zod.optional(zod.nullable(zod.array(zod.string()))),
       displayText: zod.optional(zod.string()),
       [SESSION_REACTION_WAKE_META_KEY_V1]: zod.catch(zod.optional(SessionReactionWakeMetaV1Schema), undefined),
-      [SESSION_REACTION_WAKE_TARGET_META_KEY_V1]: zod.catch(zod.optional(SessionReactionWakeTargetV1Schema), undefined),
       forkVisualOriginV1: z.catch(z.optional(SessionForkVisualOriginV1Schema), undefined),
       [SESSION_MESSAGE_PROVENANCE_META_KEY]: z.optional(SessionMessageProvenanceSchema),
       [SESSION_INPUT_REQUEST_META_KEY]: z.optional(SessionInputRequestSchema),

@@ -2,6 +2,9 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import { readOwnSessionContentRootTargetInTx } from '@/app/session/create/readOwnSessionContentRootTargetInTx';
 import { hasProtectedSessionOwnerEnvelopeInTx } from '@/app/session/encryption/sessionDataKeyEnvelopePersistence';
 import { decodeStoredSessionMessage } from "@/storage/sessionMessageContent";
+import { buildMessageUpdatedUpdate, eventRouter } from '@/app/events/eventRouter';
+import { updateSessionMessageAtCurrentRevisionInTx } from '@/app/session/sessionMessageRevisionWrite';
+import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
 import { isTransactionStorageError } from '@/storage/transactionErrors';
 import { PENDING_TRANSACTION_RETRY_AFTER_MS } from './pendingTransactionRetry';
 import { admitPendingResetWitness, pendingResetStartActionWhere, queuedPrimaryPendingWhere } from './pendingResetCustody';
@@ -40,7 +43,7 @@ import type { PendingResetStartsReadInputV1, PendingResetStartsReadResultV1 } fr
 import type { CallerInputConstraintsV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import type { PendingMessageWithdrawOutcomeV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import type { PendingMessageRow, PendingMessageRowRaw } from "@/app/session/pending/mapPendingMessageRow";
-import { projectSessionMessageAccountActors } from "@/app/session/messages/projectSessionMessageAccountActors";
+import { projectSessionMessageAccountActors, resolveSessionMessageAccountActor } from "@/app/session/messages/projectSessionMessageAccountActors";
 import { db, getActivePrismaRuntime } from "@/storage/db";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { storageSql } from "@/storage/storageSql";
@@ -3738,6 +3741,9 @@ export async function withdrawSessionReactionWakeInTx(tx: Tx, input: Readonly<{
 }>): Promise<PendingMessageWithdrawOutcomeV1> {
     const result = await deletePendingMessageInTx(tx, { ...input, targetExecutionRunId: null, withdraw: true });
     if (!result.ok || !result.outcome) throw new Error("Reaction wake withdrawal did not settle");
+    if (result.outcome === 'already_delivered') {
+        await markWithdrawnReactionWakeInTx(tx, input);
+    }
     if (result.outcome === "removed" && result.recipientCursors.length) {
         afterTx(tx, () => {
             scheduleTrackedSessionBadgeRefresh({ sessionId: input.sessionId, badgeAttentionChanged: result.badgeAttentionChanged });
@@ -3753,6 +3759,50 @@ export async function withdrawSessionReactionWakeInTx(tx: Tx, input: Readonly<{
         });
     }
     return result.outcome;
+}
+
+async function markWithdrawnReactionWakeInTx(tx: Tx, input: Readonly<{
+    sessionId: string;
+    localId: string;
+}>): Promise<void> {
+    const row = await tx.sessionMessage.findUnique({
+        where: { sessionId_localId: { sessionId: input.sessionId, localId: input.localId } },
+        select: { id: true, rowRevision: true, updatedAt: true, deliveryResolution: true, usageTimingV1: true },
+    });
+    if (!row || row.deliveryResolution?.reactionWithdrawn === true) return;
+    const deliveryResolution = readStoredSessionMessageDeliveryResolutionV1(row.deliveryResolution);
+    const updated = await updateSessionMessageAtCurrentRevisionInTx({
+        tx, id: row.id, rowRevision: row.rowRevision,
+        data: {
+            deliveryResolution: { ...deliveryResolution, reactionWithdrawn: true },
+            // Removing the badge from a reaction changes neither the accepted input nor its timing evidence.
+            usageTimingV1: row.usageTimingV1 ?? getActivePrismaRuntime().DbNull,
+            updatedAt: new Date(Math.max(Date.now(), row.updatedAt.getTime() + 1)),
+            rowRevision: { increment: 1n },
+        },
+    });
+    const recipientCursors = await markSessionProjectionRecipientsChanged({
+        tx, sessionId: input.sessionId,
+        hint: { updatedMessageSeq: updated.seq, updatedMessageId: updated.id, updatedMessageUpdatedAt: updated.updatedAt.getTime() },
+        followSourceChanged: false, usageAccountingChanged: false, memoryInputsChanged: false,
+    });
+    afterTx(tx, async () => {
+        try {
+            const message = {
+                ...updated, messageRole: parseSessionMessageRole(updated.messageRole), deliveryResolution,
+                reactionWithdrawn: true as const, accountActor: await resolveSessionMessageAccountActor(updated),
+            };
+            for (const { accountId, cursor } of resolveSessionAccountChangePublications(recipientCursors)) {
+                eventRouter.emitUpdate({
+                    userId: accountId,
+                    payload: buildMessageUpdatedUpdate(message, input.sessionId, cursor, randomKeyNaked(12)),
+                    recipientFilter: { type: 'all-interested-in-session', sessionId: input.sessionId },
+                });
+            }
+        } catch (error) {
+            warn({ module: 'session-pending-service', sessionId: input.sessionId, err: error }, 'failed to publish reaction wake history update');
+        }
+    });
 }
 
 async function deletePendingMessageInTx(tx: Tx, { sessionId, localId, targetExecutionRunId, withdraw }: Readonly<{

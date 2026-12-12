@@ -5409,6 +5409,7 @@ function deferActionPort<T>(create: () => T): () => T {
       const { reactToSessionMessageOnHome } = await import('@/sync/api/session/sessionMessageReactions');
       const outcome = await reactToSessionMessageOnHome({
         sessionId: input.sessionId, messageId: input.messageId, change: input.change, quote: input.quote,
+        targetPosition: input.targetPosition,
         home: accountContext.accountLifetime.scope, signal,
       });
       return outcome.kind === 'failed' ? { ok: false, errorCode: outcome.errorCode, error: outcome.errorCode } : outcome;

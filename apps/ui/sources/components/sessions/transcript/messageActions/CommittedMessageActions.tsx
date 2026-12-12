@@ -227,11 +227,15 @@ export function CommittedMessageActions(props: Props) {
     // A Discussion started on this answer (lab T3-D) stays under the answer, ahead of its hover actions.
     const markers = <DiscussionSourceMarkers source={committedMessage} navigate={source.navigate} />;
     // Reactions are server facts keyed by the server row id; the row id is reducer-local.
+    const targetPosition = React.useMemo(() => ({
+        createdAt: props.message.createdAt, seq: props.message.seq,
+    }), [props.message.createdAt, props.message.seq]);
     const reactionsStrip = source.kind === 'app' && routeRef?.kind === 'server' ? <SessionMessageReactionsStrip
         key={reactionViewer ? serverAccountScopeKeySuffix(reactionViewer) : 'unbound'}
         sessionId={props.sessionId}
         viewerScope={reactionViewer}
         messageId={routeRef.value}
+        targetPosition={targetPosition}
         quote={props.copyText}
         readOnly={reactableMessageId === null}
         quickReactOpen={reactableMessageId !== null && quickReactOpen}

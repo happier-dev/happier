@@ -44,6 +44,7 @@ type UpdateMessagePayloadInput = Readonly<{
     localId: string | null;
     sidechainId?: string | null;
     deliveryResolution?: SessionMessageDeliveryResolutionV1 | null;
+    reactionWithdrawn?: true;
     acceptedTurnKind?: string | null;
     acceptedTurnId?: string | null;
     turnStartWitnessId?: string | null;
@@ -78,6 +79,7 @@ function serializeUpdateMessage(message: UpdateMessagePayloadInput, options?: Up
     if (typeof message.messageRole === "string") serialized.messageRole = message.messageRole;
     if (typeof message.sidechainId === "string" && message.sidechainId) serialized.sidechainId = message.sidechainId;
     if (message.deliveryResolution) serialized.deliveryResolution = message.deliveryResolution;
+    if (message.reactionWithdrawn === true) serialized.reactionWithdrawn = true;
     if (message.localId !== null) {
         const followDelivery = projectSessionFollowWakeBatchDelivery(message);
         if (followDelivery.followDeliveryProjection !== undefined) {

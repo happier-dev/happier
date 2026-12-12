@@ -6,6 +6,7 @@ import { resolveSessionDriveMachineRuntimeDemandV1, resolveSessionIdFromInput } 
 import { readRecord } from '../../../inputs/inputRecords.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { SessionIdSchema } from '../../../sessions/idsV1.js';
+import { SessionReactionTargetPositionV1Schema } from '../../../sessions/messages/sessionReactionWakeV1.js';
 import { RawIngressStructuredInputV1Schema } from '../../../runtime/input/structuredInputV1.js';
 import { SessionTargetV1Schema } from '../../sessionTargetV1.js';
 import { z } from '../../../zodRuntimePolicy.js';
@@ -199,6 +200,7 @@ const sessionMessageReactionInputSchema = lazyZodSchema(() => z.strictObject({
   sessionId: asProtocolZod(SessionIdSchema),
   messageId: z.string().check(z.minLength(1)),
   change: MessageReactionChangeV1Schema,
+  targetPosition: z.optional(SessionReactionTargetPositionV1Schema),
   quote: z.optional(z.string()),
 }));
 

@@ -2,7 +2,7 @@ import type { TranscriptAccountActor, UserTextMessage } from '@happier-dev/sessi
 import { normalizeVoiceAgentTurnTranscriptText } from '@happier-dev/agents';
 import { readConversationTurnOriginV1FromMessageMeta } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
 import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
+import { readSessionReactionWakeMetaV1, type SessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { readSessionHostOnboardingPresentationV1 } from '@happier-dev/protocol/sessions/creation/hostOnboardingPresentationV1';
 import { scanInlineReferenceTokensV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { projectInlineReferenceLabelsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
@@ -36,7 +36,14 @@ export function readSessionReactionWakeDisplayText(
     viewerScope: ServerAccountScope | null = null,
 ): string | null {
     const reaction = readSessionReactionWakeMetaV1(meta);
-    if (!reaction) return null;
+    return reaction ? formatSessionReactionWakeDisplayText(reaction, accountActor, viewerScope) : null;
+}
+
+export function formatSessionReactionWakeDisplayText(
+    reaction: SessionReactionWakeMetaV1,
+    accountActor?: TranscriptAccountActor | null,
+    viewerScope: ServerAccountScope | null = null,
+): string {
     const actor = accountActor ? resolveAccountActorPresentation(accountActor, viewerScope) : null;
     const items = {
         emoji: reaction.emoji,

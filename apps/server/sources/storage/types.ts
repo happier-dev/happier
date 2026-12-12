@@ -18,7 +18,9 @@ declare global {
         // Pending queue content types (same encrypted wrapper).
         type SessionPendingMessageContent = SessionMessageContent;
 
-        type SessionMessageDeliveryResolutionV1 = import("@happier-dev/protocol").SessionMessageDeliveryResolutionV1;
+        type SessionMessageDeliveryResolutionV1 =
+            | (import("@happier-dev/protocol").SessionMessageDeliveryResolutionV1 & { reactionWithdrawn?: true })
+            | { reactionWithdrawn: true };
         type SessionTranscriptSurfaceItemReferenceV1 = import("@happier-dev/protocol/sessions/messages/transcriptObservationV1").SessionTranscriptSurfaceItemReferenceInputV1;
 
         // Usage report data structure
