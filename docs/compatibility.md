@@ -376,6 +376,13 @@ period. Retention grace ends the included Voice minutes and leaves prepaid Pack
 credit spendable. An overdue payment blocks new leases and preserves the Pack
 ledger. The balance and both mint routes use the same quota calculation.
 
+When metered credit determines the cutoff, Home returns and signs
+`voice_balance_depleted` as the lease deadline cause. Matching Home, bridge and
+client builds accept that cause on the mint response, signed lease and live socket
+close. Readers still accept older leases that omit the cause or carry
+`voice_lease_expired`. The quota owner distinguishes spent Pack credit from an
+Account that has never had any minutes using the existing Pack ledger.
+
 Deploy matching Home and bridge builds after applying the three-dialect additive
 lease attestation migration. The bridge sends claim, heartbeat and close reports
 to Home. Home uses the current socket ID to admit one connection at a time and

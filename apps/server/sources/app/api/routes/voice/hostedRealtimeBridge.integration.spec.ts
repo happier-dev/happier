@@ -21,7 +21,6 @@ import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationH
 import { registerVoiceBridgeLeaseRoutes } from "./registerVoiceBridgeLeaseRoutes";
 import { registerVoiceMintRoute } from "./registerVoiceMintRoute";
 import { voiceRoutes } from "./voiceRoutes";
-import { startVoiceBridgeInternalApi } from "../../voiceBridgeInternalApi";
 
 const paidVoicePlan = {
     id: "plus", name: "Plus",
@@ -131,10 +130,64 @@ it("keeps session and daily caps separate from depletion through mint, completio
 
         vi.setSystemTime(new Date("2026-12-12T12:00:00Z"));
         harness.resetEnv({ VOICE_MAX_SESSION_SECONDS: "120", VOICE_MAX_MINUTES_PER_DAY: "0" });
-        await finishAtDeadline(60, "voice_lease_expired");
+        await finishAtDeadline(60, "voice_balance_depleted");
         expect((await mint()).json()).toEqual({ allowed: false, reason: "voice_balance_depleted" });
         expect(await balance()).toMatchObject({ status: "depleted", remainingSeconds: 0, canPurchaseTopUp: true,
             packOffers: [{ minutes: 75, amountMinor: 600, currency: "USD" }] });
+    } finally {
+        vi.useRealTimers();
+        await internalApp.close();
+        await app.close();
+        await harness.close();
+    }
+});
+
+it("keeps a spent Voice Pack distinct from an Account that never had minutes", async () => {
+    const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-pack-depletion-", env: {
+        HAPPIER_PLANS__CONFIG: "cloud",
+        HAPPIER_FEATURE_VOICE__ENABLED: "true",
+        VOICE_BRIDGE_WS_URL: "ws://localhost/v1/realtime",
+        VOICE_BRIDGE_SIGNING_SECRET: "test-signing",
+        VOICE_BRIDGE_INTERNAL_SECRET: "test-internal",
+        VOICE_GLOBAL_PROVIDER_USD_PER_DAY_MAX: "10",
+        VOICE_PROVIDER_USD_PER_MINUTE: "0.1",
+    } });
+    const app = createAuthenticatedTestApp();
+    app.register(fastifyRateLimit, { global: false });
+    voiceRoutes(app, () => true);
+    const internalApp = createAuthenticatedTestApp();
+    registerVoiceBridgeLeaseRoutes(internalApp);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-12T12:00:00Z"));
+    try {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const headers = { "x-test-user-id": account.id };
+        const mint = () => app.inject({ method: "POST", url: "/v1/voice/token", headers, payload: {} });
+        const buyPack = () => inTx(tx => reconcileVoicePackOrdersInTx(tx, account.id, [
+            { id: randomUUID(), grantSeconds: 12, refund: null },
+        ]));
+        expect((await mint()).json()).toEqual({ allowed: false, reason: "voice_no_allowance" });
+        await buyPack();
+        const admission = await mint();
+        expect(admission.statusCode, admission.body).toBe(200);
+        const { leaseId, expiresAtMs } = admission.json();
+        const sessionId = randomUUID();
+        const callback = (action: string, payload: object) => internalApp.inject({
+            method: "POST", url: `/internal/voice/leases/${leaseId}/${action}`,
+            headers: { authorization: "Bearer test-internal" }, payload: { sessionId, ...payload },
+        });
+        const startedAtMs = Date.now();
+        expect((await callback("claim", {})).statusCode).toBe(200);
+        vi.setSystemTime(expiresAtMs);
+        expect((await callback("close", { startedAtMs, endedAtMs: expiresAtMs, durationSeconds: 12 })).statusCode).toBe(200);
+        const complete = await app.inject({ method: "POST", url: "/v1/voice/session/complete", headers,
+            payload: { leaseId, providerConversationId: sessionId } });
+        expect(complete.json()).toEqual({ ok: true, durationSeconds: 12 });
+        const exhausted = await mint();
+        expect(exhausted.statusCode).toBe(403);
+        expect(exhausted.json()).toEqual({ allowed: false, reason: "voice_balance_depleted" });
+        await buyPack();
+        expect((await mint()).json()).toMatchObject({ allowed: true, reservedSeconds: 12, deadlineCause: "voice_balance_depleted" });
     } finally {
         vi.useRealTimers();
         await internalApp.close();
@@ -374,11 +427,11 @@ it.each([
 ] as const)("preserves Voice Pack credit through $billingState", async ({ billingState, monthlySeconds }) => {
     const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-pack-grace-", env: {
         HAPPIER_FEATURE_VOICE__ENABLED: "true",
+        HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 90, plans: [paidVoicePlan], teams: null, supporter: null }),
         // The PostgreSQL contract shares today's provider usage with earlier fixtures.
         // Budget contention is exercised by the dedicated cross-account admission test.
         VOICE_GLOBAL_PROVIDER_USD_PER_DAY_MAX: "10",
         VOICE_PROVIDER_USD_PER_MINUTE: "0.10",
-        HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 90, plans: [paidVoicePlan], teams: null, supporter: null }),
         HAPPIER_VOICE_PACKS__CONFIG: undefined,
         VOICE_MAX_SESSION_SECONDS: "360",
         VOICE_MAX_CONCURRENT_SESSIONS: "1",
@@ -590,11 +643,11 @@ it("claims the lease once across replicas and settles its durable heartbeat afte
     };
     const app = createAuthenticatedTestApp();
     app.register(fastifyRateLimit, { global: false });
-    voiceRoutes(app, () => internalApp?.server.listening === true);
+    voiceRoutes(app, () => internalApp.server.listening);
     const apiUrl = await app.listen({ host: "127.0.0.1", port: 0 });
-    const internalApp = await startVoiceBridgeInternalApi({ VOICE_BRIDGE_INTERNAL_PORT: "0" });
-    if (!internalApp) throw new Error("Internal listener did not start");
-    const internalUrl = internalApp.listeningOrigin;
+    const internalApp = createAuthenticatedTestApp();
+    registerVoiceBridgeLeaseRoutes(internalApp);
+    const internalUrl = await internalApp.listen({ host: "127.0.0.1", port: 0 });
     const bridge = makeBridge(internalUrl, true);
     const replica = makeBridge(internalUrl, false);
     try {

@@ -86,7 +86,7 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
     }
     const monthlySessionLimitReached = freeSessionsPerMonth > 0 && freeSessions >= freeSessionsPerMonth;
     const monthlyRemainingSeconds = monthlySessionLimitReached ? 0 : Math.max(0, monthlyIncludedSeconds - monthlyUsedSeconds);
-    const { balance: packRemainingSeconds, nextExpiry } = await readVoicePackBalanceInTx(tx, accountId, now,
+    const { balance: packRemainingSeconds, nextExpiry, hasPackCreditHistory } = await readVoicePackBalanceInTx(tx, accountId, now,
         unsettled.map(lease => ({ seconds: lease.packSeconds, admittedAt: lease.createdAt })));
     const hasExtraAllowance = packRemainingSeconds > 0 || (monthlyGrantSeconds > 0 && monthlyRemainingSeconds > 0);
     const maxConcurrentSessions = Math.max(
@@ -112,7 +112,7 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
         canPurchaseTopUp: Boolean(packOffers?.length),
         ...(packOffers?.length ? { packOffers } : {}),
         status: selfHostedDefault ? (admissionSeconds > 0 ? "ready" : "depleted")
-            : monthlyIncludedSeconds === 0 && packRemainingSeconds === 0 ? "no_minutes_on_plan"
+            : monthlyIncludedSeconds === 0 && !hasPackCreditHistory ? "no_minutes_on_plan"
             : remainingSeconds === 0 ? "depleted"
             : remainingSeconds < maxSessionSeconds && remainingSeconds < monthlyIncludedSeconds ? "low" : "ready",
     };

@@ -204,6 +204,7 @@ export function registerVoiceMintRoute(
                     reservedSeconds === dailyRemainingSeconds ? "voice_daily_cap_reached"
                     : reservedSeconds === globalRemainingSeconds ? "voice_global_cap_reached"
                     : reservedSeconds === maxSessionSeconds ? "voice_session_cap_reached"
+                    : quota.balance.sessionLimitSeconds === undefined && reservedSeconds === creditDurationSeconds ? "voice_balance_depleted"
                     : "voice_lease_expired";
 
                 const bindingNonce = createVoiceProviderBindingNonce();

@@ -529,7 +529,7 @@ it.each(['speech onset', 'response.cancel'])('aborts both upstream transports on
   }));
 });
 
-it.each([undefined, 'voice_session_cap_reached', 'voice_daily_cap_reached'] as const)(
+it.each([undefined, 'voice_session_cap_reached', 'voice_daily_cap_reached', 'voice_balance_depleted'] as const)(
   'closes the live socket with its signed deadline cause (%s), and attests the elapsed duration', async deadlineCause => {
   const f = await fixture(1350, false, {}, false, undefined, undefined, false, { deadlineCause });
   const denied = f.connect('invalid');

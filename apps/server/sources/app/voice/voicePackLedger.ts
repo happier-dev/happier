@@ -21,13 +21,14 @@ export async function readVoicePackBalanceInTx(tx: Tx, accountId: string, now: D
     reservations: readonly Readonly<{ seconds: number; admittedAt: Date }>[] = []) {
     const entries = await tx.voicePackCreditEntry.findMany({ where: { accountId },
         select: { key: true, seconds: true, createdAt: true, polarOrderId: true } });
-    return prepaidLotBalance([
+    const balance = prepaidLotBalance([
         ...entries.map(entry => ({ amount: entry.seconds, createdAt: entry.createdAt,
             orderId: entry.polarOrderId,
             refundAdjustment: entry.polarOrderId !== null && entry.key !== `polar:voice-pack:${entry.polarOrderId}` })),
         ...reservations.map(reservation => ({ amount: -reservation.seconds, createdAt: reservation.admittedAt,
             orderId: null })),
     ], now);
+    return { ...balance, hasPackCreditHistory: entries.some(entry => entry.seconds > 0) };
 }
 
 export async function recordVoicePackDebitInTx(tx: Tx, accountId: string, leaseId: string, seconds: number,
