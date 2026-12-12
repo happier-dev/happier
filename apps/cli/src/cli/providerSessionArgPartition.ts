@@ -9,7 +9,7 @@
  */
 import chalk from 'chalk';
 
-import type { ArgvOptionValueCount } from '@/cli/commands/shared/argvFlags';
+import { appendArgvPositionals, type ArgvOptionValueCount } from '@/cli/commands/shared/argvFlags';
 import { isPermissionMode, type PermissionMode } from '@/api/types';
 import { parsePermissionModeAlias as parsePermissionModeAliasShared } from '@happier-dev/agents';
 import { SESSION_PERMISSION_INTENT_INPUTS } from '@happier-dev/protocol';
@@ -31,6 +31,7 @@ export interface ProviderSessionArgPartitionResult {
   readonly startingMode?: 'local' | 'remote' | string;
   readonly directory?: string;
   readonly providerArgs: string[];
+  readonly providerPositionalIndices: readonly number[];
   readonly helpRequested: boolean;
   readonly versionRequested: boolean;
   readonly versionFlag?: string;
@@ -40,6 +41,9 @@ export interface ProviderSessionArgPartitionOptions {
   readonly args: readonly string[];
   readonly providerSubcommand?: string | null;
   readonly providerOptionValueCount?: ArgvOptionValueCount;
+  /** Already claimed by root dispatch. Keep them in place until provider option roles are known. */
+  readonly omittedArgIndices?: ReadonlySet<number>;
+  readonly separateProviderPositionals?: boolean;
   readonly directoryFlags?: readonly string[];
   readonly forwardModelFlag?: boolean;
   readonly forwardResumeFlag?: boolean;
@@ -96,10 +100,9 @@ function readOptionalValue(args: readonly string[], index: number): string | und
 }
 
 export function partitionProviderSessionArgs(options: ProviderSessionArgPartitionOptions): ProviderSessionArgPartitionResult {
-  const args = [...options.args];
-  if (options.providerSubcommand && args[0] === options.providerSubcommand) {
-    args.shift();
-  }
+  const { args, omittedArgIndices } = options;
+  const firstIndex = args.findIndex((_, index) => !omittedArgIndices?.has(index));
+  const commandIndex = args[firstIndex] === options.providerSubcommand ? firstIndex : -1;
 
   let startedBy: 'daemon' | 'terminal' | undefined;
   let refreshSettings = false;
@@ -120,10 +123,12 @@ export function partitionProviderSessionArgs(options: ProviderSessionArgPartitio
   let versionRequested = false;
   let versionFlag: string | undefined;
   const providerArgs: string[] = [];
+  const providerPositionalIndices: number[] = [];
   const directoryFlags = new Set(options.directoryFlags ?? []);
   const versionFlags = new Set(options.versionFlags ?? ['-v', '--version']);
 
   for (let i = 0; i < args.length; i += 1) {
+    if (i === commandIndex || omittedArgIndices?.has(i)) continue;
     const arg = args[i];
 
     if (arg === '--') {
@@ -313,6 +318,12 @@ export function partitionProviderSessionArgs(options: ProviderSessionArgPartitio
       continue;
     }
 
+    if (!arg.startsWith('-')) {
+      providerPositionalIndices.push(i);
+      if (!options.separateProviderPositionals) providerArgs.push(arg);
+      continue;
+    }
+
     providerArgs.push(arg);
     const valueCount = options.providerOptionValueCount?.(args, i) ?? 0;
     providerArgs.push(...args.slice(i + 1, i + 1 + valueCount));
@@ -342,6 +353,9 @@ export function partitionProviderSessionArgs(options: ProviderSessionArgPartitio
     helpRequested,
     versionRequested,
     ...(versionFlag ? { versionFlag } : {}),
-    providerArgs,
+    providerArgs: options.separateProviderPositionals
+      ? appendArgvPositionals(providerArgs, providerPositionalIndices.map((index) => args[index]))
+      : providerArgs,
+    providerPositionalIndices,
   };
 }

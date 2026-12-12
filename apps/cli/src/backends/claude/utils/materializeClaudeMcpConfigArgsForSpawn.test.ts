@@ -27,6 +27,23 @@ describe('materializeClaudeMcpConfigArgsForSpawn', () => {
             await rm(dirname(configPath), { recursive: true, force: true });
         }
     });
+    it('materializes every native MCP operand and preserves a flag-shaped system prompt', async () => {
+        const first = '{"mcpServers":{"one":{"command":"fixture-one"}}}';
+        const second = '{"mcpServers":{"two":{"command":"fixture-two"}}}';
+        const systemPrompt = '--mcp-config={"mcpServers":{}}';
+        const materialized = await materializeClaudeMcpConfigArgsForSpawn([
+            '--system-prompt', systemPrompt, '--mcp-config', first, second,
+        ]);
+        try {
+            expect(materialized.args.slice(0, 3)).toEqual(['--system-prompt', systemPrompt, '--mcp-config']);
+            const [firstPath, secondPath] = materialized.args.slice(3);
+            await expect(readFile(firstPath, 'utf8')).resolves.toBe(first);
+            await expect(readFile(secondPath, 'utf8')).resolves.toBe(second);
+        } finally {
+            await materialized.cleanup();
+        }
+    });
+
     it('replaces inline MCP JSON with private files, preserves path inputs, and cleans up idempotently', async () => {
         const first = JSON.stringify({
             mcpServers: { first: { command: 'mcp-one', env: { TOKEN: 'synthetic-first' } } },

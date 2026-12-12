@@ -1,5 +1,6 @@
 import { chmodSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { argvOptionIndices } from '@/cli/commands/shared/argvFlags';
 import { createUnreadTerminalArtifactsCleanup, writeTerminalLaunchSpec, type TerminalSpawn } from '@/terminal/runtime/terminalLaunchSpec';
 
 import type { CommandInvocation } from '@happier-dev/cli-common/process';
@@ -183,7 +184,9 @@ function appendClaudeArgsWithoutManagedPromptAndSpawnMode(
 }
 
 function assertNoUserSettingsArg(claudeArgs: readonly string[] | undefined): void {
-  for (const arg of claudeArgs ?? []) {
+  const args = claudeArgs ?? [];
+  for (const index of argvOptionIndices(args, countClaudeCliOptionValues)) {
+    const arg = args[index];
     if (arg === '--settings' || arg.startsWith('--settings=')) {
       throw new ClaudeUnifiedTerminalManagedSettingsOptionError([
         { code: 'managed_settings_option', option: '--settings' },

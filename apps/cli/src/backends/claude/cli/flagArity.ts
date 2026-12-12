@@ -72,10 +72,10 @@ export function isClaudeCliVariadicOption(arg: string): boolean {
 export function countClaudeCliOptionValues(argv: readonly string[], optionIndex: number): number {
     const option = argv[optionIndex];
     const next = argv[optionIndex + 1];
-    if (next === undefined || next === '--') return 0;
+    if (next === undefined || next === '--' || option.includes('=')) return 0;
 
     if (isClaudeCliVariadicOption(option)) {
-        let count = option.includes('=') ? 0 : 1;
+        let count = 1;
         while (optionIndex + count + 1 < argv.length) {
             const value = argv[optionIndex + count + 1];
             // Claude treats a lone dash as an operand, even inside a variadic option.
@@ -88,4 +88,29 @@ export function countClaudeCliOptionValues(argv: readonly string[], optionIndex:
     if (option === '--permission-mode' && next.startsWith('-')) return 0;
     if (claudeCliFlagHasRequiredValue(option)) return 1;
     return (claudeCliFlagHasOptionalValue(option) || isClaudePrintFlag(option)) && !next.startsWith('-') ? 1 : 0;
+}
+
+/** Historical terminal invocations reserve only one value per separated MCP config option. */
+export function countClaudeTerminalOptionValues(argv: readonly string[], optionIndex: number): number {
+    return argv[optionIndex] === '--mcp-config'
+        ? Math.min(1, countClaudeCliOptionValues(argv, optionIndex))
+        : countClaudeCliOptionValues(argv, optionIndex);
+}
+
+/** Includes Happier's Claude wrapper options while parsing the original session invocation. */
+export function countClaudeSessionOptionValues(
+    argv: readonly string[],
+    optionIndex: number,
+): number {
+    if (argv[optionIndex] === '--js-runtime' || argv[optionIndex] === '--prompt') {
+        const value = argv[optionIndex + 1];
+        return value && !value.startsWith('-') ? 1 : 0;
+    }
+    return countClaudeCliOptionValues(argv, optionIndex);
+}
+
+export function countClaudeTerminalSessionOptionValues(argv: readonly string[], optionIndex: number): number {
+    return argv[optionIndex] === '--mcp-config'
+        ? countClaudeTerminalOptionValues(argv, optionIndex)
+        : countClaudeSessionOptionValues(argv, optionIndex);
 }

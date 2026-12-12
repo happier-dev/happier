@@ -14,7 +14,7 @@ import { applyEphemeralServerSelectionFromPrefixArgs } from '@/server/serverSele
 import packageJson from '../../package.json';
 import { fail } from '@happier-dev/cli-common/output';
 import { argvOptionIndices, readRootPromptFlag } from '@/cli/commands/shared/argvFlags';
-import { extractTmuxLaunchFlag } from '@/terminal/tmux/headlessTmuxArgs';
+import { argvForHeadlessTmuxChild, extractTmuxLaunchFlag } from '@/terminal/tmux/headlessTmuxArgs';
 
 function applySessionInvocationEnvironment(command: string | undefined, args: string[]): void {
   const entry = Object.values(AGENTS).find((candidate) => candidate?.cliSubcommand === command);
@@ -59,22 +59,27 @@ export async function dispatchCli(params: Readonly<{
   const defaultEntry = requireCatalogEntry(DEFAULT_CATALOG_AGENT_ID);
   const firstCommand = args.find((arg) => arg !== '--tmux');
   const firstAgent = Object.values(AGENTS).find((candidate) => candidate?.cliSubcommand === firstCommand);
-  const optionValueCount = (firstAgent ?? (!Object.hasOwn(commandRegistry, firstCommand ?? '') ? defaultEntry : null))
-    ?.rootPrompt?.optionValueCount;
-  const tmux = extractTmuxLaunchFlag(args, optionValueCount);
+  const rootPolicy = (firstAgent ?? (!Object.hasOwn(commandRegistry, firstCommand ?? '') ? defaultEntry : null))
+    ?.rootPrompt;
+  const tmux = extractTmuxLaunchFlag(args, rootPolicy?.optionValueCount);
   const subcommand = Object.hasOwn(commandRegistry, tmux.args[0] ?? '') ? tmux.args[0] : undefined;
-  const rootPrompt = subcommand ? null : readRootPromptFlag(tmux.args, optionValueCount);
+  const rootPrompt = subcommand ? null : readRootPromptFlag(args, rootPolicy?.optionValueCount);
   if (rootPrompt && !rootPrompt.ok) {
     console.error(fail(rootPrompt.error));
     process.exit(1);
     return;
   }
   const initialPrompt = rootPrompt?.text;
-  args = rootPrompt?.args ?? tmux.args;
+  const optionValueCount = initialPrompt === undefined
+    ? rootPolicy?.terminalOptionValueCount ?? rootPolicy?.optionValueCount
+    : rootPolicy?.optionValueCount;
+  const inputArgs = args;
+  const omittedArgIndices = new Set([...tmux.removedIndices, ...(rootPrompt?.removedIndices ?? [])]);
+  args = inputArgs.filter((_, index) => !omittedArgIndices.has(index));
 
   if (tmux.requested) {
-    const infoRequest = [...argvOptionIndices(args, optionValueCount)].some((index) =>
-      ['-h', '--help', '-v', '--version'].includes(args[index]),
+    const infoRequest = [...argvOptionIndices(inputArgs, optionValueCount)].some((index) =>
+      !omittedArgIndices.has(index) && ['-h', '--help', '-v', '--version'].includes(inputArgs[index]),
     );
     if (!infoRequest) {
       if (subcommand && !isTmuxAllowedCommand(subcommand)) {
@@ -87,7 +92,17 @@ export async function dispatchCli(params: Readonly<{
         // Resolve implicit profiles in the child, where the full session starts.
         if (subcommand) applySessionInvocationEnvironment(subcommand, args);
         const { startHappyHeadlessInTmux } = await import('@/terminal/tmux/startHappyHeadlessInTmux');
-        await startHappyHeadlessInTmux(tmux.args, firstAgent ?? defaultEntry);
+        let childArgs = tmux.args;
+        if (optionValueCount) {
+          const parsed = partitionProviderSessionArgs({
+            args: inputArgs,
+            providerSubcommand: subcommand,
+            providerOptionValueCount: optionValueCount,
+            omittedArgIndices,
+          });
+          childArgs = argvForHeadlessTmuxChild(inputArgs, tmux, parsed.providerPositionalIndices);
+        }
+        await startHappyHeadlessInTmux(childArgs, firstAgent ?? defaultEntry);
       } catch (error) {
         console.error(fail(error instanceof Error ? error.message : 'Unknown error'));
         if (process.env.DEBUG) {
@@ -109,7 +124,7 @@ export async function dispatchCli(params: Readonly<{
   let command = subcommand;
   let sessionStart: CommandContext['sessionStart'];
   if (!command) {
-    const parsed = partitionProviderSessionArgs({ args, providerOptionValueCount: optionValueCount });
+    const parsed = partitionProviderSessionArgs({ args: inputArgs, providerOptionValueCount: optionValueCount, omittedArgIndices });
     if (parsed.profileQuery && !parsed.helpRequested && !parsed.versionRequested) {
       const prepared = await prepareProfileSessionStart({
         profileQuery: parsed.profileQuery,
@@ -144,11 +159,14 @@ export async function dispatchCli(params: Readonly<{
     ...args,
   ]);
   const commandHandler = command ? commandRegistry[command] : undefined;
+  const commandArgs = initialPrompt !== undefined || (firstAgent && optionValueCount)
+    ? { args: inputArgs, omittedArgIndices }
+    : { args };
   if (commandHandler) {
     const startsSession = command === 'resume' || command === 'acp-catalog'
       || Object.values(AGENTS).some((entry) => entry?.cliSubcommand === command);
     await commandHandler({
-      args,
+      ...commandArgs,
       rawArgv,
       initialPrompt,
       ...(sessionStart ? { sessionStart } : {}),
@@ -164,7 +182,7 @@ export async function dispatchCli(params: Readonly<{
   }
   const defaultHandler = await defaultEntry.getCliCommandHandler();
   await defaultHandler({
-    args,
+    ...commandArgs,
     rawArgv,
     initialPrompt,
     ...(sessionStart ? { sessionStart } : {}),

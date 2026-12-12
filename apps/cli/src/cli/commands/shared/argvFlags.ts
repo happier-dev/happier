@@ -8,6 +8,12 @@ export function appendArgvOptions(argv: readonly string[], addedOptions: readonl
   return [...options, ...addedOptions, ...argv.slice(options.length)];
 }
 
+export function appendArgvPositionals(argv: string[], positionals: readonly string[]): string[] {
+  if (positionals.length === 0) return argv;
+  const options = argvBeforeOptionTerminator(argv);
+  return [...options, '--', ...positionals, ...argv.slice(options.length + 1)];
+}
+
 export type ArgvOptionValueCount = (argv: readonly string[], optionIndex: number) => number;
 
 /** Enumerates options before the terminator, excluding values owned by another option. */
@@ -28,7 +34,7 @@ const ROOT_PROMPT_FLAG = '--prompt';
 const ROOT_PROMPT_FLAG_PREFIX = `${ROOT_PROMPT_FLAG}=`;
 
 export type RootPromptFlagResult =
-  | { readonly ok: true; readonly text: string | undefined; readonly args: string[] }
+  | { readonly ok: true; readonly text: string | undefined; readonly removedIndices: readonly number[] }
   | { readonly ok: false; readonly error: string };
 
 export function readRootPromptFlag(args: string[], optionValueCount?: ArgvOptionValueCount): RootPromptFlagResult {
@@ -39,7 +45,7 @@ export function readRootPromptFlag(args: string[], optionValueCount?: ArgvOption
       flagIndex = index;
     }
   }
-  if (flagIndex < 0) return { ok: true, text: undefined, args };
+  if (flagIndex < 0) return { ok: true, text: undefined, removedIndices: [] };
 
   const inline = args[flagIndex].startsWith(ROOT_PROMPT_FLAG_PREFIX);
   const text = inline ? args[flagIndex].slice(ROOT_PROMPT_FLAG_PREFIX.length) : args[flagIndex + 1];
@@ -53,7 +59,7 @@ export function readRootPromptFlag(args: string[], optionValueCount?: ArgvOption
   return {
     ok: true,
     text,
-    args: [...args.slice(0, flagIndex), ...args.slice(flagIndex + (inline ? 1 : 2))],
+    removedIndices: inline ? [flagIndex] : [flagIndex, flagIndex + 1],
   };
 }
 

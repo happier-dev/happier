@@ -12,6 +12,7 @@ import {
 
 import { dispatchCli } from './dispatch';
 import { buildRootHelpText } from './buildRootHelpText';
+import { extractClaudeTerminalInitialPrompt } from '@/backends/claude/cli/terminalInitialPrompt';
 
 // The tmux host is the only stub on the --tmux path: the launcher itself stays real.
 const tmuxHostCalls = vi.hoisted(() => ({
@@ -85,7 +86,7 @@ describe('dispatchCli --prompt', () => {
   it('delivers a prompt that happens to equal a subcommand or session word', async () => {
     await dispatch(['--prompt', 'claude', 'claude']);
     expect(runClaudeSpy.mock.calls[0]?.[1]?.initialPrompt).toBe('claude');
-    expect(claudeArgs()).toEqual(['claude']);
+    expect(extractClaudeTerminalInitialPrompt(claudeArgs(), 'claude').prompt).toBe('claude claude');
   });
 
   it('keeps the prompt out of the --resume optional value', async () => {
@@ -94,6 +95,23 @@ describe('dispatchCli --prompt', () => {
     expect(claudeArgs()).toEqual(['--resume']);
     // The prompt must not be looked up as a Happier session id.
     expect(fetchSessionSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps prompt words separate from an optional native value', async () => {
+    await dispatch(['--debug', '--prompt', 'Explain', 'the code']);
+    expect(extractClaudeTerminalInitialPrompt(claudeArgs(), runClaudeSpy.mock.calls[0]?.[1]?.initialPrompt)).toEqual({
+      prompt: 'Explain the code',
+      claudeArgs: ['--debug'],
+    });
+  });
+
+  it('keeps the positional prompt separate from a variadic option when consuming the session model', async () => {
+    await dispatch(['--tools', 'Read', '--model', 'sonnet', 'Explain the code']);
+    expect(runClaudeSpy.mock.calls[0]?.[1]?.model).toBe('sonnet');
+    expect(extractClaudeTerminalInitialPrompt(claudeArgs())).toEqual({
+      prompt: 'Explain the code',
+      claudeArgs: ['--tools', 'Read'],
+    });
   });
 
   it('refuses a missing or blank --prompt value', async () => {
@@ -114,6 +132,13 @@ describe('dispatchCli --prompt', () => {
     for (const args of [['--prompt', '--not-a-flag'], ['--prompt=--not-a-flag'], ['--prompt', '-']]) {
       await expect(dispatch(args)).rejects.toThrow('process.exit(1)');
     }
+    expect(runClaudeSpy).not.toHaveBeenCalled();
+    expect(stderr()).toContain('cannot start with');
+  });
+
+  it('validates the original prompt before starting tmux', async () => {
+    await expect(dispatch(['--prompt', '--tmux', 'presence'])).rejects.toThrow('process.exit(1)');
+    expect(tmuxHostCalls.spawnInTmux).not.toHaveBeenCalled();
     expect(runClaudeSpy).not.toHaveBeenCalled();
     expect(stderr()).toContain('cannot start with');
   });

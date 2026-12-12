@@ -477,6 +477,7 @@ export type AgentCatalogEntry = Readonly<{
   /** Root first-prompt support, with the provider's option boundaries for parent dispatch. */
   rootPrompt?: {
     optionValueCount: import('@/cli/commands/shared/argvFlags').ArgvOptionValueCount;
+    terminalOptionValueCount?: import('@/cli/commands/shared/argvFlags').ArgvOptionValueCount;
   };
   /**
    * Optional ACP backend factory for this agent.

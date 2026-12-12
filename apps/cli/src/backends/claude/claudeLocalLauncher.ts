@@ -4,7 +4,6 @@ import { logger } from "@/ui/logger";
 import { delayUnrefAbortable } from '@/utils/time';
 import { claudeLocal, ExitCodeError } from "./claudeLocal";
 import { Session, type SessionFoundInfo } from "./session";
-import type { EnhancedMode } from './loop';
 import { withClaudeSessionModelArgs } from './cli/terminalOptions';
 import { Future } from "@/utils/future";
 import { createSessionScanner } from "./utils/sessionScanner";
@@ -32,6 +31,7 @@ import {
 } from '@/agent/localControl/turnLifecycle';
 import { startLocalPendingQueueRemoteSwitchWatcher } from '@/agent/localControl/pendingQueue/startLocalPendingQueueRemoteSwitchWatcher';
 import { createClaudeLocalLifecycleTracker } from './localControl/claudeLocalLifecycleTracker';
+import { isSidechainSessionHook, readSessionHookEventName } from './utils/sessionHookAttribution';
 import type { SessionHookData } from './utils/startHookServer';
 import { createClaudeReadyHandler } from './ready/createClaudeReadyHandler';
 import {
@@ -255,9 +255,20 @@ export async function claudeLocalLauncher(
         scanner.onNewSession({ sessionId: info.sessionId, transcriptPath: info.transcriptPath });
     };
     session.addSessionFoundCallback(scannerSessionCallback);
+    const firstPromptAttempt = new Future<void>();
+    const markFirstPromptAttempted = () => {
+        if (session.initialPrompt === undefined) return;
+        // The provider owns the argv now. Replaying it could repeat the first turn.
+        session.consumeInitialPrompt();
+        firstPromptAttempt.resolve(undefined);
+    };
     const lifecycleHookCallback = (data: SessionHookData) => {
         transcriptProjector.observeRaw(data, { historicalReplay: false, authenticatedHook: true });
         lifecycleTracker.observeHook(data);
+        // A shell wrapper's spawn does not prove that Claude itself started.
+        if (session.initialPrompt !== undefined && readSessionHookEventName(data) === 'SessionStart' && !isSidechainSessionHook(data)) {
+            markFirstPromptAttempted();
+        }
     };
     session.addClaudeSessionHookCallback(lifecycleHookCallback);
 
@@ -324,8 +335,19 @@ export async function claudeLocalLauncher(
             await exitFuture.promise;
         }
 
+        function canSwitchToLegacyRemote(): boolean {
+            if (!remoteSwitchingEnabled) return false;
+            if (session.initialPrompt === undefined) return true;
+            session.client.sendSessionEvent({
+                type: 'message',
+                message: 'Claude has not started with the first prompt. Wait for Claude to start locally, retry if startup failed, or enable Claude unified terminal to start remotely.',
+            });
+            return false;
+        }
+
         async function doAbort() {
             logger.debug('[local]: doAbort');
+            if (remoteSwitchingEnabled && !canSwitchToLegacyRemote()) return false;
             session.noteUserAbortRequested();
 
             // Legacy local mode aborts by handing off to remote mode. Unified terminal
@@ -346,9 +368,7 @@ export async function claudeLocalLauncher(
 
         async function doSwitch() {
             logger.debug('[local]: doSwitch');
-            if (!remoteSwitchingEnabled) {
-                return false;
-            }
+            if (!canSwitchToLegacyRemote()) return false;
 
             // Switching to remote mode
             if (!exitReason) {
@@ -362,17 +382,21 @@ export async function claudeLocalLauncher(
             return true;
         }
 
-        const remoteSwitchController = createDeferredRemoteSwitchController<EnhancedMode>({
+        const remoteSwitchController = createDeferredRemoteSwitchController({
             lifecycle: turnLifecycle,
             providerLabel: 'Claude',
-            requestSwitchToRemote: async () => {
-                return await doSwitch();
-            },
-            onQueuedMessageMode: (mode) => {
-                session.setLastPermissionMode(mode.permissionMode);
-            },
+            requestSwitchToRemote: doSwitch,
         });
         deferredRemoteSwitch = remoteSwitchController;
+
+        async function requestQueuedRemoteSwitch(source: 'queued_message' | 'server_pending_queue'): Promise<boolean> {
+            if (session.initialPrompt !== undefined) {
+                // Keep the existing queued handoff pending until Claude has owned the first prompt.
+                await firstPromptAttempt.promise;
+                if (exitReason || session.initialPrompt !== undefined) return false;
+            }
+            return await remoteSwitchController.requestRemoteSwitch(source);
+        }
 
         // When to abort
         session.client.rpcHandlerManager.registerHandler('abort', doAbort); // Abort current process, clean queue and switch to remote mode
@@ -381,15 +405,12 @@ export async function claudeLocalLauncher(
             // Local launcher is already in local mode, so {to:'local'} is a no-op.
             const to = resolveSwitchRequestTarget(params);
             if (to === 'local') return true;
-            if (!remoteSwitchingEnabled) return false;
+            if (!canSwitchToLegacyRemote()) return false;
             return await remoteSwitchController.requestRemoteSwitch('rpc_switch');
         }); // When user wants to switch to remote mode
-        session.queue.setOnMessage((message: string, mode) => {
-            if (!remoteSwitchingEnabled) {
-                session.setLastPermissionMode(mode.permissionMode);
-                return;
-            }
-            remoteSwitchController.onQueuedMessage(message, mode);
+        session.queue.setOnMessage((_message, mode) => {
+            session.setLastPermissionMode(mode.permissionMode);
+            if (remoteSwitchingEnabled) void requestQueuedRemoteSwitch('queued_message').catch(() => undefined);
         }); // When any message is received, wait for a safe local-turn boundary, then switch to remote mode
 
         if (remoteSwitchingEnabled && entry === 'switch') {
@@ -435,7 +456,7 @@ export async function claudeLocalLauncher(
                 }
                 return session.client.peekPendingMessageQueueV2Count({ reconcileWhenEmpty: 'skip', reason: 'passive-wait' });
             },
-            requestRemoteSwitch: () => remoteSwitchController.requestRemoteSwitch('server_pending_queue'),
+            requestRemoteSwitch: () => requestQueuedRemoteSwitch('server_pending_queue'),
             waitForPendingQueueUpdate: (signal) => session.client.waitForPendingEligibilityUpdate(signal),
         }) : null;
 
@@ -516,10 +537,10 @@ export async function claudeLocalLauncher(
                         path: session.path,
                         sessionId: resumeFromSessionId,
                         onSessionFound: handleSessionStart,
+                        onProviderStarted: markFirstPromptAttempted,
                         onProcessExit: result => {
                             providerStopped = result.providerStopped;
-                            // Once the provider owned the argv, replay on crash could repeat the first turn.
-                            if (providerStopped) session.consumeInitialPrompt();
+                            if (providerStopped) markFirstPromptAttempted();
                         },
                         onThinkingChange: applyFd3ThinkingFallback,
                         onLifecycleGapDetected: (event) => emitClaudeUnifiedLifecycleGapDetected(unifiedTelemetry, event),
@@ -601,13 +622,14 @@ export async function claudeLocalLauncher(
                     });
 
                     if (errorCount >= maxRetries) {
+                        const switchToRemote = canSwitchToLegacyRemote();
                         session.client.sendSessionEvent({
                             type: 'message',
-                            message: remoteSwitchingEnabled
+                            message: switchToRemote
                                 ? `Claude process failed ${maxRetries} times. Switching back to remote mode.`
                                 : `Claude process failed ${maxRetries} times.`,
                         });
-                        exitReason = remoteSwitchingEnabled ? { type: 'switch' } : { type: 'exit', code: 1 };
+                        exitReason = switchToRemote ? { type: 'switch' } : { type: 'exit', code: 1 };
                         break;
                     }
 
@@ -633,6 +655,7 @@ export async function claudeLocalLauncher(
 
         // Resolve future
         exitFuture.resolve(undefined);
+        firstPromptAttempt.resolve(undefined);
 
         // Set handlers to no-op
         session.client.rpcHandlerManager.registerHandler('abort', async () => { });

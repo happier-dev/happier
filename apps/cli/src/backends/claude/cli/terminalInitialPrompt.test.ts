@@ -61,6 +61,20 @@ describe('extractClaudeTerminalInitialPrompt', () => {
     });
   });
 
+  it('treats an inline variadic operand as complete', () => {
+    expect(extractClaudeTerminalInitialPrompt(['--add-dir=src', 'fix tests'])).toEqual({
+      prompt: 'fix tests',
+      claudeArgs: ['--add-dir=src'],
+    });
+  });
+
+  it('preserves legacy terminal prompts after a single MCP configuration', () => {
+    expect(extractClaudeTerminalInitialPrompt(['--mcp-config', '/tmp/user-mcp.json', 'fix tests'])).toEqual({
+      prompt: 'fix tests',
+      claudeArgs: ['--mcp-config', '/tmp/user-mcp.json'],
+    });
+  });
+
   it('preserves Claude option values before extracting the positional prompt', () => {
     expect(extractClaudeTerminalInitialPrompt([
       '--name',

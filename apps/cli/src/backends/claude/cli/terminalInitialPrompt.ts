@@ -1,5 +1,6 @@
 import {
   countClaudeCliOptionValues,
+  countClaudeTerminalOptionValues,
   isClaudePrintFlag,
 } from './flagArity';
 
@@ -21,6 +22,7 @@ export function extractClaudeTerminalInitialPrompt(
   const passthroughArgs: string[] = [];
   const promptParts: string[] = initialPrompt === undefined ? [] : [initialPrompt];
   const args = claudeArgs ?? [];
+  const optionValueCount = initialPrompt === undefined ? countClaudeTerminalOptionValues : countClaudeCliOptionValues;
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
@@ -48,7 +50,7 @@ export function extractClaudeTerminalInitialPrompt(
     }
 
     if (arg.startsWith('-')) {
-      const valueCount = countClaudeCliOptionValues(args, index);
+      const valueCount = optionValueCount(args, index);
       passthroughArgs.push(...args.slice(index, index + 1 + valueCount));
       index += valueCount;
       continue;
