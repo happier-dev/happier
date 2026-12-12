@@ -97,8 +97,8 @@ it.each([
         resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
         readActiveBackupAutomationIds: async () => [],
         runtime: { async acquire() { nativeAcquisitions++; throw new Error('notNeeded cannot acquire native custody'); } } });
-    const result = await deps.deploymentAction('deployments.backups.configure', { serverId,
-        environmentId: detail.environment.id, expectedRevision: detail.environment.revision, intent: 'markNotNeeded' }, {});
+    const result = await runWithServerHttpBaseUrl(homeOrigin, () => deps.deploymentAction('deployments.backups.configure', { serverId,
+        environmentId: detail.environment.id, expectedRevision: detail.environment.revision, intent: 'markNotNeeded' }, {}));
     if (status === 503) {
         expect(result).toMatchObject({ ok: false, errorCode: 'database_transaction_conflict_exhausted', effectAttempted: false,
             failureCause: { phase: 'home.database.transaction', errorCode: 'database_transaction_conflict_exhausted', httpStatus: 503 } });
