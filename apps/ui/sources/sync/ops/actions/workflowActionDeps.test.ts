@@ -395,7 +395,8 @@ async function installPullRequestProjection(h: Awaited<ReturnType<typeof createH
 
 async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly<{ workflowResult?: boolean; malformed?: boolean; locked?: boolean; identity?: boolean; historicalSecret?: Uint8Array; credentialKind?: 'account' | 'account_directory' | 'ephemeral_session_runner'; automations?: readonly AutomationDefinitionListItem[]; cleanupFailure?: boolean; beforeAutomationDeleteResponse?: () => Promise<void>; beforeAutomationListResponse?: () => Promise<void>; featureReadFailure?: boolean; featureReadStatus?: number; automationsEnabled?: boolean; sharedMachine?: boolean; automationCreateRefusal?: string }> = {}) {
     const home = await upsertAndActivateServer({ serverUrl: `https://workflow-${mode}-${crypto.randomUUID()}.test`, scope: 'tab' });
-    if (options.identity) await setServerProfileIdentityForUrl(home.serverUrl, `srv_workflow-${crypto.randomUUID()}`);
+    const homeId = options.identity || mode === 'e2ee' ? `srv_workflow-${crypto.randomUUID()}` : null;
+    if (homeId) await setServerProfileIdentityForUrl(home.serverUrl, homeId);
     const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: accountId,
         ...(options.credentialKind ? { provenance: { v: 1, kind: options.credentialKind,
             authority: options.credentialKind === 'ephemeral_session_runner' ? 'session_runtime' : 'present_user' },
@@ -414,7 +415,14 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
             contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) },
     } : { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } };
     const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
-    const preparedKey = await prepareWorkflowRunDataKeyV1({ accountId, encryption, randomBytes });
+    const signedRecipient = mode === 'e2ee' && homeId
+        ? await (await import('@/dev/testkit/harness/accountResourceRecipient')).makeSignedAccountResourceRecipient({
+            accountId, homeId, recoverySecret: secret,
+        })
+        : null;
+    const preparedKey = await prepareWorkflowRunDataKeyV1(signedRecipient
+        ? { accountId, targetAccountRecipient: signedRecipient.verified, randomBytes }
+        : { accountId, encryption, randomBytes });
     const ownerEnvelope = preparedKey.recipientKeyEnvelopes.find((entry) => entry.recipientAccountId === accountId)?.encryptedDataKey ?? null;
     const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId, ownerAccountId: accountId, access: 'owner',
         encryptionMode: mode, dataEncryptionKey: ownerEnvelope, callerDataEncryptionKey: ownerEnvelope,
@@ -489,7 +497,8 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
         } }, version: 0 });
         if (target.pathname === '/v1/account/encryption/currentness') return json({ mode, version: 1,
             signingKeyFingerprint: null, contentKeyFingerprint: material ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) : null, updatedAt: 0,
-            recipientEnvelopeReadiness: mode === 'plain' ? { status: 'unavailable', reason: 'plain_account' } : { status: 'available' } });
+            recipientEnvelopeReadiness: mode === 'plain' ? { status: 'unavailable', reason: 'plain_account' } : { status: 'available' },
+            ...signedRecipient?.projection });
         if (target.pathname === '/v1/artifacts') {
             if (init?.method !== 'POST') return createArtifactListHttpResponse(target, [...artifacts.values()]);
             const input = JSON.parse(String(init.body)) as ArtifactCreateRequest;
