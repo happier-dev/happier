@@ -8,9 +8,9 @@ import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { createSessionMessage } from '@/app/session/sessionWriteService';
 import * as remoteAlerts from '@/app/activity/remoteAlerts/submitSessionActivityRemoteAlerts';
-import { readMessageReactionsForTargetsInTx } from '@/app/expressions/messageReactions';
+import { readMessageReactionsForTargetsInTx, readPublicShareGuestReactionsForTargetsInTx } from '@/app/expressions/messageReactions';
 
-describe('W49-A remote-alert skip & MessageReaction padded-IN SQLite integration', () => {
+describe('Remote-alert skip and exact reaction target reads on SQLite', () => {
     let harness: LightSqliteHarness;
     const auth = createPresentUserSessionAccessAuthentication();
 
@@ -145,7 +145,7 @@ describe('W49-A remote-alert skip & MessageReaction padded-IN SQLite integration
         }
     });
 
-    it('readMessageReactionsForTargetsInTx returns exact deduplicated rows under padded fixed-bucket IN lists on SQLite', async () => {
+    it('reads Account and guest reactions with one bind per distinct message target', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const session = await db.session.create({
             data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' },
@@ -159,7 +159,6 @@ describe('W49-A remote-alert skip & MessageReaction padded-IN SQLite integration
                 },
             })),
         );
-        // Add reaction on first message (the padding fill element!) and fourth message to prove zero duplicates!
         for (const msg of [messages[0]!, messages[3]!]) {
             const body = { kind: 'unicode' as const, emoji: '👍' };
             const equalityToken = deriveMessageReactionEqualityTokenV1(
@@ -178,12 +177,26 @@ describe('W49-A remote-alert skip & MessageReaction padded-IN SQLite integration
             });
         }
 
-        // 5 target IDs -> padded to bucket 16 repeating messages[0].id 11 extra times; must return exact 1 reaction per reacted target!
-        const facts = await readMessageReactionsForTargetsInTx(
-            db,
-            'session_message',
-            messages.map((m) => m.id),
-        );
+        const targetIds = messages.map(message => message.id);
+        const requestedIds = [...targetIds, messages[0]!.id];
+        const reads: unknown[] = [];
+        const stop = observeSqliteRequests({ before: ({ model, action, args }) => {
+            if (action === 'findMany' && (model === 'MessageReaction' || model === 'PublicShareGuestReaction')) {
+                reads.push(args);
+            }
+        } });
+        const facts = await (async () => {
+            try {
+                await readPublicShareGuestReactionsForTargetsInTx(db, requestedIds);
+                return await readMessageReactionsForTargetsInTx(db, 'session_message', requestedIds);
+            } finally {
+                stop();
+            }
+        })();
+        expect(reads).toEqual([
+            expect.objectContaining({ where: { targetId: { in: targetIds } } }),
+            expect.objectContaining({ where: { targetKind: 'session_message', targetId: { in: targetIds } } }),
+        ]);
         expect(facts.size).toBe(2);
         expect(facts.get(messages[0]!.id)).toHaveLength(1);
         expect(facts.get(messages[3]!.id)).toHaveLength(1);
