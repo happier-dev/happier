@@ -29,6 +29,13 @@ vi.mock('expo-router', async () => {
     return createExpoRouterMock({ segments: () => route.pathname.startsWith('/session/') ? ['(app)', 'session', '[id]'] : [],
         pathname: () => route.pathname, params: () => route.params }).module;
 });
+// The palette's animated leading slot must draw real DOM hosts under jsdom: the default stub's string host
+// `Animated.View` is not a valid element and takes the style array as a DOM style.
+vi.mock('react-native-reanimated', async () => {
+    const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
+    const { View, ScrollView, Text } = await vi.importActual<typeof import('react-native-web')>('react-native-web');
+    return createReanimatedModuleMock({ hostComponents: { View, ScrollView, Text } });
+});
 vi.mock('@/utils/web/radixCjs', async () => {
     const { createRadixCjsRealModule } = await import('@/dev/testkit/mocks/radixCjs');
     return await createRadixCjsRealModule();
@@ -511,6 +518,12 @@ it('uses the presented File page for global quick open and symbols without focus
             resolverKey: 'presented-notes', language: 'markdown', isDark: false, unavailableHint: 'Unavailable',
             accountLifetime: captureActiveServerAccountScopeLifetime()!, isCurrent: () => true,
             getText: () => '# Presented heading\n', flushPendingChange() {},
+            // jsdom has no `Worker`, so the web Shiki baseline is unavailable; the project service answers the outline.
+            getServerOutline: async () => ({ capable: true, state: 'ready', loading: false, symbols: [{
+                serverId: 'markdown-server', name: 'Presented heading', kind: 15,
+                range: { start: { line: 0, character: 0 }, end: { line: 0, character: 20 } },
+                selectionRange: { start: { line: 0, character: 2 }, end: { line: 0, character: 20 } },
+            }] }),
         };
         const owner = {
             tabId: 'notes.md', active: true, serverId: account.serverId, accountId: account.accountId,

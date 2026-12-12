@@ -5620,7 +5620,12 @@ describe('SessionView (direct sessions)', () => {
     }
     // The web keyboard bridge registers on a browser Window. Keep its behavior
     // real while observing Search at the modal host's public boundary.
+    // A web runtime takes Home custody under a Web Lock and reads it from the window's storage; a fresh window
+    // would hide the credentials the suite already stored.
+    const { installBrowserStorageLockBoundary } = await import('@/dev/testkit/harness/browserStorageLockBoundary');
+    onTestFinished(installBrowserStorageLockBoundary());
     const browser = new JSDOM('', { url: 'https://server-route-1' });
+    Object.defineProperty(browser.window, 'localStorage', { configurable: true, value: globalThis.localStorage });
     vi.stubGlobal('window', browser.window);
     vi.stubGlobal('document', browser.window.document);
     onTestFinished(() => { directory.resolve(); vi.unstubAllGlobals(); browser.window.close(); });
@@ -5638,8 +5643,9 @@ describe('SessionView (direct sessions)', () => {
     await vi.waitFor(() => expect(readSearchCommand()?.subtitle).toContain('teams.directory.loading'), { timeout: 8_000 });
     await act(async () => { directory.resolve(); });
     const { getTeamCredentialResourceCatalogSnapshot } = await import('@/sync/store/teams/teamsSnapshots');
+    // Generic Team discovery is Home-scoped; only an application projection carries the execution Machine.
     await waitForHomeGovernance(() => expect(getTeamCredentialResourceCatalogSnapshot(
-      canonicalDraftScope, { serverId: address.serverId, teamId: ref.teamId }, undefined, 'machine-1',
+      canonicalDraftScope, { serverId: address.serverId, teamId: ref.teamId },
     )).toMatchObject({ status: 'ready' }));
     expect(readSearchCommand()?.subtitle).toContain('teams.directory.loading');
     await act(async () => { releaseDeclarations(); });
