@@ -185,6 +185,7 @@ async function serve(params: Readonly<{
   machinesFailureStatus?: number;
   requestMaterial?: Parameters<typeof openExternalActionRequestV2>[0]['material'];
   currentness?: () => unknown;
+  currentnessFailureStatus?: 403 | 404;
 }> = {}) {
   const captured: Array<{ path: string; authorization: string | undefined; body: string }> = [];
   const failures: unknown[] = [];
@@ -213,6 +214,11 @@ async function serve(params: Readonly<{
       return;
     }
     if (path === '/v1/account/encryption/currentness') {
+      if (params.currentnessFailureStatus !== undefined) {
+        send(response, { error: params.currentnessFailureStatus === 403 ? 'present_user_required' : 'not_found' },
+          params.currentnessFailureStatus);
+        return;
+      }
       send(response, params.currentness?.() ?? { mode: 'e2ee', version: 1, updatedAt: 1,
         accountScopedWriteV2At: null, signingKeyFingerprint: null, contentKeyFingerprint: null });
       return;
@@ -286,6 +292,30 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
         .toBe(`Bearer ${bearer}`);
     } finally { recipient.secretKey.fill(0); await client.close(); await server.close(); }
   });
+  it('preserves the scoped PAT currentness refusal without sending an encrypted Action', async () => {
+    // The scoped PAT holds the predecessor key wrapper for this encrypted Account.
+    // Home serves currentness but refuses to disclose it to the scoped credential.
+    const server = await serve({ currentnessFailureStatus: 403, invoke: (_, response) => {
+      server.send(response, { error: 'invalid_request', code: 'invalid_encrypted_envelope' }, 400);
+    } });
+    const client = connect({ endpoint: server.endpoint, token });
+    try {
+      await expect(client.machine('machine-1').actions.execute('action.invoke', {
+        action: { pluginId: 'happier.database', localId: 'rows/read' }, input: { operation: 'rows.read' },
+      })).rejects.toMatchObject({ name: 'HappierTransportError', status: 403, code: 'present_user_required' });
+      expect(server.captured.some(call => call.path.startsWith('/v1/actions/'))).toBe(false);
+    } finally { await client.close(); await server.close(); }
+  });
+
+  it('keeps predecessor sealing when the Home does not serve account currentness', async () => {
+    const server = await serve({ currentnessFailureStatus: 404 });
+    const client = connect({ endpoint: server.endpoint, token });
+    try {
+      await expect(client.machine('machine-1').sessions.get('session-1').send('predecessor input'))
+        .resolves.toMatchObject({ status: 'accepted' });
+    } finally { await client.close(); await server.close(); }
+  });
+
   it('requires relinking before sending with predecessor-only Account material after activation', async () => {
     const server = await serve({ currentness: () => ({ mode: 'e2ee', version: 2, updatedAt: 2, accountScopedWriteV2At: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null }) });

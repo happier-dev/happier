@@ -1097,9 +1097,7 @@ function createClient(
               encryption.rotatedContentKeyFingerprint(),
               requestJson({ path: 'v1/account/encryption/currentness', method: 'GET', signal: options.signal,
                 requestId, allowAfterClose }).then(value => ({ kind: 'currentness' as const, value }), (error: unknown) => {
-                // Older Homes disallow PAT access to this route. A daemon-hosted API may omit the route.
-                if (isMachineBootstrapNotServed(error) || error instanceof HappierTransportError
-                    && error.status === 403 && error.code === 'present_user_required') return { kind: 'predecessor' as const };
+                if (isMachineBootstrapNotServed(error)) return { kind: 'predecessor' as const };
                 throw error;
               }),
             ]);
