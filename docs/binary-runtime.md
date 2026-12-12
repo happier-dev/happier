@@ -2066,6 +2066,8 @@ rebuilds that plugin through the same compiler and inventory owner.
 The compile key uses the compiler's artifact references and the declaration
 fields embedded in portable Collection migration bundles. Each consumer's
 inventory validates the graph and attests the full manifest it receives.
+A generated Protocol host-module list edit invalidates an executable graph
+when a specifier resolved by that graph changes between external and bundled.
 Development TSX subprocesses select `apps/cli/tsconfig.runtime.json` through
 `resolveCliTsxTsconfigPath`. It retains the compiler project's strict options but
 limits path aliases to the CLI's source alias: compiler-only SDK declaration

@@ -240,6 +240,7 @@ export async function buildUniversalPluginUiArtifacts(
         outputDir?: string;
         exportConditions?: readonly string[];
         resolveSourceImport?: (specifier: string) => string | undefined;
+        observeProtocolExternal?: (specifier: string, external: boolean) => void;
     }> = {},
 ): Promise<BuildUniversalPluginUiArtifactsResult> {
     const projectRoot = resolve(projectRootInput);
@@ -261,6 +262,7 @@ export async function buildUniversalPluginUiArtifacts(
                 exportConditions: options.exportConditions,
                 resolveSourceImport: options.resolveSourceImport,
                 collectionMigrationManifest: declaration.collectionMigrationManifest,
+                observeProtocolExternal: options.observeProtocolExternal,
             }))
             : Promise.resolve([]),
         mapBounded(hostedStaticDeclarations, UI_ARTIFACT_BUILD_CONCURRENCY, async (declaration) => Object.freeze({

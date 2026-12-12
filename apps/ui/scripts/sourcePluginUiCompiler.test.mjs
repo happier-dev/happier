@@ -1,12 +1,38 @@
 // @happier-test-preparation source
 import '../../../packages/cli-common/registerSourceRuntime.mjs';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { cp, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
 import { dirname, join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { createTempFixture } from '../../stack/scripts/testkit/core/temp_fixture.mjs';
+import { bundledPluginManifestAssetRelativePath } from '../../cli/scripts/build-owned/bundledPlugins/manifestAssetPath.mjs';
+import { renderIndexedBundledDeclaration } from '../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
+
+async function writeCliAccountDeclaration(repoRoot, directory) {
+  const declarationPath = join(repoRoot, 'apps/cli', bundledPluginManifestAssetRelativePath(directory));
+  const manifest = {
+    schemaVersion: 2, id: `happier.${directory}`, version: '0.0.0', displayName: directory,
+    runtime: { apiVersion: 1 }, contributes: { actions: [{
+      id: 'read', title: 'Read', scopes: ['global'], surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe',
+      inputSchema: { type: 'object' }, resultSchema: { type: 'object' },
+      execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
+    }] },
+  };
+  await mkdir(dirname(declarationPath), { recursive: true });
+  await writeFile(declarationPath, renderIndexedBundledDeclaration({
+    summary: {
+      v: 1, declarationDigest: manifest.id, canonicalDeclarationDigest: manifest.id,
+      manifest, inputHintsByActionId: {},
+    },
+    inputSchema: { valuesByActionId: { read: manifest.contributes.actions[0].inputSchema } },
+    resultSchema: { valuesByActionId: { read: manifest.contributes.actions[0].resultSchema } },
+  }));
+}
 
 test('source Plugin UI compilation succeeds with the SDK dist compiler unavailable', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-ui-source-compiler-' });
@@ -92,14 +118,7 @@ test('a relocated copy of a prepared checkout reuses unchanged Plugin UI bundles
       },
     }));
     await write(join(root, 'src/account.ts'), `export function activateAccount() { return "${directory}-ready"; }`);
-    await write(join(root, '.happier-plugin/plugin.json'), JSON.stringify({
-      schemaVersion: 2, id: `happier.${directory}`, version: '0.0.0', displayName: directory,
-      runtime: { apiVersion: 1 }, contributes: { actions: [{
-        id: 'read', title: 'Read', scopes: ['global'], surfaces: ['ui'], dangerLevel: 'safe',
-        inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
-        execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
-      }] },
-    }));
+    await writeCliAccountDeclaration(origin, directory);
   }
   // The compiler's per-batch outcome line is the owner's observable reuse count.
   const outcomes = [];
@@ -149,14 +168,7 @@ test('an unchanged source Plugin UI rerun reuses every bundle and rewrites no pu
     },
   }));
   await write(join(root, 'src/account.ts'), 'export function activateAccount() { return "alpha-ready"; }');
-  await write(join(root, '.happier-plugin/plugin.json'), JSON.stringify({
-    schemaVersion: 2, id: 'happier.alpha', version: '0.0.0', displayName: 'alpha',
-    runtime: { apiVersion: 1 }, contributes: { actions: [{
-      id: 'read', title: 'Read', scopes: ['global'], surfaces: ['ui'], dangerLevel: 'safe',
-      inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
-      execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
-    }] },
-  }));
+  await writeCliAccountDeclaration(repoRoot, 'alpha');
   const census = async () => {
     const out = new Map();
     for (const dir of [join(root, 'dist/happier-plugin-ui'), join(repoRoot, '.project/tmp/source-cli-plugin-ui')]) {
@@ -172,6 +184,7 @@ test('an unchanged source Plugin UI rerun reuses every bundle and rewrites no pu
   const { prepareSourceCliPluginUiArtifacts } = await import('../../cli/scripts/prepareSourcePluginUiArtifacts.mjs');
   await prepareSourceCliPluginUiArtifacts({ repoRoot, workspaceNames: ['plugins-alpha'] });
   const before = await census();
+  assert.ok(before.has('packages/plugins/alpha/dist/happier-plugin-ui/ui-artifacts.json'));
   await prepareSourceCliPluginUiArtifacts({ repoRoot, workspaceNames: ['plugins-alpha'] });
   const after = await census();
   assert.deepEqual([...after.keys()].filter(path => after.get(path) !== before.get(path)), []);
@@ -195,14 +208,7 @@ test('source publication into a package dist keeps the compiler\'s exact artifac
     },
   }));
   await write(join(root, 'src/account.ts'), 'export function activateAccount() { return "alpha-ready"; }');
-  await write(join(root, '.happier-plugin/plugin.json'), JSON.stringify({
-    schemaVersion: 2, id: 'happier.alpha', version: '0.0.0', displayName: 'alpha',
-    runtime: { apiVersion: 1 }, contributes: { actions: [{
-      id: 'read', title: 'Read', scopes: ['global'], surfaces: ['ui'], dangerLevel: 'safe',
-      inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
-      execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
-    }] },
-  }));
+  await writeCliAccountDeclaration(repoRoot, 'alpha');
   const { prepareSourceCliPluginUiArtifacts } = await import('../../cli/scripts/prepareSourcePluginUiArtifacts.mjs');
   await prepareSourceCliPluginUiArtifacts({ repoRoot, workspaceNames: ['plugins-alpha'] });
   const compiled = await readFile(join(repoRoot, '.project/tmp/source-cli-plugin-ui/alpha/happier-plugin-ui/ui-artifacts.json'));
@@ -217,7 +223,10 @@ test('the Plugin UI compiler key ignores unrelated lockfile, install-marker and 
     await writeFile(fixture.path(path), bytes);
   };
   await write('packages/plugin-sdk/package.json', JSON.stringify({ name: '@happier-dev/plugin-sdk' }));
-  await write('packages/plugin-sdk/src/ui/build/buildUniversalUiArtifacts.ts', 'export { tool } from "fixture-tool";');
+  const protocolSubpaths = 'packages/protocol/src/plugins/ui/hostProvidedProtocolSubpaths.generated.ts';
+  await write(protocolSubpaths, 'export const hostSubpaths = [];');
+  await write('packages/plugin-sdk/src/ui/build/buildUniversalUiArtifacts.ts',
+    'export { tool } from "fixture-tool"; export { hostSubpaths } from "../../../../protocol/src/plugins/ui/hostProvidedProtocolSubpaths.generated.ts";');
   await write('node_modules/fixture-tool/package.json', JSON.stringify({ name: 'fixture-tool', version: '1.0.0', main: 'index.js' }));
   await write('node_modules/fixture-tool/index.js', 'exports.tool = "v1";');
   await write('node_modules/esbuild/package.json', JSON.stringify({ name: 'esbuild', version: '0.0.1' }));
@@ -236,6 +245,8 @@ test('the Plugin UI compiler key ignores unrelated lockfile, install-marker and 
   await write('node_modules/.happier-stack-dependencies-ready', JSON.stringify({ identity: 'install-2', inputs: [] }));
   for (const app of ['ui', 'cli', 'stack']) await write(`apps/${app}/package.json`, JSON.stringify({ name: `@fixture/${app}`, scripts: { added: 'true' } }));
   assert.equal(await key(), baseline, 'unrelated install and host manifest edits keep the compiler key');
+  await write(protocolSubpaths, 'export const hostSubpaths = ["@happier-dev/protocol/additional"];');
+  assert.equal(await key(), baseline, 'Protocol external decisions are graph inputs, not part of the shared compiler key');
   await write('node_modules/fixture-tool/index.js', 'exports.tool = "v2";');
   const toolChanged = await key();
   assert.notEqual(toolChanged, baseline, 'installed bytes the compiler imports are part of the key');
@@ -265,14 +276,7 @@ test('an unrelated lockfile edit reuses every Plugin UI, while a changed bundled
       },
     }));
     await write(`packages/plugins/${directory}/src/account.ts`, source);
-    await write(`packages/plugins/${directory}/.happier-plugin/plugin.json`, JSON.stringify({
-      schemaVersion: 2, id: `happier.${directory}`, version: '0.0.0', displayName: directory,
-      runtime: { apiVersion: 1 }, contributes: { actions: [{
-        id: 'read', title: 'Read', scopes: ['global'], surfaces: ['ui'], dangerLevel: 'safe',
-        inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
-        execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
-      }] },
-    }));
+    await writeCliAccountDeclaration(repoRoot, directory);
   }
   const outcomes = [];
   const error = console.error;
@@ -300,4 +304,67 @@ test('an unrelated lockfile edit reuses every Plugin UI, while a changed bundled
   const module = { exports: {} };
   runInNewContext(await readFile(join(distDir, artifact.entries[0].entry), 'utf8'), { module, exports: module.exports });
   assert.equal(module.exports.activateAccount(), 'lib-v2', 'a changed bundled package is never served from a stale bundle');
+});
+
+test('a Protocol host admission change recompiles its importer in either direction', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-ui-protocol-externals-' });
+  const repoRoot = fixture.path('repo');
+  const write = async (path, bytes) => {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, bytes);
+  };
+  const imported = '@happier-dev/protocol/fixture-wire';
+  await write(join(repoRoot, 'apps/ui/package.json'), '{}');
+  await write(join(repoRoot, 'packages/protocol/package.json'), JSON.stringify({
+    name: '@happier-dev/protocol', exports: { './fixture-wire': './src/wire.ts' },
+  }));
+  await write(join(repoRoot, 'packages/protocol/src/wire.ts'), 'export const wire = "bundled";');
+  for (const [directory, source] of [
+    ['alpha', 'import { wire } from "@happier-dev/protocol/fixture-wire"; export function activateAccount() { return wire; }'],
+    ['beta', 'export function activateAccount() { return "independent"; }'],
+  ]) {
+    const root = join(repoRoot, 'packages/plugins', directory);
+    await write(join(root, 'package.json'), JSON.stringify({
+      name: `@happier-dev/plugins-${directory}`, version: '0.0.0', exports: {
+        './happier-plugin-ui/account-runtime': { 'happier-source': './src/account.ts' },
+      },
+    }));
+    await write(join(root, 'src/account.ts'), source);
+    await writeCliAccountDeclaration(repoRoot, directory);
+  }
+  // Each finite worker loads its generated host module list from the fixture.
+  // Leave the actual policy, esbuild resolver, and retained publication in use.
+  const worker = fixture.path('prepare.mjs');
+  const generated = fixture.path('host-subpaths.mjs');
+  await write(worker, `
+    import ${JSON.stringify(new URL('../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url).href)};
+    import { registerHooks } from 'node:module';
+    registerHooks({ resolve(specifier, context, nextResolve) {
+      if (specifier === './hostProvidedProtocolSubpaths.generated.js'
+        && context.parentURL?.endsWith('/hostModuleAdmission.ts')) {
+        return { url: ${JSON.stringify(pathToFileURL(generated).href)}, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    } });
+    const { prepareSourceCliPluginUiArtifacts } = await import(
+      ${JSON.stringify(new URL('../../cli/scripts/prepareSourcePluginUiArtifacts.mjs', import.meta.url).href)});
+    const result = await prepareSourceCliPluginUiArtifacts({
+      repoRoot: ${JSON.stringify(repoRoot)}, workspaceNames: ['plugins-alpha', 'plugins-beta'],
+    });
+    if (result.pluginFailures.length) throw new Error(JSON.stringify(result.pluginFailures));
+  `);
+  const exec = promisify(execFile);
+  for (const { hostSubpaths, count, external } of [
+    { hostSubpaths: [], count: 'compiled=2 reused=0', external: false },
+    { hostSubpaths: ['@happier-dev/protocol/fixture-unused'], count: 'compiled=0 reused=2', external: false },
+    { hostSubpaths: [imported], count: 'compiled=1 reused=1', external: true },
+    { hostSubpaths: [], count: 'compiled=1 reused=1', external: false },
+  ]) {
+    await write(generated, `export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS = ${JSON.stringify(hostSubpaths)};`);
+    const { stderr } = await exec(process.execPath, [worker]);
+    assert.match(stderr, new RegExp(`phase=plugin-ui-input-reuse .*${count}`));
+    const graph = JSON.parse(await readFile(join(repoRoot,
+      'packages/plugins/alpha/dist/happier-plugin-ui/ui-artifacts.json'), 'utf8'));
+    assert.equal(graph.entries[0].executable.hostModules.includes(imported), external);
+  }
 });

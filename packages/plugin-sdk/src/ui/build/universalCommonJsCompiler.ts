@@ -106,7 +106,11 @@ async function assertPortablePluginOwnedInputs(
     }
 }
 
-function compilerPolicyPlugin(artifactId: string, resolveSourceImport?: (specifier: string) => string | undefined): Plugin {
+function compilerPolicyPlugin(
+    artifactId: string,
+    resolveSourceImport?: (specifier: string) => string | undefined,
+    observeProtocolExternal?: (specifier: string, external: boolean) => void,
+): Plugin {
     const resolveBrowserBuiltin = Symbol('resolveBrowserBuiltin');
     return {
         name: 'happier-plugin-ui-universal-cjs-policy',
@@ -145,7 +149,11 @@ function compilerPolicyPlugin(artifactId: string, resolveSourceImport?: (specifi
                 }
                 // Host-provided Protocol subpaths come from the host's own instance: an
                 // artifact never carries a private copy of the Protocol schema graph.
-                if (isPluginUiHostRuntimeExternalSpecifierV1(args.path)) {
+                const hostExternal = isPluginUiHostRuntimeExternalSpecifierV1(args.path);
+                if (args.path === '@happier-dev/protocol' || args.path.startsWith('@happier-dev/protocol/')) {
+                    observeProtocolExternal?.(args.path, hostExternal);
+                }
+                if (hostExternal) {
                     return { path: args.path, external: true };
                 }
                 if (unsupportedAssetExtension.test(args.path)) {
@@ -291,6 +299,7 @@ export async function compileUniversalPluginUiCommonJs(input: Readonly<{
     exportConditions?: readonly string[];
     resolveSourceImport?: (specifier: string) => string | undefined;
     collectionMigrationManifest?: Readonly<Record<string, unknown>>;
+    observeProtocolExternal?: (specifier: string, external: boolean) => void;
 }>): Promise<UniversalPluginUiCommonJsCompileResult> {
     const projectRoot = resolve(input.projectRoot);
     const entryPath = isAbsolute(input.entryPath) ? input.entryPath : resolve(projectRoot, input.entryPath);
@@ -348,7 +357,7 @@ export async function compileUniversalPluginUiCommonJs(input: Readonly<{
             metafile: true,
             write: false,
             plugins: [
-                compilerPolicyPlugin(input.artifactId, input.resolveSourceImport),
+                compilerPolicyPlugin(input.artifactId, input.resolveSourceImport, input.observeProtocolExternal),
             ],
             logLevel: 'silent',
         });

@@ -2,6 +2,7 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isPluginUiHostRuntimeExternalSpecifierV1 } from '@happier-dev/protocol/plugins/ui/hostModuleAdmission';
 import { buildUniversalPluginUiArtifacts } from '../../../packages/plugin-sdk/src/ui/build/buildUniversalUiArtifacts.ts';
 import { discoverPluginUiArtifactsFromManifest, projectCollectionMigrationArtifactManifest } from '../../../packages/plugin-sdk/src/ui/build/manifestArtifactDiscovery.ts';
 import { generateBundledPluginUiArtifacts, readBundledPluginUiArtifactsRetainedInventory,
@@ -27,13 +28,22 @@ export async function readSourcePluginUiCompilerIdentity({ compilerRepo = fileUR
   const installedImports = await readSourcePluginUiInstalledImports({ compiler: true, packageInputs: compilerPackageInputs });
   const compilerInputs = await readSourcePluginUiBuildInputRecord({ repoDir: compilerRepo, files: compilerFiles,
     installedImports, packages: compilerPackages, packageInputs: compilerPackageInputs });
-  const compilerIdentity = await readBuildInputIdentity({ sourceDir: compilerRepo, files: compilerFiles });
+  // The executable compiler consults the generated set per import. Key the
+  // compiler code here and attest each bundle's decisions below.
+  const compilerCodeFiles = compilerFiles.filter(path =>
+    path !== 'packages/protocol/src/plugins/ui/hostProvidedProtocolSubpaths.generated.ts');
+  const compilerIdentity = await readBuildInputIdentity({ sourceDir: compilerRepo, files: compilerCodeFiles });
   // Read the installed manifest, not require's module cache: long-lived
   // preparation processes outlive a dependency refresh.
   const esbuildVersion = JSON.parse(await readFile(createRequire(join(compilerRepo, 'packages/plugin-sdk/package.json'))
     .resolve('esbuild/package.json'), 'utf8')).version;
   return { compilerInputs, identity: [compilerIdentity, esbuildVersion,
     readSourcePluginUiInstalledIdentity({ repoDir: compilerRepo, installedImports })] };
+}
+
+function protocolExternalsMatch(decisions) {
+  return Array.isArray(decisions) && decisions.every(decision => Array.isArray(decision) && decision.length === 2
+    && typeof decision[0] === 'string' && decision[1] === isPluginUiHostRuntimeExternalSpecifierV1(decision[0]));
 }
 
 /**
@@ -131,24 +141,31 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
         packages, packageInputs, inputOptions: conditions });
       const options = [artifactInputs, ...compilerIdentity, readSourcePluginUiInstalledIdentity({ repoDir: repoRoot, installedImports }), conditions, SOURCE_CONDITION, process.version, process.platform, process.arch];
       const inputFingerprint = await readBuildInputIdentity({ sourceDir: repoRoot, files, options });
+      let retainedProtocolExternals;
       for (const root of candidates) {
         const record = await readJsonIfExists(join(root, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD));
-        if (record?.version !== 2 || record.fingerprint !== inputFingerprint) continue;
+        if (record?.version !== 2 || record.fingerprint !== inputFingerprint || !protocolExternalsMatch(record.protocolExternals)) continue;
         const retained = await collectBundledPluginUiArtifactSources(repoRoot, [], { [directory]: root }, { [directory]: manifest });
         if (retained.pluginFailures.length > 0) continue;
         artifactRoots[directory] = root;
+        retainedProtocolExternals = record.protocolExternals;
         break;
       }
       if (artifactRoots[directory]) {
-        successfulInputs.set(directory, { options, inputFingerprint, sourceInputs, reusedRoot: artifactRoots[directory] });
+        successfulInputs.set(directory, { options, inputFingerprint, sourceInputs,
+          protocolExternals: retainedProtocolExternals, reusedRoot: artifactRoots[directory] });
         continue;
       }
       const manifestPath = join(outputDir, `${directory}.json`);
       await writeJsonAtomic(manifestPath, compilerManifest);
-      const { artifactsRoot } = await buildUniversalPluginUiArtifacts(projectRoot, manifestPath,
-        { ...buildOptions, outputDir: artifactOutputDir });
+      const protocolExternals = new Map();
+      const { artifactsRoot } = await buildUniversalPluginUiArtifacts(projectRoot, manifestPath, {
+        ...buildOptions, outputDir: artifactOutputDir,
+        observeProtocolExternal: (specifier, external) => protocolExternals.set(specifier, external),
+      });
       artifactRoots[directory] = artifactsRoot;
-      successfulInputs.set(directory, { options, inputFingerprint, sourceInputs });
+      successfulInputs.set(directory, { options, inputFingerprint, sourceInputs,
+        protocolExternals: [...protocolExternals].sort(([left], [right]) => left.localeCompare(right)) });
     } catch (error) {
       const retained = retainedInputs.get(packageName);
       if (retained) {
@@ -192,10 +209,12 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
     const manifestDigest = await attestBuildInputRecordManifest(pluginManifests[directory]);
     if (reusable && record?.version === 2 && record.fingerprint === input.inputFingerprint && record.manifest && record.packageName
       && record.sourceInputs?.identity === input.sourceInputs.identity && record.compilerInputs?.identity === compilerInputs.identity
-      && record.manifestDigest === manifestDigest) continue;
+      && record.manifestDigest === manifestDigest
+      && JSON.stringify(record.protocolExternals) === JSON.stringify(input.protocolExternals)) continue;
     await writeJsonAtomic(join(root, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD), { version: 2,
       packageName: `@happier-dev/plugins-${directory}`, manifest: pluginManifests[directory], ...(manifestDigest ? { manifestDigest } : {}),
-      ...(reusable ? { fingerprint: input.inputFingerprint, sourceInputs: input.sourceInputs, compilerInputs } : {}) });
+      ...(reusable ? { fingerprint: input.inputFingerprint, sourceInputs: input.sourceInputs, compilerInputs,
+        protocolExternals: input.protocolExternals } : {}) });
   }
   for (const diagnostic of result.diagnostics) {
     const unavailable = result.pluginFailures.some((failure) => failure.pluginId === diagnostic.pluginId);
