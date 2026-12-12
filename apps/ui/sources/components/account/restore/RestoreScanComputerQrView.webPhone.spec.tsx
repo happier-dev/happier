@@ -20,6 +20,8 @@ import { waitForNetworkResponseForTests } from '@/dev/testkit/mocks/runtimeFetch
 import { installBrowserIrohSharedWorkerBoundary } from '@/dev/testkit/mocks/browserIrohSharedWorker';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 
+import { readPresentationNotices, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+
 const boundary = vi.hoisted(() => ({
     focused: true, replace: vi.fn(), preventRemove: vi.fn(), alert: vi.fn(async (..._args: unknown[]) => {}),
     params: {} as Record<string, string>,
@@ -109,7 +111,7 @@ function requestedStatus() {
     if (!publicKey) throw new Error('Requester registration is missing');
     return HomeQrPairingStatusV2Schema.parse({ state: 'requested', pairId: activeInvite.pairId,
         expiresAt: new Date(activeInvite.expiresAtMs).toISOString(), requestedPublicKey: encodeBase64(publicKey),
-        requestedDeviceLabel: null, homeServerIdentityId: home.homeServerIdentityId,
+        requestedDeviceLabel: "Marta’s phone", homeServerIdentityId: home.homeServerIdentityId,
         bindingProof: computeHomeQrBindingProofV2({ direction: activeInvite.direction,
             qrSecret: decodeBase64(activeInvite.qrSecretBase64Url, 'base64url'), pairId: activeInvite.pairId,
             homeServerIdentityId: home.homeServerIdentityId, requesterPublicKey: publicKey, expiresAtMs: activeInvite.expiresAtMs }) });
@@ -191,6 +193,7 @@ async function expectNoAdoption() {
 }
 
 beforeEach(async () => {
+    retirePresentationNotice();
     vi.useRealTimers();
     browser = await installBrowserRuntimeForTests({ url: 'https://app.happier.dev/restore' });
     localStorage = installLocalStorageMock();
@@ -372,7 +375,7 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(screen.findByTestId('restore-enrollment-approval-expiry')).not.toBeNull();
         await screen.pressByTestIdAsync('restore-enrollment-approve');
         await vi.waitFor(() => expect(observed('/v1/auth/pairing/start')).toHaveLength(1));
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain('connect.requesterDeviceAddedBody'));
+        await vi.waitFor(() => expect(readPresentationNotices()).toEqual([expect.objectContaining({ severity: 'info', message: 'connect.requesterDeviceAddedBody' })]));
         expect(observed('/v1/auth/account/response')).toHaveLength(1);
         expect(observed('/v1/auth/pairing/start')[0]?.body).toMatchObject({ direction: 'requester_displays', pairId: invite.pairId });
         expect(observed('/v1/auth/account/response')[0]?.body).toMatchObject({ pairId: invite.pairId,
@@ -393,10 +396,12 @@ describe('RestoreScanComputerQrView (web phone)', () => {
     it('reports reverse-direction success once after a transient status failure', async () => {
         await trustTargetHome(); vi.useFakeTimers();
         http.status.mockImplementationOnce(() => Response.json({}, { status: 503 }));
-        const screen = await mount(); const { completion } = await beginRequesterApproval(screen);
+        const onBack = vi.fn();
+        const screen = await mount({ onBack }); const { completion } = await beginRequesterApproval(screen);
         await vi.waitFor(() => expect(http.status).toHaveBeenCalled());
         await act(async () => { await vi.advanceTimersByTimeAsync(2_000); await completion; });
-        expect(screen.getTextContent()).toContain('connect.requesterDeviceAddedBody');
+        expect(onBack).toHaveBeenCalledOnce();
+        expect(readPresentationNotices()).toEqual([expect.objectContaining({ severity: 'info', message: 'connect.requesterDeviceAddedBody' })]);
         expect(observed('/v1/auth/account/response')).toHaveLength(1);
     });
     it('offers a new code when a requester QR was already used', async () => {
@@ -410,6 +415,21 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(screen.getTextContent()).not.toContain('connect.requesterDeviceAddedBody');
         expect(observed('/v1/auth/account/response')).toHaveLength(1);
     });
+    it('sends no approval response to a requester with the same label and a different key', async () => {
+        await trustTargetHome();
+        const invite = await reverseInvite();
+        const otherInvite = await reverseInvite();
+        requesterKeys.set(invite.pairId, requesterKeys.get(otherInvite.pairId)!);
+        const onBack = vi.fn();
+        const screen = await mount({ onBack });
+        const { completion } = await beginRequesterApproval(screen, invite);
+        await completion;
+        expect(screen.getTextContent()).toContain('connect.requesterDeviceRequestInvalidBody');
+        expect(observed('/v1/auth/account/response')).toHaveLength(0);
+        expect(readPresentationNotices()).toEqual([]);
+        expect(onBack).not.toHaveBeenCalled();
+    });
+
     it('does not dispatch reverse completion UI after unmount', async () => {
         await trustTargetHome(); const held = hold(); http.complete.mockImplementation(() => held.promise);
         const screen = await mount(); const { completion } = await beginRequesterApproval(screen);

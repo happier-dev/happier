@@ -172,6 +172,7 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
             initialResult={props.initialResult}
             renderPairingLinkEntry={renderPairingLinkEntry}
             onBack={onBack}
+            onRequesterApproved={props.onBack}
             showBack={false}
             onOpenSecretKeyLogin={props.onOpenSecretKeyLogin}
             renderAdditionalSignInWays={props.renderAdditionalSignInWays}

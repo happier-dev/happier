@@ -477,7 +477,7 @@ test('firstOpen.F2.approve | firstOpen.03.F2 confirms the new device before appr
 
         stage = 'disclosing the requester link';
         await requester.getByTestId('restore-requester-link-details').click();
-        const link = (await requester.getByTestId('restore-requester-link-value').innerText()).trim();
+        const link = (await requester.getByTestId('restore-requester-link-value').inputValue()).trim();
         if (!link) throw new Error('Pairing link is empty');
 
         const rendezvous = countRequests(page, '/v1/auth/pairing/start', 'POST');
@@ -495,8 +495,13 @@ test('firstOpen.F2.approve | firstOpen.03.F2 confirms the new device before appr
             expect(rendezvous.value()).toBe(0);
             expect(approval.value()).toBe(0);
 
-            stage = 'showing Approved';
+            stage = 'returning the approver to Home with one Added notice';
             await approve.click();
+            await expectHome(page);
+            await expect(page.getByTestId('current-session-presentation-notice')
+                .filter({ hasText: 'The new device was added to this Home.' })).toHaveCount(1);
+
+            stage = 'showing Approved';
             await requester.bringToFront();
             await expect(requester.getByTestId('restore-requester-approved')).toHaveText('Approved', { timeout: 45_000 });
             stage = 'checking the approver write counts';

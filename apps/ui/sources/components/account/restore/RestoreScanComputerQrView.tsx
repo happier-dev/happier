@@ -8,6 +8,7 @@ import Constants from 'expo-constants';
 import { useRouter } from 'expo-router';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
 import { useIsFocused, usePreventRemove } from 'expo-router/build/react-navigation/native/index';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { ACCOUNT_DEVICES_APPROVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -251,6 +252,7 @@ export type RestoreScanComputerQrViewProps = Readonly<{
     initialPairingLink?: string | null;
     renderPairingLinkEntry?: (submit: (link: string) => Promise<boolean>) => React.ReactNode;
     onBack?: () => void;
+    onRequesterApproved?: () => void;
     /** False when the host already draws the way back (the welcome pane's chevron, the setup card's back). */
     showBack?: boolean;
     onOpenSecretKeyLogin?: () => void;
@@ -447,6 +449,18 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
     }, [navigationLocked, props.onNavigationLockChange]);
 
     const activeInviteDirection = activeInvite?.direction ?? null;
+    const requesterApproved = activeInviteDirection === 'requester_displays' && enrollmentResult === 'succeeded';
+    const leaveRequesterApproval = props.onRequesterApproved ?? handleBack;
+    React.useEffect(() => {
+        if (!requesterApproved || navigationLocked || phase !== 'idle') return;
+        setEnrollmentResult(null);
+        publishPresentationNotice({
+            key: 'requester-device-added',
+            severity: 'info',
+            message: t('connect.requesterDeviceAddedBody'),
+        });
+        leaveRequesterApproval();
+    }, [leaveRequesterApproval, navigationLocked, phase, requesterApproved]);
     const reportedInviteDirectionRef = React.useRef<HomeQrInviteV2['direction'] | null>(null);
     const onInviteDirectionChange = props.onInviteDirectionChange;
     React.useEffect(() => {
@@ -713,7 +727,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                         if (!isCurrentAttempt(attempt.id)) return;
                         switch (outcome.kind) {
                             case 'completed':
-                                publishTerminalResult('succeeded');
+                                terminalResult = 'succeeded';
                                 return;
                             case 'already_completed':
                                 publishTerminalResult('already_requested');
@@ -1039,6 +1053,9 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     setNavigationLocked(false);
                     activeAttemptRef.current = null;
                     setPhase('idle');
+                    if ('profile' in link && terminalResult === 'succeeded') {
+                        setEnrollmentResult('succeeded');
+                    }
                     if (!terminalResult) setActiveInvite(null);
                 }
             }
@@ -1196,11 +1213,13 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
         && !desktopEnrollment && !pendingRequesterApproval && !props.renderPairingLinkEntry
         && (phase === 'idle' || retainFirstRunStep);
     const onHeadingChange = props.onHeadingChange;
-    const resultStep = embedded && onHeadingChange !== undefined && enrollmentResult != null;
+    const resultStep = embedded && onHeadingChange !== undefined && enrollmentResult != null && !requesterApproved;
     const heading = cameraLive ? 'camera' : resultStep ? 'result' : null;
     React.useEffect(() => {
         onHeadingChange?.(heading);
     }, [heading, onHeadingChange]);
+
+    if (requesterApproved) return null;
 
     if (props.renderPairingLinkEntry && pairingState === 'enabled'
         && !enrollmentResult && !desktopEnrollment && !pendingRequesterApproval) {

@@ -81,12 +81,11 @@ export default function RestoreIndex() {
         && typeof restoreRedirectProvider === 'string'
         && restoreRedirectProvider.trim().length > 0;
     const handleBack = React.useCallback(() => {
-        if (navigationLocked) return;
         safeRouterBack({
             router,
             fallbackHref: entryIntent === 'add_home' ? '/settings/account' : '/',
         });
-    }, [entryIntent, navigationLocked, router]);
+    }, [entryIntent, router]);
     const legacyPairingUpdateRequiredParam = params[LEGACY_PAIRING_UPDATE_REQUIRED_RESTORE_ROUTE_PARAM];
     const legacyPairingUpdateRequired = (
         Array.isArray(legacyPairingUpdateRequiredParam)
