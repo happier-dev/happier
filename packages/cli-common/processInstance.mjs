@@ -6,11 +6,12 @@ function normalizePid(pid) {
   return Number.isInteger(value) && value > 1 ? value : null;
 }
 
-function runProbe(command, args, { spawnSyncImpl, stderr = 'ignore' }) {
+function runProbe(command, args, { spawnSyncImpl, env, stderr = 'ignore' }) {
   const result = spawnSyncImpl(command, args, {
     encoding: 'utf8',
     windowsHide: true,
     stdio: ['ignore', 'pipe', stderr],
+    ...(env ? { env } : {}),
   });
   if (result?.error || result?.status !== 0) return null;
   const value = String(result?.stdout ?? '').trim();
@@ -21,6 +22,7 @@ export function readProcessInstanceFingerprintSync(pid, {
   platform = process.platform,
   spawnSyncImpl = spawnSync,
   readFileSyncImpl = readFileSync,
+  fixedPsEnvironment = false,
 } = {}) {
   const normalizedPid = normalizePid(pid);
   if (!normalizedPid) return null;
@@ -67,7 +69,13 @@ export function readProcessInstanceFingerprintSync(pid, {
     return value ? `win32-cim:${value}` : null;
   }
 
-  const value = runProbe('ps', ['-o', 'lstart=', '-p', String(normalizedPid)], { spawnSyncImpl });
+  // `ps` prints lstart in the caller's locale and time zone. Callers that compare fingerprints read in
+  // different environments (a service and a terminal) ask for one fixed environment. It is not the
+  // default: fingerprints that released versions stored, such as macOS session markers, would stop matching.
+  const value = runProbe('ps', ['-o', 'lstart=', '-p', String(normalizedPid)], {
+    spawnSyncImpl,
+    env: fixedPsEnvironment ? { ...process.env, LC_ALL: 'C', TZ: 'UTC' } : undefined,
+  });
   return value ? `${platform}-ps:${value}` : null;
 }
 
