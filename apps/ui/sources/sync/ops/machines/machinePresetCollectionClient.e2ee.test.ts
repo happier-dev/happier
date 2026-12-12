@@ -2,9 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vit
 
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { seedMachinePresetProvisionerFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
@@ -31,7 +30,7 @@ const launch = {
 const controller = { machineId: 'controller', installationId: 'installation' } as const;
 
 function recipient(accountId: string, contentPublicKey: Uint8Array,
-    envelopeStatus: 'missing' | 'prepared' = 'missing') {
+    envelopeStatus: 'missing' | 'prepared' = 'missing', signedRecipient: object = {}) {
     return {
         account: { kind: 'account' as const, accountId, name: null, firstName: accountId, lastName: null, username: accountId, avatarUrl: null },
         readiness: {
@@ -40,13 +39,52 @@ function recipient(accountId: string, contentPublicKey: Uint8Array,
             contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentPublicKey),
         },
         envelopeStatus,
+        ...signedRecipient,
     };
 }
 
-function sealStoredTeamPreset(presetId: string, name: string, recipients: readonly ReturnType<typeof recipient>[]) {
+type AccountCredentials = Readonly<{ token: string; secret: string }>;
+
+/**
+ * An Account as a current Home presents it: current writers seal to its signed X-Wing recipient, and the acting
+ * Account proves its own key through custody, so a fixture needs the Home's id and the Account's recovery secret.
+ */
+async function signedAccount(homeId: string, accountId: string, credentials: AccountCredentials) {
+    const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
+    const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+    const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+    const { deriveAccountXWingDraft11PublicKey } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+    const secret = decodeBase64(credentials.secret, 'base64url');
+    const encryption = await createEncryptionFromAuthCredentials(credentials);
+    const { projection } = await makeSignedAccountResourceRecipient({ homeId, accountId, recoverySecret: secret });
+    return {
+        encryption,
+        currentness: () => createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId, accountId }),
+        recipient: (envelopeStatus: 'missing' | 'prepared' = 'missing') =>
+            recipient(accountId, encryption.contentDataKey, envelopeStatus, projection),
+        actor: { accountId, readXWingPublicKey: async () => deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(secret)) },
+        /** Open a stored envelope the way the Account's own custody does. */
+        openDataKey: (serverId: string) => (envelope: string) => encryption.decryptEncryptionKey(envelope,
+            { serverId, accountId, dataKeyPurpose: 'machine-preset', workClass: 'interactive' }),
+    };
+}
+
+async function currentnessFor(homeId: string, accountId: string, credentials: AccountCredentials) {
+    return (await signedAccount(homeId, accountId, credentials)).currentness();
+}
+
+async function recipientFor(homeId: string, accountId: string, credentials: AccountCredentials,
+    envelopeStatus: 'missing' | 'prepared' = 'missing') {
+    return (await signedAccount(homeId, accountId, credentials)).recipient(envelopeStatus);
+}
+
+/** A Team preset stored by its owner Account, sealed the way a current writer would. */
+async function sealStoredTeamPreset(homeId: string, owner: AccountCredentials, presetId: string, name: string,
+    recipients: readonly ReturnType<typeof recipient>[]) {
     return sealManagedMachinePresetContentV1({
         presetId, mode: 'e2ee', content: { v: 1, name, setup: { scripts: [{ body: 'echo ready' }] } },
-        recipientCensus: recipients, randomBytes: getRandomBytes,
+        recipientCensus: recipients, randomBytes: getRandomBytes, homeId,
+        actor: (await signedAccount(homeId, 'owner', owner)).actor,
     });
 }
 
@@ -217,7 +255,7 @@ describe('machine preset content envelopes', () => {
             serverIdentityId: 'srv_preset_write_authority', accountId: 'owner', currentAccount: true,
             accountEncryptionMode: 'e2ee', credentials,
         });
-        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: await currentnessFor('srv_preset_write_authority', 'owner', credentials) });
         // The census is recipient preparation only; it cannot downgrade this author's stored mode.
         harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: readyPlainCensus() });
         const client = createMachinePresetCollectionClient({ serverId, accountId: 'owner' }, 'srv_preset_write_authority');
@@ -235,11 +273,10 @@ describe('machine preset content envelopes', () => {
     it('opens a legacy Plain projection for its E2EE author and reseals only on normal save', async () => {
         const credentials = { token: createAccountTokenForTests('owner', { currentAccount: true }),
             secret: encodeBase64(new Uint8Array(32).fill(17), 'base64url') };
-        const encryption = await createEncryptionFromAuthCredentials(credentials);
         const homeId = 'srv_legacy_preset';
         const serverId = await harness.addHome({ name: 'Legacy preset', serverUrl: 'https://legacy-preset.example',
             serverIdentityId: homeId, accountId: 'owner', currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
-        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: await currentnessFor(homeId, 'owner', credentials) });
         onTestFinished(await seedMachinePresetProvisionerFixture({ serverId, accountId: 'owner', contribution: launch.provider }));
         const incumbent = {
             id: 'legacy-preset', homeId, revision: 4, owner: { kind: 'account' as const, accountId: 'owner' }, controller,
@@ -248,7 +285,7 @@ describe('machine preset content envelopes', () => {
         harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [incumbent] } });
         harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: incumbent } });
         harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: {
-            kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [recipient('owner', encryption.contentDataKey)],
+            kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [await recipientFor(homeId, 'owner', credentials)],
         } });
         harness.answer(serverId, '/v1/machines/presets/update', { body: { kind: 'refused', code: 'permission_denied' } });
         const client = createMachinePresetCollectionClient({ serverId, accountId: 'owner' }, homeId);
@@ -268,11 +305,10 @@ describe('machine preset content envelopes', () => {
     it.each(['account', 'team'] as const)('seals retained Plain %s preset content on a structural save by an E2EE author', async ownerKind => {
         const credentials = { token: createAccountTokenForTests('owner', { currentAccount: true }),
             secret: encodeBase64(new Uint8Array(32).fill(17), 'base64url') };
-        const encryption = await createEncryptionFromAuthCredentials(credentials);
         const homeId = 'srv_legacy_preset';
         const serverId = await harness.addHome({ name: 'Legacy structural save', serverUrl: 'https://legacy-structural.example',
             serverIdentityId: homeId, accountId: 'owner', currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
-        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: await currentnessFor(homeId, 'owner', credentials) });
         onTestFinished(await seedMachinePresetProvisionerFixture({ serverId, accountId: 'owner', contribution: launch.provider }));
         const owner = ownerKind === 'team' ? { kind: 'team' as const, teamId: 'team-1' }
             : { kind: 'account' as const, accountId: 'owner' };
@@ -285,7 +321,7 @@ describe('machine preset content envelopes', () => {
         harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [incumbent] } });
         harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: incumbent } });
         harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: {
-            kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [recipient('owner', encryption.contentDataKey)],
+            kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [await recipientFor(homeId, 'owner', credentials)],
         } });
         harness.answer(serverId, '/v1/machines/presets/update', { body: { kind: 'refused', code: 'permission_denied' } });
         const client = createMachinePresetCollectionClient({ serverId, accountId: 'owner' }, homeId);
@@ -332,14 +368,14 @@ describe('machine preset content envelopes', () => {
             token: createAccountTokenForTests('owner', { currentAccount: true }),
             secret: encodeBase64(new Uint8Array(32).fill(43), 'base64url'),
         } : undefined;
-        const encryption = credentials ? await createEncryptionFromAuthCredentials(credentials) : null;
         const homeId = `srv_editor_prepared_${mode}`;
+        const owner = credentials ? await signedAccount(homeId, 'owner', credentials) : null;
         const serverId = await harness.addHome({
             name: `Prepared editor ${mode}`, serverUrl: `https://prepared-editor-${mode}.example`,
             serverIdentityId: homeId, accountId: 'owner', currentAccount: true,
             accountEncryptionMode: mode, ...(credentials ? { credentials } : {}),
         });
-        if (credentials) harness.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+        if (credentials) harness.answer(serverId, '/v1/account/encryption/currentness', { body: await currentnessFor(homeId, 'owner', credentials) });
         onTestFinished(await seedMachinePresetProvisionerFixture({ serverId, accountId: 'owner', contribution: launch.provider }));
         const protocol = await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
         const setup = { scripts: [{ body: 'echo original setup', affects: 'none' as const }] };
@@ -359,23 +395,23 @@ describe('machine preset content envelopes', () => {
             artifact: { contributionRef: launch.provider, schemaVersion: launch.schemaVersion, value: { imageId: 'private-image' } },
             bakedSetup: setup,
         };
-        const census = encryption ? [recipient('owner', encryption.contentDataKey)] : [];
+        const census = owner ? [owner.recipient()] : [];
+        const sourceKey = new Uint8Array(32).fill(44);
         let nonce = 1;
         const randomBytes = (length: number) => new Uint8Array(length).fill(nonce++);
         const initial = mode === 'plain'
             ? protocol.sealManagedMachinePresetContentV1({ presetId: 'prepared-preset', mode, content: {
                 v: 1, name: 'Original name', launch, setup, preparation,
             } })
-            : protocol.sealManagedMachinePresetContentV1({ presetId: 'prepared-preset', mode, content: {
+            : await protocol.sealManagedMachinePresetContentV1({ presetId: 'prepared-preset', mode, content: {
                 v: 1, name: 'Original name', launch, setup, preparation,
-            }, recipientCensus: census, randomBytes });
+            }, recipientCensus: census, randomBytes, homeId, actor: owner!.actor, copyDataKey: sourceKey });
         const preparedWrite = mode === 'plain'
             ? protocol.replaceManagedMachinePresetPreparationV1({
                 presetId: 'prepared-preset', mode, content: initial.content, expectedOperationId: null, prepared,
             })
             : protocol.replaceManagedMachinePresetPreparationV1({
-                presetId: 'prepared-preset', mode, content: initial.content, recipients: initial.recipients,
-                accountId: 'owner', accountKey: encryption!.getContentPrivateKey(), randomBytes,
+                presetId: 'prepared-preset', mode, content: initial.content, dataKey: sourceKey, randomBytes,
                 expectedOperationId: null, prepared,
             });
         if (!preparedWrite) throw new Error('Expected prepared fixture content');
@@ -388,7 +424,7 @@ describe('machine preset content envelopes', () => {
         harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: mode === 'plain'
             ? readyPlainCensus()
             : { kind: 'ready', contentEncryptionMode: 'e2ee',
-                recipients: [recipient('owner', encryption!.contentDataKey, 'prepared')] } });
+                recipients: [await recipientFor(homeId, 'owner', credentials, 'prepared')] } });
         harness.answer(serverId, '/v1/machines/presets/update', { body: { kind: 'refused', code: 'permission_denied' } });
         const client = createMachinePresetCollectionClient({ serverId, accountId: 'owner' }, homeId);
         const listed = await client.list();
@@ -405,20 +441,15 @@ describe('machine preset content envelopes', () => {
                 accountId: string; envelope: { encryptedDataKey: string };
             }[] };
         };
+        const openDataKey = owner?.openDataKey(serverId);
         const opened = mode === 'plain'
             ? protocol.openManagedMachinePresetContentV1({ presetId: 'prepared-preset', mode,
                 content: request.patch.content })
-            : protocol.openManagedMachinePresetContentV1({ presetId: 'prepared-preset', mode,
-                content: request.patch.content, recipients: request.patch.recipients,
-                accountId: 'owner', accountKey: encryption!.getContentPrivateKey() });
+            : await protocol.openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId: 'prepared-preset',
+                openDataKey: openDataKey!, projection: protocol.projectManagedMachinePresetForRecipientV1({
+                    content: request.patch.content, recipients: request.patch.recipients, recipientAccountId: 'owner' }) });
         if (mode === 'e2ee') {
-            const openDataKey = (encryptedDataKey: string) => openEncryptedDataKeyEnvelopeV1({
-                envelope: decodeBase64(encryptedDataKey),
-                recipientSecretKeyOrSeed: encryption!.getContentPrivateKey(),
-            });
-            expect(openDataKey(request.patch.recipients[0]!.envelope.encryptedDataKey)).not.toEqual(
-                openDataKey(initial.recipients[0]!.envelope.encryptedDataKey),
-            );
+            expect(await openDataKey!(request.patch.recipients[0]!.envelope.encryptedDataKey)).not.toEqual(sourceKey);
         }
         expect(opened).toEqual({ v: 1, name: 'Edited name', launch, setup, preparation, prepared });
         expect(opened?.prepared?.builtFromRevision).toBe(7);
@@ -487,16 +518,15 @@ describe('machine preset content envelopes', () => {
             token: createAccountTokenForTests('owner', { currentAccount: true }),
             secret: encodeBase64(new Uint8Array(32).fill(17), 'base64url'),
         };
-        const ownerEncryption = await createEncryptionFromAuthCredentials(credentials);
         const serverId = await harness.addHome({
             name: 'Preset e2ee', serverUrl: 'https://preset-e2ee.example',
             serverIdentityId: 'srv_preset_e2ee', accountId: 'owner', currentAccount: true,
             accountEncryptionMode: 'e2ee', credentials,
         });
-        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: await currentnessFor('srv_preset_e2ee', 'owner', credentials) });
         onTestFinished(await seedMachinePresetProvisionerFixture({ serverId, accountId: 'owner', contribution: launch.provider }));
         harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: {
-            kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [recipient('owner', ownerEncryption.contentDataKey)],
+            kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [await recipientFor('srv_preset_e2ee', 'owner', credentials)],
         } });
         harness.answer(serverId, '/v1/machines/presets/create', {
             body: { kind: 'refused', code: 'permission_denied' },
@@ -524,16 +554,15 @@ describe('machine preset content envelopes', () => {
             token: createAccountTokenForTests('owner', { currentAccount: true }),
             secret: encodeBase64(new Uint8Array(32).fill(19), 'base64url'),
         };
-        const encryption = await createEncryptionFromAuthCredentials(credentials);
         const serverId = await harness.addHome({
             name: 'Preset setup override', serverUrl: 'https://preset-setup-override.example',
             serverIdentityId: 'srv_preset_setup_override', accountId: 'owner', currentAccount: true,
             accountEncryptionMode: 'e2ee', credentials,
         });
-        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: await currentnessFor('srv_preset_setup_override', 'owner', credentials) });
         onTestFinished(await seedMachinePresetProvisionerFixture({ serverId, accountId: 'owner', contribution: launch.provider }));
         harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: {
-            kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [recipient('owner', encryption.contentDataKey)],
+            kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [await recipientFor('srv_preset_setup_override', 'owner', credentials)],
         } });
         harness.answer(serverId, '/v1/machines/presets/create', { body: { kind: 'refused', code: 'permission_denied' } });
         const client = createMachinePresetCollectionClient({ serverId, accountId: 'owner' }, 'srv_preset_setup_override');
@@ -544,7 +573,7 @@ describe('machine preset content envelopes', () => {
         });
         const created = harness.requestsFor('/v1/machines/presets/create')[0]!.input as Record<string, unknown>;
         harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: {
-            kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [recipient('owner', encryption.contentDataKey, 'prepared')],
+            kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [await recipientFor('srv_preset_setup_override', 'owner', credentials, 'prepared')],
         } });
         harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [{
             id: 'setup-override-preset', homeId: 'srv_preset_setup_override', revision: 3,
@@ -566,16 +595,15 @@ describe('machine preset content envelopes', () => {
             token: createAccountTokenForTests('owner', { currentAccount: true }),
             secret: encodeBase64(new Uint8Array(32).fill(20), 'base64url'),
         };
-        const encryption = await createEncryptionFromAuthCredentials(credentials);
         const serverId = await harness.addHome({
             name: 'Preset resize override', serverUrl: 'https://preset-resize-override.example',
             serverIdentityId: 'srv_preset_resize_override', accountId: 'owner', currentAccount: true,
             accountEncryptionMode: 'e2ee', credentials,
         });
-        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: await currentnessFor('srv_preset_resize_override', 'owner', credentials) });
         onTestFinished(await seedMachinePresetProvisionerFixture({ serverId, accountId: 'owner', contribution: launch.provider }));
         harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: {
-            kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [recipient('owner', encryption.contentDataKey)],
+            kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [await recipientFor('srv_preset_resize_override', 'owner', credentials)],
         } });
         harness.answer(serverId, '/v1/machines/presets/create', { body: { kind: 'refused', code: 'permission_denied' } });
         const client = createMachinePresetCollectionClient({ serverId, accountId: 'owner' }, 'srv_preset_resize_override');
@@ -586,7 +614,7 @@ describe('machine preset content envelopes', () => {
         });
         const created = harness.requestsFor('/v1/machines/presets/create')[0]!.input as Record<string, unknown>;
         harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: {
-            kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [recipient('owner', encryption.contentDataKey, 'prepared')],
+            kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [await recipientFor('srv_preset_resize_override', 'owner', credentials, 'prepared')],
         } });
         harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [{
             id: 'resize-override-preset', homeId: 'srv_preset_resize_override', revision: 3,
@@ -609,16 +637,15 @@ describe('machine preset content envelopes', () => {
             token: createAccountTokenForTests('owner', { currentAccount: true }),
             secret: encodeBase64(new Uint8Array(32).fill(21), 'base64url'),
         };
-        const encryption = await createEncryptionFromAuthCredentials(credentials);
         const serverId = await harness.addHome({
             name: 'Preset acquire override', serverUrl: 'https://preset-acquire-override.example',
             serverIdentityId: 'srv_preset_acquire_override', accountId: 'owner', currentAccount: true,
             accountEncryptionMode: 'e2ee', credentials,
         });
-        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: await currentnessFor('srv_preset_acquire_override', 'owner', credentials) });
         onTestFinished(await seedMachinePresetProvisionerFixture({ serverId, accountId: 'owner', contribution: launch.provider }));
         harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: {
-            kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [recipient('owner', encryption.contentDataKey)],
+            kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [await recipientFor('srv_preset_acquire_override', 'owner', credentials)],
         } });
         harness.answer(serverId, '/v1/machines/presets/create', { body: { kind: 'refused', code: 'permission_denied' } });
         const client = createMachinePresetCollectionClient({ serverId, accountId: 'owner' }, 'srv_preset_acquire_override');
@@ -629,7 +656,7 @@ describe('machine preset content envelopes', () => {
         });
         const created = harness.requestsFor('/v1/machines/presets/create')[0]!.input as Record<string, unknown>;
         harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: {
-            kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [recipient('owner', encryption.contentDataKey, 'prepared')],
+            kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [await recipientFor('srv_preset_acquire_override', 'owner', credentials, 'prepared')],
         } });
         harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [{
             id: 'acquire-override-preset', homeId: 'srv_preset_acquire_override', revision: 3,
@@ -659,18 +686,16 @@ describe('machine preset content envelopes', () => {
             token: createAccountTokenForTests('member', { currentAccount: true }),
             secret: encodeBase64(new Uint8Array(32).fill(29), 'base64url'),
         };
-        const ownerEncryption = await createEncryptionFromAuthCredentials(ownerCredentials);
-        const memberEncryption = await createEncryptionFromAuthCredentials(memberCredentials);
         const serverId = await harness.addHome({
             name: 'Preset Team', serverUrl: 'https://preset-team.example',
             serverIdentityId: 'srv_preset_team', accountId: 'owner', currentAccount: true,
             accountEncryptionMode: 'e2ee', credentials: ownerCredentials,
         });
-        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(ownerCredentials) });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: await currentnessFor('srv_preset_team', 'owner', ownerCredentials) });
         onTestFinished(await seedMachinePresetProvisionerFixture({ serverId, accountId: 'owner', contribution: launch.provider }));
         harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: {
             kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [
-                recipient('owner', ownerEncryption.contentDataKey), recipient('member', memberEncryption.contentDataKey),
+                await recipientFor('srv_preset_team', 'owner', ownerCredentials), await recipientFor('srv_preset_team', 'member', memberCredentials),
             ],
         } });
         harness.answer(serverId, '/v1/machines/presets/create', { body: { kind: 'refused', code: 'permission_denied' } });
@@ -691,11 +716,11 @@ describe('machine preset content envelopes', () => {
         ]);
 
         await harness.switchAccount(serverId, 'member', memberCredentials);
-        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(memberCredentials) });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: await currentnessFor('srv_preset_team', 'member', memberCredentials) });
         harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: {
             kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [
-                recipient('owner', ownerEncryption.contentDataKey, 'prepared'),
-                recipient('member', memberEncryption.contentDataKey, 'prepared'),
+                await recipientFor('srv_preset_team', 'owner', ownerCredentials, 'prepared'),
+                await recipientFor('srv_preset_team', 'member', memberCredentials, 'prepared'),
             ],
         } });
         harness.answer(serverId, '/v1/machines/presets/list', {
@@ -714,15 +739,14 @@ describe('machine preset content envelopes', () => {
             token: createAccountTokenForTests('owner', { currentAccount: true }),
             secret: encodeBase64(new Uint8Array(32).fill(31), 'base64url'),
         };
-        const encryption = await createEncryptionFromAuthCredentials(credentials);
         const serverId = await harness.addHome({
             name: 'Prepared preset', serverUrl: 'https://preset-prepared.example',
             serverIdentityId: 'srv_preset_prepared', accountId: 'owner', currentAccount: true,
             accountEncryptionMode: 'e2ee', credentials,
         });
-        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: await currentnessFor('srv_preset_prepared', 'owner', credentials) });
         const client = createMachinePresetCollectionClient({ serverId, accountId: 'owner' }, 'srv_preset_prepared');
-        const created = sealStoredTeamPreset('prepared-preset', 'Prepared Team preset', [recipient('owner', encryption.contentDataKey)]);
+        const created = await sealStoredTeamPreset('srv_preset_prepared', credentials, 'prepared-preset', 'Prepared Team preset', [await recipientFor('srv_preset_prepared', 'owner', credentials)]);
         harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: { kind: 'unexpected' } });
         harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: {
             id: 'prepared-preset', homeId: 'srv_preset_prepared', revision: 4,
@@ -748,17 +772,15 @@ describe('machine preset content envelopes', () => {
             token: createAccountTokenForTests('departed', { currentAccount: true }),
             secret: encodeBase64(new Uint8Array(32).fill(34), 'base64url'),
         };
-        const ownerEncryption = await createEncryptionFromAuthCredentials(ownerCredentials);
-        const departedEncryption = await createEncryptionFromAuthCredentials(departedCredentials);
         const serverId = await harness.addHome({
             name: 'Pruned preset', serverUrl: 'https://preset-pruned.example',
             serverIdentityId: 'srv_preset_pruned', accountId: 'owner', currentAccount: true,
             accountEncryptionMode: 'e2ee', credentials: ownerCredentials,
         });
-        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(ownerCredentials) });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: await currentnessFor('srv_preset_pruned', 'owner', ownerCredentials) });
         const client = createMachinePresetCollectionClient({ serverId, accountId: 'owner' }, 'srv_preset_pruned');
-        const created = sealStoredTeamPreset('pruned-preset', 'Pruned Team preset', [
-            recipient('owner', ownerEncryption.contentDataKey), recipient('departed', departedEncryption.contentDataKey),
+        const created = await sealStoredTeamPreset('srv_preset_pruned', ownerCredentials, 'pruned-preset', 'Pruned Team preset', [
+            await recipientFor('srv_preset_pruned', 'owner', ownerCredentials), await recipientFor('srv_preset_pruned', 'departed', departedCredentials),
         ]);
         const existing = {
             id: 'pruned-preset', homeId: 'srv_preset_pruned', revision: 4,
@@ -766,7 +788,7 @@ describe('machine preset content envelopes', () => {
             content: created.content, recipients: created.recipients,
         };
         harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: {
-            kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [recipient('owner', ownerEncryption.contentDataKey, 'prepared')],
+            kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [await recipientFor('srv_preset_pruned', 'owner', ownerCredentials, 'prepared')],
         } });
         harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: existing } });
         harness.answer(serverId, '/v1/machines/presets/update', { select: value => {
@@ -787,28 +809,27 @@ describe('machine preset content envelopes', () => {
             token: createAccountTokenForTests('owner', { currentAccount: true }),
             secret: encodeBase64(new Uint8Array(32).fill(33), 'base64url'),
         };
-        const encryption = await createEncryptionFromAuthCredentials(credentials);
         const homeId = 'srv_team_preset_browse';
         const serverId = await harness.addHome({
             name: 'Team presets', serverUrl: 'https://team-preset-browse.example',
             serverIdentityId: homeId, accountId: 'owner', currentAccount: true,
             accountEncryptionMode: 'e2ee', credentials,
         });
-        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: await currentnessFor(homeId, 'owner', credentials) });
         const client = createMachinePresetCollectionClient({ serverId, accountId: 'owner' }, homeId);
-        const readable = recipient('owner', encryption.contentDataKey);
-        const pending = recipient('another-member', encryption.contentDataKey);
-        const teamRows = [
+        const readable = await recipientFor(homeId, 'owner', credentials);
+        const pending = await recipientFor(homeId, 'another-member', credentials);
+        const teamRows = await Promise.all([
             { id: 'visible-a', name: 'Warm services', recipients: [readable] },
             { id: 'visible-b', name: 'Project Setup', recipients: [readable] },
             { id: 'pending-a', name: 'New Team Setup', recipients: [pending] },
-        ].map(({ id, name, recipients }) => ({
+        ].map(async ({ id, name, recipients }) => ({
             id, homeId, revision: 4,
             owner: { kind: 'team', teamId: 'team' }, contentEncryptionMode: 'e2ee', controller,
-            ...sealStoredTeamPreset(id, name, recipients),
-        }));
+            ...await sealStoredTeamPreset(homeId, credentials, id, name, recipients),
+        })));
         harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: { kind: 'ready', contentEncryptionMode: 'e2ee',
-            recipients: [recipient('owner', encryption.contentDataKey, 'prepared')] } });
+            recipients: [await recipientFor(homeId, 'owner', credentials, 'prepared')] } });
         harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: teamRows } });
         harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: teamRows[1] } });
         harness.answer(serverId, '/v1/machines/managed/list', { body: { machines: [] } });
@@ -840,17 +861,15 @@ describe('machine preset content envelopes', () => {
             token: createAccountTokenForTests('member', { currentAccount: true }),
             secret: encodeBase64(new Uint8Array(32).fill(39), 'base64url'),
         };
-        const ownerEncryption = await createEncryptionFromAuthCredentials(ownerCredentials);
-        const memberEncryption = await createEncryptionFromAuthCredentials(memberCredentials);
         const serverId = await harness.addHome({
             name: 'Preset rewrap', serverUrl: 'https://preset-rewrap.example',
             serverIdentityId: 'srv_preset_rewrap', accountId: 'owner', currentAccount: true,
             accountEncryptionMode: 'e2ee', credentials: ownerCredentials,
         });
-        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(ownerCredentials) });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: await currentnessFor('srv_preset_rewrap', 'owner', ownerCredentials) });
         const ownerClient = createMachinePresetCollectionClient({ serverId, accountId: 'owner' }, 'srv_preset_rewrap');
-        const created = sealStoredTeamPreset('existing-team-preset', 'Existing Team preset', [
-            recipient('owner', ownerEncryption.contentDataKey),
+        const created = await sealStoredTeamPreset('srv_preset_rewrap', ownerCredentials, 'existing-team-preset', 'Existing Team preset', [
+            await recipientFor('srv_preset_rewrap', 'owner', ownerCredentials),
         ]);
         const existing = {
             id: 'existing-team-preset', homeId: 'srv_preset_rewrap', revision: 1,
@@ -859,7 +878,7 @@ describe('machine preset content envelopes', () => {
         };
         harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: {
             kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [
-                recipient('owner', ownerEncryption.contentDataKey), recipient('member', memberEncryption.contentDataKey),
+                await recipientFor('srv_preset_rewrap', 'owner', ownerCredentials), await recipientFor('srv_preset_rewrap', 'member', memberCredentials),
             ],
         } });
         harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: existing } });
@@ -888,11 +907,11 @@ describe('machine preset content envelopes', () => {
             }) }),
         ] });
         await harness.switchAccount(serverId, 'member', memberCredentials);
-        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(memberCredentials) });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: await currentnessFor('srv_preset_rewrap', 'member', memberCredentials) });
         harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: {
             kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [
-                recipient('owner', ownerEncryption.contentDataKey, 'prepared'),
-                recipient('member', memberEncryption.contentDataKey, 'prepared'),
+                await recipientFor('srv_preset_rewrap', 'owner', ownerCredentials, 'prepared'),
+                await recipientFor('srv_preset_rewrap', 'member', memberCredentials, 'prepared'),
             ],
         } });
         harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [{ ...existing, revision: 2,
@@ -929,16 +948,15 @@ describe('machine preset content envelopes', () => {
             token: createAccountTokenForTests('owner', { currentAccount: true }),
             secret: encodeBase64(new Uint8Array(32).fill(53), 'base64url'),
         };
-        const ownerEncryption = await createEncryptionFromAuthCredentials(ownerCredentials);
         const serverId = await harness.addHome({
             name: 'E2EE author', serverUrl: 'https://preset-e2ee-author.example',
             serverIdentityId: 'srv_preset_e2ee_author', accountId: 'owner', currentAccount: true,
             accountEncryptionMode: 'e2ee', credentials: ownerCredentials,
         });
-        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(ownerCredentials) });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: await currentnessFor('srv_preset_e2ee_author', 'owner', ownerCredentials) });
         onTestFinished(await seedMachinePresetProvisionerFixture({ serverId, accountId: 'owner', contribution: launch.provider }));
         harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: {
-            kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [recipient('owner', ownerEncryption.contentDataKey)],
+            kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [await recipientFor('srv_preset_e2ee_author', 'owner', ownerCredentials)],
         } });
         harness.answer(serverId, '/v1/machines/presets/create', { body: { kind: 'refused', code: 'permission_denied' } });
         const ownerClient = createMachinePresetCollectionClient({ serverId, accountId: 'owner' }, 'srv_preset_e2ee_author');
@@ -975,7 +993,6 @@ describe('machine preset content envelopes', () => {
             token: createAccountTokenForTests('owner', { currentAccount: true }),
             secret: encodeBase64(new Uint8Array(32).fill(59), 'base64url'),
         };
-        const encryption = await createEncryptionFromAuthCredentials(credentials);
         const serverId = await harness.addHome({
             name: 'Managed row projection', serverUrl: 'https://managed-row-projection.example',
             serverIdentityId: 'srv_managed_row_projection', accountId: 'owner', currentAccount: true,
@@ -1007,14 +1024,17 @@ describe('machine preset content envelopes', () => {
             size: { cpuCores: 4 },
             nativeCause: { localCause: 'native_options_changed' as const },
         };
-        const sealed = sealManagedMachinePresetContentV1({
+        const owner = await signedAccount('srv_managed_row_projection', 'owner', credentials);
+        const sourceKey = new Uint8Array(32).fill(8);
+        const sealed = await sealManagedMachinePresetContentV1({
             presetId: 'managed-row-preset', mode: 'e2ee',
             content: { v: 1, name: 'Private managed name', launch, setup },
-            recipientCensus: [recipient('owner', encryption.contentDataKey)], randomBytes: length => new Uint8Array(length).fill(7),
+            recipientCensus: [owner.recipient()], randomBytes: length => new Uint8Array(length).fill(7),
+            homeId: 'srv_managed_row_projection', actor: owner.actor, copyDataKey: sourceKey,
         });
         const snapshotContent = replaceManagedMachinePresetLaunchNameV1({
-            presetId: 'managed-row-preset', mode: 'e2ee', content: sealed.content, recipients: sealed.recipients,
-            accountId: 'owner', accountKey: encryption.getContentPrivateKey(), launchName: launch.name,
+            presetId: 'managed-row-preset', mode: 'e2ee', content: sealed.content, dataKey: sourceKey,
+            launchName: launch.name,
             reviewedFacts, nativeResult, observation, randomBytes: length => new Uint8Array(length).fill(11),
         });
         expect(snapshotContent).not.toBeNull();
