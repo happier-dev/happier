@@ -18,7 +18,10 @@ import {
 } from '@happier-dev/protocol';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '../connectedServices/connectedServiceChildEnvironment';
-import { buildConnectedServiceAuthGroupCommittedGenerationFact } from '../connectedServices/sessionAuthSwitch/connectedServiceAuthSwitchOutcome';
+import {
+  buildConnectedServiceAuthGroupCommittedGenerationFact,
+  type ConnectedServiceCommittedGenerationApplyResult,
+} from '../connectedServices/sessionAuthSwitch/connectedServiceAuthSwitchOutcome';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { createManagedActivityInventory } from '../lifecycle/managedActivity';
@@ -557,9 +560,9 @@ describe('startDaemonRuntimeBootstrap', () => {
     const authGroupCoordinator = Object.assign({
       ...healthSwitchContext,
       switchBeforeTurn: vi.fn(async () => ({ status: 'session_not_found' as const })),
-      applyCommittedGeneration: vi.fn(async (input: Readonly<{ generation: number }>) => ({
-        status: 'session_not_found',
-        generation: input.generation,
+      applyCommittedGeneration: vi.fn(async (): Promise<ConnectedServiceCommittedGenerationApplyResult> => ({
+        reconciliationDisposition: 'failed',
+        errorCode: 'session_not_found',
       })),
     }, { applyCredentialUpdate });
     const runtimeRegistry = new ConnectedServiceRuntimeRegistry();
