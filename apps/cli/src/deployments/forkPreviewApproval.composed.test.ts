@@ -294,6 +294,22 @@ it('refuses a stale fork Create before review or any mutation', async () => {
     expect(native).not.toHaveBeenCalled();
 });
 
+it('refuses a fork Create with a different reviewed author identity for the same head', async () => {
+    const { executor, root, forkContent, context, approvals, mutations, native } = fixture({ inventory: 'complete',
+        productionPage: 0, allowCreate: true });
+    const authored = DeploymentEnvironmentCreateIntentInputV1Schema.parse({ serverId: root.serverId,
+        projectSourceId: root.projectSourceId, requestKey: root.requestKey, mode: 'apply',
+        purpose: root.purpose, protection: root.protection, deployerMode: root.deployerMode,
+        preview: { ...root.preview, headSha: forkContent.definition.ref,
+            provenance: { ...forkContent.previewProvenance, author: { id: 'different-author', login: 'contributor' } } },
+    });
+    const result = await executor.execute('deployments.environments.create', authored, context);
+    expect(result).toMatchObject({ ok: false, errorCode: 'approval_stale' });
+    expect(approvals).toEqual([]);
+    expect(mutations).toEqual([]);
+    expect(native).not.toHaveBeenCalled();
+});
+
 it('refuses an approved fork Create when the retained head moves before execution', async () => {
     const { executor, root, forkContent, context, stored, mutations, native, setCurrentHead, enrollmentReads } = fixture({ inventory: 'complete',
         productionPage: 0, allowCreate: true });
@@ -675,6 +691,7 @@ it('enforces fork PR currentness before review and before admitted Create/Deploy
     const openCurrent = {
         id: provenance.pullRequestId, number: provenance.pullRequestNumber, action: 'synchronize' as const,
         headSha: 'a'.repeat(40), baseRepository: provenance.repository, headRepository: provenance.headRepository,
+        author: { ...provenance.author, login: 'renamed-contributor', kind: 'human' as const },
     };
 
     // Preparation refuses when the exact PR reader reports closed or a moved head SHA.

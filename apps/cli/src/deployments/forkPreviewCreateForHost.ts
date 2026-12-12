@@ -49,7 +49,7 @@ export async function admitForkPreviewDeploymentForHost(input: Readonly<{
 }
 
 type ForkCurrentPullRequestForHost = Pick<ScmHostingPullRequestLifecycleV1,
-    'id' | 'number' | 'action' | 'headSha' | 'baseRepository' | 'headRepository'>;
+    'id' | 'number' | 'action' | 'headSha' | 'baseRepository' | 'headRepository' | 'author'>;
 type ForkCurrentPullRequestRequest = Readonly<{
     serverId: string;
     provenance: NonNullable<DeploymentEnvironmentContentV1['previewProvenance']>;
@@ -71,6 +71,7 @@ export async function readForkPreviewSourceEnrollmentForHost(
     if (!current.headSha
         || current.id !== provenance.pullRequestId
         || current.number !== provenance.pullRequestNumber
+        || current.author.id !== provenance.author.id
         || !sameScmHostingRepositoryIdentity(current.baseRepository, provenance.repository)
         || !sameScmHostingRepositoryIdentity(current.headRepository, provenance.headRepository)
         || deploymentPreviewHeadNeedsRedeployV1(sha, current.headSha)) {
