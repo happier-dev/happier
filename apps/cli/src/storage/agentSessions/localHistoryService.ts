@@ -262,9 +262,16 @@ export function createLocalHistoryService(deps: Readonly<{
     async function status(input: Unrouted<LocalHistoryStatusInputV1>, signal?: AbortSignal): Promise<LocalHistoryStatusResultV1> {
         const sources = await discover(undefined, signal);
         const retentionRows = await readRetentionRows(sources, signal);
-        const snapshot = input.includeTotals ? await inventory.readSnapshot(signal, sources) : [];
+        const snapshot = input.includeTotals ? await inventory.readSnapshot(signal, sources).catch((error: unknown) => {
+            signal?.throwIfAborted();
+            // An optional census can be unavailable while retention settings are readable.
+            if (error instanceof ExternalSessionProviderFailureError && error.code === 'agent_unavailable' && error.retryable) {
+                return null;
+            }
+            throw error;
+        }) : null;
         const totals = new Map<string, { count: number; sizeBytes: number | null }>();
-        for (const { source, candidate } of snapshot) {
+        for (const { source, candidate } of snapshot ?? []) {
             const key = localHistorySourceKey(source.key);
             const previous = totals.get(key) ?? { count: 0, sizeBytes: 0 };
             const bytes = candidate.logFacts?.sizeBytes ?? null;
@@ -281,8 +288,8 @@ export function createLocalHistoryService(deps: Readonly<{
                     source: source.key, label: source.label, storage: source.storage,
                     canKeep: Boolean(source.keep),
                     retention: projectRetention(retention),
-                    olderThanDays: null, count: input.includeTotals ? total?.count ?? 0 : null,
-                    sizeBytes: input.includeTotals ? total ? total.sizeBytes : 0 : null,
+                    olderThanDays: null, count: snapshot ? total?.count ?? 0 : null,
+                    sizeBytes: snapshot ? total ? total.sizeBytes : 0 : null,
                 };
             }),
             keptDueAtMs: kept.dueAtMs(),

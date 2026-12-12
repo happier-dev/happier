@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
+import { ExternalSessionProviderFailureError } from '@/session/external/providerOps';
 import type { LocalHistorySource } from './inventory';
 import { createLocalHistoryService } from './localHistoryService';
 
@@ -15,6 +16,52 @@ vi.mock('node:fs', async (importOriginal) => {
 const dayMs = 86_400_000;
 
 describe('Local History native keep', () => {
+    it('keeps retention settings available when session inventory is unavailable', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-local-history-'));
+        let online = false;
+        const unavailable = new ExternalSessionProviderFailureError({
+            code: 'agent_unavailable', operation: 'listCandidates', message: 'Provider is offline', retryable: true,
+        });
+        const source: LocalHistorySource = {
+            key: { agentId: 'fixture', sourceKey: 'native' }, label: 'Fixture', storage: 'files',
+            async listMetadata() { return []; },
+            async describe() { return []; },
+            retention: {
+                async read() {
+                    return { currentDays: 30, never: false, defaultDays: 30,
+                        minDays: 1, neverDays: 36500, presets: [30], writable: true };
+                },
+            },
+        };
+        const provider: LocalHistorySource = {
+            key: { agentId: 'external', sourceKey: 'remote' }, label: 'External', storage: 'database',
+            async listMetadata() {
+                if (!online) throw unavailable;
+                return [];
+            },
+            async describe() { return []; },
+        };
+        const service = createLocalHistoryService({
+            machineId: 'machine', activeServerDir: directory,
+            discover: async () => [source, provider], publishKeptDueAtMs() {},
+        });
+        try {
+            const request = { includeTotals: true };
+            const native = { source: source.key, retention: { currentDays: 30, writable: true } };
+            await expect(service.list({})).rejects.toBe(unavailable);
+            await expect(service.status(request)).resolves.toMatchObject({
+                sources: [{ ...native, count: null, sizeBytes: null }, { count: null, sizeBytes: null }],
+            });
+            online = true;
+            await expect(service.status(request)).resolves.toMatchObject({
+                sources: [{ ...native, count: 0, sizeBytes: 0 }, { count: 0, sizeBytes: 0 }],
+            });
+        } finally {
+            service.dispose();
+            await rm(directory, { force: true, recursive: true });
+        }
+    });
+
     it('observes native retention edits again after a filesystem watcher error and a refresh', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-local-history-'));
         const nativeDir = join(directory, 'native');
