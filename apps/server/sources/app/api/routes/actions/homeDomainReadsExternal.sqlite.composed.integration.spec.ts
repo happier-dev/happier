@@ -9,9 +9,12 @@ import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGran
 import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_EXPORT_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { HOME_BILLING_QUEUE_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/home/governance';
 import { MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/identity/githubApps';
+import { USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { UsageNativeImportCoverageResultSchema } from '@happier-dev/protocol/usage/usageNativeImportCoverage';
 import type { Server } from 'socket.io';
 
 import type { Fastify as AppFastify } from '@/app/api/types';
+import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
 import { registerHostedAnalyticsRoutes } from '@/app/api/routes/deployments/hostedAnalyticsRoutes';
 import { registerHomeBillingRoutes } from '@/app/api/routes/home/homeBillingRoutes';
 import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
@@ -22,6 +25,7 @@ import { auth } from '@/app/auth/auth';
 import { registerGitHubAppCloneSourcesRoute } from '@/app/integrations/github/githubManagedAppRoutes';
 import { registerAccountPlanRoute } from '@/app/plans/registerAccountPlanRoute';
 import { registerHomePlanEditorRoutes } from '@/app/plans/registerHomePlanEditorRoutes';
+import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { prepareCurrentE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
@@ -65,8 +69,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const request = bindHomeDomainActionHttpRequestV1(actionId, input);
         return app.inject({ url: request.path, method: request.method as 'GET' | 'POST', payload: request.body, headers: bearer });
     };
-    const mcp = async (actionId: ActionId, input: object) => {
-        const response = await app.inject(remoteMcpTestRequest({ method: 'POST', url: '/mcp', headers: bearer, payload: {
+    const mcp = async (actionId: ActionId, input: object, headers = bearer) => {
+        const response = await app.inject(remoteMcpTestRequest({ method: 'POST', url: '/mcp', headers, payload: {
             jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
                 name: getActionSpec(actionId).bindings?.mcpToolName, arguments: input,
             },
@@ -94,6 +98,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         registerGitHubAppCloneSourcesRoute(app);
         registerHomePlanEditorRoutes(app);
         registerHostedAnalyticsRoutes(app, {});
+        registerAccountUsageRoutes(app);
         await app.ready();
     }, 120_000);
 
@@ -135,6 +140,40 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const failure = { errorCode: 'hosted_analytics_not_configured' };
         expect(external.json()).toMatchObject({ execution: { ok: false, ...failure } });
         await expect(mcp(actionId, input)).resolves.toMatchObject(failure);
+    });
+
+    it('serves retained native import counts to an exact bearer-only grant through Action HTTP and remote MCP', async () => {
+        const actionId = USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1;
+        const other = await db.account.create({ data: { publicKey: 'coverage-other-account' } });
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId, metadata: 'ciphertext' } });
+        const otherMachine = await db.machine.create({ data: { id: randomUUID(), accountId: other.id, metadata: 'ciphertext' } });
+        await db.usageEvent.createMany({ data: [machine, otherMachine].map(row => ({
+            accountId: row.accountId, machineId: row.id, observedAt: new Date(100),
+            agentId: 'codex', source: 'codex-native', scope: 'turn_delta', isCumulative: false,
+            externalKey: randomUUID(), metadata: { captureOrigin: 'native' },
+        })) });
+        const grant = await issue([actionId]);
+        const native = bindHomeDomainActionHttpRequestV1(actionId, {});
+        const request = { method: 'POST' as const, url: native.path, payload: native.body };
+        const person = await auth.createToken(accountId, undefined, {
+            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+        });
+        const owner = await app.inject({ ...request, headers: { authorization: `Bearer ${person}` } });
+        expect(owner.statusCode, owner.body).toBe(200);
+        const result = UsageNativeImportCoverageResultSchema.parse(owner.json());
+        expect(result.imports).toEqual([expect.objectContaining({ machineId: machine.id, recordCount: 1 })]);
+
+        const raw = await app.inject({ ...request, headers: grant });
+        expect(raw.statusCode).toBe(403);
+        expect(raw.json()).toEqual({ error: 'present_user_required' });
+        const wrongAction = await invoke(actionId, {});
+        expect(wrongAction.statusCode, wrongAction.body).toBe(403);
+        expect(wrongAction.json()).toMatchObject({ error: 'credential_scope_denied' });
+
+        const external = await invoke(actionId, {}, grant);
+        expect(external.statusCode, external.body).toBe(200);
+        expect(external.json()).toMatchObject({ execution: { ok: true, result } });
+        await expect(mcp(actionId, {}, grant)).resolves.toEqual(result);
     });
 
     it('does not admit a PAT raw event export through the same native endpoint', async () => {

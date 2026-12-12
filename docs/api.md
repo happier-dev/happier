@@ -3782,6 +3782,13 @@ records by Machine and Agent and returns a record count, first and last observed
 times, and the most recent record creation time. It uses no Machine connection
 and does not expose source paths, session keys or live capture state.
 
+On the 0.3 alpha, a limited API token with the Account-wide
+`usage.sources.importCoverage` grant can read this aggregate through the Action
+API or Remote MCP without Account encryption keys. Direct requests to the
+underlying route still require a present user. Accounting queries that apply
+private prices take the signed requester path, and live Machine consent remains
+protected by the Machine action.
+
 Native ingest and deletion reuse the Account-scoped `usage` ephemeral wake with
 `id: null` because no Happier Session exists. Session wakes retain string IDs.
 These notifications invalidate the captured Home/Account query; their numeric

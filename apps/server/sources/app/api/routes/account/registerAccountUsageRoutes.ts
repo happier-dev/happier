@@ -26,6 +26,7 @@ import { makeHttpEntityTag, sendJsonWithHttpEntityTag } from '@/app/api/utils/ht
 import { UsageQueryTiming } from '@/app/usage/query/usageQueryTiming';
 import { registerSessionEvidenceRoute } from '@/app/usage/query/registerSessionEvidenceRoute';
 import { UsageSourceInventoryScopeSchema } from '@happier-dev/protocol/inputs/usageQuery';
+import { USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { UsageNativeImportCoverageResultSchema } from '@happier-dev/protocol/usage/usageNativeImportCoverage';
 import { readNativeUsageImportCoverage } from '@/app/usage/query/readNativeUsageImportCoverage';
 
@@ -75,6 +76,8 @@ export function registerAccountUsageRoutes(app: Fastify): void {
     }, async (_request, reply) => reply.send(await refreshUsageModelPriceCatalog()));
 
     app.post(accountUsageRoutePaths.nativeImportCoverage, {
+        // Only the exact admitted Action can carry a limited token into this Home read.
+        config: { allowAdmittedRemoteMcpAction: USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 },
         schema: { body: UsageSourceInventoryScopeSchema, response: { 200: UsageNativeImportCoverageResultSchema } },
         preHandler: app.authenticate,
     }, async (request, reply) => reply.send(await readNativeUsageImportCoverage(request.userId, request.body)));
