@@ -32,6 +32,7 @@ import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/work
 import { AutomationStoredWorkflowDefinitionV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { runDeploymentAction } from './deploymentActionOutcome';
 
 const nativeReview = vi.hoisted(() => ({ answer: true,
     shown: [] as Array<Readonly<{ preview: unknown; actionArgs: unknown; title: unknown; summary: unknown }>> }));
@@ -165,6 +166,27 @@ describe('deployment UI Action callbacks', () => {
         if (retireOnResult) await expect(prepared).rejects.toMatchObject({ code: 'action_account_scope_changed' });
         else await expect(prepared).resolves.toEqual({ ...creationDefaults, backupSourceChoices });
         expect(homes.artifacts(serverId).list()).toEqual([]);
+    });
+
+    it('shows a permission refusal when the controller declines backup setup preparation', async () => {
+        const serverId = await homes.addHome({ name: 'Defaults preparation', serverUrl: 'https://defaults.test',
+            serverIdentityId: `srv_${'8'.repeat(32)}`, accountId: 'owner', currentAccount: true });
+        const environment = createDeploymentEnvironmentHeaderV1({ serverId });
+        const lifetime: ServerAccountScopeLifetime = { scope: { serverId, accountId: 'owner' },
+            isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        homes.answer(serverId, `GET /v1/deployments/environments/${environment.id}`, {
+            body: { ok: true, environment, targetLinks: [] },
+        });
+        const refusal = { ok: false, error: 'deployment_access_denied' } as const;
+        await answerExternalActionAccountForHome(homes, serverId, { machineId: environment.controllerMachineId,
+            actionId: 'deployments.environments.update', tokenEpoch: 0, execute: () => refusal });
+
+        const actions = createDeploymentActions(lifetime, environment.projectSourceId);
+        await expect(runDeploymentAction(async () => {
+            await actions.prepareConfigurationDefaults(environment, 'backups');
+            return { ok: true };
+        })).resolves.toMatchObject({ kind: 'refused', code: 'deployment_access_denied', reason: 'permission',
+            failure: { details: refusal } });
     });
 
     it('configures backup policy through the controller Action before a runtime target exists', async () => {

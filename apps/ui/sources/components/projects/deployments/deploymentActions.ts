@@ -296,6 +296,19 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
         if (!result.ok) throw new HappyError(result.error, false, { code: result.error, details: result });
         return result;
     }
+    async function readUpdatePreview(environment: DeploymentEnvironmentHeaderV1,
+        preview: Pick<DeploymentEnvironmentUpdateInputV1, 'defaultsFor' | 'previewWatcher' | 'patch'>,
+        operation?: UiActionOperation) {
+        assertCurrent();
+        const result = DeploymentActionOutputSchemasV1['deployments.environments.update'].parse(await invoke(
+            'deployments.environments.update', { serverId: lifetime.scope.serverId, environmentId: environment.id,
+                expectedRevision: environment.revision, contentArtifactId: environment.contentArtifactId,
+                contentHeaderVersion: environment.contentHeaderVersion, contentBodyVersion: environment.contentBodyVersion,
+                mode: 'preview', ...preview }, operation));
+        assertCurrent();
+        if (!result.ok) throw new HappyError(result.error, false, { code: result.error, details: result });
+        return result;
+    }
     return {
         /** A Move review selects exact native writers; it never stops services from the page. */
         async readMoveServices(input: Readonly<{ machineId: string; environmentId: string }>) {
@@ -320,28 +333,14 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
         /** Resolve only on setup intent; the editor keeps this review while defaults change elsewhere. */
         async prepareConfigurationDefaults(environment: DeploymentEnvironmentHeaderV1,
             defaultsFor: NonNullable<DeploymentEnvironmentUpdateInputV1['defaultsFor']>) {
-            assertCurrent();
-            const result = DeploymentActionOutputSchemasV1['deployments.environments.update'].parse(await invoke(
-                'deployments.environments.update', { serverId: lifetime.scope.serverId, environmentId: environment.id,
-                    expectedRevision: environment.revision, contentArtifactId: environment.contentArtifactId,
-                    contentHeaderVersion: environment.contentHeaderVersion, contentBodyVersion: environment.contentBodyVersion,
-                    mode: 'preview', defaultsFor }));
-            assertCurrent();
-            if (!result.ok) throw new HappyError(result.error, false, { details: result });
+            const result = await readUpdatePreview(environment, { defaultsFor });
             if (!result.creationDefaults) throw new HappyError('invalid_action_output', false);
             return { ...result.creationDefaults,
                 ...(result.backupSourceChoices !== undefined ? { backupSourceChoices: result.backupSourceChoices } : {}) };
         },
         async preparePreviewWatcher(environment: DeploymentEnvironmentHeaderV1,
             previewTemplate: NonNullable<DeploymentEnvironmentContentV1['previewTemplate']>) {
-            assertCurrent();
-            const result = DeploymentActionOutputSchemasV1['deployments.environments.update'].parse(await invoke(
-                'deployments.environments.update', { serverId: lifetime.scope.serverId, environmentId: environment.id,
-                    expectedRevision: environment.revision, contentArtifactId: environment.contentArtifactId,
-                    contentHeaderVersion: environment.contentHeaderVersion, contentBodyVersion: environment.contentBodyVersion,
-                    mode: 'preview', previewWatcher: 'options', patch: { previewTemplate } }));
-            assertCurrent();
-            if (!result.ok) throw new HappyError(result.error, false, { details: result });
+            const result = await readUpdatePreview(environment, { previewWatcher: 'options', patch: { previewTemplate } });
             if (!result.previewWatcher) throw new HappyError('invalid_action_output', false);
             return result.previewWatcher;
         },
@@ -349,18 +348,13 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
         async preparePreviewForkPolicy(environment: DeploymentEnvironmentHeaderV1,
             placement: Pick<NonNullable<DeploymentEnvironmentContentV1['previewTemplate']>, 'repository' | 'runtimeTargetLinkId'>,
             operation?: UiActionOperation) {
-            assertCurrent();
             // This read proposes placement only; unfinished address, data and variable edits are saved separately.
-            const result = DeploymentActionOutputSchemasV1['deployments.environments.update'].parse(await invoke(
-                'deployments.environments.update', { serverId: lifetime.scope.serverId, environmentId: environment.id,
-                    expectedRevision: environment.revision, contentArtifactId: environment.contentArtifactId,
-                    contentHeaderVersion: environment.contentHeaderVersion, contentBodyVersion: environment.contentBodyVersion,
-                    mode: 'preview', patch: { previewTemplate: { v: 1, enabled: true, forkPreviews: 'approveEachCommit',
-                        repository: placement.repository, runtimeTargetLinkId: placement.runtimeTargetLinkId,
-                        domain: null, bindingBlueprints: [], data: [] },
-                        ...(environment.buildMachineId ? { buildMachineId: environment.buildMachineId } : {}) } }, operation));
-            assertCurrent();
-            if (!result.ok) throw new HappyError(result.error, false, { details: result });
+            const result = await readUpdatePreview(environment, { patch: {
+                previewTemplate: { v: 1, enabled: true, forkPreviews: 'approveEachCommit',
+                    repository: placement.repository, runtimeTargetLinkId: placement.runtimeTargetLinkId,
+                    domain: null, bindingBlueprints: [], data: [] },
+                ...(environment.buildMachineId ? { buildMachineId: environment.buildMachineId } : {}),
+            } }, operation);
             if (!result.forkEligibility) throw new HappyError('invalid_action_output', false);
             return result.forkEligibility;
         },
