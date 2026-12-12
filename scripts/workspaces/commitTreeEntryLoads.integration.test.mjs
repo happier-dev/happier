@@ -71,6 +71,7 @@ test('post-commit verification catches a changed bundled manifest input with the
 
 test('rolling freshness checks prepare the exact candidate once for both generators', async t => {
   const manifest = 'packages/plugins/machine-railway/src/manifest.ts';
+  const asset = 'apps/cli/assets/bundled-plugin-manifests/machine-railway.json';
   const website = 'apps/website/scripts/generate-actions-catalog.mjs';
   const workflow = 'apps/website/scripts/generate-workflow-starters.mjs';
   const workflowMap = 'apps/website/src/r11/generated/workflow-starter-maps.js';
@@ -93,6 +94,7 @@ test('rolling freshness checks prepare the exact candidate once for both generat
     `,
     'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': 'export {};',
     [manifest]: 'export {};',
+    [asset]: 'original',
     [website]: 'export {};',
     [workflow]: `
       import { readFileSync } from 'node:fs';
@@ -103,14 +105,20 @@ test('rolling freshness checks prepare the exact candidate once for both generat
     [workflowMap]: 'current',
   });
   write(manifest, 'export const updated = true;');
+  write('apps/cli/scripts/build-owned/generateBundledPluginEntries.ts', `
+    class BundledManifestDriftError extends Error {
+      name = 'BundledManifestDriftError';
+    }
+    throw new BundledManifestDriftError('generated manifest is stale: ${asset}');
+  `);
   write(website, "throw new Error('Stale generated website data: fixture.js. Run `pnpm run generate:actions`.');");
   write(workflowMap, 'stale');
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
-  git('add', '--', manifest, website, workflowMap);
+  git('add', '--', manifest, website, workflowMap, 'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts');
   const tree = git('write-tree');
   const result = await runCommitGate({ repo, base, tree, phase: 'post-commit' });
-  assert.equal(result.check, 'generated output freshness', JSON.stringify(result));
-  assert.deepEqual(result.findings, [workflowMap, 'apps/website/fixture.js']);
+  assert.equal(result.check, 'bundled plugin manifest freshness', JSON.stringify(result));
+  assert.deepEqual(result.findings, [`generated manifest is stale: ${asset}`, workflowMap, 'apps/website/fixture.js']);
   const preparations = fs.readFileSync(log, 'utf8').trim().split('\n');
   assert.equal(preparations.length, 1, preparations.join('\n'));
 });

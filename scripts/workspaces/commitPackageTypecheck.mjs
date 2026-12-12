@@ -1195,7 +1195,8 @@ async function reportBroadCommitReplay({ repo, commit, env, post = entry => post
     if (failed) {
       const [, check, path, key] = failed;
       failure ??= { check, path, key };
-      if (!checks.has(check)) checks.set(check, [key ?? 'failed']);
+      if (!checks.has(check)) checks.set(check, []);
+      checks.get(check).push(key ?? 'failed');
       return;
     }
     const checked = /^HAPPIER_POST_COMMIT_CHECK\t([^\t]+)(?:\t(.*))?$/u.exec(line);

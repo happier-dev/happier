@@ -1090,8 +1090,11 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, recordInput
       });
     }
     if (workflowStarters) {
-      await generated('Website workflow starters', WORKFLOW_STARTERS_ENTRY, detail =>
-        WORKFLOW_STARTERS_OUTPUTS.filter(path => detail === `${posix.basename(path)} is stale: re-run the generator.`));
+      await generated('Website workflow starters', WORKFLOW_STARTERS_ENTRY, detail => {
+        const stale = /^Stale generated workflow starter files: (.+)\. Re-run the generator\.$/u.exec(detail)?.[1];
+        const files = stale?.split(', ') ?? [/^(.+) is stale: re-run the generator\.$/u.exec(detail)?.[1]];
+        return WORKFLOW_STARTERS_OUTPUTS.filter(path => files.includes(posix.basename(path)));
+      });
     }
     if (website) {
       const result = await run(WEBSITE_ACTION_CATALOG_ENTRY, ['--check']);
@@ -1112,7 +1115,7 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, recordInput
       const result = await run(SDK_TOOLCHAIN_ENTRY, ['--check-source-output']);
       drift('Plugin SDK toolchain projection', result.status === 'passed' ? [] : sdkGeneratedOutputFindings(result, dir));
     }
-    if (dto && (recordGeneratorVerdict || findings.length === 0)) {
+    if (dto) {
       const graph = ENTRY_GRAPHS.find(graph => graph.id === ACTION_DTO_GRAPH);
       const checkDto = async () => {
         const now = performance.now();
@@ -1172,20 +1175,27 @@ export async function checkRollingGeneratedFreshness({ repo, base, tree, paths, 
   const manifest = await prepareBundledManifestCheck({ repo, git, tree, paths, env });
   const generated = await prepareGeneratedOutputCheck({ repo, tree, paths, env });
   async function check({ dir, readerEnv } = {}) {
+    const findings = [];
+    let failedCheck;
+    const record = (check, changes) => {
+      if (!changes.length) {
+        onCheck?.(check);
+        return;
+      }
+      failedCheck ??= check;
+      findings.push(...changes);
+    };
     if (manifest) {
       await prepareManifestInputs(dir, repo, env);
-      const findings = await compareBundledManifestDrift(await manifest.run(dir), {
+      record(manifestCheck, await compareBundledManifestDrift(await manifest.run(dir), {
         repo, git, base, paths, env: readerEnv,
-      });
-      if (findings.length) return { check: manifestCheck, findings };
-    }
-    onCheck?.(manifestCheck);
+      }));
+    } else onCheck?.(manifestCheck);
     if (generated) {
       if (!manifest) await prepareGeneratedOutputInputs(dir, env);
-      const findings = await generated.run(dir);
-      if (findings.length) return { check: generatedCheck, findings };
-    }
-    onCheck?.(generatedCheck);
+      record(generatedCheck, await generated.run(dir));
+    } else onCheck?.(generatedCheck);
+    if (failedCheck) return { check: failedCheck, findings };
   }
   if (!manifest && !generated) return await check();
   return await withMountedCommitTree({ repo, tree, installDir: repo, root: defaultRoot(), env, timings: {},

@@ -126,6 +126,7 @@ export const WORKFLOW_STARTERS = ${JSON.stringify(items, null, 1)};
 `,
 };
 const check = process.argv.includes('--check');
+const stale = [];
 for (const [file, contents] of Object.entries(outputs)) {
   const path = `${outputDir}${file}`;
   if (check) {
@@ -133,9 +134,10 @@ for (const [file, contents] of Object.entries(outputs)) {
     try { current = readFileSync(path, 'utf8'); } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }
-    if (current !== contents) throw new Error(`${file} is stale: re-run the generator.`);
+    if (current !== contents) stale.push(file);
   } else {
     writeChangedFileSync(path, contents);
   }
 }
+if (stale.length) throw new Error(`Stale generated workflow starter files: ${stale.join(', ')}. Re-run the generator.`);
 console.log(`workflow-starters: ${items.length} starters, ${items.filter((item) => item.session).length} session habits`);

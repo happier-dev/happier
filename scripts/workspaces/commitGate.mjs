@@ -322,8 +322,10 @@ async function main(args) {
     onCheck: check => console.log(`HAPPIER_POST_COMMIT_CHECK\t${check}`),
   });
   if (postCommit && result.verdict === 'refused') {
-    const path = result.findings[0]?.match(/(?:^|\s)((?:apps|packages|scripts)\/[^\s:]+)/u)?.[1] ?? '';
-    console.log(`HAPPIER_POST_COMMIT_FAILURE\t${result.check}\t${path}\t${result.findings[0]?.replace(/\s+/gu, ' ') ?? ''}`);
+    for (const finding of result.findings) {
+      const path = finding.match(/(?:^|\s)((?:apps|packages|scripts)\/[^\s:]+)/u)?.[1] ?? '';
+      console.log(`HAPPIER_POST_COMMIT_FAILURE\t${result.check}\t${path}\t${finding.replace(/\s+/gu, ' ')}`);
+    }
   }
   return report(result);
 }
