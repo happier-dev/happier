@@ -1,8 +1,9 @@
 import { mkdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildUniversalPluginUiArtifacts } from '../../../packages/plugin-sdk/src/ui/build/buildUniversalUiArtifacts.ts';
+import { discoverPluginUiArtifactsFromManifest, projectCollectionMigrationArtifactManifest } from '../../../packages/plugin-sdk/src/ui/build/manifestArtifactDiscovery.ts';
 import { generateBundledPluginUiArtifacts, readBundledPluginUiArtifactsRetainedInventory,
   resolveBundledPluginUiArtifactsOutputPath, collectBundledPluginUiArtifactSources } from './generateBundledPluginUiArtifacts.mjs';
 import { createBundledPluginPublicationFailure } from '../../../scripts/workspaces/bundledPluginPublicationFailure.mjs';
@@ -104,6 +105,20 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
       }
       candidates = [...new Set([artifactOutputDir, retainedRoots.get(manifest.id),
         producerRoots.get(manifest.id), join(projectRoot, 'dist/happier-plugin-ui')].filter(Boolean))];
+      // The inventory attests the full receiving declaration. Compile reuse
+      // keys only the artifact selection and declaration bytes embedded in UI.
+      const compilerManifest = JSON.parse(JSON.stringify(manifest));
+      const packageJson = JSON.parse(await readFile(join(projectRoot, 'package.json'), 'utf8'));
+      const { executable, hostedStatic } = discoverPluginUiArtifactsFromManifest(projectRoot, packageJson,
+        compilerManifest, buildOptions.exportConditions);
+      const localPath = path => relative(projectRoot, path).split(sep).join('/');
+      const artifactInputs = [
+        executable.map(({ artifactId, entryPath, requestedExports, collectionMigrationManifest }) => [
+          artifactId, localPath(entryPath), requestedExports,
+          collectionMigrationManifest && projectCollectionMigrationArtifactManifest(collectionMigrationManifest),
+        ]),
+        hostedStatic.map(({ artifactId, sourceRoot }) => [artifactId, localPath(sourceRoot)]),
+      ];
       // The compiler record includes the graph/resolver policy. Rediscover
       // per-plugin membership when that policy changes rather than carrying
       // an older, broader graph into every later source preparation.
@@ -114,7 +129,7 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
       const installedImports = await readSourcePluginUiInstalledImports({ pluginDirectory: directory, packageInputs });
       const sourceInputs = await readSourcePluginUiBuildInputRecord({ repoDir: repoRoot, files, installedImports,
         packages, packageInputs, inputOptions: conditions });
-      const options = [manifest, ...compilerIdentity, readSourcePluginUiInstalledIdentity({ repoDir: repoRoot, installedImports }), conditions, SOURCE_CONDITION, process.version, process.platform, process.arch];
+      const options = [artifactInputs, ...compilerIdentity, readSourcePluginUiInstalledIdentity({ repoDir: repoRoot, installedImports }), conditions, SOURCE_CONDITION, process.version, process.platform, process.arch];
       const inputFingerprint = await readBuildInputIdentity({ sourceDir: repoRoot, files, options });
       for (const root of candidates) {
         const record = await readJsonIfExists(join(root, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD));
@@ -129,7 +144,7 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
         continue;
       }
       const manifestPath = join(outputDir, `${directory}.json`);
-      await writeJsonAtomic(manifestPath, manifest);
+      await writeJsonAtomic(manifestPath, compilerManifest);
       const { artifactsRoot } = await buildUniversalPluginUiArtifacts(projectRoot, manifestPath,
         { ...buildOptions, outputDir: artifactOutputDir });
       artifactRoots[directory] = artifactsRoot;

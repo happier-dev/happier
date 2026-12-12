@@ -2063,6 +2063,9 @@ Plugin UI preparation fingerprints its resolved executable import graph and
 declared shipped resources, including hosted-static inputs. An unconsumed plugin
 daemon source edit does not recompile its unchanged UI; a consumed UI edit still
 rebuilds that plugin through the same compiler and inventory owner.
+The compile key uses the compiler's artifact references and the declaration
+fields embedded in portable Collection migration bundles. Each consumer's
+inventory validates the graph and attests the full manifest it receives.
 Development TSX subprocesses select `apps/cli/tsconfig.runtime.json` through
 `resolveCliTsxTsconfigPath`. It retains the compiler project's strict options but
 limits path aliases to the CLI's source alias: compiler-only SDK declaration

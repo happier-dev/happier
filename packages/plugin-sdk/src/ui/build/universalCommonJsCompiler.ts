@@ -7,7 +7,7 @@ import { build, version as esbuildVersion, type Metafile, type Plugin } from 'es
 
 import { isPluginUiHostRuntimeExternalSpecifierV1 } from '@happier-dev/protocol/plugins/ui/hostModuleAdmission';
 import { describeNonAsciiCode } from '@happier-dev/cli-common/sourceRuntimeEntries';
-import { UNIVERSAL_PLUGIN_UI_EXPORT_CONDITIONS } from './manifestArtifactDiscovery.js';
+import { projectCollectionMigrationArtifactManifest, UNIVERSAL_PLUGIN_UI_EXPORT_CONDITIONS } from './manifestArtifactDiscovery.js';
 
 export { UNIVERSAL_PLUGIN_UI_EXPORT_CONDITIONS };
 
@@ -303,20 +303,7 @@ export async function compileUniversalPluginUiCommonJs(input: Readonly<{
     // plugin identity and Collection declarations. Preserve those declarations
     // verbatim so their contracts and callback admission keep the same basis.
     const migrationManifest = input.collectionMigrationManifest;
-    const contributes = migrationManifest?.contributes;
-    const portableMigrationManifest = migrationManifest && {
-        schemaVersion: migrationManifest.schemaVersion,
-        id: migrationManifest.id,
-        version: migrationManifest.version,
-        displayName: migrationManifest.displayName,
-        engines: migrationManifest.engines,
-        runtime: migrationManifest.runtime,
-        contributes: {
-            accountCollections: contributes && typeof contributes === 'object' && 'accountCollections' in contributes
-                ? contributes.accountCollections
-                : undefined,
-        },
-    };
+    const portableMigrationManifest = migrationManifest && projectCollectionMigrationArtifactManifest(migrationManifest);
     const entry = portableMigrationManifest
         ? { stdin: {
             contents: [

@@ -29,6 +29,19 @@ export type DiscoveredHostedStaticPluginUiArtifact = Readonly<{
   sourceRoot: string;
 }>;
 
+/** The declaration embedded by the portable Collection migration compiler. */
+export function projectCollectionMigrationArtifactManifest(manifest: UnknownRecord) {
+  return {
+    schemaVersion: manifest.schemaVersion,
+    id: manifest.id,
+    version: manifest.version,
+    displayName: manifest.displayName,
+    engines: manifest.engines,
+    runtime: manifest.runtime,
+    contributes: { accountCollections: asRecord(manifest.contributes)?.accountCollections },
+  };
+}
+
 function asRecord(value: unknown): UnknownRecord | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as UnknownRecord)
@@ -346,8 +359,16 @@ export async function discoverAllPluginUiArtifacts(
     readFile(resolve(projectRoot, 'package.json'), 'utf8'),
     readFile(manifestPath, 'utf8'),
   ]);
-  const packageJson = JSON.parse(packageJsonRaw) as UnknownRecord;
-  const manifest = JSON.parse(manifestRaw) as UnknownRecord;
+  return discoverPluginUiArtifactsFromManifest(projectRoot, JSON.parse(packageJsonRaw) as UnknownRecord,
+    JSON.parse(manifestRaw) as UnknownRecord, exportConditions);
+}
+
+export function discoverPluginUiArtifactsFromManifest(
+  projectRoot: string,
+  packageJson: UnknownRecord,
+  manifest: UnknownRecord,
+  exportConditions?: readonly string[],
+) {
   const executable = discoverExecutablePluginUiArtifactsFromParsed(projectRoot, packageJson, manifest, exportConditions);
   const hostedIds = collectHostedStaticArtifactIds(manifest);
   const hostedStatic = hostedIds.length === 0

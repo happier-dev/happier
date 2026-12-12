@@ -56,6 +56,23 @@ test('source Plugin UI compilation succeeds with the SDK dist compiler unavailab
   const module = { exports: {} };
   runInNewContext(bundle, { module, exports: module.exports });
   assert.equal(await module.exports.renderSurface(), 'source-only');
+
+  const phases = [];
+  const log = console.error;
+  t.mock.method(console, 'error', (message, ...args) => {
+    if (typeof message === 'string' && message.includes('phase=plugin-ui-input-reuse')) phases.push(message);
+    else log(message, ...args);
+  });
+  const daemonManifest = { ...manifest, displayName: 'Alpha from the daemon declaration' };
+  const daemonOutput = fixture.path('daemon/artifacts');
+  const daemon = await prepareSourcePluginUiArtifacts({ repoRoot, outputDir: fixture.path('daemon'),
+    retainedInventoryPath: fixture.path('output/inventory.js'), artifactOutputDirs: { alpha: daemonOutput },
+    plugins: [{ directory: 'alpha', manifest: daemonManifest }] });
+  assert.deepEqual(daemon.pluginFailures, []);
+  assert.match(phases.at(-1), /compiled=0 reused=1/);
+  assert.equal(await readFile(join(daemonOutput, 'react-native/panel/entry.cjs.bundle'), 'utf8'), bundle);
+  const record = JSON.parse(await readFile(join(daemonOutput, '.happier-build-inputs.json'), 'utf8'));
+  assert.deepEqual(record.manifest, daemonManifest, 'reuse must attest the receiving declaration');
 });
 
 test('a relocated copy of a prepared checkout reuses unchanged Plugin UI bundles and recompiles only an edited plugin', async t => {
