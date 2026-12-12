@@ -114,6 +114,16 @@ describe('loopback Postgres proxy', () => {
                 expect.objectContaining({ shape: 'select ? / ?', outcome: 'error' }),
             ]));
             expect(runtime.ingest.coverage(context.partition).lostObservations).toBe(0);
+
+            // A PostgreSQL syntax failure still belongs to the admitted listener even
+            // when the dialect cannot produce a shape for the rejected statement.
+            await transactionStep("SELECT 'unterminated", Buffer.concat([
+                frame('E', 'VERROR\0C42601\0Munterminated quoted string\0\0'), ready,
+            ]));
+            const unavailableShape = expect.objectContaining({ shape: null, outcome: 'error' });
+            expect(await runtime.store.list(list)).toContainEqual(unavailableShape);
+            expect(await runtime.store.list(listSelected)).toContainEqual(unavailableShape);
+            expect(await runtime.store.list(listOther)).toEqual([]);
         } finally {
             client.destroy();
             database.destroy();
