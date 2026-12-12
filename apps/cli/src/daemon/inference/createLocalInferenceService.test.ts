@@ -102,16 +102,18 @@ describe('createLocalInferenceService failure cause forwarding (DESIGN-R6)', () 
             },
         });
         const service = createLocalInferenceService(() => worker as never);
+        const onProgress = vi.fn();
 
         let caught: unknown;
         try {
             await service.run({
                 task: 'background-removal',
                 input: { image: { mimeType: 'image/png', bytes: new Uint8Array([1, 2, 3]) } },
-            });
+            }, { onProgress });
         } catch (error) {
             caught = error;
         }
+        expect(onProgress).toHaveBeenCalledWith({ phase: 'needs_download', modelName: 'BiRefNet Lite' });
         expect(isPluginError(caught)).toBe(true);
         if (isPluginError(caught)) {
             expect(caught.code).toBe('local_inference_failed');

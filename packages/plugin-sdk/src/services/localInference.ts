@@ -1,5 +1,6 @@
 export type LocalInferenceProgress = Readonly<{
     phase: 'needs_runtime' | 'needs_download';
+    modelName?: string;
     current?: number;
     total?: number;
 }>;

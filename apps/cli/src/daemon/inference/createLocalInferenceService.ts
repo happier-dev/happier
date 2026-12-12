@@ -111,11 +111,13 @@ export function createLocalInferenceService(
             try {
                 signal.throwIfAborted();
                 if (result.status.installState !== 'installed') {
-                    options?.onProgress?.({ phase: 'needs_download' });
+                    const modelName = result.model.displayName;
+                    options?.onProgress?.({ phase: 'needs_download', modelName });
                     await worker.installModel({ packId, ifMissing: true, signal, reportProgress(progress) {
                         if (progress.phase !== 'downloading') return;
                         options?.onProgress?.({
                             phase: 'needs_download',
+                            modelName,
                             current: progress.bytesDownloaded ?? undefined,
                             total: progress.totalBytes ?? undefined,
                         });
