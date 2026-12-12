@@ -2285,7 +2285,11 @@ ports and Account credentials do not distinguish server/daemon build products.
 The source checkout/mirror, runtime component, server/database variant, guest
 payload targets, compiler/runtime platform and installed dependency identity remain
 material inputs. Host-local dependencies and outputs are not shared by path across
-hosts. Unchanged adoption takes fingerprint and short publication custody before
+hosts. Captured daemon dependencies reuse a sealed local predecessor when the
+emitted import roots and the installed dependency graph match. Each bundle keeps
+its own package links and reads its own payload paths. The capture owner copies
+from the installation when the predecessor is unavailable or cannot be linked.
+Unchanged adoption takes fingerprint and short publication custody before
 heavyweight admission, so it needs no compiler-memory reservation. Producer builds
 share host serialization as well as their existing input-fingerprint custody under
 the host-memory admission owner. Retention uses short

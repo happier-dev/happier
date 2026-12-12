@@ -1,13 +1,67 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdir, stat, writeFile, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { captureRuntimeDependencies } from './captured_runtime_dependencies.mjs';
+import { removeOwnedDirectorySync, setBundleReadOnly } from '../utils/fs/fs.mjs';
+
+test('reuses sealed dependency files and rebuilds when an installed transitive input changes', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-runtime-dependency-reuse-', beforeCleanup: root => {
+    removeOwnedDirectorySync(join(root, 'first'));
+    removeOwnedDirectorySync(join(root, 'second'));
+  } });
+  const repo = fixture.path('repo');
+  const cli = join(repo, 'apps/cli');
+  const manifest = join(cli, 'package.json');
+  const library = join(cli, 'node_modules/fixture-library');
+  const nested = join(library, 'node_modules/fixture-leaf');
+  const nestedEntry = join(nested, 'index.cjs');
+  await mkdir(nested, { recursive: true });
+  await writeFile(manifest, JSON.stringify({ dependencies: { 'fixture-library': '1.0.0' } }));
+  await writeFile(join(library, 'package.json'), JSON.stringify({ name: 'fixture-library', main: 'index.cjs',
+    dependencies: { 'fixture-leaf': '1.0.0' } }));
+  await writeFile(join(library, 'index.cjs'), 'module.exports = require("fixture-leaf");');
+  await writeFile(join(nested, 'package.json'), JSON.stringify({ name: 'fixture-leaf', main: 'index.cjs' }));
+  await writeFile(nestedEntry, 'module.exports = "old";');
+  const inputs = { imports: [{ path: 'fixture-library', resolveFrom: manifest }], sourceRepoDir: repo };
+  const first = fixture.path('first');
+  const second = fixture.path('second');
+  const third = fixture.path('third');
+  const fallback = fixture.path('fallback');
+  const runtimeDependencyClosure = await captureRuntimeDependencies({ ...inputs, outputDir: first });
+  if (process.platform !== 'win32') await setBundleReadOnly(first, true);
+  const retainedRuntime = { runtimeDir: join(first, 'apps', 'cli'), runtimeDependencyClosure };
+  const original = createRequire(join(first, 'package.json'));
+  const next = createRequire(join(second, 'package.json'));
+  const reused = await captureRuntimeDependencies({ ...inputs, outputDir: second, retainedRuntime });
+  const originalFile = await stat(original.resolve('fixture-library'), { bigint: true });
+  const nextFile = await stat(next.resolve('fixture-library'), { bigint: true });
+  if (process.platform !== 'win32') {
+    assert.equal(nextFile.ino, originalFile.ino, 'equal installed closures share the predecessor inode');
+    removeOwnedDirectorySync(first);
+  } else {
+    assert.notEqual(nextFile.ino, originalFile.ino, 'Windows keeps its own payload files');
+  }
+  assert.equal(reused.identity, runtimeDependencyClosure.identity);
+  assert.equal(next('fixture-library'), 'old', 'the new dependency links survive predecessor retirement');
+  const copied = await captureRuntimeDependencies({ ...inputs, outputDir: fallback, retainedRuntime });
+  assert.equal(copied.identity, runtimeDependencyClosure.identity);
+  const fallbackRequire = createRequire(join(fallback, 'package.json'));
+  assert.notEqual((await stat(fallbackRequire.resolve('fixture-library'), { bigint: true })).ino, nextFile.ino);
+  assert.equal(fallbackRequire('fixture-library'), 'old');
+
+  await writeFile(nestedEntry, 'module.exports = "new";');
+  if (process.platform !== 'win32') await setBundleReadOnly(second, true);
+  const changed = await captureRuntimeDependencies({ ...inputs, outputDir: third,
+    retainedRuntime: { runtimeDir: join(second, 'apps', 'cli'), runtimeDependencyClosure: reused } });
+  assert.notEqual(changed.identity, reused.identity);
+  assert.equal(createRequire(join(third, 'package.json'))('fixture-library'), 'new');
+});
 
 test('retains the dynamically required recording encoder without an emitted import', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-recording-runtime-capture-' });
@@ -21,7 +75,7 @@ test('retains the dynamically required recording encoder without an emitted impo
   // A portable executable fixture exercises the retained package asset at the OS boundary.
   await writeFile(join(encoder, 'encoder.cjs'), 'process.stdout.write("ffmpeg version captured-fixture\\n");');
   const outputDir = fixture.path('capture');
-  captureRuntimeDependencies({ imports: [], outputDir, sourceRepoDir: repo });
+  await captureRuntimeDependencies({ imports: [], outputDir, sourceRepoDir: repo });
   const chunk = join(outputDir, 'apps/cli/src/chunks/recording.mjs');
   await mkdir(join(outputDir, 'apps/cli/src/chunks'), { recursive: true });
   await writeFile(chunk, 'import { createRequire } from "node:module"; export const encoder = createRequire(import.meta.url)("ffmpeg-static");');
@@ -72,7 +126,7 @@ throw Object.assign(new Error('libvips-cpp.so.8.18.7 cannot be loaded'), { code:
   await writeFile(join(libvips, 'lib/libvips-cpp.so.8.18.7'), 'captured Sharp image');
   assert.equal(createRequire(join(cli, 'package.json'))('sharp'), 'captured Sharp image');
   const outputDir = fixture.path('capture');
-  captureRuntimeDependencies({ imports: [{ path: 'sharp', resolveFrom: join(cli, 'package.json') }], outputDir, sourceRepoDir: repo });
+  await captureRuntimeDependencies({ imports: [{ path: 'sharp', resolveFrom: join(cli, 'package.json') }], outputDir, sourceRepoDir: repo });
   await rm(repo, { recursive: true });
   assert.equal(createRequire(join(outputDir, 'apps/cli/package.json'))('sharp'), 'captured Sharp image');
 });
@@ -100,7 +154,7 @@ test('captures dynamically resolved optional runtimes and their native dependenc
   await writeFile(join(emitted, 'package.json'), JSON.stringify({ name: 'emitted-runtime-fixture', main: 'index.cjs' }));
   await writeFile(join(emitted, 'index.cjs'), 'exports.runtime = "emitted ready";');
   const outputDir = fixture.path('capture');
-  const captured = captureRuntimeDependencies({
+  const captured = await captureRuntimeDependencies({
     imports: [{ path: 'emitted-runtime-fixture', resolveFrom: join(cli, 'package.json') }],
     outputDir, sourceRepoDir: repo,
   });
@@ -128,7 +182,7 @@ test('retains dynamically selected native PTY providers without emitted imports'
     await writeFile(join(dir, 'index.cjs'), 'exports.backend = ' + JSON.stringify(id) + ';');
   }
   const outputDir = fixture.path('capture');
-  captureRuntimeDependencies({ imports: [], outputDir, sourceRepoDir: repo });
+  await captureRuntimeDependencies({ imports: [], outputDir, sourceRepoDir: repo });
   await rm(repo, { recursive: true });
   const require = createRequire(join(outputDir, 'apps/cli/package.json'));
   for (const id of ids) assert.equal(require(id).backend, id);
@@ -159,7 +213,7 @@ test('retains Transformers Node Common separately from its Web Common after capt
   await writeFile(join(transformers, 'dist/transformers.node.mjs'), 'import common from "onnxruntime-common"; import web from "onnxruntime-web"; export const runtimes = [common.runtime, web.runtime];');
   await writeFile(join(cli, 'package.json'), JSON.stringify({ dependencies: { '@huggingface/transformers': '3.8.1' } }));
   const outputDir = fixture.path('capture');
-  captureRuntimeDependencies({ imports: [], outputDir, sourceRepoDir: repo });
+  await captureRuntimeDependencies({ imports: [], outputDir, sourceRepoDir: repo });
   await rm(repo, { recursive: true });
   const require = createRequire(join(outputDir, 'apps/cli/package.json'));
   const captured = await import(pathToFileURL(require.resolve('@huggingface/transformers/dist/transformers.node.mjs')).href);

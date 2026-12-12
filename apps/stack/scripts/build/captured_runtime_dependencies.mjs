@@ -1,14 +1,38 @@
+import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync, symlinkSync } from 'node:fs';
+import { lstat } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { collectExternalRuntimeDependencies, copyDirDereferenceContainedSync } from '../../../../packages/cli-common/workspaceRuntimeDependencies.mjs';
 import { CLI_OPTIONAL_NODE_RUNTIME_ENTRYPOINTS } from '../../../../packages/cli-common/cliRuntimeSidecars.mjs';
 import { packageNameOfSpecifier } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
+import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
 import { readSourceRuntimeDependencyIdentity } from './source_author_inputs.mjs';
+import { cloneTree } from './source_revision_install.mjs';
+
+async function linkRetainedDependencyTree({ retainedRuntime, captureIdentity, target, signal }) {
+  const retained = retainedRuntime?.runtimeDependencyClosure;
+  if (process.platform === 'win32' || retained?.captureIdentity !== captureIdentity || !retained.captured) return false;
+  const source = join(dirname(dirname(retainedRuntime.runtimeDir)), 'runtime-dependencies');
+  try {
+    const sealed = await lstat(source);
+    if (!sealed.isDirectory() || (sealed.mode & 0o222) !== 0) return false;
+    // The publication walker skips sealed subtrees, so linked files never
+    // enter its per-file content comparison.
+    await cloneTree(source, target, { base: source, clone: target, sealDirectories: true, signal });
+    return true;
+  } catch (error) {
+    if (!['ENOENT', 'ENOTDIR', 'EXDEV', 'EMLINK', 'EPERM', 'ENOTSUP'].includes(error.code)) throw error;
+    removeOwnedDirectorySync(target);
+    console.error(`[source-bundle] phase=runtime-dependency-capture retained-copy reason=${error.code}`);
+    return false;
+  }
+}
 
 /** Capture the same external package graph the source dependency owner inventories.
  * Physical packages are copied once; edges retain peer/version resolution and cycles.
  * All links terminate inside this bundle, including plugin and runner imports. */
-export function captureRuntimeDependencies({ imports, outputDir, sourceRepoDir, manifestPath, signal }) {
+export async function captureRuntimeDependencies({ imports, outputDir, sourceRepoDir, manifestPath, retainedRuntime, signal }) {
+  const started = performance.now();
   // Resolution starts in the installation; a revision's own installation holds
   // no sources, so its CLI manifest comes from the capture (`manifestPath`).
   const cliManifestPath = join(sourceRepoDir, 'apps/cli/package.json');
@@ -26,24 +50,38 @@ export function captureRuntimeDependencies({ imports, outputDir, sourceRepoDir, 
     .filter(entry => dependencies.has(packageNameOfSpecifier(entry)))
     .map(path => ({ path, resolveFrom: cliManifestPath }));
   imports = [...imports, ...optionalImports];
+  const dependencyDir = join(outputDir, 'runtime-dependencies');
   const packages = new Map();
   const edges = [];
-  readSourceRuntimeDependencyIdentity({ imports, signal, onPackage({ name, packageDir, resolveFrom }) {
+  const installedIdentity = readSourceRuntimeDependencyIdentity({ imports, signal, onPackage({ name, packageDir, resolveFrom }) {
     const physical = realpathSync(packageDir);
     if (!packages.has(physical)) {
       // Native addons resolve sibling libraries relative to their physical package.
       // Keep those siblings together without merging different peer/version graphs.
-      const modules = join(outputDir, 'runtime-dependencies', String(packages.size), 'node_modules');
+      const modules = join(dependencyDir, String(packages.size), 'node_modules');
       const target = join(modules, name);
-      copyDirDereferenceContainedSync({ sourceDir: physical, destDir: target, dereferenceRootDir: sourceRepoDir,
-        shouldCopyPath: path => path === physical || !relative(physical, path).split(/[\\/]/).includes('node_modules') });
       packages.set(physical, { target, modules });
     }
     edges.push({ name, physical, resolveFrom });
   } });
+  // The installed digest supplies the bytes and physical resolution. The roots
+  // distinguish emitted specifier changes that still resolve to one package.
+  const captureIdentity = createHash('sha256').update(JSON.stringify([
+    'runtime-dependencies/v1', sourceRepoDir, installedIdentity,
+    imports.map(({ path, resolveFrom }) => JSON.stringify([path, resolveFrom])).sort(),
+  ])).digest('hex');
+  const reused = packages.size > 0 && await linkRetainedDependencyTree({
+    retainedRuntime, captureIdentity, target: dependencyDir, signal,
+  });
+  if (!reused) for (const [source, { target }] of packages) {
+    signal?.throwIfAborted();
+    copyDirDereferenceContainedSync({ sourceDir: source, destDir: target, dereferenceRootDir: sourceRepoDir,
+      shouldCopyPath: path => path === source || !relative(source, path).split(/[\\/]/).includes('node_modules') });
+  }
   const linked = new Set();
   for (const { name, physical, resolveFrom } of edges) {
     const parent = packages.get(realpathSync(dirname(resolveFrom)));
+    if (reused && parent) continue; // Internal edges are already in the cloned tree.
     const link = join(parent?.modules ?? join(outputDir, 'node_modules'), name);
     const target = packages.get(physical).target;
     if (link === target) continue;
@@ -54,5 +92,8 @@ export function captureRuntimeDependencies({ imports, outputDir, sourceRepoDir, 
       process.platform === 'win32' ? 'junction' : 'dir');
   }
   const capturedImports = imports.map(item => ({ ...item, resolveFrom: join(outputDir, 'package.json') }));
-  return { imports: capturedImports, identity: readSourceRuntimeDependencyIdentity({ imports: capturedImports, signal }), captured: true };
+  const identity = reused ? retainedRuntime.runtimeDependencyClosure.identity
+    : readSourceRuntimeDependencyIdentity({ imports: capturedImports, identityPathFor: path => relative(outputDir, path), signal });
+  console.log(`[source-bundle] phase=runtime-dependency-capture elapsedMs=${Math.round(performance.now() - started)} packages=${packages.size} status=${reused ? 'linked' : 'copied'}`);
+  return { imports: capturedImports, identity, captureIdentity, captured: true };
 }

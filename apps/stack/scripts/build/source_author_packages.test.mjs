@@ -79,7 +79,7 @@ test('source author runtime emits the 18-package closure without native declarat
   await mkdir(runtimeExternal, { recursive: true });
   await writeFile(join(runtimeExternal, 'package.json'), JSON.stringify({ name: 'author-external', version: '1.0.0', main: './index.js' }));
   await writeFile(join(runtimeExternal, 'index.js'), 'export const external = "captured-external";\n');
-  captureRuntimeDependencies({
+  await captureRuntimeDependencies({
     imports: [
       { path: '@typescript/native', resolveFrom: fileURLToPath(new URL('../../../../package.json', import.meta.url)) },
       { path: 'esbuild', resolveFrom: fileURLToPath(new URL('../../../cli/package.json', import.meta.url)) },
@@ -170,7 +170,7 @@ test('source author runtime emits the 18-package closure without native declarat
   const materializedSdk = join(materializationRoot, 'node_modules/@happier-dev/plugin-sdk');
   await rm(join(repoDir, 'packages'), { recursive: true, force: true });
   // A transferred runtime must resolve its deferred compiler without the checkout.
-  captureRuntimeDependencies({ imports: result.runtimeImports ?? [], outputDir: runtimeDir, sourceRepoDir: repoDir });
+  await captureRuntimeDependencies({ imports: result.runtimeImports ?? [], outputDir: runtimeDir, sourceRepoDir: repoDir });
   const runtimeRequire = createRequire(join(runtimeDir, 'package.json'));
   const authorBundler = runtimeRequire('esbuild');
   const bundled = await authorBundler.build({ stdin: { contents: 'export const plugin = "captured-author";' },
@@ -229,7 +229,7 @@ test('source author runtime emits the real plugin-sdk to agents closure for the 
       .filter(dependency => !workspacePackages.has(dependency.name))
       .map(dependency => ({ path: dependency.name, resolveFrom: join(workspace.root, 'package.json') }));
   });
-  captureRuntimeDependencies({ imports, outputDir: runtimeDir, sourceRepoDir: repositoryRoot,
+  await captureRuntimeDependencies({ imports, outputDir: runtimeDir, sourceRepoDir: repositoryRoot,
     manifestPath: join(repositoryRoot, 'packages/plugin-sdk/package.json') });
   await writeFile(fixture.path('bundle/source-bundle.json'), JSON.stringify({ runtimeDir, cliDir: runtimeDir }));
 

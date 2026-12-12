@@ -2292,8 +2292,8 @@ async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootD
       return entry;
     }), ...authorRuntimeImports].map(entry => [JSON.stringify(entry), entry])).values()] : null;
   const runtimeDependencyClosure = runtimeImports ? (captureDependencies
-    ? captureRuntimeDependencies({ imports: runtimeImports, outputDir, sourceRepoDir: dependencyRootDir,
-      manifestPath: join(projectDir, 'package.json'), signal })
+    ? await captureRuntimeDependencies({ imports: runtimeImports, outputDir, sourceRepoDir: dependencyRootDir,
+      manifestPath: join(projectDir, 'package.json'), retainedRuntime, signal })
     : { imports: runtimeImports, identity: readSourceRuntimeDependencyIdentity({ imports: runtimeImports, signal }) }) : null;
   const hash = createHash('sha256');
   for (const absolute of retainedCodeFiles.sort()) {
