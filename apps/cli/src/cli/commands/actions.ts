@@ -23,6 +23,7 @@ import {
 import type { compileActionCliFields } from '@/cli/actions/compileSingleCommand';
 import type { compileActionCliFieldsFromJsonSchema } from '@/cli/actions/fieldCompiler';
 import type { ActionCliExecutionDeps } from '@/cli/actions/executeCommand';
+import type { LiveDaemonTargetProbe } from '@/session/actions/liveDaemonSignedRootAction';
 import {
   ACTION_CLI_HELP_FLAGS,
   ACTION_CLI_JSON_OUTPUT_FLAG,
@@ -479,22 +480,52 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
       credentials, readCredentials, signal, serverApiUrl: fixedServer?.serverApiUrl });
     if (refusal) unwrapOuterActionResult(refusal);
   }
+  const onApprovalRequested = credentials && !isSecretRequest
+    ? (await import('@/cli/actions/createCliActionApprovalPresenter')).createCliActionApprovalPresenter({
+        actionId: requested, json, envelopeKind: 'actions_invoke', approve: hasInvokeOption(args, INVOKE_YES_FLAG),
+        credentialToken: credentials.token,
+        getInput: () => approvalInput,
+      })
+    : undefined;
   const executorOptions = credentials ? {
     credentials,
     ...(serverIdentityId ? { serverIdentityId } : {}),
     readCredentials,
     externalActionClient: true as const,
-    ...(!isSecretRequest ? { onApprovalRequested: (await import('@/cli/actions/createCliActionApprovalPresenter')).createCliActionApprovalPresenter({
-      actionId: requested, json, envelopeKind: 'actions_invoke', approve: hasInvokeOption(args, INVOKE_YES_FLAG),
-      credentialToken: credentials.token,
-      getInput: () => approvalInput,
-    }) } : {}),
+    ...(onApprovalRequested ? { onApprovalRequested } : {}),
     ...(machineId ? { machineId } : {}),
   } : null;
-  const executor = executorOptions ? await deps.createExecutorFn(fixedServer
-    ? { ...executorOptions, ...fixedServer }
-    : executorOptions) : null;
-  const executeAction = executor ? executor.execute : (await import('./toolsSessionMcp')).executeSessionMcpAction;
+  let liveDaemonTargetProbe: LiveDaemonTargetProbe | undefined;
+  let executorPromise: Promise<Awaited<ReturnType<ActionsDeps['createExecutorFn']>> | null> | null = null;
+  const ensureExecutor = () => {
+    if (!executorOptions) return Promise.resolve(null);
+    const baseOptions = liveDaemonTargetProbe
+      ? { ...executorOptions, initialLiveDaemonTargetProbe: liveDaemonTargetProbe }
+      : executorOptions;
+    executorPromise ??= Promise.resolve(deps.createExecutorFn(fixedServer
+      ? { ...baseOptions, ...fixedServer }
+      : baseOptions));
+    return executorPromise;
+  };
+  const useLiveDaemonFastPath = !sessionMcp
+    && !contributed
+    && !isUpload
+    && !isDownload
+    && Boolean(localInvocation && credentials)
+    && deps.createExecutorFn === DEFAULT_DEPS.createExecutorFn;
+  if (!useLiveDaemonFastPath && executorOptions) {
+    await ensureExecutor();
+  }
+  const executeAction = async (
+    actionId: ActionId,
+    input: unknown,
+    actionOptions: Readonly<Record<string, unknown>>,
+  ): Promise<ActionExecuteResult> => {
+    const resolvedExecutor = await ensureExecutor();
+    if (resolvedExecutor) return await resolvedExecutor.execute(actionId, input, actionOptions);
+    const { executeSessionMcpAction } = await import('./toolsSessionMcp');
+    return await executeSessionMcpAction(actionId, input, actionOptions);
+  };
   const context = { ...actionContext(signal),
     ...(fixedServer ? { serverId: fixedServer.serverId } : {}),
     ...(serverIdentityId ? { serverIdentityId } : {}) };
@@ -589,11 +620,14 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     resolvedInput = validated.data;
   }
   let defaultSessionId: string | null = null;
-  if (executor && !contributed && resolvedInput && typeof resolvedInput === 'object' && !Array.isArray(resolvedInput)) {
+  let hadSessionTargetCandidate = false;
+  if (executorOptions && !contributed && resolvedInput && typeof resolvedInput === 'object' && !Array.isArray(resolvedInput)) {
     const candidateSessionId = separateSessionTarget ? readFlagValue(argvBeforeOptionTerminator(args), ACTION_CLI_SESSION_TARGET_FLAG)
       : (resolvedInput as Readonly<Record<string, unknown>>).sessionId;
     if (typeof candidateSessionId === 'string') {
-      const resolved = await executor.resolveSessionTarget(candidateSessionId);
+      hadSessionTargetCandidate = true;
+      const resolvedExecutor = await ensureExecutor();
+      const resolved = await resolvedExecutor!.resolveSessionTarget(candidateSessionId);
       if (!resolved.ok) {
         throw Object.assign(new Error(`Could not resolve Session: ${candidateSessionId}`), {
           expectedFailure: true,
@@ -640,7 +674,30 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
         : { ok: false, error: outcome.error, errorCode: outcome.errorCode ?? 'filesystem_transfer_failed', details: outcome });
     } finally { await transfer.close(); }
   } else {
-    const executed = await executeAction(invocation.actionId, resolvedInput, invocationOptions);
+    let executed: ActionExecuteResult | null = null;
+    if (useLiveDaemonFastPath && localInvocation && credentials && !hadSessionTargetCandidate && !executorPromise) {
+      const { tryExecuteLiveDaemonSignedRootAction } = await import('@/session/actions/liveDaemonSignedRootAction');
+      const fastPath = await tryExecuteLiveDaemonSignedRootAction({
+        spec: localInvocation.spec,
+        input: resolvedInput,
+        requestId: invocation.requestId,
+        credentials,
+        readCredentials,
+        externalActionClient: true,
+        ...(fixedServer ? { serverId: fixedServer.serverId, serverApiUrl: fixedServer.serverApiUrl } : {}),
+        ...(serverIdentityId ? { serverIdentityId } : {}),
+        ...(machineId ? { machineId } : {}),
+        ...(executionTarget ? { externalActionTarget: executionTarget } : {}),
+        ...(onApprovalRequested ? { onApprovalRequested } : {}),
+        ...(signal ? { signal } : {}),
+      });
+      if (fastPath.kind === 'handled') {
+        executed = fastPath.result;
+      } else if (fastPath.liveDaemonTargetProbe) {
+        liveDaemonTargetProbe = fastPath.liveDaemonTargetProbe;
+      }
+    }
+    executed ??= await executeAction(invocation.actionId, resolvedInput, invocationOptions);
     automationNotices = executed.automationNotices;
     if (!executed.ok && executed.errorCode === 'confidential_choice_required'
       && invocation.actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && credentials) {
@@ -677,7 +734,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     ? ActionApprovalRequestCreatedResultSchema.safeParse(data).data
     : undefined;
   if (pending && pending.artifactId === receipt.artifactId) {
-    const answer = !json && credentials && executor
+    const answer = !json && credentials && executorOptions
       ? await (await import('@/cli/actions/adapters/sessionSecretRequest')).tryAnswerLocalSessionSecretRequest({
           artifactId: pending.artifactId, credentials, signal,
           serverBaseUrl: fixedServer?.serverApiUrl,

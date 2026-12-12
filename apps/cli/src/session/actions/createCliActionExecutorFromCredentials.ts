@@ -63,7 +63,11 @@ import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/s
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
-import { getActionSpec, hasDeclaredActionDaemonIngress, resolveActionExecutionPlacementForInput, PublicActionIdSchema, SignedRootActionIdSchema, projectSessionSpawnNewApiRequest, SessionSendMessageInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
+import { loadActionSpecAsync, loadSignedRootActionSpecAsync, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecsAsync';
+import { hasDeclaredActionDaemonIngress } from '@happier-dev/protocol/actions/originalExecution';
+import { resolveActionApprovalFlow } from '@happier-dev/protocol/actions/actionApprovalMetadata';
+import { SessionSendMessageInputSchema } from '@happier-dev/protocol/actions/specs/session/messages';
+import type { ActionId, ActionSpec, SignedRootActionId } from '@happier-dev/protocol';
 import { bindCallerInput } from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -126,7 +130,8 @@ import type {
 import type { createCliActionExecutor as CreateCliActionExecutor } from './createCliActionExecutor';
 import { createCliTeamCredentialUsageExportAction } from './teamCredentialUsageExportAction';
 import type { RecordedApprovalExecutionObservationArgs } from './createCliActionExecutorHarness';
-import { consumeDeferredCliApprovalResult, executeLiveCliApprovalRequest } from './approvals/deferredResult';
+import { consumeDeferredCliApprovalResult } from './approvals/deferredResult';
+import { executeLiveDaemonSignedRootAction, type LiveDaemonTargetProbe } from './liveDaemonSignedRootAction';
 import { executeOriginalAccountCliApprovalRequest } from './approvals/originalAccountRequest';
 import { createScopedAccountEncryptionModeCache, runWithScopedAccountEncryptionModeCache } from '@/api/client/accountEncryptionMode';
 import { isControllerDeploymentMutationAction, readControllerDeploymentDispatch } from './controllerDeploymentDispatch';
@@ -165,7 +170,6 @@ import { resolveWorkspaceRefById } from '@/workspaces/workspaceRefsV1';
 import { FilesystemPreparedCopyInputSchema, FilesystemTargetCopyInputSchema, FilesystemUploadOutputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema,
   type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { resolveActionApprovalFlow } from '@happier-dev/protocol/actions/actionSpecs';
 import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -218,6 +222,16 @@ import {
 export { readSourceWorkspaceWrite, resolveAccountWorkspaceMachine };
 
 type CliActionExecutor = ReturnType<typeof CreateCliActionExecutor>;
+
+async function loadActionSpec(actionId: ActionId): Promise<ActionSpec> {
+  return await loadActionSpecAsync(actionId)
+    ?? (await import('@happier-dev/protocol/actions/actionSpecs')).getActionSpec(actionId);
+}
+
+async function parseSignedRootActionId(actionId: string): Promise<SignedRootActionId | null> {
+  const spec = await loadSignedRootActionSpecAsync(actionId);
+  return spec ? spec.id as SignedRootActionId : null;
+}
 
 function readNonEmptyString(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -618,6 +632,12 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
    * hosts (daemons, MCP servers, agent runners) keep per-invocation scopes.
    */
   shareAccountEncryptionModeCache?: boolean;
+  /**
+   * One-shot live daemon probe already observed by the CLI fast-path during
+   * this same invocation, consumed once for the matching `serverId` so a
+   * fallback does not re-ping the same daemon.
+   */
+  initialLiveDaemonTargetProbe?: LiveDaemonTargetProbe;
 }> & CliActionFixedServerTarget): ReturnType<typeof CreateCliActionExecutor> & Readonly<{
   bindInvocation(signal: AbortSignal, approvalLifetime?: ActionExecutorDeps['hostActionApprovalLifetime']): ReturnType<typeof CreateCliActionExecutor>;
   resolveSessionTarget(idOrPrefix: string): Promise<CliActionSessionTarget>;
@@ -642,6 +662,13 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   const fixedServerId = fixedHome.serverId ?? null;
   const fixedServerApiUrl = fixedHome.serverHttpBaseUrl ?? null;
   const approvalServerId = fixedServerId ?? configuration.activeServerId;
+  let pendingInitialLiveDaemonTargetProbe = params.initialLiveDaemonTargetProbe;
+  const consumeInitialLiveDaemonTargetProbe = (serverId: string): LiveDaemonTargetProbe | null => {
+    if (!pendingInitialLiveDaemonTargetProbe) return null;
+    const probe = pendingInitialLiveDaemonTargetProbe;
+    pendingInitialLiveDaemonTargetProbe = undefined;
+    return probe.serverId === serverId ? probe : null;
+  };
   const daemonMachineAdmissionTransport = getDaemonMachineAdmissionTransport(approvalServerId);
   if (configuration.isDaemonProcess && !daemonMachineAdmissionTransport) {
     throw new MachineAdmissionTransportUnavailableError();
@@ -1195,7 +1222,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           const failure = ActionExecuteFailureSchema.safeParse(replay);
           if (failure.success) return failure.data;
           const value = readRecord(replay);
-          const output = getActionSpec('approval.request.decide').outputSchema?.safeParse(
+          const output = (await loadActionSpec('approval.request.decide')).outputSchema?.safeParse(
             value?.ok === true && Object.hasOwn(value, 'result') ? value.result : replay);
           return output?.success ? { ok: true, result: output.data } : actionFailure('invalid_action_transport_output');
         }
@@ -1442,7 +1469,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         && !context.externalActionExecutionAuthorization && params.machineId
         && (params.pluginActionExecutionOwner !== 'current_process' || isDeploymentReceiptObservationActionIdV1(actionId))
         && !isPluginActionExecutionDispatchId(actionId)
-        && resolveActionExecutionPlacementForInput(getActionSpec(ActionIdSchema.parse(actionId)), input, context.actionCaller, context.surface) === 'machine') {
+        && resolveActionExecutionPlacementForInput(await loadActionSpec(ActionIdSchema.parse(actionId)), input, context.actionCaller, context.surface) === 'machine') {
         const invocation = readExternalActionRequesterInvocation(context);
         const serverIdentityId = context.serverIdentityId ?? params.serverIdentityId;
         const originalTarget = context.externalActionTarget ?? { kind: 'machine' as const, machineId: params.machineId };
@@ -1508,7 +1535,9 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             if (!selected.ok) return selected;
             target = { kind: 'machine', machineId: selected.machineId };
           }
-          return dispatchOriginalAccountAction({ actionId: SignedRootActionIdSchema.parse(actionId), input,
+          const signedRootId = await parseSignedRootActionId(actionId);
+          if (!signedRootId) throw new Error('Action is not available to the signed interactive root');
+          return dispatchOriginalAccountAction({ actionId: signedRootId, input,
             requestId: context.actionRequestId ?? randomUUID(), target,
             credentials, serverHttpBaseUrl, serverIdentityId,
             authority: invocation.authority, invocation,
@@ -1683,7 +1712,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       const settingsInput = settingsAction ? SettingsDeclarationActionInputSchemasV1[actionId].safeParse(input) : null;
       let admittedInput = settingsInput?.success ? settingsInput.data : input;
       let preparedSessionInput: SessionSpawnNewActionInputV2 | undefined;
-      const spec = getActionSpec(ActionIdSchema.parse(actionId));
+      const spec = await loadActionSpec(ActionIdSchema.parse(actionId));
       if (originalCliCaller && spec.cli?.wholeInputSchema) {
         // Raw Session Actions and prepared/signed-root dispatch use the same
         // terminal authoring admission as compiled whole-input CLI commands.
@@ -1974,10 +2003,16 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       const needsDaemonIngress = Boolean(exactRestartMachineId) || managedMachineDaemonIngress || Boolean(boundWorkflowSession) || requiresSessionDaemonAdmission
         || selectedOriginalMachine?.kind === 'ready' || workspaceMachineId !== undefined && allowsDaemonIngress || liveResultCustody || requireDaemonIngress || declaredDaemonIngress;
       const usesDaemonIngress = needsDaemonIngress || params.externalActionClient && allowsDaemonIngress;
+      const daemonTargetServerId = fixedServerId ?? approvalServerId;
+      const probedDaemonTarget = usesDaemonIngress && originalCliCaller
+        ? consumeInitialLiveDaemonTargetProbe(daemonTargetServerId)
+        : null;
       const originalDaemonTarget = usesDaemonIngress && originalCliCaller
-        ? await (await import('@/daemon/multiDaemon')).resolveLiveDaemonControlTargetForServer(
-          fixedServerId ?? approvalServerId,
-        ).catch(() => null)
+        ? (probedDaemonTarget
+          ? probedDaemonTarget.target
+          : await (await import('@/daemon/multiDaemon')).resolveLiveDaemonControlTargetForServer(
+            daemonTargetServerId,
+          ).catch(() => null))
         : undefined;
       const ownDaemon = originalDaemonTarget?.accountId
         && originalDaemonTarget.accountId === readAccountIdFromToken(credentials.token);
@@ -2021,9 +2056,10 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         && originalCliCaller && (!settingsAction || clientAction && (ownDaemon || originalMachineTarget))
         && (ordinary || pairedSessionCreation?.success || (pairedTerminal && ownDaemon) || originalMachineTarget)
         && !mountedFilesystemCopy && !originalFiniteProjectAction) {
-        const parsedActionId = SignedRootActionIdSchema.safeParse(actionId);
-        if (!parsedActionId.success) return { context: originalContext,
+        const parsedSignedRootId = await parseSignedRootActionId(actionId);
+        if (!parsedSignedRootId) return { context: originalContext,
           invocation: createOneShotPatInvocation(async () => actionFailure('unsupported')) };
+        const parsedActionId = { success: true as const, data: parsedSignedRootId };
         const signal = combineInvocationSignals(invocationSignal, context?.signal);
         const executeApprovalAction = async (...args: Parameters<ReturnType<typeof CreateCliActionExecutor>['execute']>) => {
           // A fresh deciding-person invocation owns its Account custody. Bootstrap
@@ -2241,30 +2277,23 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             }
           }
           if (fixedServerId && !daemonControlTarget) return actionFailure('daemon_unavailable');
-          const { requestDaemonSignedRootActionExecution } = await import('@/daemon/externalActions/signedRootActionClient');
-          if (signal?.aborted) return actionFailure('cancelled');
           const requestId = context.actionRequestId ?? randomUUID();
-          const run = (requestSignal?: AbortSignal,
-            onApprovalRequested?: (approval: ActionApprovalRequestCreatedResult) => void) => requestDaemonSignedRootActionExecution({
+          return await executeLiveDaemonSignedRootAction({
             actionId: parsedActionId.data,
             input: admittedInput,
             ...(target ? { target } : {}),
-            actionRequestId: requestId,
-          }, {
-            signal: requestSignal,
-            ...(onApprovalRequested ? { onApprovalRequested } : {}),
-            ...(liveResultCustody || params.onApprovalRequested ? { timeoutMs: null } : {}),
-            ...(daemonControlTarget ? { target: daemonControlTarget } : {}),
+            requestId,
+            ...(daemonControlTarget ? { daemonControlTarget } : {}),
+            liveResultCustody,
             ...(pairedTerminal && context.authority === 'account_automation'
               ? { authorityCeiling: 'account_automation' as const }
               : {}),
+            ...(params.onApprovalRequested ? { onApprovalRequested: params.onApprovalRequested } : {}),
+            executeApprovalAction,
+            consumeDeferredApproval: consumeMachineApproval,
+            context: { ...context, actionRequestId: requestId, ...(signal ? { signal } : {}) },
+            ...(signal ? { signal } : {}),
           });
-          const result = params.onApprovalRequested
-            ? await executeLiveCliApprovalRequest({ onApprovalRequested: params.onApprovalRequested,
-              actionId: parsedActionId.data, execute: executeApprovalAction,
-              context: { ...context, actionRequestId: requestId, ...(signal ? { signal } : {}) }, run })
-            : await run(signal);
-          return await consumeMachineApproval(result, requestId);
         }) };
       }
       return { context: originalContext, invocation: null, preparedSessionInput };
@@ -2724,7 +2753,7 @@ export function createCliActionExecutorFromCredentials(params: Parameters<typeof
                         deploymentArchiveOrigin: deploymentAdmission.archiveOrigin } } : {}),
                   ...(admittedContext.authority === 'account_automation' ? { authorityCeiling: 'account_automation' as const } : {}),
                   ...(admittedContext.actionRequestId ? { requestId: admittedContext.actionRequestId } : {}), ...(signal ? { signal } : {}) });
-                const method = getActionSpec(id).bindings?.rpcMethod;
+                const method = (await loadActionSpec(id)).bindings?.rpcMethod;
                 const response = id === 'action.operations.get'
                   ? await executeActionOperationActionV1({ actionId: id,
                       input: ActionOperationActionInputSchemasV1[id].parse(value), ...(signal ? { signal } : {}),

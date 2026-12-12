@@ -1,8 +1,8 @@
 import axios from '@/api/client/credentialAxios';
 import { createExternalActionHeaderRefusalError, externalActionHeaderRefusalFailure } from '@/api/externalActionHeaderRefusal';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
-import { isSessionTargetPreparationAction } from '@happier-dev/protocol/actions/actionSpecs';
+import { ActionIdSchema, isSessionPreparationRootActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import { resolveSessionFollowActionRequest, parseSessionFollowActionResponse } from '@happier-dev/protocol/sessions/follow/actionTransport';
 import { ListSessionFollowSourcesResponseSchema, SessionFollowSourcesErrorResponseSchema, SetSessionFollowSourceResponseSchema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import { DeliveryMuteErrorResponseV1Schema, FollowReceiverRefV1Schema } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
@@ -66,15 +66,23 @@ export function createSessionFollowActionDeps(input: Readonly<{
   const ruleAccess = (context: ActionExecutorContext, effectActionId: string, privateRuleOperation: boolean, signal?: AbortSignal) => {
     const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
     const root = ActionIdSchema.safeParse(context.externalActionExecutionAuthorization?.binding.actionId);
-    const readActionId = root.success && isSessionTargetPreparationAction(root.data) ? root.data : effectActionId;
+    let readActionIdPromise: Promise<string> | null = null;
+    const resolveReadActionId = (): Promise<string> => {
+      if (!root.success) return Promise.resolve(effectActionId);
+      if (isSessionPreparationRootActionIdV1(root.data)) return Promise.resolve(root.data);
+      readActionIdPromise ??= loadActionSpecAsync(root.data)
+        .then(async spec => spec ?? (await import('@happier-dev/protocol/actions/actionSpecs')).getActionSpec(root.data))
+        .then(spec => spec.sessionTarget ? root.data : effectActionId);
+      return readActionIdPromise;
+    };
     const assertCurrent = async (activeSignal: AbortSignal | undefined = signal) => {
       activeSignal?.throwIfAborted();
       if (privateRuleOperation && (requester ? !await requester.isCurrent() : input.isCredentialCurrent && !await input.isCredentialCurrent())) {
         throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
       }
     };
-    const authorize = (request: Readonly<{ method: 'GET' | 'PUT' | 'DELETE'; path: string; body?: unknown }>) => resolveExternalActionServerRequestHeaders({
-      context, effectActionId: request.method === 'GET' ? readActionId : effectActionId, method: request.method, path: request.path,
+    const authorize = async (request: Readonly<{ method: 'GET' | 'PUT' | 'DELETE'; path: string; body?: unknown }>) => resolveExternalActionServerRequestHeaders({
+      context, effectActionId: request.method === 'GET' ? await resolveReadActionId() : effectActionId, method: request.method, path: request.path,
       ...(request.body === undefined ? {} : { body: request.body }),
       daemonToken: input.token, serverIdentityId: input.serverIdentityId,
       ...(input.externalActionMachineRequestPrivateKey ? { privateKey: input.externalActionMachineRequestPrivateKey } : {}),
@@ -94,7 +102,7 @@ export function createSessionFollowActionDeps(input: Readonly<{
         : credentials.token !== input.token)) {
         throw Object.assign(new Error('follow_rule_account_scope_unavailable'), { code: 'follow_rule_account_scope_unavailable' });
       }
-      const authorization = authorize({ method: 'GET', path: '/v1/account/encryption/currentness' });
+      const authorization = await authorize({ method: 'GET', path: '/v1/account/encryption/currentness' });
       if (!authorization.ok) throw createExternalActionHeaderRefusalError(authorization);
       const admitted = await resolveCliAccountContentStorageContext({ credentials, serverBaseUrl: serverHttpBaseUrl,
         usage, predecessor: 'read', authorizationHeaders: authorization.headers, ...(activeSignal ? { signal: activeSignal } : {}) });
@@ -111,7 +119,7 @@ export function createSessionFollowActionDeps(input: Readonly<{
     };
     const readRules = async (activeSignal: AbortSignal | undefined = signal) => {
       const admitted = await captureRuleStorage('identity', activeSignal);
-      const authorization = authorize({ method: 'GET', path: SESSION_FOLLOW_RULES_ROUTE_V1 });
+      const authorization = await authorize({ method: 'GET', path: SESSION_FOLLOW_RULES_ROUTE_V1 });
       if (!authorization.ok) throw createExternalActionHeaderRefusalError(authorization);
       await assertCurrent(activeSignal);
       const response = await axios.request<unknown>({ url: `${serverHttpBaseUrl}${SESSION_FOLLOW_RULES_ROUTE_V1}`, method: 'GET',
@@ -196,7 +204,7 @@ export function createSessionFollowActionDeps(input: Readonly<{
           definition: SessionFollowRuleDefinitionV1Schema.parse({ ...ruleSet.ruleDefinition, policy: ruleSet.policy }),
           mode: storage.mode, material: storage.material, writePolicy: storage.admittedWritePolicy }) : undefined;
       const request = resolveSessionFollowActionRequest(actionId, actionInput, { ...(ruleContent ? { ruleContent } : {}) });
-      const authorization = authorize(request);
+      const authorization = await authorize(request);
       if (!authorization.ok) return externalActionHeaderRefusalFailure(authorization);
       await assertCurrent();
       const shouldReadRules = listInput?.direction === 'following' && listInput.cursor === undefined && listInput.sourceKinds === undefined;
