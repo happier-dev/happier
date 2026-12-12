@@ -15,6 +15,7 @@ import {
 } from '@happier-dev/protocol/home/governance';
 
 import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
+import { readRemoteMcpTestResponse, remoteMcpTestRequest } from '@/app/api/routes/mcp/remoteMcpTestWire';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
@@ -141,14 +142,15 @@ describe('owner Economics period read on SQLite', () => {
         registerHomeEconomicsRoutes(app, { HAPPIER_PLANS__CONFIG: 'cloud' });
         registerRemoteMcpRoutes(app);
         const mcp = async (id: ActionId, input: object) => {
-            const response = await app.inject({ method: 'POST', url: '/mcp',
+            const response = await app.inject(remoteMcpTestRequest({ method: 'POST', url: '/mcp',
                 headers: { authorization: `Bearer ${token.token}` }, payload: {
                     jsonrpc: '2.0', id: 1, method: 'tools/call',
                     params: { name: getActionSpec(id).bindings?.mcpToolName, arguments: input },
                 },
-            });
+            }));
             expect(response.statusCode, response.body).toBe(200);
-            return JSON.parse(response.json().result.content[0].text);
+            const frame = readRemoteMcpTestResponse(response) as { result: { content: { text: string }[] } };
+            return JSON.parse(frame.result.content[0].text);
         };
         try {
             const dates = { fromDay: '2026-02-01', toDay: '2026-02-02' };
