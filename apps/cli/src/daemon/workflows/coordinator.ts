@@ -46,7 +46,6 @@ import {
   type WorkflowCodeMcpApprovalRequester,
   type WorkflowCodeMcpBrokerHandle,
 } from './createWorkflowCodeModeConnection';
-import { settleSessionAttentionResponseV1 } from './sessionAttentionResolution';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readWorkflowActionApprovalSettlement, type WorkflowActionApprovalContext } from './actionApproval';
@@ -3343,7 +3342,6 @@ async function executeActionBlock(
           context,
           row,
           errorCode: settlement.code,
-          errorMessage: settlement.message,
           resultValue: settlement.result,
         });
       }
@@ -3424,7 +3422,6 @@ async function executeActionBlock(
       context,
       row,
       errorCode: completed.errorCode,
-      errorMessage: completed.kind === 'failed' ? completed.error : undefined,
       resultValue: completed.kind === 'failed' ? completed.value : undefined,
     });
     // Only the native start owner's explicit non-creation evidence proves failure. Otherwise
@@ -3532,12 +3529,12 @@ async function trySettleStaleSessionAttentionFailure(params: Readonly<{
   context: ExecutionContext;
   row: Pick<WorkflowCoordinatorInvocation, 'key' | 'execution'>;
   errorCode?: string;
-  errorMessage?: string;
   resultValue?: unknown;
 }>): Promise<void> {
   const cause = params.context.automationCause;
   if (
-    !isSessionAttentionResponseActionId(params.actionId)
+    params.errorCode !== 'permission_request_not_found'
+    || !isSessionAttentionResponseActionId(params.actionId)
     || cause?.kind !== 'trigger'
     || cause.triggerKind !== 'sessionLifecycle'
     || cause.evidence.event !== 'userActionRequired'
@@ -3547,23 +3544,15 @@ async function trySettleStaleSessionAttentionFailure(params: Readonly<{
   ) {
     return;
   }
-  const attentionSettlement = settleSessionAttentionResponseV1({
-    ok: false,
-    errorCode: params.errorCode,
-    ...(params.errorMessage ? { error: params.errorMessage } : {}),
-  });
-  if (attentionSettlement.state !== 'skipped') {
-    return;
-  }
-  const summary = attentionSettlement.detail ?? 'Session attention request already resolved before automation ran';
+  const summary = 'Session attention request already resolved before automation ran';
   await params.context.deps.store.commitFact({
     key: params.row.key,
     lifecycle: 'skipped',
-    reason: attentionSettlement.reason,
+    reason: 'stale',
     reasonMessage: summary,
     ...(params.resultValue !== undefined ? { result: params.resultValue } : {}),
   });
-  throw new WorkflowFinishNoWorkTermination(attentionSettlement.reason, summary);
+  throw new WorkflowFinishNoWorkTermination('stale', summary);
 }
 
 async function executeWorkflowBlock(
