@@ -231,6 +231,11 @@ describe('dispatchCli --prompt', () => {
     expect(stderr()).toContain('--prompt');
   });
 
+  it('refuses a first prompt for an explicitly selected existing Happier session', async () => {
+    await expect(dispatch(['--prompt=x', '--existing-session', 'existing_session_id'])).rejects.toThrow('process.exit(1)');
+    expect(runClaudeSpy).not.toHaveBeenCalled();
+  });
+
   it('passes real account settings and the explicit first prompt to the unified runner', async () => {
     stubAccountSettings({ claudeUnifiedTerminalEnabled: true });
     await dispatch(['--prompt', 'x', '--happy-starting-mode', 'remote']);
@@ -253,10 +258,16 @@ describe('dispatchCli --prompt', () => {
     expect(runClaudeSpy).not.toHaveBeenCalled();
   });
 
-  it('keeps the existing native resume target when tmux sits between the flag and its value', async () => {
-    await dispatch(['--resume', '--tmux', 'native_session_id']);
+  it.each([{ promptArgs: [] }, { promptArgs: ['--prompt', 'first message'] }])('keeps the native resume target across the tmux flag ($promptArgs)', async ({ promptArgs }) => {
+    await dispatch([...promptArgs, '--resume', '--tmux', 'native_session_id']);
     const childArgv = tmuxHostCalls.spawnInTmux.mock.calls[0]?.[0] ?? [];
     expect(hasConsecutivePair(childArgv, '--resume', 'native_session_id')).toBe(true);
+  });
+
+  it('keeps an existing Happier session target identifiable across the tmux flag', async () => {
+    await dispatch(['--prompt=x', '--existing-session', '--tmux', 'existing_session_id']);
+    const childArgv = tmuxHostCalls.spawnInTmux.mock.calls[0]?.[0] ?? [];
+    expect(hasConsecutivePair(childArgv, '--existing-session', 'existing_session_id')).toBe(true);
   });
 
   it('leaves --prompt with an explicit Claude command when --tmux comes first', async () => {

@@ -44,6 +44,8 @@ import { claimSessionRunnerOwnership, withSessionRunnerOwnership } from '@/daemo
 import type { CommandContext } from '@/cli/commandRegistry';
 import { fail, warn as presentationWarn } from '@happier-dev/cli-common/output';
 
+const EXISTING_SESSION_INITIAL_PROMPT_ERROR = '--prompt cannot reopen a Happier session. Open the session first, then send your message.';
+
 export function stripHappyInternalSettingsFlag(
   args: readonly string[],
   opts?: { warn?: (msg: string) => void },
@@ -252,6 +254,11 @@ ${chalk.bold.cyan(`Claude Code Options (from \`${providerHelpCommand}\`):`)}
     return;
   }
 
+  if (initialPrompt !== undefined && parsed.existingSessionId) {
+    console.error(fail(EXISTING_SESSION_INITIAL_PROMPT_ERROR));
+    process.exit(1);
+  }
+
   const startedBy = options.startedBy ?? 'terminal';
   const startingMode = options.startingMode ?? 'local';
   const isDaemonStartedRemoteSession = startedBy === 'daemon' && startingMode === 'remote';
@@ -278,7 +285,7 @@ ${chalk.bold.cyan(`Claude Code Options (from \`${providerHelpCommand}\`):`)}
       const exists = await fetchSessionById({ token: credentials.token, sessionId }).catch(() => null);
       if (exists) {
         if (initialPrompt !== undefined) {
-          console.error(fail('--prompt cannot reopen a Happier session. Open the session first, then send your message.'));
+          console.error(fail(EXISTING_SESSION_INITIAL_PROMPT_ERROR));
           process.exit(1);
         }
         await handleResumeCommand([sessionId], { terminalRuntime: context.terminalRuntime, rawArgv: context.rawArgv });

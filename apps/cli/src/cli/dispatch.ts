@@ -143,6 +143,7 @@ export async function dispatchCli(params: Readonly<{
       args: inputArgs,
       providerOptionValueCount: optionValueCount,
       omittedArgIndices,
+      sessionTargetWrapperIndices: tmux.removedIndices,
     });
     const explicitLaunch = initialPrompt !== undefined || args.length !== optionArgs.length
       || parsed.profileQuery || parsed.startedBy || parsed.existingSessionId
