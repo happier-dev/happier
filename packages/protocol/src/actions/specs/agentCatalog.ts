@@ -49,6 +49,8 @@ export const AgentsBackendsListInputSchema = lazyZodSchema(() => z.looseObject({
   includeDisabled: z.optional(z.boolean()),
   limit: z.optional(z.number().check(z.int(), z.minimum(1))),
   machineId: z.optional(z.string().check(z.minLength(1))),
+  /** List only Agents declaring the fresh Session open operation. */
+  sessionCreateOnly: z.optional(z.boolean()),
   /** Qualify native Cloud readiness for the selected executable on this Machine. */
   cloudTargetKey: z.optional(BackendTargetKeyV2Schema),
 }).check(z.superRefine((input, ctx) => {

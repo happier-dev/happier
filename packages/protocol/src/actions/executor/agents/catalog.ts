@@ -28,6 +28,7 @@ export async function dispatchAgentsCatalog(inv: Pick<CoreInvocation, 'actionId'
             ...(typeof data.includeDisabled === 'boolean' ? { includeDisabled: data.includeDisabled } : {}),
             ...(typeof data.limit === 'number' ? { limit: data.limit } : {}),
             ...((data.machineId) ? { machineId: String(data.machineId) } : {}),
+            ...(data.sessionCreateOnly === true ? { sessionCreateOnly: true } : {}),
             ...(typeof data.cloudTargetKey === 'string' ? { cloudTargetKey: data.cloudTargetKey } : {}),
           }, ctx);
           return completeActionResult(res);

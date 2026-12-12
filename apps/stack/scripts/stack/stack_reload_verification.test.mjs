@@ -330,14 +330,22 @@ test('a probe Session the stop owner cannot stop keeps the stack NOT_READY', asy
     auth: { authenticated: true }, agent, ...validity() }).evidence, { status: 'failed', phase: 'stop', code: 'session_stop_failed' });
 });
 
-test('readiness probe explicitly starts a ready Agent instead of the signed-out CLI fallback', async () => {
+test('readiness probe starts a ready Session Agent when an execution-only reviewer is also ready', async () => {
   const boundary = fakeRuntimeCli({
     'session create': { ok: true, kind: 'session_create', data: { session: { id: 'probe-selected' } } },
     'session stop': { ok: true, kind: 'session_stop' },
     'session archive': { ok: true, kind: 'session_archive' },
   });
-  assert.deepEqual(await probeStackAgentStart({ rootDir: '/repo', stackName: 'qa', machineId: 'probe-machine', run: boundary.run }), { status: 'ready' });
-  assert.deepEqual(boundary.calls[0], ['actions', 'invoke', 'agents.backends.list', '--input-json', JSON.stringify({ machineId: 'probe-machine' }), '--json']);
+  const run = async (command, args) => {
+    const result = await boundary.run(command, args);
+    if (!args.includes('agents.backends.list')) return result;
+    const input = JSON.parse(args[args.indexOf('--input-json') + 1]);
+    if (input.sessionCreateOnly === true) return result;
+    const envelope = JSON.parse(result.out.trim().split('\n').at(-1));
+    envelope.data.items.unshift({ targetKey: 'agent:happier.review.roborev/roborev', enabled: true, readiness: 'ready' });
+    return { ...result, out: JSON.stringify(envelope) };
+  };
+  assert.deepEqual(await probeStackAgentStart({ rootDir: '/repo', stackName: 'qa', machineId: 'probe-machine', run }), { status: 'ready' });
   const create = boundary.calls.find(args => args[0] === 'session');
   assert.equal(create[create.indexOf('--backend') + 1], 'agent:pi');
   assert.equal(create[create.indexOf('--machine-id') + 1], 'probe-machine');

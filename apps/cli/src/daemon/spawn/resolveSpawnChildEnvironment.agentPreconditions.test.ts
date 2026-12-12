@@ -133,6 +133,19 @@ async function createPinnedSpawnAgentRegistry(): Promise<ResolvedExecutablePlugi
 }
 
 describe('daemon Agent preconditions', () => {
+  it('refuses a fresh Session on an installed execution-only Agent before executable resolution', async () => {
+    const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.review.roborev'] } });
+    onTestFinished(async () => await fixture.dispose());
+    const agent = fixture.registry.contributes.agents[0]!;
+    await expect(validateSpawnAgentCliLaunch({
+      agentId: agent.id,
+      options: { directory: fixture.happyHomeDir },
+      processEnv: { PATH: '', HOME: fixture.happyHomeDir, USERPROFILE: fixture.happyHomeDir },
+      pluginRuntimeRegistry: fixture.registry,
+    })).resolves.toMatchObject({ ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+      errorDetail: { code: 'session_creation_unavailable' } });
+  });
+
   it.each([
     { agentId: 'pi', pluginId: 'happier.agent.pi', executable: 'pi', overrideKey: 'HAPPIER_PI_PATH', version: '1.9.1' },
     { agentId: 'ohMyPi', pluginId: 'happier.agent.ohmypi', executable: 'omp', overrideKey: 'HAPPIER_OHMYPI_PATH', version: '19.4.11' },

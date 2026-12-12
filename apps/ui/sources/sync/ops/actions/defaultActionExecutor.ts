@@ -4535,12 +4535,12 @@ function deferActionPort<T>(create: () => T): () => T {
         : await executePluginWebhookAction(publicEndpointActionId, input);
     },
     agentsBackendsList: async (args) => {
-      const { includeDisabled, limit, machineId, cloudTargetKey } = args as AgentsBackendsListArgs;
+      const { includeDisabled, limit, machineId, sessionCreateOnly, cloudTargetKey } = args as AgentsBackendsListArgs;
       if (!accountContext) throw new AcpCatalogOperationError('not_authenticated');
       const preferences = settingsParse(await accountContext.readRawSettings());
       const { catalog } = await readAcpCatalogInContext(accountContext);
       accountContext.assertCurrent();
-      return listAgentBackendsForVoiceTool({ includeDisabled, limit, machineId, cloudTargetKey, serverId: accountContext.serverId,
+      return listAgentBackendsForVoiceTool({ includeDisabled, limit, machineId, sessionCreateOnly, cloudTargetKey, serverId: accountContext.serverId,
         accountLifetime: accountContext.accountLifetime, acpCatalogSnapshot: catalog,
         backendEnabledByTargetKey: preferences.backendEnabledByTargetKey ?? null });
     },

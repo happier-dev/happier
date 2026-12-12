@@ -1228,8 +1228,8 @@ export async function executeSpawnSessionRequest(
                         savedSecretOperationContext: acpOperationContext,
                     });
                     if (!executable.ok) return await refuseSpawn({ type: 'error',
-                        errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
-                        errorMessage: executable.errorMessage, agentId: catalogAgentId });
+                        errorCode: executable.errorCode ?? SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
+                        errorMessage: executable.errorMessage, errorDetail: executable.errorDetail, agentId: catalogAgentId });
                     admittedAgentCliLaunch = executable;
                 }
                 // Events after the durable birth still belong to the unborn host's recovery.

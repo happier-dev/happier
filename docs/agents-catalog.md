@@ -26,6 +26,11 @@ composable parser as `AgentExecutionTargetV1Schema`. Plugin `readSession`
 returns its admitted metadata target separately from catalog presentation;
 an unknown or unavailable target stays absent.
 
+Callers selecting an Agent for a new Session can pass `sessionCreateOnly` to
+`agents.backends.list`. The result includes targets whose Agent declares Session
+creation, including configured ACP definitions, before applying Machine readiness.
+The general inventory still includes execution-only Agents for Runs and Reviews.
+
 Review engines that drive another Agent declare `runnerAgents` on their Agent
 contribution in 0.3 development source. Each entry names an exact Agent target
 and the Provider protocols that engine can drive. The Review inventory projects

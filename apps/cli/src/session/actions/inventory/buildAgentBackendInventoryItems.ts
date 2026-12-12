@@ -6,6 +6,7 @@ import { listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/execut
 
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot'
 import { readAgentContributionDisplayTitle } from '@/agent/catalog/agentDisplayTitle'
+import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition'
 
 function buildCatalogBackendInventoryItems(
   accountSettings: AccountSettings | null,
@@ -64,6 +65,7 @@ export async function buildConfiguredAcpBackendInventoryItems(
 export async function buildAgentBackendInventoryItems(params: Readonly<{
   limit?: number;
   includeDisabled?: boolean;
+  sessionCreateOnly?: boolean;
   accountSettings?: AccountSettings | null;
   acpCatalogSnapshot?: AcpCatalogSnapshotV1;
   /** A live runner's existing admitted projection, not the cold global catalog. */
@@ -80,7 +82,12 @@ export async function buildAgentBackendInventoryItems(params: Readonly<{
   const items = [
     ...buildCatalogBackendInventoryItems(accountSettings, catalog),
     ...configuredAcpBackends,
-  ].filter((item) => includeDisabled || item.enabled !== false)
+  ].filter((item) => {
+    if (!includeDisabled && item.enabled === false) return false
+    if (!params.sessionCreateOnly) return true
+    const definition = item.agentId ? catalog.agentDefinitionsById.get(item.agentId)?.richDefinition?.definition : undefined
+    return readAgentSessionCapabilities(definition)?.open.includes('create') === true
+  })
 
   return items.slice(0, params.limit)
 }

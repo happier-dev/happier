@@ -717,6 +717,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
       const items = await (await import('./buildAgentBackendInventoryItemsLazy')).buildAgentBackendInventoryItemsLazy({
         limit: args.limit,
         includeDisabled: (args as { includeDisabled?: boolean }).includeDisabled === true,
+        sessionCreateOnly: args.sessionCreateOnly,
         accountSettings: captured.account.settings,
         acpCatalogSnapshot: captured.catalog,
         agentCatalogSnapshot,

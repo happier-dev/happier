@@ -50,7 +50,7 @@ export async function probeStackAgentStart({ rootDir, stackName, runtimeMode, ma
   const cli = (args, kind) => runRetainedRuntimeCli({ rootDir, stackName, args, kind, run, runtimeMode, timeoutMs: remainingMs?.() });
   // The inventory owner composes Machine and connected-account readiness.
   const inventory = await cli(['actions', 'invoke', 'agents.backends.list', '--input-json',
-    JSON.stringify({ machineId })], 'actions_invoke');
+    JSON.stringify({ machineId, sessionCreateOnly: true })], 'actions_invoke');
   if (inventory?.ok !== true) return readAgentProbeFailure('inventory', inventory);
   const items = inventory.data?.items;
   const target = items?.find(item => item.enabled === true && item.readiness === 'ready');

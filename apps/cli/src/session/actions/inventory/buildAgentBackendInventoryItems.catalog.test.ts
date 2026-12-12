@@ -41,6 +41,16 @@ describe('buildAgentBackendInventoryItems with the bundled catalog', () => {
     );
   });
 
+  it('offers fresh Session targets without treating execution-only reviewers as Sessions', async () => {
+    const inventory = { acpCatalogSnapshot: configuredCatalog };
+    const all = await buildAgentBackendInventoryItems(inventory);
+    const forSession = await buildAgentBackendInventoryItems({ ...inventory, sessionCreateOnly: true });
+    expect(all).toContainEqual(expect.objectContaining({ agentId: 'roborev' }));
+    expect(forSession).not.toContainEqual(expect.objectContaining({ agentId: 'roborev' }));
+    expect(forSession).toContainEqual(expect.objectContaining({ agentId: 'codex' }));
+    expect(forSession).toContainEqual(expect.objectContaining({ backendId: 'review-a' }));
+  });
+
   it('uses the same concrete choices for review and preserves per-definition enablement', async () => {
     const targetKey = buildBackendTargetKeyV2({ kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: 'review-a' });
     const accountSettings = AccountSettingsSchema.parse({ backendEnabledByTargetKey: { [targetKey]: false } });

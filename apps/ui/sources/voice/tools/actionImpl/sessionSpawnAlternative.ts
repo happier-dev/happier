@@ -47,7 +47,7 @@ export async function readVoiceSpawnAlternative(input: Pick<SessionSpawnNewActio
     const scope = await resolveServerCredentialAccountScope(input.executionTarget.serverId);
     if (scope.kind !== 'bound') return undefined;
     const lifetime = captureServerCredentialAccountScopeLifetime(scope);
-    const listed = await execute('agents.backends.list', { machineId: input.executionTarget.machineId }, {
+    const listed = await execute('agents.backends.list', { machineId: input.executionTarget.machineId, sessionCreateOnly: true }, {
       surface: 'voice', serverId: input.executionTarget.serverId, ...(signal ? { signal } : {}),
     });
     if (!listed.ok || !lifetime.isCurrent()) return undefined;

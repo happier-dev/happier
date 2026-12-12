@@ -787,6 +787,7 @@ export async function resolveInputOptions(params: Readonly<{
     const result = await deps.agentsBackendsList({
       ...(typeof input.includeDisabled === 'boolean' ? { includeDisabled: input.includeDisabled } : { includeDisabled: false }),
       ...(typeof input.limit === 'number' ? { limit: input.limit } : {}),
+      ...(actionId === 'session.spawn_new' ? { sessionCreateOnly: true } : {}),
       ...(machineId === undefined ? {} : { machineId }),
     });
     const failure = params.readFailure(result);

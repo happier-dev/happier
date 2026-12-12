@@ -58,6 +58,7 @@ import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/
 import { resolveSpawnHookInstallablesRegistry } from './spawnHookInstallablesRegistry';
 import { resolveExistingSessionHandoffState } from '@/session/handoff/agentBundle/import';
 import { requiresAgentSessionCli } from '@/agent/catalog/runtimeEntry';
+import { isPrimaryAgentContributionDefinition } from '@/plugins/projection/registry/agentContributionDefinition';
 import { resolveAgentCliRuntimeSpecForLookupId } from '@/packagedRuntime/managedTools/requireAgentCliCommand';
 import { resolveMemberRunnableAgentCliLaunch, type MemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
 import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
@@ -131,6 +132,14 @@ export async function validateSpawnAgentCliLaunch(input: Readonly<{
   | AdmittedSpawnAgentCliLaunch
   | { ok: false; errorMessage: string; errorCode?: SpawnSessionErrorCode; errorDetail?: SessionSpawnLaunchErrorV1 }
 >> {
+  const definition = input.pluginRuntimeRegistry?.contributes.agentDefinitionsById.get(input.agentId)
+    ?.richDefinition?.definition;
+  if (definition && isPrimaryAgentContributionDefinition(definition) && definition.primary === 'executionRuns') {
+    const { errorCode, errorMessage, errorDetail } = projectSpawnValidationFailure(
+      'session_creation_unavailable', 'This Agent does not support starting Sessions.',
+    );
+    return { ok: false, errorCode, errorMessage, errorDetail };
+  }
   const profileEnv = input.profileEnvironmentVariables
     ? expandSpawnProfileEnvironment(
       stripSessionControlEnvOverrides(sanitizeEnvVarRecord(input.profileEnvironmentVariables)),

@@ -69,6 +69,7 @@ export type InventoryActionInputById = {
         includeDisabled?: boolean | undefined;
         limit?: number | undefined;
         machineId?: string | undefined;
+        sessionCreateOnly?: boolean | undefined;
         cloudTargetKey?: string | undefined;
     };
     readonly "machines.agents.list": {

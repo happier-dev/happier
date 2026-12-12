@@ -292,6 +292,7 @@ type VoiceToolBackendCatalogItem = AgentsBackendsListOutput['items'][number];
 
 function resolveBackendCatalogItemsForVoiceTool(params: Readonly<{
   includeDisabled: boolean;
+  sessionCreateOnly?: boolean;
   acpCatalogSnapshot: AcpCatalogSnapshotV1;
   backendEnabledByTargetKey?: Readonly<Record<string, boolean>> | null;
   daemonMergedProjectionInputs: null | Readonly<{
@@ -313,6 +314,7 @@ function resolveBackendCatalogItemsForVoiceTool(params: Readonly<{
     mergedBackendProjectionById: params.daemonMergedProjectionInputs?.mergedBackendProjectionById ?? null,
     discoveredBackendIds: params.daemonMergedProjectionInputs?.discoveredBackendIds ?? undefined,
   })) {
+    if (params.sessionCreateOnly && entry.agentCatalogEntry.capabilities?.sessions?.open.includes('create') !== true) continue;
     const effectiveTargetKey = entry.backendTargetKey;
     const enabled = backendEnabledByTargetKey?.[effectiveTargetKey] !== false;
     if (!params.includeDisabled && !enabled) continue;
@@ -370,7 +372,7 @@ function resolveBackendCatalogItemsForVoiceTool(params: Readonly<{
     .map(({ item }) => item);
 }
 
-export async function listAgentBackendsForVoiceTool(params: Readonly<{ includeDisabled?: boolean; limit?: number; machineId?: string; cloudTargetKey?: string; serverId?: string; accountLifetime?: ServerAccountScopeLifetime; acpCatalogSnapshot?: AcpCatalogSnapshotV1; backendEnabledByTargetKey?: Readonly<Record<string, boolean>> | null }>): Promise<AgentsBackendsListOutput> {
+export async function listAgentBackendsForVoiceTool(params: Readonly<{ includeDisabled?: boolean; limit?: number; machineId?: string; sessionCreateOnly?: boolean; cloudTargetKey?: string; serverId?: string; accountLifetime?: ServerAccountScopeLifetime; acpCatalogSnapshot?: AcpCatalogSnapshotV1; backendEnabledByTargetKey?: Readonly<Record<string, boolean>> | null }>): Promise<AgentsBackendsListOutput> {
   const includeDisabled = params.includeDisabled === true;
   const limitRaw = Number(params.limit);
   const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.max(1, Math.floor(limitRaw)) : null;
@@ -397,7 +399,7 @@ export async function listAgentBackendsForVoiceTool(params: Readonly<{ includeDi
       };
     })()
     : null;
-  const items = resolveBackendCatalogItemsForVoiceTool({ includeDisabled, daemonMergedProjectionInputs, acpCatalogSnapshot,
+  const items = resolveBackendCatalogItemsForVoiceTool({ includeDisabled, sessionCreateOnly: params.sessionCreateOnly, daemonMergedProjectionInputs, acpCatalogSnapshot,
     backendEnabledByTargetKey: params.backendEnabledByTargetKey });
 
   if (params.cloudTargetKey) {
