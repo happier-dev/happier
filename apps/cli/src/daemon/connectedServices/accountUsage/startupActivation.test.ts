@@ -39,24 +39,67 @@ describe('provider-account usage startup activation', () => {
     expect(startLoop).not.toHaveBeenCalled();
   });
 
-  it('retries a bounded transient inventory conflict before activating quota policy', async () => {
+  it('waits for an inventory change after a conflict and retries from the new admitted accounts', async () => {
+    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const listStatusReadAccounts = vi.fn()
+      .mockResolvedValueOnce([{ service, accountId: 'earlier' }])
+      .mockResolvedValue([{ service, accountId: 'current' }]);
     const hydrate = vi.fn()
       .mockRejectedValueOnce(new ConnectedServiceCurrentSourceHydrationConflictError('source changed'))
-      .mockRejectedValueOnce(new ConnectedServiceCurrentSourceHydrationConflictError('inventory changed'))
       .mockResolvedValue({});
-    const createCoordinator = vi.fn(() => ({ listStatusReadAccounts: async () => [] }));
+    let inventoryChanged: (() => void) | undefined;
+    const subscribeInventoryChanges = (_coordinator: unknown, listener: () => void) => {
+      inventoryChanged = listener;
+      return () => { inventoryChanged = undefined; };
+    };
 
-    await expect(activateConnectedServiceQuotaAutomationAfterProviderAccountUsageHydration({
+    const activation = activateConnectedServiceQuotaAutomationAfterProviderAccountUsageHydration({
       enabled: true,
       awaitReadiness: async () => {},
+      subscribeInventoryChanges,
       hydrate,
-      createCoordinator,
+      createCoordinator: () => ({ listStatusReadAccounts }),
       startLoop: () => ({ stop: vi.fn() }),
       onActivationError: vi.fn(),
-    })).resolves.toMatchObject({ status: 'active' });
+    });
 
-    expect(hydrate).toHaveBeenCalledTimes(3);
-    expect(createCoordinator).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(hydrate).toHaveBeenCalledOnce());
+    await new Promise<void>(resolve => setImmediate(resolve));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(hydrate).toHaveBeenCalledOnce();
+    inventoryChanged?.();
+    await expect(activation).resolves.toMatchObject({ status: 'active' });
+    expect(hydrate.mock.calls).toEqual([
+      [{ accounts: [{ service, accountId: 'earlier' }] }],
+      [{ accounts: [{ service, accountId: 'current' }] }],
+    ]);
+    expect(inventoryChanged).toBeUndefined();
+  });
+
+  it('recovers a source-link conflict on the quota cadence without an inventory push', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const quotaCadenceMs = 30_000;
+      const hydrate = vi.fn()
+        .mockRejectedValueOnce(new ConnectedServiceCurrentSourceHydrationConflictError('source link changed'))
+        .mockResolvedValue({});
+      const activation = activateConnectedServiceQuotaAutomationAfterProviderAccountUsageHydration({
+        enabled: true,
+        awaitReadiness: async () => {},
+        retryIntervalMs: quotaCadenceMs,
+        hydrate,
+        createCoordinator: () => ({ listStatusReadAccounts: async () => [] }),
+        startLoop: vi.fn(),
+        onActivationError: vi.fn(),
+      });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(quotaCadenceMs - 1);
+      expect(hydrate).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(activation).resolves.toMatchObject({ status: 'active' });
+      expect(hydrate).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
   });
 
   it('stops transient-conflict hydration when its daemon lifecycle retires', async () => {
@@ -81,20 +124,26 @@ describe('provider-account usage startup activation', () => {
   it('activates after repeated real inventory conflicts settle beyond the previous retry cutoff', async () => {
     const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
     let inventories = 0;
+    let inventoryChanged: (() => void) | undefined;
     const result = await activateConnectedServiceQuotaAutomationAfterProviderAccountUsageHydration({
       enabled: true,
       awaitReadiness: async () => {},
+      subscribeInventoryChanges: (_coordinator, listener) => { inventoryChanged = listener; return () => { inventoryChanged = undefined; }; },
       hydrate: async ({ accounts }) => {
         await hydrateProviderAccountUsageStoreFromConnectedServiceInventory({
           accounts, credentials: { token: 'token', encryption: null }, store: createProviderAccountUsageStore(), nowMs: 1_000,
           api: {
             getAccountEncryptionMode: async () => 'plain',
-            listAccounts: async () => ({ service, accounts: ++inventories <= 12 && inventories % 2 === 1 ? [{
+            listAccounts: async () => {
+              inventories++;
+              if (inventories <= 12 && inventories % 2 === 0) inventoryChanged?.();
+              return { service, accounts: inventories <= 12 && inventories % 2 === 1 ? [{
               ref: { service, accountId: 'work' }, status: 'connected', authenticationModeId: 'oauth',
               revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
               configurationReady: true, configurationRevision: 'cfg-current', kind: 'oauth', expiresAt: null,
               providerIdentity: { accountId: 'acct-work' }, displayName: 'Work', scopes: [],
-            }] : [] }),
+              }] : [] };
+            },
             listGroups: async () => ({ groups: [] }),
             resolveSource: async () => null,
             readProviderAccountUsageRecord: async () => null,
@@ -107,6 +156,7 @@ describe('provider-account usage startup activation', () => {
       onActivationError: () => {},
     });
     expect(result.status).toBe('active');
+    expect(inventories).toBe(14);
   });
 
   it('does not retry non-conflict hydration failures', async () => {

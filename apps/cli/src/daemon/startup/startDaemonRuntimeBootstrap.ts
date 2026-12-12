@@ -757,6 +757,14 @@ export async function startDaemonConnectedServiceRuntime(
 
 
     const signal = params.quotaStartupSignal;
+    const restoreQuotaInBackground = signal !== undefined && !params.accountSettingsSnapshot;
+    let onStartupInventoryChange: (() => void) | undefined;
+    const subscribeQuotaWake = (
+      coordinator: ConnectedServiceQuotasCoordinator,
+      listener: Parameters<typeof subscribeCoordinatorWake>[0],
+    ) => subscribeCoordinatorWake(listener, ['usageQuotaNotificationsV1'],
+      event => coordinator.invalidateInventory(event),
+      [CONNECTED_ACCOUNT_USAGE_READS_SETTING_KEY, 'connectedAccountStatusEnabledByTargetKey']);
     const startQuotaLoop = (coordinator: ConnectedServiceQuotasCoordinator, readiness?: Promise<boolean>) => startConnectedServiceQuotasLoop({
       enabled: true,
       // A temporary requester can see other Sessions on its Account. Eager startup requires
@@ -767,12 +775,10 @@ export async function startDaemonConnectedServiceRuntime(
       ),
       readiness,
       tickMs: quotasTickMs,
-      subscribeWake: listener => subscribeCoordinatorWake(
-        listener,
-        ['usageQuotaNotificationsV1'],
-        event => coordinator.invalidateInventory(event),
-        [CONNECTED_ACCOUNT_USAGE_READS_SETTING_KEY, 'connectedAccountStatusEnabledByTargetKey'],
-      ),
+      subscribeWake: listener => subscribeQuotaWake(coordinator, (event, cause) => {
+        onStartupInventoryChange?.();
+        listener(event, cause);
+      }),
       coordinator: createConnectedServiceQuotaLoopCoordinator({ coordinator,
         isAccountRuntimeCurrent: params.isAccountRuntimeCurrent, runAccountOperation: params.runAccountOperation }),
       startupWakeReason: params.accountSettingsSnapshot ? 'requester-startup' : 'daemon-startup',
@@ -787,6 +793,12 @@ export async function startDaemonConnectedServiceRuntime(
       enabled: true,
       signal,
       isCurrent: () => !params.isDaemonQuiescing?.(),
+      subscribeInventoryChanges: (coordinator, listener) => {
+        if (!connectedServiceQuotasLoopHandle) return subscribeQuotaWake(coordinator, listener);
+        onStartupInventoryChange = listener;
+        return () => { onStartupInventoryChange = undefined; };
+      },
+      retryIntervalMs: quotasTickMs,
       awaitReadiness: async () => {
         const settingsReady = params.accountSettingsSnapshot
           ? readAccountSettingsSnapshot() !== null
@@ -1056,13 +1068,13 @@ export async function startDaemonConnectedServiceRuntime(
       randomBytes: (length) => randomBytes(length),
       }),
       onCoordinatorReady: coordinator => { connectedServiceQuotaRuntime = coordinator; },
-      startLoop: (coordinator) => signal ? null : startQuotaLoop(coordinator),
+      startLoop: (coordinator) => restoreQuotaInBackground ? null : startQuotaLoop(coordinator),
       onActivationError: (error) => {
         if (!signal?.aborted) params.logger.warn('[DAEMON RUN] Connected-service quota automation disabled because startup hydration failed', error);
       },
     });
     quotaAutomationStatus = activation.then(result => result.status === 'disabled' ? null : result.automationStatus);
-    if (signal && connectedServiceQuotaRuntime) {
+    if (restoreQuotaInBackground && connectedServiceQuotaRuntime) {
       // The loops use their existing pause, resume, and stop lifetime while
       // activation restores Usage independently of Machine registration.
       quotaReadiness = activation.then(result => {

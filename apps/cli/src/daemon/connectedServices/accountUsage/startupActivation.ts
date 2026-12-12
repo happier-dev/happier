@@ -1,4 +1,4 @@
-import { setImmediate } from 'node:timers/promises';
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import type { MachinePublishedQuotaAutomationStatusV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 
@@ -18,6 +18,8 @@ export async function activateConnectedServiceQuotaAutomationAfterProviderAccoun
   signal?: AbortSignal;
   isCurrent?: () => boolean;
   awaitReadiness: () => Promise<void>;
+  subscribeInventoryChanges?: (coordinator: TCoordinator, listener: () => void) => () => void;
+  retryIntervalMs?: number;
   hydrate: (input: Readonly<{ accounts: readonly QualifiedConnectedAccountRef[] }>) => Promise<Readonly<{
     skippedSourceReason?: PartialQuotaAutomationStatus['reason'];
   }>>;
@@ -45,17 +47,32 @@ export async function activateConnectedServiceQuotaAutomationAfterProviderAccoun
     await input.awaitReadiness();
     reason = 'usage_hydration_failed';
     assertCurrent();
-    const accounts = await coordinator.listStatusReadAccounts(input.signal);
     let hydration: Awaited<ReturnType<typeof input.hydrate>> | undefined;
-    while (!hydration) {
-      assertCurrent();
-      try {
-        hydration = await input.hydrate({ accounts });
-      } catch (error) {
-        if (!(error instanceof ConnectedServiceCurrentSourceHydrationConflictError)) throw error;
-        // Retry from current Home truth while allowing daemon quiescing to run.
-        await setImmediate();
+    let inventoryChange = Promise.withResolvers<void>();
+    const unsubscribe = input.subscribeInventoryChanges?.(coordinator, () => inventoryChange.resolve());
+    try {
+      while (!hydration) {
+        assertCurrent();
+        const accounts = await coordinator.listStatusReadAccounts(input.signal);
+        assertCurrent();
+        try {
+          hydration = await input.hydrate({ accounts });
+        } catch (error) {
+          if (!(error instanceof ConnectedServiceCurrentSourceHydrationConflictError)) throw error;
+          assertCurrent();
+          if (!unsubscribe && input.retryIntervalMs === undefined) throw error;
+          // A source link can settle without an inventory push. Use the quota loop's cadence.
+          const fallback = input.retryIntervalMs === undefined ? undefined : setTimeout(inventoryChange.resolve, input.retryIntervalMs);
+          try {
+            await raceWithAbort(inventoryChange.promise, input.signal);
+          } finally {
+            clearTimeout(fallback);
+          }
+          inventoryChange = Promise.withResolvers<void>();
+        }
       }
+    } finally {
+      unsubscribe?.();
     }
     assertCurrent();
     reason = 'quota_start_failed';

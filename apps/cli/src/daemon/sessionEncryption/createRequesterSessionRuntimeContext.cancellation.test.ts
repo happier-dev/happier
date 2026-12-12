@@ -31,6 +31,7 @@ it.each(['refresh', 'quota', 'reset', 'reset_release'] as const)('retains the ad
   let activeReads = 0;
   let cancelledReads = 0;
   let inventoryReads = 0;
+  let holdLoopInventory = loop !== 'quota';
   let resetReadStarted = false;
   let repeatedAuthorityReads = 0;
   const resetRead = loop === 'reset' || loop === 'reset_release';
@@ -57,9 +58,8 @@ it.each(['refresh', 'quota', 'reset', 'reset_release'] as const)('retains the ad
       source, recordId: snapshot.recordId, providerAccountId: 'subject', fetchedAt: 500, staleAfterMs: 1_000 } };
     if (resetRead && path.endsWith('/record')) return { status: 200, data: record };
     if (path === '/v4/connect/qualified/accounts') {
-      // Startup hydration is awaited before the loop exists. Hold only the
-      // loop's own purpose inventory, identified by its published HTTP purpose.
-      if (Object.entries(config?.headers ?? {}).find(([name]) => name.toLowerCase() === 'x-happier-request-purpose')?.[1] === 'connected-accounts:requester-coordinator') {
+      // Startup and live quota automation share the requester's inventory owner.
+      if (holdLoopInventory && Object.entries(config?.headers ?? {}).find(([name]) => name.toLowerCase() === 'x-happier-request-purpose')?.[1] === 'connected-accounts:requester-coordinator') {
         inventoryReads++;
         activeReads++;
         observedSignal = config?.signal instanceof AbortSignal ? config.signal : undefined;
@@ -140,6 +140,10 @@ it.each(['refresh', 'quota', 'reset', 'reset_release'] as const)('retains the ad
         connectedServiceAuthGroupPreTurnSwitchCoordinator: host.runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator },
     });
     expect(requester).not.toBeNull();
+    if (loop === 'quota') {
+      holdLoopInventory = true;
+      registry.registerTarget({ pid: 123, sessionId: 'bob-session' });
+    }
     if (resetRead) {
       const caller = new AbortController();
       const released: string[] = [];

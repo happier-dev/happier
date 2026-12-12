@@ -48,7 +48,7 @@ export async function createRequesterSessionRuntimeContext(input: Readonly<{
   providerAccountUsageStore: ProviderAccountUsageStore;
   signal?: AbortSignal;
   coordinatorInput: Omit<CoordinatorInput, 'publishConnectedServiceObservation' | 'api' | 'credentials' | 'accountSettingsSnapshot' | 'subscribeAccountSettingsSnapshot'
-    | 'requesterQuotaStartupSessionId'
+    | 'requesterQuotaStartupSessionId' | 'quotaStartupSignal'
     | 'activeServerDir' | 'providerAccountUsageStore' | 'connectedServiceRuntimeQuotaSnapshots'
     | 'qualifiedConnectedAccountEstablishedRuntimeOwner' | 'listScheduledQualifiedConnectedAccounts'
     | 'listQualifiedConnectedAccountGroupQuotaTargets' | 'onQualifiedConnectedAccountCredentialUpdated'
@@ -222,6 +222,7 @@ export async function createRequesterSessionRuntimeContext(input: Readonly<{
     coordinators = await withHome(() => startDaemonConnectedServiceRuntime({ ...input.coordinatorInput,
     activeServerDir, api, credentials: bootstrap.credentials, accountSettingsSnapshot: () => savedSecrets.readSnapshot(),
     requesterQuotaStartupSessionId: bootstrap.getBoundSessionId(),
+    quotaStartupSignal: input.signal ? AbortSignal.any([input.signal, lifetime.signal]) : lifetime.signal,
     savedSecretOperationContext: savedSecrets,
     connectedServiceRuntimeRegistry,
     connectedServicesMaterializationBaseDir, runAccountOperation: withHome,
