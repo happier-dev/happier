@@ -10,7 +10,7 @@ import {
 } from '@/daemon/voiceInference/streaming/tts/voiceInferenceTtsSegmentManager';
 
 import type { RpcHandlerManager } from '../rpc/RpcHandlerManager';
-import type { VoiceDiagnosticsController } from '@/daemon/voiceDiagnostics/controller';
+import { selectMachineVoiceDiagnosticCapture, type VoiceDiagnosticsController } from '@/daemon/voiceDiagnostics/controller';
 
 import { toVoiceInferenceError } from './voiceInferenceRpcResponses';
 
@@ -111,16 +111,17 @@ export function registerMachineVoiceInferenceTtsStreamingRpcHandlers(params: Rea
     });
   };
 
-  params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_START, async (raw: unknown) => {
+  params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_START, async (raw: unknown, context) => {
     const parsed = DaemonVoiceInferenceTtsStreamStartRequestSchema.safeParse(raw);
     if (!parsed.success) {
       return invalidParameters();
     }
     const response = await manager.start(parsed.data);
-    if (response.ok && parsed.data.diagnostics?.captureAllowed === true) {
+    const diagnostics = selectMachineVoiceDiagnosticCapture(parsed.data.diagnostics, context?.machineAdmission);
+    if (response.ok && diagnostics) {
       diagnosticContextByStreamId.set(response.streamId, {
-        sessionId: parsed.data.diagnostics.sessionId,
-        authorizationId: parsed.data.diagnostics.authorizationId,
+        sessionId: diagnostics.sessionId,
+        authorizationId: diagnostics.authorizationId,
         providerId: parsed.data.packId ?? 'daemon-default',
         requestId: parsed.data.requestId,
         stagingDir: join(diagnosticsStagingRoot, response.streamId),

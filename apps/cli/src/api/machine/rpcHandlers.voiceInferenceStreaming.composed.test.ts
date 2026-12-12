@@ -537,7 +537,12 @@ describe('registerMachineVoiceInferenceStreamingRpcHandlers', () => {
     expect(runtimeSession.close).toHaveBeenCalledOnce();
   });
 
-  it('streams daemon STT PCM chunks into a canonical wav file and transcribes through the worker on finish', async () => {
+  it.each([
+    { actorAccountId: 'owner', role: 'manage', expectedArtifacts: 1 },
+    { actorAccountId: 'guest', role: 'use', expectedArtifacts: 0 },
+  ] as const)('transcribes streamed STT for $actorAccountId and retains only owner diagnostics', async ({
+    actorAccountId, role, expectedArtifacts,
+  }) => {
     let observedInput: VoiceInferenceRuntimeTranscribeInput | null = null;
     const transcribeAudio = vi.fn(async (input: NonNullable<typeof observedInput>) => {
       observedInput = input;
@@ -571,18 +576,27 @@ describe('registerMachineVoiceInferenceStreamingRpcHandlers', () => {
       voiceDiagnostics: diagnostics,
     }));
 
-    const sttStreamStart = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_START);
     const sttStreamChunk = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_CHUNK);
     const sttStreamFinish = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_FINISH);
 
-    const started = await sttStreamStart?.({
-      requestId: 'stream-request-1',
-      packId,
-      language: 'en',
-      streamingMode: 'upload_bridge',
-      diagnostics: { sessionId: 'session-1', captureAllowed: true, durationMs: null,
-        authorizationId: '6a42516d-20ea-4c70-91d5-b0dbaf693637' },
-    });
+    const started = DaemonVoiceInferenceSttStreamStartResponseSchema.parse(await mgr.invokeLocal(
+      RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_START,
+      {
+        requestId: 'stream-request-1',
+        packId,
+        language: 'en',
+        streamingMode: 'upload_bridge',
+        diagnostics: { sessionId: 'session-1', captureAllowed: true, durationMs: null,
+          authorizationId: '6a42516d-20ea-4c70-91d5-b0dbaf693637' },
+      },
+      {
+        rpcContext: { machineAdmission: {
+          actorAccountId, custodianAccountId: 'owner', machineId: 'machine',
+          installationId: 'installation', role, encryptionMode: 'plain',
+        } },
+      },
+    ));
+    if (!started.ok) throw new Error(started.error);
     expect(started).toEqual(expect.objectContaining({
       ok: true,
       requestId: 'stream-request-1',
@@ -628,6 +642,10 @@ describe('registerMachineVoiceInferenceStreamingRpcHandlers', () => {
         systemFfmpegAllowed: false,
       },
     });
+    if (expectedArtifacts === 0) {
+      await expect(diagnostics.status()).resolves.toMatchObject({ artifacts: [] });
+      return;
+    }
     await vi.waitFor(async () => {
       const status = await diagnostics.status();
       expect(status.health.captureFailure).toBe(false);

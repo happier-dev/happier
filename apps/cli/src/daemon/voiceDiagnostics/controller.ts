@@ -1,4 +1,6 @@
-import { VoiceSpeechDiagnosticsSettingsV1Schema } from '@happier-dev/protocol/voice/diagnostics';
+import type { RpcHandlerContext } from '@/api/rpc/types';
+import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { VoiceSpeechDiagnosticsSettingsV1Schema, type VoiceSpeechDiagnosticsCaptureContextV1 } from '@happier-dev/protocol/voice/diagnostics';
 import type { VoiceSpeechDiagnosticArtifactSummaryV1, VoiceSpeechDiagnosticsBackupPolicyV1, VoiceSpeechDiagnosticsHealthV1, VoiceSpeechDiagnosticsSettingsV1 } from '@happier-dev/protocol';
 
 import {
@@ -8,6 +10,16 @@ import {
   type VoiceDiagnosticFileCapture,
   VoiceDiagnosticCleanupError,
 } from './store';
+
+/** Select optional recording before a Machine request can stage diagnostic audio. */
+export function selectMachineVoiceDiagnosticCapture(
+  capture: VoiceSpeechDiagnosticsCaptureContextV1 | undefined,
+  admission: RpcHandlerContext['machineAdmission'],
+): VoiceSpeechDiagnosticsCaptureContextV1 | undefined {
+  return capture?.captureAllowed === true && hasInstalledRuntimeAccountCustody(admission)
+    ? capture
+    : undefined;
+}
 
 export type VoiceDiagnosticsController = Readonly<{
   root: string;

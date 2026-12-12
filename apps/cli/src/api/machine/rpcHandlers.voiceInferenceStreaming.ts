@@ -8,7 +8,7 @@ import {
 } from '@/daemon/voiceInference/streaming/voiceInferenceSpeechStreamManager';
 
 import type { RpcHandlerManager } from '../rpc/RpcHandlerManager';
-import type { VoiceDiagnosticsController } from '@/daemon/voiceDiagnostics/controller';
+import { selectMachineVoiceDiagnosticCapture, type VoiceDiagnosticsController } from '@/daemon/voiceDiagnostics/controller';
 
 import { toVoiceInferenceError } from './voiceInferenceRpcResponses';
 
@@ -62,7 +62,8 @@ export function registerMachineVoiceInferenceStreamingRpcHandlers(params: Readon
       return toVoiceInferenceError(
         Object.assign(new Error('daemon_voice_inference_stream_content_mode_unavailable'), { code: 'runtime_unavailable' }));
     }
-    return await streamManager.start(parsed.data, context.signal, { issueStreamKey: contentMode === 'e2ee' });
+    const diagnostics = selectMachineVoiceDiagnosticCapture(parsed.data.diagnostics, context.machineAdmission);
+    return await streamManager.start({ ...parsed.data, diagnostics }, context.signal, { issueStreamKey: contentMode === 'e2ee' });
   });
 
   params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_CHUNK, async (raw, context) => {

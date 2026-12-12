@@ -18,7 +18,7 @@ import {
 } from '@/daemon/voiceInference/voiceInferenceWorker.shared';
 
 import type { VoiceInferenceWorkerHandle } from '@/daemon/voiceInference/voiceInferenceWorker';
-import type { VoiceDiagnosticsController } from '@/daemon/voiceDiagnostics/controller';
+import { selectMachineVoiceDiagnosticCapture, type VoiceDiagnosticsController } from '@/daemon/voiceDiagnostics/controller';
 import type { VoiceSpeechDiagnosticFormatV1 } from '@happier-dev/protocol';
 import type { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 
@@ -228,7 +228,7 @@ export function registerMachineVoiceInferenceTransferRpcHandlers(params: Readonl
     return parseTransferLifecycleResponse(DaemonVoiceInferenceSttUploadAbortResponseSchema, { success: true });
   });
 
-  params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_TRANSCRIBE, async (raw: unknown) => {
+  params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_TRANSCRIBE, async (raw: unknown, context) => {
     const parsed = DaemonVoiceInferenceSttTranscribeRequestSchema.safeParse(raw);
     if (!parsed.success) {
       return toVoiceInferenceError(new Error('invalid_parameters'));
@@ -239,7 +239,8 @@ export function registerMachineVoiceInferenceTransferRpcHandlers(params: Readonl
     }
     finalizedUploads.take(parsed.data.uploadId);
     try {
-      const diagnosticFormat = resolveDiagnosticFormat(uploaded.inputMimeType);
+      const diagnostics = selectMachineVoiceDiagnosticCapture(parsed.data.diagnostics, context?.machineAdmission);
+      const diagnosticFormat = diagnostics ? resolveDiagnosticFormat(uploaded.inputMimeType) : null;
       const transcribed = await params.voiceInferenceWorker.transcribeAudio({
         requestId: parsed.data.requestId,
         uploadId: parsed.data.uploadId,
@@ -249,14 +250,14 @@ export function registerMachineVoiceInferenceTransferRpcHandlers(params: Readonl
         filePath: uploaded.path,
         inputMimeType: uploaded.inputMimeType,
         onTranscribed: async () => {
-          if (parsed.data.diagnostics?.captureAllowed !== true || !diagnosticFormat) return;
+          if (!diagnostics || !diagnosticFormat) return;
           await params.voiceDiagnostics?.captureFile({
             direction: 'stt_input',
             format: diagnosticFormat,
             filePath: uploaded.path,
-            durationMs: parsed.data.diagnostics.durationMs,
-            sessionId: parsed.data.diagnostics.sessionId,
-            authorizationId: parsed.data.diagnostics.authorizationId,
+            durationMs: diagnostics.durationMs,
+            sessionId: diagnostics.sessionId,
+            authorizationId: diagnostics.authorizationId,
             providerId: parsed.data.packId ?? 'daemon-default',
             attemptId: parsed.data.requestId,
           });
