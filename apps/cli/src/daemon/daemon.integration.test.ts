@@ -8,7 +8,7 @@
 import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
 import { execSync, spawn } from 'child_process';
 import { randomUUID } from 'crypto';
-import { existsSync, readFileSync, readdirSync } from 'fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'fs';
 import { mkdtemp, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -26,6 +26,8 @@ import { readCredentials, readDaemonState, clearDaemonStateForTests, writeDaemon
 import { Metadata } from '@/api/types';
 import { spawnHappyCLI } from '@/utils/spawnHappyCLI';
 import { waitForCondition } from '@/testkit/async/waitFor';
+import { reserveEphemeralPort, waitForHttpReady } from '@/testkit/http/portUtils';
+import { spawnSleepyDetachedProcess, spawnStoppableHttpDaemon } from './testkit/fakeDaemonLifecycle.testkit';
 import {
   ensureDaemonIntegrationCredentialsForActiveServer,
   prepareIsolatedDaemonTestHome,
@@ -662,6 +664,75 @@ describe.skipIf(!daemonIntegrationSuiteEnabled)('Daemon Integration Tests', { ti
 
     // Optional: keep message flexible
     expect(captured.output().toLowerCase()).toMatch(/already running|lock|another daemon/i);
+  });
+
+  it('starts over a recycled PID in a stale publication with no lifecycle lock', async () => {
+    await ensureDaemonFullyStoppedBeforeRestart(daemonPid);
+    daemonPid = null;
+    const unrelated = spawnSleepyDetachedProcess();
+    let replacement: ReturnType<typeof spawn> | undefined;
+    try {
+      writeDaemonState({
+        pid: unrelated.pid,
+        httpPort: await reserveEphemeralPort(),
+        controlToken: randomUUID(),
+        startedAt: Date.now() - 60_000,
+        startedWithCliVersion: configuration.currentCliVersion,
+      });
+
+      replacement = startDaemonProcessForStartSync();
+      const captured = captureChildOutput(replacement);
+      await waitForCondition(async () => {
+        if (replacement?.exitCode !== null) throw new Error(captured.output());
+        const state = await readDaemonState();
+        return state?.pid === replacement.pid && await checkIfDaemonRunningAndCleanupStaleState();
+      }, { ...DAEMON_READY_WAIT, debug: captured.output });
+      expect(readFileSync(configuration.daemonLockFile, 'utf8')).toBe(String(replacement.pid));
+      expect(isProcessAlive(unrelated.pid)).toBe(true);
+      await stopDaemon();
+      expect(await waitForChildExit(replacement)).toBe(0);
+    } finally {
+      if (replacement?.exitCode === null) replacement.kill('SIGKILL');
+      await unrelated.kill();
+    }
+  });
+
+  it('rejects startup when a same-version publication cannot prove ownership', async () => {
+    const current = await readDaemonState();
+    if (!current?.machineId) throw new Error('test daemon did not publish its machine identity');
+    await ensureDaemonFullyStoppedBeforeRestart(daemonPid);
+    daemonPid = null;
+
+    const unrelated = spawnSleepyDetachedProcess();
+    const httpPort = await reserveEphemeralPort();
+    const controlToken = randomUUID();
+    const unverifiedEndpoint = spawnStoppableHttpDaemon(httpPort, 200, { controlToken, pingStatus: 503 });
+    let attempted: ReturnType<typeof spawn> | undefined;
+    try {
+      expect(await waitForHttpReady(httpPort)).toBe(true);
+      writeDaemonState({ ...current, pid: unrelated.pid, httpPort, controlToken });
+      writeFileSync(configuration.daemonLockFile, String(unrelated.pid));
+      for (const command of [['start-sync'], ['start', '--json']]) {
+        attempted = spawnHappyCLI(['daemon', ...command], {
+          cwd: process.cwd(),
+          env: process.env,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        const captured = captureChildOutput(attempted);
+        const exitCode = await waitForChildExit(attempted, 60_000);
+        expect(exitCode, captured.output()).toBe(1);
+        expect(captured.output()).toContain('Unable to verify the existing daemon lock owner');
+        if (command.includes('--json')) expect(captured.output()).toContain('"owner_unverified"');
+        expect(readFileSync(configuration.daemonLockFile, 'utf8')).toBe(String(unrelated.pid));
+        expect((await readDaemonState())?.pid).toBe(unrelated.pid);
+        expect(isProcessAlive(unrelated.pid)).toBe(true);
+      }
+    } finally {
+      if (attempted?.exitCode === null) attempted.kill('SIGKILL');
+      await unverifiedEndpoint.kill();
+      await unrelated.kill();
+      await clearDaemonStateForTests();
+    }
   });
 
   it('should handle concurrent session operations', { timeout: 60_000 }, async () => {

@@ -13,6 +13,7 @@ import {
 } from '@/daemon/controlClient';
 import type { DaemonSessionRunnerRestartMode, RestartAllDaemonSessionRunnersResult } from '@/daemon/controlClient';
 import { startDaemon } from '@/daemon/startDaemon';
+import { getDaemonStartupOwnerVerificationFailure } from '@/daemon/startup/acquireDaemonStartupLock';
 import { runDaemonServiceCliCommand } from '@/daemon/service/cli';
 import { getLatestDaemonLog } from '@/ui/logger';
 import { runDoctorCommand } from '@/ui/doctor';
@@ -141,7 +142,7 @@ function parseDaemonOnUpdateOption(args: readonly string[]): boolean | 'invalid'
 
 const ON_UPDATE_CONFLICTING_FLAGS = ['--session-id', '--dry-run', '--force-current-cli'] as const;
 
-async function exitWithOnUpdateError(
+async function exitWithDaemonError(
   error: string,
   message: string,
   jsonRequested: boolean,
@@ -160,11 +161,11 @@ async function handleSessionRunnerOnUpdateOption(
   jsonRequested: boolean,
 ): Promise<never> {
   if (enabled === 'invalid') {
-    return await exitWithOnUpdateError('invalid_on_update_value', '`--on-update` requires `on` or `off`.', jsonRequested);
+    return await exitWithDaemonError('invalid_on_update_value', '`--on-update` requires `on` or `off`.', jsonRequested);
   }
   const conflictingFlag = ON_UPDATE_CONFLICTING_FLAGS.find((flag) => args.includes(flag));
   if (conflictingFlag) {
-    return await exitWithOnUpdateError(
+    return await exitWithDaemonError(
       'on_update_conflicting_options',
       `\`--on-update\` only changes the setting and cannot be combined with \`${conflictingFlag}\`.`,
       jsonRequested,
@@ -175,7 +176,7 @@ async function handleSessionRunnerOnUpdateOption(
     await updateSettings((current) => ({ ...current, restartSessionRunnersOnUpdate: enabled }));
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    return await exitWithOnUpdateError('settings_update_failed', `Failed to save the setting: ${reason}`, jsonRequested);
+    return await exitWithDaemonError('settings_update_failed', `Failed to save the setting: ${reason}`, jsonRequested);
   }
   if (jsonRequested) {
     await printDaemonJson({ ok: true, restartSessionRunnersOnUpdate: enabled });
@@ -358,6 +359,10 @@ export async function handleDaemonCliCommand(context: CommandContext): Promise<v
     const takeoverRequested = args.includes('--takeover');
     const startupSource = resolveDaemonStartupSourceFromEnv(process.env);
     if (ownership.kind === 'compatible') {
+      if (ownership.owner.status === 'starting') {
+        const failure = await getDaemonStartupOwnerVerificationFailure();
+        if (failure) return await exitWithDaemonError(failure.error, failure.message, jsonRequested);
+      }
       if (jsonRequested) {
         await printDaemonJson({
           ok: true,
@@ -528,6 +533,10 @@ export async function handleDaemonCliCommand(context: CommandContext): Promise<v
     const takeoverRequested = args.includes('--takeover');
     const startupSource = resolveDaemonStartupSourceFromEnv(process.env);
     if (ownership.kind === 'compatible' && startupSource !== 'self-restart') {
+      if (ownership.owner.status === 'starting') {
+        const failure = await getDaemonStartupOwnerVerificationFailure();
+        if (failure) return await exitWithDaemonError(failure.error, failure.message, false);
+      }
       console.log(ok('Daemon already running'));
       console.log(definitionList([
         { label: 'Relay URL', value: configuration.serverUrl },

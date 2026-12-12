@@ -118,7 +118,8 @@ import {
 import { resolveDaemonOwnershipConflictExitCode } from '@/daemon/ownership/resolveDaemonOwnershipConflictExitCode';
 import { resolveDaemonServiceCliRuntimeFromEnv } from '@/daemon/service/cli';
 
-import { forceStopKnownDaemonPid, isDaemonRunningCurrentlyInstalledHappyVersion, resolveDaemonSpawnSessionByNonce, stopDaemon } from './controlClient';
+import { daemonInspectionMatchesInstalledHappyVersion, forceStopKnownDaemonPid, inspectDaemonRunningStateAndCleanupStaleState, resolveDaemonSpawnSessionByNonce, stopDaemon } from './controlClient';
+import { acquireDaemonStartupLock, getDaemonStartupOwnerVerificationFailure } from './startup/acquireDaemonStartupLock';
 import { createRuntimeAuthFailureReportIntake, startDaemonControlServer } from './controlServer';
 import { readBuiltInCatalogAgentIdFromBackendTarget, resolveTrackedSessionCatalogAgentId } from './sessions/resolveTrackedSessionCatalogAgentId';
 import { extractResumeIdFromCommand } from './sessions/extractResumeIdFromCommand';
@@ -1747,7 +1748,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
       credentialsPath: configuration.privateKeyFile,
       refresh: () => reloadConfiguration(),
       readCredentials,
-      acquireDaemonLock: () => acquireDaemonLock(5, 200),
+      acquireDaemonLock: acquireDaemonStartupLock,
       releaseDaemonLock,
       resolvesWhenShutdownRequested,
       logger,
@@ -1819,11 +1820,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
     const metadataForRegistration: MachineMetadata = { ...initialMachineMetadata, host: preferredHost };
     let preflightMachineRegistration: Awaited<ReturnType<typeof ensureMachineRegistered>> | null = null;
 
-    const runningDaemonVersionMatches = await isDaemonRunningCurrentlyInstalledHappyVersion({
-      expectedMachineId: machineId,
-    });
+    const incumbent = await inspectDaemonRunningStateAndCleanupStaleState();
     const machinePreflightDecision = resolveStartDaemonMachinePreflightDecision({
-      runningDaemonVersionMatches,
+      incumbent,
+      runningDaemonVersionMatches: daemonInspectionMatchesInstalledHappyVersion(incumbent, { expectedMachineId: machineId }),
       startupSource,
     });
     if (machinePreflightDecision === 'stop_current_daemon') {
@@ -1831,7 +1831,14 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
       await stopDaemon();
     } else if (machinePreflightDecision === 'skip_sync_preflight_for_self_restart') {
       logger.debug('[DAEMON RUN] Self-restart replacement detected matching daemon; skipping synchronous machine preflight and continuing takeover');
-    } else {
+    } else if (machinePreflightDecision === 'run_sync_preflight') {
+      if (incumbent.status === 'starting') {
+        const failure = await getDaemonStartupOwnerVerificationFailure();
+        if (failure) {
+          process.stderr.write(failure.message + '\n');
+          throw new Error(failure.message);
+        }
+      }
       preflightMachineRegistration = await ensureMachineRegistered({
         api,
         machineId,
@@ -1850,9 +1857,9 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
       }
     }
 
-    // Acquire exclusive lock (proves daemon is running)
+    // Acquire exclusive local ownership before starting the daemon.
     if (!daemonLockHandle) {
-      daemonLockHandle = await acquireDaemonLock(5, 200);
+      daemonLockHandle = await acquireDaemonStartupLock();
     }
     if (!daemonLockHandle) {
       logger.debug('[DAEMON RUN] Daemon lock file already held, another daemon is running');

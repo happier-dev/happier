@@ -195,6 +195,7 @@ vi.mock('@/backends/catalog', async () => {
 });
 
 vi.mock('@/persistence', () => ({
+    readDaemonState: vi.fn(async () => null),
     writeDaemonState: vi.fn(),
     writeDaemonStateIfLockOwned: vi.fn(() => true),
     writeConnectedServiceBrokerState: vi.fn(),
@@ -205,12 +206,9 @@ vi.mock('@/persistence', () => ({
     readSettings: vi.fn(async () => ({})),
 }));
 
-vi.mock('./controlClient', () => ({
-    cleanupDaemonState: vi.fn(async () => {}),
-    forceStopKnownDaemonPid: vi.fn(async () => {}),
-    isDaemonRunningCurrentlyInstalledHappyVersion: vi.fn(async () => false),
+vi.mock('./controlClient', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./controlClient')>(),
     resolveDaemonSpawnSessionByNonce: vi.fn(async () => ({ status: 'not_found' as const })),
-    stopDaemon: vi.fn(async () => {}),
 }));
 
 vi.mock('@/daemon/ownership/evaluateCurrentDaemonOwner', () => ({
@@ -332,7 +330,8 @@ vi.mock('./startup/waitForInitialCredentials', () => ({
     })),
 }));
 
-vi.mock('./spawn/waitForSessionWebhook', () => ({
+vi.mock('./spawn/waitForSessionWebhook', async (importOriginal) => ({
+    ...await importOriginal<typeof import('./spawn/waitForSessionWebhook')>(),
     waitForSessionWebhook: vi.fn(async () => null),
 }));
 
