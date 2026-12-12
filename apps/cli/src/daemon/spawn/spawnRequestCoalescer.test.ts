@@ -139,14 +139,13 @@ describe('computeDaemonSpawnRequestKey', () => {
     expect(a.key).toBe(b.key);
   });
 
-  it('keys existing-session spawns by session id', () => {
+  it('uses the normalized session id for existing-session serialization', () => {
     const k = computeDaemonSpawnRequestKey({
       directory: '/tmp',
       existingSessionId: '  sess_1 ',
     } satisfies SpawnSessionOptions);
-    expect(k).toEqual({
+    expect(k).toMatchObject({
       kind: 'existing',
-      key: 'existing:sess_1',
       serializationKey: 'existing:sess_1',
     });
   });
@@ -681,6 +680,27 @@ describe('createSpawnRequestCoalescer', () => {
       { type: 'success', sessionId: 'sess_1' },
     ]);
     expect(work).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { directory: '/tmp/selected', approvedNewDirectoryCreation: true },
+    { directory: '/tmp/other', approvedNewDirectoryCreation: false },
+  ])('does not share the selected workspace result with $directory (creation approval: $approvedNewDirectoryCreation)', async (following) => {
+    const coalescer = createSpawnRequestCoalescer({ recentSuccessTtlMs: 0 });
+    const recoveryOptions = { directory: '/tmp/selected', approvedNewDirectoryCreation: false, existingSessionId: 'sess_1' };
+    const recovery = coalescer.run(computeDaemonSpawnRequestKey(recoveryOptions), async () => ({
+      type: 'requestToApproveDirectoryCreation',
+      directory: recoveryOptions.directory,
+    }));
+    const next = coalescer.run(computeDaemonSpawnRequestKey({ ...recoveryOptions, ...following }), async () => {
+      await expect(recovery).resolves.toEqual({
+        type: 'requestToApproveDirectoryCreation',
+        directory: recoveryOptions.directory,
+      });
+      return { type: 'success', sessionId: 'sess_1' };
+    });
+
+    await expect(next).resolves.toEqual({ type: 'success', sessionId: 'sess_1' });
   });
 
   it('caches a sequential replay of the same exact authorized existing-session success', async () => {

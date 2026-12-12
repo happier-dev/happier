@@ -127,7 +127,7 @@ function buildSpawnSemanticFingerprint(options: SpawnSessionOptions): Json {
     directory,
     backendTarget,
     runtimeDescriptor: normalizeRuntimeDescriptorForFingerprint(options.agentRuntimeDescriptorV1),
-    approvedNewDirectoryCreation: options.approvedNewDirectoryCreation === true,
+    approvedNewDirectoryCreation: options.approvedNewDirectoryCreation ?? null,
     profileId,
     terminal: toStableJson(terminal, new WeakSet()),
     windowsRemoteSessionLaunchMode: normalizeNonEmptyString(options.windowsRemoteSessionLaunchMode),
@@ -169,12 +169,10 @@ export function computeDaemonSpawnRequestKey(options: SpawnSessionOptions): Daem
   if (existingSessionId) {
     const serializationKey = `existing:${existingSessionId}`;
     const executionAuthorization = options.executionAuthorization;
-    const requestKey = executionAuthorization
-      ? `:request:${sha256Hex(stableJsonStringify({
-        executionAuthorization,
-        spawnSemantics: buildSpawnSemanticFingerprint(options),
-      }))}`
-      : '';
+    const requestKey = `:request:${sha256Hex(stableJsonStringify({
+      ...(executionAuthorization ? { executionAuthorization } : {}),
+      spawnSemantics: buildSpawnSemanticFingerprint(options),
+    }))}`;
     return {
       kind: 'existing',
       key: `${serializationKey}${requestKey}`,

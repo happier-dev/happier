@@ -533,6 +533,14 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
         const resumeIndex = argv.indexOf('--resume');
         expect(resumeIndex).toBeGreaterThanOrEqual(0);
         expect(argv[resumeIndex + 1]).toBe('sess-direct-persist');
+
+        const missingDirectory = join(workspaceDir, 'missing-at-resume');
+        const whileRunning = await resumeIn(missingDirectory);
+        expect(unwrapRpcResult(whileRunning, 'resume when another runner has started')).toEqual({
+          type: 'requestToApproveDirectoryCreation',
+          directory: missingDirectory,
+        });
+        await expect(stat(missingDirectory)).rejects.toMatchObject({ code: 'ENOENT' });
       }
     } finally {
       ui.close();

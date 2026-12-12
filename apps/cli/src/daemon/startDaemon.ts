@@ -1363,11 +1363,16 @@ async function refreshTrackedSessionsRuntimeSnapshot(params: Readonly<{
   }
 
   for (const trackedSession of trackedSessions) {
+    const trackedSpawnOptions = trackedSession.spawnOptions;
     const runtimeSnapshot = resolveSessionRuntimeSnapshot({
-      incomingOptions: params.incomingOptions,
+      incomingOptions: trackedSpawnOptions ? {
+        ...params.incomingOptions,
+        directory: trackedSpawnOptions.directory,
+        approvedNewDirectoryCreation: trackedSpawnOptions.approvedNewDirectoryCreation,
+      } : params.incomingOptions,
       persistedMetadata: attachContext.metadata,
       persistedVendorResumeId: attachContext.vendorResumeId,
-      trackedSpawnOptions: trackedSession.spawnOptions ?? null,
+      trackedSpawnOptions: trackedSpawnOptions ?? null,
       trackedVendorResumeId: trackedSession.vendorResumeId ?? null,
     });
     trackedSession.spawnOptions = runtimeSnapshot.spawnOptions;
@@ -3259,6 +3264,13 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   };
                 }
                 if (resumeDecisionAfterWait.action === 'adopt') {
+                  if (normalizedOptions.approvedNewDirectoryCreation === false) {
+                    const selectedDirectory = await ensureSessionDirectory({
+                      directory: normalizedOptions.directory,
+                      approvedNewDirectoryCreation: false,
+                    });
+                    if (!selectedDirectory.ok) return selectedDirectory.response;
+                  }
                   const runnerAcceptance = resolveExistingRunnerAcceptance({
                     requestedSpawnNonce: normalizedOptions.spawnNonce,
                     trackedSpawnNonces: Array.from(pidToTrackedSession.values())
