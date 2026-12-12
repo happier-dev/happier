@@ -1,9 +1,13 @@
 import { Platform } from 'react-native';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetCheckResultV1Schema, DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentTargetLinksListResultV1Schema, readDeploymentActionOperationRequestIdV1, isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionMachineIdV1, resolveDeploymentPreviewExecutionMachineIdV1, isDeploymentCatalogCreateApplyV1, isDeploymentPreviewActionOperationBypassV1, DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema, DeploymentCancelTransitionInputV1Schema, DeploymentHostedDeployAdmissionInputV1Schema, DeploymentHostedRollbackAdmissionInputV1Schema, canRecordDeploymentStopWithoutControllerV1, DeploymentEnvironmentCreatePreviewV1Schema, DeploymentTargetLinkStorageInputV1Schema, type DeploymentActionInputV1, type DeploymentActionOutputV1, type DeploymentEnvironmentCreateInputV1, type DeploymentEnvironmentCreateIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1, DEPLOYMENT_SUGGESTIONS_CATALOG_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, isDeploymentActionIdV1, isDeploymentReadActionIdV1, isDeploymentTargetLinkActionIdV1, type DeploymentTransportActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { DeploymentEnvironmentUpdateStorageInputV1Schema, type DeploymentEnvironmentUpdateStorageInputV1 } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
-import { DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentHostedTelemetrySetStorageInputV1Schema,
+    withDeploymentHostedEventsV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { ActionExecuteFailureSchema, isActionOutcomeUnknownErrorCodeV1, ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -19,10 +23,12 @@ import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
 import { homeDomainActionFailureFromDomainFailure, homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { withDeploymentEnvironmentRecipientDeliveryV1 } from '@happier-dev/deployments';
+import { readDeploymentEnvironmentArtifactV1, withDeploymentEnvironmentRecipientDeliveryV1 } from '@happier-dev/deployments';
 import { createUiDeploymentContentRecipientPorts } from './deploymentContentRecipients';
 import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { randomUUID } from '@/platform/randomUUID';
+import { getRandomBytes } from '@/platform/cryptoRandom';
+import { encodeBase64 } from '@/encryption/base64';
 import { observeActionOperationByRequestId } from '@/sync/domains/actionOperations/observeActionOperationByRequestId';
 import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { ProjectAccountWorkspaceRefKeyV1 } from '@happier-dev/protocol/projects/workspaceRefKeyV1';
@@ -298,6 +304,44 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext):
         const current = DeploymentEnvironmentGetResultV1Schema.parse(read);
         return current.ok ? { ok: true as const, machineId: current.environment.controllerMachineId } : failure(current.error);
     };
+    async function saveHostedTelemetry(input: Readonly<{ serverId: string; environmentId: string; expectedRevision: number; hostedEvents: boolean }>,
+        context: ActionExecutorContext) {
+        const actionId = DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1;
+        const { environmentId, expectedRevision, hostedEvents } = input;
+        const read = await storage(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, { serverId: input.serverId, environmentId }, context);
+        if (isDeploymentActionFailure(read)) return read;
+        const current = DeploymentEnvironmentGetResultV1Schema.parse(read);
+        if (!current.ok) return failure(current.error);
+        const artifact = await account.readArtifactContent(current.environment.contentArtifactId, {
+            includeAssociatedContentOpener: true, signal: context.signal,
+        });
+        if (!artifact) return failure('deployment_content_unavailable');
+        const eventsPublicKey = artifact.storageMode === 'e2ee' && hostedEvents ? `pub_${encodeBase64(getRandomBytes(32), 'base64url')}` : undefined;
+        let sealedContent: import('@happier-dev/protocol/deployments/deploymentTelemetryV1').DeploymentHostedTelemetrySetStorageInputV1['sealedContent'];
+        if (artifact.storageMode === 'e2ee') {
+            const opened = readDeploymentEnvironmentArtifactV1(current.environment, artifact);
+            if (!opened.ok) return failure(opened.error);
+            if (!artifact.sealArtifactJsonBody) return failure('deployment_content_unavailable');
+            sealedContent = {
+                body: await artifact.sealArtifactJsonBody(JSON.stringify(withDeploymentHostedEventsV1(opened.content, eventsPublicKey))),
+                ...(eventsPublicKey ? { eventsPublicKeyHash: bytesToHex(sha256(utf8ToBytes(eventsPublicKey))) } : {}),
+            };
+        }
+        const transport = getActionSpec(actionId).serverTransport;
+        if (!transport) return failure('unsupported_action');
+        const bound = bindHomeDomainHttpRequestV1({ transport, inputSchema: DeploymentHostedTelemetrySetStorageInputV1Schema,
+            input: { serverId: account.serverIdentityId ?? input.serverId, environmentId, expectedRevision, hostedEvents,
+                ...(sealedContent ? { sealedContent } : {}) } });
+        const response = await requestHomeDomain({ scope: account.accountLifetime.scope, path: bound.path, method: bound.method,
+            input: bound.body, schema: DeploymentActionOutputSchemasV1[actionId], errorSchema: ActionExecuteFailureSchema.shape.errorCode,
+            effect: 'write', signal: context.signal, ...(context.authority === 'account_automation' ? { authorityCeiling: 'account_automation' as const } : {}),
+            requestAuthority: { request: account.request, assertCurrent: () => account.assertResultCurrent('write') },
+        });
+        if (!response.ok) return homeDomainActionFailureFromDomainFailure(actionId, response.failure);
+        const result = response.value;
+        if (!result.ok) return failure(result.error);
+        return eventsPublicKey && result.revision > expectedRevision ? { ...result, eventsPublicKey } : result;
+    }
     const readEnvironmentCreateController = async (input: DeploymentEnvironmentCreateInputV1 | DeploymentEnvironmentCreateIntentInputV1,
         context: ActionExecutorContext): ReturnType<typeof resolveDeploymentPreviewExecutionMachineIdV1> => {
         account.assertCurrent();
@@ -450,6 +494,8 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext):
         deploymentAction: deliverEnvironmentRecipients(async (actionId, input, context) => {
         account.assertCurrent();
         if (!areServerProfileIdentifiersEquivalent(input.serverId, account.serverId)) return failure('action_account_scope_changed');
+        if (actionId === DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1 && 'hostedEvents' in input
+            && input.hostedEvents !== undefined) return saveHostedTelemetry({ ...input, hostedEvents: input.hostedEvents }, context);
         if (actionId === DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 && 'projection' in input && input.projection === 'investigation') {
             const { projection, ...address } = DeploymentActionInputSchemasV1[actionId].parse(input);
             const read = await storage(actionId, address, context);

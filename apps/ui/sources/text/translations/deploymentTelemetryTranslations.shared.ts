@@ -362,6 +362,9 @@ export type Copy = Readonly<{
       collector_required: string;
       telemetry_role_inactive: string;
       machine_unavailable: string;
+      hosted_analytics_not_included: string;
+      hosted_analytics_not_configured: string;
+      plan_config_unavailable: string;
       other: string;
     }>;
   }>;
@@ -777,6 +780,9 @@ const en: Copy = {
         'That Machine’s Telemetry role is off. Turn it on, or choose another Machine.',
       machine_unavailable:
         'That Machine isn’t in this Home anymore. Choose another one.',
+      hosted_analytics_not_included: 'This Environment’s plan doesn’t include hosted Product events.',
+      hosted_analytics_not_configured: 'Hosted Product events aren’t configured on this Home.',
+      plan_config_unavailable: 'This Home couldn’t check the plan for hosted Product events. Try again.',
       other: 'Telemetry couldn’t be saved. Your choices are kept here.',
     },
   },

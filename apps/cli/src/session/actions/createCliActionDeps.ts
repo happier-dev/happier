@@ -140,7 +140,7 @@ import { createCliDeploymentActionDeps } from '@/deployments/createCliDeployment
 import { readDeploymentHealthCurrentPlacementFailure } from '@/deployments/healthChecks/currentHealthPlacement';
 import { canRecordDeploymentStopWithoutControllerV1, DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema, isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, isDeploymentObservationReadActionIdV1, isDeploymentTargetLinkActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { DeploymentEnvironmentTelemetrySetSuccessV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+import { DeploymentEnvironmentTelemetrySetSuccessV1Schema, withDeploymentHostedEventsV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { DeploymentBackupActionResultSchemasV1, type DeploymentBackupActionResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { DeploymentBackupRestoreResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
 import { ProjectReadinessReadResultV1Schema } from '@happier-dev/protocol/projects/readinessV1';
@@ -151,7 +151,7 @@ import type { withCliPromptLibraryArtifactReader } from '@/agent/prompts/library
 import { createHomeHubArtifactPortV1 } from '@happier-dev/protocol/home/homeHubArtifactV1';
 import { createCliConnectedServiceAction } from './connectedServiceActionDeps';
 import { createCliSessionCapabilitiesActionDeps } from './cliActionDeps/createCliSessionCapabilitiesActionDeps';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 
 
@@ -874,6 +874,29 @@ export function createCliActionDeps(params: CliActionDepsParams,
     openLinkArtifact: (artifactId, context) => openDeploymentArtifact(artifactId, context),
     ...(homeAccountId && params.credentials ? { localAccount: { accountId: homeAccountId, token: params.credentials.token } } : {}),
     resolveRequestHeaders: resolveAccountStorageHeaders,
+    prepareHostedTelemetry: async (environment, enabled, context) => {
+      const authorization = context.externalActionExecutionAuthorization;
+      const requester = readRequesterAccountActionContext(authorization);
+      const store = requester ? createCredentialedAccountArtifactStore(requester.credentials, {
+        serverIdentityId: requester.authorization.binding.serverIdentityId,
+      }) : authorization ? readRequesterDeploymentArtifactStore(authorization) : roleArtifactStore;
+      if (!store) return executionRunActionFailure('client_required');
+      const handle = await withProjectHome(() => store.readForUpdate(environment.contentArtifactId, { signal: context.signal,
+        prepareRecipients: false, includeSharedAudience: false,
+        ...(authorization && !requester ? { authorizationHeaders: request => resolveAccountStorageHeaders(
+          context, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, request) } : {}),
+      }));
+      if (!handle) return executionRunActionFailure('deployment_content_unavailable');
+      if (handle.storageMode === 'plain') return {};
+      const { readDeploymentEnvironmentArtifactV1 } = await import('@happier-dev/deployments');
+      const opened = readDeploymentEnvironmentArtifactV1(environment, handle.artifact);
+      if (!opened.ok) return executionRunActionFailure(opened.error);
+      const eventsPublicKey = enabled ? `pub_${randomBytes(32).toString('base64url')}` : undefined;
+      return { ...(eventsPublicKey ? { eventsPublicKey } : {}), sealedContent: {
+        body: handle.sealArtifactJsonBody(JSON.stringify(withDeploymentHostedEventsV1(opened.content, eventsPublicKey))),
+        ...(eventsPublicKey ? { eventsPublicKeyHash: createHash('sha256').update(eventsPublicKey).digest('hex') } : {}),
+      } };
+    },
     prepareEnvironment: async request => {
       if (!params.credentials) return executionRunActionFailure('client_required');
       const { createPrepareEnvironmentContentForHost } = await import('@/deployments/prepareEnvironmentContentForHost');
@@ -1683,6 +1706,8 @@ export function createCliActionDeps(params: CliActionDepsParams,
       ...(roleArtifactStore ? { artifacts: roleArtifactStore } : {}) }),
     // A committed Permissions Save delivers the Environment's content to its Source audience.
     deploymentAction: withLazyDeploymentRecipientDelivery(async (actionId, input, context, hostChild) => {
+      if (actionId === DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1 && 'hostedEvents' in input
+        && input.hostedEvents !== undefined) return deploymentStorage(actionId, input, context);
       if (actionId === 'deployments.environments.get' && 'backupPolicy' in input && input.backupPolicy) {
         try {
           const opened = await readOpenedDeploymentEnvironment(input.environmentId, context, input.backupPolicy,

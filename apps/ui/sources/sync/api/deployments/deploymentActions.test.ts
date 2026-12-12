@@ -16,7 +16,7 @@ import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-pro
 import { createHomeGovernanceHarness, createAccountTokenForTests, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createLegacyAccountEncryptionCurrentnessFixture, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountMlDsa65PublicKey, verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -34,6 +34,7 @@ import { DeploymentTargetLinkProviderContentV1Schema } from '@happier-dev/protoc
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { DeploymentHostedTelemetrySetStorageInputV1Schema, type DeploymentHostedTelemetrySetStorageInputV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { createUiActionAutomationPortV1 } from '@/sync/ops/actions/actionAutomations';
 
 // Only authenticated Home HTTP, daemon transport and device credential IO are replaced.
@@ -96,6 +97,70 @@ it.each(['plain', 'e2ee'] as const)('creates a zero-Machine Environment through 
     expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result });
     expect(homes.requestsFor(path)).toHaveLength(1);
     expect(homes.requestsFor('/v1/artifacts')).toHaveLength(0);
+});
+
+it('uses the Environment telemetry Action on a collectorless Environment and carries the plan refusal back', async () => {
+    const writer = requireAccount();
+    const { DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1: actionId } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
+    const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1: kind } = await import('@happier-dev/protocol/artifacts/deploymentArtifactKindsV1');
+    const body = JSON.stringify({ name: 'Production', retainPreviousDeployments: 1, definition: { kind: 'repository', ref: 'main' }, bindings: [] });
+    const stored = await writer.createArtifactDocument({ header: { kind, title: 'Production' }, body });
+    const input = { serverId, environmentId: 'hosted-env', expectedRevision: 1, hostedEvents: true };
+    const environmentPath = '/v1/deployments/environments/hosted-env';
+    homes.answer(serverId, `GET ${environmentPath}`, { body: { ok: true,
+        environment: createDeploymentEnvironmentHeaderV1({ id: input.environmentId,
+            contentArtifactId: stored.artifactId, contentHeaderVersion: stored.revision.headerVersion,
+            contentBodyVersion: stored.revision.bodyVersion }), targetLinks: [],
+    } });
+    homes.answer(serverId, `POST ${environmentPath}/telemetry`, { status: 403, body: { ok: false, error: 'hosted_analytics_not_included' } });
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const result = await createDefaultActionExecutor().executeConfirmed(actionId, input, {
+        ...uiHost, serverId, expectedAccountId: writer.accountId, actionRequestId: 'hosted-analytics-refusal',
+    });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'hosted_analytics_not_included' });
+});
+
+it('uses the Environment Artifact key for collectorless setup on an encrypted Environment', async () => {
+    account?.dispose();
+    const secret = new Uint8Array(32).fill(27);
+    serverId = await homes.addHome({ name: 'Encrypted Events', serverUrl: 'https://encrypted-events.test',
+        serverIdentityId: 'srv_encrypted_events', accountId: 'owner', currentAccount: true, active: false, accountEncryptionMode: 'e2ee',
+        credentials: { token: createAccountTokenForTests('owner', { currentAccount: true }), secret: encodeBase64(secret, 'base64url') },
+    });
+    homes.answer(serverId, 'GET /v1/account/encryption/currentness', { body: await createSealingLegacyAccountEncryptionCurrentnessFixture({
+        secret, homeId: 'srv_encrypted_events', accountId: 'owner',
+    }) });
+    account = await captureLazyActionAccountContext(serverId);
+    const writer = requireAccount();
+    const { DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1: actionId } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
+    const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1: kind } = await import('@happier-dev/protocol/artifacts/deploymentArtifactKindsV1');
+    const { createHash } = await import('node:crypto');
+    const body = JSON.stringify({ name: 'Production', retainPreviousDeployments: 1, definition: { kind: 'repository', ref: 'private-ref' }, bindings: [] });
+    const stored = await writer.createArtifactDocument({ header: { kind, title: 'Production' }, body });
+    const input = { serverId, environmentId: 'sealed-events', expectedRevision: 1, hostedEvents: true };
+    const environmentPath = `/v1/deployments/environments/${input.environmentId}`;
+    homes.answer(serverId, `GET ${environmentPath}`, { body: { ok: true,
+        environment: createDeploymentEnvironmentHeaderV1({ id: input.environmentId, contentArtifactId: stored.artifactId,
+            contentHeaderVersion: stored.revision.headerVersion, contentBodyVersion: stored.revision.bodyVersion }), targetLinks: [],
+    } });
+    let sealedContent: DeploymentHostedTelemetrySetStorageInputV1['sealedContent'];
+    homes.answer(serverId, `POST ${environmentPath}/telemetry`, { select: payload => {
+        sealedContent = DeploymentHostedTelemetrySetStorageInputV1Schema.parse(payload).sealedContent;
+        return { body: { ok: true, state: 'saved', environmentId: input.environmentId, revision: 2 } };
+    } });
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const result = await createDefaultActionExecutor().executeConfirmed(actionId, input, {
+        ...uiHost, serverId, expectedAccountId: writer.accountId, actionRequestId: 'encrypted-events-save',
+    });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { eventsPublicKey: expect.stringMatching(/^pub_/u) } });
+    if (!result.ok) throw new Error(result.error);
+    const saved = DeploymentActionOutputSchemasV1[actionId].parse(result.result);
+    if (!saved.ok || !saved.eventsPublicKey) throw new Error('Expected the local Product events key');
+    const key = saved.eventsPublicKey;
+    expect(sealedContent?.body).toEqual(expect.any(String));
+    expect(sealedContent?.eventsPublicKeyHash).toBe(createHash('sha256').update(key).digest('hex'));
+    expect(JSON.stringify(sealedContent)).not.toContain(key);
+    expect(sealedContent?.body).not.toContain('private-ref');
 });
 
 it.each(['deploy', 'rollback'] as const)('preserves the broker refusal for a legacy zero-Machine %s', async operation => {

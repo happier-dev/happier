@@ -7897,10 +7897,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         }
         if (actionId === DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1) {
           if (!ctx.serverId || !ctx.runtimeAccountId) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
-          if (!deps.deploymentTelemetrySet) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:deployments.environments.telemetry.set' };
           const input = data as z.infer<(typeof DeploymentActionInputSchemasV1)[typeof actionId]>;
-          const result = await deps.deploymentTelemetrySet(input, ctx);
-          return 'errorCode' in result ? result : { ok: true, result };
+          const result = input.hostedEvents !== undefined
+            ? await deps.deploymentAction?.(actionId, input, ctx)
+            : await deps.deploymentTelemetrySet?.(input, ctx);
+          if (!result) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+          return completeActionResult(result, { treatReturnedErrorEnvelopeAsFailure: true });
         }
         if (actionId === 'deployments.environments.moveToRepository') {
           if (!ctx.serverId || !ctx.runtimeAccountId) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };

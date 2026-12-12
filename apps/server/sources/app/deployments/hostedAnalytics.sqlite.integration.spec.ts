@@ -981,6 +981,123 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
     });
 
+    it('rejects a collectorless events activation on Free and accepts the same revision after upgrading', async () => {
+        await start();
+        registerDeploymentRoutes(app);
+        const f = await fixture(false);
+        await db.account.update({ where: { id: f.ownerId }, data: { plan: null } });
+        const content = { name: 'Production', retainPreviousDeployments: 1, definition: { kind: 'repository' as const, ref: 'main' }, bindings: [] };
+        const current = await inTx(tx => createHostedDeploymentStoredContentInTx(tx, f.ownerId,
+            DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, content, content.name));
+        const environment = await db.deploymentEnvironment.update({ where: { id: f.environmentId }, data: {
+            ...current, controllerMachineId: null, telemetryEventsEnabled: false, analyticsPublicKeyHash: null,
+        } });
+        const candidate = await inTx(tx => createHostedDeploymentStoredContentInTx(tx, f.ownerId,
+            DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, { ...content, telemetry: { events: true }, eventsPublicKey: f.key }, content.name));
+        const eventsPublicKeyHash = createHash('sha256').update(f.key).digest('hex');
+        const save = () => app.inject({ method: 'POST', url: `/v1/deployments/environments/${f.environmentId}/bindings`,
+            headers: { authorization: `Bearer ${f.token}` }, payload: { serverId, environmentId: f.environmentId,
+                expectedRevision: environment.revision, ...candidate, referencedSavedSecretRevisions: [], grants: [],
+                telemetryMachineId: null, telemetryCapabilities: { events: true }, eventsPublicKeyHash,
+            } });
+        const refused = await save();
+        expect(refused.statusCode, refused.body).toBe(403);
+        expect(refused.json()).toMatchObject({ ok: false, error: 'hosted_analytics_not_included' });
+        expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environmentId } })).toMatchObject({
+            ...current, revision: environment.revision, analyticsPublicKeyHash: null, telemetryEventsEnabled: false,
+        });
+        await db.account.update({ where: { id: f.ownerId }, data: { plan: 'pro' } });
+        const configured = await save();
+        expect(configured.statusCode, configured.body).toBe(200);
+        expect(configured.json()).toMatchObject({ ok: true, revision: environment.revision + 1 });
+        expect((await ingest(f)).statusCode).toBe(200);
+    });
+
+    it('sets up and disables Product events from an authenticated collectorless Environment', async () => {
+        await start();
+        registerDeploymentRoutes(app);
+        const f = await fixture(false);
+        const reference = await inTx(tx => createHostedDeploymentStoredContentInTx(tx, f.ownerId,
+            DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, {
+                name: 'Production', retainPreviousDeployments: 1, definition: { kind: 'repository', ref: 'main' }, bindings: [],
+            }, 'Production'));
+        const environment = await db.deploymentEnvironment.update({ where: { id: f.environmentId }, data: {
+            ...reference, controllerMachineId: null, telemetryEventsEnabled: false, analyticsPublicKeyHash: null,
+        } });
+        const configure = (hostedEvents: boolean, expectedRevision = environment.revision, account = f) => app.inject({
+            method: 'POST', url: `/v1/deployments/environments/${f.environmentId}/telemetry`,
+            headers: { authorization: `Bearer ${account.token}` },
+            payload: { serverId, environmentId: f.environmentId, expectedRevision, hostedEvents },
+        });
+        const outsider = await fixture(false);
+        expect((await configure(true, environment.revision, outsider)).statusCode).toBe(404);
+        await db.account.update({ where: { id: f.ownerId }, data: { plan: null } });
+        const refused = await configure(true);
+        expect(refused.statusCode, refused.body).toBe(403);
+        expect(refused.json()).toMatchObject({ ok: false, error: 'hosted_analytics_not_included' });
+        await db.account.update({ where: { id: f.ownerId }, data: { plan: 'pro' } });
+        const team = await db.team.create({ data: { name: 'Events Team', paidSeats: 0 } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: f.ownerId, role: 'owner', status: 'active' } });
+        await db.projectSource.update({ where: { id: f.sourceId }, data: { owner: { kind: 'team', teamId: team.id } } });
+        const teamRefused = await configure(true);
+        expect(teamRefused.statusCode, teamRefused.body).toBe(403);
+        expect(teamRefused.json()).toMatchObject({ ok: false, error: 'hosted_analytics_not_included' });
+        await db.team.update({ where: { id: team.id }, data: { paidSeats: 1 } });
+        await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: reference.contentArtifactId, teamId: team.id,
+            accessLevel: 'admin', createdByAccountId: f.ownerId } });
+        const saved = await configure(true);
+        expect(saved.statusCode, saved.body).toBe(200);
+        const result = saved.json();
+        expect(result).toMatchObject({ ok: true, revision: environment.revision + 1, eventsPublicKey: expect.stringMatching(/^pub_/u) });
+        expect((await ingest({ ...f, key: result.eventsPublicKey })).statusCode).toBe(200);
+        expect((await configure(true, result.revision)).json()).toMatchObject({ ok: true, revision: result.revision });
+        const disabled = await configure(false, result.revision);
+        expect(disabled.statusCode, disabled.body).toBe(200);
+        expect((await ingest({ ...f, key: result.eventsPublicKey })).statusCode).toBe(401);
+    });
+
+    it('commits sealed Product events content to the exact encrypted Environment Artifact', async () => {
+        const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } = await import('@happier-dev/protocol/artifacts/deploymentArtifactKindsV1');
+        const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+        const { createSignedAccountContentBinding } = await import('@/testkit/accountEncryption');
+        const { encryptWithDataKey } = await import('../../../../cli/src/api/encryption');
+        await start();
+        registerDeploymentRoutes(app);
+        const keys = tweetnacl.box.keyPair();
+        const owner = await db.account.create({ data: { encryptionMode: 'e2ee', plan: 'pro', ...createSignedAccountContentBinding(keys.publicKey) } });
+        const f = await fixture(false, owner.id);
+        const dataKey = tweetnacl.randomBytes(32);
+        const content = { name: 'Production', retainPreviousDeployments: 1, definition: { kind: 'repository', ref: 'private-ref' }, bindings: [] };
+        const initial = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,
+            kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+            header: Buffer.from(encryptWithDataKey({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production' }, dataKey)),
+            body: Buffer.from(encryptWithDataKey({ body: JSON.stringify(content) }, dataKey)),
+            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
+                recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes }),
+        } });
+        const current = await db.deploymentEnvironment.update({ where: { id: f.environmentId }, data: {
+            contentArtifactId: initial.id, contentHeaderVersion: initial.headerVersion, contentBodyVersion: initial.bodyVersion,
+            controllerMachineId: null, telemetryEventsEnabled: false, analyticsPublicKeyHash: null,
+        } });
+        const body = Buffer.from(encryptWithDataKey({ body: JSON.stringify({ ...content, telemetry: { events: true }, eventsPublicKey: f.key }) }, dataKey));
+        const eventsPublicKeyHash = createHash('sha256').update(f.key).digest('hex');
+        const save = (sealedContent?: { body: string; eventsPublicKeyHash: string }) => app.inject({
+            method: 'POST', url: `/v1/deployments/environments/${f.environmentId}/telemetry`,
+            headers: { authorization: `Bearer ${f.token}` },
+            payload: { serverId, environmentId: f.environmentId, expectedRevision: current.revision, hostedEvents: true, sealedContent },
+        });
+        expect((await save()).json()).toMatchObject({ ok: false, error: 'deployment_content_unavailable' });
+        const accepted = await save({ body: body.toString('base64'), eventsPublicKeyHash });
+        expect(accepted.statusCode, accepted.body).toBe(200);
+        expect(accepted.json()).toEqual({ ok: true, state: 'saved', environmentId: f.environmentId, revision: current.revision + 1 });
+        const stored = await db.artifact.findUniqueOrThrow({ where: { id: initial.id } });
+        expect(Buffer.from(stored.body)).toEqual(body);
+        expect(stored.dataEncryptionKey).toEqual(initial.dataEncryptionKey);
+        expect(stored.headerVersion).toBe(initial.headerVersion);
+        expect(stored.bodyVersion).toBe(initial.bodyVersion + 1);
+        expect((await ingest(f)).statusCode).toBe(200);
+    });
+
     it('saves and reads a named funnel on a hosted Environment with no controller or collector', async () => {
         await start();
         registerDeploymentRoutes(app);

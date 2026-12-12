@@ -202,6 +202,44 @@ function executor() {
     serverId: 'deployment-home', serverHttpBaseUrl: 'https://deployment-home.test' }));
 }
 
+it('sends collectorless Product events setup from the CLI through the Home and preserves its plan refusal', async () => {
+  const { DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1: actionId } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
+  const environment = createDeploymentEnvironmentHeaderV1({ ...artifact, id: 'events-env', serverId: 'deployment-home',
+    controllerMachineId: null, owner: { kind: 'account', accountId: 'deployment-account' } });
+  const storedArtifact = {
+    id: artifact.contentArtifactId, ownerAccountId: 'deployment-account', access: 'owner', encryptionMode: 'plain',
+    dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+    header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Events' }),
+    body: encodePlainArtifactStoredContent({ body: JSON.stringify({
+      name: 'Events', retainPreviousDeployments: 1, definition: { kind: 'repository', ref: 'main' }, bindings: [],
+    }) }), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+  };
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const path = new URL(url).pathname;
+    if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+    expect(path).toBe(`/v1/artifacts/${artifact.contentArtifactId}`);
+    return { status: 200, data: storedArtifact };
+  });
+  const input = { serverId: 'deployment-home', environmentId: environment.id, expectedRevision: environment.revision, hostedEvents: true };
+  const path = `/v1/deployments/environments/${environment.id}`;
+  const requests = vi.spyOn(axios, 'request').mockImplementation(async request => {
+    if (request.method === 'GET') {
+      expect(new URL(request.url!).pathname).toBe(path);
+      return { status: 200, data: { ok: true, environment, targetLinks: [] } };
+    }
+    expect({ method: request.method, path: new URL(request.url!).pathname, data: request.data }).toEqual({
+      method: 'POST', path: `${path}/telemetry`, data: input,
+    });
+    return { status: 403, data: { ok: false, error: 'hosted_analytics_not_included' } };
+  });
+  const result = await executor().execute(actionId, input, {
+    surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, bypassApprovals: true,
+    serverId: input.serverId, runtimeAccountId: 'deployment-account',
+  });
+  expect(result).toMatchObject({ ok: false, errorCode: 'hosted_analytics_not_included' });
+  expect(requests.mock.calls.at(-1)?.[0].method).toBe('POST');
+});
+
 it.each(['exact tag', 'script name'] as const)('checks an owned Cloudflare Worker by %s when the connection profile differs from Home', async selection => {
   const { DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
   const { createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');

@@ -72,11 +72,24 @@ export type DeploymentTelemetryCollectorPinV1 = z.infer<typeof DeploymentTelemet
 /** An events-only credential that can be included in an app's client code. */
 export const DeploymentEventsPublicKeyV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^pub_[A-Za-z0-9_-]+$/u)));
 
-/** Host intent; placement and the owned bindings settle in the existing bindings CAS. */
-export const DeploymentEnvironmentTelemetrySetInputV1Schema = lazyZodSchema(() => z.strictObject({
+export function withDeploymentHostedEventsV1<T extends { telemetry?: DeploymentTelemetryCapabilitiesV1; eventsPublicKey?: string }>(
+    content: T, publicKey: string | undefined,
+) {
+    const { eventsPublicKey: _retiredKey, telemetry, ...unchanged } = content;
+    return { ...unchanged, telemetry: { ...telemetry, events: publicKey !== undefined },
+        ...(publicKey === undefined ? {} : { eventsPublicKey: publicKey }) };
+}
+
+export const DEPLOYMENT_HOSTED_TELEMETRY_SET_HTTP_PATH_V1 = '/v1/deployments/environments/:environmentId/telemetry';
+const telemetryAddress = {
     serverId: DeploymentIdentifierV1Schema,
     environmentId: DeploymentIdentifierV1Schema,
     expectedRevision: DeploymentRevisionV1Schema,
+};
+
+/** Host intent; placement and the owned bindings settle in the existing bindings CAS. */
+export const DeploymentMachineTelemetrySetInputV1Schema = lazyZodSchema(() => z.strictObject({
+    ...telemetryAddress,
     collector: z.optional(z.nullable(z.strictObject({ machineId: DeploymentIdentifierV1Schema }))),
     publicCollectorDomain: z.optional(z.strictObject({ environmentId: DeploymentIdentifierV1Schema,
         targetLinkId: DeploymentIdentifierV1Schema, domainId: DeploymentIdentifierV1Schema })),
@@ -84,20 +97,38 @@ export const DeploymentEnvironmentTelemetrySetInputV1Schema = lazyZodSchema(() =
     rotate: z.optional(z.literal(true)),
     confirmDelete: z.optional(z.literal(true)),
 }));
+export const DeploymentEnvironmentTelemetrySetInputV1Schema = lazyZodSchema(() => z.strictObject({
+    ...DeploymentMachineTelemetrySetInputV1Schema.shape,
+    hostedEvents: z.optional(z.boolean()),
+}).check(z.refine(input => input.hostedEvents === undefined || (input.collector === undefined
+    && input.publicCollectorDomain === undefined && input.capabilities === undefined && input.rotate === undefined
+    && input.confirmDelete === undefined))));
 export type DeploymentEnvironmentTelemetrySetInputV1 = z.infer<typeof DeploymentEnvironmentTelemetrySetInputV1Schema>;
+/** An opaque Environment body is prepared by its requester and committed with the Environment revision. */
+export const DeploymentHostedTelemetrySetStorageInputV1Schema = lazyZodSchema(() => z.strictObject({
+    ...telemetryAddress,
+    hostedEvents: z.boolean(),
+    sealedContent: z.optional(z.strictObject({
+        body: z.string().check(z.minLength(1)),
+        eventsPublicKeyHash: z.optional(DeploymentTelemetryTokenHashV1Schema),
+    })),
+}));
+export type DeploymentHostedTelemetrySetStorageInputV1 = z.infer<typeof DeploymentHostedTelemetrySetStorageInputV1Schema>;
 const telemetrySetSuccess = {
     ok: z.literal(true), environmentId: DeploymentIdentifierV1Schema, revision: DeploymentRevisionV1Schema,
     eventsPublicKey: z.optional(DeploymentEventsPublicKeyV1Schema),
 };
 export const DeploymentEnvironmentTelemetrySetSuccessV1Schema = lazyZodSchema(() => z.discriminatedUnion('state', [
     z.strictObject({ ...telemetrySetSuccess, state: z.literal('redeploy_required') }),
+    z.strictObject({ ...telemetrySetSuccess, state: z.literal('saved') }),
     z.strictObject({ ...telemetrySetSuccess, state: z.literal('wrangler_required'),
         destinations: DeploymentConfiguredTelemetryDestinationsV1Schema }),
 ]));
 export type DeploymentEnvironmentTelemetrySetSuccessV1 = z.infer<typeof DeploymentEnvironmentTelemetrySetSuccessV1Schema>;
 /** Typed refusals the host Action raises before any bindings write; presenters recover from each in place. */
 export const DEPLOYMENT_TELEMETRY_SET_REFUSALS_V1 = ['telemetry_deletion_confirmation_required', 'collector_required',
-    'telemetry_role_inactive', 'machine_unavailable', 'collector_public_domain_required'] as const;
+    'telemetry_role_inactive', 'machine_unavailable', 'collector_public_domain_required', 'hosted_analytics_not_included',
+    'hosted_analytics_not_configured', 'plan_config_unavailable'] as const;
 export type DeploymentTelemetrySetRefusalV1 = (typeof DEPLOYMENT_TELEMETRY_SET_REFUSALS_V1)[number];
 export function isDeploymentTelemetrySetRefusalV1(code: unknown): code is DeploymentTelemetrySetRefusalV1 {
     return typeof code === 'string' && (DEPLOYMENT_TELEMETRY_SET_REFUSALS_V1 as readonly string[]).includes(code);

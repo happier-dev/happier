@@ -9,6 +9,12 @@ summary data through the existing authenticated query. Use matching 0.3 Home
 and Web builds under the unpublished direct cut. Stored Environment bindings and
 analytics rows require no migration.
 
+Collectorless setup uses the `hostedEvents` input and `saved` result of the existing
+`deployments.environments.telemetry.set` Action. Use matching 0.3 development Home
+and Action client builds. The Home checks the Environment owner's event allowance
+and its ingest configuration before it activates Product events. Private Environment
+Artifacts stay encrypted with their existing key.
+
 ## First-prompt Fork (unreleased 0.3)
 
 The mounted transcript sends the `first_prompt` strategy through the existing Fork Action. The

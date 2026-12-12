@@ -16,11 +16,12 @@ import {
 } from '@/dev/testkit';
 import { invokeTestInstanceHandler } from '@/dev/testkit/render/renderScreen';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
-import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
+import { t } from '@/text';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
 vi.mock('react-native', async () =>
@@ -260,6 +261,7 @@ describe('Environment telemetry sheet', () => {
         showDeploymentTelemetrySheet({ detail, lifetime, environmentName: 'Production',
           setTelemetry: vi.fn(), setBindings: vi.fn(), onSaved: vi.fn() });
       });
+      await screen.pressByTestIdAsync('project-deployments.telemetry.requests');
       await screen.pressByTestIdAsync('project-deployments.telemetry.deploy-collector');
       expect(Modal.show).toHaveBeenLastCalledWith(expect.objectContaining({
         props: expect.objectContaining({ projectSourceId: 'team-project', lifetime,
@@ -392,6 +394,7 @@ describe('Environment telemetry sheet', () => {
       await act(async () => { showDeploymentTelemetrySheet({ detail, lifetime: context.accountLifetime,
         environmentName: 'Production', setTelemetry, setBindings: vi.fn(), onSaved: () => {} }); });
       const picker = () => screen.findAllByType(SessionMachineField).find(row => row.props.testID === 'project-deployments.telemetry.collector');
+      await screen.pressByTestIdAsync('project-deployments.telemetry.requests');
       await vi.waitFor(() => expect(picker()?.props.machineId).toBe('collector-default'));
       await screen.pressByTestIdAsync('project-deployments.telemetry.save');
       expect(setTelemetry).toHaveBeenCalledWith({
@@ -541,6 +544,37 @@ describe('Environment telemetry sheet', () => {
       expect(reopened.findByType(CodeBlockView).props.code)
         .toBe('<script defer src="https://t.acme.dev/v1/analytics/script.js" data-key="pub_live_123"></script>');
     } finally { await reopened.unmount(); }
+  });
+
+  it('lets a collectorless Environment save Product events and keeps Requests dependent on a Machine', async () => {
+    const detail = createDeploymentEnvironmentDetailV1({
+      environment: createDeploymentEnvironmentHeaderV1({ id: 'production' }),
+    });
+    const setTelemetry = vi.fn<Parameters<typeof showDeploymentTelemetrySheet>[0]['setTelemetry']>()
+      .mockResolvedValue({ ok: false, error: 'hosted_analytics_not_included' });
+    const screen = await open(setTelemetry, vi.fn(), { detail });
+    const requestsSwitch = () => screen.findByTestId('project-deployments.telemetry.requests.switch');
+    const eventsSwitch = () => screen.findByTestId('project-deployments.telemetry.events.switch');
+    const saveButton = () => screen.findByTestId('project-deployments.telemetry.save');
+    try {
+      expect(requestsSwitch()?.props.value).toBe(false);
+      await act(async () => {
+        invokeTestInstanceHandler(eventsSwitch(), 'onValueChange', true, 'events switch');
+      });
+      expect(eventsSwitch()?.props.value).toBe(true);
+      await screen.pressByTestIdAsync('project-deployments.telemetry.requests');
+      expect(saveButton()?.props.disabled).toBe(true);
+      expect(eventsSwitch()?.props.value).toBe(true);
+      await screen.pressByTestIdAsync('project-deployments.telemetry.requests');
+      expect(saveButton()?.props.disabled).toBe(false);
+      await screen.pressByTestIdAsync('project-deployments.telemetry.save');
+      expect(setTelemetry).toHaveBeenCalledExactlyOnceWith({ hostedEvents: true });
+      expect(screen.getTextContent()).toContain(t('deploymentTelemetry.sheet.refused.hosted_analytics_not_included'));
+      expect(eventsSwitch()?.props.value).toBe(true);
+    } finally {
+      await act(async () => { Modal.hideAll(); });
+      await screen.unmount();
+    }
   });
 
   it('copies the Wrangler setup brief with only public destination facts after saving', async () => {
@@ -734,6 +768,7 @@ describe('Environment telemetry sheet', () => {
       });
       const picker = () => screen.findAllByType(SessionMachineField)
         .find((row) => row.props.testID === 'project-deployments.telemetry.collector');
+      await screen.pressByTestIdAsync('project-deployments.telemetry.requests');
       await vi.waitFor(() => {
         expect(teamMachineRequests.length).toBeGreaterThanOrEqual(1);
         expect((picker()?.props.machines ?? []).map((machine: { id: string }) => machine.id)).toEqual(['team-collector']);
@@ -767,6 +802,7 @@ describe('Environment telemetry sheet', () => {
           onSaved: vi.fn(),
         });
       });
+      await screen.pressByTestIdAsync('project-deployments.telemetry.requests');
       expect((picker()?.props.machines ?? []).map((machine: { id: string }) => machine.id)).toEqual([
         'personal-collector',
         'group-collector',

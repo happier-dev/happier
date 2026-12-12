@@ -2,6 +2,7 @@ import { isPreparedHostedDeploymentActionV1 } from '../../deployments/deployment
 import * as deploymentActionIds from '../../deployments/deploymentActionIdsV1.js';
 import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema,
   HostedAnalyticsQueryResultV1Schema } from '../../deployments/hostedAnalyticsQueryV1.js';
+import { DEPLOYMENT_HOSTED_TELEMETRY_SET_HTTP_PATH_V1 } from '../../deployments/deploymentTelemetryV1.js';
 import { homeDomainActionRow } from './homeDomainRow.js';
 import { summarizeDeploymentRestoreReviewV1 } from '../../deployments/deploymentBackupRestoreV1.js';
 import { projectAutomationDatabaseFindingSubjectV1 } from '../../automations/automationSubjectV1.js';
@@ -62,10 +63,11 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
     ? (path: string, value: unknown) => path === `${bindingListPath}.[].source.ref`
       ? readApprovalSavedSecretReference('', undefined, value, { hostType: 'savedSecretReference' }) : undefined
     : undefined;
-  const inputHints = telemetrySet ? { description: 'Configure the Environment collector. Changes apply on redeploy. Moving or turning off deletes telemetry stored on the previous collector; confirmDelete acknowledges that deletion. Omit collector to use the Project default or runtime Machine.', fields: [
+  const inputHints = telemetrySet ? { description: 'Set hostedEvents on an Environment without a collector to control Product events. For Machine telemetry, moving or turning off the collector deletes its stored telemetry; confirmDelete acknowledges that deletion. Omit collector to use the Project default or runtime Machine. Machine changes apply on redeploy.', fields: [
       { path: 'serverId', title: 'Home', widget: 'text', required: true },
       { path: 'environmentId', title: 'Environment', widget: 'text', required: true },
       { path: 'expectedRevision', title: 'Environment revision', widget: 'number', required: true },
+      { path: 'hostedEvents', title: 'Collect hosted Product events', widget: 'boolean' },
       { path: 'collector', title: 'Collector, or null to turn off', widget: 'json' },
       { path: 'publicCollectorDomain', title: 'Public HTTPS Domain on the collector App', widget: 'json' },
       { path: 'rotate', title: 'Rotate the ingest token', widget: 'boolean' },
@@ -401,6 +403,11 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
       executionPlacementForInput: (input: unknown): 'account' | 'machine' =>
         isDeploymentEnvironmentUpdateControllerPlacedInputV1(input) ? 'machine' : 'account',
     } : {}),
+    ...(telemetrySet ? {
+      executionPlacements: ['account', 'machine'],
+      executionPlacementForInput: (input: unknown): 'account' | 'machine' =>
+        typeof readRecord(input).hostedEvents === 'boolean' ? 'account' : 'machine',
+    } : {}),
     ...(id === deploymentActionIds.DEPLOYMENT_DEPLOY_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_ROLLBACK_ACTION_ID_V1 ? {
       executionPlacements: ['account', 'machine'],
       executionPlacementForInput: (input: unknown): 'account' | 'machine' =>
@@ -576,7 +583,7 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
     deploymentPreparationScope: declareDeploymentPreparationScopeV1('create'),
     requesterAccountContentDemandForInput: input => readRecord(input).controllerMachineId !== null },
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, 'Update deployment environment', '/v1/deployments/environments/:environmentId', 'Update the saved Environment at its expected revision. Preview mode reviews selected configuration changes or defaults without saving them.'), deploymentPreparationScope: declareDeploymentPreparationScopeV1('update'), requesterAccountContentDemandForInput: () => true },
-  { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, 'Configure Environment telemetry', undefined, undefined), requesterAccountContentDemandForInput: () => true },
+  { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, 'Configure Environment telemetry', DEPLOYMENT_HOSTED_TELEMETRY_SET_HTTP_PATH_V1, undefined), requesterAccountContentDemandForInput: () => true },
   { ...homeDomainActionRow({
     id: deploymentActionIds.DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1,
     title: 'Query Hosted Analytics',

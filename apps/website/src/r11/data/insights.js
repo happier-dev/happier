@@ -1064,7 +1064,7 @@ export default {
       items: [
         [
           'How does Insights relate to Telemetry and Errors?',
-          'Insights lives inside Happier’s bundled Telemetry plugin. Product events, errors, traces, logs, and metrics share the same Environment and collector setup, and you can jump between them from the Insights rail or the <a href="/features/telemetry">Telemetry</a> page.',
+          'Insights lives inside Happier’s bundled Telemetry plugin. Product events, errors, traces, logs, and metrics share the same Environment. When your plan includes Hosted Analytics, you can enable Product events on their own and see them in Insights as they arrive. Collector-backed signals are available from the same Insights rail and <a href="/features/telemetry">Telemetry</a> page.',
         ],
         [
           'Does Insights require cookies or a third-party analytics account?',
@@ -1080,7 +1080,7 @@ export default {
         ],
         [
           'Do I need to run ClickHouse to use Insights?',
-          'No. SQLite is the default on your own Home, with nothing to install. Single-node self-hosted ClickHouse is strictly optional for higher-volume environments.',
+          'A collector stores Product events in SQLite by default and can use single-node ClickHouse. Collectorless Hosted Analytics uses the Home’s configured ClickHouse store.',
         ],
       ],
     },

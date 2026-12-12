@@ -8,7 +8,7 @@ import { computeCanonicalDomainSeparatedHexDigest } from '../crypto/canonicalDig
 import { isDeploymentDomainChildActionIdV1, isDeploymentBackupActionIdV1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, isDeploymentPromoteActionIdV1 } from './deploymentActionIdsV1.js';
 import { DeploymentBackupConfigureInputV1Schema, DeploymentBackupConfigureIntentV1Schema } from './deploymentBackupConfigureV1.js';
-import { DeploymentEnvironmentTelemetrySetInputV1Schema } from './deploymentTelemetryV1.js';
+import { DeploymentEnvironmentTelemetrySetInputV1Schema, DeploymentMachineTelemetrySetInputV1Schema } from './deploymentTelemetryV1.js';
 import { DeploymentBackupHistoryInputV1Schema, DeploymentBackupTestInputV1Schema, DeploymentBackupInventoryInputV1Schema, DeploymentBackupRunInputV1Schema, DeploymentBackupVerifyInputV1Schema,
   DeploymentBackupPruneInputV1Schema, DeploymentBackupActionInputSchemasV1 } from './deploymentBackupActionsV1.js';
 import { DeploymentDomainAddInputV1Schema, DeploymentDomainMaintenanceReplaceInputV1Schema, DeploymentDomainRemoveInputV1Schema,
@@ -80,7 +80,7 @@ export const DeploymentBackupConfigureNativeAdmissionV1Schema = lazyZodSchema(()
 export type DeploymentBackupConfigureNativeAdmissionV1 = z.infer<typeof DeploymentBackupConfigureNativeAdmissionV1Schema>;
 /** Telemetry's closed public intent contains only placement and reviewed mutation facts. */
 export const DeploymentTelemetryNativeAdmissionV1Schema = lazyZodSchema(() => z.extend(
-  z.omit(DeploymentEnvironmentTelemetrySetInputV1Schema, { serverId: true, capabilities: true }), {
+  z.omit(DeploymentMachineTelemetrySetInputV1Schema, { serverId: true, capabilities: true }), {
     kind: z.literal('telemetry'), actionId: z.literal(DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1),
     inputDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
   }));
@@ -138,7 +138,8 @@ export function isDeploymentTelemetryNativeAdmissionV1(value: DeploymentNativeAd
 export function projectDeploymentNativeAdmissionV1(actionId: string, input: unknown): DeploymentNativeAdmissionV1 | undefined {
   if (actionId === DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1) {
     const value = DeploymentEnvironmentTelemetrySetInputV1Schema.parse(input);
-    const { serverId: _serverId, capabilities: _capabilities, ...admitted } = value;
+    const { serverId: _serverId, capabilities: _capabilities, hostedEvents, ...admitted } = value;
+    if (hostedEvents !== undefined) return undefined;
     return DeploymentTelemetryNativeAdmissionV1Schema.parse({ ...admitted, kind: 'telemetry', actionId,
       inputDigest: computeCanonicalDomainSeparatedDigest('happier-deployment-telemetry-input-v1',
         [createCanonicalJsonSigningInput(value)]) });

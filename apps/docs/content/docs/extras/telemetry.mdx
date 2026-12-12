@@ -98,10 +98,14 @@ affect which traces are still available when you investigate.
 
 ## Read Hosted Product Analytics
 
-When Hosted Analytics is configured and included in the Environment owner's plan,
-enable **Product events** in the Environment's Telemetry setup. Open **Telemetry**
-to read event trends, breakdowns, retention, live activity, and saved funnels.
-You can read Hosted Analytics without assigning a collector Machine.
+In 0.3 development builds, open the Environment's **Telemetry settings**, turn on
+**Product events**, and save. Use the setup snippet to send events from your app.
+Hosted Analytics must be configured on the Home and included in the Environment's
+owning Account or Team plan. Leave **Requests** off for a collectorless setup.
+Turning on **Requests** requires a collector Machine.
+Open the Environment from **Insights** or **Telemetry** to view trends,
+breakdowns, retention, live activity, and saved funnels. Leave **Product**
+open during setup and it updates when the first event is stored.
 
 In 0.3 development builds, open **Product** and choose a range up to 30 days.
 Product filters are part of the Environment link. Select the live deployment

@@ -78,7 +78,10 @@ function refusalText(error: string | null): string | null {
   if (
     error === 'collector_required' ||
     error === 'telemetry_role_inactive' ||
-    error === 'machine_unavailable'
+    error === 'machine_unavailable' ||
+    error === 'hosted_analytics_not_included' ||
+    error === 'hosted_analytics_not_configured' ||
+    error === 'plan_config_unavailable'
   ) {
     return t(`deploymentTelemetry.sheet.refused.${error}`);
   }
@@ -88,7 +91,7 @@ function refusalText(error: string | null): string | null {
 /**
  * The Environment's one telemetry sheet (P7 J1): the collector and three independent capability choices,
  * saved through `deployments.environments.telemetry.set`. Requests and queries is the collector itself:
- * turning it off clears the collector. The host Action owns placement, role and deletion refusals.
+ * turning it off clears the collector. The Action owns placement, role, deletion and hosted eligibility.
  */
 export function DeploymentTelemetrySheet(
   props: DeploymentTelemetrySheetInput & CustomModalInjectedProps,
@@ -99,6 +102,8 @@ export function DeploymentTelemetrySheet(
     if (await openRegressionWorkflow()) props.onClose();
   };
   const environment = detail.environment;
+  const setUp = Boolean(environment.telemetryMachineId);
+  const [requests, setRequests] = React.useState(setUp);
   const allMachines =
     useMachineListForServer(lifetime.scope.serverId) ?? NO_MACHINES;
   const teamId = environment.owner.kind === 'team' ? environment.owner.teamId : null;
@@ -109,7 +114,7 @@ export function DeploymentTelemetrySheet(
   const teamSharedMachines = useTeamSharedMachines({
     scope: lifetime.scope,
     address: teamAddress,
-    enabled: teamAddress !== null,
+    enabled: requests && teamAddress !== null,
   });
   const teamGrantedMachineIds = React.useMemo(() => {
     if (teamId === null) return null;
@@ -133,7 +138,6 @@ export function DeploymentTelemetrySheet(
       ),
     [allMachines, teamGrantedMachineIds],
   );
-  const setUp = Boolean(environment.telemetryMachineId);
   const canManage = environment.capabilities.manageBindings;
   // The deployment owner's own read names the destinations this target still owns on a reopen; the Save response is not kept.
   const liveDestinations = useDeploymentProviderVariables({
@@ -144,7 +148,7 @@ export function DeploymentTelemetrySheet(
   const offerTeamCollector = selection.kind === 'collector_required' && selection.recovery === 'deploy_collector';
   const [collectorId, setCollectorId] = React.useState<string | null>(environment.telemetryMachineId ?? null);
   React.useEffect(() => {
-    if (setUp || !canManage || environment.owner.kind === 'team') return;
+    if (!requests || setUp || !canManage || environment.owner.kind === 'team') return;
     const cancellation = new AbortController();
     const retirement = lifetime.onRetire(() => cancellation.abort());
     void readProjectDeploymentDefaults(lifetime, environment.projectSourceId, cancellation.signal).then(({ preferences }) => {
@@ -157,11 +161,10 @@ export function DeploymentTelemetrySheet(
       // Without a readable Project default, the picker still lets the person choose explicitly.
     });
     return () => { cancellation.abort(); retirement.dispose(); };
-  }, [setUp, canManage, environment, detail.targetLinks, lifetime]);
+  }, [requests, setUp, canManage, environment, detail.targetLinks, lifetime]);
   const initial = resolveDeploymentTelemetryCapabilitiesV1(
     detail.content?.telemetry,
   );
-  const [requests, setRequests] = React.useState(true);
   const [exceptions, setExceptions] = React.useState(initial.exceptions);
   const [appLlmCost, setAppLlmCost] = React.useState(initial.appLlmCost);
   const [metrics, setMetrics] = React.useState(initial.metrics);
@@ -209,7 +212,9 @@ export function DeploymentTelemetrySheet(
       ? getMachineDisplayName(machine, allMachines)
       : t('projects.deployments.aMachine');
   };
-  const ready = !requests || (collectorId !== null && (!needsPublicDomain || publicCollectorDomain !== undefined));
+  const ready = requests
+    ? collectorId !== null && (!needsPublicDomain || publicCollectorDomain !== undefined)
+    : setUp || events || initial.events;
   const change =
     <T,>(set: (value: T) => void) =>
     (value: T) => {
@@ -270,9 +275,14 @@ export function DeploymentTelemetrySheet(
   };
   const save = () => {
     if (!ready) return;
+    if (!requests && !setUp) {
+      void submit(() => props.setTelemetry({ hostedEvents: events }));
+      return;
+    }
     void submit(() => props.setTelemetry({
       collector: requests && collectorId ? { machineId: collectorId } : null,
-      ...(requests ? { capabilities: { metrics, appLlmCost, exceptions, events } } : {}),
+      ...(requests ? { capabilities: { metrics, appLlmCost, exceptions, events } }
+        : events || initial.events ? { capabilities: { events } } : {}),
       ...(requests && publicCollectorDomain ? { publicCollectorDomain } : {}),
       ...(confirmingDelete ? { confirmDelete: true as const } : {}),
     }));
@@ -373,7 +383,7 @@ export function DeploymentTelemetrySheet(
             title={t('deploymentTelemetry.sheet.noAccess')}
           />
         )}
-        <ItemGroup
+        {requests ? <ItemGroup
           title={t('deploymentTelemetry.sheet.collector')}
           description={
             environment.owner.kind === 'team'
@@ -434,7 +444,7 @@ export function DeploymentTelemetrySheet(
               }}
             />
           ) : null}
-        </ItemGroup>
+        </ItemGroup> : null}
         {canManage && requests && needsPublicDomain && collectorId ? (
           <ItemGroup title={t('deploymentTelemetry.sheet.collectorPublicDomain')}>
             <CollectorPublicDomainPicker key={collectorId} lifetime={lifetime} machineId={collectorId}
@@ -500,17 +510,17 @@ export function DeploymentTelemetrySheet(
             testID="project-deployments.telemetry.events"
             title={t('deploymentTelemetry.product.sheet.events')}
             subtitle={t('deploymentTelemetry.product.sheet.eventsDescription')}
-            disabled={saving || !canManage || !requests}
+            disabled={saving || !canManage}
             rightElement={
               <Switch
                 testID="project-deployments.telemetry.events.switch"
-                value={requests && events}
+                value={events}
                 onValueChange={change(setEvents)}
-                disabled={saving || !canManage || !requests}
+                disabled={saving || !canManage}
               />
             }
           />
-          {requests && events ? (
+          {events ? (
             // Saved and on, the snippet is the next step: the app sends its first event with it (BRIEF §9).
             <View style={styles.snippet} testID="project-deployments.telemetry.events.snippet">
               <Text variant="meta" style={styles.snippetTitle}>{t('deploymentTelemetry.product.sheet.snippet')}</Text>

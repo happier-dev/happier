@@ -1,7 +1,7 @@
-import { admitHostedAnalyticsEventsInTx } from '@/app/plans/accountPlanEntitlement';
 import type { Tx } from '@/storage/inTx';
 import type { DeploymentAuthentication } from './deploymentAdmission';
 import { loadDeploymentEnvironmentForReadInTx } from './deploymentEnvironmentService';
+import { readHostedAnalyticsInclusionInTx } from './hostedAnalyticsAdmission';
 
 type AnalyticsReadRefusal = Readonly<{
     ok: false;
@@ -25,15 +25,11 @@ export async function admitHostedAnalyticsReadInTx(
     );
     if (!loaded.ok) return refuse(loaded.error === 'deployment_access_denied' ? 403 : 404, loaded.error);
     if (loaded.row.deletedAt !== null) return refuse(404, 'deployment_unavailable');
-    // Test the Account or Team pool for one event against an empty month.
-    const { owner } = loaded.admission;
-    const included = await admitHostedAnalyticsEventsInTx(
-        tx, owner.kind === 'account' ? owner.accountId : owner, 0, 1, env, new Date(),
-    );
-    if (included.ok) return loaded;
-    if (included.error === 'hosted_analytics_events_limit' && included.limit === 0) {
-        return refuse(403, 'hosted_analytics_not_included');
+    const inclusion = await readHostedAnalyticsInclusionInTx(tx, loaded.admission.owner, env);
+    if (inclusion.ok) return loaded;
+    if (inclusion.error === 'hosted_analytics_not_included') return refuse(403, inclusion.error);
+    if (inclusion.error === 'hosted_analytics_events_limit') {
+        return refuse(429, inclusion.error, { limit: inclusion.limit, current: inclusion.current });
     }
-    return refuse(included.error === 'hosted_analytics_events_limit' ? 429 : 503, included.error,
-        { limit: included.limit, current: included.current });
+    return refuse(503, inclusion.error);
 }

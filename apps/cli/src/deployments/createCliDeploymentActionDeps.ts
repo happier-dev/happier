@@ -24,7 +24,8 @@ import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/d
 import { hasDeploymentEnvironmentContentPatchV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentPatchV1';
 import type { ActionOperationDomainRefV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, type DeploymentTransportActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, type DeploymentTransportActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentHostedTelemetrySetStorageInputV1Schema, type DeploymentHostedTelemetrySetStorageInputV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import type { DeploymentBindingsSetInputV1, DeploymentBindingsPreparedInputV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import type { DeploymentBindingsSetStorageInputV1 } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
 import type { MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
@@ -138,6 +139,9 @@ export function createCliDeploymentActionDeps(params: Readonly<{
   prepareEnvironment?(request: DeploymentEnvironmentContentPreparation): Promise<DeploymentEnvironmentContentPreparationResult>;
   prepareBindings?(request: DeploymentBindingPreparationRequestV1):
     Promise<PreparedDeploymentBindingStorageV1 | ActionExecuteFailure>;
+  prepareHostedTelemetry?(environment: Extract<DeploymentEnvironmentGetResultV1, { ok: true }>['environment'], enabled: boolean,
+    context: ActionExecutorContext): Promise<Readonly<{ eventsPublicKey?: string;
+        sealedContent?: DeploymentHostedTelemetrySetStorageInputV1['sealedContent'] }> | ActionExecuteFailure>;
 }>): Pick<ActionExecutorDeps, 'deploymentAction' | 'resolveEnvironmentApprovalScope'> & Readonly<{
   readEnvironmentAccess: CliDeploymentEnvironmentAccessRead;
   observeEnvironmentAccessChanges: CliDeploymentEnvironmentAccessObserve;
@@ -267,6 +271,21 @@ export function createCliDeploymentActionDeps(params: Readonly<{
       if (actionId === 'deployments.deploy' && !isPreparedHostedDeploymentActionV1(actionId, input) && !DeploymentDeployInputV1Schema.safeParse(input).success) return failure('client_required');
       if (actionId === 'deployments.targets.link' && !DeploymentTargetLinkStorageInputV1Schema.safeParse(input).success) return failure('client_required');
       if (actionId === 'deployments.rollback' && !isPreparedHostedDeploymentActionV1(actionId, input) && !DeploymentRollbackInputV1Schema.safeParse(input).success) return failure('client_required');
+      let preparedHostedTelemetry: Readonly<{ eventsPublicKey?: string;
+        sealedContent?: DeploymentHostedTelemetrySetStorageInputV1['sealedContent'] }> | undefined;
+      if (actionId === DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1) {
+        const telemetry = DeploymentActionInputSchemasV1[actionId].parse(input);
+        if (telemetry.hostedEvents === undefined || !params.prepareHostedTelemetry) return failure('client_required');
+        const current = await request(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, {
+          serverId: telemetry.serverId, environmentId: telemetry.environmentId,
+        }, { ...context, onTransportIssued: undefined });
+        if ('errorCode' in current) return current;
+        const environment = DeploymentEnvironmentGetResultV1Schema.parse(current);
+        if (!environment.ok) return failure(environment.error);
+        const prepared = await params.prepareHostedTelemetry(environment.environment, telemetry.hostedEvents, context);
+        if ('errorCode' in prepared) return prepared;
+        preparedHostedTelemetry = prepared;
+      }
       const hostedCreate = actionId === 'deployments.environments.create' && 'controllerMachineId' in input
         && input.controllerMachineId === null;
       if (actionId === 'deployments.environments.create' && !hostedCreate) {
@@ -369,7 +388,9 @@ export function createCliDeploymentActionDeps(params: Readonly<{
         inputSchema: actionId === 'deployments.environments.create'
           ? DeploymentEnvironmentCreateAdmissionInputV1Schema : actionId === 'deployments.targets.link'
           ? DeploymentTargetLinkStorageInputV1Schema : isDeploymentPromoteActionIdV1(actionId)
-          ? DeploymentPromoteInputV1Schema : DeploymentActionInputSchemasV1[actionId], input: transportInput });
+          ? DeploymentPromoteInputV1Schema : preparedHostedTelemetry ? DeploymentHostedTelemetrySetStorageInputV1Schema
+          : DeploymentActionInputSchemasV1[actionId], input: preparedHostedTelemetry?.sealedContent
+            ? { ...transportInput, sealedContent: preparedHostedTelemetry.sealedContent } : transportInput });
       method = bound.method;
       const path = approvalMetadata ? `${bound.path}&projection=approvalScope` : bound.path;
       let body = bound.body;
@@ -484,6 +505,13 @@ export function createCliDeploymentActionDeps(params: Readonly<{
         return withProviderEffect(failure(parsed.data.error));
       if (actionId === 'deployments.environments.update' && 'ok' in parsed.data && parsed.data.ok && preparedUpdateArtifact)
         return { ...parsed.data, preparedArtifact: preparedUpdateArtifact };
+      if (preparedHostedTelemetry && 'ok' in parsed.data) {
+        if (!parsed.data.ok && 'error' in parsed.data) return failure(parsed.data.error);
+        if (preparedHostedTelemetry.eventsPublicKey && 'revision' in parsed.data && 'expectedRevision' in input
+            && typeof input.expectedRevision === 'number' && parsed.data.revision > input.expectedRevision) {
+          return { ...parsed.data, eventsPublicKey: preparedHostedTelemetry.eventsPublicKey };
+        }
+      }
       if (actionId !== 'deployments.bindings.set' || !('ok' in parsed.data) || !parsed.data.ok
         || !preparedBindingArtifact) return parsed.data;
       bindingsPersisted = true;

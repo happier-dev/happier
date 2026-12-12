@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { isDeepStrictEqual } from 'node:util';
 import { computeDeploymentEnvironmentUpdateInputDigestV1, createDeploymentEnvironmentContentArtifactIdV1,
@@ -9,7 +9,8 @@ import { DeploymentEnvironmentHeaderV1Schema, DeploymentEnvironmentPrincipalsV1S
 import type { DeploymentEnvironmentCreateAdmissionInputV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
 import { DEFAULT_DEPLOYMENT_RETAIN_PREVIOUS_DEPLOYMENTS_V1 } from '@happier-dev/protocol/projects/deploymentCreationDefaultsV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
-import { applyDeploymentTelemetryFunnelPatchV1, resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+import { applyDeploymentTelemetryFunnelPatchV1, resolveDeploymentTelemetryCapabilitiesV1, withDeploymentHostedEventsV1,
+    type DeploymentHostedTelemetrySetStorageInputV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -54,6 +55,7 @@ import { admitDeploymentEnvironmentPrincipalsInTx, createDeploymentEnvironmentPr
 import { admitPreviewEnvironmentRelationInTx } from './previewEnvironmentRelation';
 import { readDeploymentDomainInventoryInTx } from './deploymentDomainService';
 import { hasReceiptLinkGrantInTx, readReceiptLinkGranteesInTx } from '@/app/artifacts/artifactSourceReaders';
+import { admitHostedAnalyticsActivationInTx } from './hostedAnalyticsAdmission';
 
 export type DeploymentEnvironmentRow = NonNullable<Awaited<ReturnType<Tx['deploymentEnvironment']['findUnique']>>>;
 export type AdmittedDeploymentEnvironment = Extract<Awaited<ReturnType<typeof loadDeploymentEnvironmentInTx>>, { ok: true }>;
@@ -930,6 +932,47 @@ export async function setDeploymentEnvironmentBindingsInTx(tx: Tx, actorAccountI
     return setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx, actorAccountId, input, loaded, authentication, undefined, executionBinding);
 }
 
+/** Host the Events-only capability with the existing Environment and Artifact revision owners. */
+export async function setDeploymentHostedTelemetryInTx(tx: Tx, actorAccountId: string,
+    input: DeploymentHostedTelemetrySetStorageInputV1, authentication: DeploymentAuthentication = {},
+) {
+    await lockDeploymentEnvironmentInTx(tx, input.environmentId);
+    const loaded = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
+    if (!loaded.ok) return loaded;
+    const { row, admission } = loaded;
+    if (row.deletedAt || !admission.canManage) return deploymentFailure('deployment_access_denied');
+    if (row.revision !== input.expectedRevision || row.telemetryMachineId !== null) return deploymentFailure('deployment_conflict');
+    const saved = { ok: true as const, state: 'saved' as const, environmentId: row.id };
+    if (input.hostedEvents === row.telemetryEventsEnabled) return { ...saved, revision: row.revision };
+    if (input.hostedEvents) {
+        const activation = await admitHostedAnalyticsActivationInTx(tx, admission.owner, process.env);
+        if (!activation.ok) return activation;
+    }
+    const content = await readPlainDeploymentEnvironmentContentInTx(tx, actorAccountId, admission.owner, row);
+    if (!content.ok) return content;
+    const sealed = input.sealedContent;
+    if (content.content === null && (!sealed || input.hostedEvents !== (sealed.eventsPublicKeyHash !== undefined))) {
+        return deploymentFailure('deployment_content_unavailable');
+    }
+    if (content.content !== null && sealed) return deploymentFailure('deployment_conflict');
+    const eventsPublicKey = content.content && input.hostedEvents ? `pub_${randomBytes(32).toString('base64url')}` : undefined;
+    const eventsPublicKeyHash = eventsPublicKey ? createHash('sha256').update(eventsPublicKey).digest('hex')
+        : sealed?.eventsPublicKeyHash ?? null;
+    const body = content.content ? encodePlainArtifactStoredContent({
+        body: JSON.stringify(withDeploymentHostedEventsV1(content.content, eventsPublicKey)),
+    }) : sealed!.body;
+    const update = await updateDeploymentStoredContentInTx(tx, actorAccountId, admission, row, {
+        expectedBodyVersion: row.contentBodyVersion, body,
+    }, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, [], undefined, content.content ? true : undefined);
+    if (!update.ok) return update;
+    const changed = await tx.deploymentEnvironment.updateMany({ where: { id: row.id, revision: row.revision }, data: {
+        ...update.reference, revision: { increment: 1 }, telemetryEventsEnabled: input.hostedEvents, analyticsPublicKeyHash: eventsPublicKeyHash,
+    } });
+    if (changed.count !== 1) throw new Error('Locked deployment Environment changed during telemetry CAS');
+    await publishDeploymentChangesInTx(tx, admission, row.id, row.revision + 1);
+    return { ...saved, revision: row.revision + 1, ...(eventsPublicKey ? { eventsPublicKey } : {}) };
+}
+
 /**
  * A cross-Machine Data Move seals the source's backup credential for its destination data installation. The source's
  * content, captures and revision are unchanged; Home creates only that recipient's missing required seals, never their
@@ -998,6 +1041,10 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
         || previousTelemetryCapabilities.events && !telemetryAdmission))
         || telemetryCapabilities.events && (!previousTelemetryCapabilities.events || telemetryRotated) && !eventsKeyChanged) {
         return deploymentFailure('deployment_conflict');
+    }
+    if (telemetryMachineId === null && telemetryCapabilities.events && (!previousTelemetryCapabilities.events || telemetryChanged)) {
+        const activation = await admitHostedAnalyticsActivationInTx(tx, loaded.admission.owner, process.env);
+        if (!activation.ok) return activation;
     }
     if (input.telemetryMachineId) {
         const alreadyAdmitted = telemetryAdmission?.expectedRevision === input.expectedRevision

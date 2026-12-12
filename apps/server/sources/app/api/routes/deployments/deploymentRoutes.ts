@@ -23,17 +23,18 @@ import { DeploymentDeployStorageInputV1Schema, DeploymentRollbackStorageInputV1S
     DeploymentTargetLinkInputV1Schema, DeploymentTargetLinkStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentEnvironmentTemplateSetInputV1Schema, DeploymentEnvironmentBackupSetInputV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentBindingsSetStorageInputV1Schema, DeploymentEnvironmentUpdateStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
+import { DEPLOYMENT_HOSTED_TELEMETRY_SET_HTTP_PATH_V1, DeploymentHostedTelemetrySetStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { MachineDeploymentReferencesInputV1Schema, MachineDeploymentReferencesPageV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { createDeploymentEnvironmentInTx, updateDeploymentEnvironmentInTx,
-    setDeploymentEnvironmentBindingsInTx, setDeploymentEnvironmentTemplateInTx, setDeploymentEnvironmentBackupInTx,
+    setDeploymentEnvironmentBindingsInTx, setDeploymentEnvironmentTemplateInTx, setDeploymentEnvironmentBackupInTx, setDeploymentHostedTelemetryInTx,
     DeploymentEnvironmentCreationError, deploymentWriteIsolationLevel } from '@/app/deployments/deploymentEnvironmentService';
 import { linkDeploymentTargetInTx } from '@/app/deployments/deploymentTargetLinkService';
 import { unlinkDeploymentTargetInTx, deleteDeploymentEnvironmentInTx } from '@/app/deployments/deploymentDispositionService';
 import { setDeploymentEnvironmentControllerInTx } from '@/app/deployments/deploymentControllerService';
 import { listDeploymentTargetLinksInTx } from '@/app/deployments/deploymentTargetLinkReadService';
-import { DEPLOYMENT_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readBrokerHostedDeploymentTarget, readHostedDeploymentTarget } from '@/app/deployments/hostedDeploymentTargetCheck';
 import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetHostedCheckInputV1Schema,
@@ -67,16 +68,18 @@ const targetParams = z.extend(environmentParams, { targetLinkId: z.string().chec
 const invalid = { ok: false as const, error: 'deployment_invalid' as const };
 function responses<T extends z.ZodMiniType>(schema: T) {
     return { 200: schema, 304: z.undefined(), 400: schema, 403: z.union([schema, AccountRouteAuthenticationForbiddenResponseSchema]),
-        404: schema, 409: schema, 413: schema, 503: schema };
+        404: schema, 409: schema, 413: schema, 429: schema, 503: schema };
 }
 function status(result: { ok: boolean; error?: string }) {
-    return result.ok ? 200 : result.error === 'deployment_unavailable' ? 404
-        : result.error === 'deployment_access_denied' || result.error === 'broker_signer_unavailable' ? 403
+    return result.ok ? 200 : result.error === 'deployment_unavailable' || result.error === 'account_not_found' || result.error === 'team_not_found' ? 404
+        : result.error === 'deployment_access_denied' || result.error === 'broker_signer_unavailable' || result.error === 'hosted_analytics_not_included' ? 403
         : result.error === 'deployment_conflict' || result.error === 'telemetry_bearer_in_use'
             || result.error === 'deployment_in_progress' || result.error === 'deployment_preview_not_enrolled'
             || result.error === 'deployment_content_unavailable' || result.error === 'deployment_teardown_required'
             || result.error === 'managed_server_limit' ? 409
-        : result.error === 'machine_unavailable' || result.error === 'plan_config_unavailable' || result.error === 'broker_operation_unavailable' ? 503
+        : result.error === 'machine_unavailable' || result.error === 'plan_config_unavailable' || result.error === 'broker_operation_unavailable'
+            || result.error === 'hosted_analytics_not_configured' ? 503
+        : result.error === 'hosted_analytics_events_limit' ? 429
         : result.error === 'quota_exceeded' || result.error === 'hosted_ingress_events_limit' ? 413 : 400;
 }
 
@@ -301,6 +304,16 @@ export function registerDeploymentRoutes(app: Fastify): void {
     }, async (request, reply) => {
         if (request.validationError || request.params.environmentId !== request.body.environmentId) return reply.code(400).send(invalid);
         const result = await inTx(tx => setDeploymentEnvironmentControllerInTx(tx, request.userId, request.body,
+            readTeamOperationAuthenticationFromRequest(request)), { isolationLevel: deploymentWriteIsolationLevel() });
+        return reply.code(status(result)).send(result);
+    });
+    app.post(DEPLOYMENT_HOSTED_TELEMETRY_SET_HTTP_PATH_V1, {
+        preHandler: [app.authenticate, deploymentNewWorkFeatureGate], config: { allowApiToken: true }, attachValidation: true,
+        schema: { params: environmentParams, body: DeploymentHostedTelemetrySetStorageInputV1Schema,
+            response: responses(outputs[DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1]) },
+    }, async (request, reply) => {
+        if (request.validationError || request.params.environmentId !== request.body.environmentId) return reply.code(400).send(invalid);
+        const result = await inTx(tx => setDeploymentHostedTelemetryInTx(tx, request.userId, request.body,
             readTeamOperationAuthenticationFromRequest(request)), { isolationLevel: deploymentWriteIsolationLevel() });
         return reply.code(status(result)).send(result);
     });
