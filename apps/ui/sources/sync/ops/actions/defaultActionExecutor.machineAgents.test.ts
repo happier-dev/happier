@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createRpcCallError, MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { DaemonAgentInstallStartResponseSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -44,6 +45,7 @@ async function addHome(options: Parameters<typeof harness.addHome>[0]) {
 const { storage } = await import('@/sync/domains/state/storage');
 const { publishMachineActivity } = await import('@/sync/domains/machines/machineActivity');
 const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
 const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
 
 const facts = {
@@ -105,20 +107,24 @@ describe('UI machine Agent inventory Action transport', () => {
             method: RPC_METHODS.DAEMON_WORKSPACE_FILES_SEARCH, payload: { rootPath: '/project', query: 'needle', regex: false } }));
     });
 
-    it('refreshes workflow events through the shared conditional projection read', async () => {
+    it('reuses the current workflow Event catalog and refreshes the projection conditionally', async () => {
         const serverId = await addHome({ name: 'Workflow Events Home', serverUrl: 'https://workflow-events.test', accountId: 'alice' });
         rpc.machine.mockResolvedValue({ protocolVersion: 1, projectionDigest: 'workflow-events-digest',
             projection: { v: 2, generation: 1 }, automationEligibleEvents: [] });
         const executor = createDefaultActionExecutor();
         const context = { surface: 'ui' as const, serverId, signal: new AbortController().signal };
-        for (let read = 0; read < 2; read += 1) {
-            expect(await executor.execute('workflow.events.list', { machineId: 'machine', serverId }, context))
-                .toEqual({ ok: true, result: { machineId: 'machine', events: [] } });
-        }
-        const describes = rpc.machine.mock.calls.map(([request]) => request).filter(request =>
+        const target = { machineId: 'machine', serverId };
+        const list = () => executor.execute('workflow.events.list', target, context);
+        const result = { ok: true, result: { machineId: 'machine', events: [] } };
+        const describes = () => rpc.machine.mock.calls.map(([request]) => request).filter(request =>
             request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE);
-        expect(describes).toHaveLength(2);
-        expect(describes[1].payload).toMatchObject({ knownProjectionDigest: 'workflow-events-digest' });
+        expect(await list()).toEqual(result);
+        expect(await list()).toEqual(result);
+        expect(describes()).toHaveLength(1);
+        publishMachineContributionRegistryProjectionInvalidation(target, 'refresh');
+        expect(await list()).toEqual(result);
+        expect(describes()).toHaveLength(2);
+        expect(describes()[1].payload).toMatchObject({ knownProjectionDigest: 'workflow-events-digest' });
     });
 
     it('names why the workflow Event catalog cannot be read instead of one generic code', async () => {
@@ -128,6 +134,14 @@ describe('UI machine Agent inventory Action transport', () => {
         const context = { surface: 'ui' as const, serverId, signal: new AbortController().signal };
         expect(await executor.execute('workflow.events.list', { machineId: 'machine', serverId }, context))
             .toMatchObject({ ok: false, errorCode: 'workflow_event_catalog_unavailable', error: expect.stringContaining('invalid-response') });
+    });
+
+    it('preserves the Machine deadline when reading the workflow Event catalog', async () => {
+        const serverId = await addHome({ name: 'Workflow Events Deadline Home', serverUrl: 'https://workflow-events-deadline.test', accountId: 'alice' });
+        rpc.machine.mockRejectedValue(createRpcCallError({ error: 'Machine RPC call timed out', errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE }));
+        expect(await createDefaultActionExecutor().execute('workflow.events.list', { machineId: 'machine', serverId },
+            { surface: 'ui', serverId, signal: new AbortController().signal }))
+            .toMatchObject({ ok: false, errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE });
     });
 
     it.each([false, true])('lists Role content without reading unrelated Artifact bodies (unclassified=%s)', async unclassified => {

@@ -45,7 +45,7 @@ import { readSessionContinuationOnMachine, readSessionContinuationsOnMachine } f
 import { projectAutomationEligibleEventsCatalogV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { loadDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { readRpcFailureCode } from './rpcFailureCode';
-import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createThemeActionExecute } from './themeActionDeps';
 import { getThemeTryOnOwner, bindThemeRegistryLifecycle } from '@/theme/profiles/themeTryOnRuntime';
@@ -4609,12 +4609,15 @@ function deferActionPort<T>(create: () => T): () => T {
         serverId: args.serverId, signal: context.signal, accountLifetime: accountContext?.accountLifetime, reuseFreshReady: true,
         sections: ['automationEligibleEvents'],
       });
-      // One code, four causes: name the step the cache entry refused at so a receipt says what to repair.
       const unavailable = (cause: string) => ({ ok: false as const, errorCode: 'workflow_event_catalog_unavailable',
         error: `workflow_event_catalog_unavailable: ${cause}` });
       if (catalog === null) return unavailable('the Machine catalog read ended before it settled.');
       if (catalog.kind === 'unsupported') return unavailable('the Machine daemon does not serve a contribution projection.');
-      if (catalog.kind === 'error') return unavailable(`the Machine catalog read failed (${catalog.reason}).`);
+      if (catalog.kind === 'error') {
+        if (catalog.reason === 'timeout') return { ok: false, errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE,
+          error: 'The Machine catalog read timed out.' };
+        return unavailable(`the Machine catalog read failed (${catalog.reason}).`);
+      }
       if (catalog.inputs.automationEligibleEvents === undefined) {
         return unavailable('the Machine daemon does not report an automation Event catalog.');
       }
