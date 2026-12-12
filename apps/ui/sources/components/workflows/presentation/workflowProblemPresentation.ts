@@ -277,7 +277,8 @@ export function resolveWorkflowProblemPresentation(
     const authorizationPhase = authorization?.success && 'authorizationRefusal' in authorization.data
         ? authorization.data.authorizationRefusal : undefined;
     const technicalCode = problem.code ?? (authorizationPhase && authorization?.success
-        ? 'code' in authorization.data ? authorization.data.code : authorization.data.error : null);
+        ? 'code' in authorization.data ? authorization.data.code : authorization.data.error
+        : error instanceof WorkflowActionError ? error.rawCode : null);
     if (technicalCode === null) return problem;
     const failure = error instanceof WorkflowActionError ? error.failure : null;
     const details = failure && 'details' in failure ? failure.details : null;

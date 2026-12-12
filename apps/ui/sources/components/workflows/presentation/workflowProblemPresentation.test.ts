@@ -329,6 +329,19 @@ describe('workflowProblemPresentation', () => {
         expect(resolveWorkflowProblemPresentation(actionError('currentness_conflict')).message).toBe('workflows.problem.conflict');
     });
 
+    it('keeps the owner refusal code in Technical details for non-workflow machine refusal codes', () => {
+        const presentation = resolveWorkflowProblemPresentation(new WorkflowActionError({
+            rawCode: 'machine_unavailable',
+            message: 'machine_unavailable',
+            actionFailure: { ok: false, errorCode: 'machine_unavailable', error: 'machine_unavailable' },
+        }));
+        expect(presentation.code).toBeNull();
+        expect(presentation.repair).toBe('none');
+        expect(presentation.technicalDetails).toEqual(expect.arrayContaining([
+            expect.objectContaining({ key: 'code', value: 'machine_unavailable' }),
+        ]));
+    });
+
     it('keeps an unrecognized transport failure generic instead of inventing a workflow code', () => {
         const unknown = resolveWorkflowProblemPresentation(actionError('gateway_timeout'));
 

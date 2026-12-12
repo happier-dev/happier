@@ -48,6 +48,7 @@ import { AutomationDefinitionDetailsResponseSchema } from '@happier-dev/protocol
 import { createNightlyBackupsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/backupExamples';
 import { MachineServicesListInputV1Schema, MachineServicesListResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -666,6 +667,23 @@ async function renderDatabase(
     });
   }
   if (input.moveDestination || input.connectWorkflow) {
+    // Workflow starts verify target Machine ownership/access readiness at Home before minting.
+    homes.answer(serverId, `GET /v1/machines/${encodeURIComponent(machineId)}/access`, {
+      body: MachineAccessGrantsListResponseV1Schema.parse({
+        machineId,
+        custodian: { accountId: account.accountId, displayName: 'Test Account' },
+        access: {
+          custodian: { accountId: account.accountId, displayName: 'Test Account' },
+          role: 'manage',
+          resourceMode: 'plain',
+          accessState: 'ready',
+        },
+        canManage: true,
+        grants: [],
+        ownDirectGrant: false,
+        ownAccessSources: [],
+      }),
+    });
     await answerExternalActionAccountForHome(homes, serverId, {
       machineId, installationId: 'installation-a', actionId: 'workflow.run.start', tokenEpoch: 0,
       failure: result => {
@@ -1536,6 +1554,12 @@ describe('Environment → Database → Move', () => {
       await view.settle('project-deployments.move.save');
       await view.screen.pressByTestIdAsync('project-deployments.move.save');
       expect(await view.settle('project-deployments.move.review.refused')).not.toBeNull();
+      expect(view.effects.filter(effect => effect.actionId === 'workflow.run.start')).toHaveLength(1);
+      const { WorkflowStartRefusal } = await import('@/components/workflows/run/WorkflowStartRefusal');
+      const refusal = view.screen.findByType(WorkflowStartRefusal)?.props.refusal;
+      expect(refusal?.technicalDetails).toEqual(expect.arrayContaining([
+        expect.objectContaining({ key: 'code', value: 'machine_unavailable' }),
+      ]));
       const { Modal } = await import('@/modal');
       expect(vi.mocked(Modal.alert)).not.toHaveBeenCalled();
       expect(routerMock.spies.push).not.toHaveBeenCalled();
@@ -2437,6 +2461,12 @@ describe('Environment → Data → Database page (P9)', () => {
       await view.settle('project-deployments.connect.reviewCard');
       await view.screen.pressByTestIdAsync('project-deployments.connect.confirm');
       await waitForHomeGovernance(() => expect(view.screen.findByTestId('project-deployments.connect.refused')).not.toBeNull());
+      expect(view.effects.filter(effect => effect.actionId === 'workflow.run.start')).toHaveLength(1);
+      const { WorkflowStartRefusal } = await import('@/components/workflows/run/WorkflowStartRefusal');
+      const refusal = view.screen.findByType(WorkflowStartRefusal)?.props.refusal;
+      expect(refusal?.technicalDetails).toEqual(expect.arrayContaining([
+        expect.objectContaining({ key: 'code', value: 'machine_unavailable' }),
+      ]));
       expect(view.navigate).not.toHaveBeenCalled();
     } finally { await view.dispose(); }
   });
