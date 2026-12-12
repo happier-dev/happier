@@ -24,7 +24,7 @@ import type { SessionMessageAcceptedDeliveryFactsV1 } from '../sessions/messages
 import { SessionAwarenessOriginV1Schema, type SessionAwarenessOriginV1 } from '../sessions/awareness/projectionV1.js';
 import { SessionTurnLifecycleStatusV1Schema } from '../sessions/turns/sessionTurnLifecycleStatusV1.js';
 import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1.js';
-import { createSessionUsageCollaborationProjector, projectUsageCollaborationToolPayload, readUsageCollaborationMetadata,
+import { createSessionUsageCollaborationProjector, projectUsageCollaborationToolPayload, readUsageCollaborationMetadata, UsageCollaborationRelationSchema,
     type UsageCollaborationToolEvidence } from './usageCollaboration.js';
 export { USAGE_COLLABORATION_TOOL_LEAF_KEYS, projectUsageCollaborationToolPayload } from './usageCollaboration.js';
 import type { UsageSessionTimingV1, UsageTimingBoundsV1 } from './usageTimingV1.js';
@@ -45,7 +45,7 @@ export const UsageSessionMessageEvidenceSchema = lazyZodSchema(() => z.strictObj
         method: z.enum(['tool_classification', 'native_event']) }))),
     collaboration: z.optional(z.array(z.strictObject({ evidenceId: EvidenceId, workId: NullableEvidenceId, sourceSessionId: NullableEvidenceId,
         targetId: EvidenceId, nativeTargetId: z.optional(EvidenceId), sourceAgentId: NullableEvidenceId, targetAgentId: NullableEvidenceId,
-        observedAtMs: z.nullable(EvidenceTime), relation: z.enum(['spawn', 'run', 'native', 'review', 'plan', 'report', 'replay', 'handoff']) }))),
+        observedAtMs: z.nullable(EvidenceTime), relation: UsageCollaborationRelationSchema }))),
     coach: z.optional(z.strictObject({ composition: z.optional(z.array(UsagePromptCompositionSchema)),
         compositionCoverage: z.optional(z.enum(['complete', 'partial', 'unknown'])),
         detail: z.optional(z.strictObject({ coverage: z.enum(['complete', 'partial', 'unknown']),
