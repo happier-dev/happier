@@ -241,12 +241,20 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 : { ok: false, error: 'plugin_collection_conflict' } as const;
         });
 
-    function encodeRow(siteId: string, input: GrowthRow) {
+    function prepareRow(siteId: string, input: GrowthRow) {
         const row = rowSchema.parse(input);
         const key = `${historyPrefix(siteId)}${row.kind}/${encodeId(row.id)}`;
         assertUserKvKeyStorageAdmission(key, provider());
+        return { key, row };
+    }
+
+    function encryptRow({ key, row }: ReturnType<typeof prepareRow>) {
         const value = encryptString(keyPath(accountId, key), JSON.stringify({ v: 1, row }));
         return { accountId, key, version: 1, value };
+    }
+
+    function encodeRow(siteId: string, input: GrowthRow) {
+        return encryptRow(prepareRow(siteId, input));
     }
 
     type EncodedGrowthRow = ReturnType<typeof encodeRow>;
@@ -551,19 +559,22 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         writeGscSnapshot: (siteId, revision, property, rows) => inTx(async tx => {
             const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
             if (!current || current.revision !== revision || current.placement.kind !== 'cloud') return conflict;
-            const days = rows.filter(row => row.kind !== 'gscDimension');
-            const dimensions = rows.filter(row => row.kind === 'gscDimension');
-            const encodedDays = days.map(row => encodeRow(siteId, row));
-            const encodedDimensions = dimensions.map(row => encodeRow(siteId, row));
+            const prepared = rows.map(row => prepareRow(siteId, row));
+            const dayKeys = prepared.flatMap(({ key, row }) => row.kind === 'gscDimension' ? [] : [key]);
+            const existing = new Map<string, Uint8Array>();
+            await runBatches(portableQueryChunks({ values: dayKeys, bindingsPerValue: 1, fixedBindings: 1 }), async keys => {
+                const found = await tx.userKVStore.findMany({ where: { accountId, key: { in: [...keys] } },
+                    select: { key: true, value: true } });
+                for (const row of found) existing.set(row.key, row.value);
+            });
             const propertyPrefix = JSON.stringify([property]).slice(0, -1) + ',';
             const dimensionPrefix = `${historyPrefix(siteId)}gscDimension/${encodeId(propertyPrefix)}`;
-            const existingDays = new Map<string, Uint8Array>();
-                await runBatches(portableQueryChunks({ values: encodedDays, bindingsPerValue: 1, fixedBindings: 1 }), async batch => {
-                    const found = await tx.userKVStore.findMany({ where: { accountId,
-                        key: { in: batch.map(row => row.key) } },
-                    select: { key: true, value: true } });
-                for (const row of found) existingDays.set(row.key, new Uint8Array(row.value));
-                });
+            const previousDimensions = await tx.userKVStore.findMany({ where: { accountId,
+                key: { startsWith: dimensionPrefix } }, select: { key: true, value: true } });
+            const removedDimensions = new Set(previousDimensions.map(({ key, value }) => {
+                existing.set(key, value);
+                return key;
+            }));
             const withoutSyncTime = (row: GrowthRow) => {
                 if (row.kind !== 'gscDay' && row.kind !== 'gscDimension'
                     && !(row.kind === 'site' && row.id.startsWith('gsc-sync-state:'))) return row;
@@ -572,45 +583,18 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 const { syncedAt: _syncedAt, ...stableValue } = value;
                 return { ...row, value: stableValue };
             };
-            const sameStoredRow = (key: string, value: Uint8Array, row: GrowthRow) =>
-                isDeepStrictEqual(withoutSyncTime(storedRowSchema.parse(JSON.parse(decryptString(keyPath(accountId, key), value))).row),
-                    withoutSyncTime(row));
-            const changedDays = encodedDays.filter((row, index) => {
-                const existing = existingDays.get(row.key);
-                return !existing || !sameStoredRow(row.key, existing, days[index]!);
+            const changed = prepared.filter(({ key, row }) => {
+                removedDimensions.delete(key);
+                const stored = existing.get(key);
+                if (!stored) return true;
+                const prior = storedRowSchema.parse(JSON.parse(decryptString(keyPath(accountId, key), stored))).row;
+                return !isDeepStrictEqual(withoutSyncTime(prior), withoutSyncTime(row));
             });
-            const existingDimensions = await tx.userKVStore.findMany({ where: { accountId,
-                key: { startsWith: dimensionPrefix } }, select: { key: true, value: true } });
-            const dimensionsByKey = new Map(existingDimensions.map(row => [row.key, new Uint8Array(row.value)]));
-            const dimensionsChanged = existingDimensions.length !== encodedDimensions.length
-                || encodedDimensions.some((row, index) => {
-                    const existing = dimensionsByKey.get(row.key);
-                    return !existing || !sameStoredRow(row.key, existing, dimensions[index]!);
-                });
-            if (!changedDays.length && !dimensionsChanged) return { ok: true };
-            const updatedDays = changedDays.filter(row => existingDays.has(row.key));
-            const newDays = changedDays.filter(row => !existingDays.has(row.key));
-            if (updatedDays.length) {
-                const { sql, identifier } = storageSql();
-                const key = identifier('key');
-                const value = identifier('value');
-                const version = identifier('version');
-                const updatedAt = identifier('updatedAt');
-                const now = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite' ? Date.now() : new Date();
-                await runBatches(portableQueryChunks({ values: updatedDays, bindingsPerValue: 3, fixedBindings: 2 }), batch => {
-                    const values = batch.map(row => sql.sql`WHEN ${row.key} THEN ${row.value}`);
-                    return tx.$executeRaw(sql.sql`UPDATE ${identifier('UserKVStore')}
-                        SET ${value} = CASE ${key} ${sql.join(values, ' ')} END,
-                            ${version} = ${version} + 1, ${updatedAt} = ${now}
-                        WHERE ${identifier('accountId')} = ${accountId}
-                            AND ${key} IN (${sql.join(batch.map(row => row.key))})`);
-                });
-            }
-            await insertRows(tx, newDays);
-            if (dimensionsChanged) {
-                await tx.userKVStore.deleteMany({ where: { accountId, key: { startsWith: dimensionPrefix } } });
-                await insertRows(tx, encodedDimensions);
-            }
+            if (!changed.length && !removedDimensions.size) return { ok: true };
+
+            await runBatches(portableQueryChunks({ values: [...removedDimensions], bindingsPerValue: 1, fixedBindings: 1 }),
+                keys => tx.userKVStore.deleteMany({ where: { accountId, key: { in: [...keys] } } }));
+            await upsertRows(tx, changed.map(encryptRow));
             const hint = { pluginDomain: 'dataKv' as const, pluginId: SEO_PLUGIN_ID, full: true as const };
             await markAccountChanged(tx, { accountId, kind: 'pluginDomain',
                 entityId: buildPluginDomainAccountChangeEntityId(hint), hint });
