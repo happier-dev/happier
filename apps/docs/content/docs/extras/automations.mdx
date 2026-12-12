@@ -673,8 +673,9 @@ In 0.3 development builds, open a retained plugin Event in **Workflows →**
 **Events** and choose **Automate this event**. If the event used checkpointed
 pull or a live socket and its source configuration is still available, the
 editor opens an unsaved draft with that source and its observing Machine.
-Review **Runs on**, the trigger and the steps before saving. To enable the
-disabled trigger, confirm **Turn on** in the editor and save the change.
+A Folder Watch draft also selects the watched directory so its file path resolves in
+the Workflow workspace. Review **Runs on**, the trigger and the steps before saving.
+To enable the disabled trigger, confirm **Turn on** in the editor and save the change.
 
 Open the selected Event's payload disclosure to read its retained data. In
 an encrypted Account, use a device that has this Account's encryption key.
@@ -690,8 +691,9 @@ event matches without replaying the event, saving the draft, or starting a Run.
 
 In 0.3 development builds, open a trigger’s **History** to see its recent
 observations and their outcomes, including filter rejections and failed Runs.
-An event that fails your filter appears as **Filter rejected**. It creates no Run
-and sends no Run wake to the execution Machine.
+An event that fails your filter appears as **Filter rejected**. Expand **Match**
+to see the rejecting rule when History recorded it. A rejected observation creates
+no Run and sends no Run wake to the execution Machine.
 A Run appears as completed only after it finishes. If a Run settles quietly
 because its observation was unchanged or its request was already answered,
 History shows the same reason as Run detail. Home keeps protected event content
