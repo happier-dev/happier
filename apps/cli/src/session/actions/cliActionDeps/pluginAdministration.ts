@@ -133,7 +133,9 @@ pluginsDevLoopAction: async ({ actionId, input, context }) => {
       }
       const approvedInstallReview = actionId === 'plugins.install'
         ? context.approvedActionReplay?.pluginInstallReview : undefined;
-      if (actionId === 'plugins.install' && context.presentUserApproval?.artifactId && !approvedInstallReview) {
+      // An admitted dry run has no prepared change to settle.
+      if (actionId === 'plugins.install' && context.presentUserApproval?.artifactId && !approvedInstallReview
+        && readRecord(input).dryRun !== true) {
         return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
       }
       const marketplaceInstall = actionId === 'plugins.install' && !approvedInstallReview
