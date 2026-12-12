@@ -22,6 +22,7 @@ import {
 } from '@/app/artifacts/artifactActionTriggerDefinitionsAccountEncryptionMigration';
 import { migrateLegacyAutomationSessionSelectionsTx } from '@/app/automations/automationSessionLifecycleMigration';
 import type { AutomationListItem } from '@/app/automations/automationTypes';
+import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import {
     migrateAccountPrivateLabelsForModeInTx,
     projectAccountPrivateLabelForRecipientV1,
@@ -243,12 +244,18 @@ describe('W32-C High-ROI Server SQL Batching & Parse Cost Contracts', () => {
         });
 
         const { result: migrated, requests } = await capturePrismaRequests(() =>
-            inTx((tx) => migrateLegacyAutomationSessionSelectionsTx(tx, {
-                automation: automationItem,
-                migrations,
-                serverId,
-                mode: 'plain',
-            })),
+            inTx(async (tx) => {
+                const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, owner.id, 'exclusive');
+                if (accountFence.status !== 'ready') {
+                    throw new Error(`Expected the fixture Account to be ready, got ${accountFence.status}`);
+                }
+                return migrateLegacyAutomationSessionSelectionsTx(tx, {
+                    automation: automationItem,
+                    migrations,
+                    serverId,
+                    accountFence,
+                });
+            }),
         );
 
         expect(migrated.triggers).toHaveLength(TRIGGER_COUNT);

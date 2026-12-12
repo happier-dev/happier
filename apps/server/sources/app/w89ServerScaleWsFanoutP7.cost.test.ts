@@ -162,7 +162,6 @@ describe("W89-SERVER-SCALE-WS-FANOUT-P7 Unit Cost Contracts (W1, W2, W3, W5, W9)
 
         let nowMs = 1_000;
         const io = { to: vi.fn(() => ({ emit: vi.fn() })) };
-        const emittedErrors: unknown[] = [];
         const socket = createFakeSocket({ id: "sock-source-w2" });
         const { TEST_MACHINE_INSTALLATION_ID } = await import("@/app/api/testkit/machineAdmissionPersistenceBoundary");
         socket.data = {
@@ -170,11 +169,6 @@ describe("W89-SERVER-SCALE-WS-FANOUT-P7 Unit Cost Contracts (W1, W2, W3, W5, W9)
             machineId: "machine-source",
             verifiedMachineInstallationId: TEST_MACHINE_INSTALLATION_ID,
         };
-        const origEmit = socket.emit.bind(socket);
-        socket.emit = ((event: string, payload: unknown) => {
-            if (event === "rpc-error") emittedErrors.push(payload);
-            return origEmit(event, payload);
-        }) as typeof socket.emit;
         machineLiveStreamRelayHandler("user-1", socket as unknown as Socket, {
             io: io as unknown as Server,
             nowMs: () => nowMs,
@@ -231,7 +225,7 @@ describe("W89-SERVER-SCALE-WS-FANOUT-P7 Unit Cost Contracts (W1, W2, W3, W5, W9)
                 const streamId = `w89-s-${i}`;
                 await onRelay(buildStart(streamId, 50_000 + i * 10));
             }
-            expect(emittedErrors).toEqual([]);
+            expect(socket.emit.mock.calls.filter(([event]) => event === "rpc-error")).toEqual([]);
 
             // Now measure Map.prototype.values and Symbol.iterator visits while starting 10 more streams.
             const origValues = Map.prototype.values;
