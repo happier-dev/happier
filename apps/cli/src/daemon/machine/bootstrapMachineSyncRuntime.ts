@@ -1547,14 +1547,14 @@ export async function bootstrapMachineSyncRuntime(
               },
             }
           : {}),
-        resumeInactiveSessionWhenUsageLimitReady: async ({ sessionId, rawSession, metadata, readiness }) =>
+        resumeInactiveSessionWhenUsageLimitReady: async ({ sessionId, rawSession, metadata, readiness, account }) =>
           storedCredentials ? await activateInactiveUsageLimitResume({
-            credentials: storedCredentials,
+            credentials: account?.credentials ?? storedCredentials,
             sessionId,
             rawSession,
             metadata,
             readiness,
-            customResumePrompt: getActiveAccountSettingsSnapshot()?.settings.usageLimitRecoverySettingsV1?.customResumePrompt ?? null,
+            customResumePrompt: (account?.settings ?? getActiveAccountSettingsSnapshot()?.settings)?.usageLimitRecoverySettingsV1?.customResumePrompt ?? null,
           }) : false,
         scheduleInactiveSessionUsageLimitRecoveryCheck: async ({ sessionId, recovery, runCheckNow }) => {
           await inactiveUsageLimitRecoveryCheckOwner.schedule({
@@ -2314,6 +2314,8 @@ export async function bootstrapMachineSyncRuntime(
               .catch(error => logger.warn('[DAEMON RUN] Requester reply recovery remains in original custody', error));
             await inactiveUsageLimitRecoveryScheduler.reconcilePendingResetStarts(binding.sessionId)
               .catch(error => logger.warn('[DAEMON RUN] Requester Pending reset demand remains held', error));
+            await machineRpcLifecycleRegistration.restoreSessionAccountUsageLimitRecovery(binding.sessionId)
+              .catch(error => logger.warn('[DAEMON RUN] Requester usage-limit wait remains pending', serializeAxiosErrorForLog(error)));
             await activateRequesterSession(binding, undefined, retryAfterEndpointPublication, pendingBootstraps.get(binding.sessionId)).catch(error => logger.warn('[DAEMON RUN] Requester pending recovery item failed; custody retained', {
               sessionId: binding.sessionId, error: serializeAxiosErrorForLog(error),
             }));

@@ -2739,6 +2739,7 @@ export class ApiMachineClient {
             },
             deps: {
                 ...deps,
+                withSessionAccountContext: this.lifecycleDependencies.withSessionAccountContext,
                 observeCapabilitiesCliSnapshot: async (observation) => {
                     await this.updateMachineMetadata(metadata => {
                         const current = metadata ?? this.machine.metadata;

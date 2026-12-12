@@ -413,6 +413,7 @@ export type MachineRpcHandlerDeps = Readonly<{
   retryTemporaryThrottleNow?: RetryTemporaryThrottleNow;
   currentMachineId?: string;
   withSessionConfigOptionEnvironment?: WithSessionConfigOptionEnvironment;
+  withSessionAccountContext?: import('@/daemon/sessionEncryption/requesterSessionAccountContextCustody').RequesterSessionAccountContextCustody['withSessionAccountContext'];
   readSessionConnectedServiceAuthOptions?: ReadSessionConnectedServiceAuthOptions;
   /** Authenticated Home at this Machine RPC receiver, never a request-body selector. */
   currentServerId?: string;
@@ -473,6 +474,7 @@ export type MachineRpcHandlerDeps = Readonly<{
 export type MachineRpcLifecycleRegistration = Readonly<{
   isSessionActive?: MachineRpcHandlers['isSessionActive'];
   probeInactiveUsageLimitRecovery: ReturnType<typeof registerMachineSessionGoalRpcHandlers>['probeInactiveUsageLimitRecovery'];
+  restoreSessionAccountUsageLimitRecovery: ReturnType<typeof registerMachineSessionGoalRpcHandlers>['restoreSessionAccountUsageLimitRecovery'];
   /** Closed custodian work consumes the same capability service without requester ingress. */
   hostCapabilities: ReturnType<typeof registerCapabilitiesHandlers>;
   captureExecutionRunWorkflowRequester?: ExecutionRunHostBridge['captureWorkflowRequester'];
@@ -584,7 +586,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
       },
     });
   }
-  const { probeInactiveUsageLimitRecovery } = registerMachineSessionGoalRpcHandlers({
+  const { probeInactiveUsageLimitRecovery, restoreSessionAccountUsageLimitRecovery } = registerMachineSessionGoalRpcHandlers({
     rpcHandlerManager,
     deps: {
       resumeInactiveSessionWhenUsageLimitReady: params.deps?.resumeInactiveSessionWhenUsageLimitReady,
@@ -600,6 +602,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
       } } : {}),
       stageUsageLimitRecoveryMutation: params.deps?.stageUsageLimitRecoveryMutation,
       stageWorkStateMutation: params.deps?.stageWorkStateMutation,
+      withSessionAccountContext: params.deps?.withSessionAccountContext,
     },
   });
   registerMachineConnectedServiceQuotaRpcHandlers({ rpcHandlerManager });
@@ -1244,6 +1247,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
   return {
     hostCapabilities,
     probeInactiveUsageLimitRecovery,
+    restoreSessionAccountUsageLimitRecovery,
     retireFiniteExecution,
     captureExecutionRunResumeMaterialization: (runId, occurrenceId) =>
       detachedExecutionRunManager?.captureResumeMaterialization(runId, occurrenceId) ?? null,

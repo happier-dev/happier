@@ -15,6 +15,7 @@ import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncrypti
 import type { RoleWorkspaceWritesPolicyPreparer } from '../roleActions';
 import type { RoleSourceReader } from '@/session/roles/roleSources';
 import type { StoredCredentials } from '@/persistence';
+import type { AccountSettings } from '@happier-dev/protocol';
 import type { ConnectedServiceAccountEncryptionMode } from '@/api/client/connectedServiceCredentialApi';
 import type { ConnectedAccountAuthenticationActionPorts } from '@/plugins/runtime/connectedAccounts/authenticationHost';
 import type { CreateSpawnedSessionParams, DirectSpawnedSessionTransport } from '@/session/services/createSpawnedSession';
@@ -40,6 +41,8 @@ export type ResumeInactiveSessionWhenUsageLimitReady = (input: Readonly<{
   rawSession: RawSessionRecord;
   metadata: Record<string, unknown>;
   readiness?: 'provider_ready';
+  /** The Session's own Account when it is not the installed one. */
+  account?: Readonly<{ credentials: StoredCredentials; settings: AccountSettings }>;
 }>) => Promise<boolean | UsageLimitContinuationResult>;
 
 export type ScheduleInactiveSessionUsageLimitRecoveryCheck = (input: Readonly<{

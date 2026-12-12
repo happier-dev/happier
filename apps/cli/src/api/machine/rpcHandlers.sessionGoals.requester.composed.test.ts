@@ -5,6 +5,7 @@ import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import type { SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -17,6 +18,9 @@ const machineId = 'machine-1';
 const ownerSessionId = 'c111111111111111111111111';
 const requesterSessionId = 'c222222222222222222222222';
 const viewedSessionId = 'c333333333333333333333333';
+const unprojectedSessionId = 'c333333333333333333333338';
+const waitingSessionId = 'c555555555555555555555555';
+const editedSessionId = 'c444444444444444444444444';
 const owner = { token: 'owner-token', encryption: null } as const;
 const requester = { token: 'requester-token', encryption: null } as const;
 const issue = {
@@ -52,24 +56,39 @@ describe('Machine Session controls requested by someone other than the installed
   const resume = vi.fn(async () => true);
   const schedule = vi.fn(async () => undefined);
   const cancel = vi.fn(async () => undefined);
+  const stageAsRequester = vi.fn(async () => undefined);
+  let registration: ReturnType<typeof registerMachineSessionGoalRpcHandlers>;
+  /** What the daemon retained when the requester's Session started here; null when it retained nothing. */
+  let sessionAccount: RequesterSessionRuntimeContext | null;
   let homeReads: string[];
   const expectNoEffect = () => {
-    for (const effect of [stage, resume, schedule, cancel]) expect(effect).not.toHaveBeenCalled();
+    for (const effect of [stage, stageAsRequester, resume, schedule, cancel]) expect(effect).not.toHaveBeenCalled();
   };
 
   beforeEach(() => {
     vi.clearAllMocks();
     homeReads = [];
-    const row = (id: string, level: 'owner' | 'view') => createSessionRecordFixture({
+    sessionAccount = {
+      bootstrap: { credentials: requester, serverHttpBaseUrl: 'https://home.example.test', allowNativeAccountCredentials: false,
+        isCurrent: async () => true },
+      daemonSessionMutationCustody: { stage: stageAsRequester, stageWorkState: vi.fn() },
+      readAccountSettingsSnapshot: () => ({ settings: {} }),
+    } as unknown as RequesterSessionRuntimeContext;
+    const armed = (id: string) => ({ ...row(id, 'owner'), metadata: JSON.stringify({ ...createTestMetadata({ machineId, flavor: 'codex' }),
+      sessionUsageLimitRecoveryV1: { v: 1, status: 'waiting', issueFingerprint, armedAtMs: 100, resetAtMs: null, nextCheckAtMs: null,
+        attemptCount: 0, maxAttempts: 5, lastProbeError: null, selectedAuth: { kind: 'native' }, resumePromptMode: 'off' } }) });
+    const row = (id: string, level: 'owner' | 'edit' | 'view') => createSessionRecordFixture({
       id, encryptionMode: 'plain', machineId, latestTurnId: 'turn', latestTurnStatus: 'failed', lastRuntimeIssue: issue,
       metadata: JSON.stringify(createTestMetadata({ machineId, flavor: 'codex' })),
       effectiveAccess: { v: 1, level, sources: level === 'owner' ? [{ kind: 'owner' }] : [],
         capabilities: projectSessionAccessCapabilitiesV1(level === 'owner' ? { owner: true, grants: [] }
-          : { owner: false, grants: [{ accessLevel: 'view', canApprovePermissions: false }] }) },
+          : { owner: false, grants: [{ accessLevel: level, canApprovePermissions: false }] }) },
     });
     const visible: Record<string, Record<string, ReturnType<typeof row>>> = {
-      [owner.token]: { [ownerSessionId]: row(ownerSessionId, 'owner') },
-      [requester.token]: { [requesterSessionId]: row(requesterSessionId, 'owner'), [viewedSessionId]: row(viewedSessionId, 'view') },
+      [owner.token]: { [ownerSessionId]: row(ownerSessionId, 'owner'), [editedSessionId]: row(editedSessionId, 'owner') },
+      [requester.token]: { [requesterSessionId]: row(requesterSessionId, 'owner'), [viewedSessionId]: row(viewedSessionId, 'view'),
+        [unprojectedSessionId]: { ...row(unprojectedSessionId, 'edit'), effectiveAccess: undefined },
+        [editedSessionId]: row(editedSessionId, 'edit'), [waitingSessionId]: armed(waitingSessionId) },
     };
     // Home HTTP is the boundary: each Account sees only the Sessions it may open.
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
@@ -89,7 +108,7 @@ describe('Machine Session controls requested by someone other than the installed
       return { status: 200, data: { sessions: [] } };
     });
     installAxiosRequestMethodAdapter();
-    registerMachineSessionGoalRpcHandlers({
+    registration = registerMachineSessionGoalRpcHandlers({
       rpcHandlerManager: { registerHandler: <TRequest, TResponse>(method: string, handler: RpcHandler<TRequest, TResponse>) => {
         handlers.set(method, async (raw, context) => await handler(raw as TRequest, context as RpcHandlerContext));
       } } satisfies RpcHandlerRegistrar,
@@ -97,6 +116,8 @@ describe('Machine Session controls requested by someone other than the installed
         currentMachineId: machineId, readStoredCredentials: readInstalled, isUsageLimitRecoveryEnabled: () => true,
         stageUsageLimitRecoveryMutation: stage, resumeInactiveSessionWhenUsageLimitReady: resume,
         scheduleInactiveSessionUsageLimitRecoveryCheck: schedule, cancelInactiveSessionUsageLimitRecoveryCheck: cancel,
+        withSessionAccountContext: async (sessionId, operation) => await operation(
+          sessionId === requesterSessionId || sessionId === waitingSessionId ? sessionAccount : null),
         readInactiveSessionUsageLimitRecovery: (): SessionUsageLimitRecoveryV1 | null => null,
       },
     });
@@ -124,13 +145,52 @@ describe('Machine Session controls requested by someone other than the installed
     expectNoEffect();
   });
 
-  it('arms recovery on a Session the requester controls, opened as the requester', async () => {
+  it('refuses recovery when Home sent no access facts for the requester', async () => {
+    await expect(handlers.get(RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE)!(
+      { sessionId: unprojectedSessionId, issueFingerprint, resumePromptMode: 'off' }, granteeContext(true),
+    )).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    expectNoEffect();
+  });
+
+  it('arms recovery on the requester\'s own Session with writes that run as the requester', async () => {
     await expect(handlers.get(RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE)!(
       { sessionId: requesterSessionId, issueFingerprint, resumePromptMode: 'off' }, granteeContext(true),
     )).resolves.toMatchObject({ ok: true, status: 'waiting', sessionId: requesterSessionId });
-    expect(readInstalled).not.toHaveBeenCalled();
+    expect(stageAsRequester).toHaveBeenCalledTimes(1);
+    expect(stage).not.toHaveBeenCalled();
     expect(homeReads.filter(read => read.startsWith(owner.token))).toEqual([]);
+  });
+
+  it('runs the scheduled check on the requester\'s Session as the requester', async () => {
+    await handlers.get(RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE)!(
+      { sessionId: requesterSessionId, issueFingerprint, resumePromptMode: 'off' }, granteeContext(true));
+    const scheduled = vi.mocked(schedule).mock.calls as unknown as ReadonlyArray<readonly [{ runCheckNow(): Promise<unknown> }]>;
+    homeReads = [];
+    await scheduled[0]![0].runCheckNow();
+    expect(homeReads).toContain(`${requester.token} /v2/sessions/${requesterSessionId}`);
+    expect(homeReads.filter(read => read.startsWith(owner.token))).toEqual([]);
+    expect(stage).not.toHaveBeenCalled();
+  });
+
+  it.each(controls)('refuses %s on the requester\'s own Session when this Machine cannot open their Account later', async (_name, method, input) => {
+    sessionAccount = null;
+    await expect(handlers.get(method)!({ sessionId: requesterSessionId, ...input }, granteeContext(true)))
+      .resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    expectNoEffect();
+  });
+
+  it('arms recovery for an Editor of the owner\'s Session through the owner\'s custody', async () => {
+    await expect(handlers.get(RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE)!(
+      { sessionId: editedSessionId, issueFingerprint, resumePromptMode: 'off' }, granteeContext(true),
+    )).resolves.toMatchObject({ ok: true, status: 'waiting' });
     expect(stage).toHaveBeenCalledTimes(1);
+    expect(stageAsRequester).not.toHaveBeenCalled();
+  });
+
+  it('restores the requester\'s wait after a daemon start', async () => {
+    await registration.restoreSessionAccountUsageLimitRecovery(waitingSessionId);
+    expect(schedule).toHaveBeenCalledWith(expect.objectContaining({ sessionId: waitingSessionId }));
+    expect(homeReads.filter(read => read.startsWith(owner.token))).toEqual([]);
   });
 
   it('refuses a viewer\'s Goal change on the same admission', async () => {

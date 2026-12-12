@@ -176,7 +176,7 @@ describe('requester pending reconnect through protected custody and the Home net
     const machineTransport = {
       ...createApiMachineTransportFixture(),
       connect: (options: { onConnect?: () => void | Promise<void> }) => { onConnect = options.onConnect; },
-      setRPCHandlers: () => ({}), registerLiveStreamRelayRoutes: () => {},
+      setRPCHandlers: () => ({ restoreSessionAccountUsageLimitRecovery: async () => {} }), registerLiveStreamRelayRoutes: () => {},
       updateDaemonState: async () => { endpointEntered.resolve(); await endpointAck.promise; return 'published' as const; },
       updateMachineMetadata: async () => 'published' as const,
       requestSessionMessageReplyRecoveryForSession: async () => {},
