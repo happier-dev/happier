@@ -9,10 +9,9 @@ import type { FeatureDecision } from '@happier-dev/protocol';
 import { isLocalServiceActionConfirmationNonceV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import type { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import type { createProcessOwnershipRuntime } from '@/daemon/processes/ownership/processOwnershipRuntime';
-import { hasProcessOwnershipProof } from '@/daemon/processes/ownership/levelRules';
 import { invalidateProcessLaunchDiscovery, subscribeProcessLaunchDiscovery } from '@/processes/launchNotification';
 import type { HappierProcessRootSource } from '@/daemon/processes/roots/listHappierProcessRoots';
-import { localServiceFactsSnapshot } from '@/daemon/processes/ownership/resolveLocalServiceOwnership';
+import { localServiceFactsSnapshot, resolveLocalServiceOwnership } from '@/daemon/processes/ownership/resolveLocalServiceOwnership';
 import { waitForChangeOrDeadline } from '@/daemon/lifecycle/waitForChangeOrDeadline';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -23,7 +22,6 @@ import {
     stopSessionBackgroundProgram,
     type LocalServiceInventoryAnnotationStore,
     type LocalServiceInventoryRegistry,
-    type SessionBackgroundProgramV1,
 } from './inventory/registry';
 import type { ProcessTreeTerminationInput, ProcessTreeTerminationResult } from '@/processes/terminate/terminateProcessTree';
 import { createLocalServiceInventoryRoutes, type LocalServiceInventoryRoutes } from './inventory/routes';
@@ -449,6 +447,9 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
             onNative(snapshot);
             return await publishInventorySnapshot(snapshot);
         }
+        const ownedProcesses = ownership?.rows ?? resolveLocalServiceOwnership({
+            processes: result.processes, now: generatedAt, terminalRegistry, listeners: result.listeners,
+        });
         const snapshot = normalizeLocalServiceScan({
             machineId: params.machineId,
             now: generatedAt,
@@ -459,24 +460,14 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
             socketOwnerReadFailures: result.socketOwnerReadFailures,
             workspaces: mergeLocalServiceWorkspaceFacts(daemonWorkspaces, result.workspaces),
             terminalRegistry,
-            ...(ownership ? { ownership: ownership.rows } : {}),
+            ownership: ownedProcesses,
             staleAfterMs,
             internalProcessPids,
             internalEndpointUrls: params.internalEndpointUrls?.(),
         });
-        const sessionIds = new Set(sessionTerminals.map(record => record.sessionId));
-        const retainedOwnership = ownership?.rows.filter(row => {
-            const owner = row.owner;
-            if (owner?.kind !== 'terminal' || !owner.sessionId || !row.ownerEnded || row.level !== 'left_behind'
-                || !hasProcessOwnershipProof(row.evidence)) return false;
-            sessionIds.add(owner.sessionId);
-            return true;
+        const backgroundPrograms = projectSessionBackgroundPrograms({
+            terminalRegistry, snapshot, processes: result.processes, ownership: ownedProcesses, now: generatedAt,
         });
-        const backgroundPrograms: readonly SessionBackgroundProgramV1[] = [...sessionIds].flatMap(sessionId =>
-            projectSessionBackgroundPrograms({
-                sessionId, terminalRegistry, snapshot, processes: result.processes, retainedOwnership, now: generatedAt,
-            }),
-        );
         let snapshotWithDiagnostics: NormalizedLocalServiceInventorySnapshot = {
             ...snapshot,
             ...(backgroundPrograms.length > 0 ? { backgroundPrograms } : {}),

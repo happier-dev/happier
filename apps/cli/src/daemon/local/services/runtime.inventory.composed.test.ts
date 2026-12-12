@@ -150,6 +150,26 @@ describe('Services inventory admission', () => {
         }
     });
 
+    it('does not turn a reused PTY root PID into Session worker custody', async () => {
+        const terminalRegistry = createTerminalProcessRegistry();
+        const workspacePath = '/tmp/worker-pid-reuse';
+        terminalRegistry.registerTerminalProcesses({
+            terminalKey: 'old-shell', terminalId: 'old-shell-run', sessionId: 'old-session', workspacePath, pids: [1001],
+        });
+        const runtime = createLocalServicesDaemonRuntime({
+            machineId: 'machine-pty-reuse', terminalRegistry, inventoryEnabled: () => true, startLoop: false,
+            scan: async () => ({ listeners: [], workspaces: [], diagnostics: [], processes: new Map<number, LocalServiceProcessFact>([
+                [process.pid, { pid: process.pid, command: 'daemon', processOwnership: 'self' }],
+                [1001, { pid: 1001, ppid: 1, processStartTimeMs: 200, command: 'sh', processOwnership: 'self' }],
+                [1002, { pid: 1002, ppid: 1001, processStartTimeMs: 210, command: 'worker', processOwnership: 'self' }],
+            ]) }),
+        });
+        try {
+            const inventory = await runtime.refreshInventoryNow();
+            expect(inventory.backgroundPrograms ?? []).toEqual([]);
+        } finally { await runtime.stop(); }
+    });
+
     it('pushes PTY registration and can Stop a proven child after its terminal exits', async () => {
         const terminalRegistry = createTerminalProcessRegistry();
         const cwd = '/tmp/bg-retained';
@@ -257,7 +277,13 @@ describe('Services inventory admission', () => {
             scan: async () => ({
                 listeners: [],
                 processes: new Map<number, LocalServiceProcessFact>([
-                    [1001, { pid: 1001, ppid: 1, command: 'bash', cwd, processOwnership: 'self' }],
+                    [process.pid, { pid: process.pid, command: 'daemon', processOwnership: 'self' }],
+                    [1001, { pid: 1001, ppid: 1, command: 'bash', cwd, censusRow: {
+                        pid: 1001, ppid: 1, start: { startTimeMs: 100 }, principal: { kind: 'uid', value: 'daemon' },
+                        name: 'bash', memory: null, cpuTimeUs: null, ownerTag: formatProcessOwnerTag({
+                            happierHomeDir: configuration.happyHomeDir, owner: { kind: 'terminal', terminalId: 'term-run-bg' },
+                        }),
+                    } }],
                     ...(workerRunning ? [[1002, { pid: 1002, ppid: 1001, processStartTimeMs: workerStartedAt, command: 'node scripts/worker.js', cwd, processOwnership: 'self' }]] as const : []),
                     [9001, { pid: 9001, ppid: 1, command: 'node unrelated.js', cwd: '/other' }],
                 ]),

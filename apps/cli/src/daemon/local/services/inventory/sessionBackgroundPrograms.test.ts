@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { configuration } from '@/configuration';
+import { formatProcessOwnerTag } from '@/processes/ownerTag';
 
 import {
     createLocalServiceInventoryRegistry,
@@ -77,21 +79,28 @@ describe('Session-attributed background programs & listening TCP ports (U4)', ()
             pids: [2001],
         });
 
+        const shellRoot = (pid: number, terminalId: string): LocalServiceProcessFact => ({ pid, ppid: 1, command: '/bin/sh',
+            censusRow: { pid, ppid: 1, principal: { kind: 'uid', value: 'daemon' }, start: { startTimeMs: 1_000 },
+                name: 'sh', memory: null, cpuTimeUs: null,
+                ownerTag: formatProcessOwnerTag({ happierHomeDir: configuration.happyHomeDir, owner: { kind: 'terminal', terminalId } }) },
+        });
         const processes = new Map<number, LocalServiceProcessFact>([
-            [1002, { pid: 1002, ppid: 1, command: '/bin/sh', processStartTimeMs: 1_000, processOwnership: 'self' }],
+            [process.pid, { pid: process.pid, command: 'daemon', processOwnership: 'self' }],
+            [1002, shellRoot(1002, 'run-2')],
             [1102, { pid: 1102, ppid: 1002, command: 'node worker-a.mjs', processStartTimeMs: 2_000, processOwnership: 'self' }],
-            [2001, { pid: 2001, ppid: 1, command: '/bin/sh', processStartTimeMs: 1_000, processOwnership: 'self' }],
+            [2001, shellRoot(2001, 'run-b1')],
             [2101, { pid: 2101, ppid: 2001, command: 'node worker-b.mjs', processStartTimeMs: 2_500, processOwnership: 'self' }],
         ]);
 
-        const sessionAPrograms = projectSessionBackgroundPrograms({
-            sessionId: 'session-a',
+        const programs = projectSessionBackgroundPrograms({
             terminalRegistry,
             snapshot: inventoryRegistry.getSnapshot(),
             processes,
             now: 12_000,
         });
+        const sessionAPrograms = programs.filter(program => program.sessionId === 'session-a');
 
+        expect(programs.map(program => program.sessionId)).toEqual(['session-a', 'session-b']);
         expect(sessionAPrograms).toHaveLength(1);
         expect(sessionAPrograms[0]).toMatchObject({
             sessionId: 'session-a',
