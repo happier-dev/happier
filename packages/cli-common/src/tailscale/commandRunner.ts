@@ -403,6 +403,36 @@ export async function runTailscaleStatus(
   return await runTextCommand({ ...params, args: ['status', ...(params.json ? ['--json'] : [])] }, deps);
 }
 
+/** Qualify the same default LocalAPI endpoint the Linux CLI uses for membership. */
+export async function readTailscaleLocalApiContainment(
+  params: RunTailscaleParams, deps: RunTailscaleDeps,
+): Promise<'protected' | 'local_admin_api_accessible' | 'local_admin_api_containment_unavailable'> {
+  const unavailable = 'local_admin_api_containment_unavailable';
+  const directory = '/run/tailscale';
+  const socket = join(directory, 'tailscaled.sock');
+  if (params.socketPath && params.socketPath !== socket) return unavailable;
+  const signal = resolveTailscaleCommandSignal(params);
+  try {
+    // GNU ls marks an extended access ACL with a '+' after the mode. Do not
+    // treat group/other mode bits alone as proof on an administrator's service.
+    const result = await resolveCommandRunner(deps)({
+      command: '/usr/bin/ls', args: ['-ldn', '--', directory, socket],
+      env: { ...sanitizeTailscaleEnv(params.env ?? process.env), LC_ALL: 'C' },
+      timeoutMs: resolveTailscaleCommandTimeoutMs(params, 750), ...(signal ? { signal } : {}),
+    });
+    signal?.throwIfAborted();
+    if (result.exitCode !== 0) return unavailable;
+    const [parent, endpoint, ...rest] = result.stdout.trim().split('\n').map(line => line.split(/\s+/));
+    if (!parent || !endpoint || rest.length || !parent[0]?.startsWith('d') || !endpoint[0]?.startsWith('s')) return unavailable;
+    if (parent[0][9] === 'x' && endpoint[0][8] === 'w') return 'local_admin_api_accessible';
+    return parent[0] === 'drwxr-x---' && parent[2] === '0' && parent[3] === String(process.getgid?.())
+      && endpoint[2] === '0' ? 'protected' : unavailable;
+  } catch {
+    signal?.throwIfAborted();
+    return unavailable;
+  }
+}
+
 /** Demand-only native observation; this never switches or admits a profile. */
 export async function runTailscaleCurrentProfileId(
   params: RunTailscaleParams = {},

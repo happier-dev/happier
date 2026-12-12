@@ -714,7 +714,7 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
     } finally { await api.dispose(); }
   });
 
-  it('lists real native descriptors without a plugin identity and inspects only demanded Caddy through the host Action', async () => {
+  it('lists native descriptors and inspects selected Caddy without elevation on passive Inspect', async () => {
     const { f, api } = prepared;
     try {
       const beforeDocker = f.hostNative.calls.filter(call => call.executable === 'docker').length;
@@ -747,8 +747,8 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
       expect(f.hostNative.calls.filter(call => call.executable === 'docker').slice(beforeDocker).map(call => call.args)).toEqual([
         ['container', 'ls', '--all', '--no-trunc', '--filter', 'label=dev.happier.machine-setup.recipe=caddy@1', '--format', '{{json .ID}}'],
       ]);
-      expect(f.elevation.launches).toHaveLength(2);
-      expect(f.elevation.diagnostics.flatMap(diagnostic => diagnostic.requests).map(request => request.mode)).toEqual(['check', 'check']);
+      expect(f.elevation.launches).toEqual([]);
+      expect(f.elevation.diagnostics.flatMap(diagnostic => diagnostic.requests)).toEqual([]);
       expect(f.hostNative.tailscaleMutations).toEqual([]);
     } finally { await api.dispose(); }
   });
@@ -770,6 +770,22 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
       expect(await f.home.readConnectorGrantCount()).toBe(0);
       expect(f.elevation.launches).toHaveLength(0);
       expect(f.home.approvalRequests().map(request => request.actionId)).toEqual(['machines.reachability.configure']);
+    } finally { await api.dispose(); }
+  });
+
+  it('refuses to review adoption of the stock LocalAPI before approval or native mutation', async () => {
+    const { f, api, selected } = prepared;
+    try {
+      f.hostNative.setTailscaleLocalApiMode('drwxr-xr-x');
+      const before = api.client.getMachineMetadataSnapshot();
+      expect(await api.inspectOriginalCli({ serverId: f.home.serverIdentityId, machineId,
+        change: { kind: 'privateNetwork', intent: 'join', selection: selected },
+      })).toMatchObject({ ok: false, errorCode: 'local_admin_api_accessible' });
+      expect(api.client.getMachineMetadataSnapshot()).toEqual(before);
+      expect(await f.home.readConnectorGrantCount()).toBe(0);
+      expect(f.elevation.launches).toEqual([]);
+      expect(f.hostNative.tailscaleMutations).toEqual([]);
+      expect(f.home.approvalRequests()).toEqual([]);
     } finally { await api.dispose(); }
   });
   });

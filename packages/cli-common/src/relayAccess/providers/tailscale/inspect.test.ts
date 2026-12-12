@@ -28,6 +28,29 @@ const running = {
 };
 
 describe('built-in Tailscale native role observation', () => {
+    it.each([
+        ['drwxr-xr-x', 'local_admin_api_accessible'],
+        ['drwxr-x---+', 'local_admin_api_containment_unavailable'],
+        ['drwxr-x---', null],
+    ])('qualifies the adopted LocalAPI against native directory permissions %s', async (mode, code) => {
+        const f = fixture(running);
+        const runCommand = f.deps.runCommand;
+        const result = await inspectBuiltinTailscaleAccessProvider({}, {
+            ...f.deps,
+            runCommand: async request => {
+                if (request.args.includes('switch')) {
+                    return { command: request.command, args: request.args, exitCode: 0, stderr: '',
+                        stdout: '[{"id":"fixture","selected":true}]' };
+                }
+                if (request.command !== '/usr/bin/ls') return runCommand(request);
+                return { command: request.command, args: request.args, exitCode: 0, stderr: '',
+                    stdout: `${mode} 2 0 ${process.getgid?.()} 60 /run/tailscale\nsrw-rw-rw- 1 0 0 0 /run/tailscale/tailscaled.sock\n` };
+            },
+        }, { intent: 'join', hasJoinCredential: false, platform: 'linux' });
+        if (code) expect(result).toEqual({ kind: 'refused', code });
+        else expect(result).toMatchObject({ kind: 'confirmed', facts: { state: 'ready', membership: { profileId: 'fixture' } } });
+    });
+
     it('projects the real native interface through the strict role consumer using only a status read', async () => {
         const f = fixture(running);
         const result = AccessProviderRoleResultV1Schema.parse(await inspectBuiltinTailscaleAccessProvider({}, f.deps));

@@ -1075,7 +1075,9 @@ export function installGenericDefaultHostProcessBoundary(params: Readonly<{
       && candidateArgs.length === 1 && candidateArgs[0] === 'status';
     const isBuiltinTailscale = command === 'tailscale' || command === '/usr/bin/tailscale'
       || command === params.os.builtinTailscaleTool;
-    if ((!tools.has(command) && !isMembershipStatus && !isBuiltinTailscale) || !Array.isArray(candidateArgs)
+    const isTailscaleSocketInspection = command === '/usr/bin/ls' && Array.isArray(candidateArgs)
+      && candidateArgs.join('\0') === '-ldn\0--\0/run/tailscale\0/run/tailscale/tailscaled.sock';
+    if ((!tools.has(command) && !isMembershipStatus && !isBuiltinTailscale && !isTailscaleSocketInspection) || !Array.isArray(candidateArgs)
       || candidateArgs.includes('happier-agent')) return Reflect.apply(originalExecFile, childProcess, invocation);
     const startedAt = Date.now(); timing.launched++;
     const child = replyToGenericFixtureExecFile(invocation,
@@ -1183,6 +1185,7 @@ export function createGenericHostNativeBoundary(params: Readonly<{
   let tailscaleState = 'Running';
   let tailscaleProfileId = 'observed-native-profile';
   let tailscaleOperator = daemon.username;
+  let tailscaleLocalApiMode = 'drwxr-x---';
   const tailscaleMutations: string[][] = [];
   const engineId = 'fixture-observed-engine';
   let nativeSshPort: number | null | undefined;
@@ -1196,6 +1199,9 @@ export function createGenericHostNativeBoundary(params: Readonly<{
   const runNative = async (command: MachineSetupNativeCommand): Promise<MachineSetupNativeCommandResult> => {
     calls.push(command);
     const args = command.args;
+    if (command.executable === '/usr/bin/ls' && args[2] === '/run/tailscale') {
+      return ok(`${tailscaleLocalApiMode} 2 0 ${process.getgid?.()} 60 /run/tailscale\nsrw-rw-rw- 1 0 0 0 /run/tailscale/tailscaled.sock\n`);
+    }
     if (nativeSshPort !== undefined) {
       if (command.executable === '/usr/sbin/nft') {
         if (args.join(' ') === '--version') return ok('nftables v1.0.0');
@@ -1370,6 +1376,7 @@ export function createGenericHostNativeBoundary(params: Readonly<{
     tailscaleMutations, tailscaleState: () => tailscaleState,
     setTailscaleProfileId(value: string) { tailscaleProfileId = value; },
     setTailscaleOperator(value: string) { tailscaleOperator = value; },
+    setTailscaleLocalApiMode(value: string) { tailscaleLocalApiMode = value; },
     networkJoined: () => networkJoined, networkMutations: () => networkMutations,
     setNetworkJoined(value: boolean) { networkJoined = value; },
     setOnNetworkMutation(callback: (() => void | Promise<void>) | undefined) { onNetworkMutation = callback; },
