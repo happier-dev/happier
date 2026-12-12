@@ -112,6 +112,12 @@ export async function claudeLocalLauncher(
 
         const entry = opts?.entry ?? 'initial';
         const remoteSwitchingEnabled = opts?.remoteSwitchingEnabled !== false;
+        let firstPromptHandoff = remoteSwitchingEnabled && session.initialPrompt !== undefined ? new Future<void>() : null;
+        let firstPromptTurnStarted = false;
+        const releaseFirstPromptHandoff = () => {
+            firstPromptHandoff?.resolve(undefined);
+            firstPromptHandoff = null;
+        };
         // Centralized Claude Dynamic Workflow ACTIVITY source (CWF2/CWF3/CWF4). Built at the launcher
         // (which owns credentials + stored-content encryption) and handed to the projector, which feeds
         // it the SAME raw transcript channel as the goal source and applies its CWF4 owned-id filter at
@@ -186,6 +192,11 @@ export async function claudeLocalLauncher(
         const lifecycleTracker = createClaudeLocalLifecycleTracker({
             lifecycle: turnLifecycle,
             onProviderEvent: () => session.client.sessionTurnLifecycle?.observeProviderTurnEvent(),
+            onUserTurnStarted: () => {
+                if (!firstPromptHandoff) return;
+                firstPromptTurnStarted = true;
+                if (session.initialPrompt === undefined) releaseFirstPromptHandoff();
+            },
             readProviderSessionId: () => session.sessionId,
             runtimeActivityAdapter: session.getProviderTaskRuntimeActivityAdapter(),
             providerActivityLedger: session.getProviderTaskActivityLedger() ?? undefined,
@@ -255,12 +266,12 @@ export async function claudeLocalLauncher(
         scanner.onNewSession({ sessionId: info.sessionId, transcriptPath: info.transcriptPath });
     };
     session.addSessionFoundCallback(scannerSessionCallback);
-    const firstPromptAttempt = new Future<void>();
     const markFirstPromptAttempted = () => {
         if (session.initialPrompt === undefined) return;
         // The provider owns the argv now. Replaying it could repeat the first turn.
         session.consumeInitialPrompt();
-        firstPromptAttempt.resolve(undefined);
+        // A hook can arrive before native spawn confirmation over the launcher IPC channel.
+        if (firstPromptTurnStarted) releaseFirstPromptHandoff();
     };
     const lifecycleHookCallback = (data: SessionHookData) => {
         transcriptProjector.observeRaw(data, { historicalReplay: false, authenticatedHook: true });
@@ -337,7 +348,7 @@ export async function claudeLocalLauncher(
 
         function canSwitchToLegacyRemote(): boolean {
             if (!remoteSwitchingEnabled) return false;
-            if (session.initialPrompt === undefined) return true;
+            if (!firstPromptHandoff) return true;
             session.client.sendSessionEvent({
                 type: 'message',
                 message: 'Claude has not started with the first prompt. Wait for Claude to start locally, retry if startup failed, or enable Claude unified terminal to start remotely.',
@@ -389,11 +400,12 @@ export async function claudeLocalLauncher(
         });
         deferredRemoteSwitch = remoteSwitchController;
 
-        async function requestQueuedRemoteSwitch(source: 'queued_message' | 'server_pending_queue'): Promise<boolean> {
-            if (session.initialPrompt !== undefined) {
-                // Keep the existing queued handoff pending until Claude has owned the first prompt.
-                await firstPromptAttempt.promise;
-                if (exitReason || session.initialPrompt !== undefined) return false;
+        async function requestRemoteSwitch(source: 'queued_message' | 'server_pending_queue' | 'rpc_switch'): Promise<boolean> {
+            if (firstPromptHandoff) {
+                // Receiving argv does not start a turn. Wait for Claude's user-turn evidence so
+                // the shared controller can defer the handoff until that turn has settled.
+                await firstPromptHandoff.promise;
+                if (exitReason || firstPromptHandoff) return false;
             }
             return await remoteSwitchController.requestRemoteSwitch(source);
         }
@@ -405,12 +417,12 @@ export async function claudeLocalLauncher(
             // Local launcher is already in local mode, so {to:'local'} is a no-op.
             const to = resolveSwitchRequestTarget(params);
             if (to === 'local') return true;
-            if (!canSwitchToLegacyRemote()) return false;
-            return await remoteSwitchController.requestRemoteSwitch('rpc_switch');
+            if (!remoteSwitchingEnabled || (session.initialPrompt !== undefined && !canSwitchToLegacyRemote())) return false;
+            return await requestRemoteSwitch('rpc_switch');
         }); // When user wants to switch to remote mode
         session.queue.setOnMessage((_message, mode) => {
             session.setLastPermissionMode(mode.permissionMode);
-            if (remoteSwitchingEnabled) void requestQueuedRemoteSwitch('queued_message').catch(() => undefined);
+            if (remoteSwitchingEnabled) void requestRemoteSwitch('queued_message').catch(() => undefined);
         }); // When any message is received, wait for a safe local-turn boundary, then switch to remote mode
 
         if (remoteSwitchingEnabled && entry === 'switch') {
@@ -456,7 +468,7 @@ export async function claudeLocalLauncher(
                 }
                 return session.client.peekPendingMessageQueueV2Count({ reconcileWhenEmpty: 'skip', reason: 'passive-wait' });
             },
-            requestRemoteSwitch: () => requestQueuedRemoteSwitch('server_pending_queue'),
+            requestRemoteSwitch: () => requestRemoteSwitch('server_pending_queue'),
             waitForPendingQueueUpdate: (signal) => session.client.waitForPendingEligibilityUpdate(signal),
         }) : null;
 
@@ -614,6 +626,8 @@ export async function claudeLocalLauncher(
                 // A launch that never proved its fork must preserve the previous resume identity.
                 restoreUnconfirmedFork();
                 if (!exitReason) {
+                    // A retry can hand off once the previous attempt is verified stopped.
+                    if (providerStopped) releaseFirstPromptHandoff();
                     transcriptProjector.reset();
                     errorCount += 1;
                     session.client.sendSessionEvent({
@@ -655,7 +669,7 @@ export async function claudeLocalLauncher(
 
         // Resolve future
         exitFuture.resolve(undefined);
-        firstPromptAttempt.resolve(undefined);
+        firstPromptHandoff?.resolve(undefined);
 
         // Set handlers to no-op
         session.client.rpcHandlerManager.registerHandler('abort', async () => { });

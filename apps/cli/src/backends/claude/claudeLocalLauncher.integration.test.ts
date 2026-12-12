@@ -961,7 +961,12 @@ describe('claudeLocalLauncher', () => {
     }
   });
 
-  it('lets a queued message switch to remote after local Claude has received the first prompt', async () => {
+  it.each([
+    { request: 'queued message', turnBeforeSpawnObservation: false },
+    { request: 'switch RPC', turnBeforeSpawnObservation: false },
+    { request: 'queued message', turnBeforeSpawnObservation: true },
+  ])('waits for the first prompt turn before handing off $request (early turn evidence: $turnBeforeSpawnObservation)', async ({ request, turnBeforeSpawnObservation }) => {
+    vi.useFakeTimers();
     const env = createEnvKeyScope(['HAPPIER_CLAUDE_PATH']);
     env.patch({ HAPPIER_CLAUDE_PATH: process.execPath });
     const stdinWasPaused = process.stdin.isPaused();
@@ -986,8 +991,8 @@ describe('claudeLocalLauncher', () => {
     try {
       const { claudeLocalLauncher } = await import('./claudeLocalLauncher');
       const launch = claudeLocalLauncher(session);
-      await switchHandlerReady;
-      session.queue.push('hello from app', defaultMode);
+      const switchTo = await switchHandlerReady;
+      if (request === 'queued message') session.queue.push('hello from app', defaultMode);
       const args = await Promise.race([spawning.promise, launch.then(() => [])]);
       expect(args).toContain('Fix the tests');
       expect(stop).not.toHaveBeenCalled();
@@ -996,11 +1001,35 @@ describe('claudeLocalLauncher', () => {
         message: expect.stringContaining('before switching'),
       }));
 
-      child.emit('spawn');
       session.onSessionFound('native-session', hookWithTranscript('/tmp/native-session.jsonl'));
+      if (!turnBeforeSpawnObservation) {
+        child.emit('spawn');
+        session.onClaudeSessionHook({ session_id: 'native-session', hook_event_name: 'SessionStart' });
+      }
+      const switched = request === 'switch RPC' ? switchTo({ to: 'remote' }) : null;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stop).not.toHaveBeenCalled();
 
+      session.onClaudeSessionHook({ session_id: 'worker', agent_id: 'worker', hook_event_name: 'UserPromptSubmit' });
+      session.onClaudeSessionHook({ session_id: 'worker', agent_id: 'worker', hook_event_name: 'Stop' });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(stop).not.toHaveBeenCalled();
+
+      session.onClaudeSessionHook({ session_id: 'native-session', hook_event_name: 'UserPromptSubmit' });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(stop).not.toHaveBeenCalled();
+      session.onClaudeSessionHook({ session_id: 'native-session', hook_event_name: 'Stop' });
+      await vi.advanceTimersByTimeAsync(500);
+
+      if (turnBeforeSpawnObservation) {
+        expect(stop).not.toHaveBeenCalled();
+        child.emit('spawn');
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(stop).toHaveBeenCalledOnce();
       await expect(launch).resolves.toEqual({ type: 'switch' });
-      expect(session.queue.size()).toBe(1);
+      if (switched) await expect(switched).resolves.toBe(true);
+      expect(session.queue.size()).toBe(request === 'queued message' ? 1 : 0);
       expect(session.initialPrompt).toBeUndefined();
     } finally {
       if (!childExited) child.emit('exit', 0, null);

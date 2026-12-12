@@ -78,6 +78,7 @@ export function createClaudeLocalLifecycleTracker(opts: Readonly<{
   runtimeActivityAdapter?: ReturnType<typeof createClaudeProviderRuntimeActivityAdapter> | null;
   providerActivityLedger?: ReturnType<typeof createClaudeProviderActivityLedger>;
   onProviderEvent?: () => void;
+  onUserTurnStarted?: () => void;
   readProviderSessionId?: () => string | null;
 }>) {
   const providerActivityLedger = opts.providerActivityLedger ?? createClaudeProviderActivityLedger();
@@ -137,8 +138,9 @@ export function createClaudeLocalLifecycleTracker(opts: Readonly<{
 
   };
 
-  const observe = (event: LocalTurnLifecycleEvent | null): void => {
+  const observeUserLifecycle = (event: LocalTurnLifecycleEvent | null): void => {
     observeLifecycle(event);
+    if (event?.type === 'turn_started') opts.onUserTurnStarted?.();
   };
 
   const clearPendingTaskNotificationReaction = (): void => {
@@ -151,7 +153,7 @@ export function createClaudeLocalLifecycleTracker(opts: Readonly<{
     const snapshot = opts.lifecycle.snapshot();
     clearPendingTaskNotificationReaction();
     if (snapshot.active && !snapshot.terminal) return;
-    observe({
+    observeLifecycle({
       type: 'turn_started',
       providerTurnId: null,
       source,
@@ -198,7 +200,7 @@ export function createClaudeLocalLifecycleTracker(opts: Readonly<{
       ) {
         clearPendingTaskNotificationReaction();
       }
-      observe(hookToLifecycleEvent(data));
+      observeUserLifecycle(hookToLifecycleEvent(data));
     },
     observeTranscript(message: RawJSONLines): void {
       const pendingReaction = pendingTaskNotificationReaction;
@@ -227,7 +229,7 @@ export function createClaudeLocalLifecycleTracker(opts: Readonly<{
           }
         }
       }
-      observe(readClaudeTranscriptTurnSignal(message));
+      observeUserLifecycle(readClaudeTranscriptTurnSignal(message));
     },
     observeLiveProviderActivityRow(message: unknown, expectedSessionId: string): void {
       observeProviderActivity(message, expectedSessionId);
