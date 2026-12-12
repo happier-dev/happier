@@ -1426,7 +1426,7 @@ export default {
       id: 'one-canvas',
       eyebrow: 'STUDIO AND SESSIONS',
       title: 'One canvas from first idea to finished screen',
-      lede: 'Open a design in the full Studio when you want room to work, or use the same editor in the Details pane beside a live session. Account Works have restorable revisions and can use end-to-end encryption. In 0.3 development builds, you can keep independent copies in a connected Project checkout, link the checkout’s design system, and review changes in Git.',
+      lede: 'Open a design in the full Studio when you want room to work, or use the same editor in the Details pane beside a live session. Account Works have restorable revisions and can use end-to-end encryption. In 0.3 development builds, start a blank Work with a desktop and phone pair or a format such as Instagram feed portrait, and organize Works and Systems with personal folders in Design Home. You can also keep independent copies in a connected Project checkout, link the checkout’s design system, and review changes in Git.',
       html: ONE_HTML,
       mount: mountOne,
     },
