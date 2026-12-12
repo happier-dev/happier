@@ -9,6 +9,7 @@ import {
 import { packAssetKey, projectInstalledPackMember, type InstalledAssetPackEntry } from '@/components/store/catalog/resolveAssetPackPickerData';
 import { readInstalledAssetPacks } from '@/components/store/catalog/storeAssetsInstalled';
 import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { createCopiedStockMediaSource } from '@/sync/api/mediaSources/copiedStockMediaClient';
 import { createUnsplashMediaClient } from '@/sync/api/mediaSources/unsplashMediaClient';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -109,6 +110,8 @@ async function resolveBrowsableMediaSources(kind: PluginMediaKindV1, { accountLi
     const iconify = kind === 'icon' && builtInServicesEnabled ? createIconifyMediaSource(configured?.iconifyApiUrl) : null;
     return [
         ...(kind === 'photo' && builtInServicesEnabled ? [createUnsplashSource(accountLifetime)] : []),
+        ...(kind === 'photo' && configured?.pexelsConfigured ? [createCopiedStockMediaSource('pexels', accountLifetime)] : []),
+        ...(kind === 'illustration' && configured?.pixabayConfigured ? [createCopiedStockMediaSource('pixabay', accountLifetime)] : []),
         ...(iconify ? [iconify] : []),
         ...(kind === 'icon' ? [iconifyStarterSource] : []),
         ...(packs.length > 0 ? [createInstalledPacksSource(kind, packs)] : []),

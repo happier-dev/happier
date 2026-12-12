@@ -24,7 +24,7 @@ import {
     type UiSurfaceNetworkOriginV1,
 } from '@happier-dev/protocol/plugins/ui';
 import { PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1 } from '@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1';
-import { UNSPLASH_PHOTO_IMAGE_ORIGIN_V1 } from '@happier-dev/protocol/plugins/contributions/media-source';
+import { COPIED_STOCK_MEDIA_V1, UNSPLASH_PHOTO_IMAGE_ORIGIN_V1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/render-actions';
 
 import type { PluginSurfaceTarget, SurfaceContext, RenderContext } from '@happier-dev/plugin-sdk/ui';
@@ -95,7 +95,10 @@ const INLINE_DOCUMENT_SANDBOX: PluginHostedWebSandboxPolicy = Object.freeze({
     scripts: true, sameOrigin: false, popups: false, topNavigation: false, mixedContent: false,
 });
 const INLINE_DOCUMENT_MESSAGES = Object.freeze(['ready', 'error', 'heightChanged', 'hostApi']);
-const DESIGN_GENERATED_IMAGE_ORIGINS = Object.freeze([UNSPLASH_PHOTO_IMAGE_ORIGIN_V1]);
+const DESIGN_GENERATED_IMAGE_ORIGINS = Object.freeze([
+    UNSPLASH_PHOTO_IMAGE_ORIGIN_V1,
+    ...Object.values(COPIED_STOCK_MEDIA_V1).flatMap(source => source.previewOrigins),
+]);
 
 /**
  * Read-only structural view of the selected Artifact handle's existing

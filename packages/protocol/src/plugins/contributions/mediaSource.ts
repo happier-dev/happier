@@ -26,6 +26,22 @@ const MediaKind = defineProtocolUnion([
 ]);
 export const PLUGIN_MEDIA_SOURCE_ACTION_ROLES_V1 = ['search', 'acquire'] as const;
 
+export const COPIED_STOCK_MEDIA_V1 = {
+  pexels: {
+    sourceId: 'happier.pexels', kind: 'photo', name: 'Pexels',
+    paths: { search: '/v1/media-sources/pexels/search', acquire: '/v1/media-sources/pexels/acquire' },
+    previewOrigins: ['https://images.pexels.com'],
+    rights: { label: 'Pexels License', termsUrl: 'https://www.pexels.com/license/' },
+  },
+  pixabay: {
+    sourceId: 'happier.pixabay', kind: 'illustration', name: 'Pixabay',
+    paths: { search: '/v1/media-sources/pixabay/search', acquire: '/v1/media-sources/pixabay/acquire' },
+    previewOrigins: ['https://cdn.pixabay.com'],
+    rights: { label: 'Pixabay Content License', termsUrl: 'https://pixabay.com/service/license-summary/' },
+  },
+} as const satisfies Record<string, { kind: PluginMediaKindV1 } & Record<string, unknown>>;
+export type CopiedStockMediaProviderV1 = keyof typeof COPIED_STOCK_MEDIA_V1;
+
 export const UNSPLASH_MEDIA_SOURCE_PATHS_V1 = {
   search: '/v1/media-sources/unsplash/search',
   acquire: '/v1/media-sources/unsplash/acquire',

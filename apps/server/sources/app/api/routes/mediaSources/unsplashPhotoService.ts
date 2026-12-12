@@ -1,7 +1,6 @@
 import { z } from 'zod/mini';
 import {
     UNSPLASH_ATTRIBUTION_ORIGIN_V1,
-    UNSPLASH_PHOTO_MAX_BYTES_V1,
     UNSPLASH_PHOTO_SEARCH_PAGE_SIZE_V1,
     UnsplashPhotoAttributionUrlV1Schema,
     UnsplashPhotoIdV1Schema,
@@ -13,6 +12,8 @@ import {
     type UnsplashPhotoSearchInputV1,
     type UnsplashPhotoSearchResponseV1,
 } from '@happier-dev/protocol/plugins/contributions/media-source';
+
+import { fetchMediaImageCopy } from './fetchMediaImageCopy';
 
 const apiOrigin = 'https://api.unsplash.com';
 const photographer = z.object({
@@ -126,44 +127,6 @@ export async function searchUnsplashPhotos(
     }
 }
 
-type OfflinePhoto = Pick<UnsplashPhotoAcquireResponseV1, 'mimeType' | 'bytesBase64'>;
-
-async function fetchOfflinePhoto(imageUrl: string, signal: AbortSignal): Promise<UnsplashPhotoServiceResult<OfflinePhoto>> {
-    try {
-        const response = await fetch(imageUrl, { redirect: 'error', signal });
-        const mime = UnsplashPhotoMimeTypeV1Schema.safeParse(response.headers.get('content-type')?.split(';', 1)[0]?.trim());
-        if (!response.ok || !response.body || !mime.success) {
-            await discard(response);
-            return refused('unsplash_image_unavailable');
-        }
-        if (Number(response.headers.get('content-length')) > UNSPLASH_PHOTO_MAX_BYTES_V1) {
-            await discard(response);
-            return refused('unsplash_image_too_large');
-        }
-        const reader = response.body.getReader();
-        const chunks: Uint8Array[] = [];
-        let length = 0;
-        try {
-            while (true) {
-                const chunk = await reader.read();
-                if (chunk.done) break;
-                length += chunk.value.byteLength;
-                if (length > UNSPLASH_PHOTO_MAX_BYTES_V1) {
-                    await reader.cancel().catch(() => undefined);
-                    return refused('unsplash_image_too_large');
-                }
-                chunks.push(chunk.value);
-            }
-        } finally {
-            reader.releaseLock();
-        }
-        if (length === 0) return refused('unsplash_image_unavailable');
-        return { ok: true, value: { mimeType: mime.data, bytesBase64: Buffer.concat(chunks, length).toString('base64') } };
-    } catch {
-        return refused('unsplash_image_unavailable');
-    }
-}
-
 export async function acquireUnsplashPhoto(
     { photoId }: UnsplashPhotoAcquireInputV1,
     accessKey: string,
@@ -201,7 +164,7 @@ export async function acquireUnsplashPhoto(
 
     // The returned hotlink remains the live image. The derivative is for offline use and export.
     const imageUrl = photo.data.urls.regular;
-    const offline = await fetchOfflinePhoto(imageUrl, signal);
-    if (!offline.ok) return offline;
-    return { ok: true, value: { photoId, imageUrl, credit, ...offline.value } };
+    const offline = await fetchMediaImageCopy(imageUrl, UnsplashPhotoMimeTypeV1Schema.options, signal);
+    if (!offline.ok) return refused(`unsplash_${offline.error}`);
+    return { ok: true, value: { photoId, imageUrl, credit, mimeType: offline.value.mediaType, bytesBase64: offline.value.contentBase64 } };
 }

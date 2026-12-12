@@ -7512,9 +7512,9 @@ describe('PluginSurfacePlacementHost', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('mounts generated Design with the exact Unsplash image origin in both browser policies', async () => {
+    it('mounts generated Design with the exact media image origins in both browser policies', async () => {
         const { DESIGN_PLUGIN_ID } = await import('@happier-dev/plugins-design/render-actions');
-        const { UNSPLASH_PHOTO_IMAGE_ORIGIN_V1 } = await import('@happier-dev/protocol/plugins/contributions/media-source');
+        const { COPIED_STOCK_MEDIA_V1, UNSPLASH_PHOTO_IMAGE_ORIGIN_V1 } = await import('@happier-dev/protocol/plugins/contributions/media-source');
         const fixture = await prepareEncryptedAccountHostedWebFixture({ pluginId: DESIGN_PLUGIN_ID });
         const proxy = createOpaquePluginFrameSource();
         const screen = await mountEncryptedAccountHostedWeb(fixture, proxy);
@@ -7533,7 +7533,10 @@ describe('PluginSurfacePlacementHost', () => {
                 .map(match => match[1]!);
             expect(policies).toHaveLength(2);
             for (const policy of policies) {
-                expect(policy).toContain(`img-src data: ${UNSPLASH_PHOTO_IMAGE_ORIGIN_V1};`);
+                const origins = [UNSPLASH_PHOTO_IMAGE_ORIGIN_V1,
+                    ...Object.values(COPIED_STOCK_MEDIA_V1).flatMap(source => source.previewOrigins)];
+                expect(policy.match(/(?:^|; )img-src ([^;]+);/u)?.[1]?.split(' ').sort())
+                    .toEqual(['data:', ...origins].sort());
                 expect(policy).toContain('connect-src data:;');
             }
         } finally { await screen.unmount(); }
