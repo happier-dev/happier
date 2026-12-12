@@ -254,6 +254,46 @@ it('opens both conditional Sentence branches in their existing cards and retains
     }
 });
 
+it('opens inherited placement in Quick Sentence and remembers it for that step only', async () => {
+    const home = await sourceHome();
+    const { WorkflowDefinitionV1Schema } = await import('@happier-dev/protocol/workflows/workflowV1');
+    const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');
+    const definition = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: ['first', 'second'].map(id => ({
+        kind: 'step', id, document: { text: 'Write a summary', references: [], attachments: [] },
+        input: [], result: { kind: 'text' },
+    })) });
+    const restorePopover = withPopoverWebGlobals();
+    try {
+        const screen = await renderScreen(<WorkflowSentenceBuilder anchorRef={createRef<View>()}
+            intent={{ name: 'Summaries', definition, trigger }} accountLifetime={home.lifetime} onRequestClose={() => {}} />, {
+            createNodeMock: element => element.type === 'View' ? {
+                addEventListener() {}, removeEventListener() {}, measureInWindow: callback => callback(0, 0, 300, 40),
+            } satisfies Pick<View, 'measureInWindow'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'> : null,
+        });
+        try {
+            const openStep = async (id: string) => {
+                await screen.pressByTestIdAsync(`workflow-builder-sentence-step:${id}`);
+                await screen.pressByTestIdAsync(`workflow-builder-step-${id}-customize`);
+            };
+            const workspaceRow = () => screen.findByTestId('workflow-builder-inspector-workspace-row');
+            await openStep('first');
+            expect(workspaceRow()).toBeNull();
+            await screen.pressByTestIdAsync('workflow-builder-inspector-group-where-header');
+            expect(workspaceRow()).not.toBeNull();
+            await screen.pressByTestIdAsync('workflow-builder-step-io-close');
+            await openStep('second');
+            expect(workspaceRow()).toBeNull();
+            await screen.pressByTestIdAsync('workflow-builder-step-io-close');
+            await openStep('first');
+            expect(workspaceRow()).not.toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    } finally {
+        restorePopover();
+    }
+});
+
 it('hands an agent-cleared Project to the full editor without reviving the source place', async () => {
     const home = await sourceHome();
     const project = { machineId: 'machine-a', directory: '/repo' };

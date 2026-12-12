@@ -781,7 +781,7 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                 <WorkflowInspectorGroup
                     disclosure={props.groupDisclosure ?? NO_DISCLOSURE}
                     {...(props.onChangeGroupDisclosure === undefined ? {} : { onChangeDisclosure: props.onChangeGroupDisclosure })}
-                    groupId="where"
+                    groupId={`block:${step.id}:where`}
                     title={t('workflows.page.sections.whereTitle')}
                     summary={t('workflows.run.stepIo.usesWorkflows', { value: `${runsInLabel(workflowTarget)} · ${formatWorkflowContinuitySummary({ draft,
                         conversation: effectiveExecution.conversation, workspace: effectiveExecution.workspace, existingSessions: props.existingSessions,

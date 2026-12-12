@@ -21,6 +21,7 @@ import { getStorage, useServerScopedMachine } from '@/sync/domains/state/storage
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { readWorkflowBlockShape } from '@/sync/domains/workflows/workflowAuthoring';
+import { EMPTY_WORKFLOW_EDITOR_VIEW_STATE, selectWorkflowBlock, setWorkflowInspectorGroupExpanded } from '@/sync/domains/workflows/workflowEditorDraft';
 import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
@@ -130,20 +131,21 @@ function WorkflowSentenceBuilderBody(
   const { blockIds } = useWorkflowEditorSelector(draftStore, readWorkflowBlockShape, sameRetainedValue);
   const name = useWorkflowEditorSelector(draftStore, readName);
   const step = blocks[0] ?? null;
-  const [selectedBlockId, selectBlock] = React.useState<string | null>(null);
+  const [view, setView] = React.useState(EMPTY_WORKFLOW_EDITOR_VIEW_STATE);
+  const { selectedBlockId, inspectorGroupDisclosure } = view;
   const [stepOptions, setStepOptions] = React.useState<{
     blockId: string;
     anchorRef: React.RefObject<View | null>;
   } | null>(null);
   const closeStepOptions = React.useCallback(() => setStepOptions(null), []);
   const openStepOptions = React.useCallback((blockId: string, anchorRef: React.RefObject<View | null>) => {
-    selectBlock(blockId);
+    setView(current => selectWorkflowBlock(current, blockId));
     setStepOptions({ blockId, anchorRef });
   }, []);
   const runHistory = useWorkflowRunInvocationHistory(null, lifetime);
   const selectSentenceBlock = React.useCallback((blockId: string | null) => {
     setStepOptions(null);
-    selectBlock(blockId);
+    setView(current => selectWorkflowBlock(current, blockId));
   }, []);
   const machine = useServerScopedMachine(serverId, project?.machineId ?? null);
   const machineName = machine ? getMachineDisplayName(machine) : null;
@@ -254,6 +256,10 @@ function WorkflowSentenceBuilderBody(
   const inspector = {
     presentation: 'pane' as const, onChange, documentEditable: true, validation,
     authoringFacts: host.authoringFacts, place, testIDPrefix: `${TEST_ID}-inspector`,
+    groupDisclosure: inspectorGroupDisclosure,
+    onChangeGroupDisclosure: (groupId: string, expanded: boolean) => {
+      setView(current => setWorkflowInspectorGroupExpanded(current, groupId, expanded));
+    },
   };
   return (
     <FloatingOverlay
