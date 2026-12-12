@@ -215,6 +215,10 @@ export function createMachineServicesRuntime(input: Readonly<{
         try { await pending; }
         finally { if (reconciliation === pending) reconciliation = undefined; }
     }
+    function reportObservationCleanupFailure(error: unknown) {
+        logger.warnLocalFile('[Machine service] Observation cleanup failed',
+            projectActionFailureCauseV1(error, 'machine_service.observation.cleanup', { allowUnknownErrorCode: false }));
+    }
     async function projectServices(request: MachineServiceDisclosureRequest & { actionId?: string; signal?: AbortSignal;
         context?: MachineServiceDisclosureRequest['context'] & { machineServicesListResource?: unknown } }, serviceId?: string, selection: ServiceSelection = {}): Promise<Readonly<{
         rows: MachineServiceRowV1[]; handles: ServiceHandle[];
@@ -584,14 +588,17 @@ export function createMachineServicesRuntime(input: Readonly<{
                 if (current.status !== 'ready') return machineServiceAdmissionFailure('service.metadata.read');
                 const unwatchInput = parsed.data;
                 const watch = current.policy.watches.find(watch => watch.watchId === unwatchInput.watchId);
-                if (!watch) { await reconcile(); return { kind: 'unchanged', revision: revision(current.policy) }; }
+                if (!watch) {
+                    await reconcile().catch(reportObservationCleanupFailure);
+                    return { kind: 'unchanged', revision: revision(current.policy) };
+                }
                 if (revision(watch) !== unwatchInput.expectedRevision) return { kind: 'conflict', revision: revision(watch), watch };
                 const mutation = await mutateMachineServiceWatchesV1({ expectedMetadataVersion: current.metadataVersion, expectedWatches: current.policy,
                     watches: { v: 1, watches: current.policy.watches.filter(candidate => candidate.watchId !== watch.watchId) } }, port,
                 request.signal ? { signal: request.signal } : undefined);
                 if (!('policy' in mutation)) return mutation.status === 'cancelled' ? unavailable('cancelled') : machineServiceAdmissionFailure('service.metadata.write');
                 result = { kind: mutation.status === 'conflict' ? 'conflict' : mutation.status === 'applied' ? 'applied' : 'unchanged', revision: revision(mutation.policy) };
-                await reconcile();
+                await reconcile().catch(reportObservationCleanupFailure);
             } else {
                 const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
                 if (!lease) return machineServiceAdmissionFailure('service.registry');
@@ -622,7 +629,10 @@ export function createMachineServicesRuntime(input: Readonly<{
                         const incumbent = lease.registry.projectManagedServices.resolveNativeService(instance, target);
                         if (incumbent && incumbent.authority !== 'machine') return unavailable('denied');
                         const existing = current.policy.watches.find(watch => machineServiceNativeIdentityKeyV1(watch) === candidate.candidateId);
-                        if (existing) { await reconcile(); return { kind: 'unchanged', revision: revision(existing), watch: existing }; }
+                        if (existing) {
+                            await reconcile().catch(reportObservationCleanupFailure);
+                            return { kind: 'unchanged', revision: revision(existing), watch: existing };
+                        }
                         if (incumbent) return unavailable('denied');
                         const watch = MachineServiceWatchV1Schema.parse({ v: 1, watchId: randomUUID(), name: candidate.name,
                             ...instance, lifecyclePurpose: watchInput.lifecyclePurpose });
@@ -634,8 +644,8 @@ export function createMachineServicesRuntime(input: Readonly<{
                         result = { kind: mutation.status === 'conflict' ? 'conflict' : mutation.status === 'applied' ? 'applied' : 'unchanged',
                             revision: actual ? revision(actual) : revision(mutation.policy), ...(actual ? { watch: actual } : {}) };
                     } else return unavailable('denied');
-                } finally { await lease.release(); }
-                if (request.actionId === 'machines.services.watch') await reconcile();
+                } finally { await lease.release().catch(reportObservationCleanupFailure); }
+                if (request.actionId === 'machines.services.watch') await reconcile().catch(reportObservationCleanupFailure);
             }
             // Validate without replacing the canonical in-process row identities.
             MACHINE_SERVICE_ACTION_OUTPUT_SCHEMAS[request.actionId].parse(result);

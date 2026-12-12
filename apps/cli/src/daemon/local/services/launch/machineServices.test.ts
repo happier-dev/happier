@@ -258,6 +258,46 @@ describe('Machine service watch front door', () => {
         } finally { await runtime.dispose(); }
     });
 
+    it('reports the committed Unwatch even when its native observer fails to detach', async () => {
+        const fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
+        const target = { serverId: 'home', machineId: 'machine' };
+        const watch = { v: 1 as const, watchId: 'watch-unwatch-cleanup', name: 'Worker', adapter: {
+            pluginId: 'example.native', localId: 'systemd' }, nativeResourceId: 'user/worker.service', lifecyclePurpose: 'deployment' as const };
+        let snapshot: MachineMetadataFieldReadV1 = { status: 'ready', metadataVersion: 1,
+            metadata: { serviceWatchesV1: { v: 1, watches: [watch] } } };
+        const port: MachineMetadataFieldPortV1 = { read: async () => snapshot, compareAndSwap: async request => {
+            snapshot = { status: 'ready', metadataVersion: 2, metadata: request.metadata };
+            return { ...snapshot, status: 'applied' };
+        } };
+        const runtime = createMachineServicesRuntime({ target, readMetadata: () => snapshot, captureMetadataPort: () => port });
+        const context = { surface: 'cli' as const, authority: 'present_user' as const };
+        let nativeStops = 0;
+        let releaseAttempted = false;
+        try {
+            const listed = MachineServicesListResultV1Schema.parse(await runtime.execute({ actionId: 'machines.services.list', input: target, context }));
+            const revision = listed.kind === 'snapshot' ? listed.services[0]?.watchRevision : undefined;
+            if (!revision) throw new Error('Expected the saved watch revision');
+            await fixture.registry.projectManagedServices.superviseMachine({ ...target, watch, isCurrent: () => true,
+                async releaseObservation() {
+                    releaseAttempted = true;
+                    throw new Error('Native observer connection could not close');
+                }, lifecycle: {
+                    async inspect() { return { phase: 'running', readiness: 'ready', endpoint: null }; },
+                    async stop() { nativeStops++; return { status: 'stopped' }; },
+                },
+            });
+            const result = await runtime.execute({ actionId: 'machines.services.unwatch', context,
+                input: { ...target, watchId: watch.watchId, expectedRevision: revision } });
+            expect(snapshot).toMatchObject({ metadataVersion: 2, metadata: { serviceWatchesV1: { watches: [] } } });
+            expect(releaseAttempted).toBe(true);
+            expect(nativeStops).toBe(0);
+            expect(result).toMatchObject({ kind: 'applied' });
+        } finally {
+            await Promise.allSettled([runtime.dispose()]);
+            await fixture.dispose();
+        }
+    });
+
     it('discovers an installed native adapter and adopts only its reviewed instance without starting or stopping it', async () => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-machine-services-'));
         const pluginRoot = join(happyHomeDir, 'native-plugin');
