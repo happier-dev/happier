@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react';
+import { openZipEntriesV1 } from '@happier-dev/plugin-sdk/resources';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
@@ -358,6 +359,56 @@ describe('Design Fill', () => {
     }));
     await kit.press('Add row');
     expect(kit.host.querySelector('[aria-label="Row 1 headline"]')).not.toBeNull();
+    expect(kit.applied).toEqual([]);
+  });
+
+  it('downloads the filled Bulk scenes as one ordered PNG archive without saving a Work', async () => {
+    const kit = await mountKit();
+    const scenes: string[] = [];
+    const blob = vi.fn<(value: Blob) => string>(() => 'blob:design');
+    const previousCreate = URL.createObjectURL;
+    const previousRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = blob;
+    URL.revokeObjectURL = () => undefined;
+    const decode = HTMLImageElement.prototype.decode;
+    HTMLImageElement.prototype.decode = async function () {};
+    const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const canvas = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage(image: HTMLImageElement) { scenes.push(decodeURIComponent(image.src)); }, fillRect() {},
+    } as unknown as CanvasRenderingContext2D);
+    const png = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (this: HTMLCanvasElement, done, mime) {
+      const bytes = new TextEncoder().encode(`${this.width}×${this.height}`);
+      done(Object.assign(new Blob([bytes], { type: mime }), { arrayBuffer: async () => bytes.buffer }));
+    });
+    onTestFinished(() => {
+      URL.createObjectURL = previousCreate;
+      URL.revokeObjectURL = previousRevoke;
+      HTMLImageElement.prototype.decode = decode;
+      download.mockRestore();
+      canvas.mockRestore();
+      png.mockRestore();
+    });
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    await kit.press('Paste rows');
+    await kit.type(kit.host.querySelector<HTMLTextAreaElement>('[aria-label="Rows to paste"]')!, bulkCsv(2));
+    await kit.press('Use rows');
+    await kit.press('Download PNGs');
+    await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
+    expect(scenes[0]).toContain('Launch 1');
+    expect(scenes[1]).toContain('Launch 2');
+    const zip = blob.mock.calls.at(-1)![0];
+    const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as ArrayBuffer);
+      reader.onerror = reject;
+      reader.readAsArrayBuffer(zip);
+    });
+    const archive = await openZipEntriesV1(new Uint8Array(bytes));
+    try {
+      expect(archive.entries.map(entry => entry.path)).toEqual(['1.png', '2.png']);
+      expect(new TextDecoder().decode(await archive.read('1.png'))).toMatch(/^\d+×\d+$/u);
+    } finally { await archive.close(); }
     expect(kit.applied).toEqual([]);
   });
 

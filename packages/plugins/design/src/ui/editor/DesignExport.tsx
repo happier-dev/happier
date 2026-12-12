@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { writeZipEntriesV1 } from '@happier-dev/plugin-sdk/resources';
+import { designPngArchive, saveDesignFile } from './designDownload.js';
 import { DESIGN_CODE_EXPORT_FORMATS, DESIGN_RASTER_SCALES, DESIGN_TOKEN_EXPORT_FORMATS, type DesignRasterScale } from '../../artifacts/designExport.js';
 import type { DesignLintIssueV1 } from '../../artifacts/designLint.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
@@ -40,20 +40,6 @@ const DESIGN_DOWNLOADS: readonly DownloadFile[] = [
   { name: 'frame.pdf', type: 'application/pdf', scope: 'frame', hint: 'Current frame on a connected Machine' },
   { name: 'all-frames.pdf', type: 'application/pdf', scope: 'work', hint: 'One page per frame on a connected Machine' },
 ];
-
-function saveDesignFile(name: string, blob: Blob) {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = name;
-  link.hidden = true;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  // The download has its own reference to the bytes once it starts; the URL is released after this task.
-  setTimeout(() => URL.revokeObjectURL(url), 0);
-}
-
 
 function DownloadMenu({ files, download }: {
   files: readonly DownloadFile[];
@@ -228,13 +214,9 @@ export function DesignExport({ work, placement, modeId, revision, readCode, rast
       })
       : designViewports(work).filter(viewport => !fixed || viewport.id === fixed)
         .map(viewport => ({ frameId, viewportId: viewport.id, path: `${viewport.id}.png` }));
-    async function* images() {
-      for (const { frameId, viewportId, path } of placements) {
-        const image = await raster(frameId, viewportId, 'image/png');
-        yield { path, bytes: new Uint8Array(await image.arrayBuffer()) };
-      }
-    }
-    return new Blob([Uint8Array.from(await writeZipEntriesV1(images()))], { type: 'application/zip' });
+    return designPngArchive(placements.map(({ frameId, viewportId, path }) => ({
+      path, png: () => raster(frameId, viewportId, 'image/png'),
+    })));
   }
 
   const download = (file: DownloadFile) => run(`Preparing ${file.name}…`, async () => {

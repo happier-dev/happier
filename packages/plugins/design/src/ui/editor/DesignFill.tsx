@@ -27,6 +27,9 @@ import type {
   DesignParameterV1,
   DesignWorkV1,
 } from '../../artifacts/designWorkV1.js';
+import { rasterizeMountedDesignFrame } from '../../render/mountedDesignRender.js';
+import { resolveDesignRenderScene } from '../../render/resolveDesignRenderScene.js';
+import { designPngArchive, saveDesignFile } from './designDownload.js';
 import type { DesignFontFace } from '../../render/renderDesignFrame.js';
 import { DesignFramePreview, designImageResolver } from '../designPanelCard.js';
 import {
@@ -1212,6 +1215,8 @@ export function DesignFill(props: {
     {},
   );
   const [creating, setCreating] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState<string>();
   const [selected, setSelected] = useState(0);
   const [editingPhoneRow, setEditingPhoneRow] = useState(false);
   const bulk = useBulk(work, media);
@@ -1260,6 +1265,30 @@ export function DesignFill(props: {
       frameIds: [bulk.format],
       ...(perRow ? { output: 'per-row' } : {}),
     });
+  const downloadBulkPngs = () => {
+    setDownloading(true);
+    setDownloadError(undefined);
+    const modeId = props.modeId ?? undefined;
+    function* images() {
+      for (let index = 0; index < bulk.length; index++) {
+        const applied = bulk.entryAt(index)?.applied;
+        if (!applied?.ok) throw new Error('Review the flagged rows before downloading.');
+        const frame = applied.work.frames[applied.frames[0]!.frameId]!;
+        const activeMode = frame.modeId ?? modeId;
+        const scene = resolveDesignRenderScene(applied.work, {
+          frameId: frame.frameId, frameRevision: frame.frameRevision, viewportId: viewportOf(applied.work, frame.frameId).id,
+          ...(activeMode ? { modeId: activeMode } : {}),
+        });
+        if (!scene.ok) throw new Error('The preview format is unavailable.');
+        yield { path: `${index + 1}.png`, png: () => rasterizeMountedDesignFrame(document, {
+          frame: scene.frame, viewport: scene.viewport, tokens: scene.tokens ?? {}, ...applied.media,
+        }, { scale: 1, mime: 'image/png' }) };
+      }
+    }
+    void designPngArchive(images()).then(archive => saveDesignFile('slides.zip', archive)).catch(error => {
+      setDownloadError(error instanceof Error ? error.message : 'The PNGs could not be downloaded.');
+    }).finally(() => setDownloading(false));
+  };
   const replaceImage = (key: string, file: File) => {
     void file.arrayBuffer().then((bytes) => {
       setValues((current) => ({
@@ -1335,6 +1364,12 @@ export function DesignFill(props: {
       options={[['single-work', 'One Work'], ['per-row', 'One Work per row']]}
       onPick={output => setPerRow(output === 'per-row')} />
   ) : null;
+  const downloadSlides = slides ? <>
+    {downloadError ? <p className="dcf-err" role="alert">{downloadError}</p> : null}
+    <button type="button" className="dce-btn secondary" disabled={failure.failedCount > 0 || downloading} onClick={downloadBulkPngs}>
+      {downloading ? 'Preparing PNGs…' : 'Download PNGs'}
+    </button>
+  </> : null;
   const createSlides = (
     <button
       type="button"
@@ -1499,7 +1534,7 @@ export function DesignFill(props: {
                 {outputChoice}
                 {addRow}
               </div>
-              <div className="dcf-foot">{createSlides}</div>
+              <div className="dcf-foot">{downloadSlides}{createSlides}</div>
             </DesignSheet>
           </>
         )}
@@ -1557,6 +1592,7 @@ export function DesignFill(props: {
           ) : (
             <>
               {bulkError}
+              {downloadSlides}
               {createSlides}
             </>
           )}
