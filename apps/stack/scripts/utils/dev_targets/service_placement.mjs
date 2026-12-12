@@ -1,15 +1,20 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { loadDevTargetsConfig, parseDevTargetsConfig, writeDevTargetsConfigFile } from './config.mjs';
 import { redactFailureDiagnostic, runCaptureResult } from '../proc/proc.mjs';
 import { writeJsonAtomic } from '../fs/json.mjs';
-import { getRootDir, getRepoDir } from '../paths/paths.mjs';
+import { getRootDir } from '../paths/paths.mjs';
 import { resolveRuntimeBuildAuthority } from '../../runtime/shared/runtime_build_authority.mjs';
 import { getServerLightDataDirFromEnvOrDefault } from '../stack/dirs.mjs';
 import { hasRetainedServerData } from './retained_server_data.mjs';
 import { HOST_OBSERVATION_PROGRAMS } from './host_observation.mjs';
 import { assertPinnedHostMemoryFloor } from '../proc/admission_client.mjs';
+
+// The probe runs no source from the Stack's checkout. The running tooling owns a
+// prepared, synchronized checkout; a committed source checkout has neither.
+const TOOLING_REPO_DIR = fileURLToPath(new URL('../../../../../', import.meta.url));
 
 export const DEFAULT_QA_TARGET_NAMES = Object.freeze(['nl3', 'nl1', 'mac3-linux']);
 
@@ -84,12 +89,11 @@ export async function loadControlledRuntimeConfig({ stackName, sourceDir, preser
   const loaded = { ...own, config, authority, producer: stackName === authority.producerStackName, qaExplicitlySet };
   const initialTargets = qaTargetNames(env);
   if (initializeQaDaemonPlacement && !isProducer && !own.daemonExplicitlySet && initialTargets.length && env.HAPPIER_STACK_NO_DEV_TARGETS !== '1') {
-    sourceDir ||= getRepoDir(rootDir, env);
     assertQaPoolEligibility(targets, initialTargets, 'daemon');
     const selected = await selectControlledTarget({ loaded, config,
       qa: { mode: 'prefer-target', targets: initialTargets }, retained: null,
       authorityLabel: 'daemon', selectMostAvailableMemory: true,
-      sourceDir, env, logger, runCaptureResultImpl });
+      env, logger, runCaptureResultImpl });
     if (!selected) throw new Error('[dev-targets] no QA daemon host has a valid available-memory observation; no Machine pin was written');
     config = parseDevTargetsConfig({ ...config, runtimePlacement: { ...config.runtimePlacement,
       daemon: { mode: 'prefer-target', target: selected.target.name, fallback: 'local' } } });
@@ -111,11 +115,10 @@ export async function resolveControlledQaBrowserTarget({ stackName, sourceDir, t
     qaTargetNames(env, resolveDefaultQaTargetNames(loaded.config.targets)),
     'HAPPIER_STACK_QA_BROWSER_TARGETS');
   assertQaPoolEligibility(loaded.config.targets, names, 'browser');
-  sourceDir ||= getRepoDir(getRootDir(import.meta.url), env);
   const selected = await selectControlledTarget({ loaded, config: loaded.config,
     qa: { mode: 'prefer-target', targets: names }, retained: null,
     authorityLabel: 'browser', selectMostAvailableMemory: !targetName, enforcePinnedFloor: Boolean(targetName),
-    sourceDir, env, logger, runCaptureResultImpl });
+    env, logger, runCaptureResultImpl });
   if (!selected) throw new Error('[dev-targets] no QA browser host has a valid available-memory observation; controller-local browser fallback is disabled');
   return { ...loaded, ...selected };
 }
@@ -150,7 +153,7 @@ function qaProbeFailure(message, result, env) {
 // Ask the existing commands-auto owner to select and run a read-only host
 // probe. The temporary config is only its invocation projection of the QA
 // policy, parsed by the same dev-targets owner, not a second placement store.
-async function probeControlledPlacement({ config, sourceDir, env, targetName, observeMemory = false }, runCaptureResultImpl) {
+async function probeControlledPlacement({ config, env, targetName, observeMemory = false }, runCaptureResultImpl) {
   const directory = await mkdtemp(join(tmpdir(), 'hstack-qa-placement-'));
   try {
     const path = join(directory, 'dev-targets.json');
@@ -161,10 +164,10 @@ async function probeControlledPlacement({ config, sourceDir, env, targetName, ob
       ? { mode: 'prefer-target', target: targetName, fallback: 'local' }
       : { ...qa, includeLocal: false };
     await writeJsonAtomic(path, parseDevTargetsConfig({ ...config, commandExecution }));
-    return await runCaptureResultImpl(join(sourceDir, 'apps/stack/bin/hstack-exec'), [
+    return await runCaptureResultImpl(join(TOOLING_REPO_DIR, 'apps/stack/bin/hstack-exec'), [
       ...(targetName ? ['--allow-target', `--target=${targetName}`] : []), '--', 'node', '-e',
       HOST_OBSERVATION_PROGRAMS[observeMemory ? 'memory' : 'identity'],
-    ], { cwd: sourceDir, env: { ...env, HAPPIER_EXEC_CONFIG_PATH: path, HAPPIER_DEV_TARGET_EXECUTION: '' } });
+    ], { cwd: TOOLING_REPO_DIR, env: { ...env, HAPPIER_EXEC_CONFIG_PATH: path, HAPPIER_DEV_TARGET_EXECUTION: '' } });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -174,7 +177,6 @@ export async function resolveControlledRuntimePlacement({ stackName, stackBaseDi
   excludeTargetNames = [], daemonLaunchRequested = false, env = process.env },
   { runCaptureResult: runCaptureResultImpl = runCaptureResult, logger = console } = {}) {
   const loaded = await loadControlledRuntimeConfig({ stackName, sourceDir, preserveLocalPlacement: true, env }, { logger, runCaptureResult: runCaptureResultImpl });
-  sourceDir ||= getRepoDir(getRootDir(import.meta.url), env);
   const { config } = loaded;
   const local = { ...loaded, target: null, runtimeTarget: { platform: process.platform, arch: process.arch },
     policy: { server: { mode: 'local' }, daemons: { mode: 'local' }, expo: { mode: 'local' }, commands: { mode: 'local' } }, targetPlans: [] };
@@ -193,7 +195,7 @@ export async function resolveControlledRuntimePlacement({ stackName, stackBaseDi
     logger.warn?.('[dev-targets] QA targets unavailable; using local runtime placement');
   }
   const selected = qa.mode !== 'local' && qa.targets.length
-    ? await selectControlledTarget({ loaded, config, qa, retained, sourceDir, env, logger, runCaptureResultImpl }) : null;
+    ? await selectControlledTarget({ loaded, config, qa, retained, env, logger, runCaptureResultImpl }) : null;
   const target = selected?.target ?? null;
   const runtimeTarget = selected?.runtimeTarget ?? local.runtimeTarget;
   const daemonOverride = loaded.daemonExplicitlySet ? config.runtimePlacement.daemon : null;
@@ -203,7 +205,7 @@ export async function resolveControlledRuntimePlacement({ stackName, stackBaseDi
   const daemon = daemonOverride?.mode === 'prefer-target'
     ? loaded.initializedQaDaemonPlacement ?? await selectControlledTarget({ loaded, config,
       qa: { mode: 'prefer-target', targets: [daemonOverride.target], fallback: 'error' },
-      retained: daemonOverride.target, authorityLabel: 'daemon', sourceDir, env, logger, runCaptureResultImpl,
+      retained: daemonOverride.target, authorityLabel: 'daemon', env, logger, runCaptureResultImpl,
       enforcePinnedFloor: daemonLaunchRequested && env.HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK !== '1' }) : null;
   const policy = { server: target ? { mode: 'prefer-target', target: target.name, fallback: 'error' } : { mode: 'local' },
     daemons: daemon ? { mode: 'prefer-target', target: daemon.target.name, fallback: 'error' } : { mode: 'local' },
@@ -215,7 +217,7 @@ export async function resolveControlledRuntimePlacement({ stackName, stackBaseDi
 }
 
 async function selectControlledTarget({ loaded, config, qa, retained, authorityLabel = 'server',
-  selectMostAvailableMemory = false, enforcePinnedFloor = false, sourceDir, env, logger, runCaptureResultImpl }) {
+  selectMostAvailableMemory = false, enforcePinnedFloor = false, env, logger, runCaptureResultImpl }) {
   const attempts = qa.mode === 'auto' ? [null] : qa.targets;
   let best = null;
   for (const targetName of attempts) {
@@ -229,7 +231,7 @@ async function selectControlledTarget({ loaded, config, qa, retained, authorityL
       const pinnedFloor = enforcePinnedFloor
         ? config.targets.find(target => target.name === targetName)?.autoHostMemoryFloorKiB : 0;
       result = await probeControlledPlacement({ config: retained ? config : { ...config, runtimePlacement: { ...config.runtimePlacement, qa } },
-        syncStackBaseDir: loaded.authority.producerStackBaseDir, sourceDir, env, targetName,
+        syncStackBaseDir: loaded.authority.producerStackBaseDir, env, targetName,
         observeMemory: selectMostAvailableMemory || pinnedFloor > 0 }, runCaptureResultImpl);
       const diagnostic = redactFailureDiagnostic(result.err, env);
       if (diagnostic) logger.warn?.(diagnostic);

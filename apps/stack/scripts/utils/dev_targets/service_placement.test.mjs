@@ -4,6 +4,7 @@ import test from 'node:test';
 import { mkdir, mkdtemp, readFile, lstat, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import * as placement from './service_placement.mjs';
 import { writeJsonAtomic } from '../fs/json.mjs';
 import { loadDevTargetsConfig } from './config.mjs';
@@ -251,7 +252,8 @@ test('explicit fresh controlled QA uses the native automatic selector over its o
       runtimePlacement: { ...config.runtimePlacement, daemon: { mode: 'local' } } });
     const result = await placement.resolveControlledRuntimePlacement({ stackName: 'qa', stackBaseDir: join(root, 'qa'), sourceDir: '/repo', env }, {
       runCaptureResult: async (command, args, options) => {
-        assert.ok(command.endsWith('/apps/stack/bin/hstack-exec'));
+        // A committed source checkout has no prepared packages, so it cannot launch the probe itself.
+        assert.equal(command, fileURLToPath(new URL('../../../bin/hstack-exec', import.meta.url)));
         const projection = JSON.parse(await readFile(options.env.HAPPIER_EXEC_CONFIG_PATH, 'utf8'));
         assert.deepEqual(projection.commandExecution.targets, ['linux2', 'linux3']);
         assert.equal(projection.commandExecution.includeLocal, false);
