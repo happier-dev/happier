@@ -817,9 +817,12 @@ const WEBSITE_ACTION_CATALOG_PATHS = [WEBSITE_ACTION_CATALOG_ENTRY, 'apps/websit
 
 const PROTOCOL_EXPORTS_ENTRY = 'packages/protocol/scripts/generate-exports.mjs';
 const WORKFLOW_STARTERS_ENTRY = 'apps/website/scripts/generate-workflow-starters.mjs';
-const WORKFLOW_STARTERS_OUTPUT = 'apps/website/src/r11/generated/workflow-starters.js';
+const WORKFLOW_STARTERS_OUTPUTS = [
+  'apps/website/src/r11/generated/workflow-starters.js',
+  'apps/website/src/r11/generated/workflow-starter-maps.js',
+];
 const WORKFLOW_STARTERS_INPUTS = [WORKFLOW_STARTERS_ENTRY, 'apps/website/scripts/writeChangedFile.mjs',
-  WORKFLOW_STARTERS_OUTPUT, 'packages/protocol/src/workflows/builtins',
+  ...WORKFLOW_STARTERS_OUTPUTS, 'packages/protocol/src/workflows/builtins',
   'apps/ui/sources/text/translations/workflowExamplesTranslations.shared.ts'];
 
 const SDK_TOOLCHAIN_ENTRY = `${SDK_ROOT}/scripts/generatePublicToolchainCompatibility.mjs`;
@@ -1083,7 +1086,7 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, recordInput
     }
     if (workflowStarters) {
       await generated('Website workflow starters', WORKFLOW_STARTERS_ENTRY, detail =>
-        detail === 'workflow-starters.js is stale: re-run the generator.' ? [WORKFLOW_STARTERS_OUTPUT] : []);
+        WORKFLOW_STARTERS_OUTPUTS.filter(path => detail === `${posix.basename(path)} is stale: re-run the generator.`));
     }
     if (website) {
       const result = await run(WEBSITE_ACTION_CATALOG_ENTRY, ['--check']);
@@ -1261,7 +1264,7 @@ export function generatedOutputDriftRepair({ repo, base, head, failure }) {
   }
   if (check !== 'generated output freshness' || !path) return;
   const writers = [
-    [path === WORKFLOW_STARTERS_OUTPUT, 'workflowStarters', 'pnpm --filter @happier-dev/website generate:workflow-starters'],
+    [WORKFLOW_STARTERS_OUTPUTS.includes(path), 'workflowStarters', 'pnpm --filter @happier-dev/website generate:workflow-starters'],
     [WEBSITE_REPLAY_OUTPUTS.has(path), 'website', 'pnpm --filter @happier-dev/website generate:actions'],
     [path === SDK_TOOLCHAIN_OUTPUT, 'toolchain', 'pnpm --filter @happier-dev/plugin-sdk generate:public-toolchain'],
     [path === `${SDK_ROOT}/API.md` || path === `${SDK_ROOT}/src/index.browser.ts`, 'api',

@@ -72,6 +72,8 @@ test('post-commit verification catches a changed bundled manifest input with the
 test('rolling freshness checks prepare the exact candidate once for both generators', async t => {
   const manifest = 'packages/plugins/machine-railway/src/manifest.ts';
   const website = 'apps/website/scripts/generate-actions-catalog.mjs';
+  const workflow = 'apps/website/scripts/generate-workflow-starters.mjs';
+  const workflowMap = 'apps/website/src/r11/generated/workflow-starter-maps.js';
   const observations = fs.mkdtempSync(path.join(os.tmpdir(), 'rolling-freshness-observations-'));
   t.after(() => fs.rmSync(observations, { recursive: true, force: true }));
   const log = path.join(observations, 'preparations');
@@ -92,15 +94,23 @@ test('rolling freshness checks prepare the exact candidate once for both generat
     'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': 'export {};',
     [manifest]: 'export {};',
     [website]: 'export {};',
+    [workflow]: `
+      import { readFileSync } from 'node:fs';
+      if (readFileSync(${JSON.stringify(workflowMap)}, 'utf8') !== 'current') {
+        throw new Error('workflow-starter-maps.js is stale: re-run the generator.');
+      }
+    `,
+    [workflowMap]: 'current',
   });
   write(manifest, 'export const updated = true;');
   write(website, "throw new Error('Stale generated website data: fixture.js. Run `pnpm run generate:actions`.');");
+  write(workflowMap, 'stale');
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
-  git('add', '--', manifest, website);
+  git('add', '--', manifest, website, workflowMap);
   const tree = git('write-tree');
   const result = await runCommitGate({ repo, base, tree, phase: 'post-commit' });
   assert.equal(result.check, 'generated output freshness', JSON.stringify(result));
-  assert.deepEqual(result.findings, ['apps/website/fixture.js']);
+  assert.deepEqual(result.findings, [workflowMap, 'apps/website/fixture.js']);
   const preparations = fs.readFileSync(log, 'utf8').trim().split('\n');
   assert.equal(preparations.length, 1, preparations.join('\n'));
 });
