@@ -1229,6 +1229,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 errorClass: 'DaemonAdmissionError', message: 'invalid_encrypted_envelope' }, machineId, {
                 refusalBranch: 'daemon_envelope_rejected',
                 ...(request.envelope.requestId === undefined ? {} : { requestId: request.envelope.requestId }),
+                ...(result.failureCause?.nativeErrorReason === undefined ? {} : { relayCode: result.failureCause.nativeErrorReason }),
             });
         }
         const rpcRefusal = !result && forwarded.value.result && typeof forwarded.value.result === 'object'

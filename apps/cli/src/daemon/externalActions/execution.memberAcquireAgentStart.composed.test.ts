@@ -1148,7 +1148,7 @@ it("the owner's controller refuses a member's delegated acquire root carrying an
     principal: { accountId: principalAccountId, authority: 'account_automation', authentication: { kind: 'terminal', tokenEpoch: 0 } },
     placement: { machineId: OWNER_MACHINE_ID, target: relayed.envelope.target } })) as unknown;
   const nothing = { steps: [], reports: 0, ownerRequests: [], managedWrites: [] };
-  const refusedEnvelope = { kind: 'invalid_request', errorCode: 'invalid_envelope', requestId: relayed.envelope.requestId };
+  const refusedEnvelope = expect.objectContaining({ kind: 'invalid_request', errorCode: 'invalid_envelope', requestId: relayed.envelope.requestId });
   const forbidden = { error: 'Forbidden', errorCode: 'RPC_FORBIDDEN', effectAttempted: false };
   // A third Account, consistently swapped into the root, its principal and Home's admission.
   expect(await deliver(dispatch('mallory'), 'mallory')).toEqual({ result: refusedEnvelope, ...nothing });

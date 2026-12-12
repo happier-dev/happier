@@ -317,6 +317,28 @@ describe("createExternalActionDaemonDispatcher", () => {
             errorCode: 'invalid_encrypted_envelope', requestId: 'request-daemon-admission' });
     });
 
+    it('passes the daemon envelope refusal reason through unchanged and witnesses only that closed reason', async () => {
+        const records = capturePhaseRecords();
+        const failureCause = { phase: 'external_action.envelope_admission', errorClass: 'Error',
+            errorCode: 'invalid_encrypted_envelope', httpStatus: null, nativeErrorReason: 'authorization_envelope_digest' };
+        const dispatch = createExternalActionDaemonDispatcher({
+            io: {} as never,
+            resolveMachine: async () => 'available',
+            forwardRpc: async () => ({ ok: true, result: { kind: 'invalid_request',
+                errorCode: 'invalid_encrypted_envelope', requestId: 'request-daemon-reason', failureCause } }),
+        });
+        const request = { actionId: 'browser.diagnostics.snapshot', principal,
+            envelope: { v: 2 as const, requestId: 'request-daemon-reason',
+                target: { kind: 'machine' as const, machineId: 'machine-1' },
+                payload: { t: 'encrypted' as const, c: 'private-envelope-marker' } } };
+        await expect(dispatch(request)).resolves.toEqual({ kind: 'invalid_request',
+            errorCode: 'invalid_encrypted_envelope', requestId: 'request-daemon-reason', failureCause });
+        const witnesses = records.filter((record) => record.msg === '[external-action-phase]');
+        expect(witnesses).toMatchObject([{ refusalBranch: 'daemon_envelope_rejected',
+            relayCode: 'authorization_envelope_digest' }]);
+        expect(JSON.stringify(witnesses)).not.toContain('private-');
+    });
+
     it("returns operation-scoped update required before sending an authorized invocation to an old daemon", async () => {
         const forwardRpc = vi.fn();
         const resolveMachine = vi.fn(async (input: Readonly<{

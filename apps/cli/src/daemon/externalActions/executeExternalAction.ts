@@ -51,6 +51,8 @@ import { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema }
 import { reconcileExternalActionTarget } from './reconcileExternalActionTarget';
 import { SESSION_RUNTIME_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SessionRunnerRuntimeRefreshActionInputV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
+import { refuseExternalActionEnvelope, type StrictOpenPhase } from './externalActionEnvelopeRefusal';
+import type { DeploymentChildDerivationRefusal } from '@/api/externalActionExecutionAuthorization';
 import { projectExternalActionRequesterHttpAuthorization, readReviewedExternalActionInput, resolveExternalActionAccountInvocationSurface,
   resolveExternalActionRootInvocationAuthority, withScopedExternalActionAuthorizationVerification } from '@/api/externalActionExecutionAuthorization';
 import { admitExternalActionRequesterInvocationAttributionV1, usesManagedControllerExternalActionCodecV1, openManagedControllerActionCodecV1, openManagedCreationActionCodecV1,
@@ -387,11 +389,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       envelopeVersion: envelope.data.v,
       refusalBranch: refusedAuthorizationPhase,
     });
-    return {
-      kind: 'invalid_request',
-      errorCode: envelope.data.v === 2 ? 'invalid_encrypted_envelope' : 'invalid_envelope',
-      ...(envelope.data.requestId === undefined ? {} : { requestId: envelope.data.requestId }),
-    };
+    return refuseExternalActionEnvelope(envelope.data, refusedAuthorizationPhase);
   }
 
   const cancelledBeforeOpen = () => ({ kind: 'invalid_request', errorCode: 'cancelled',
@@ -443,7 +441,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     if (authorization.binding.requesterOperationRead && (envelope.data.v !== 2 || !envelope.data.requesterOperationRead
       || input.machineAdmission?.actorAccountId !== authorization.binding.accountId
       || input.machineAdmission.installationId !== authorization.binding.installationId)) {
-      return { kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope', requestId: envelope.data.requestId };
+      return refuseExternalActionEnvelope(envelope.data, 'requester_operation_read_mismatch');
     }
     const current = await runExternalActionPhase('managed_controller_codec_currentness', input.currentMachineId, () =>
       input.verifyExecutionAuthorization!({ authorization, effectActionId: actionId.data,
@@ -461,11 +459,11 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     restrictedSessionBirth = opened?.restrictedSessionBirth;
     machineSetupAppBlockIds = opened?.machineSetupAppBlockIds;
     telemetryEnvironmentContentKey = opened?.telemetryEnvironmentContentKey;
-    if (!envelopeCodecMaterial) return { kind: 'invalid_request',
-      errorCode: !current.ok && current.executionFailure ? current.executionFailure.errorCode
-        : envelope.data.v === 2 ? 'invalid_encrypted_envelope' : 'invalid_envelope',
-      ...(!current.ok && current.executionFailure?.failureCause ? { failureCause: current.executionFailure.failureCause } : {}),
-      ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}) };
+    if (!envelopeCodecMaterial) return !current.ok && current.executionFailure
+      ? { kind: 'invalid_request', errorCode: current.executionFailure.errorCode,
+        ...(current.executionFailure.failureCause ? { failureCause: current.executionFailure.failureCause } : {}),
+        ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}) }
+      : refuseExternalActionEnvelope(envelope.data, 'managed_controller_codec_unopenable');
     rootAdmittedTarget = authorization.binding.target;
   }
   if (envelope.data.managedCreationCodec) {
@@ -483,11 +481,11 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       }) : null;
     envelopeCodecMaterial = opened?.material ?? null;
     controllerInvocation = opened?.invocation;
-    if (!opened || managedControllerCodec) return { kind: 'invalid_request',
-      errorCode: current && !current.ok && current.executionFailure ? current.executionFailure.errorCode
-        : envelope.data.v === 2 ? 'invalid_encrypted_envelope' : 'invalid_envelope',
-      ...(current && !current.ok && current.executionFailure?.failureCause ? { failureCause: current.executionFailure.failureCause } : {}),
-      requestId: envelope.data.requestId };
+    if (!opened || managedControllerCodec) return current && !current.ok && current.executionFailure
+      ? { kind: 'invalid_request', errorCode: current.executionFailure.errorCode,
+        ...(current.executionFailure.failureCause ? { failureCause: current.executionFailure.failureCause } : {}),
+        requestId: envelope.data.requestId }
+      : refuseExternalActionEnvelope(envelope.data, 'managed_creation_codec_unopenable');
     managedReviewedParent = opened.reviewedParent;
     managedSessionCreationTag = opened.sessionCreationTag;
     rootAdmittedTarget = authorization?.binding.target;
@@ -518,9 +516,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     && (executionAuthorization.data.requesterAccountContext || prepareOwnAccount)) {
     const authorization = executionAuthorization.data;
     diagnoseSessionInput('requester_prepare', 'started');
-    if (!input.prepareRequesterAccountContext) return { kind: 'invalid_request',
-      errorCode: envelope.data.v === 2 ? 'invalid_encrypted_envelope' : 'invalid_envelope',
-      ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}) };
+    if (!input.prepareRequesterAccountContext) return refuseExternalActionEnvelope(envelope.data, 'requester_prepare_unavailable');
     trace('requester_prepare.begin');
     const preparedRequester = await runExternalActionPhase('requester_prepare', input.currentMachineId, () =>
       input.prepareRequesterAccountContext!({ authorization,
@@ -539,10 +535,11 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
           accountEncryptionMode: executionAuthorization.data.binding.accountEncryptionMode }),
         refusalBranch: 'requester_home_unavailable',
       });
-      return { kind: 'invalid_request',
-        errorCode: requesterFailure?.errorCode ?? (envelope.data.v === 2 ? 'invalid_encrypted_envelope' : 'invalid_envelope'),
-        ...(requesterFailure?.failureCause ? { failureCause: requesterFailure.failureCause } : {}),
-        ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}) };
+      return requesterFailure
+        ? { kind: 'invalid_request', errorCode: requesterFailure.errorCode,
+          ...(requesterFailure.failureCause ? { failureCause: requesterFailure.failureCause } : {}),
+          ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}) }
+        : refuseExternalActionEnvelope(envelope.data, 'requester_prepare_refused');
     }
     diagnoseSessionInput('requester_prepare', 'prepared');
     rootAdmittedTarget = authorization.binding.target;
@@ -571,10 +568,13 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       const material = envelopeCodecMaterial;
       resolveEncryption = async () => ({ serverIdentityId: executionAuthorization.data.binding.serverIdentityId, material });
     } else if (executionAuthorization?.success && (recipientTransport || executionAuthorization.data.invocationTransportKey)) {
+      const reviewed: { refusal?: DeploymentChildDerivationRefusal } = {};
       const material = recipientTransport ? await readReviewedExternalActionInput({ authorization: executionAuthorization.data,
-        envelope: request, ...(input.signal ? { signal: input.signal } : {}) }, recipientTransport) : null;
+        envelope: request, onRefused: reason => { reviewed.refusal = reason; },
+        ...(input.signal ? { signal: input.signal } : {}) }, recipientTransport) : null;
       if (input.signal?.aborted) return cancelledBeforeOpen();
-      if (!material) return { kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope', requestId: request.requestId };
+      if (!material) return refuseExternalActionEnvelope(request,
+        reviewed.refusal ? `reviewed_input_${reviewed.refusal}` : 'reviewed_input_unavailable');
       resolveEncryption = async () => ({ serverIdentityId: executionAuthorization.data.binding.serverIdentityId, material });
     } else {
       resolveEncryption = requesterContext?.resolveEncryption ?? input.resolveEncryption;
@@ -602,7 +602,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     if (!apiTokenPrincipal && !accountPrincipal) {
       diagnoseSessionInput('strict_envelope_open', 'principal_refused');
       refuseExternalActionPhase('encryption_principal', input.currentMachineId);
-      return { kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope', requestId: request.requestId };
+      return refuseExternalActionEnvelope(request, 'encryption_principal_missing');
     }
     const binding: ExternalActionEncryptionBindingV2 = {
       serverIdentityId: encryption.serverIdentityId, accountId: apiTokenPrincipal?.accountId ?? accountPrincipal!.accountId,
@@ -622,10 +622,11 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     if (foreignTarget) {
       diagnoseSessionInput('strict_envelope_open', 'receiver_refused');
       refuseExternalActionPhase('encryption_receiver', input.currentMachineId);
-      return { kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope', requestId: request.requestId };
+      return refuseExternalActionEnvelope(request, 'encryption_receiver_mismatch');
     }
+    const strictOpen: { phase?: StrictOpenPhase } = {};
     const opened = timeApprovalPhaseSync('approval.external.request_open', () => openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding, material: encryption.material,
-      onFailure: failure => { refuseExternalActionPhase(failure.phase, input.currentMachineId, failure.error, {
+      onFailure: failure => { strictOpen.phase = failure.phase; refuseExternalActionPhase(failure.phase, input.currentMachineId, failure.error, {
         ...readSessionInputAdmissionDiagnostic({ actionId: actionId.data, requestId: request.requestId,
           accountEncryptionMode: executionAuthorization?.success ? executionAuthorization.data.binding.accountEncryptionMode : undefined }),
         envelopeVersion: request.v,
@@ -633,13 +634,13 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       }); } }));
     diagnoseSessionInput('strict_envelope_open', opened ? 'opened' : 'refused');
     if (!opened) {
-      return { kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope', requestId: request.requestId };
+      return refuseExternalActionEnvelope(request, strictOpen.phase ? `strict_open_${strictOpen.phase}` : 'strict_open_refused');
     }
     try {
       assertExternalActionResponseSealMaterialV2(request, encryption.material);
     } catch (error) {
       refuseExternalActionPhase('response_material', input.currentMachineId, error);
-      return { kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope', requestId: request.requestId };
+      return refuseExternalActionEnvelope(request, 'response_seal_material_unusable');
     }
     decodedInput = opened.input;
     decodedWorkflowPreparation = opened.workflowPreparation;
@@ -651,7 +652,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       ? opened.apiTokenContentAccess : undefined;
     if (decodedTokenContentAccess && (!apiTokenPrincipal || !executionAuthorization?.success
       || executionAuthorization.data.binding.accountEncryptionMode !== 'e2ee')) {
-      return { kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope', requestId: request.requestId };
+      return refuseExternalActionEnvelope(request, 'token_content_access_unavailable');
     }
     const resolveAuthenticatedOwnAccountId = encryption.resolveAuthenticatedOwnAccountId;
     if (decodedTokenContentAccess && resolveAuthenticatedOwnAccountId) {
@@ -683,13 +684,12 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   // credentials. Credential-consuming Resources still need requester custody.
   if (hasProtectedLogsOperands && ((!requesterContext && !managedControllerCodec)
     || !executionAuthorization?.success || logsOperands.resourceContinuation && !input.invokeResource
-    || !sameMachineServiceLogsResourceInput(decodedInput, logsOperands, input.currentMachineId, actionId.data))) return { kind: 'invalid_request',
-    errorCode: envelope.data.v === 2 ? 'invalid_encrypted_envelope' : 'invalid_envelope',
-    ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}) };
+    || !sameMachineServiceLogsResourceInput(decodedInput, logsOperands, input.currentMachineId, actionId.data))) {
+    return refuseExternalActionEnvelope(envelope.data, 'protected_operands_unsupported');
+  }
 
   if (input.sendHostResourceWatchFrame && logsOperands.resourceContinuation?.method !== RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN) {
-    return { kind: 'invalid_request', errorCode: envelope.data.v === 2 ? 'invalid_encrypted_envelope' : 'invalid_envelope',
-      requestId: envelope.data.requestId };
+    return refuseExternalActionEnvelope(envelope.data, 'host_resource_watch_unsupported');
   }
 
   let effectMayHaveStarted = false;
@@ -837,8 +837,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     }
   } catch (error) {
     refuseExternalActionPhase('opened_input_admission', input.currentMachineId, error);
-    return { kind: 'invalid_request', errorCode: envelope.data.v === 2 ? 'invalid_encrypted_envelope' : 'invalid_envelope',
-      ...(envelope.data.requestId === undefined ? {} : { requestId: envelope.data.requestId }) };
+    return refuseExternalActionEnvelope(envelope.data, 'opened_input_admission_mismatch');
   }
 
   const invocation = requesterContext?.invocation ?? controllerInvocation ?? input.localRootInvocation;
@@ -1129,8 +1128,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     admittedAuthorization = Object.defineProperties({ ...admittedAuthorization }, Object.getOwnPropertyDescriptors(admittedAuthorization));
   }
   if (decodedTokenContentAccess) {
-    if (!admittedAuthorization || !originalRootCurrentness) return { kind: 'invalid_request',
-      errorCode: 'invalid_encrypted_envelope', requestId: envelope.data.requestId };
+    if (!admittedAuthorization || !originalRootCurrentness) return refuseExternalActionEnvelope(envelope.data, 'token_content_access_unavailable');
     releaseTokenContentAccess = retainApiTokenDeploymentContentAccess(admittedAuthorization, decodedTokenContentAccess, tokenContentAccessSource);
     decodedTokenContentAccess = undefined;
   }

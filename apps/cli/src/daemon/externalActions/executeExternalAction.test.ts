@@ -930,7 +930,7 @@ describe('executeExternalAction', () => {
         return;
       }
       if (settingsFailure || rootFailure) {
-        expect(result).toEqual({ kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope', requestId: binding.requestId });
+        expect(result).toMatchObject({ kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope', requestId: binding.requestId });
         expect(phaseLog).toHaveBeenCalledWith('[external-action-phase]', expect.objectContaining({
           machineId: target.machineId, phase: settingsFailure ? 'requester_settings' : 'signed_root_http_request',
           ...(rootFailure ? { errorClass: 'TypeError', message: 'Schema .nullable is not a function' } : {}),
@@ -3071,7 +3071,7 @@ describe('executeExternalAction', () => {
       resolveTarget: async () => { throw new Error('Private V1 must refuse before target reads'); },
       executor: createActionExecutor(createUnavailableHostActionDeps()),
     });
-    expect(result).toEqual({ kind: 'invalid_request', errorCode: 'invalid_envelope', requestId: envelope.requestId });
+    expect(result).toMatchObject({ kind: 'invalid_request', errorCode: 'invalid_envelope', requestId: envelope.requestId });
   });
 
   it('rejects a protected Machine binding before Session reconciliation can select this daemon', async () => {
@@ -3087,10 +3087,11 @@ describe('executeExternalAction', () => {
       resolveTarget: async () => { throw new Error('Wrong receiving Machine must reject before target resolution'); },
       executor: { execute: async () => { throw new Error('Wrong receiving Machine cannot execute'); } },
     });
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       kind: 'invalid_request',
       errorCode: 'invalid_encrypted_envelope',
       requestId: 'wrong-receiver',
+      failureCause: { nativeErrorReason: 'encryption_receiver_mismatch' },
     });
   });
 
@@ -3112,10 +3113,11 @@ describe('executeExternalAction', () => {
       resolveTarget,
       executor: { execute: async () => { throw new Error('A foreign Session cannot execute'); } },
     });
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       kind: 'invalid_request',
       errorCode: 'invalid_encrypted_envelope',
       requestId: 'foreign-session',
+      failureCause: { nativeErrorReason: 'encryption_receiver_mismatch' },
     });
     expect(resolveTarget).not.toHaveBeenCalled();
   });
@@ -3223,7 +3225,7 @@ describe('executeExternalAction', () => {
       },
       resolveTarget,
       executor: { execute },
-    })).resolves.toEqual({
+    })).resolves.toMatchObject({
       kind: 'invalid_request',
       errorCode: 'invalid_envelope',
       requestId: 'request-1',
@@ -4057,7 +4059,7 @@ describe('executeExternalAction', () => {
       currentMachineId: 'machine-1',
       resolveTarget: vi.fn(),
       executor: { execute },
-    })).resolves.toEqual({
+    })).resolves.toMatchObject({
       kind: 'invalid_request',
       errorCode: 'invalid_envelope',
     });
@@ -4076,7 +4078,7 @@ describe('executeExternalAction', () => {
       currentMachineId: 'machine-1',
       resolveTarget,
       executor: { execute },
-    })).resolves.toEqual({
+    })).resolves.toMatchObject({
       kind: 'invalid_request',
       errorCode: 'invalid_envelope',
     });
