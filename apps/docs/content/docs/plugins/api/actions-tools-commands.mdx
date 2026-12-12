@@ -973,6 +973,33 @@ Run admission. The separate `execution.run.send` host Action is only for a
 detached Run with `sessionId: null`; it must not be used as a shortcut around
 Session permissions, encryption, or target recovery.
 
+### Answer a pending Session question (0.3 development source)
+
+In an invoked daemon plugin handler, take the question identity and the selected
+answer from the request the person is responding to. Keep the original asking
+Session id if the question was passed up from another Session.
+
+```ts
+const result = await context.services.actions.execute(
+  'session.user_action.answer',
+  {
+    sessionId: pendingQuestion.sessionId,
+    requestId: pendingQuestion.requestId,
+    requestCreatedAt: pendingQuestion.createdAt,
+    answers: [{ question: selectedAnswer.question, values: selectedAnswer.values }],
+  },
+  { signal: context.signal },
+);
+return result;
+```
+
+Return an approval request to the caller if the host creates one. The Session
+owner verifies that the request is still pending. If it has already been
+resolved, preserve the typed refusal and refresh the question shown to the person.
+The host applies the invocation's existing Session access and Action approval
+policy. See [the structured answer Action](/plugins/api/host-actions#sessionuser_actionanswer)
+and [the Automations guide](/extras/automations).
+
 ### Prepare and confirm a deployment restore (0.3 development source)
 
 In unreleased 0.3 development source, a backup restore uses the ordinary host
