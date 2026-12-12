@@ -8987,7 +8987,7 @@ const es: typeof en = {
         fixedCostsSub: ({ count }: { count: number }) => count === 1 ? '1 entrada' : `${count} entradas`,
         estimate: 'Estimación',
         incomplete: 'Incompleto',
-        mixedCurrencies: 'Importes en más de una moneda',
+        mixedCurrencies: 'Más de una moneda',
         costByFeature: 'Coste del servicio por función',
         costByFeatureBody: 'Lo que costó mantener cada función en el mes.',
         shareOfCost: 'Parte',

@@ -283,8 +283,9 @@ function BillingQueue(props: BillingQueueProps) {
               iconName="credit-card"
               title={t('homeGovernance.billing.queue.emptyTitle')}
               reason={t('homeGovernance.billing.queue.emptyBody')}
-              secondaryAction={phone ? {
+              action={phone ? {
                 label: resyncAllAction.title,
+                invitation: false,
                 onPress: () => { void resyncAllAction.onPress(); },
                 loading: resyncAllAction.loading,
                 disabled: resyncAllAction.disabled,

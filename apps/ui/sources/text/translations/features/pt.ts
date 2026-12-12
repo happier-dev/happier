@@ -9109,7 +9109,7 @@ const pt: typeof en = {
         fixedCostsSub: ({ count }: { count: number }) => count === 1 ? '1 entrada' : `${count} entradas`,
         estimate: 'Estimativa',
         incomplete: 'Incompleto',
-        mixedCurrencies: 'Valores em mais de uma moeda',
+        mixedCurrencies: 'Mais de uma moeda',
         costByFeature: 'Custo do serviço por funcionalidade',
         costByFeatureBody: 'O que cada funcionalidade custou no mês.',
         shareOfCost: 'Parte',

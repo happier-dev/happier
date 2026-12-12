@@ -9150,7 +9150,7 @@ const fr: typeof en = {
         fixedCostsSub: ({ count }: { count: number }) => count === 1 ? '1 entrée' : `${count} entrées`,
         estimate: 'Estimation',
         incomplete: 'Incomplet',
-        mixedCurrencies: 'Montants dans plus d’une devise',
+        mixedCurrencies: 'Plus d’une devise',
         costByFeature: 'Coût du service par fonction',
         costByFeatureBody: 'Ce que chaque fonction a coûté à faire tourner ce mois-ci.',
         shareOfCost: 'Part',

@@ -9142,7 +9142,7 @@ const pl: typeof en = {
         fixedCostsSub: ({ count }: { count: number }) => count === 1 ? '1 pozycja' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? `${count} pozycje` : `${count} pozycji`,
         estimate: 'Szacunek',
         incomplete: 'Niepełne',
-        mixedCurrencies: 'Kwoty w więcej niż jednej walucie',
+        mixedCurrencies: 'Więcej niż jedna waluta',
         costByFeature: 'Koszt usługi według funkcji',
         costByFeatureBody: 'Ile kosztowało działanie każdej funkcji w miesiącu.',
         shareOfCost: 'Udział',

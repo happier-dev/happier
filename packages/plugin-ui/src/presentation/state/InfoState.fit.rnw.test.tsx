@@ -2,6 +2,7 @@ import { Text, View } from 'react-native';
 import { describe, expect, it, onTestFinished } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
+import { HappierSectionContentContext } from '../layout/sectionContent.js';
 import {
   HAPPIER_STATE_SIZE_METRICS,
   HappierSurfaceStateFit,
@@ -23,6 +24,11 @@ describe('HappierSurfaceStateFrame placement', () => {
             <Text>No machines yet</Text>
           </HappierSurfaceStateFrame>
         </HappierSurfaceStateFit.Provider>
+        <HappierSectionContentContext.Provider value>
+          <HappierSurfaceStateFrame testID="section" size="details">
+            <Text>Nothing needs a look</Text>
+          </HappierSurfaceStateFrame>
+        </HappierSectionContentContext.Provider>
       </>,
     );
     onTestFinished(() => view.unmount());
@@ -34,5 +40,7 @@ describe('HappierSurfaceStateFrame placement', () => {
     );
     // The popover's room is the state's own: its space below matches the space above.
     expect(padding('hug')).toBe('24px');
+    // A page section's sheet is as tall as the state in it, so it has no spare room to lift into either.
+    expect(padding('section')).toBe('24px');
   });
 });

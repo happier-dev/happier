@@ -3,6 +3,7 @@ import { StyleSheet, View } from 'react-native';
 
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
 import { useHappierPageSection } from '../layout/PageSection.js';
+import { useHappierSectionContent } from '../layout/sectionContent.js';
 import { HappierBodyEdgeContext, useHappierColumnEdgePx, useHappierColumnEdgeRemainder } from '../layout/columnEdge.js';
 import { HAPPIER_COLLECTION_LIST_METRICS, useHappierCollectionListRow } from '../collection/CollectionList.js';
 import { HappierText } from '../text/Text.js';
@@ -46,7 +47,8 @@ export function resolveHappierStateAnnouncement(semantics?: 'status' | 'alert') 
 /**
  * How the container around a sized state is sized: `fill` (a pane or page, the default) has room to spare, so the
  * state sits a little above its centre (`liftPx`); `content` (a popover or window that shrink-wraps the state) has
- * none, so the lift would only read as slack below it. The container declares it; the frame decides the lift.
+ * none, so the lift would only read as slack below it. The container declares it; the frame decides the lift. A page
+ * section's sheet always shrink-wraps, so a state in one needs no declaration.
  */
 export const HappierSurfaceStateFit = createContext<'fill' | 'content'>('fill');
 /** Inside a `start` frame the frame owns the state's vertical room; the tile draws none of its own (page variant). */
@@ -65,7 +67,8 @@ export function HappierSurfaceStateFrame(props: Readonly<{
   children: ReactNode;
 }>) {
   const metrics = props.size ? HAPPIER_STATE_SIZE_METRICS[props.size] : null;
-  const lift = useContext(HappierSurfaceStateFit) === 'content' ? 0 : metrics?.liftPx ?? 0;
+  const inSection = useHappierSectionContent();
+  const lift = useContext(HappierSurfaceStateFit) === 'content' || inSection ? 0 : metrics?.liftPx ?? 0;
   const start = props.placement === 'start';
   const horizontalPadding = useHappierColumnEdgeRemainder(HAPPIER_PAGE_METRICS.pageTextInsetPx);
   return (

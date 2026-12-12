@@ -9151,7 +9151,7 @@ const ru: typeof en = {
         fixedCostsSub: ({ count }: { count: number }) => count % 10 === 1 && count % 100 !== 11 ? `${count} запись` : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? `${count} записи` : `${count} записей`,
         estimate: 'Оценка',
         incomplete: 'Неполные',
-        mixedCurrencies: 'Суммы в нескольких валютах',
+        mixedCurrencies: 'Несколько валют',
         costByFeature: 'Себестоимость по функциям',
         costByFeatureBody: 'Сколько стоила работа каждой функции за месяц.',
         shareOfCost: 'Доля',

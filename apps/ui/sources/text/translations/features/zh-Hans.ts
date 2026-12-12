@@ -9011,7 +9011,7 @@ const zhHans: typeof en = {
         fixedCostsSub: ({ count }: { count: number }) => `${count} 条`,
         estimate: '估算',
         incomplete: '不完整',
-        mixedCurrencies: '金额涉及多种货币',
+        mixedCurrencies: '多种货币',
         costByFeature: '按功能划分的服务成本',
         costByFeatureBody: '每项功能本月的运行成本。',
         shareOfCost: '占比',

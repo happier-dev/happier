@@ -9122,7 +9122,7 @@ const it: typeof en = {
         fixedCostsSub: ({ count }: { count: number }) => count === 1 ? '1 voce' : `${count} voci`,
         estimate: 'Stima',
         incomplete: 'Incompleto',
-        mixedCurrencies: 'Importi in più di una valuta',
+        mixedCurrencies: 'Più di una valuta',
         costByFeature: 'Costo del servizio per funzione',
         costByFeatureBody: 'Quanto è costata ogni funzione nel mese.',
         shareOfCost: 'Quota',

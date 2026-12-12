@@ -1082,7 +1082,7 @@ export const en = {
         fixedCostsSub: ({ count }: { count: number }) => count === 1 ? '1 entry' : `${count} entries`,
         estimate: 'Estimate',
         incomplete: 'Incomplete',
-        mixedCurrencies: 'Amounts in more than one currency',
+        mixedCurrencies: 'More than one currency',
         costByFeature: 'Cost of service by feature',
         costByFeatureBody: 'What each feature cost to run in the month.',
         shareOfCost: 'Share',

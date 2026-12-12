@@ -9008,7 +9008,7 @@ const zhHant: typeof en = {
         fixedCostsSub: ({ count }: { count: number }) => `${count} 筆`,
         estimate: '估算',
         incomplete: '不完整',
-        mixedCurrencies: '金額涉及多種貨幣',
+        mixedCurrencies: '多種貨幣',
         costByFeature: '依功能劃分的服務成本',
         costByFeatureBody: '每項功能本月的運作成本。',
         shareOfCost: '占比',

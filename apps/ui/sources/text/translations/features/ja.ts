@@ -9071,7 +9071,7 @@ const ja: typeof en = {
         fixedCostsSub: ({ count }: { count: number }) => `${count} 件`,
         estimate: '推定',
         incomplete: '未確定',
-        mixedCurrencies: '複数の通貨の金額があります',
+        mixedCurrencies: '複数の通貨',
         costByFeature: '機能別のサービス原価',
         costByFeatureBody: '各機能の今月の運用コスト。',
         shareOfCost: '割合',
