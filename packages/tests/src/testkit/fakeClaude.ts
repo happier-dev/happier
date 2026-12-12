@@ -47,6 +47,7 @@ export async function createIsolatedFakeClaudeControlShim(params: Readonly<{
   captureEnvironmentKeys: readonly string[];
   logFullStdin: boolean;
   scenario?: string;
+  mcpAskTool?: string;
   runtimeContinuityReleaseFile?: string;
   /** Observe the native vendor's startup file before the runtime cleans it up. */
   captureStartupInstructions?: boolean;
@@ -67,6 +68,7 @@ export async function createIsolatedFakeClaudeControlShim(params: Readonly<{
     HAPPIER_E2E_FAKE_CLAUDE_LOG_FULL_STDIN: params.logFullStdin ? '1' : '0',
     HAPPIER_E2E_FAKE_CLAUDE_CAPTURE_ENV_KEYS: params.captureEnvironmentKeys.join(','),
     ...(params.scenario === undefined ? {} : { HAPPIER_E2E_FAKE_CLAUDE_SCENARIO: params.scenario }),
+    ...(params.mcpAskTool === undefined ? {} : { HAPPIER_E2E_FAKE_CLAUDE_ASK_TOOL: params.mcpAskTool }),
     ...(params.runtimeContinuityReleaseFile === undefined ? {} : {
       HAPPIER_E2E_FAKE_CLAUDE_RUNTIME_CONTINUITY_RELEASE_FILE: params.runtimeContinuityReleaseFile,
     }),

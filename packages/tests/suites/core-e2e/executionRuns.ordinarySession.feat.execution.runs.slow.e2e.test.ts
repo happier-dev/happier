@@ -2,13 +2,20 @@ import { randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { afterEach, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { WorkspaceAddressV1Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { findMachineAgentInventoryItemForTargetV1, MachinesAgentsListOutputSchema } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 
+import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { isRecord } from '@happier-dev/protocol/common/records';
+import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/actionSchemasV1';
+import { formatMcpToolWireNameV1, ResolvedMcpToolIdentityV1Schema } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
+import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+
+import { startPluginHostedMcpLoopbackServer } from '../../../../apps/cli/src/mcp/hosted/startPluginHostedMcpLoopbackServer';
 import { connectSessionMcpClient, readSessionMcpContextFromEnvironment } from '../../../../apps/cli/src/mcp/runtime/sessionMcpLocalClient';
-import { connectUiActionClient, connectUiPersonActionClient } from '@happier-tests/ui-action-client';
+import { connectUiActionClient, connectUiPersonActionClient, connectUiSignedInActionClient } from '@happier-tests/ui-action-client';
 import { createTestTerminalAuth } from '../../src/testkit/auth';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import {
@@ -21,7 +28,7 @@ import {
   type ConnectedServiceRecoveryTokenServer,
   type StartedConnectedServicesClaudeDaemonFixture,
 } from '../../src/testkit/connectedServicesRecovery';
-import { fakeClaudeFixturePath, waitForFakeClaudeInvocation, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
+import { createIsolatedFakeClaudeControlShim, fakeClaudeFixturePath, readFakeClaudeLogEvents, waitForFakeClaudeInvocation, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { decryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { fetchAllMessages } from '../../src/testkit/sessions';
 import { waitForDaemonMachineIds } from '../../src/testkit/providers/scenarios/runtimeHelpers';
@@ -31,6 +38,7 @@ import { waitForSessionActive } from '../../src/testkit/providers/scenarios/sess
 import { waitFor } from '../../src/testkit/timing';
 import { initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
+import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 
 const run = createRunDirs({ runLabel: 'core' });
 let fixture: StartedConnectedServicesClaudeDaemonFixture | undefined;
@@ -228,3 +236,178 @@ it('starts selected-auth work once and delivers approved Project output to the o
     .filter(row => row.localId === outcomeId)).toHaveLength(1);
 // Process owners bound their lifecycle waits; resource admission may remain queued.
 }, 0);
+
+it.fails('keeps an eligible managed MCP tool at Ask until the ordinary Session request is answered (PC-CORE-S1 U1, Core F1)', async () => {
+  const testDir = run.testDir('ordinary-session-mcp-ask');
+  const serverName = 'release_journal';
+  const pluginId = 'release-journal';
+  const toolName = `ext.${pluginId}.read_journal`;
+  const wireTool = formatMcpToolWireNameV1(serverName, toolName);
+  let journalReads = 0;
+  const hosted = await startPluginHostedMcpLoopbackServer({ pluginId, spec: {
+    id: 'release-journal', name: serverName,
+    transport: { kind: 'hosted', exposure: { kind: 'loopbackHttp', requested: true } },
+    hosted: { tools: [{ name: toolName, inputSchema: { type: 'object' },
+      handler: async () => {
+        journalReads++;
+        return { content: [{ type: 'text' as const, text: 'Release journal is ready.' }] };
+      } }] },
+  } });
+  let project: Awaited<ReturnType<typeof startProjectDaemonFixture>> | undefined;
+  let person: Awaited<ReturnType<typeof connectUiSignedInActionClient>> | undefined;
+  try {
+    project = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite' });
+    const account = await project.createAccount('ordinary-session-mcp-requester');
+    const native = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [],
+      logFullStdin: true, scenario: 'permission-prompt-mcp', mcpAskTool: wireTool });
+    const machine = await project.enrollDaemon(account, { env: { HAPPIER_CLAUDE_PATH: native.executablePath } });
+    const catalogResult = await account.withPersonActionClient(execute => execute('mcp.servers.list', {}), { surface: 'coreAction' });
+    if (!catalogResult.ok) throw new Error(`MCP catalog refused (${catalogResult.errorCode})`);
+    const catalog = MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1['mcp.servers.list'].parse(catalogResult.result);
+    if (catalog.status !== 'ready') throw new Error(`MCP catalog is ${catalog.status}`);
+    const resourceId = randomUUID();
+    expect(await account.executeReviewed('mcp.servers.create', { expectedRevision: catalog.revision, entry: {
+      id: resourceId, name: serverName, transport: 'http', env: {}, createdAt: Date.now(), updatedAt: Date.now(),
+      remote: { url: hosted.endpoint.url, headers: { authorization: { t: 'literal', v: hosted.endpoint.headers.authorization } } },
+      tools: { default: 'ask', overrides: {} },
+    } })).toMatchObject({ ok: true, result: { status: 'updated' } });
+    expect(await account.withPersonActionClient(execute => execute('mcp.servers.list', {}), { surface: 'coreAction' }))
+      .toMatchObject({ ok: true, result: { status: 'ready' } });
+    const execute = await project.resolveSessionControlExecute(account, machine);
+    const launched = await execute('session.spawn_new', {
+      executionTarget: machine.target,
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      directory: { kind: 'path', path: machine.workspaceDir }, terminal: { mode: 'plain' },
+      allowedTools: [wireTool],
+      capabilitySelection: { mcp: { v: 1, managedServersEnabled: true, forceIncludeServerIds: [resourceId], forceExcludeServerIds: [] } },
+    });
+    if (!launched.ok) throw new Error(`Managed MCP Session launch refused (${launched.errorCode})`);
+    const creation = SessionSpawnNewActionResultV1Schema.parse(launched.result);
+    if (creation.type !== 'success') throw new Error(`Managed MCP Session launch did not settle: ${creation.type}`);
+    const { sessionId } = creation;
+    const before = await fetchSessionV2(project.server.baseUrl, account.auth.token, sessionId);
+    const viewer = person = await connectUiSignedInActionClient({
+      ...project.personActionConnection, accountSecret: account.auth.accountSigningSeed,
+    });
+    expect(await viewer.submitSessionMessage(sessionId, 'Open the release journal.')).toMatchObject({ type: 'success' });
+    await waitForFakeClaudeUserText(native.logPath, prompt => prompt.includes('Open the release journal.'));
+    const readState = () => viewer.readSessionAgentState(sessionId);
+    const answers = async () => (await readFakeClaudeLogEvents(native.logPath)).filter(event => event.type === 'permission_mcp_answer');
+    let requestId: string | undefined;
+    let permissionObservation: unknown;
+    await waitFor(async () => {
+      const state = readState();
+      const requests = isRecord(state?.requests) ? Object.entries(state.requests) : [];
+      permissionObservation = { stateKeys: Object.keys(state ?? {}), requests: requests.map(([, request]) =>
+        isRecord(request) ? { listedTool: request.tool === wireTool,
+          approval: ResolvedMcpToolIdentityV1Schema.safeParse(request.mcpTool).data?.decision.approval } : null) };
+      requestId = requests.find(([, request]) => isRecord(request) && request.tool === wireTool
+        && ResolvedMcpToolIdentityV1Schema.safeParse(request.mcpTool).data?.decision.approval === 'ask')?.[0];
+      return requestId !== undefined;
+    }, { context: 'the listed MCP tool stays pending at Ask', timeoutMs: 60_000, intervalMs: 1_000 }).catch(async cause => {
+      const control = (await readFakeClaudeLogEvents(native.logPath)).filter(event =>
+        event.type === 'sdk_stdout' && event.messageType === 'control_request').length;
+      throw new Error(`Listed Ask was not published. Native control requests=${control}, state=${JSON.stringify(permissionObservation)}`, { cause });
+    });
+    if (!requestId) throw new Error('The MCP tool did not publish a permission occurrence');
+    const answeredRequestId = requestId;
+    // The provider may enter the managed relay. Only the exact human answer can release its tool effect.
+    expect(journalReads).toBe(0);
+    expect(await viewer.executePresented('session.permission.respond', {
+      sessionId, requestId: answeredRequestId, decision: 'allow',
+    })).toMatchObject({ ok: true, result: { ok: true } });
+    await waitFor(async () => (await answers()).length === 1, { context: 'the native tool receives the person answer' });
+    expect(await answers()).toEqual([expect.objectContaining({ behavior: 'allow' })]);
+    const readCompletedRequest = () => {
+      const completedRequests = readState()?.completedRequests;
+      const request = isRecord(completedRequests) ? completedRequests[answeredRequestId] : undefined;
+      return isRecord(request) ? request : undefined;
+    };
+    await waitFor(() => readCompletedRequest()?.status === 'approved',
+      { context: 'the originating permission occurrence records the answer', intervalMs: 1_000 });
+    expect(readCompletedRequest()?.decision).not.toBe('approved_for_session');
+    await waitFor(async () => {
+      const current = await fetchSessionV2(project!.server.baseUrl, account.auth.token, sessionId);
+      return current.latestTurnId !== before.latestTurnId && current.latestTurnStatus === 'completed';
+    }, { context: 'the answered tool turn completes in the ordinary Session', intervalMs: 1_000 });
+    expect(journalReads).toBe(1);
+  } finally {
+    try { await person?.close(); }
+    finally { try { await project?.stop(); } finally { await hosted.dispose(); } }
+  }
+}, 0);
+
+describe('ordinary native turn control', () => {
+  let project: Awaited<ReturnType<typeof startProjectDaemonFixture>>;
+  let execute: Awaited<ReturnType<Awaited<ReturnType<typeof startProjectDaemonFixture>>['resolveSessionControlExecute']>>;
+  let readSession: () => ReturnType<typeof fetchSessionV2>;
+  let sessionId: string;
+  let nativeLog: string;
+
+  const send = async (message: string) => {
+    const sent = await execute('session.message.send', { sessionId, message, reply: 'none' });
+    if (!sent.ok) throw new Error(`Session send refused (${sent.errorCode})`);
+    expect(SessionMessageSendResultV1Schema.parse(sent.result).status).toBe('accepted');
+  };
+
+  beforeAll(async () => {
+    const testDir = run.testDir('ordinary-session-turn-cancel');
+    project = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite' });
+    const account = await project.createAccount('ordinary-session-controller');
+    const native = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: true });
+    nativeLog = native.logPath;
+    const machine = await project.enrollDaemon(account, { env: { HAPPIER_CLAUDE_PATH: native.executablePath } });
+    execute = await project.resolveSessionControlExecute(account, machine);
+    const launched = await execute('session.spawn_new', {
+      executionTarget: machine.target,
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      directory: { kind: 'path', path: machine.workspaceDir }, terminal: { mode: 'plain' },
+    });
+    if (!launched.ok) throw new Error(`Ordinary Session launch refused (${launched.errorCode})`);
+    const creation = SessionSpawnNewActionResultV1Schema.parse(launched.result);
+    if (creation.type !== 'success') throw new Error(`Ordinary Session launch did not settle: ${creation.type}`);
+    sessionId = creation.sessionId;
+    readSession = () => fetchSessionV2(project.server.baseUrl, account.auth.token, sessionId);
+    const control = 'Tell me when the Session is ready.';
+    await send(control);
+    await waitForFakeClaudeUserText(nativeLog, prompt => prompt.includes(control));
+    await waitFor(async () => (await readSession()).latestTurnStatus === 'completed',
+      { context: 'the ordinary Session control turn completes before the next input' });
+  }, 0);
+
+  afterAll(async () => project?.stop(), 0);
+
+  it('persists the first completed turn delivered through the enrolled terminal', async () => {
+    expect(await readSession()).toMatchObject({ id: sessionId, active: true, latestTurnStatus: 'completed' });
+  });
+
+  it.fails('cancels the current native turn and delivers the next input in the same Session (Session and Run core U2, F1)', async () => {
+    const controlTurn = await readSession();
+    await send('lsl 1 1000 1000');
+    let activeTurnId: string | undefined;
+    await waitFor(async () => {
+      const current = await readSession();
+      if (current.latestTurnStatus !== 'in_progress' || current.latestTurnId === controlTurn.latestTurnId) return false;
+      if (typeof current.latestTurnId !== 'string') return false;
+      activeTurnId = current.latestTurnId;
+      return true;
+    }, { context: 'native streaming turn is active in the ordinary Session' }).catch(async error => {
+      const current = await readSession().catch(() => undefined);
+      throw new Error(`Admitted second input did not open a native turn (status=${current?.latestTurnStatus}, pending=${current?.pendingCount})`, { cause: error });
+    });
+    expect(await execute('session.turn.cancel', { sessionId })).toMatchObject({ ok: true });
+    await waitFor(async () => {
+      const current = await readSession();
+      return current.latestTurnId === activeTurnId && current.latestTurnStatus === 'cancelled';
+    }, { context: 'the selected turn records cancellation before the next send' });
+
+    const followUp = 'Reply to the message after cancellation.';
+    await send(followUp);
+    await waitForFakeClaudeUserText(nativeLog, prompt => prompt.includes(followUp));
+    await waitFor(async () => {
+      const current = await readSession();
+      return current.latestTurnId !== activeTurnId && current.latestTurnStatus === 'completed';
+    }, { context: 'the next native turn completes on the same Session' });
+    expect((await readSession()).active).toBe(true);
+  }, 0);
+});

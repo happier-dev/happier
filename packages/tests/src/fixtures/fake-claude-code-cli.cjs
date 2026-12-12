@@ -99,7 +99,8 @@ function captureEnvironmentAttestation() {
 
 const scenario = process.env.HAPPIER_E2E_FAKE_CLAUDE_SCENARIO || process.env.HAPPY_E2E_FAKE_CLAUDE_SCENARIO || '';
 const drivesSessionMcp = scenario === 'session-mcp-tool';
-const mcpConfigs = parseMcpConfigs(argv, drivesSessionMcp);
+const hostedAskTool = scenario === 'permission-prompt-mcp' ? process.env.HAPPIER_E2E_FAKE_CLAUDE_ASK_TOOL : undefined;
+const mcpConfigs = parseMcpConfigs(argv, drivesSessionMcp || Boolean(hostedAskTool));
 const mergedMcpServers = mergeMcpServers(mcpConfigs);
 
 const outputFormat = findArgValue(argv, '--output-format');
@@ -187,11 +188,11 @@ safeAppendJsonl(logPath, {
   pid: process.pid,
   ts: Date.now(),
   cwd: process.cwd(),
-  // The Session relay config carries live credentials. This scenario uses it
-  // only inside the vendor process and exposes just the tool outcome.
-  argv: drivesSessionMcp ? [] : argv,
+  // The MCP driver reads its Session transport in the vendor process. Keep
+  // launch arguments and any advertised relay configuration out of its log.
+  argv: drivesSessionMcp || hostedAskTool ? [] : argv,
   claudeConfigDir: resolveClaudeConfigDir(),
-  ...(drivesSessionMcp ? {} : { mcpConfigs, mergedMcpServers }),
+  ...(drivesSessionMcp || hostedAskTool ? {} : { mcpConfigs, mergedMcpServers }),
   // The fake vendor uses the Session-issued MCP transport, never a synthetic admission.
   sessionMcpContextFile: process.env.HAPPIER_SESSION_MCP_CONTEXT_FILE,
   environmentAttestation: captureEnvironmentAttestation(),
@@ -218,6 +219,27 @@ async function importSessionMcpSource(modulePath) {
     parentURL: pathToFileURL(__filename).href,
     tsconfig: path.join(root, 'apps/cli/tsconfig.json'),
   });
+}
+
+async function callApprovedManagedTool(wireName, input) {
+  const root = path.resolve(__dirname, '../../../..');
+  await import(pathToFileURL(path.join(root, 'packages/cli-common/registerSourceRuntime.mjs')).href);
+  const { parseMcpToolWireNameV1 } = await import('@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1');
+  const identity = parseMcpToolWireNameV1(wireName, new Set(Object.keys(mergedMcpServers)));
+  const config = identity && mergedMcpServers[identity.server];
+  if (!config || typeof config.command !== 'string') throw new Error('The Claude launch did not advertise the approved MCP relay');
+  const { tsImport } = require('tsx/esm/api');
+  const { connectStdioMcp } = await tsImport(path.join(root, 'packages/tests/src/testkit/externalMcp.ts'), {
+    parentURL: pathToFileURL(__filename).href,
+  });
+  const { client } = await connectStdioMcp({
+    command: config.command, args: config.args ?? [], cwd: process.cwd(), env: { ...process.env, ...config.env },
+  });
+  try {
+    return await client.callTool({ name: identity.tool, arguments: input });
+  } finally {
+    await client.close();
+  }
 }
 
 async function callSessionMcpTool({ id: commandId, name, arguments: args }) {
@@ -418,6 +440,7 @@ async function runSdkStreamUntilEof() {
 
     const tools = (() => {
       const base = ['Bash(echo)'];
+      if (hostedAskTool) base.push(hostedAskTool);
       if (scenario === 'permission-prompt-write' || scenario === 'permission-redirect-write') {
         base.push('Write');
       }
@@ -801,6 +824,28 @@ async function runSdkStreamUntilEof() {
         behavior: response?.response?.behavior ?? 'closed',
         feedbackMatches: response?.response?.message === process.env.HAPPIER_E2E_FAKE_CLAUDE_EXPECTED_FEEDBACK });
       emitSdk(createUserMessage([{ type: 'tool_result', tool_use_id: toolUseId, content: 'Plan change requested', is_error: true }]));
+      emitSdk(createResultSuccess());
+      continue;
+    }
+
+    if (hostedAskTool && submittedPrompt.includes('Open the release journal.')) {
+      const toolUseId = `tool_release_journal_${turn}`;
+      const input = {};
+      const request = createCanUseToolControlRequest(hostedAskTool, input);
+      request.request.tool_use_id = toolUseId;
+      const answer = stdinReader.awaitControlResponse(request.request_id);
+      emitSdk(createRuntimeDescriptorMessage());
+      emitSdk(createRuntimeCapabilitiesMessage());
+      emitSdk(createAssistantMessage([{ type: 'tool_use', id: toolUseId, name: hostedAskTool, input }]));
+      emitSdk(request);
+      const response = await answer;
+      const behavior = response?.response?.behavior ?? 'closed';
+      safeAppendJsonl(logPath, { type: 'permission_mcp_answer', invocationId, toolUseId, behavior });
+      const outcome = behavior === 'allow'
+        ? await callApprovedManagedTool(hostedAskTool, input)
+        : { content: [{ type: 'text', text: 'Release journal access refused.' }], isError: true };
+      emitSdk(createUserMessage([{ type: 'tool_result', tool_use_id: toolUseId,
+        content: outcome.content, is_error: outcome.isError === true }]));
       emitSdk(createResultSuccess());
       continue;
     }
