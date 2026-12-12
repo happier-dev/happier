@@ -1,4 +1,5 @@
 import { expect, vi } from 'vitest';
+import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { createDeferred, waitForTestEvent } from '@/dev/testkit';
 import type { RealtimeVoiceProviderRuntime, VoiceSdkHandleConnectionDriver } from '@happier-dev/plugin-sdk/voice/client';
 import type { PluginContributionClientPlatform } from '@happier-dev/protocol/plugins/contributions/catalog';
@@ -199,8 +200,11 @@ export async function createPublicPcmVoiceConversationForTest(
   const registration = getExternalVoiceProviderRegistration(providerId);
   if (!registration?.adapter) throw new Error('Public PCM activation did not register its adapter');
   registerVoiceAdapters([registration.adapter]);
-  await environment.configureVoice({ ...environment.persistedAccountSettings.voice, providerId,
-    providers: { ...environment.persistedAccountSettings.voice.providers, [providerId]: { schemaVersion: 1, config: {} } } });
+  const acceptedVoice = acceptHostedVoiceProcessing(environment.persistedAccountSettings.voice);
+  await environment.configureVoice({
+    ...acceptedVoice, providerId,
+    providers: { ...acceptedVoice.providers, [providerId]: { schemaVersion: 1, config: {} } },
+  });
   if (options.autoStart !== false) await registration.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
   let sequence = 0;
   const emit = (event: Readonly<Record<string, unknown>>) => {
