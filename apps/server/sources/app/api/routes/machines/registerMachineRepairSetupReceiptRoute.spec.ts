@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import fastify from 'fastify';
+import fastify, { type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import nacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
@@ -32,7 +32,7 @@ it('relays the authenticated installation receipt to the private broker and requ
     const app = fastify().withTypeProvider<ZodTypeProvider>();
     app.setValidatorCompiler(validatorCompiler);
     app.setSerializerCompiler(serializerCompiler);
-    app.decorate('authenticate', async request => {
+    app.decorate('authenticate', async (request: FastifyRequest) => {
         const credential = request.headers.authorization;
         request.userId = credential === 'other-account' ? 'independent-account-b' : accountId;
         request.authTokenKind = credential === 'session-runner' ? 'session_runner' : 'account';

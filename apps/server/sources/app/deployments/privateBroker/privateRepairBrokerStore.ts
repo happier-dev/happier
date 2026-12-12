@@ -128,7 +128,7 @@ function fromBindingRow(row: BindingRow): PrivateRepairBrokerStoredBinding {
     };
 }
 
-function bindingValues(binding: PrivateRepairBrokerBinding): readonly unknown[] {
+function bindingValues(binding: PrivateRepairBrokerBinding) {
     return [
         binding.bindingId, binding.brokerId, binding.homeId, binding.accountId, binding.machineId,
         binding.installationId, binding.credentialRevision, binding.accountSigningPublicKey,
