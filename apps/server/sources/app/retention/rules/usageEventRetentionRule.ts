@@ -5,6 +5,8 @@ import { db } from '@/storage/db';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { getDbProviderFromEnv } from '@/storage/prisma';
+import { storageSql } from '@/storage/storageSql';
 import { usageAccountingSubjectIdentity } from '@/app/usage/query/resolveScopedUsageContributions';
 import { toScopedUsageEvidenceRow } from '@/app/usage/query/scopedUsageEventRow';
 import { readUsageRetentionAffectedSinceMs, usageRetentionBoundaryScope } from '@/app/usage/usageRetentionBoundary';
@@ -35,6 +37,41 @@ function nativeBoundary(row: Parameters<typeof toScopedUsageEvidenceRow>[0] & { 
 function compareBoundaryRows(left: { observedAt: Date; createdAt: Date; id: string }, right: typeof left) {
     return left.observedAt.getTime() - right.observedAt.getTime() || left.createdAt.getTime() - right.createdAt.getTime()
         || left.id.localeCompare(right.id);
+}
+
+function boundaryMetadata({ subjectKey, ...retained }: NonNullable<ReturnType<typeof nativeBoundary>>, affectedSinceMs: number | null) {
+    return { ...retained, retentionSubject: subjectKey, retentionAffectedSinceMs: affectedSinceMs };
+}
+
+async function writeBoundaries(tx: Tx, accountId: string, updates: readonly {
+    id: string; metadata: ReturnType<typeof boundaryMetadata>;
+}[]) {
+    if (updates.length === 0) return;
+    const { sql, identifier: name, mysql } = storageSql();
+    const sqlite = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite';
+    const scope = name('scope');
+    const clearOnPromotion = (column: string, value: 'NULL' | '0') =>
+        sql.sql`${name(column)} = CASE WHEN ${scope} = ${usageRetentionBoundaryScope} THEN ${name(column)} ELSE ${sql.raw(value)} END`;
+    const now = new Date();
+    const updatedAt = sqlite ? sql.sql`${now.getTime()}` : mysql ? sql.sql`${now}` : sql.sql`${now.toISOString()}::timestamp`;
+    // Each row binds its id in CASE and IN and its compact metadata. Set scope
+    // last so MySQL's left-to-right evaluation also sees pre-update scope.
+    for (const chunk of portableQueryChunks({ values: updates, bindingsPerValue: 3, fixedBindings: 9 })) {
+        const metadata = chunk.map(update => {
+            const value = JSON.stringify(update.metadata);
+            const json = sqlite ? sql.sql`json(${value})` : mysql ? sql.sql`JSON_EXTRACT(${value}, '$')` : sql.sql`${value}::jsonb`;
+            return sql.sql`WHEN ${update.id} THEN ${json}`;
+        });
+        await tx.$executeRaw(sql.sql`
+            UPDATE ${name('UsageEvent')}
+            SET ${name('metadata')} = CASE ${name('id')} ${sql.join(metadata, ' ')} END,
+                ${clearOnPromotion('externalKey', 'NULL')}, ${clearOnPromotion('requestCount', '0')},
+                ${clearOnPromotion('turnId', 'NULL')}, ${clearOnPromotion('executionRunId', 'NULL')},
+                ${clearOnPromotion('contextUsedTokens', 'NULL')}, ${clearOnPromotion('contextWindowTokens', 'NULL')},
+                ${name('updatedAt')} = ${updatedAt}, ${scope} = ${usageRetentionBoundaryScope}
+            WHERE ${name('accountId')} = ${accountId} AND ${name('id')} IN (${sql.join(chunk.map(update => update.id))})
+        `);
+    }
 }
 
 export function createUsageEventRetentionRule(): RetentionRule {
@@ -73,6 +110,7 @@ export function createUsageEventRetentionRule(): RetentionRule {
                     });
                     const boundaries = new Map<string, { row: typeof rows[number]; metadata: NonNullable<ReturnType<typeof nativeBoundary>>;
                         affectedSinceMs: number | null }>();
+                    const updates: Array<{ id: string; metadata: ReturnType<typeof boundaryMetadata> }> = [];
                     const removed = new Map(rows.map(row => [row.id, row]));
                     for (const row of rows) {
                         if (row.teamCredentialResourceId) continue;
@@ -102,9 +140,7 @@ export function createUsageEventRetentionRule(): RetentionRule {
                             } else {
                                 boundaries.delete(prior.subjectKey);
                                 if (!dryRun && priorStart !== next.affectedSinceMs) {
-                                    const { subjectKey, ...retained } = prior;
-                                    await tx.usageEvent.update({ where: { id: previous.id },
-                                        data: { metadata: { ...retained, retentionSubject: subjectKey, retentionAffectedSinceMs: next.affectedSinceMs } } });
+                                    updates.push({ id: previous.id, metadata: boundaryMetadata(prior, next.affectedSinceMs) });
                                 }
                             }
                         }
@@ -120,14 +156,10 @@ export function createUsageEventRetentionRule(): RetentionRule {
                         return removed.size - newlyRetained;
                     }
                     for (const { row, metadata, affectedSinceMs } of boundaries.values()) {
-                        const { subjectKey, ...retained } = metadata;
-                        await tx.usageEvent.update({ where: { id: row.id }, data: {
-                            scope: usageRetentionBoundaryScope, externalKey: null, requestCount: 0, turnId: null, executionRunId: null,
-                            contextUsedTokens: null, contextWindowTokens: null,
-                            metadata: { ...retained, retentionSubject: subjectKey, retentionAffectedSinceMs: affectedSinceMs },
-                        } });
+                        updates.push({ id: row.id, metadata: boundaryMetadata(metadata, affectedSinceMs) });
                         removed.delete(row.id);
                     }
+                    await writeBoundaries(tx, accountId, updates);
                     const deletedRows = [...removed.values()];
                     const result = await tx.usageEvent.deleteMany({
                         where: { accountId, id: { in: [...removed.keys()] }, observedAt: { lt: cutoff } },

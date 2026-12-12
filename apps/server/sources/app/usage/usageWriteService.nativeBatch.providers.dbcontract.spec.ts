@@ -11,6 +11,8 @@ import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { db, initDbMysql, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { storageSql } from '@/storage/storageSql';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
+import { createUsageEventRetentionRule } from '@/app/retention/rules/usageEventRetentionRule';
+import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
 import { eventRouter } from '@/app/events/eventRouter';
 import { deleteNativeUsageHistory, recordNativeUsageEventBatch } from './usageWriteService';
 
@@ -30,6 +32,56 @@ describe.skipIf(provider !== 'postgres' && !isMysql)('native Usage batch write o
 
     afterAll(async () => {
         await shutdownDbClient();
+    });
+
+    it('updates native retention boundaries in one statement per Account while preserving earlier coverage loss', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const accountId = account.id;
+        const machineId = randomUUID();
+        const source = randomUUID();
+        const event = (stream: string, observedAtMs: number) => ({
+            id: randomUUID(), accountId, machineId, observedAt: new Date(observedAtMs),
+            agentId: 'codex', scope: 'session_cumulative', isCumulative: true, source: 'codex-native',
+            requestCount: 1, totalTokens: 10, externalKey: randomUUID(), contextUsedTokens: 5,
+            metadata: { captureOrigin: 'native', diagnostic: 'discard expired detail',
+                accountingSubject: { kind: 'native', machineId, sourceRootKey: source, nativeSessionKey: stream,
+                    agent: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                usageAccounting: { path: 'native', status: 'available', historyComplete: true } },
+        });
+        await db.machine.create({ data: { id: machineId, accountId, metadata: '{}' } });
+        const policy = readRetentionPolicyFromEnv({});
+        const sweep = () => createUsageEventRetentionRule().run({ policy: { ...policy, enabled: true,
+            domains: { ...policy.domains, usageEvents: { mode: 'delete_older_than', days: 1 } } },
+            now: new Date(86_400_000 + 50), batchSize: 10, maxDeletesPerRulePerRun: 10, dryRun: false });
+        const retained = event('prior', 10);
+        const older = event('prior', 5);
+        const promoted = [event('new-first', 10), event('new-second', 10)];
+        try {
+            await db.usageEvent.create({ data: retained });
+            await sweep();
+            await db.usageEvent.createMany({ data: [older, ...promoted] });
+            let updates = 0;
+            const stop = observePrismaRequests(db, { after(request) {
+                if (request.action === 'updateOne' && request.model === 'UsageEvent'
+                    || request.action === 'executeRaw' && /\bUPDATE\b[^;]+\bUsageEvent\b/.test(JSON.stringify(request.args))) updates++;
+            } });
+            try {
+                await expect(sweep()).resolves.toMatchObject({ deleted: 1 });
+                expect(updates, 'USAGE boundary update statements').toBe(1);
+            } finally { stop(); }
+            const rows = await db.usageEvent.findMany({ where: { accountId, machineId } });
+            expect(rows).toHaveLength(3);
+            for (const row of rows) {
+                expect(row).toMatchObject({ scope: 'retention_boundary', requestCount: 0, externalKey: null,
+                    contextUsedTokens: null, totalTokens: 10,
+                    metadata: { retentionAffectedSinceMs: row.id === retained.id ? older.observedAt.getTime() : row.observedAt.getTime() } });
+                expect(row.metadata).not.toHaveProperty('diagnostic');
+            }
+        } finally {
+            await db.usageEvent.deleteMany({ where: { accountId, machineId } });
+            await db.machine.delete({ where: { id: machineId } });
+            await db.account.delete({ where: { id: accountId } });
+        }
     });
 
     it.each(['Machine', 'Session', 'AccessKey', 'UsageEvent'] as const)(
