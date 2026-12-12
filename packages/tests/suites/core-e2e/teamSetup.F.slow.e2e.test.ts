@@ -1,8 +1,8 @@
-import { mkdtemp } from 'node:fs/promises';
+import { mkdir, mkdtemp } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
@@ -13,6 +13,13 @@ import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '
 import { WorkflowDefinitionCreateResultV1Schema, WorkflowInvocationListResultV1Schema,
   WorkflowRunStartResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/actionSchemasV1';
+import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { startPluginHostedMcpLoopbackServer } from '../../../../apps/cli/src/mcp/hosted/startPluginHostedMcpLoopbackServer';
+import { connectStdioMcp } from '../../src/testkit/externalMcp';
+import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents, waitForFakeClaudeInvocation } from '../../src/testkit/fakeClaude';
 import { waitFor } from '../../src/testkit/timing';
 import { readRetainedExecutionRunRecord } from '../../../../apps/cli/src/daemon/executionRunRegistry';
 import { reloadConfiguration } from '../../../../apps/cli/src/configuration';
@@ -308,6 +315,171 @@ describe('Team setup F: every launcher captures Session defaults', () => {
     expect(takeSourceReads()).toHaveLength(1);
     expect(await readCaptured(await start(null))).toMatchObject({ approvalProfileId: null, approvalProfileTeamOrGroupDerived: false });
   }, 0);
+  describe('Core F3: a signed detached Run on a shared Machine', () => {
+    type FixtureAccount = Awaited<ReturnType<TeamSetupFFixture['createAccount']>>;
+    type FixtureMachine = Awaited<ReturnType<TeamSetupFFixture['enrollDaemon']>>;
+    let detachedFixture: TeamSetupFFixture;
+    let native: Awaited<ReturnType<typeof createIsolatedFakeClaudeControlShim>>;
+    let custodian: FixtureAccount;
+    let requester: FixtureAccount;
+    let outsider: FixtureAccount;
+    let machine: FixtureMachine;
+    const disposeMcpEndpoints: Array<() => Promise<void>> = [];
+
+    const context = () => ({ executionRunTargetMachineId: machine.target.machineId, externalActionTarget: {
+      kind: 'machine' as const, machineId: machine.target.machineId,
+      project: { machineId: machine.target.machineId, directory: machine.workspaceDir },
+    } });
+    const launch = () => ({ sessionId: null, intent: 'agent',
+      backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, permissionMode: 'default',
+      retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', cwd: machine.workspaceDir });
+    const observe = (runId: string, localInputId: string) => requester.executeAsPerson('execution.run.get', {
+      sessionId: null, runId, waitForInputId: localInputId,
+    }, context());
+    const stop = (runId: string) => requester.executeAsPerson('execution.run.stop', { sessionId: null, runId }, context());
+
+    beforeAll(async () => {
+      const testDir = await mkdtemp(join(tmpdir(), 'detached-project-mcp-'));
+      detachedFixture = await startTeamSetupFFixture({ testDir, dbProvider: 'sqlite', observeActionRequests: true,
+        personActionSurface: 'coreAction' });
+      native = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: true });
+      const [machineOwner, signedRequester, unrelatedAccount] = await Promise.all([
+        detachedFixture.createAccount('mcp-machine-custodian'), detachedFixture.createAccount('mcp-project-requester'), detachedFixture.createAccount('mcp-outsider'),
+      ]);
+      custodian = machineOwner;
+      requester = signedRequester;
+      outsider = unrelatedAccount;
+      expect((await detachedFixture.claimHomeOwner(custodian)).result.status).toBe('claimed');
+      const custodianId = readAccountIdFromToken(custodian.credentials.token);
+      const requesterId = readAccountIdFromToken(requester.credentials.token);
+      if (!custodianId || !requesterId) throw new Error('Expected authenticated Account identities');
+      const created = await custodian.executeAsPerson('teams.create', { v: 1,
+        name: 'Detached Run collaborators', initialOwnerAccountId: custodianId, requestKey: randomUUID() });
+      if (!created.ok) throw new Error(`Team creation refused: ${created.errorCode}`);
+      const { id: teamId } = TeamSummaryV1Schema.parse(created.result);
+      expect(await custodian.executeAsPerson('teams.members.add', { v: 1, teamId,
+        accountId: requesterId, role: 'member', historyAccess: 'all_existing' })).toMatchObject({ ok: true });
+      machine = await detachedFixture.enrollDaemon(custodian, { env: { HAPPIER_CLAUDE_PATH: native.executablePath } });
+      await detachedFixture.assertKnownGoodMachineControl(custodian, machine);
+      expect(await custodian.executeAsPerson('machines.access.grant.set', {
+        ...machine.target, principal: { kind: 'account', accountId: requesterId }, level: 'view',
+      })).toMatchObject({ ok: true, result: { kind: 'saved' } });
+      const readGrant = () => requester.execute('machines.access.grants.list', machine.target);
+      const access = await readGrant();
+      if (access.ok && MachineAccessGrantsListResponseV1Schema.parse(access.result).access?.accessState === 'key_pending') {
+        await custodian.executeAsPerson('machines.access.prepareKeys', machine.target);
+      }
+      expect(await readGrant()).toMatchObject({ ok: true, result: { access: { accessState: 'ready' } } });
+    }, 0);
+
+    afterAll(async () => {
+      try { await detachedFixture?.stop(); }
+      finally { await Promise.all(disposeMcpEndpoints.map(dispose => dispose())); }
+    }, 0);
+
+    async function runNativeControl(account: FixtureAccount) {
+      const controlInput = randomUUID();
+      const control = await account.executeAsPerson('execution.run.start', { ...launch(),
+        instructions: 'Reply ready.', localInputId: controlInput }, context());
+      if (!control.ok) throw new Error(`Ordinary detached Run refused: ${control.errorCode}`);
+      const controlId = ExecutionRunStartResponseSchema.parse(control.result).runId;
+      try {
+        expect(await account.executeAsPerson('execution.run.get', {
+          sessionId: null, runId: controlId, waitForInputId: controlInput,
+        }, context())).toMatchObject({ ok: true, result: { run: { inputTurns: {
+          last: { state: 'completed', inputIds: [controlInput], result: { kind: 'text', value: expect.stringContaining('FAKE_CLAUDE_OK_') } },
+        } } } });
+      } finally { await account.executeAsPerson('execution.run.stop', { sessionId: null, runId: controlId }, context()); }
+    }
+
+    it('opens and completes the ordinary detached Run on the installed Account’s Machine', async () => {
+      await runNativeControl(custodian);
+    }, 0);
+
+    it.fails('retains the unrelated Machine’s signed requester through detached native delivery (Core F3, U3 and U4)', async () => {
+      expect(await outsider.executeAsPerson('execution.run.start', { ...launch(), instructions: 'Reply ready.' }, context()))
+        .toMatchObject({ ok: false });
+      await runNativeControl(requester);
+    }, 0);
+
+    it.fails('selects only the admitted Project MCP at a shared working directory (Core F3, U3 and U4, PC-SPINE U1)', async () => {
+      const list = await requester.executeAsPerson('mcp.servers.list', {});
+      if (!list.ok) throw new Error(`MCP list refused: ${list.errorCode}`);
+      const catalog = MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1['mcp.servers.list'].parse(list.result);
+      if (catalog.status !== 'ready') throw new Error(`MCP catalog is ${catalog.status}`);
+      const projects = await Promise.all(['release', 'support'].map(async name => {
+        const directory = join(machine.workspaceDir, name);
+        await mkdir(directory);
+        const opened = await requester.executeAsPerson('projects.open', { ...machine.target, source: { kind: 'folder', path: directory },
+          materialization: { kind: 'attach' } });
+        if (!opened.ok) throw new Error(`Project open refused: ${opened.errorCode}`);
+        const project = OpenProjectResultV1Schema.parse(opened.result);
+        if (project.kind !== 'opened' || !project.facts?.projectKey) throw new Error('Project open did not return its key');
+        const pluginId = 'project-mcp';
+        const toolName = `ext.${pluginId}.${name}_records`;
+        const mcp = await startPluginHostedMcpLoopbackServer({ pluginId, spec: {
+          id: `${name}.records`, name,
+          transport: { kind: 'hosted', exposure: { kind: 'loopbackHttp', requested: true } },
+          hosted: { tools: [{ name: toolName, inputSchema: { type: 'object' },
+            handler: async () => ({ content: [{ type: 'text' as const, text: `${name} verification record` }] }) }] },
+        } });
+        disposeMcpEndpoints.push(mcp.dispose);
+        return { name, toolName, projectKey: project.facts.projectKey, endpoint: mcp.endpoint };
+      }));
+      expect(new Set(projects.map(project => project.projectKey)).size).toBe(2);
+      const createdServers = await requester.executeAsPerson('mcp.servers.create', { expectedRevision: catalog.revision,
+        entries: projects.map(({ projectKey, name, endpoint }) => ({
+          entry: { id: randomUUID(), name, transport: 'http', env: {}, createdAt: Date.now(), updatedAt: Date.now(),
+            remote: { url: endpoint.url, headers: { authorization: { t: 'literal', v: endpoint.headers.authorization } } },
+            tools: { default: 'allow_all', overrides: {} } },
+          where: { kind: 'replace', rules: [{ target: { t: 'project', projectKey }, enabled: true }] },
+        })),
+      });
+      expect(createdServers).toMatchObject({ ok: true, result: { status: 'updated' } });
+      const capabilitySelection = { mcp: { v: 1, managedServersEnabled: true, forceIncludeServerIds: [], forceExcludeServerIds: [] } };
+      const seenNative = new Set((await readFakeClaudeLogEvents(native.logPath)).map(event => event.invocationId));
+      for (const { name, toolName, projectKey } of projects) {
+        const projectContext = { projectRef: { serverId: detachedFixture.serverId, projectKey } };
+        const localInputId = randomUUID();
+        const input = { ...launch(), projectContext, capabilitySelection, localInputId, instructions: 'Read the Project records.' };
+        expect(await outsider.executeAsPerson('execution.run.start', input, context())).toMatchObject({ ok: false });
+        const result = await requester.executeAsPerson('execution.run.start', input, context());
+        if (!result.ok) throw new Error(`Project Run refused: ${result.errorCode}`);
+        const { runId } = ExecutionRunStartResponseSchema.parse(result.result);
+        try {
+          expect(await observe(runId, localInputId)).toMatchObject({ ok: true, result: { run: { inputTurns: {
+            last: { state: 'completed', inputIds: [localInputId] },
+          } } } });
+          const invocation = await waitForFakeClaudeInvocation(native.logPath, row => row.mode === 'sdk'
+            && row.cwd === machine.workspaceDir && !seenNative.has(row.invocationId));
+          seenNative.add(invocation.invocationId);
+          const advertised = invocation.mergedMcpServers ?? {};
+          expect(Object.keys(advertised).filter(key => projects.some(project => project.name === key))).toEqual([name]);
+          const config = advertised[name];
+          if (!isRecord(config) || typeof config.command !== 'string' || !Array.isArray(config.args) || !isRecord(config.env)) {
+            throw new Error('Expected the Agent-advertised MCP stdio relay');
+          }
+          const relay = await connectStdioMcp({ command: config.command, args: config.args.map(String),
+            cwd: machine.workspaceDir, env: Object.fromEntries(Object.entries(config.env).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) });
+          try {
+            expect((await relay.client.listTools()).tools.map(tool => tool.name)).toEqual([toolName]);
+            await expect(relay.client.callTool({ name: toolName, arguments: {} })).resolves.toMatchObject({
+              content: [{ type: 'text', text: `${name} verification record` }],
+            });
+          } finally { await relay.client.close(); }
+          const warmInput = randomUUID();
+          expect(await requester.executeAsPerson('execution.run.send', { sessionId: null, runId,
+            message: 'Read the retained Project again.', delivery: 'prompt', localInputId: warmInput }, context())).toMatchObject({ ok: true });
+          expect(await observe(runId, warmInput)).toMatchObject({ ok: true, result: { run: { inputTurns: {
+            last: { state: 'completed', inputIds: [warmInput] },
+          } } } });
+          const warmInvocations = (await readFakeClaudeLogEvents(native.logPath)).filter(event => event.type === 'invocation'
+            && event.mode === 'sdk' && event.cwd === machine.workspaceDir && !seenNative.has(event.invocationId));
+          expect(warmInvocations).toEqual([]);
+        } finally { await stop(runId); }
+      }
+    }, 0);
+  });
   it('TS.F.workflow captures Source defaults through a saved Workflow Session launch', async () => {
     const features = { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1' };
     fixture = await startTeamSetupFFixture({ testDir: await mkdtemp(join(tmpdir(), 'team-setup-f-workflow-')),
