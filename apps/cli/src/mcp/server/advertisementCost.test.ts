@@ -18,7 +18,7 @@ const accountSettings = {
 };
 
 describe('Happier advertisement cost', () => {
-  it('keeps a demoted Action reachable through search, describe and execute, including explicit Account exposure', async () => {
+  it('keeps demoted Actions reachable through search, describe and execute, including explicit Account exposure', async () => {
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
       // Home session listing is the system boundary; admission and dispatch stay real.
       sessionList: async () => ({ sessions: [] }),
@@ -28,7 +28,8 @@ describe('Happier advertisement cost', () => {
     });
     const server = new McpServer({ name: 'catalog-discovery', version: '1' });
     registerHappierMcpBuiltInTools(server, { surface: 'agent', sessionId: 'cost-session',
-      actionsSettings: null, pluginToolCatalog: [], deps: { ...bridge,
+      actionsSettings: null, pluginToolCatalog: [], deps: {
+        executeActionByToolName: bridge.executeActionByToolName,
         changeTitle: async () => ({ success: true }),
       } });
     const client = new Client({ name: 'catalog-discovery', version: '1' });
@@ -36,7 +37,9 @@ describe('Happier advertisement cost', () => {
     try {
       await server.connect(st);
       await client.connect(ct);
-      expect((await client.listTools()).tools.map(tool => tool.name)).not.toContain('session_list');
+      const directNames = (await client.listTools()).tools.map(tool => tool.name);
+      expect(directNames).not.toContain('session_list');
+      expect(directNames).not.toContain('session_message_send');
       const call = async (name: string, args: Record<string, unknown>) => {
         const response = await client.callTool({ name, arguments: args });
         expect(response.isError, JSON.stringify(response)).toBe(false);
@@ -48,18 +51,25 @@ describe('Happier advertisement cost', () => {
       const described = await call('action_spec_get', { id: 'session.list' });
       expect(described.actionSpec.outputSchema).toBeDefined();
       expect(await call('action_execute', { actionId: 'session.list', input: {} })).toEqual({ sessions: [] });
+      const sendSearch = await call('action_spec_search', { query: 'session_message_send' });
+      expect(sendSearch.actionSpecs).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'session.message.send' }),
+      ]));
+      const sendSpec = await call('action_spec_get', { id: 'session.message.send' });
+      expect(sendSpec.actionSpec.inputSchema).toBeDefined();
       const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
         'session.list': { toolExposureModes: { agent: 'direct' } },
+        'session.message.send': { toolExposureModes: { agent: 'direct' } },
       } });
       const inventory = createHappierToolInventory({ surface: 'agent', actionsSettings: settings, pluginToolCatalog: [] });
-      expect(inventory.tools.map(tool => tool.name)).toContain('session_list');
+      expect(inventory.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['session_list', 'session_message_send']));
     } finally { await client.close(); await server.close(); }
   });
 
   // Regression measurements, never runtime payload limits. Current wire values
   // protect lossless sharing; historical values protect catalog sectioning.
   it.each([
-    { surface: 'agent', count: 7, beforeBytes: 14_456, maxBytes: 11_200 },
+    { surface: 'agent', count: 6, beforeBytes: 10_993, maxBytes: 5_000 },
     { surface: 'mcp', count: 11, beforeBytes: 14_456, maxBytes: 14_456 },
   ] as const)('keeps $surface advertisements sectioned at catalog scale', async ({ surface, count, beforeBytes, maxBytes }) => {
     const server = new McpServer({ name: 'advertisement-cost', version: '1' });
@@ -96,7 +106,7 @@ describe('Happier advertisement cost', () => {
         expect(result.tools.map(tool => tool.name)).toEqual(native.map(tool => tool.name));
       } else {
         expect(result.tools.map(tool => tool.name)).toEqual(expect.arrayContaining([
-          'approval_request_list', 'approval_request_decide', 'session_list', 'session_activity_get',
+          'approval_request_list', 'approval_request_decide', 'session_list', 'session_activity_get', 'session_message_send',
         ]));
       }
       expect(listVoiceActionBlockSpecs().length).toBeGreaterThanOrEqual(471);
@@ -110,10 +120,10 @@ describe('Happier advertisement cost', () => {
     } finally { await client.close(); await server.close(); }
   });
   it.each([
-    { family: 'native Session tools (including Pi)', count: 7, beforeBytes: 13_476, descriptors: () =>
+    { family: 'native Session tools (including Pi)', count: 6, beforeBytes: 10_372, descriptors: () =>
       resolveSessionNativeToolDescriptors({ accountSettings, sessionId: 'cost-session',
         memoryRecallGuidanceEnabled: false, sessionMemoryEnabled: true, isServerFeatureEnabled: () => true }) },
-    { family: 'Claude native Session tools (suppresses forbidden session_tasks_set)', count: 6, beforeBytes: 12_846, descriptors: () =>
+    { family: 'Claude native Session tools (suppresses forbidden session_tasks_set)', count: 5, beforeBytes: 9_742, descriptors: () =>
       resolveSessionNativeToolDescriptors({ accountSettings, sessionId: 'cost-session', agentId: 'claude',
         memoryRecallGuidanceEnabled: false, sessionMemoryEnabled: true, isServerFeatureEnabled: () => true }) },
     { family: 'Codex native Voice function', count: 1, beforeBytes: 789_347, descriptors: () => [getVoiceActionFunctionTool()] },

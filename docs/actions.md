@@ -172,9 +172,10 @@ availability, authority, and approval checks. Settings uses this resolver for
 its default label. `happier mcp serve` captures Account Action settings at
 startup; restart that MCP process after changing its exposure preferences.
 
-For a Session Agent, find `session.list`, `session.activity.get`,
-`approval.request.list`, and `approval.request.decide` with `action_spec_search`,
-inspect their input with `action_spec_get`, and invoke them with `action_execute`.
+For a Session Agent, find `session.message.send`, `session.list`,
+`session.activity.get`, `approval.request.list`, and `approval.request.decide`
+with `action_spec_search`. Inspect the input with `action_spec_get`, then invoke
+the Action with `action_execute`.
 Their named tools default to direct on standalone MCP. The connection-scoped
 MCP `watch` tool opens a resource for passive observation and subscriptions.
 

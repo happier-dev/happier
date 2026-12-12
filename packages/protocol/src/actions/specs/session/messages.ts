@@ -243,7 +243,7 @@ function createSessionMessageActionSpecs(): readonly [
 ] {
   return Object.freeze([
   {
-    id: 'session.message.send', toolExposure: { agent: 'direct', mcp: 'direct' }, executionPlacement: 'session', originalExecution: { machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
+    id: 'session.message.send', toolExposure: { mcp: 'direct' }, executionPlacement: 'session', originalExecution: { machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
     approvalScope: { subjectKinds: ['machine'], machineRuntimeDemand: true },
     machineRuntimeDemandForInput: (input, context) => {
       // The existing selector owner expands groups into exact leaves; a selector is not a Session id.
