@@ -5,11 +5,12 @@ import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/he
 import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
 import type { HealthCheckDomainSetupIntentV1, HealthCheckSetupDraftV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import type { PluginUiOpenAutomationEventRequestV1 } from '@happier-dev/protocol/plugins/ui';
+import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import type { TriggerSubject } from './accountTriggerRows';
 import { createDefaultWhen, readDeviceTimeZone, type TriggerWhenValue } from './sessionTriggerForm';
 import { buildSimpleScheduleCron } from './triggerSchedule';
 
-export type SubjectSentenceStarter = 'healthFailed' | 'deploymentFailed' | 'nightly';
+export type SubjectSentenceStarter = 'healthFailed' | 'deploymentFailed' | 'folderWatch' | 'nightly';
 
 /** An Environment's successful deploy: the regression check Workflow's trigger (P7 J3), opened from its Telemetry setup. */
 type EnvironmentDeployStarter = 'deploymentFailed' | 'deploymentSucceeded';
@@ -40,6 +41,12 @@ export function subjectStarterEventSeed(
     newContributedCheck?: HealthCheckSetupDraftV1['newContributedCheck'];
   }>,
 ): PluginUiOpenAutomationEventRequestV1 | undefined {
+  if (starter === 'folderWatch') {
+    if (params.subject?.kind !== 'machine') return undefined;
+    const { machineId } = params.subject;
+    const seed = getWorkflowStarterExamplesV1().find(example => example.key === 'summarize-arrived-file')?.eventSeed;
+    return seed && { ...seed, monitoringMachineId: machineId, setupInput: { v: 1, machineId } };
+  }
   const eventRef = starter ? STARTER_EVENT[starter] : undefined;
   if (!eventRef) return undefined;
   const observer = params.controllerMachineId ? { monitoringMachineId: params.controllerMachineId } : {};
@@ -90,7 +97,7 @@ export type SubjectTriggerStarter = SubjectSentenceStarter | 'addCheck' | 'sched
  * shared by the Machine service page and the Environment page) instead of keeping their own list.
  */
 export const SUBJECT_TRIGGER_STARTERS: Readonly<Record<TriggerSubject['kind'], readonly SubjectTriggerStarter[]>> = {
-  machine: ['healthFailed', 'nightly'],
+  machine: ['healthFailed', 'folderWatch', 'nightly'],
   environment: ['deployOnPush', 'scheduledJob', 'deploymentFailed', 'healthFailed', 'nightly'],
   service: ['addCheck', 'healthFailed', 'nightly'],
 };
@@ -112,5 +119,6 @@ export const SUBJECT_TRIGGER_STARTER_GLYPH: Readonly<Record<SubjectTriggerStarte
   deployOnPush: 'rocket-launch',
   healthFailed: 'pulse',
   deploymentFailed: 'rocket-launch',
+  folderWatch: 'folder',
   nightly: 'moon',
 };

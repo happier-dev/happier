@@ -389,6 +389,7 @@ export const en = {
             addCheck: "Add a check",
             healthFailed: "Investigate when health fails",
             deploymentFailed: "Investigate when a deploy fails",
+            folderWatch: "Watch a folder",
             nightly: "Nightly check",
         },
     },

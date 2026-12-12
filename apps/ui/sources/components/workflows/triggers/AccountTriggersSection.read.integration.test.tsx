@@ -522,6 +522,37 @@ describe('Resource Automations section read states', () => {
         }
     });
 
+    it('opens Folder Watch setup on the Machine selected by its subject starter', async () => {
+        await loadSyncSingletonForTests();
+        const account = await restoreServerAccountForTest({
+            serverUrl: `https://folder-subject-${crypto.randomUUID()}.test`, accountId: 'folder-subject',
+            request: homeRequest(async () => json({ automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0 })),
+        });
+        disposals.push(() => account.dispose());
+        const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active>
+            <ListPresentationProvider value="page">
+                <SubjectTriggersSection subject={{ kind: 'machine', machineId: 'files-machine' }} subjectName="Files" />
+            </ListPresentationProvider>
+        </PluginSurfaceFocusEligibilityProvider>);
+        disposals.push(() => screen.unmount());
+        await waitForHomeGovernance(() => expect(screen.findByTestId('subject-triggers-starter:nightly')).not.toBeNull());
+        const starter = screen.findByTestId('subject-triggers-starter:folderWatch');
+        expect(starter).not.toBeNull();
+        const restorePopoverGlobals = withPopoverWebGlobals();
+        disposals.unshift(async () => restorePopoverGlobals());
+        await act(async () => starter!.props.onPress());
+        await screen.pressByTestIdAsync('workflow-builder-open-editor');
+        const { router } = await import('expo-router');
+        const entry = vi.mocked(router.push).mock.calls.at(-1)?.[0];
+        if (typeof entry !== 'object' || entry === null || !('params' in entry)) throw new Error('Expected the Folder Watch draft route');
+        const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
+        const seed = readWorkflowDefinitionDraftSeed(String(entry.params?.definitionDraftSeedId));
+        expect(seed?.incompleteTriggers?.pending).toMatchObject([{ eventSeed: {
+            eventRef: { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' },
+            monitoringMachineId: 'files-machine', setupInput: { v: 1, machineId: 'files-machine' },
+        } }]);
+    });
+
     it('keeps its place while the first read is pending and offers Retry in place when it fails', async () => {
         await loadSyncSingletonForTests();
         let fail = true;
