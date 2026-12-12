@@ -39,6 +39,7 @@ export type StarterCreateOutcome =
 
 export type NewAppDraft = Readonly<{
   starterId: string | null;
+  starterSourceId?: string;
   scratch?: boolean;
   description: string;
   name: string;
@@ -88,11 +89,14 @@ export function buildStarterCreateInput(
   const machineId = draft.machineId!;
   const homeDir = facts.homeDir!;
   const owner = facts.owner!;
+  const source = draft.scratch ? { source: { kind: 'scratch' as const } }
+    : draft.starterSourceId ? { source: { kind: 'starter' as const, starterId: draft.starterId!, sourceId: draft.starterSourceId } }
+    : { starterId: draft.starterId! };
   return {
     serverId: facts.serverId,
     machineId,
     requestKey: facts.requestKey,
-    ...(draft.scratch ? { source: { kind: 'scratch' as const } } : { starterId: draft.starterId! }),
+    ...source,
     description: draft.description,
     destinationParentPath: projectCheckoutParentPath(homeDir),
     destinationDirectoryName: name,

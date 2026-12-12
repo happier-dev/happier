@@ -225,6 +225,45 @@ it('offers only app starters when the search names them: a starter that declares
   }
 });
 
+it('keeps the catalog entry selected when two starter sources publish the same item ID', async () => {
+  const { deriveMarketplaceSourceId } = await import('@happier-dev/protocol/marketplace');
+  const { BUILT_IN_REGISTRY_SOURCES_V1 } = await import('@happier-dev/protocol/registries');
+  const { PageHeader } = await import('@/components/ui/layout/PageHeader');
+  const serverUrl = 'https://new-app-exact-starter.test';
+  const sources = ['Studio starter', 'Workshop starter'].map((title, index) => {
+    const url = `${serverUrl}/starters-${index}.json`;
+    return { id: deriveMarketplaceSourceId(url), title, url, format: 'happier-catalog' as const,
+      kinds: ['starter' as const], enabled: true, addedAt: index };
+  });
+  const fixture = await createPlainPromptLibraryCatalogHomeFixture(serverUrl, {
+    key: 'registry-sources', value: { v: 2, sources,
+      disabledSourceIds: BUILT_IN_REGISTRY_SOURCES_V1.map(source => source.id) },
+  }, 'updated', { handleRequest: async path => {
+    const source = sources.find(item => new URL(item.url).pathname === path);
+    if (!source) return null;
+    return Response.json({ schemaVersion: 1, starters: [{ itemId: 'site', starter: {
+      repository: `https://github.com/acme/${source.title.split(' ')[0]!.toLowerCase()}`,
+      title: source.title, description: `${source.title} description`, tags: ['web'],
+      buildGoal: `Build with ${source.title}`, deploy: { framework: 'html', output: 'static' },
+    } }] });
+  } });
+  try {
+    const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
+    await searchStarters(screen, 'starter');
+    const offered = () => screen.findAll(node => sources.some(source => source.title === node.props.accessibilityLabel)
+      && typeof node.props.onPress === 'function');
+    await waitForHomeGovernance(() => expect(new Set(offered().map(node => node.props.accessibilityLabel)).size).toBe(2));
+    const second = offered().at(-1)!;
+    const title = second.props.accessibilityLabel;
+    await act(async () => { second.props.onPress(); });
+    await screen.pressByTestIdAsync('newApp.continue');
+    expect(screen.findAllByType(PageHeader).map(node => node.props.title)).toEqual([title]);
+  } finally {
+    await standardCleanup();
+    await fixture.dispose();
+  }
+});
+
 it('keeps the selected starter and writing while adding a Machine, including cancellation', async () => {
   const fixture = await starterHome('https://new-app-starter-machine.test');
   try {

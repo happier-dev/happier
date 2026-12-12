@@ -55,6 +55,9 @@ describe('New app draft (projects.starters.create operands)', () => {
       buildStarterCreateInput(draft, { ...facts, owner: null }),
     ).toBeNull();
     expect(buildStarterCreateInput({ ...draft, name: '!!' }, facts)).toBeNull();
+    const addressed = buildStarterCreateInput({ ...draft, starterSourceId: 'workshop-catalog' }, facts);
+    expect(addressed?.source).toEqual({ kind: 'starter', starterId: draft.starterId, sourceId: 'workshop-catalog' });
+    expect(addressed?.starterId).toBeUndefined();
   });
 
   it('publishes on the chosen forge, and a scratch setup creates with no starter', () => {

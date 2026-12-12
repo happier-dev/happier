@@ -115,8 +115,8 @@ const leadSentence = (text: string) => {
 };
 const catalogDoor = (item: RegistryCatalogItemSummary): Door => `catalog:${JSON.stringify([item.sourceId, item.itemId])}`;
 /** A starter's tile among Something new or already built, whose other tiles are doors. */
-const starterOption = (itemId: string) => `starter:${itemId}`;
-const readStarterOption = (id: string): string | null => id.startsWith('starter:') ? id.slice('starter:'.length) : null;
+type StarterReference = Readonly<{ itemId: string; sourceId?: string }>;
+const starterOption = (item: RegistryCatalogItemSummary) => `starter:${JSON.stringify([item.sourceId, item.itemId])}`;
 
 /** The Action each control uses (lab s1 NOTES "actions"). */
 const CREATE_ACTION = 'projects.starters.create' as const;
@@ -267,9 +267,11 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const [step, setStep] = React.useState<Step>(startsWithRailpack ? 'deploy'
     : props.suggestion || props.startOn === 'describe' ? 'auto' : 'start');
   // Keep the selected starter available when its gallery stops reading or a search hides its tile.
-  const [pickedStarter, setPickedStarter] = React.useState<RegistryCatalogItemSummary | null>(null);
+  const [pickedStarter, setPickedStarter] = React.useState<StarterReference | RegistryCatalogItemSummary | null>(
+    props.starterId ? { itemId: props.starterId } : null,
+  );
   const [appliedSuggestion, setAppliedSuggestion] = React.useState<NewAppAutoChosen | null>(props.suggestion ?? null);
-  const resolvingSuggestedStarter = step === 'describe' && pickedStarter === null
+  const resolvingSuggestedStarter = step === 'describe' && pickedStarter !== null && !('title' in pickedStarter)
     && appliedSuggestion?.recommendation.source.kind === 'starter';
   const { read: starterCatalog, items: starters, state: starterState } =
     useDeploymentStarterList(
@@ -286,9 +288,6 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   // Adjust (journey-deploy autoAdjust) is a view of the cards: it holds only while a chosen setup is shown.
   const [adjusting, setAdjusting] = React.useState(false);
   const [adjustNote, setAdjustNote] = React.useState('');
-  const [starterId, setStarterId] = React.useState<string | null>(
-    props.starterId ?? (starters.length === 1 && !props.projectSourceId && !props.projectCheckout ? starters[0]!.itemId : null),
-  );
   // Deploy an app → Your code: a repository Project, chosen instead of a starter (lab f1src). One choice at a time.
   const [codeSource, setCodeSource] = React.useState<Readonly<{ id: string; name: string | null }> | null>(
     props.projectSourceId ? { id: props.projectSourceId, name: null } : (initialSessionDraft?.codeSource ?? null),
@@ -321,7 +320,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     setCodeSource(next);
     if (next) {
       setProjectCheckoutSelected(false);
-      setStarterId(null);
+      setPickedStarter(null);
+      setAppliedSuggestion(null);
       setDoor(null);
       setPastedRepository(null);
     }
@@ -330,27 +330,27 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     userInteractedRef.current = true;
     setProjectCheckoutSelected(true);
     setCodeSource(null);
-    setStarterId(null);
+    setPickedStarter(null);
+    setAppliedSuggestion(null);
     setDoor(null);
     setPastedRepository(null);
   }, []);
-  const chooseStarter = React.useCallback((next: string | null) => {
+  const chooseStarter = React.useCallback((next: RegistryCatalogItemSummary) => {
     userInteractedRef.current = true;
-    setStarterId(next);
-    setPickedStarter(next ? starters.find((candidate) => candidate.itemId === next) ?? null : null);
-    if (next) {
-      setProjectCheckoutSelected(false);
-      setCodeSource(null);
-      setDoor(null);
-      setPastedRepository(null);
-    }
-  }, [starters]);
+    setPickedStarter(next);
+    setAppliedSuggestion(null);
+    setProjectCheckoutSelected(false);
+    setCodeSource(null);
+    setDoor(null);
+    setPastedRepository(null);
+  }, []);
   const chooseDoor = React.useCallback((next: Door | null) => {
     userInteractedRef.current = true;
     setDoor(next);
     if (next) {
       setProjectCheckoutSelected(false);
-      setStarterId(null);
+      setPickedStarter(null);
+      setAppliedSuggestion(null);
       setCodeSource(null);
       setPastedRepository(null);
     }
@@ -360,7 +360,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     userInteractedRef.current = true;
     setPastedRepository({ selector, save });
     setProjectCheckoutSelected(false);
-    setStarterId(null);
+    setPickedStarter(null);
+    setAppliedSuggestion(null);
     setCodeSource(null);
     setDoor(null);
   }, []);
@@ -453,9 +454,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const [intentKeyFor] = React.useState(() => createStarterIntentKeys(randomUUID));
   const submittedInput = React.useRef<StarterCreateInput | null>(null);
 
-  const starter =
-    starters.find((candidate) => candidate.itemId === starterId)
-    ?? (pickedStarter?.itemId === starterId ? pickedStarter : null);
+  const starter = pickedStarter && ('title' in pickedStarter ? pickedStarter : starters.find((candidate) =>
+    candidate.itemId === pickedStarter.itemId && (pickedStarter.sourceId === undefined || candidate.sourceId === pickedStarter.sourceId)));
   React.useEffect(() => {
     if (resolvingSuggestedStarter && starter) setPickedStarter(starter);
   }, [resolvingSuggestedStarter, starter]);
@@ -471,7 +471,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     },
     ...builtOptions,
     ...(searchingStarters ? starters : starter ? [starter] : []).map((candidate) => ({
-      id: starterOption(candidate.itemId),
+      id: starterOption(candidate),
       testID: `newApp.starter:${candidate.itemId}`,
       title: candidate.title,
       ...(candidate.description ? { description: candidate.description } : {}),
@@ -489,7 +489,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
 
   // The setup chosen from the suggestions applies only while this draft is still that setup: a starter picked by hand
   // afterwards is not it. The create step's words, its Back and Create's plan brief all read this one answer.
-  const suggestion = suggestionForDraft(appliedSuggestion, starterId);
+  const suggestion = suggestionForDraft(appliedSuggestion, pickedStarter);
   // Code lives on (journey-deploy F5): the forge owner offers forges and says where the repository would go on each.
   const forge = useNewAppForges({ serverId: scope?.serverId ?? null, machineId: effectiveMachineId, homeDir,
     active: step === 'describe', suggestion });
@@ -498,7 +498,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const scratch = suggestion?.recommendation.source.kind === 'scratch';
 
   const repositoryName = deriveRepositoryName(name);
-  const starterDraft = { starterId, scratch, description, name, machineId: effectiveMachineId };
+  const starterDraft = { starterId: pickedStarter?.itemId ?? null,
+    starterSourceId: starter?.sourceId ?? pickedStarter?.sourceId, scratch, description, name, machineId: effectiveMachineId };
   // What a disabled Create app waits for, said in the footer (DESIGN-ACCEPT-2 batch 5).
   const createNeed = starterCreateNeed(starterDraft, { homeDir, owner: owner.kind === 'ready' ? owner.owner : null });
   const input = scope
@@ -512,11 +513,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
           // The exact deployment the row described (two Azure orgs, cloud and self-managed GitLab): U5 9f807c9bfa6.
           provider: owner.kind === 'ready' ? { id: owner.target.provider.id, baseUrl: owner.target.provider.baseUrl } : null,
           requestKey: intentKeyFor({
-            starterId,
-            scratch,
-            description,
-            name,
-            machineId: effectiveMachineId,
+            ...starterDraft,
             owner: owner.kind === 'ready' ? owner.owner : null,
             providerKind: forge.chosen,
             providerId: owner.kind === 'ready' ? owner.target.provider.id : null,
@@ -743,8 +740,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       // A starter or scratch setup builds code: it continues in this flow's review (Code lives on, Built by), then a Session.
       setAppliedSuggestion(chosen);
       setDescription(auto.description);
-      setStarterId(source.kind === 'starter' ? suggestedStarterItemId(chosen) : null);
-      setPickedStarter(null);
+      setPickedStarter(source.kind === 'starter' ? suggestedStarterReference(chosen) : null);
       setProjectCheckoutSelected(false);
       setCodeSource(null);
       setDoor(null);
@@ -844,7 +840,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
               startDeploy({ kind: 'repository', projectSourceId: codeSource.id, ...(codeSource.name ? { projectName: codeSource.name } : {}) });
               return;
             }
-            setPickedStarter(starter);
+            setPickedStarter(starter ?? null);
             setStep('describe');
           },
           testID: 'newApp.continue',
@@ -1044,11 +1040,15 @@ export const NewAppScreen = React.memo(function NewAppScreen(
               theme={pluginTheme}
               testIDPrefix="newApp.other"
               accessibilityLabel={t('newApp.startNew')}
-              value={door ?? (starterId ? starterOption(starterId) : null)}
+              value={door ?? (starter ? starterOption(starter) : null)}
               onChange={(next) => {
-                const picked = readStarterOption(next);
-                if (picked !== null) chooseStarter(picked);
-                else chooseDoor(next as Door);
+                if (next.startsWith('starter:')) {
+                  const picked = starter && starterOption(starter) === next ? starter
+                    : starters.find(candidate => starterOption(candidate) === next);
+                  if (picked) chooseStarter(picked);
+                  return;
+                }
+                chooseDoor(next as Door);
               }}
               options={otherOptions}
             />
@@ -1389,7 +1389,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     setDoor(null);
     setChosenCatalogApp(null);
     setPastedRepository(null);
-    setStarterId(null);
+    setPickedStarter(null);
+    setAppliedSuggestion(null);
     setStep('start');
   }, [draftScopeKey, registrySearch]);
   const footerNoteForDialog = restoredFromClosed && step === 'start' && !addingMachine
@@ -1562,19 +1563,21 @@ function forgeOptionLine(owner: ForgeOwnerFact | undefined, repositoryName: stri
 }
 
 /** The chosen suggestion while the draft is still its setup: its starter, or no starter for a scratch setup. */
-function suggestionForDraft(chosen: NewAppAutoChosen | null, starterId: string | null): NewAppAutoChosen | null {
+function suggestionForDraft(chosen: NewAppAutoChosen | null, selection: StarterReference | null): NewAppAutoChosen | null {
   if (!chosen) return null;
+  const reference = suggestedStarterReference(chosen);
   const applies = chosen.recommendation.source.kind === 'scratch'
-    ? starterId === null
-    : starterId !== null && suggestedStarterItemId(chosen) === starterId;
+    ? selection === null
+    : reference !== null && selection?.itemId === reference.itemId && selection.sourceId === reference.sourceId;
   return applies ? chosen : null;
 }
 
-/** The registry item a suggested starter names: the catalog snapshot carries the item id the review selects by. */
-function suggestedStarterItemId(chosen: NewAppAutoChosen): string | null {
+/** Recover the selected catalog entry from the suggestion's own snapshot. */
+function suggestedStarterReference(chosen: NewAppAutoChosen): StarterReference | null {
   const source = chosen.recommendation.source;
   if (source.kind !== 'starter') return null;
-  return chosen.catalog.starters.find((starter) => starter.id === source.starterId)?.itemId ?? source.starterId;
+  const item = chosen.catalog.starters.find((starter) => starter.id === source.starterId);
+  return { itemId: item?.itemId ?? source.starterId, sourceId: item?.sourceId };
 }
 
 /**
