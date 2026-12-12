@@ -7,8 +7,12 @@ import { z } from 'zod/mini';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
-import { bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema,
-  ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionExecutionAuthorizationRequestV1Schema,
+  ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { USAGE_PRICE_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
+import { projectUsageModelPriceDelivery, UsageModelPriceReadInputSchema } from '@happier-dev/protocol/usage/usageModelPriceDelivery';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { decodeJwtPayload } from '@/cloud/decodeJwtPayload';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -37,7 +41,8 @@ import type { HappyMcpSessionClient } from './startHappyServer';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
-it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unavailable', 'workflow_preflight', 'ordinary_run_authority', 'home_authority', 'review_inventory'] as const)(
+it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unavailable', 'workflow_preflight', 'ordinary_run_authority',
+  'home_authority', 'review_inventory', 'usage_price_read'] as const)(
   'dispatches through the production daemon/native composition for an authored Agent (%s)', async scenario => {
   let installed: Parameters<typeof controlServer.startDaemonControlServer>[0] | null = null;
   // The listener and Home HTTP are system boundaries; startup, request admission,
@@ -98,12 +103,15 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
   const homeWrite = vi.mocked(axios.post).getMockImplementation()!;
   const daemonOutcomes: unknown[] = [];
   let authorizedMachineId = 'machine';
-  const inventoryActionId = scenario === 'review_inventory' ? 'review.engines.list' : 'agents.backends.list';
+  const homeReadActionId = scenario === 'usage_price_read' ? USAGE_PRICE_ACTION_IDS.get
+    : scenario === 'review_inventory' ? 'review.engines.list' : 'agents.backends.list';
+  const priceReads: z.infer<typeof UsageModelPriceReadInputSchema>[] = [];
   vi.mocked(axios.post).mockImplementation(async (...args) => {
-    if (new URL(String(args[0])).pathname === bindExternalActionExecutionAuthorizationVerifyHttpPathV1(inventoryActionId)) {
+    const path = new URL(String(args[0])).pathname;
+    if (path === bindExternalActionExecutionAuthorizationVerifyHttpPathV1(homeReadActionId)) {
       return { status: h.f.isHomeCurrent() ? 200 : 403, data: h.f.isHomeCurrent() ? { ok: true } : { error: 'access_denied' } };
     }
-    if (new URL(String(args[0])).pathname === bindExternalActionExecutionAuthorizationHttpPathV1(inventoryActionId)) {
+    if (path === bindExternalActionExecutionAuthorizationHttpPathV1(homeReadActionId)) {
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(args[1]);
       expect(request.sessionActionOrigin?.caller.sessionId).toBe(h.sessionId);
       if (scenario === 'review_inventory') {
@@ -116,13 +124,27 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
           decodeJwtPayload(String(args[2]?.headers?.Authorization).slice('Bearer '.length)), { allowLegacyHome: true })?.provenance.kind,
           tokenEpoch: 0 }, serverIdentityId: 'srv_run-home',
         machineId: authorizedMachineId, custodianAccountId: 'custodian', installationId: h.f.installation.installationId,
-        actionId: inventoryActionId, requestId: request.envelope.requestId, target: { kind: 'machine', machineId: authorizedMachineId },
+        actionId: homeReadActionId, requestId: request.envelope.requestId, target: { kind: 'machine', machineId: authorizedMachineId },
         accountEncryptionMode: 'plain', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
         sessionActionOrigin: request.sessionActionOrigin, sessionActionSource: request.sessionActionSource,
       } }) };
     }
     return await homeWrite(...args);
   });
+  if (scenario === 'usage_price_read') {
+    const requestHome = axios.request.bind(axios);
+    vi.spyOn(axios, 'request').mockImplementation(async config => {
+      const path = new URL(String(config.url)).pathname;
+      if (path !== EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 + USAGE_PRICE_ACTION_IDS.get) return await requestHome(config);
+      expect(config.method).toBe('POST');
+      expect(config.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe('fixture-home-authorization');
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(config.data);
+      const input = UsageModelPriceReadInputSchema.parse(envelope.input);
+      priceReads.push(input);
+      return { status: 200, data: { v: 1, actionId: homeReadActionId, requestId: envelope.requestId,
+        execution: { ok: true, result: projectUsageModelPriceDelivery(bundledUsageModelPriceCatalog, input) } } };
+    });
+  }
   let foreignAccount = false;
   let accountPolicy: Record<string, unknown> | null = null;
   let policyVersion = 0;
@@ -220,7 +242,22 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
   try {
     await runtime.mcp.connect(serverTransport);
     await client.connect(clientTransport);
+    if (scenario === 'usage_price_read') {
+      const selections = [{}, { modelIds: ['gpt-4o'] }];
+      for (const input of selections) {
+        const reply = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute',
+          arguments: { actionId: USAGE_PRICE_ACTION_IDS.get, input } }));
+        const content = reply.content.find(row => row.type === 'text');
+        expect(reply.isError, content?.text).not.toBe(true);
+        if (content?.type !== 'text') throw new Error('Missing Session MCP price response');
+        expect(JSON.parse(content.text)).toEqual(projectUsageModelPriceDelivery(bundledUsageModelPriceCatalog, input));
+      }
+      expect(priceReads).toEqual(selections);
+      expect(authority.actionRequestCount).toBe(selections.length);
+      return;
+    }
     if (scenario === 'review_inventory') {
+      const inventoryActionId = 'review.engines.list';
       const input = { sessionId: h.sessionId, includeDisabled: true, includeExecutionRunProfiles: true };
       const witness = host.getActiveTurnAdmissionWitness?.();
       if (!witness) throw new Error('Missing ordinary turn witness');
