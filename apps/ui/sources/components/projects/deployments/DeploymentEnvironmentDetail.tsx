@@ -1571,7 +1571,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                   moves when the receipt answers (PAGE-ACCEPT-176 R12-D3, R18-D7). */}
               {activeReceipt || cardRun || (activeId && active.snapshot.status !== 'unavailable') ? (
                 <>
-                  <ItemGroup surface="sheet" testID="project-deployments.environment.serving">
+                  <ItemGroup testID="project-deployments.environment.serving">
                     <DeploymentServingReceipt receipt={activeReceipt ?? null}
                       still={attention?.kind === 'latestFailed'}
                       address={liveUrl ? {
