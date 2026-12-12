@@ -39,7 +39,6 @@ export async function executeSocialScheduledPostActionV1(input: Readonly<{
     request = { method: 'POST', path: basePath, body: { value, serverReadableApproved: true } };
   } else if (actionId === SOCIAL_SCHEDULED_POST_ACTION_V1.get) {
     const metadata = SocialScheduledPostActionInputSchemasV1[actionId].parse(input.input);
-    if (!input.transfer?.opened) throw refusal('cloud_social_post_payload_unavailable');
     request = { method: 'GET', path: `${basePath}/${encodeURIComponent(metadata.scheduledPostId)}` };
   } else if (actionId === SOCIAL_SCHEDULED_POST_ACTION_V1.list) {
     const metadata = SocialScheduledPostActionInputSchemasV1[actionId].parse(input.input);
@@ -58,7 +57,7 @@ export async function executeSocialScheduledPostActionV1(input: Readonly<{
 
   const response = await input.request(request);
   if (actionId === SOCIAL_SCHEDULED_POST_ACTION_V1.get && response.status === 404) {
-    input.transfer!.opened!(null);
+    input.transfer?.opened?.(null);
     return { found: false };
   }
   if (response.status < 200 || response.status >= 300) {
@@ -80,7 +79,7 @@ export async function executeSocialScheduledPostActionV1(input: Readonly<{
   if (actionId === SOCIAL_SCHEDULED_POST_ACTION_V1.get) {
     const metadata = SocialScheduledPostActionInputSchemasV1[actionId].parse(input.input);
     if (scheduledPostId !== metadata.scheduledPostId) throw refusal('cloud_social_post_invalid_response');
-    input.transfer!.opened!(row);
+    input.transfer?.opened?.(row);
     return { found: true, revision: row.revision };
   }
   const metadata = actionId === SOCIAL_SCHEDULED_POST_ACTION_V1.create

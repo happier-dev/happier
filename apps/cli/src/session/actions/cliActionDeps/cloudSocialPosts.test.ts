@@ -58,12 +58,18 @@ describe('CLI Cloud Social post Action host', () => {
     expect(fetchImpl).toHaveBeenCalledOnce();
   });
 
-  it('reads the Cloud post for cancellation with admitted requester headers and no local custody symbol on the wire', async () => {
+  it.each([
+    { withCallback: false, found: false },
+    { withCallback: false, found: true },
+    { withCallback: true, found: false },
+    { withCallback: true, found: true },
+  ])('reads Cloud post metadata with the original requester (callback=$withCallback, found=$found)', async ({ withCallback, found }) => {
+    const row = { value: { id: 'post-2', parts: [{ text: 'private draft' }] }, revision: 1 };
     const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
       const request = new Request(url, init);
       expect(request.method).toBe('GET');
       expect(request.headers.get('authorization')).toBe('Bearer requester');
-      return new Response(JSON.stringify({ error: 'scheduled_post_not_found' }), { status: 404 });
+      return found ? Response.json(row) : Response.json({ error: 'scheduled_post_not_found' }, { status: 404 });
     });
     const execute = createCliCloudSocialPostAction({ home: 'https://home.example',
       admit: async () => null,
@@ -72,9 +78,9 @@ describe('CLI Cloud Social post Action host', () => {
 
     const opened = vi.fn();
     await expect(execute({ actionId: SOCIAL_SCHEDULED_POST_ACTION_V1.get,
-      input: { scheduledPostId: 'qa-no-such-post' }, context: { cloudSocialPost: { opened } },
-    } as never)).resolves.toEqual({ found: false });
-    expect(opened).toHaveBeenCalledWith(null);
+      input: { scheduledPostId: row.value.id }, context: withCallback ? { cloudSocialPost: { opened } } : {},
+    })).resolves.toEqual(found ? { found: true, revision: row.revision } : { found: false });
+    if (withCallback) expect(opened).toHaveBeenCalledWith(found ? row : null);
     expect(fetchImpl).toHaveBeenCalledOnce();
   });
 });
