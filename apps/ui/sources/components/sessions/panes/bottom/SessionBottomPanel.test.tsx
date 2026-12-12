@@ -37,9 +37,9 @@ function scopeState() {
     };
 }
 vi.mock('@/components/appShell/panes/hooks/useAppPaneScope', () => ({
-    useAppPaneScope: (scopeId: string) => ({
+    useAppPaneScope: (scopeId: string, selector?: (scope: ReturnType<typeof scopeState>) => unknown) => ({
         scopeId,
-        scopeState: scopeState(),
+        scopeState: selector ? selector(scopeState()) : scopeState(),
         closeBottom: closeBottomSpy,
         openDetailsTab: vi.fn(),
         openBottom: vi.fn(),
