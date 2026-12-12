@@ -97,7 +97,8 @@ test('dev pushes supersede source CI while v0.3 and release runs finish', async 
   const cancels = (event_name, ref_name) => evaluateWorkflowExpression(parsed.concurrency['cancel-in-progress'], { event_name, ref_name });
 
   for (const branch of parsed.on.push.branches.map(branch => branch.includes('*') ? 'hotfix/0.3.1' : branch)) {
-    assert.equal(cancels('push', branch), branch === 'dev');
+    // GitHub keeps one running and one pending run per group; a newer push replaces only the pending one.
+    assert.equal(cancels('push', branch), false);
   }
   assert.equal(cancels('workflow_call', 'v0.3'), false);
   assert.equal(cancels('pull_request', '42/merge'), true);
