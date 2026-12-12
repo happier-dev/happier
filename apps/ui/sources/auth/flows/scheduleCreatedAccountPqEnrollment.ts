@@ -1,6 +1,7 @@
 
 import { whenLaunchUsable } from '@/boot/launchCurtain';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { captureExceptionIfEnabled } from '@/utils/system/sentry';
 
 import type { CreatedAccountHome } from './enrollCreatedAccountPq';
 
@@ -20,5 +21,13 @@ export function scheduleCreatedAccountPqEnrollment(
         } finally {
             await acquired?.close();
         }
-    }), { tag: 'auth.createdAccountPqEnrollment' });
+    }), {
+        tag: 'auth.createdAccountPqEnrollment',
+        onError: () => {
+            // Report the operation without including Home URLs or enrollment material.
+            captureExceptionIfEnabled(new Error('Account post-quantum enrollment failed'), {
+                tags: { operation: 'account_pq_enrollment' },
+            });
+        },
+    });
 }

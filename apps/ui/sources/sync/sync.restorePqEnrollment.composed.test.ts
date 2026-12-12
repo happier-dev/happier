@@ -1,9 +1,11 @@
-import { afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import {
     AccountPqEnrollmentMutationRequestV1Schema,
+    createFirstAccountPqEnrollmentFromRecoverySecretV1,
     verifyAccountPqEnrollmentV1,
 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { REQUEST_ORIGIN_HEADER, readRequestOrigin } from '@happier-dev/protocol/telemetryRequestOrigin';
 
 import { holdLaunchCurtain } from '@/boot/launchCurtain';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
@@ -13,14 +15,30 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { encodeBase64 } from '@/encryption/base64';
 
 const control = vi.hoisted(() => ({ enabled: true }));
+const diagnostics = vi.hoisted(() => {
+    vi.stubEnv('EXPO_PUBLIC_SENTRY_DSN', 'https://test@sentry.example.test/1');
+    return { captureException: vi.fn() };
+});
+vi.mock('@sentry/react-native', () => ({
+    init: () => undefined,
+    close: async () => true,
+    setTag: () => undefined,
+    setContext: () => undefined,
+    captureException: diagnostics.captureException,
+}));
 installDisconnectedServerSocketBoundary();
 
 beforeAll(async () => { await import('@/sync/syncEngine'); }, 180_000);
+afterAll(async () => {
+    const { resetCrashReportsOnLogout } = await import('@/utils/system/sentry');
+    resetCrashReportsOnLogout();
+    vi.unstubAllEnvs();
+});
 
 let dispose: (() => Promise<void>) | undefined;
 afterEach(async () => { await dispose?.(); dispose = undefined; });
 
-it.each(['predecessor', 'already enrolled', 'held'] as const)(
+it.each(['predecessor', 'already enrolled', 'key-free bootstrap', 'incomplete enrollment', 'held', 'retry after a failed enrollment'] as const)(
     'restores a stored recovery credential at app start (%s)',
     async (accountState) => {
         control.enabled = accountState !== 'held';
@@ -32,15 +50,30 @@ it.each(['predecessor', 'already enrolled', 'held'] as const)(
             homeId, accountId, ed25519Pk: encodeBase64(tweetnacl.sign.keyPair.fromSeed(key).publicKey, 'base64url'),
             predecessorInstallations: [],
         };
+        const signedXWingRecipient = accountState === 'already enrolled' || accountState === 'key-free bootstrap'
+            ? await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+                homeId, accountId, recoverySecret: key, randomBytes: tweetnacl.randomBytes,
+            })
+            : undefined;
         const operations: string[] = [];
         const verification: boolean[] = [];
+        let recipientConfirmations = 0;
+        let rejectEnrollment = accountState === 'retry after a failed enrollment';
         let authenticatedFeaturesRead = false;
+        diagnostics.captureException.mockClear();
+        const serverUrl = `https://pqc-restore-${accountState.replaceAll(' ', '-')}.example.test`;
         const release = holdLaunchCurtain();
         try {
             const restored = await restoreServerAccountForTest({
-                serverUrl: `https://pqc-restore-${accountState.replace(' ', '-')}.example.test`,
+                serverUrl,
                 serverIdentityId: homeId, retainFailedColdRestore: true,
                 credentials: { token, secret: encodeBase64(key, 'base64url') },
+                ...(rejectEnrollment ? { prepareHome: async (home) => {
+                    // This device has acknowledged Account Settings, with the default privacy choice.
+                    const { saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
+                    const { settingsDefaults } = await import('@/sync/domains/settings/settings');
+                    saveAccountSettings({ serverId: home.id, accountId }, settingsDefaults, 0);
+                } } : {}),
                 request: async (input, init) => {
                     const route = new URL(String(input)).pathname;
                     if (route === '/v1/features' || route === '/v1/features/authenticated') {
@@ -49,15 +82,22 @@ it.each(['predecessor', 'already enrolled', 'held'] as const)(
                     }
                     if (route === '/v1/account/settings') return Response.json({ settings: null, settingsVersion: 0 });
                     if (route === '/v1/account/encryption/currentness') {
+                        const origin = readRequestOrigin(new Headers(init?.headers).get(REQUEST_ORIGIN_HEADER));
+                        const confirmRecipient = origin?.owner === 'account-encryption' && origin.purpose === 'fresh-authority';
+                        if (confirmRecipient) recipientConfirmations += 1;
                         return Response.json({
                             ...createLegacyAccountEncryptionCurrentnessFixture({ secret: key }),
-                            ...(accountState === 'already enrolled' ? { pqEnrollmentAvailable: true } : {}),
+                            ...(signedXWingRecipient ? { pqEnrollmentAvailable: true } : {}),
+                            ...(signedXWingRecipient && (accountState !== 'key-free bootstrap' || confirmRecipient)
+                                ? { signedXWingRecipient } : {}),
+                            ...(accountState === 'incomplete enrollment' ? { pqEnrollmentAvailable: true } : {}),
                         });
                     }
                     if (route === '/v1/account/encryption' && init?.method === 'PATCH') {
                         const body = AccountPqEnrollmentMutationRequestV1Schema.parse(JSON.parse(String(init.body)));
                         operations.push(body.operation);
                         if (body.operation === 'prepare_pq_enrollment') return Response.json({ status: 'ready', ...facts });
+                        if (rejectEnrollment) return Response.json({ error: 'unavailable' }, { status: 503 });
                         const enrollment = {
                             binding: { v: 1, ...facts, mlDsa65Pk: body.mlDsa65Pk, xWingDraft11Pk: body.xWingDraft11Pk },
                             incumbentSignature: body.incumbentSignature,
@@ -76,9 +116,31 @@ it.each(['predecessor', 'already enrolled', 'held'] as const)(
             release();
         }
 
-        if (accountState === 'predecessor') {
+        if (accountState === 'retry after a failed enrollment') {
+            await vi.waitFor(() => expect(operations).toEqual(['prepare_pq_enrollment', 'enroll_pq']), { timeout: 5000 });
+            await vi.waitFor(() => expect(diagnostics.captureException).toHaveBeenCalledWith(
+                expect.objectContaining({ message: 'Account post-quantum enrollment failed' }),
+                { tags: { operation: 'account_pq_enrollment' } },
+            ), { timeout: 5000 });
+            expect(verification).toEqual([]);
+
+            const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+            const { disconnectActiveServerConnection, restoreConnectionToActiveServer } =
+                await import('@/sync/runtime/orchestration/connectionManager');
+            await disconnectActiveServerConnection();
+            expect(operations).toEqual(['prepare_pq_enrollment', 'enroll_pq']);
+            rejectEnrollment = false;
+            const saved = await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId: homeId });
+            if (!saved) throw new Error('Stored Account credentials are required for an app restart');
+            await restoreConnectionToActiveServer(saved);
+            await vi.waitFor(() => expect(verification).toEqual([true]), { timeout: 5000 });
+            expect(operations).toEqual(['prepare_pq_enrollment', 'enroll_pq', 'prepare_pq_enrollment', 'enroll_pq']);
+        } else if (accountState === 'predecessor' || accountState === 'incomplete enrollment') {
             await vi.waitFor(() => expect(verification).toEqual([true]), { timeout: 5000 });
             expect(operations).toEqual(['prepare_pq_enrollment', 'enroll_pq']);
+        } else if (accountState === 'key-free bootstrap') {
+            await vi.waitFor(() => expect(recipientConfirmations).toBe(1), { timeout: 5000 });
+            expect(operations).toEqual([]);
         } else {
             const { sync } = await import('@/sync/sync');
             await sync.awaitBootstrapForegroundAcquisition();
