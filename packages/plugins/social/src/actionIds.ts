@@ -10,6 +10,7 @@ export const SOCIAL_ACTIONS = {
     autoPlug: 'social-auto-plug-schedule',
     weeklyLearning: 'write-weekly-learnings',
     accountInfo: 'account-info',
+    accountInfoList: 'account-info/list',
     publish: 'post-publish',
     contentHash: 'post-content-hash',
     mediaPrepare: 'media/prepare',

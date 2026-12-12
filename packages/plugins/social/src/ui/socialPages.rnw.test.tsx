@@ -186,7 +186,7 @@ describe('Social native surfaces', () => {
           if (++accountReads === 1) throw new Error('Account read failed');
           return nativeAccounts;
         }
-        if (typeof action !== 'string' && action.localId === 'account-info') return null;
+        if (typeof action !== 'string' && action.localId === 'account-info/list') return null;
         historyReads++;
         return { items: [], nextCursor: null };
       },
@@ -230,14 +230,19 @@ describe('Social native surfaces', () => {
   it('uses the account profile and lets a person load and answer a published comment', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const calls: Called = [];
+    const accountReads: unknown[] = [];
+    const otherAccount = { ...nativeAccount, accountId: 'other' };
     const profileUrl = 'https://x.com/alice';
     const page = await mountNative(surface, {
       executeAction: ({ action, input }) => {
         const id = typeof action === 'string' ? action : action.localId;
-        if (id === 'connectedServices.accounts.list') return nativeAccounts;
-        if (id === 'account-info') {
-          expect(input).toEqual({ account: nativeAccount });
-          return { provider: 'x', handle: 'alice', displayName: 'Alice', profileUrl };
+        if (id === 'connectedServices.accounts.list') return { accounts: [...nativeAccounts.accounts, {
+          account: { ref: otherAccount, displayName: 'Other', status: 'connected' },
+        }] };
+        if (id === 'account-info/list') {
+          accountReads.push(input);
+          const facts = { provider: 'x', handle: 'alice', displayName: 'Alice', profileUrl };
+          return { accounts: [{ account: nativeAccount, info: facts }] };
         }
         if (id === 'post-replies-list') return { items: [{ id: 'comment', author: 'Morgan', text: 'Looks good' }], nextCursor: null };
         if (id === 'post-reply') { calls.push([id, input]); return { id: 'reply' }; }
@@ -250,6 +255,7 @@ describe('Social native surfaces', () => {
       },
       openExternalLink: ({ url }) => { calls.push(['openExternalLink', url]); },
     });
+    expect(accountReads).toEqual([{ targets: [{ account: nativeAccount }, { account: otherAccount }] }]);
     await page.press(await page.getByRole('button', { name: 'Verify on profile' }));
     expect(calls).toEqual([['openExternalLink', profileUrl]]);
     expect(byTestId('social.network.x')).toBeTruthy();
@@ -272,7 +278,7 @@ describe('Social native surfaces', () => {
       executeAction: ({ action, input }) => {
         const id = typeof action === 'string' ? action : action.localId;
         if (id === 'connectedServices.accounts.list') return nativeAccounts;
-        if (id === 'account-info') return null;
+        if (id === 'account-info/list') return null;
         if (id === 'scheduled-update') { calls.push([id, input]); return { scheduledPostId: 'draft' }; }
         return { items: [{ id: 'draft', account: nativeAccount, scheduledAt: NOW,
           parts: [{ text: 'Original draft', media: [{ path: 'old.mp4', sha256 }] }], automation: { enabled: true },
@@ -308,7 +314,7 @@ describe('Social native surfaces', () => {
       executeAction: ({ action, input }) => {
         const id = typeof action === 'string' ? action : action.localId;
         if (id === 'connectedServices.accounts.list') return nativeAccounts;
-        if (id === 'account-info') return null;
+        if (id === 'account-info/list') return null;
         if (id === SOCIAL_ACTIONS.scheduledUpdate) {
           calls.push(input);
           revision++;
@@ -414,7 +420,7 @@ describe('Social native surfaces', () => {
         const id = typeof action === 'string' ? action : action.localId;
         if (id === 'action.spec.get') throw new Error('unknown_action');
         if (id === 'connectedServices.accounts.list') return nativeAccounts;
-        if (id === 'account-info') return null;
+        if (id === 'account-info/list') return null;
         if (id === 'replies/inbox') return { items: [], nextCursor: null };
         calls.push([id, input]);
         if (id === 'post-publish') return receipt;
@@ -1411,7 +1417,7 @@ describe('Growth: Social live published posts', () => {
         if (actions[id]) return actions[id]!(input) as never;
         if (actions[local]) return actions[local]!(input) as never;
         if (local === 'connectedServices.accounts.list') return nativeAccounts;
-        if (local === 'account-info') return null;
+        if (local === 'account-info/list') return null;
         if (local === 'scheduled-list') return { items: [sent], nextCursor: null };
         return null;
       },
@@ -1498,7 +1504,7 @@ describe('Social surface: Send to Social', () => {
         const id = typeof action === 'string' ? action : action.localId;
         if (id === 'action.spec.get') throw new Error('unknown_action');
         if (id === 'connectedServices.accounts.list') return nativeAccounts;
-        if (id === 'account-info') return null;
+        if (id === 'account-info/list') return null;
         if (id === 'media/prepare' || id === 'artifact.get') {
           calls.push([id, input]);
           return { path: 'attachment.png', ...(input as object) } as never;
@@ -1526,7 +1532,7 @@ describe('Social surface: Send to Social', () => {
           throw new Error('unknown_action');
         }
         if (id === 'connectedServices.accounts.list') return nativeAccounts;
-        if (id === 'account-info') return null;
+        if (id === 'account-info/list') return null;
         if (id === 'media/prepare') return { path: 'attachment.png', ...(input as object) } as never;
         return { items: [], nextCursor: null };
       },
@@ -1554,7 +1560,7 @@ describe('Social surface: Send to Social', () => {
         if (id === 'media/prepare') calls.push([id, input]);
         if (id === 'action.spec.get') throw new Error('unknown_action');
         if (id === 'connectedServices.accounts.list') return nativeAccounts;
-        if (id === 'account-info') return null;
+        if (id === 'account-info/list') return null;
         return { items: [], nextCursor: null };
       },
     }, { compose: { media: [{ artifactId: 'launch-card' }] } });
@@ -1573,7 +1579,7 @@ describe('Social surface: optional plugins', () => {
         const id = typeof action === 'string' ? action : action.localId;
         if (id === 'action.spec.get') { probes.push(input); throw new Error('unknown_action'); }
         if (id === 'connectedServices.accounts.list') return nativeAccounts;
-        if (id === 'account-info') return null;
+        if (id === 'account-info/list') return null;
         if (id === 'published-metrics') return { status: 'unsupported' };
         return { items: [{ id: 'sent', account: nativeAccount, scheduledAt: NOW, parts: [{ text: 'Shipped release' }],
           automation: null, outcome: receipt, campaign: 'launch' }], nextCursor: null };

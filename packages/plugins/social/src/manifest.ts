@@ -1,9 +1,10 @@
 import { definePlugin } from '@happier-dev/plugin-sdk';
-import { defineProtocolLiteral, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { connectedAccounts } from './accounts.js';
 import { SOCIAL_ACTIONS as ids, SOCIAL_PLUGIN_ID, SOCIAL_POSTS_PAGE, SOCIAL_PURPOSE, SOCIAL_SETTINGS_PAGE } from './actionIds.js';
 import { part, parts, scheduledPosts, providerOperand, sha256, text } from './postRecords.js';
-import { accountInfo, listProviders, prepareContentHash, publishedMetrics, replies, repliesInbox, reply } from './posting.js';
+import { accountInfo, accountInfoList, listProviders, prepareContentHash, publishedMetrics, replies, repliesInbox, reply } from './posting.js';
+import { composeAccount } from './composePublication.js';
 import { prepareMedia, prepareMediaInput } from './media.js';
 import { draftOverrideFields } from './postDraft.js';
 import { BSKY_DEFAULT_SERVICE, BSKY_VIDEO_SERVICE } from './providers/bluesky.js';
@@ -87,6 +88,10 @@ export const actions = {
     [ids.accountInfo]: {
         ...safe, ...selected, title: 'Read social account',
         inputSchema: defineProtocolObject({ ...providerOperand }, closed), run: accountInfo,
+    },
+    [ids.accountInfoList]: {
+        ...safe, title: 'Read social account profiles',
+        inputSchema: defineProtocolObject({ targets: defineProtocolArray(composeAccount, { minItems: 1 }) }, closed), run: accountInfoList,
     },
     [ids.contentHash]: {
         ...safe, ...selected, hostAccess: [SOCIAL_PURPOSE, workspace], title: 'Read social post content digest',

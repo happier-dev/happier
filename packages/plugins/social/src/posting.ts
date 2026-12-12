@@ -13,10 +13,10 @@ import { hashContent } from './postHash.js';
 import { collection, recordedPosts, recordPublication, type StoredPart } from './postRecords.js';
 import { openNativeProvider, publishThread, validateParts } from './providers.js';
 import { nativeProviders } from './providerRegistry.js';
-import { replyPage } from './providerProtocol.js';
+import { postingAccountProfile, replyPage } from './providerProtocol.js';
 import { contributedDescriptors, openContributedProvider } from './contributedProviders.js';
 import { asObject, refusal, type Adapter, type Replies } from './providers/contract.js';
-import { exactComposeAccount, type PublishComposeInput } from './composePublication.js';
+import { composeAccount, exactComposeAccount, type PublishComposeInput } from './composePublication.js';
 
 type DraftPart = StoredPart;
 
@@ -53,6 +53,17 @@ export async function accountInfo(input: ProviderOperand, context: PluginInvocat
     const adapter = await provider(context, await selectedAccount(context, input));
     const { provider: name, handle, displayName, profileUrl, constraints } = adapter.info;
     return { provider: name, handle, displayName, profileUrl, constraints };
+}
+
+export async function accountInfoList(input: { targets: ReturnType<typeof composeAccount.parse>[] }, context: PluginInvocationContext) {
+    const { services, signal } = context;
+    // Each exact account keeps its own admission and refusal. One refused account cannot hide the others.
+    const profiles = await Promise.allSettled(input.targets.map(async target => ({
+        account: exactComposeAccount(target),
+        info: postingAccountProfile.parse(await services.actions.execute({ pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.accountInfo }, target, { signal })),
+    })));
+    signal.throwIfAborted();
+    return { accounts: profiles.flatMap(profile => profile.status === 'fulfilled' ? [profile.value] : []) };
 }
 
 export async function prepareContentHash(input: ProviderOperand & DraftOverrides & { parts: readonly DraftPart[] }, context: PluginInvocationContext) {

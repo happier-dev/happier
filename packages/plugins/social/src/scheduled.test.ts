@@ -189,6 +189,24 @@ async function schedulePost(fixture: ReturnType<typeof harness>, parts = [{ text
     return social.actions['post-schedule'].run({ account, project, parts, scheduledAt: 2000 }, fixture.context(1000));
 }
 
+it('keeps an admitted posting profile when a different account is refused', async () => {
+    const refused = { ...account, accountId: 'refused' };
+    const fixture = harness();
+    const host = await fixture.actionHost();
+    const context = fixture.context(1000);
+    const aliceProfile = await host.invokeAction(SOCIAL_ACTIONS.accountInfo, { account }, context);
+    fixture.trigger.mockImplementation(async (id, value) => {
+        expect(id).toEqual({ pluginId: social.manifest.id, localId: SOCIAL_ACTIONS.accountInfo });
+        if ((value as { account: typeof account }).account.accountId === refused.accountId) {
+            throw new PluginError({ code: 'connected_account_not_authorized' });
+        }
+        return host.invokeAction(SOCIAL_ACTIONS.accountInfo, value, context);
+    });
+    await expect(host.invokeAction(SOCIAL_ACTIONS.accountInfoList, {
+        targets: [{ account: refused }, { account }],
+    }, context)).resolves.toEqual({ accounts: [{ account, info: aliceProfile }] });
+});
+
 describe('Social scheduled publication', () => {
     it('returns only the attention count for both Machine and Home history in one Action', async () => {
         const fixture = harness();

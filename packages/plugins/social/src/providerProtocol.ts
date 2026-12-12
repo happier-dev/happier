@@ -22,7 +22,12 @@ const constraints = defineProtocolObject({
     replyReadSupported: flag, replyWriteSupported: flag.optional(), maxImages: defineProtocolNumber({ integer: true, minimum: 0 }),
     maxImageSizeBytes: nullableNumber, maxVideoSizeBytes: nullableNumber,
 }, closed);
-const accountInfo = defineProtocolObject({ id: text, handle: text, displayName: text, profileUrl: text, constraints }, closed);
+const accountProfile = { handle: text, displayName: text, profileUrl: text, constraints };
+const accountInfo = defineProtocolObject({ id: text, ...accountProfile }, closed);
+export const postingAccountProfile = defineProtocolObject({ provider: text, ...accountProfile, constraints: constraints.optional() }, closed);
+export const postingAccountProfiles = defineProtocolObject({ accounts: defineProtocolArray(defineProtocolObject({
+    account: QualifiedConnectedAccountRefSchema, info: postingAccountProfile,
+}, closed)) }, closed);
 const post = defineProtocolObject({ id: text, url: text, cid: text.optional() }, closed);
 const container = defineProtocolObject({ id: text, createdAt: defineProtocolNumber(), expiresAt: defineProtocolNumber().optional(), finalizing: flag.optional() }, closed);
 const resultVariants = [

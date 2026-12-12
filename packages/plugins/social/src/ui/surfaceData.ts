@@ -3,11 +3,11 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import type { Constraints } from '../providers/contract.js';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '../actionIds.js';
 import { socialComposeLaunchInput, type SocialComposeMedia } from '../composeLaunch.js';
 import { attachment } from '../postRecords.js';
 import { hostedSecretPurpose } from '../providerRegistry.js';
+import { postingAccountProfiles } from '../providerProtocol.js';
 import {
   accountKey, projectSocialQueue, type SocialAccountFacts, type SocialInboxEntry, type SocialOptionalPlugin, type SocialOutcome, type SocialPartFacts,
 } from './model.js';
@@ -89,20 +89,20 @@ async function readAccounts(host: PluginUiHostApi, signal: AbortSignal): Promise
 
 async function readPostingAccounts(host: PluginUiHostApi, signal: AbortSignal): Promise<SocialAccountFacts[]> {
   const accounts = await readAccounts(host, signal);
-  return Promise.all(accounts.map(async account => {
-    if (account.reconnectRequired) return account;
-    try {
-      const info = await host.executeAction(socialRef(SOCIAL_ACTIONS.accountInfo), {
-        ...providerOperand({ service: account.service ?? socialRef(account.network), accountId: account.id }),
-      }, { signal, machineAvailability: 'current' });
-      if (!info || typeof info !== 'object' || !('profileUrl' in info) || typeof info.profileUrl !== 'string') return account;
-      const facts = info as { profileUrl: string; handle: string; displayName: string; constraints?: Constraints };
-      return { ...account, ...facts };
-    } catch (error) {
-      signal.throwIfAborted();
-      return account;
-    }
-  }));
+  const targets = accounts.filter(account => !account.reconnectRequired).map(account =>
+    providerOperand({ service: account.service ?? socialRef(account.network), accountId: account.id }));
+  if (targets.length === 0) return accounts;
+  try {
+    const result = await host.executeAction(socialRef(SOCIAL_ACTIONS.accountInfoList), { targets }, { signal, machineAvailability: 'current' });
+    const parsed = postingAccountProfiles.safeParse(result);
+    if (!parsed.success) return accounts;
+    const profiles = new Map(parsed.data.accounts.map(({ account: { service, accountId }, info }) =>
+      [accountKey(accountId, service.localId, service.pluginId), info]));
+    return accounts.map(account => ({ ...account, ...profiles.get(accountKey(account.id, account.network, account.service?.pluginId)) }));
+  } catch {
+    signal.throwIfAborted();
+    return accounts;
+  }
 }
 
 /**
@@ -131,11 +131,12 @@ async function readOptionalPlugins(host: PluginUiHostApi, signal: AbortSignal) {
   return Object.fromEntries(names.map((name, index) => [name, found[index]!])) as Record<OptionalPluginName, SocialOptionalPlugin>;
 }
 
-export function useSocialRead<T>(host: PluginUiHostApi, read: (host: PluginUiHostApi, signal: AbortSignal) => Promise<T>) {
+export function useSocialRead<T>(host: PluginUiHostApi, read: ((host: PluginUiHostApi, signal: AbortSignal) => Promise<T>) | null) {
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState<PromiseSettledResult<T>>();
   const reload = useCallback(() => setRevision(value => value + 1), []);
   useEffect(() => {
+    if (!read) return;
     const controller = new AbortController();
     const { signal } = controller;
     void read(host, signal).then(
@@ -155,10 +156,10 @@ export const DESIGN_HOME_SURFACE = { pluginId: 'happier.design', localId: 'desig
  * per image; captured digests are kept, so no image is read here. `null` when the launch is not a hand-over.
  */
 export function useComposeHandoff(host: PluginUiHostApi, launchInput: unknown) {
-  const parsed = socialComposeLaunchInput.safeParse(launchInput);
-  const key = parsed.success ? JSON.stringify(parsed.data) : null;
+  const parsed = useMemo(() => socialComposeLaunchInput.safeParse(launchInput), [launchInput]);
   const read = useMemo(() => {
-    const media = key === null ? [] : socialComposeLaunchInput.parse(JSON.parse(key)).compose.media;
+    if (!parsed.success) return null;
+    const { media } = parsed.data.compose;
     return async (target: PluginUiHostApi, signal: AbortSignal) => {
       const settled = await Promise.allSettled(media.map(async ({ designChecks, ...entry }): Promise<SocialComposeMedia> => {
         const prepared = await target.executeAction(socialRef(SOCIAL_ACTIONS.mediaPrepare), entry, { signal });
@@ -167,14 +168,12 @@ export function useComposeHandoff(host: PluginUiHostApi, launchInput: unknown) {
       const attached = settled.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
       return { attached, refused: media.length - attached.length };
     };
-  }, [key]);
-  const [result] = useSocialRead(host, key === null ? NO_HANDOFF : read);
+  }, [parsed]);
+  const [result] = useSocialRead(host, read);
   if (!parsed.success) return null;
   if (result?.status !== 'fulfilled') return 'preparing';
   return { ...result.value, text: parsed.data.compose.text };
 }
-
-const NO_HANDOFF = async () => ({ attached: [], refused: 0 });
 
 /** Undefined while discovery runs; the page treats that as not installed so nothing offers what may be absent. */
 export function useOptionalPlugins(host: PluginUiHostApi) {
