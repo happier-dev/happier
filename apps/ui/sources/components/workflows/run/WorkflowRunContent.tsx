@@ -1164,6 +1164,16 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             }),
         }),
     });
+    const failureHandlerRan = React.useMemo(() => {
+        if (props.run.state !== 'failed' || !props.definition?.onRunFailure?.length) return false;
+        const handlers = new Set(props.definition.onRunFailure.map(block => block.id));
+        return props.invocations.some(invocation => {
+            if (invocation.lifecycle !== 'completed' || invocation.parentRecordId === null
+                || derivedStructure.get(invocation.parentRecordId)?.blockId !== '$root') return false;
+            const blockId = derivedStructure.get(invocation.id)?.blockId;
+            return blockId != null && handlers.has(blockId);
+        });
+    }, [props.run.state, props.definition, props.invocations, derivedStructure]);
     const runQueued = props.run.state === 'queued';
     // A queued Run's creation timestamp records admission, before execution starts.
     const startedAtMs = runQueued ? Number.NaN : Date.parse(props.run.createdAt);
@@ -1523,6 +1533,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 {/* The failed step the outcome names by its number, by its title (WAVE-ACCEPT-1118D c1). */}
                 {failedStep?.title ? <Text testID={`${testIDPrefix}-failed-step-title`} numberOfLines={1}
                     style={[styles.provenance, styles.outcomeDetail]}>{failedStep.title}</Text> : null}
+                {failureHandlerRan ? <Text style={[styles.provenance, styles.outcomeDetail]}>
+                    {t('workflows.run.failureHandlerRan')}
+                </Text> : null}
                 {/* The quiet second line: what keeps going and what waits on it (lab run-A). */}
                 {consequence === null ? null : <Text testID={`${testIDPrefix}-consequence`} style={[styles.provenance, styles.outcomeDetail]}>
                     {consequence}

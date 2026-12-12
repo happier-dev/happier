@@ -1048,6 +1048,7 @@ export const en = {
         attentionApprovalSentence: ({ step }: { step: string }) => `${step} needs your permission.`,
         attentionWaitSentence: ({ step }: { step: string }) => `${step} is waiting for you.`,
         failedStepSentence: ({ step }: { step: string }) => `${step} didn’t finish. Completed work is kept.`,
+        failureHandlerRan: 'The Run’s failure handler ran.',
         failedStepOnlySentence: ({ step }: { step: string }) => `${step} didn’t finish.`,
         interruptedStepOnlySentence: ({ step }: { step: string }) => `${step} was interrupted.`,
         nothingFinishedSentence: 'No step finished.',

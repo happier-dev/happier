@@ -960,6 +960,26 @@ describe('WorkflowRunContent', () => {
     );
   });
 
+  it('keeps the body failure visible and identifies the completed run failure handler', async () => {
+    const root = createWorkflowInvocationIndexFixture({ id: 'handler-root', parentRecordId: null, lifecycle: 'failed' });
+    const body = createWorkflowInvocationIndexFixture({ id: 'failed-body', parentRecordId: root.id, memberOrdinal: '0',
+      sequence: '1', lifecycle: 'failed' });
+    const handler = createWorkflowInvocationIndexFixture({ id: 'completed-handler', parentRecordId: root.id, memberOrdinal: '1',
+      sequence: '2', lifecycle: 'completed' });
+    const screen = await renderContent({
+      run: createWorkflowRunSummaryFixture({ state: 'failed' }),
+      definition: createWorkflowDefinitionFixture({
+        blocks: [{ kind: 'action', id: 'publish', name: 'Publish summary', actionId: 'notifications.notify_me', input: {} }],
+        onRunFailure: [{ kind: 'action', id: 'notify', name: 'Report the failure', actionId: 'notifications.notify_me', input: {} }],
+      }),
+      invocations: [root, body, handler],
+      firstFailedInvocationId: body.id,
+      firstFailedInvocationResolution: 'resolved',
+    });
+    expect(screen.findByTestId('workflow-run-failed-step-title')?.props.children).toBe('Publish summary');
+    expect(screen.getTextContent()).toContain('workflows.run.failureHandlerRan');
+  });
+
   it.each([false, true])('leads with the existing recovery instruction before a failed step is opened, usage limit: %s', async (usageLimit) => {
     const invocation = createWorkflowInvocationIndexFixture({ id: 'failed', parentRecordId: 'root', lifecycle: 'failed' });
     const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
