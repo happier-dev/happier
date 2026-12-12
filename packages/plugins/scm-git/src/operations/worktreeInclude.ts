@@ -351,7 +351,7 @@ export async function copyWorktreeIncludeFiles(input: Readonly<{
 
     const hasExclusiveCopy = Boolean(files.filePublication?.copyFileExclusive);
     const allCandidates = Array.from(candidateRelativePaths);
-    let copyCandidates: string[] = [];
+    let destIgnoredSet = new Set<string>();
     if (allCandidates.length > 0) {
         // Confirm each candidate is also ignored in the destination worktree so local
         // configs/credentials never become stageable untracked files on a different baseRef.
@@ -363,24 +363,17 @@ export async function copyWorktreeIncludeFiles(input: Readonly<{
             timeoutMs: 15_000,
             env: buildScmNonInteractiveEnv(),
         });
-        const destIgnoredSet = !destCheckIgnore.outputLimitExceeded
-            ? new Set(
+        if (!destCheckIgnore.outputLimitExceeded) {
+            destIgnoredSet = new Set(
                 destCheckIgnore.stdout
                     .split('\0')
                     .map((item) => item.replace(/\\/gu, '/'))
                     .filter(Boolean),
-            )
-            : new Set<string>();
-        for (const relativePath of allCandidates) {
-            if (destIgnoredSet.has(relativePath)) {
-                copyCandidates.push(relativePath);
-            } else {
-                refusedPaths.push({ path: relativePath, reason: 'not_ignored_in_destination' });
-            }
+            );
         }
     }
     const copyOutcomes = await mapBounded(
-        copyCandidates,
+        allCandidates,
         WORKTREE_INCLUDE_CONCURRENCY,
         async (relativePath): Promise<
             | { kind: 'copied'; path: string }
@@ -395,7 +388,10 @@ export async function copyWorktreeIncludeFiles(input: Readonly<{
             if (await hasSymlinkInExistingDestinationParents(canonicalWorktreeRoot, relativePath)) {
                 return { kind: 'refused', path: relativePath, reason: 'symlink' };
             }
-            if (!hasExclusiveCopy) {
+            const ignoredInDestination = destIgnoredSet.has(relativePath);
+            // Git also omits tracked paths from check-ignore. An already present
+            // file is a skip. The ignore requirement applies to new files.
+            if (!ignoredInDestination || !hasExclusiveCopy) {
                 try {
                     await files.lstat(destPath);
                     return { kind: 'skipped', path: relativePath };
@@ -404,6 +400,9 @@ export async function copyWorktreeIncludeFiles(input: Readonly<{
                         return { kind: 'refused', path: relativePath, reason: 'invalid_path' };
                     }
                 }
+            }
+            if (!ignoredInDestination) {
+                return { kind: 'refused', path: relativePath, reason: 'not_ignored_in_destination' };
             }
 
             try {

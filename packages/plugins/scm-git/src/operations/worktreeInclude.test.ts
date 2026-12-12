@@ -199,6 +199,31 @@ describe('.worktreeinclude safe copy on worktree creation', () => {
         ]));
     });
 
+    it('reports an existing destination file as skipped even when the destination branch tracks it', async () => {
+        const { root, repo } = await createRepoFixture();
+        git(repo, 'checkout', '-b', 'base-with-tracked-config', 'main');
+        await writeFile(join(repo, '.env.local'), 'MODE=shared\n');
+        git(repo, 'add', '-f', '.env.local');
+        git(repo, 'commit', '-m', 'track the shared configuration');
+        git(repo, 'checkout', 'main');
+        await writeFile(join(repo, '.env.local'), 'MODE=local\n');
+        await writeFile(join(repo, '.worktreeinclude'), '.env.local\n');
+        const worktreePath = join(root, 'wt-shared-config');
+
+        const result = await runWithRealGitScmRuntime(() => runGitWorktreeAdd({
+            repoRoot: repo,
+            worktreePath,
+            branchName: 'feat-with-shared-config',
+            branchMode: 'new',
+            baseRef: 'base-with-tracked-config',
+        }));
+
+        expect(result).toMatchObject({ success: true, worktreeInclude: {
+            copiedPaths: [], skippedPaths: ['.env.local'], refusedPaths: [],
+        } });
+        expect(await readFile(join(worktreePath, '.env.local'), 'utf8')).toBe('MODE=shared\n');
+    });
+
     it('PINE-R8: preserves a successful git worktree add when .worktreeinclude copy hits an I/O error and reports it in refusedPaths', async () => {
         const { root, repo } = await createRepoFixture();
         await writeFile(join(repo, '.env.local'), 'SECRET=1\n');
