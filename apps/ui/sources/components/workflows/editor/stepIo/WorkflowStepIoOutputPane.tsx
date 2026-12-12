@@ -356,6 +356,7 @@ const styles = StyleSheet.create((theme) => ({
   metricsRow: { paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s4 },
   failureCard: {
     marginHorizontal: theme.space.s16,
+    marginBottom: theme.space.s8,
     padding: theme.space.s12,
     borderRadius: 8,
     backgroundColor: theme.colors.surface.inset,
