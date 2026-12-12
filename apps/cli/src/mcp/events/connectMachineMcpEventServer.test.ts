@@ -130,7 +130,7 @@ describe('Machine MCP event source custody', () => {
             },
         });
         const activation = createDaemonMcpEventActivationOwner({
-            acquireRegistryLease: async () => ({ registry, release() {} }),
+            registry,
             connectServer: (id, signal) => {
                 dialAttempts += 1;
                 return connect('declaring-machine', id, signal);

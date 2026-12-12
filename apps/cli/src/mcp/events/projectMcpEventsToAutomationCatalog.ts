@@ -220,8 +220,6 @@ export type McpEventsListTransport = Readonly<{
   listEvents(params?: Readonly<{ cursor?: string }>, signal?: AbortSignal): Promise<McpEventsListResult>;
 }>;
 
-const MAX_EVENTS_LIST_PAGES = 100;
-
 /**
  * Discovers all SEP-3415 events advertised by a connected MCP server via
  * `events/list` pagination and projects them into `AutomationEligibleEventsCatalogV1`.
@@ -240,7 +238,7 @@ export async function discoverMcpEventDefinitions(params: Readonly<{ transport: 
   const seenCursors = new Set<string>();
   let cursor: string | undefined;
 
-  for (let page = 0; page < MAX_EVENTS_LIST_PAGES; page += 1) {
+  for (;;) {
     params.signal?.throwIfAborted();
     const result = await params.transport.listEvents(
       cursor !== undefined ? { cursor } : undefined,

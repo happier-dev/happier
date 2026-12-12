@@ -231,6 +231,21 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
+  it('discovers events on every page of a large MCP catalog', async () => {
+    const transport: Pick<Sep3415ClientTransport, 'listEvents'> = {
+      async listEvents(params) {
+        const page = params?.cursor === undefined ? 1 : Number(params.cursor);
+        return {
+          events: [{ name: `event.${page}`, delivery: ['poll'] }],
+          ...(page < 101 ? { nextCursor: String(page + 1) } : {}),
+        };
+      },
+    };
+    const catalog = await discoverMcpAutomationEligibleEvents({ transport, serverId: 'large-catalog' });
+
+    expect(catalog).toHaveLength(101);
+  });
+
   it('canonicalizes sourceIdentity across argument key order and enforces payload size cap with untrusted envelope', () => {
     const idA = buildMcpEventSourceIdentity({
       serverId: 'linear',
@@ -453,15 +468,16 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
-  it('delivers events/poll occurrences, surfaces truncated: true gap visibly, and handles null cursor emit-only streams', async () => {
-    let pollStep = 0;
+  it('skips an admitted poll replay after reconnect and preserves history-gap recovery', async () => {
+    let initialPolls = 0;
+    let replayPolls = 0;
+    let reconnected = false;
     const pollCursorsSeen: Array<string | null | undefined> = [];
-    const pair = await createStubSep3415McpPair({
+    const handlers: Parameters<typeof createStubSep3415McpPair>[0] = {
       listEvents: () => [{ name: 'job.completed', delivery: ['poll'] }],
       pollEvents: (params) => {
-        pollCursorsSeen.push(params.cursor);
-        pollStep += 1;
-        if (pollStep === 1) {
+        if (!reconnected && ++initialPolls === 1) {
+          pollCursorsSeen.push(params.cursor);
           return {
             events: [
               {
@@ -476,10 +492,12 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
             hasMore: false,
           };
         }
-        if (pollStep === 2) {
+        if (!reconnected) return { events: [], cursor: params.cursor ?? null, hasMore: false };
+        if (++replayPolls === 1) {
+          pollCursorsSeen.push(params.cursor);
           return {
             events: [
-              // Duplicate eventId with new cursor must be suppressed.
+              // Providers may redeliver the acknowledged event on reconnect.
               {
                 eventId: 'job-1',
                 name: 'job.completed',
@@ -500,8 +518,9 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
             hasMore: false,
           };
         }
+        if (replayPolls === 2) pollCursorsSeen.push(params.cursor);
         return {
-          events: [
+          events: replayPolls === 2 ? [
             {
               eventId: 'job-emit-only',
               name: 'job.completed',
@@ -509,12 +528,14 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
               data: { jobId: 100 },
               cursor: null,
             },
-          ],
+          ] : [],
           cursor: null,
           hasMore: false,
         };
       },
-    });
+    };
+    const pair = await createStubSep3415McpPair(handlers);
+    let replacement: Awaited<ReturnType<typeof createStubSep3415McpPair>> | undefined;
 
     const admitted: Sep3415AdmittedOccurrenceInput[] = [];
     const statusEvents: Sep3415ObserverStatusEvent[] = [];
@@ -522,13 +543,14 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     const gapReportStarted = Promise.withResolvers<void>();
     const releaseGapReport = Promise.withResolvers<void>();
     const checkpointStore = createInMemoryCheckpointStore();
-    const transport = createMcpClientSep3415Transport(pair.client);
+    let transport = createMcpClientSep3415Transport(pair.client);
 
     const manager = createSep3415EventObserverManager({
       resolveTransport: () => transport,
       checkpointStore,
       admitOccurrence: async (occurrence) => {
         admitted.push(occurrence);
+        return { kind: 'checkpointSafe' };
       },
       onStatus: (status) => {
         statusEvents.push(status);
@@ -540,27 +562,32 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       },
     });
 
+    const subscriptions = [{
+      subscriptionId: 'trig-poll-1',
+      serverId: 'ci-mcp',
+      eventName: 'job.completed',
+      mode: 'poll',
+      pollIntervalMs: 15,
+    }] as const;
     try {
-      await manager.reconcileSubscriptions([
-        {
-          subscriptionId: 'trig-poll-1',
-          serverId: 'ci-mcp',
-          eventName: 'job.completed',
-          mode: 'poll',
-          pollIntervalMs: 15,
-          enabled: true,
-        },
-      ]);
-
+      await manager.reconcileSubscriptions(subscriptions);
       await vi.waitFor(() => {
-        expect(admitted).toHaveLength(3);
+        expect(checkpointStore.cursors.get('trig-poll-1')).toBe('cur-job-1');
+      });
+      expect(admitted.map(item => item.eventId)).toEqual(['job-1']);
+
+      await manager.reconcileSubscriptions([]);
+      await pair.close();
+      replacement = await createStubSep3415McpPair(handlers);
+      transport = createMcpClientSep3415Transport(replacement.client);
+      reconnected = true;
+      await manager.reconcileSubscriptions(subscriptions);
+      await vi.waitFor(() => {
+        expect(replayPolls).toBeGreaterThanOrEqual(3);
       });
 
       expect(admitted.map(item => item.eventId)).toEqual(['job-1', 'job-99', 'job-emit-only']);
-      // Poll 2 resumed from cur-job-1; Poll 3 resumed from cur-job-99.
-      expect(pollCursorsSeen[0]).toBeNull();
-      expect(pollCursorsSeen[1]).toBe('cur-job-1');
-      expect(pollCursorsSeen[2]).toBe('cur-job-99');
+      expect(pollCursorsSeen).toEqual([null, 'cur-job-1', 'cur-job-99']);
 
       // The next successful poll must leave the reported gap available to the operator.
       expect(statusEvents.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' });
@@ -594,7 +621,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     } finally {
       releaseGapReport.resolve();
       await manager.dispose();
-      await pair.close();
+      await Promise.all([pair.close(), replacement?.close()]);
     }
   });
 

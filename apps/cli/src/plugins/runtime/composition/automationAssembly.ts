@@ -1,4 +1,4 @@
-import { createDaemonMcpEventActivationOwner, type DaemonMcpEventActivationOwner, type DaemonMcpEventActivationOwnerOptions, type DaemonMcpEventRegistryHandle } from '@/daemon/automation/mcpEventActivation';
+import { createDaemonMcpEventActivationOwner, type DaemonMcpEventActivationOwner, type DaemonMcpEventActivationOwnerOptions } from '@/daemon/automation/mcpEventActivation';
 import type { McpEventHistoryGapSource } from '@/mcp/events/declaredMachineMcpEvents';
 import { buildMcpEventSourceIdentity } from '@/mcp/events/sep3415EventSourceIdentity';
 import { buildMcpEventContributionLocalId } from '@/mcp/events/projectMcpEventsToAutomationCatalog';
@@ -103,8 +103,8 @@ export function assembleAutomationRuntime(input: Readonly<{
     beforeReadStoredDefinitions?: (pluginId: string, signal?: AbortSignal) => Promise<void>;
     onStoredDefinitionsReadStart?: (pluginId: string) => (result: unknown) => void;
     mcpEventDemand?: Readonly<{
-        connectServer: NonNullable<DaemonMcpEventActivationOwnerOptions['connectServer']>;
-        registerTransport: DaemonMcpEventRegistryHandle['registry']['registerMcpEventTransport'];
+        connectServer: DaemonMcpEventActivationOwnerOptions['connectServer'];
+        registerTransport: DaemonMcpEventActivationOwnerOptions['registry']['registerMcpEventTransport'];
         bindCheckpointStore(): Sep3415CheckpointStore;
     }>;
     mcpEvents?: Readonly<{
@@ -244,13 +244,11 @@ export function assembleAutomationRuntime(input: Readonly<{
     const mcpEventDemandOptions = input.mcpEventDemand;
     const mcpEventDemand: DaemonMcpEventActivationOwner | undefined = mcpEventDemandOptions && createDaemonMcpEventActivationOwner({
         connectServer: mcpEventDemandOptions.connectServer,
-        acquireRegistryLease: async () => ({ registry: {
+        registry: {
             registerMcpEventTransport: mcpEventDemandOptions.registerTransport,
-            discoverMcpEventCatalog: assembly.discoverMcpEventCatalog,
-            readMcpEventCatalog: assembly.readMcpEventCatalog,
-            reconcileMcpEventSubscriptions: assembly.reconcileMcpEventSubscriptions,
-            getMcpEventOpenConnectionCount: assembly.getMcpEventOpenConnectionCount,
-        }, release() {} }),
+            reconcileMcpEventSubscriptions: (specs) => assembly.reconcileMcpEventSubscriptions(specs),
+            getMcpEventOpenConnectionCount: () => assembly.getMcpEventOpenConnectionCount(),
+        },
     });
     function mcpEventSubscriptionId(definition: Pick<McpEventHistoryGapSource, 'automationId' | 'triggerId' | 'triggerRevision'>, sourceIdentity: string): string {
         return computeCanonicalDomainSeparatedDigest('happier.mcp.event.subscription.v1',

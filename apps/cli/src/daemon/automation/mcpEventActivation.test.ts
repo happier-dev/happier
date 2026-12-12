@@ -4,45 +4,14 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import {
   MCP_EVENTS_EXTENSION_ID,
-  McpEventsListRequestSchema,
   McpEventsPollRequestSchema,
 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
-import {
-  createDaemonMcpEventActivationOwner,
-  mcpServerAdvertisesEventsExtension,
-} from './mcpEventActivation';
+import { createDaemonMcpEventActivationOwner } from './mcpEventActivation';
 
-describe('createDaemonMcpEventActivationOwner (AUDIT-W8B-W3B)', () => {
-  it('stays strictly demand-driven with 0 registry acquisitions, 0 connections, and 0 polls when 0 MCP event triggers exist', async () => {
-    const acquireRegistryLease = vi.fn();
-    const connectServer = vi.fn();
-    const owner = createDaemonMcpEventActivationOwner({
-      acquireRegistryLease,
-      connectServer,
-    });
-
-    await owner.reconcileDemand([]);
-    await owner.reconcileDemand([
-      {
-        subscriptionId: 'disabled-1',
-        serverId: 'github-mcp',
-        eventName: 'release.published',
-        mode: 'poll',
-        enabled: false,
-      },
-    ]);
-
-    expect(acquireRegistryLease).not.toHaveBeenCalled();
-    expect(connectServer).not.toHaveBeenCalled();
-    expect(owner.getOpenConnectionCount()).toBe(0);
-    expect(owner.getDemandedServerCount()).toBe(0);
-
-    await owner.dispose();
-  });
-
-  it('activates connected MCP servers for catalog discovery and reconciles demand-driven subscriptions cleanly back to 0', async () => {
+describe('createDaemonMcpEventActivationOwner', () => {
+  it('connects and polls only while an enabled MCP event trigger demands it', async () => {
     let pollCalls = 0;
     const admitted: Array<{ eventId: string; subscriptionId: string }> = [];
     const cursors = new Map<string, string | null>();
@@ -50,15 +19,6 @@ describe('createDaemonMcpEventActivationOwner (AUDIT-W8B-W3B)', () => {
       { name: 'w8b-events-server', version: '1.0.0' },
       { capabilities: { experimental: { [MCP_EVENTS_EXTENSION_ID]: {} } } },
     );
-    server.server.setRequestHandler(McpEventsListRequestSchema, async () => ({
-      events: [
-        {
-          name: 'issue.opened',
-          description: 'Issue opened',
-          delivery: ['poll'],
-        },
-      ],
-    }));
     server.server.setRequestHandler(McpEventsPollRequestSchema, async () => {
       pollCalls += 1;
       return {
@@ -93,14 +53,12 @@ describe('createDaemonMcpEventActivationOwner (AUDIT-W8B-W3B)', () => {
       },
     });
 
-    let releaseCount = 0;
+    let dialAttempts = 0;
     let clientClosed = 0;
     const owner = createDaemonMcpEventActivationOwner({
-      acquireRegistryLease: async () => ({
-        registry,
-        release: () => { releaseCount += 1; },
-      }),
+      registry,
       connectServer: async (serverId) => {
+        dialAttempts += 1;
         if (serverId !== 'github-mcp') return null;
         const client = new Client({ name: 'daemon-demand-client', version: '1.0.0' });
         const [a, b] = InMemoryTransport.createLinkedPair();
@@ -117,30 +75,18 @@ describe('createDaemonMcpEventActivationOwner (AUDIT-W8B-W3B)', () => {
     });
 
     try {
-      // 1. Direct connected-server activation registers transport + discovers catalog
-      const probeClient = new Client({ name: 'probe-client', version: '1.0.0' });
-      const [pa, pb] = InMemoryTransport.createLinkedPair();
-      const probeServer = new McpServer(
-        { name: 'w8b-probe-server', version: '1.0.0' },
-        { capabilities: { experimental: { [MCP_EVENTS_EXTENSION_ID]: {} } } },
-      );
-      probeServer.server.setRequestHandler(McpEventsListRequestSchema, async () => ({
-        events: [{ name: 'issue.opened', description: 'Issue opened', delivery: ['poll'] }],
-      }));
-      await probeServer.connect(pa);
-      await probeClient.connect(pb);
-      expect(mcpServerAdvertisesEventsExtension(probeClient)).toBe(true);
-      const discovered = await owner.activateConnectedServer({
-        serverId: 'probe-mcp',
-        serverTitle: 'Probe MCP',
-        client: probeClient,
-      });
-      expect(discovered.entries).toHaveLength(1);
-      expect(registry.readMcpEventCatalog?.()).toHaveLength(1);
-      discovered.unregister();
-      await Promise.allSettled([probeClient.close(), probeServer.close()]);
+      await owner.reconcileDemand([]);
+      await owner.reconcileDemand([{
+        subscriptionId: 'disabled-1',
+        serverId: 'github-mcp',
+        eventName: 'issue.opened',
+        mode: 'poll',
+        enabled: false,
+      }]);
+      expect(dialAttempts).toBe(0);
+      expect(pollCalls).toBe(0);
+      expect(owner.getOpenConnectionCount()).toBe(0);
 
-      // 2. Demand-driven reconcile opens connection, observes event, persists checkpoint
       await owner.reconcileDemand([
         {
           subscriptionId: 'trig-w8b-1',
@@ -153,16 +99,15 @@ describe('createDaemonMcpEventActivationOwner (AUDIT-W8B-W3B)', () => {
       await vi.waitFor(() => {
         expect(admitted).toEqual([{ eventId: 'evt-w8b-1', subscriptionId: 'trig-w8b-1' }]);
       });
+      expect(dialAttempts).toBe(1);
       expect(cursors.get('trig-w8b-1')).toBe('cur-w8b-1');
       expect(owner.getOpenConnectionCount()).toBe(1);
       expect(owner.getDemandedServerCount()).toBe(1);
 
-      // 3. Dropping demand to [] tears down subscription, closes client, and releases lease
       await owner.reconcileDemand([]);
       expect(owner.getOpenConnectionCount()).toBe(0);
       expect(owner.getDemandedServerCount()).toBe(0);
       expect(clientClosed).toBe(1);
-      expect(releaseCount).toBe(2);
     } finally {
       await owner.dispose();
       await registry.dispose();

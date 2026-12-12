@@ -349,7 +349,7 @@ describe('W80 Daemon, Storage & MCP cost contracts', () => {
     const gates: Array<() => void> = [];
 
     const owner = createDaemonMcpEventActivationOwner({
-      acquireRegistryLease: async () => ({ registry, release: () => {} }),
+      registry,
       connectServer: async (serverId) => {
         inFlight += 1;
         maxInFlight = Math.max(maxInFlight, inFlight);

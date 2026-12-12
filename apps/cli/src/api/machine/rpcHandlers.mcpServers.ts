@@ -55,12 +55,9 @@ import { isHostRequesterUnrestrictedOwner, selectHostRequesterExecutionIdentity,
   type HostAgentIsolationLaunchContext, type HostAgentIsolationLaunchSnapshot } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { assertMcpStdioExecutionSupported, refuseMcpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
 import { prepareRequesterMcpTestOperation, type RequesterMcpTestOperation } from '@/mcp/servers/prepareRequesterMcpTestOperation';
-import {
-  mcpServerAdvertisesEventsExtension,
-} from '@/daemon/automation/mcpEventActivation';
 import type { MachineMcpEventConnector } from '@/mcp/events/connectMachineMcpEventServer';
 import { discoverMcpEventDefinitions } from '@/mcp/events/projectMcpEventsToAutomationCatalog';
-import { createMcpClientSep3415Transport } from '@/mcp/events/sep3415EventObserver';
+import { createMcpClientSep3415Transport, mcpServerAdvertisesEventsExtension } from '@/mcp/events/sep3415EventObserver';
 import { logger } from '@/ui/logger';
 import type { AgentLaunchSelectedMaterial } from '@/daemon/agentIsolation/agentLaunchFrame';
 

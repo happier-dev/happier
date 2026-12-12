@@ -20,7 +20,6 @@ export {
   type Sep3415AdmittedOccurrenceInput,
   type Sep3415CheckpointStore,
   type Sep3415ClientTransport,
-  type Sep3415DedupeStore,
   type Sep3415EventObserverManager,
   type Sep3415EventObserverManagerOptions,
   type Sep3415EventStreamHandle,

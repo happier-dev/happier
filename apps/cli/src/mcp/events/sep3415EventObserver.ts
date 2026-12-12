@@ -40,9 +40,9 @@ import {
 const McpEventsStreamAckSchema = z.looseObject({});
 
 const DEFAULT_POLL_INTERVAL_MS = 15_000;
+const MAX_RECENT_OCCURRENCES = 10_000;
 const DEFAULT_INITIAL_BACKOFF_MS = 1_000;
 const DEFAULT_MAX_BACKOFF_MS = 60_000;
-const MAX_IN_MEMORY_DEDUPE_KEYS = 10_000;
 
 export type Sep3415EventStreamActiveInfo = Readonly<{
   cursor?: string | null;
@@ -533,11 +533,6 @@ export type Sep3415CheckpointStore = Readonly<{
   saveCursor(subscriptionId: string, cursor: string | null): Promise<void>;
 }>;
 
-export type Sep3415DedupeStore = Readonly<{
-  has(dedupeKey: string): Promise<boolean> | boolean;
-  record(dedupeKey: string): Promise<void> | void;
-}>;
-
 export type Sep3415AdmittedOccurrenceInput = Readonly<{
   subscriptionId: string;
   serverId: string;
@@ -586,7 +581,6 @@ export type Sep3415EventObserverManagerOptions = Readonly<{
   admitOccurrence: (
     occurrence: Sep3415AdmittedOccurrenceInput,
   ) => Promise<void | Sep3415EventSettlementDisposition>;
-  dedupeStore?: Sep3415DedupeStore;
   maxPayloadBytes?: number;
   now?: () => number;
   onStatus?: (status: Sep3415ObserverStatusEvent, signal?: AbortSignal) => void | Promise<void>;
@@ -599,23 +593,6 @@ export type Sep3415EventObserverManagerOptions = Readonly<{
     'serverId' | 'serverTitle' | 'events'
   >;
 }>;
-
-function createBoundedInMemoryDedupeStore(): Sep3415DedupeStore {
-  const seen = new Set<string>();
-  return {
-    has(key) {
-      return seen.has(key);
-    },
-    record(key) {
-      if (seen.has(key)) return;
-      if (seen.size >= MAX_IN_MEMORY_DEDUPE_KEYS) {
-        const oldest = seen.values().next().value;
-        if (oldest !== undefined) seen.delete(oldest);
-      }
-      seen.add(key);
-    },
-  };
-}
 
 function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.resolve();
@@ -685,7 +662,9 @@ export type Sep3415EventObserverManager = Readonly<{
 export function createSep3415EventObserverManager(
   options: Sep3415EventObserverManagerOptions,
 ): Sep3415EventObserverManager {
-  const dedupeStore = options.dedupeStore ?? createBoundedInMemoryDedupeStore();
+  // A poll can keep replaying an admitted prefix while an unsettled event
+  // holds back the batch cursor. Skip those repeat requests within this observer.
+  const recentOccurrences = new Set<string>();
   const now = options.now ?? Date.now;
   const active = new Map<string, ActiveSubscription>();
   const pendingStarts = new Set<Promise<void>>();
@@ -832,10 +811,9 @@ export function createSep3415EventObserverManager(
       if (signal.aborted) return { kind: 'unsettled', reason: 'aborted' };
       const event = McpEventEnvelopeV1Schema.parse(rawEvent);
       const occurrenceId = buildMcpEventDedupeKey(sourceIdentity, event.eventId);
-      const subscriptionDedupeKey = `${spec.subscriptionId}:${occurrenceId}`;
-      const alreadySeen = await dedupeStore.has(subscriptionDedupeKey);
 
-      if (!alreadySeen) {
+      const subscriptionOccurrence = `${spec.subscriptionId}:${occurrenceId}`;
+      if (!recentOccurrences.has(subscriptionOccurrence)) {
         const receivedAtMs = now();
         let wrapped: McpUntrustedExternalEventEnvelopeV1;
         try {
@@ -877,7 +855,11 @@ export function createSep3415EventObserverManager(
         if (admissionDisposition !== undefined && admissionDisposition.kind !== 'checkpointSafe') {
           return admissionDisposition;
         }
-        await dedupeStore.record(subscriptionDedupeKey);
+        recentOccurrences.add(subscriptionOccurrence);
+        if (recentOccurrences.size > MAX_RECENT_OCCURRENCES) {
+          const oldest = recentOccurrences.values().next().value;
+          if (oldest !== undefined) recentOccurrences.delete(oldest);
+        }
       }
 
       // Persist cursor strictly as replay checkpoint; null cursor (emit-only)
