@@ -44,6 +44,14 @@ describe('collectInlineMockFamilyStats', () => {
         expect(adHoc.reactNative).toEqual({ total: 1, canonical: 0, adHoc: 1 });
     });
 
+    it('counts the native testkit factory as canonical', () => {
+        const stats = collectInlineMockFamilyStats(
+            "vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock({ platformOS: 'ios' }));",
+            { filePath: 'nativeScreen.test.tsx' },
+        );
+        expect(stats.reactNative).toEqual({ total: 1, canonical: 1, adHoc: 0 });
+    });
+
     it('counts alias-backed canonical router mocks as canonical', () => {
         const input = [
             "const expoRouterMock = createExpoRouterMock({ params: { sessionId: 'session-1' } });",

@@ -31,11 +31,11 @@ const FAMILY_SPECIFIERS: Record<string, InlineMockFamilyName> = {
 
 const CANONICAL_MARKERS: Record<InlineMockFamilyName, readonly string[]> = {
     // The host stub's web runtime, and the real react-native-web module the web layout harness hands geometry tests.
-    reactNative: ['createReactNativeWebMock', 'createReactNativeWebLayoutMock'],
-    unistyles: ['createUnistylesMock'],
-    text: ['createTextModuleMock'],
+    reactNative: ['createReactNativeNativeMock', 'createReactNativeWebMock', 'createReactNativeWebLayoutMock', 'installReactNativeWebMock'],
+    unistyles: ['createUnistylesMock', 'installUnistylesMock'],
+    text: ['createTextModuleMock', 'installTextModuleMock'],
     modal: ['createModalModuleMock'],
-    router: ['createExpoRouterMock'],
+    router: ['createExpoRouterMock', 'loadActualExpoRouterModule'],
     storage: ['createStorageModuleMock', 'createPartialStorageModuleMock', 'createStorageModuleStub'],
 };
 

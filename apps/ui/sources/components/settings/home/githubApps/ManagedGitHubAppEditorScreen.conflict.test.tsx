@@ -10,10 +10,8 @@ import { MANAGED_GITHUB_APPS_REGISTRATION_QUERY_V1, ManagedGitHubAppsListOutputV
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 const replaceMock = vi.hoisted(() => vi.fn());
 
-vi.mock('react-native', async original => ({
-    ...await original<typeof import('react-native')>(),
-    AppState: (await import('@/dev/testkit/mocks/reactNative')).reactNativeWebAppState.appState,
-}));
+// The web mock's AppState is the shared emitter these cases drive (`reactNativeWebAppState`).
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({ router: { replace: replaceMock } }).module;

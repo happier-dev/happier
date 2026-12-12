@@ -15,10 +15,7 @@ import * as providerSelection from '@/voice/registry/providerSelection';
 const microphone = vi.hoisted(() => ({ read: vi.fn(async () => ({
     granted: false, status: 'undetermined', canAskAgain: true, expires: 'never',
 })) }));
-vi.mock('react-native', async original => ({
-    ...await original<typeof import('react-native')>(),
-    AppState: (await import('@/dev/testkit/mocks/reactNative')).reactNativeWebAppState.appState,
-}));
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('expo-audio', async original => ({
     ...await original<typeof import('expo-audio')>(),
     AudioModule: { getRecordingPermissionsAsync: microphone.read },
