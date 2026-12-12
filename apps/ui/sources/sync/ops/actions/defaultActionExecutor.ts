@@ -172,7 +172,7 @@ import { resolvePromptDocCreateActionInputV1 } from '@happier-dev/protocol/promp
 import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { readSkillRulesForItemV1 } from '@happier-dev/protocol/prompts/library/skillRulesActionsV1';
 import { readSkillUsageCatalogV1 } from '@happier-dev/protocol/prompts/library/skills/skillActionOperations';
-import { readPromptLibraryCatalogProjectionInContext, mutatePromptLibraryRoleOverrideInContext } from '@/sync/api/account/apiPromptLibraryCatalog';
+import { readPromptLibraryCatalogProjectionInContext, mutatePromptLibraryRoleOverrideInContext, PromptLibraryRowOperationError } from '@/sync/api/account/apiPromptLibraryCatalog';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, resolveActionExecutionPlacementForInput, type PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isWorkspaceSyncRelationshipWriteActionId, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -1695,7 +1695,14 @@ function deferActionPort<T>(create: () => T): () => T {
     accountId: accountContext.accountId,
     readRawAccountSettings: accountContext.readRawSettings,
     mutateRawAccountSettings: async (mutate, signal) => { await accountContext.mutateRawSettings(mutate, { signal }); },
-    mutateAccountRoleOverrides: (mutation, context) => mutatePromptLibraryRoleOverrideInContext(accountContext, mutation, context.signal),
+    mutateAccountRoleOverrides: async (mutation, context) => {
+      try {
+        await mutatePromptLibraryRoleOverrideInContext(accountContext, mutation, context.signal);
+      } catch (error) {
+        if (!(error instanceof PromptLibraryRowOperationError)) throw error;
+        throw createActionExecuteFailureError({ ok: false, errorCode: error.code, error: error.message });
+      }
+    },
     generateId: randomUUID,
     artifactStore: createRoleArtifactStoreV1(accountContext.workflowArtifacts),
     readPluginRoles: signal => readUiPluginRoleSources(accountContext, signal),

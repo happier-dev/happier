@@ -21,7 +21,7 @@ import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/prompt
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 const rpc = vi.hoisted(() => ({ machine: vi.fn(), session: vi.fn() }));
 // Transport tests explicitly accept the UI decision instead of relying on the native Alert stub.
@@ -42,6 +42,7 @@ async function addHome(options: Parameters<typeof harness.addHome>[0]) {
 // These imports must follow the harness's doMock boundary installation. Load
 // once during collection so cold transforms do not consume each hook's budget.
 const { storage } = await import('@/sync/domains/state/storage');
+const { publishMachineActivity } = await import('@/sync/domains/machines/machineActivity');
 const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
 const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
 
@@ -230,38 +231,27 @@ describe('UI machine Agent inventory Action transport', () => {
         expect(harness.artifacts(serverId).read(legacy.artifactId)).toBeNull();
     });
 
-    it('retains predecessor guidance Artifacts before the first Account role override cuts off read-through', async () => {
+    it('keeps predecessor guidance available after the first Account Role override', async () => {
         const serverId = await addHome({ name: 'Migrating Roles Home', serverUrl: 'https://migrating-roles.test', accountId: 'alice' });
-        let raw: Record<string, unknown> = { executionRunsGuidanceEntries: [{ id: 'legacy-review', title: 'Review', description: 'Review carefully.' }] };
+        const raw = { executionRunsGuidanceEntries: [{ id: 'legacy-review', title: 'Review', description: 'Review carefully.' }] };
         const legacy = readLegacyRolesV1(raw, 'alice')[0];
         const catalog = createPromptLibraryCatalogBoundary();
         catalogs.set(serverId, catalog.handle);
-        let version = 0;
-        harness.answer(serverId, '/v2/account/settings', { select: (input) => {
-            if (input === undefined || input === null) return { body: { content: { t: 'plain', v: raw }, version } };
-            const request = AccountSettingsV2UpdateRequestSchema.parse(input);
-            expect(harness.artifacts(serverId).readPlainBody(legacy.artifactId)).toBe(JSON.stringify(legacy.role));
-            if (!request.content || request.content.t !== 'plain') throw new Error('Expected Plain Account settings');
-            raw = request.content.v;
-            version += 1;
-            return { body: { success: true, version } };
+        harness.answer(serverId, '/v2/account/settings', { select: input => {
+            expect(input ?? null).toBeNull();
+            return { body: { content: { t: 'plain', v: raw }, version: 7 } };
         } });
-        expect(await createDefaultActionExecutor().execute('roles.override.set', { roleId: 'builder', workspaceWrites: 'deny' },
-            { surface: 'ui', authority: 'present_user', serverId })).toEqual({ ok: true, result: { updated: true } });
+        const execute = createDefaultActionExecutor().execute;
+        const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId };
+        expect(await execute('roles.override.set', { roleId: 'builder', workspaceWrites: 'deny' }, context))
+            .toEqual({ ok: true, result: { updated: true } });
         expect(catalog.read('role-overrides')).toEqual({ key: 'role-overrides', value: { v: 1,
             overrides: { builder: { roleId: 'builder', workspaceWrites: 'deny' } } } });
-        // The row receipt is immediate; the app's observed Account catalog owns the
-        // maintenance tail that retains legacy content before its Settings cleanup commits.
-        const { observePromptLibraryCatalog } = await import('@/sync/engine/settings/promptLibraryCatalogEngine');
-        const stopObserving = observePromptLibraryCatalog({ serverId, accountId: 'alice' });
-        try {
-            await waitForHomeGovernance(() => {
-                expect(harness.artifacts(serverId).readPlainBody(legacy.artifactId)).toBe(JSON.stringify(legacy.role));
-                expect(raw).not.toHaveProperty('executionRunsGuidanceEntries');
-                expect(raw).not.toHaveProperty('rolesV1');
-                expect(readLegacyRolesV1(raw, 'alice')).toEqual([]);
-            });
-        } finally { stopObserving(); }
+        // An override publishes its own row and leaves retained guidance readable through the Role source.
+        expect(await execute('roles.get', { roleId: legacy.artifactId }, context)).toMatchObject({
+            ok: true, result: { roleId: legacy.artifactId, role: legacy.role, migratedFromV0_2: true },
+        });
+        expect(harness.artifacts(serverId).read(legacy.artifactId)).toBeNull();
     });
 
     it('preserves the persisted override winner when the Prompt Library row CAS refuses a stale revision', async () => {
@@ -368,8 +358,11 @@ describe('UI machine Agent inventory Action transport', () => {
         const serverId = await addHome({ name: 'Plugin Roles Home', serverUrl: 'https://plugin-roles.test', accountId: 'alice' });
         const catalog = createPromptLibraryCatalogBoundary();
         catalogs.set(serverId, catalog.handle);
-        storage.setState({ machineListByServerId: { [serverId]: [createMachineFixture({ activeAt: Date.now(),
-            access: createPlainMachineRowFixture({ id: 'machine-1', accountId: 'alice' }).access })] } });
+        const machine = createMachineFixture({ activeAt: Date.now(),
+            access: createPlainMachineRowFixture({ id: 'machine-1', accountId: 'alice' }).access });
+        // A retained active bit is superseded by the Machine owner's live presence answer.
+        publishMachineActivity(machine, machine, []);
+        storage.setState({ machineListByServerId: { [serverId]: [machine] } });
         rpc.machine.mockResolvedValue({ protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: {},
             installedPackagesById: { acme: { id: 'acme', displayName: 'Roles plugin', version: '1.0.0', enabled: true,
                 source: { kind: 'path', locator: '/plugins/acme' }, occurrenceId: 'roles-plugin-occurrence' } }, familiesById: {
