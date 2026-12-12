@@ -300,6 +300,7 @@ describe('DesignCanvasEditor', () => {
     });
     await act(async () => editor.container.querySelector<HTMLButtonElement>('button[aria-label="More"]')!.click());
     await act(async () => editor.button('Export / Code')!.click());
+    await act(async () => editor.button('Image')!.click());
     await act(async () => editor.button('Save as image')!.click());
     expect(saveImage).toHaveBeenCalledWith(expect.objectContaining({ frameId: 'pricing-page', viewportId: 'mobile' }));
     await editor.unmount();
@@ -654,18 +655,21 @@ describe('DesignCanvasEditor', () => {
 
       // jsdom supplies neither a browser image decoder nor a 2D canvas.
       const drawn = vi.fn<(image: HTMLImageElement, x: number, y: number, width: number, height: number) => void>();
+      const qualityUsed = vi.fn<(quality?: number) => void>();
       const image = HTMLImageElement.prototype as { decode?: () => Promise<void> };
       const hadDecode = 'decode' in image;
       if (!hadDecode) image.decode = async () => undefined;
       const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext')
         .mockReturnValue({ drawImage: drawn, fillRect: vi.fn() } as unknown as CanvasRenderingContext2D);
       const toBlob = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob')
-        .mockImplementation(function (this: HTMLCanvasElement, done, type) {
+        .mockImplementation(function (this: HTMLCanvasElement, done, type, quality) {
+          if (type === 'image/jpeg') qualityUsed(quality);
           const bytes = new TextEncoder().encode(`${this.width}×${this.height}`);
           done(Object.assign(new Blob([bytes], { type }), { arrayBuffer: async () => bytes.buffer }));
         });
       try {
         const codeReads = readCode.mock.calls.length;
+        await act(async () => editor.button('Image')!.click());
         for (const [name, mime] of [['frame.png', 'image/png'], ['frame.jpg', 'image/jpeg'],
           ['frame-transparent.png', 'image/png'], ['frame.zip', 'application/zip']] as const) {
           await choose(name);
@@ -711,6 +715,19 @@ describe('DesignCanvasEditor', () => {
             expect(decodeURIComponent(drawn.mock.calls[priorDraws + index]![0].src)).toContain(color);
           }
         } finally { await allFrames.close(); }
+
+        await act(async () => editor.button('3×')!.click());
+        const quality = editor.container.querySelector<HTMLInputElement>('input[aria-label="JPEG quality"]');
+        expect(quality).not.toBeNull();
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(quality, '65');
+          quality!.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await choose('frame.jpg');
+        await vi.waitFor(() => expect(saved.at(-1)).toMatchObject({ name: 'frame.jpg', blob: { type: 'image/jpeg' } }));
+        expect(qualityUsed).toHaveBeenLastCalledWith(0.65);
+        const output = drawn.mock.calls.at(-1);
+        expect(work.viewports.some(view => view.width * 3 === output?.[3] && view.height * 3 === output?.[4])).toBe(true);
       } finally {
         if (!hadDecode) delete image.decode;
         context.mockRestore();

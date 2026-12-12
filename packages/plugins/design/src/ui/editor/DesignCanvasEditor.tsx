@@ -25,7 +25,6 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react';
-import { writeZipEntriesV1 } from '@happier-dev/plugin-sdk/resources';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { useFloatingWindowPointerGesture, usePublishCurrentUiContext } from '@happier-dev/plugin-ui';
@@ -71,7 +70,6 @@ import {
   type DesignFrameRenderer,
 } from '../../render/renderDesignFrame.js';
 import { inlineDesignCascade } from '../../artifacts/designCode.js';
-import { DESIGN_CODE_EXPORT_FORMATS, DESIGN_TOKEN_EXPORT_FORMATS } from '../../artifacts/designExport.js';
 import {
   DESIGN_IMAGE_MIME_TYPES,
   type DesignMediaSourceIntakeItem,
@@ -162,18 +160,7 @@ import {
 } from './designWorkProjection.js';
 import { designClearCamera, designFitCamera, designPinPoint, designPlayCamera, isPhoneDesignViewport, preferDesignViewport, type DesignCanvasInsets } from './designCanvasFit.js';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
-import type { DesignLintIssueV1 } from '../../artifacts/designLint.js';
-
-const editorExportFormats = [...DESIGN_CODE_EXPORT_FORMATS, ...DESIGN_TOKEN_EXPORT_FORMATS];
-type DesignEditorExportFormat = typeof editorExportFormats[number];
-
-type DesignExportTarget = Readonly<{ frameId: string; frameRevision: number; viewportId: string; modeId?: string }>;
-type DesignRenderExports = Readonly<{
-  pdf(target: DesignExportTarget): Promise<Blob>;
-  preflight(target: DesignExportTarget): Promise<readonly DesignLintIssueV1[]>;
-  saveImage?(target: DesignExportTarget): Promise<readonly DesignLintIssueV1[] | void>;
-  sendToSocial?(target: DesignExportTarget): Promise<readonly DesignLintIssueV1[] | void>;
-}>;
+import { DesignCodeSection, DesignExport, type DesignEditorExportFormat, type DesignRenderExports } from './DesignExport.js';
 
 export type DesignEditorChrome = 'studio' | 'details' | 'touch';
 export type DesignEditorPerson = Readonly<{
@@ -1197,6 +1184,13 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     placement => placement.viewport, selectedViewport?.frameId === activeFrameId ? selectedViewport.id : undefined,
     chrome === 'touch');
 
+  const exportBody = () => exportPlacement && (
+    <DesignExport work={work} placement={exportPlacement} readCode={props.readCode} revision={props.exportRevision}
+      modeId={modeId ?? undefined} rasterMedia={props.rasterMedia} repoTokenModes={props.repoTokenModes}
+      nodeId={activeFrameId === exportPlacement.frameId ? selectedId ?? undefined : undefined}
+      renderExports={props.renderExports} />
+  );
+
   const comments = collaboration ? (props.comments ?? []) : [];
   const proposalThread = reviewing && comments.find(candidate => candidate.id === reviewing.ref.discussion.discussionId);
   const openCommentThread = ({ id, frameId, nodeId }: DesignCommentThread) => openThread(id, frameId, nodeId, { x: -1, y: -1 });
@@ -1306,10 +1300,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       onMode={setModeId}
       onEdit={editable ? countedEdit : null}
       readCode={live ? props.readCode : undefined}
-      rasterMedia={props.rasterMedia}
-      repoTokenModes={props.repoTokenModes}
       resolveAsset={props.resolveAsset}
-      renderExports={props.renderExports}
       exportRevision={props.exportRevision}
       viewportId={exportPlacement?.viewport.id}
       tokens={tokens}
@@ -1568,7 +1559,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         {sheet === 'more' ? <DesignSheet label="More" detent="fit" onClose={() => setSheet(null)}>
           {props.onEditWithAgent ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onEditWithAgent?.(); }}>Edit with an agent</button> : null}
           {duplicateButton('dce-btn ghost', () => setSheet(null))}
-          {canExport ? <button type="button" className="dce-btn ghost" onClick={() => { setInspectorTab('export'); setSheet('inspector'); }}>Export / Code</button> : null}
+          {canExport ? <button type="button" className="dce-btn ghost" onClick={() => setSheet('export')}>Export / Code</button> : null}
           {props.onCommitCheckout ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onCommitCheckout?.(); }}>Commit…</button> : null}
           {checkoutRefreshButton(() => setSheet(null))}
           {shareNow ? <button type="button" className="dce-btn ghost" onClick={() => { if (share?.length === 1) setSheet(null); shareNow(); }}>Share</button> : null}
@@ -1584,6 +1575,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         </DesignSheet> : null}
         {sheet === 'share' && share ? <DesignSheet label="Share" detent="fit" onClose={() => setSheet(null)}>
           <DesignShareChoices choices={share} onChosen={() => setSheet(null)} />
+        </DesignSheet> : null}
+        {sheet === 'export' ? <DesignSheet label="Export" detent="large" onClose={() => setSheet(null)}>
+          {exportBody()}
         </DesignSheet> : null}
         {sheet === 'history' && props.history ? <DesignSheet label="History" detent="fit" onClose={() => setSheet(null)}>
           <DesignWorkHistory actions={props.history} onRestored={() => setSheet(null)} />
@@ -1676,15 +1670,13 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
               {playing ? 'Stop' : 'Play'}
             </button>
           ) : null}
-          {live && !playing && !filling ? <button
-            type="button"
-            className="dce-btn primary"
-            disabled={!exportPlacement}
-            onClick={() => setInspectorTab('export')}
-          >
-            <DesignIcon name="code" />
-            Export / Code
-          </button> : null}
+          {live && !playing && !filling ? (
+            <DesignMenu label="Export" triggerLabel="Export / Code" role="dialog" align="end"
+              triggerClassName="dce-btn primary" menuClassName="dce-dlmenu" disabled={!exportPlacement}
+              trigger={<><DesignIcon name="code" />Export / Code</>}>
+              {exportBody}
+            </DesignMenu>
+          ) : null}
         </header>
       ) : null}
       {props.notice}
@@ -3734,10 +3726,7 @@ type InspectorProps = {
   onSetTokens: ((tokens: Readonly<Record<string, string>>) => void) | undefined;
   onPreviewToken: (token: string, value: string) => void;
   readCode: DesignCanvasEditorProps['readCode'] | undefined;
-  rasterMedia?: DesignCanvasEditorProps['rasterMedia'];
-  repoTokenModes?: DesignCanvasEditorProps['repoTokenModes'];
   exportRevision?: DesignCanvasEditorProps['exportRevision'];
-  renderExports?: DesignRenderExports;
   viewportId: string | undefined;
   /** The active mode's tokens, to paint swatches outside the frames' shadow roots. */
   tokens: Readonly<Record<string, string>>;
@@ -3824,13 +3813,9 @@ function InspectorBody(props: InspectorProps) {
       </div>
       <div className="dce-ibody">
         {props.tab === 'code' && props.readCode && frameId && frame && (props.exportFrame || layer) ? (
-          <CodeSection frameId={frameId} nodeId={layer ? layerId ?? undefined : undefined}
-            downloads={props.exportFrame}
+          <DesignCodeSection frameId={frameId} nodeId={layer ? layerId ?? undefined : undefined}
             modeId={props.modeId ?? undefined} viewportId={props.viewportId}
-            revision={props.exportRevision} readCode={props.readCode} work={work} rasterMedia={props.rasterMedia}
-            repoTokenModes={props.repoTokenModes}
-            renderExports={props.renderExports}
-            />
+            revision={props.exportRevision} readCode={props.readCode} />
         ) : props.tab === 'tokens' ? (
           <DesignTokensBody
             work={work}
@@ -4260,187 +4245,6 @@ function StyleSections({
       <DesignOtherStylesSection styles={other} inline={layer.styles} {...(styleEdit ? { onCommit: (patch: Record<string, string | null>) => styleEdit(frameId, [{ op: 'set_styles', nodeId: layerId, styles: patch }]) } : {})} />
       <DesignLayerBrandLock frame={frame} layerId={layerId} onEdit={onEdit} />
     </div>
-  );
-}
-
-const DESIGN_DOWNLOADS: ReadonlyArray<Readonly<{ name: string; hint: string } & (
-  { format: DesignEditorExportFormat; type: string } | { type: 'image/png' | 'image/jpeg'; transparent?: boolean }
-  | { type: 'application/zip'; scope: 'frame' | 'work' } | { type: 'application/pdf' }
-)>> = [
-  { name: 'design.html', format: 'html-css', type: 'text/html', hint: 'Standalone page' },
-  { name: 'design.svg', format: 'svg', type: 'image/svg+xml', hint: 'Vector image' },
-  { name: 'tokens.css', format: 'css-tokens', type: 'text/css', hint: 'CSS custom properties' },
-  { name: 'DESIGN.md', format: 'design-md', type: 'text/markdown', hint: 'Design notes and tokens' },
-  { name: 'frame.png', type: 'image/png', hint: 'PNG at 2×' },
-  { name: 'frame.jpg', type: 'image/jpeg', hint: 'JPEG at 2×' },
-  { name: 'frame-transparent.png', type: 'image/png', hint: 'PNG without the frame background', transparent: true },
-  { name: 'frame.zip', type: 'application/zip', scope: 'frame', hint: 'Current frame at each available viewport' },
-  { name: 'all-frames.zip', type: 'application/zip', scope: 'work', hint: 'All frames across this design as PNGs' },
-  { name: 'frame.pdf', type: 'application/pdf', hint: 'PDF from a connected Machine' },
-];
-
-function saveDesignFile(name: string, blob: Blob) {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = name;
-  link.hidden = true;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  // The download has its own reference to the bytes once it starts; the URL is released after this task.
-  setTimeout(() => URL.revokeObjectURL(url), 0);
-}
-
-function CodeSection({ frameId, modeId, viewportId, nodeId, revision, readCode, downloads, work, rasterMedia, repoTokenModes, renderExports }: {
-  frameId: string; modeId?: string; viewportId?: string; nodeId?: string; revision?: DesignCanvasEditorProps['exportRevision']; readCode: DesignCanvasEditorProps['readCode'];
-  work: DesignWorkV1; rasterMedia?: DesignCanvasEditorProps['rasterMedia'];
-  repoTokenModes?: DesignCanvasEditorProps['repoTokenModes'];
-  renderExports?: DesignRenderExports;
-  /** The frame-level Export / Code surface: offer the Download menu. */
-  downloads?: boolean;
-}) {
-  const [downloadFailed, setDownloadFailed] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
-  const [exportStatus, setExportStatus] = useState<{ key: string; revision: typeof revision; message: string; issues?: readonly DesignLintIssueV1[]; failed?: true }>();
-  const renderKey = JSON.stringify([frameId, viewportId, modeId]);
-  const frame = work.frames[frameId];
-  const target = viewportId && frame ? { frameId, frameRevision: frame.frameRevision, viewportId, modeId } : undefined;
-  const currentStatus = exportStatus?.key === renderKey && exportStatus.revision === revision ? exportStatus : undefined;
-  const run = async (label: string, operation: () => Promise<readonly DesignLintIssueV1[] | void>, success: string) => {
-    setPending(true);
-    setExportStatus({ key: renderKey, revision, message: label });
-    try {
-      const issues = await operation();
-      setExportStatus({ key: renderKey, revision, message: success, ...(issues?.length ? { issues } : {}),
-        ...(issues?.some(issue => issue.severity === 'error') ? { failed: true } : {}) });
-    } catch (error) {
-      setExportStatus({ key: renderKey, revision, failed: true,
-        message: error instanceof Error ? error.message : 'The Design action could not be completed.' });
-    } finally {
-      setPending(false);
-    }
-  };
-  const raster = (imageFrameId: string, viewportId: string | undefined, mime: 'image/png' | 'image/jpeg', transparent?: boolean) => {
-    const imageFrame = work.frames[imageFrameId];
-    if (!imageFrame) throw new Error('The selected frame is unavailable.');
-    const scene = resolveDesignRenderScene(work, { frameId: imageFrameId, viewportId, modeId, frameRevision: imageFrame.frameRevision }, undefined, repoTokenModes);
-    if (!scene.ok) throw new Error('The selected frame is unavailable.');
-    return rasterizeMountedDesignFrame(document, {
-      frame: scene.frame, viewport: scene.viewport, tokens: scene.tokens ?? {}, ...rasterMedia,
-    }, { scale: 2, mime, transparent });
-  };
-  const download = async (file: typeof DESIGN_DOWNLOADS[number]) => {
-    setDownloadFailed(null);
-    try {
-      if ('format' in file) {
-        const code = await readCode(frameId, file.format, modeId, viewportId);
-        saveDesignFile(file.name, new Blob([code], { type: file.type }));
-        return;
-      }
-      if (file.type === 'application/pdf') {
-        if (!target || !renderExports) throw new Error('Choose a connected Machine with managed Chromium to export PDF.');
-        saveDesignFile(file.name, await renderExports.pdf(target));
-        return;
-      }
-      if (file.type === 'application/zip') {
-        const fixed = frame?.viewportId;
-        const placements = file.scope === 'work'
-          ? work.roots.flatMap(pageId => designFramePlacements(work, pageId)).map((placement, index) => {
-            const name = `${placement.frameId}-${placement.viewport.id}`.replace(/[^\w.-]/g, '_');
-            return { frameId: placement.frameId, viewportId: placement.viewport.id, path: `${index + 1}-${name}.png` };
-          })
-          : designViewports(work).filter(viewport => !fixed || viewport.id === fixed)
-            .map(viewport => ({ frameId, viewportId: viewport.id, path: `${viewport.id}.png` }));
-        async function* images() {
-          for (const placement of placements) {
-            const image = await raster(placement.frameId, placement.viewportId, 'image/png');
-            yield { path: placement.path, bytes: new Uint8Array(await image.arrayBuffer()) };
-          }
-        }
-        saveDesignFile(file.name, new Blob([Uint8Array.from(await writeZipEntriesV1(images()))], { type: file.type }));
-        return;
-      }
-      saveDesignFile(file.name, await raster(frameId, viewportId, file.type, file.transparent));
-    } catch (error) {
-      setDownloadFailed(error instanceof Error && error.message ? `${file.name}: ${error.message}` : `${file.name} could not be prepared.`);
-    }
-  };
-  const [format, setFormat] = useState<DesignEditorExportFormat>('react-tailwind');
-  const [state, setState] = useState<{ key: string; revision: typeof revision; code: string | null; failed: boolean }>(
-    { key: '', revision, code: null, failed: false },
-  );
-  const [copyFailed, setCopyFailed] = useState(false);
-  const key = JSON.stringify([frameId, format, modeId, viewportId, nodeId]);
-  useEffect(() => {
-    let live = true;
-    readCode(frameId, format, modeId, viewportId, nodeId).then(
-      (code) => live && setState({ key, revision, code, failed: false }),
-      () => live && setState({ key, revision, code: null, failed: true }),
-    );
-    return () => {
-      live = false;
-    };
-  }, [frameId, format, modeId, viewportId, nodeId, key, readCode, revision]);
-  const current = state.key === key && state.revision === revision;
-  const code = current ? state.code : null;
-  const copy = async () => {
-    if (code === null) return;
-    try {
-      await navigator.clipboard.writeText(code);
-      setCopyFailed(false);
-    } catch {
-      setCopyFailed(true);
-    }
-  };
-  return (
-    <section className="dce-sec">
-      <div className="dce-row2">
-        <DesignMenu label="Export formats" triggerLabel="Export format" triggerClassName="dce-f dce-fmtpick" menuClassName="dce-fmtmenu"
-          trigger={<><span className="v">{format}</span><DesignIcon name="chevD" size={12} /></>}>
-          {(close) => ([['Frame', DESIGN_CODE_EXPORT_FORMATS], ['Tokens', DESIGN_TOKEN_EXPORT_FORMATS]] as const).map(([group, formats]) => (
-            <div key={group} role="group" aria-label={group}>
-              <div className="h" aria-hidden="true">{group}</div>
-              {formats.map((value) => (
-                <button key={value} type="button" role="menuitemradio" aria-checked={format === value} className={`dce-mi2${format === value ? ' on' : ''}`}
-                  onClick={() => { close(); setCopyFailed(false); setFormat(value); }}>{value}</button>
-              ))}
-            </div>
-          ))}
-        </DesignMenu>
-        <button type="button" className="dce-btn secondary sm" disabled={code === null} onClick={copy}>Copy</button>
-        {downloads ? (
-          <DesignMenu label="Download files" triggerLabel="Download" triggerClassName="dce-btn secondary sm" menuClassName="dce-dlmenu" align="end"
-            trigger={<><DesignIcon name="drop" size={14} />Download</>}>
-            {(close) => DESIGN_DOWNLOADS.filter(file => file.type !== 'application/pdf' || (target && renderExports)).map((file) => (
-              <button key={file.name} type="button" role="menuitem" className="dce-mi2"
-                onClick={() => { close(); void download(file); }}>
-                <span className="t mono">{file.name}</span>
-                <span className="c">{file.hint}</span>
-              </button>
-            ))}
-          </DesignMenu>
-        ) : null}
-      </div>
-      {downloads && target && renderExports ? <div className="dce-row2 wrap" aria-busy={pending}>
-        {renderExports.saveImage ? <button type="button" className="dce-btn secondary sm" disabled={pending}
-          onClick={() => { void run('Saving image…', () => renderExports.saveImage!(target), 'Image saved to Artifacts.'); }}>Save as image</button> : null}
-        {renderExports.sendToSocial ? <button type="button" className="dce-btn secondary sm" disabled={pending}
-          onClick={() => { void run('Preparing Social attachment…', () => renderExports.sendToSocial!(target), 'Image ready in Social.'); }}>Send to Social</button> : null}
-        <button type="button" className="dce-btn secondary sm" disabled={pending}
-          onClick={() => { void run('Checking frame…', () => renderExports.preflight(target), 'Preflight complete.'); }}>Preflight</button>
-      </div> : null}
-      {currentStatus ? <div role={currentStatus.failed ? 'alert' : 'status'}>
-        {currentStatus.failed && currentStatus.issues?.length ? null : currentStatus.message}
-        {currentStatus.issues?.length ? <ul>{currentStatus.issues.map(issue =>
-          <li key={JSON.stringify([issue.frameId, issue.nodeId, issue.code])}>{issue.message}</li>)}</ul> : null}
-      </div> : null}
-      {copyFailed && <p role="status">Clipboard access failed. Select and copy the code below.</p>}
-      {downloadFailed && <p role="alert">{downloadFailed}</p>}
-      {current && state.failed
-        ? <p role="alert">The export could not be generated.</p>
-        : <pre className="dce-code" aria-busy={state.key !== key}>{code ?? ''}</pre>}
-    </section>
   );
 }
 

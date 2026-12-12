@@ -1408,7 +1408,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   };
 
   type RenderExports = NonNullable<Parameters<typeof DesignCanvasEditor>[0]['renderExports']>;
-  type ExportTarget = Parameters<RenderExports['pdf']>[0];
+  type ExportTarget = Parameters<RenderExports['preflight']>[0];
   function renderTarget(target: ExportTarget) {
     if (writes > 0 || repo?.failure) throw new Error('Save the current Design changes before exporting or checking the frame.');
     const scene = { ...target, modeId: target.modeId ?? DEFAULT_DESIGN_RENDER_MODE };
@@ -1464,17 +1464,24 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       return check.issues;
     } } : {}),
-    ...(!input.readOnly && openSurface ? { sendToSocial: async (target: ExportTarget) => {
-      const addressed = renderTarget(target);
-      const scene = resolveDesignRenderScene(work, addressed, breakpointProjection, repoTokenModes);
-      if (!scene.ok) throw new PluginError({ code: scene.code, message: 'The selected Design frame is unavailable.' });
-      const check = await checkedFrame(addressed);
-      if (check.summary.errors > 0) return check.issues;
-      const altText = designCaptureAltText(scene.frame);
-      const launch = designSocialLaunch([{ result: await captureImage(addressed), altText, designChecks: check.issues }], input.socialDraftText);
+    ...(!input.readOnly && openSurface ? { sendToSocial: async (targets: readonly ExportTarget[]) => {
+      const scenes = await Promise.all(targets.map(async target => {
+        const addressed = renderTarget(target);
+        const scene = resolveDesignRenderScene(work, addressed, breakpointProjection, repoTokenModes);
+        if (!scene.ok) throw new PluginError({ code: scene.code, message: 'The selected Design frame is unavailable.' });
+        const check = await checkedFrame(addressed);
+        return { addressed, check, altText: designCaptureAltText(scene.frame) };
+      }));
+      const issues = scenes.flatMap(({ check }) => check.issues);
+      if (scenes.some(({ check }) => check.summary.errors > 0)) return issues;
+      const captures = [];
+      for (const { addressed, check, altText } of scenes) {
+        captures.push({ result: await captureImage(addressed), altText, designChecks: check.issues });
+      }
+      const launch = designSocialLaunch(captures, input.socialDraftText);
       if (!launch) throw new Error('The saved image could not be attached.');
       await openSurface(SOCIAL_POSTS_SURFACE, launch, options);
-      return check.issues;
+      return issues;
     } } : {}),
   };
 

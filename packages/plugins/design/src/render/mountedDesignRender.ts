@@ -30,7 +30,7 @@ type OpenedDesignMedia = Readonly<{
 export async function rasterizeMountedDesignFrame(
     document: Document,
     scene: Parameters<typeof compileDesignRenderSvg>[0],
-    options: Readonly<{ scale: number; mime: 'image/png' | 'image/jpeg'; transparent?: boolean; signal?: AbortSignal }>,
+    options: Readonly<{ scale: number; mime: 'image/png' | 'image/jpeg'; transparent?: boolean; quality?: number; signal?: AbortSignal }>,
 ): Promise<Blob> {
     const frame = options.transparent ? {
         ...scene.frame,
@@ -38,12 +38,12 @@ export async function rasterizeMountedDesignFrame(
     } : scene.frame;
     const svg = compileDesignRenderSvg({ ...scene, frame });
     return drawDesignRaster(document, svg, Math.round(scene.viewport.width * options.scale),
-        Math.round(scene.viewport.height * options.scale), options.mime, options.signal);
+        Math.round(scene.viewport.height * options.scale), options.mime, options.signal, options.quality);
 }
 
 /** Also runs as a standalone function inside the managed Chromium carrier. */
 async function drawDesignRaster(document: Document, svg: string, width: number, height: number,
-    mime: 'image/png' | 'image/jpeg', signal?: AbortSignal): Promise<Blob> {
+    mime: 'image/png' | 'image/jpeg', signal?: AbortSignal, quality?: number): Promise<Blob> {
     const image = document.createElement('img');
     image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
     await image.decode();
@@ -61,7 +61,7 @@ async function drawDesignRaster(document: Document, svg: string, width: number, 
     return new Promise((resolve, reject) => canvas.toBlob(blob => {
         if (blob?.type === mime) resolve(blob);
         else reject(new Error('The browser could not encode the requested image format.'));
-    }, mime));
+    }, mime, quality));
 }
 
 /** Compile the same 1× PNG used by mounted capture. The managed carrier transfers its encoded bytes over CDP. */

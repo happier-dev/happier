@@ -269,14 +269,20 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.textContent).toContain('--sc-checkout-ink: green');
     });
 
-    it.each(['with a headline', 'without text'])('sends a checked image from a Work %s to Composer for accessible publication', async (scene) => {
+    it.each(['with a headline', 'without text', 'with three slides'])('sends a checked image from a Work %s to Composer for accessible publication', async (scene) => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
         const lifetime = new AbortController();
         const work = createPricingWork();
         const frameId = 'pricing-page';
-        const hasHeadline = scene === 'with a headline';
+        const carousel = scene === 'with three slides';
+        const hasHeadline = scene !== 'without text';
+        const slideIds = carousel ? [frameId, 'welcome', 'checkout'] : [frameId];
+        if (carousel) {
+            work.frames.welcome!.layerTree = importDesignHtml('<h1>Welcome slide</h1><p>Meet the team.</p>');
+            work.frames.checkout!.layerTree = importDesignHtml('<h1>Checkout slide</h1><p>Pick a plan.</p>');
+        }
         if (!hasHeadline) {
             work.frames[frameId]!.layerTree = importDesignHtml('<div style="width:100px;height:60px;background-color:blue"></div>');
         }
@@ -296,25 +302,28 @@ describe('hosted Design editor mounted observation', () => {
         const effects: DesignRenderEffects = {
             requesterAccountId: 'designer', signal: lifetime.signal,
             open: storageRead, openRepo: storageRead, render: storageRead,
-            persist: vi.fn(async () => capture),
+            persist: vi.fn(async (renderedFrameId: string) => carousel
+                ? { ...capture, artifactRef: { ...capture.artifactRef, artifactId: 'png-' + renderedFrameId } } : capture),
             async reverse(request) {
                 return {
                     v: 1, status: 'rendered', target: request.target, requesterAccountId: request.requesterAccountId,
                     engine: 'chromium', viewport: { width: 1440, height: 900 },
                     observation: request.operation.kind === 'lint/geometry' ? { kind: 'lint/geometry', nodes: [{
-                        nodeId: work.frames[frameId]!.layerTree.roots[0]!, bounds: { x: 0, y: 0, width: 100, height: 60 },
+                        nodeId: work.frames[request.target.frameId]!.layerTree.roots[0]!, bounds: { x: 0, y: 0, width: 100, height: 60 },
                         ...(missingAlt
                             ? { missingAlt: true }
                             : hasHeadline ? { text: { color: 'rgb(20, 20, 20)', fontSize: 24, fontWeight: '700', backgrounds: [] } } : {}),
-                    }] } : { kind: 'screenshot', pngBase64: 'capture' },
+                    }] } : { kind: 'screenshot', pngBase64: request.target.frameId },
                 };
             },
         };
         const executeAction = vi.fn(async (id: string, value: JsonValue) => {
             if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
             if (id === DESIGN_ACTION_IDS.exportCode) return { code: '<h1>Pricing</h1>' };
-            const exact = { ref: { serverId: 'home', artifactId: 'work' }, revision, frameId,
-                frameRevision: work.frames[frameId]!.frameRevision };
+            const selected = value as { frameId: string };
+            expect(slideIds).toContain(selected.frameId);
+            const exact = { ref: { serverId: 'home', artifactId: 'work' }, revision, frameId: selected.frameId,
+                frameRevision: work.frames[selected.frameId]!.frameRevision };
             if (id === DESIGN_ACTION_IDS.lint) {
                 expect(value).toMatchObject(exact);
                 return runDesignRenderAction(id, value, effects);
@@ -383,7 +392,29 @@ describe('hosted Design editor mounted observation', () => {
         const designChecks = hasHeadline ? [{ code: 'contrast_not_checked', severity: 'warning', frameId,
             nodeId: work.frames[frameId]!.layerTree.roots[0]!, message: 'The text backdrop could not be measured.' }] : [];
         await click('Send to Social');
+        if (carousel) {
+            // Select a later slide first. Export follows the Work's slide order.
+            for (const id of ['welcome:desktop', 'checkout:mobile']) {
+                const option = host.querySelector<HTMLInputElement>(`[data-export-placement="${id}"]`);
+                expect(option).not.toBeNull();
+                await act(async () => option!.click());
+            }
+        }
+        await click('Open Composer');
         await act(async () => { await openSurface.mock.results[0]?.value; });
+        if (carousel) {
+            const launch = openSurface.mock.calls[0]?.[1] as { compose: { media: { artifactId: string }[] } };
+            expect(launch.compose.media.map(image => image.artifactId)).toEqual([
+                'png-pricing-page', 'png-checkout', 'png-welcome',
+            ]);
+            for (const [index, alt] of [altText, 'Checkout slide. Pick a plan.', 'Welcome slide. Meet the team.'].entries()) {
+                const field = document.querySelector<HTMLInputElement>(`[data-testid="social.compose.media.${index}.altText"]`);
+                expect(field?.value).toBe(alt);
+            }
+            expect(effects.persist).toHaveBeenCalledTimes(3);
+            expect(storageRead).not.toHaveBeenCalled();
+            return;
+        }
         expect(openSurface).toHaveBeenCalledWith({ pluginId: 'happier.social', localId: 'posts' }, { compose: {
             text: 'Pricing is live.', media: [{ artifactId: 'saved-png', artifactRevision: revision, sha256: digest,
                 mimeType: 'image/png', size: 64, ...(hasHeadline ? { altText } : {}), designChecks }],
