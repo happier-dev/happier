@@ -81,13 +81,16 @@ export async function readSubscriberOffersInTx(tx: Tx, config: PlansConfigV1 | n
         where: { subjectKind: 'account', subjectId: accountId, ...liveTermsAt(now) },
         select: { planId: true },
     });
-    const currentPlan = plans.findLast(plan => terms.some(term => term.planId === plan.id));
-    if (!currentPlan) return availability;
-    return {
-        ...availability,
-        account(planId: string) {
-            const full = availability.account(planId);
-            return full === true && !isNewAccountSubscriberIntake(plans, planId, currentPlan.id) ? false : full;
-        },
-    };
+    for (let index = plans.length - 1; index >= 0; index--) {
+        const currentPlan = plans[index];
+        if (!currentPlan || !terms.some(term => term.planId === currentPlan.id)) continue;
+        return {
+            ...availability,
+            account(planId: string) {
+                const full = availability.account(planId);
+                return full === true && !isNewAccountSubscriberIntake(plans, planId, currentPlan.id) ? false : full;
+            },
+        };
+    }
+    return availability;
 }

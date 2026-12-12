@@ -6,7 +6,7 @@ import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from "@happier-dev/protocol/plans/happ
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { createPolarClient } from "@/app/billing/polarClient";
 import { reconcileBillingForRef } from "@/app/billing/reconcileBilling";
-import { registerPolarSessions } from "@/app/billing/registerPolarSessions";
+import { billingRoutes } from "@/app/billing/registerBillingRoutes";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
@@ -252,9 +252,7 @@ describe("Cloud deployment product mappings at checkout", () => {
         let status: string | null = null;
         let currentProductId = lite.productId;
         let created = 0;
-        const provider = createPolarClient({
-            accessToken: "fixture-token", baseUrl: "https://api.polar.sh", webhookSecret: null,
-        }, async input => {
+        const fetchImpl: typeof fetch = async input => {
             const url = new URL(String(input));
             if (url.pathname === "/v1/subscriptions/") {
                 const items = status && url.searchParams.get("metadata[reference_id]") === subscriber.id
@@ -266,10 +264,13 @@ describe("Cloud deployment product mappings at checkout", () => {
             expect(url.pathname).toBe("/v1/checkouts/");
             created += 1;
             return Response.json({ url: "https://buy.polar.sh/demo" });
-        });
+        };
+        const provider = createPolarClient({
+            accessToken: "fixture-token", baseUrl: "https://api.polar.sh", webhookSecret: null,
+        }, fetchImpl);
         try {
             await withAuthenticatedTestApp(app => {
-                registerPolarSessions(app, env, provider);
+                billingRoutes(app, { env, fetchImpl });
                 registerPublicPlansRoute(app);
                 registerAccountPlanRoute(app);
             }, async app => {
@@ -346,22 +347,20 @@ describe("Cloud deployment product mappings at checkout", () => {
     it("only sends the deployment's configured product to Polar checkout", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const checkouts: unknown[] = [];
-        const provider = createPolarClient({
-            accessToken: "fixture-token", baseUrl: "https://api.polar.sh", webhookSecret: null,
-        }, async (input, init) => {
+        const fetchImpl: typeof fetch = async (input, init) => {
             const path = new URL(String(input)).pathname;
             if (path === "/v1/subscriptions/") return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
             expect(path).toBe("/v1/checkouts/");
             checkouts.push(JSON.parse(String(init?.body)));
             return Response.json({ url: "https://buy.polar.sh/demo" });
-        });
+        };
         const wanted = polar.planPrices[0];
         const checkout = (binding: string | undefined, expected: { status: number; body: object }) =>
-            withAuthenticatedTestApp(app => registerPolarSessions(app, {
+            withAuthenticatedTestApp(app => billingRoutes(app, { env: {
                 HAPPIER_PLANS__CONFIG: "cloud",
                 POLAR_ACCESS_TOKEN: "fixture-token",
                 HAPPIER_PLANS__PROVIDER_PRODUCTS: binding,
-            }, provider), async app => {
+            }, fetchImpl }), async app => {
                 const response = await app.inject({
                     method: "POST", url: "/v1/billing/checkout",
                     headers: { "x-test-user-id": account.id },

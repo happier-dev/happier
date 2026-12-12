@@ -24,7 +24,7 @@ import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 
-import { registerPolarSessions } from "@/app/billing/registerPolarSessions";
+import { billingRoutes } from "@/app/billing/registerBillingRoutes";
 import { createAffonsoReferralValidator } from "@/app/billing/affonsoReferral";
 import { deliverDueBackupVaultLapseNotices } from "@/app/backupVault/lapseNotices";
 import { assertReviewRoundBinding } from "@/app/reviews/reviewRecordService";
@@ -163,12 +163,11 @@ describe("W73-SERVER-P12 Single-Query inReadSnapshot, N+1 Batching, Bind-Ceiling
             },
         });
         const checkoutId = randomUUID();
-        const stubPolar = {
-            getCheckoutReceipt: vi.fn(),
-        } as unknown as Parameters<typeof registerPolarSessions>[2];
-
         await withAuthenticatedTestApp(
-            (app) => registerPolarSessions(app, process.env, stubPolar),
+            (app) => billingRoutes(app, {
+                env: { ...process.env, POLAR_ACCESS_TOKEN: "fixture-token" },
+                fetchImpl: async () => { throw new Error("Verified mailbox should not read Polar"); },
+            }),
             async (app) => {
                 const { result, summary } = await captureSqlTelemetry(() =>
                     app.inject({
