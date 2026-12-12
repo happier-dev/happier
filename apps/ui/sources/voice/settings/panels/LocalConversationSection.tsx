@@ -9,6 +9,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 
 import { updateVoiceRoleModelChoice } from '@/voice/settings/roleModelChoice';
 import { updateVoiceLocalConversationSetting } from '@/voice/settings/voiceSettingBinding';
+import { voiceConversationModeLabel } from '@/voice/settings/voiceConversationModeLabel';
 import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -126,6 +127,8 @@ export function LocalConversationSection(props: LocalConversationSectionProps) {
 
 function placementQualifier(step: VoiceSettingsPipelineStep | undefined): string | undefined {
   if (!step) return undefined;
+  if (step.processing === 'device_speech') return t('settingsVoice.pages.privacy.deviceAudio');
+  if (step.processing === 'cloud') return t('settingsVoice.pages.conversations.stageCloud');
   if (step.placement.kind === 'machine') return step.placement.machineName ?? t('settingsVoice.pages.pipeline.onVoiceComputer');
   if (step.placement.kind === 'cloud') return t('settingsVoice.pages.conversations.stageCloud');
   return step.placement.kind === 'this_device' ? t('settingsVoice.pages.conversations.stageOnDevice') : undefined;
@@ -154,7 +157,7 @@ function LocalStackPanel(props: LocalConversationSectionProps) {
 
   const machine = React.useMemo(() => ({ machineId: executionMachineId, machineLabel }), [executionMachineId, machineLabel]);
   const steps = React.useMemo(() => buildLocalVoiceConversationSteps(voice, machine), [voice, machine]);
-  const privacy = React.useMemo(() => projectVoiceStackPrivacy({ voice, machine }), [voice, machine]);
+  const privacy = React.useMemo(() => projectVoiceStackPrivacy(steps), [steps]);
   const hearStep = steps.find((step) => step.roles.includes('hear'));
   const speakStep = steps.find((step) => step.roles.includes('speak'));
   const thinkSummary = cfg.conversationMode !== 'agent'
@@ -181,7 +184,7 @@ function LocalStackPanel(props: LocalConversationSectionProps) {
         tabs={tabs}
         activeTabId={stage}
         onSelectTab={setStage}
-        accessibilityLabel={t('settingsVoice.pages.conversations.localModeTitle')}
+        accessibilityLabel={voiceConversationModeLabel('local')}
         testIDPrefix="settings.voice.local.stage"
       />
       <FieldCardRowsContext.Provider value>
@@ -228,11 +231,13 @@ function LocalStackPanel(props: LocalConversationSectionProps) {
           <Text variant="meta" style={styles.privacyText}>
             <Text variant="meta" emphasis="medium" style={styles.privacyLead}>
               {privacy.kind === 'hybrid' ? t('settingsVoice.pages.conversations.privacyHybrid')
+                : privacy.kind === 'device_speech' ? t('settingsVoice.pages.privacy.deviceAudio')
                 : t('settingsVoice.pages.conversations.privacyCloudStages', { count: privacy.cloudStages })}
             </Text>
             {' '}
             {privacy.kind === 'hybrid' ? t('settingsVoice.pages.conversations.privacyHybridDetail', { place: privacy.audioPlace })
-              : t('settingsVoice.pages.conversations.privacyCloudDetail')}
+              : privacy.kind === 'device_speech' ? t('settingsVoice.pages.privacy.devicePolicy')
+              : t('settingsVoice.pages.privacy.servicePolicy')}
           </Text>
         </View>
       ) : null}

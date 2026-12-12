@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { useHappierVoiceSupport } from '@/hooks/server/useHappierVoiceSupport';
+import { useHappierVoiceReadiness } from '@/hooks/server/useHappierVoiceSupport';
 import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { useSelectedVoiceSpeechModelCatalog } from './useSelectedVoiceSpeechModelCatalog';
 import {
@@ -24,7 +24,7 @@ export function useVoiceSettingsReadinessInputs(voice: VoiceSettings, options: R
   probeMachine: boolean;
   purpose: 'conversation' | 'dictation';
 }>) {
-  const happierVoiceSupported = useHappierVoiceSupport();
+  const { supported: happierVoiceSupported, unavailableCause: hostedVoiceUnavailableCause } = useHappierVoiceReadiness();
   const { executionMachine, activeLocalStt, activeLocalTts, requiresDaemonSttModel,
     requiresDaemonTtsModel, daemonModelCatalog } = useSelectedVoiceSpeechModelCatalog(voice, options);
   const daemonMachineId = executionMachine.machineId;
@@ -66,5 +66,5 @@ export function useVoiceSettingsReadinessInputs(voice: VoiceSettings, options: R
   );
   /** The selected service keeps speech models on the execution machine (Local neural STT or TTS). */
   const requiresDaemonModels = requiresDaemonSttModel || requiresDaemonTtsModel;
-  return { happierVoiceSupported, executionMachine, daemonModelCatalog, localAvailability, daemonRouteDiagnosticReason, requiresDaemonModels };
+  return { happierVoiceSupported, hostedVoiceUnavailableCause, executionMachine, daemonModelCatalog, localAvailability, daemonRouteDiagnosticReason, requiresDaemonModels };
 }

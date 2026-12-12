@@ -365,6 +365,7 @@ describe('PlanSupporterScreen', () => {
         const web = await renderScreen(<PlanSupporterScreen plans supporter />);
         await flush();
         expect(web.findAllByTestId('plan-add-on-vault').length).toBeGreaterThan(0);
+        expect(web.findAllByTestId('plan-add-on-voice')).toHaveLength(0);
         await web.unmount();
 
         for (const os of ['ios', 'android'] as const) {

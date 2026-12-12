@@ -26,14 +26,9 @@ import {
 } from '@/voice/minutes/happierVoiceMinutes';
 import { showHappierVoiceMinutesSheet } from '@/voice/minutes/showHappierVoiceMinutesSheet';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
+import { voiceConversationModeLabel } from '@/voice/settings/voiceConversationModeLabel';
 
 const voiceProviderRegistry = createDefaultVoiceProviderRegistry();
-
-const MODE_TITLE_KEYS = {
-  hosted: 'settingsVoice.pages.conversations.hostedModeTitle',
-  local: 'settingsVoice.pages.conversations.localModeTitle',
-  external: 'settingsVoice.pages.conversations.externalModeTitle',
-} as const satisfies Record<VoiceConversationsMode, string>;
 
 /** The non-hosted modes' facts line, per mode; the card shows the one for the current mode. */
 export type VoiceStatusCardFacts = Readonly<{ local?: readonly string[]; external?: readonly string[] }>;
@@ -102,8 +97,9 @@ export function VoiceStatusCardView(
   const phone = useDeviceType() === 'phone';
   const hosted = props.mode === 'hosted';
   const left = minutes?.leftMinutes ?? 0;
+  const sessionLimit = minutes?.sessionLimitMinutes;
   const noMinutesOnPlan =
-    minutes !== null && minutes.monthlyIncludedMinutes === 0 && left === 0;
+    minutes !== null && sessionLimit === undefined && minutes.monthlyIncludedMinutes === 0 && left === 0;
   const urgent =
     minutes !== null &&
     (minutes.status === 'low' || minutes.status === 'depleted');
@@ -111,7 +107,9 @@ export function VoiceStatusCardView(
   const facts: readonly string[] = hosted
     ? minutes === null ? [] : noMinutesOnPlan
       ? [t('settingsVoice.pages.minutes.noMinutesYourPlan')]
-      : [t('settingsVoice.pages.minutes.minLeft', { minutes: left })]
+      : [sessionLimit === undefined
+          ? t('settingsVoice.pages.minutes.minLeft', { minutes: left })
+          : t('settingsVoice.pages.minutes.perConversation', { minutes: sessionLimit })]
     : props.mode === 'local' ? (props.facts?.local ?? []) : (props.facts?.external ?? []);
   const quiet = hosted
     ? minutes !== null && minutes.status === 'depleted' ? t('settingsVoice.pages.minutes.stoppedAtZero') : null
@@ -143,7 +141,7 @@ export function VoiceStatusCardView(
         <View style={styles.text}>
           <View style={styles.head}>
             <View style={styles.titles}>
-              <Text style={styles.title}>{t(MODE_TITLE_KEYS[props.mode])}</Text>
+              <Text style={styles.title}>{voiceConversationModeLabel(props.mode)}</Text>
               {facts.length > 0 ? (
                 <Text style={styles.facts} testID={`${props.testID}.facts`}>
                   {facts.map((fact, index) => (
@@ -163,7 +161,7 @@ export function VoiceStatusCardView(
             </View>
             {phone ? null : action}
           </View>
-          {hosted && minutes !== null && !noMinutesOnPlan ? (
+          {hosted && minutes !== null && sessionLimit === undefined && !noMinutesOnPlan ? (
             <MinutesMeter minutes={minutes} testID={`${props.testID}.meter`} />
           ) : null}
           {quiet ? (

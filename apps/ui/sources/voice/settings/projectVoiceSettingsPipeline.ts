@@ -5,6 +5,7 @@ export type VoiceSettingsPipelineStep = Readonly<{
     roles: readonly ('hear' | 'think' | 'speak' | 'write')[];
     engine: Readonly<{ kind: 'service' | 'speech' | 'agent' | 'session' | 'message'; title: string; providerId?: string; agentId?: string; /** A service's public identity declaration. */ mark?: VoiceServiceMark }>;
     placement: Readonly<{ kind: 'this_device' | 'machine' | 'cloud' | 'session' | 'message'; machineId?: string; machineName?: string; /** Message placement: the language text is written in; null is automatic. */ language?: string | null }>;
+    processing?: 'local' | 'device_speech' | 'cloud';
     /** Exactly the selected role's canonical readiness; null means not established, not ready. */
     readiness: VoiceRoleReadiness | null;
     progress?: Readonly<{ done: number; total: number }> | null;

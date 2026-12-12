@@ -54,10 +54,12 @@ export function projectHostedModeAvailabilityReadiness(input: Readonly<{
   role: VoiceRoleReadiness['role'];
   modeId: string | null;
   hostedEnabled: boolean;
+  unavailableCause?: 'hosted_voice_unconfigured';
 }>): VoiceRoleReadiness | null {
   if (input.modeId !== 'happier' || input.hostedEnabled) return null;
+  const code = input.unavailableCause ?? 'server_feature_disabled';
   return Object.freeze({ role: input.role, providerId: input.providerId, status: 'unavailable',
-    code: 'server_feature_disabled', reasonKey: 'voice.readiness.server_feature_disabled', recoveryAction: 'switch_provider' });
+    code, reasonKey: `voice.readiness.${code}`, recoveryAction: 'switch_provider' });
 }
 
 export function resolveVoiceProviderCredentialFact(input: Readonly<{

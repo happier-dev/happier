@@ -81,6 +81,7 @@ export function VoiceSettingsIntentIndexScreen() {
     voice,
     setVoice,
     happierVoiceSupported: inputs.happierVoiceSupported,
+    hostedVoiceUnavailableCause: inputs.hostedVoiceUnavailableCause,
     localAvailability: inputs.localAvailability,
     executionMachineId: executionMachine.machineId,
     executionMachineSelectedId: executionMachine.selectedMachineId,

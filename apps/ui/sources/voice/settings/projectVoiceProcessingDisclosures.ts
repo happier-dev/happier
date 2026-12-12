@@ -44,6 +44,22 @@ function disclosureIdentity(disclosure: LocalizedDisclosure | null): string {
     : `key:${disclosure.key}`;
 }
 
+export function projectVoiceSpeechProcessingDisclosure(registry: VoiceProviderRegistry, providerId: string, role: 'stt' | 'tts') {
+  const entry = registry.get(providerId);
+  const hostDisclosure = entry?.processingDisclosures?.[role];
+  if (hostDisclosure) return {
+    disclosure: { key: hostDisclosure.disclosureKey, fallback: hostDisclosure.disclosureKey },
+    titleKey: hostDisclosure.titleKey,
+    facts: hostDisclosure.facts ?? null,
+    localProcessing: hostDisclosure.localProcessing === true,
+  };
+  const descriptor = readBundledSpeechSettingsDescriptorFromEntry(providerId, entry);
+  if (!entry || !descriptor || entry.kind !== 'voice.speech-engine.v1') return null;
+  const facts = entry.declaration?.settings?.privacyFacts ?? null;
+  if (!descriptor.privacyDisclosure && !facts) return null;
+  return { disclosure: descriptor.privacyDisclosure ?? null, titleKey: descriptor.titleKey, facts, localProcessing: false };
+}
+
 /**
  * Projects only the providers selected by the canonical conversation, Dictation,
  * and Local Voice settings owners. Registry declarations remain the disclosure
@@ -105,20 +121,8 @@ export function projectVoiceProcessingDisclosures(
   }
 
   const addSpeechProvider = (providerId: string, role: 'stt' | 'tts'): void => {
-    const entry = registry.get(providerId);
-    const hostDisclosure = entry?.processingDisclosures?.[role];
-    if (entry && hostDisclosure) {
-      add(providerId, role, {
-        key: hostDisclosure.disclosureKey,
-        fallback: hostDisclosure.disclosureKey,
-      }, hostDisclosure.titleKey, hostDisclosure.facts ?? null, hostDisclosure.localProcessing === true);
-      return;
-    }
-    const descriptor = readBundledSpeechSettingsDescriptorFromEntry(providerId, entry);
-    if (!entry || !descriptor || entry.kind !== 'voice.speech-engine.v1') return;
-    const facts = entry.declaration?.settings?.privacyFacts ?? null;
-    if (!descriptor.privacyDisclosure && !facts) return;
-    add(providerId, role, descriptor.privacyDisclosure ?? null, descriptor.titleKey, facts);
+    const item = projectVoiceSpeechProcessingDisclosure(registry, providerId, role);
+    if (item) add(providerId, role, item.disclosure, item.titleKey, item.facts, item.localProcessing);
   };
 
   const dictation = projectVoiceDictationRuntimeSettings({ voice }, registry);

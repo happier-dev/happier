@@ -47,6 +47,28 @@ afterEach(() => {
 });
 
 describe('useFeatureDecision', () => {
+    it('preserves selected Home scope when presenting Hosted Voice readiness', async () => {
+        const activeHome = await homes.addHome({ serverUrl: 'https://voice-active.example', name: 'Active', accountId: 'voice-active' });
+        const otherHome = await homes.addHome({ serverUrl: 'https://voice-selected.example', name: 'Selected', accountId: 'voice-selected', active: false });
+        await homes.selectHomes([activeHome, otherHome]);
+        getStorage().getState().applySettingsLocal({
+            experiments: true,
+            featureToggles: { voice: true, 'voice.happierVoice': true },
+        });
+        answerFeatureProbe(activeHome, { body: buildServerFeaturesResponse({ voiceEnabled: true }) });
+        answerFeatureProbe(otherHome, { body: buildServerFeaturesResponse({ voiceEnabled: true, happierVoiceEnabled: false }) });
+        await getServerFeaturesSnapshot({ serverId: activeHome, force: true });
+        await getServerFeaturesSnapshot({ serverId: otherHome, force: true });
+
+        const { useHappierVoiceReadiness } = await import('./useHappierVoiceSupport');
+        const mixed = await renderHookAndCollectValues(useHappierVoiceReadiness);
+        expect(mixed.at(-1)).toEqual({ supported: false });
+
+        await homes.selectHomes([otherHome]);
+        const selected = await renderHookAndCollectValues(useHappierVoiceReadiness);
+        expect(selected.at(-1)).toEqual({ supported: false, unavailableCause: 'hosted_voice_unconfigured' });
+    });
+
     it('fails closed for main selection when servers disagree (mixed scope support)', async () => {
         const serverAId = await homes.addHome({ serverUrl: 'https://a.example', name: 'A', accountId: 'account-a' });
         const serverBId = await homes.addHome({ serverUrl: 'https://b.example', name: 'B', accountId: 'account-b', active: false });

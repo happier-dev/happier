@@ -2609,7 +2609,10 @@ describe('VoiceProviderSection', () => {
         expect(findModeRow(tree, 'external')?.props.accessibilityState?.checked).toBe(false);
     });
 
-    it('keeps hosted Happier Voice visible but disabled when the server does not support it', async () => {
+    it.each([
+        [undefined, 'voice.readiness.server_feature_disabled'],
+        ['hosted_voice_unconfigured', 'voice.readiness.hosted_voice_unconfigured'],
+    ] as const)('keeps hosted Happier Voice disabled with the Home readiness cause %s', async (hostedVoiceUnavailableCause, reasonKey) => {
         const { VoiceProviderSection } = await import('./VoiceProviderSection');
         const setVoice = vi.fn();
 
@@ -2626,6 +2629,7 @@ describe('VoiceProviderSection', () => {
                 voice,
                 setVoice,
                 happierVoiceSupported: false,
+                hostedVoiceUnavailableCause,
             }),
         );
         const { tree } = screen;
@@ -2633,7 +2637,7 @@ describe('VoiceProviderSection', () => {
 
         expect(isChoiceDisabled(hostedRow)).toBe(true);
         expect(hostedRow?.props?.onPress).toBeTypeOf('function');
-        expect(providerChoiceDetail(hostedRow)).toContain(tLoose('settingsVoice.pages.conversations.happierBillingUnavailable'));
+        expect(providerChoiceDetail(hostedRow)).toContain(tLoose(reasonKey));
         // The reason alone; the recovery action lives on the card, not in a Pay with option.
         expect(readinessRecoveryLabels.every(action => !providerChoiceDetail(hostedRow).includes(action))).toBe(true);
         expect(findModeRow(tree, 'local')).toBeTruthy();

@@ -127,24 +127,27 @@ function conversationReach(input: PrivacyInput) {
   return { registry, voice, disclosures, disclosureOf, serviceTitle, hear, speak, think, hearReach, speakReach };
 }
 
-const leavesYourMachines = (reach: Reach | null) => reach?.stops.some((stop) => stop.icon === 'cloud') === true;
-
 /**
- * Your own stack's one privacy line (lab v12): whether audio stays on your machines, and how many of Hear, Think and
- * Speak reach a service. Think always reaches its engine's model (the session's Agent or the Voice agent's): no
- * current fact names a model that stays on your machines, so a fully on-device stack is not claimed.
+ * The stack's summary reads the exact stage facts painted by the stage chooser. Device speech follows the
+ * OS or browser's speech settings, which can select a service outside the device.
  */
 export type VoiceStackPrivacy =
   | Readonly<{ kind: 'hybrid'; audioPlace: string }>
+  | Readonly<{ kind: 'device_speech' }>
   | Readonly<{ kind: 'cloud'; cloudStages: number }>;
 
-export function projectVoiceStackPrivacy(input: PrivacyInput): VoiceStackPrivacy | null {
-  const { hear, think, hearReach, speakReach } = conversationReach(input);
-  if (!hear || !think || !hearReach) return null;
-  const hearCloud = leavesYourMachines(hearReach);
-  const speakCloud = leavesYourMachines(speakReach);
-  if (!hearCloud && !speakCloud) return { kind: 'hybrid', audioPlace: hearReach.stops[hearReach.stops.length - 1]!.label };
-  return { kind: 'cloud', cloudStages: 1 + Number(hearCloud) + Number(speakCloud) };
+export function projectVoiceStackPrivacy(steps: readonly VoiceSettingsPipelineStep[]): VoiceStackPrivacy | null {
+  const hear = steps.find((step) => step.roles.includes('hear'));
+  const speak = steps.find((step) => step.roles.includes('speak'));
+  if (!hear?.processing || !speak?.processing) return null;
+  if (hear.processing === 'device_speech' || speak.processing === 'device_speech') return { kind: 'device_speech' };
+  if (hear.processing === 'local' && speak.processing === 'local') {
+    const audioPlace = hear.placement.kind === 'machine'
+      ? hear.placement.machineName ?? t('settingsVoice.pages.privacy.pathVoiceComputer')
+      : t('settingsVoice.pages.privacy.pathThisDevice');
+    return { kind: 'hybrid', audioPlace };
+  }
+  return { kind: 'cloud', cloudStages: steps.filter((step) => step.processing === 'cloud').length };
 }
 
 export function projectVoicePrivacyPath(input: PrivacyInput): VoicePrivacyPath {

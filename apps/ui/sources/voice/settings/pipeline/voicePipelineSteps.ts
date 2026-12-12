@@ -19,6 +19,7 @@ import {
 } from '@/voice/settings/projectVoiceSettingsPipeline';
 import { resolveVoiceProviderId } from '@/voice/settings/resolveVoiceProviderId';
 import type { LocalVoiceSpeechReadiness } from '@/voice/settings/projectLocalConversationReadinessFacts';
+import { projectVoiceSpeechProcessingDisclosure } from '@/voice/settings/projectVoiceProcessingDisclosures';
 
 const defaultRegistry = createDefaultVoiceProviderRegistry();
 
@@ -78,6 +79,12 @@ export function buildLocalVoiceConversationSteps(
     const tts = parseLocalVoiceTtsSettings(cfg.tts);
     const sttSpec = getLocalSttProviderSpec(stt.provider);
     const ttsSpec = getLocalTtsProviderSpec(tts.provider);
+    const speechProcessing = (providerId: string, role: 'stt' | 'tts'): VoiceSettingsPipelineStep['processing'] => {
+        const disclosure = projectVoiceSpeechProcessingDisclosure(registry, providerId, role);
+        if (disclosure?.localProcessing) return 'local';
+        if (providerId === 'device') return 'device_speech';
+        return disclosure?.facts ? 'cloud' : undefined;
+    };
     const think: VoiceSettingsPipelineStep = adapter.adapterId === 'local_conversation' && adapter.config.conversationMode === 'agent'
         ? {
             roles: ['think'],
@@ -100,6 +107,7 @@ export function buildLocalVoiceConversationSteps(
             roles: ['hear'],
             engine: { kind: 'speech', providerId: stt.provider, title: sttSpec?.title ?? stt.provider },
             placement: speechPlacement(registry, stt.provider, stt.localNeural?.execution ?? null, machine, sttSpec),
+            processing: speechProcessing(stt.provider, 'stt'),
             readiness: speechReadiness?.hear ?? null,
         },
         think,
@@ -107,6 +115,7 @@ export function buildLocalVoiceConversationSteps(
             roles: ['speak'],
             engine: { kind: 'speech', providerId: tts.provider, title: ttsSpec?.title ?? tts.provider },
             placement: speechPlacement(registry, tts.provider, tts.localNeural?.execution ?? null, machine, ttsSpec),
+            processing: speechProcessing(tts.provider, 'tts'),
             readiness: speechReadiness?.speak ?? null,
         },
     ];

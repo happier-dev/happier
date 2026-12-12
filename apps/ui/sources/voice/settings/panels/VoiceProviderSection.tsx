@@ -301,6 +301,7 @@ export function useVoiceConversationsReadinessModel(props: {
   /** `before` is the Voice settings `next` was made from (see useVoiceSettingsMutable). */
   setVoice: (next: VoiceSettings, before?: VoiceSettings) => void;
   happierVoiceSupported: boolean;
+  hostedVoiceUnavailableCause?: import('@/hooks/server/useHappierVoiceSupport').HostedVoiceUnavailableCause;
   platformOs?: string;
   localAvailability?: ResolveVoiceProviderAvailabilityInput['local'];
   executionMachineId?: string | null;
@@ -590,7 +591,8 @@ export function useVoiceConversationsReadinessModel(props: {
     }), [accountProfile.connectedAccountsV4, accountProfile.connectedAccountGroupsV4]);
   const nextReadinessInputs = { registry, presentation: 'gallery' as const,
     settings: { ...accountSettings, voice }, connectedPurposes, platform, availability,
-    happierVoiceSupported: props.happierVoiceSupported, localInput: props.localAvailability,
+    happierVoiceSupported: props.happierVoiceSupported, hostedVoiceUnavailableCause: props.hostedVoiceUnavailableCause,
+    localInput: props.localAvailability,
     executionMachineId: props.executionMachineId, executionMachineSelectedId,
     executionMachineSelectionKind: props.executionMachineSelectionKind,
     executionMachineOnline: executionMachineTarget.isOnline, voiceAgentAvailability, voiceAvailability,
@@ -1204,9 +1206,7 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
       const blocked = modeRows[0]!;
       availability[mode] = modeRows.some((row) => row.selectable || row.selected) ? { selectable: true } : {
         selectable: false,
-        reason: blocked.readiness.code === 'server_feature_disabled' && mode === 'hosted'
-          ? t('settingsVoice.pages.conversations.happierBillingUnavailable')
-          : blocked.need ?? translateVoiceReadiness(blocked.readiness.reasonKey, { service: tLoose(blocked.titleKey) }),
+        reason: blocked.need ?? translateVoiceReadiness(blocked.readiness.reasonKey, { service: tLoose(blocked.titleKey) }),
       };
     }
     return availability;
@@ -1239,9 +1239,8 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
               ? t('settingsVoice.pages.conversations.payWithOwnDescription')
               : row.subtitleKey ? tLoose(row.subtitleKey) : undefined,
           // Why this way to pay cannot be chosen: the reason alone, never a run-on with its recovery action.
-          ...(row.selectable ? {} : { unavailableReason: row.readiness.code === 'server_feature_disabled'
-            ? t('settingsVoice.pages.conversations.happierBillingUnavailable')
-            : row.need ?? translateVoiceReadiness(row.readiness.reasonKey, { service: tLoose(row.titleKey) }) }),
+          ...(row.selectable ? {} : { unavailableReason: row.need
+            ?? translateVoiceReadiness(row.readiness.reasonKey, { service: tLoose(row.titleKey) }) }),
         }))}
         onChange={(optionId) => {
           const target = modeBillingRows.find((row) => row.optionId === optionId);

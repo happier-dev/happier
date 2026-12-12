@@ -26,6 +26,7 @@ import {
 import type { VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
 import { HostedVoiceProcessingLine } from '@/voice/settings/panels/VoiceProcessingLine';
 import { VOICE_CONVERSATIONS_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
+import { voiceConversationModeLabel } from '@/voice/settings/voiceConversationModeLabel';
 
 const OFF_ID = 'off' as const;
 type ModeChoiceId = VoiceConversationsMode | typeof OFF_ID;
@@ -103,7 +104,7 @@ export function VoiceConversationModeChoices(
   const options = [
     {
       id: 'hosted' as const,
-      title: t('settingsVoice.pages.conversations.hostedModeTitle'),
+      title: voiceConversationModeLabel('hosted'),
       description:
         unavailableReason('hosted') ??
         t('settingsVoice.pages.conversations.hostedModeSubtitle'),
@@ -114,7 +115,7 @@ export function VoiceConversationModeChoices(
     },
     {
       id: 'local' as const,
-      title: t('settingsVoice.pages.conversations.localModeTitle'),
+      title: voiceConversationModeLabel('local'),
       description:
         unavailableReason('local') ??
         t('settingsVoice.pages.conversations.localModeSubtitle'),
@@ -125,7 +126,7 @@ export function VoiceConversationModeChoices(
     },
     {
       id: 'external' as const,
-      title: t('settingsVoice.pages.conversations.externalModeTitle'),
+      title: voiceConversationModeLabel('external'),
       description:
         props.externalServiceTitles.length > 0
           ? `${externalSubtitle} · ${props.externalServiceTitles.join(', ')}`
@@ -137,7 +138,7 @@ export function VoiceConversationModeChoices(
     },
     {
       id: OFF_ID,
-      title: t('settingsVoice.mode.off'),
+      title: voiceConversationModeLabel(OFF_ID),
       description: t('settingsVoice.pages.conversations.offDescription'),
       leading: glyph('x'),
       testID: 'settings.voice.mode.off',

@@ -68,6 +68,7 @@ type VoiceConversationReadinessInput = Readonly<{
     platform: LocalFactsInput['platform'];
     availability: ReturnType<typeof resolveVoiceProviderAvailability>;
     happierVoiceSupported: boolean;
+    hostedVoiceUnavailableCause?: import('@/hooks/server/useHappierVoiceSupport').HostedVoiceUnavailableCause;
     localInput?: LocalFactsInput['localInput'];
     executionMachineId: string | null | undefined;
     executionMachineSelectedId: string | null;
@@ -185,7 +186,8 @@ export function projectVoiceConversationReadiness(input: VoiceConversationReadin
             ? projectLocalConversationProviderReadiness(localFacts, projected) : projected;
         const readiness = stage === 'checked' ? descriptorReadiness : projectHostedModeAvailabilityReadiness({
             providerId: providerId ?? '', role: projected.role, modeId: providerModeId,
-            hostedEnabled: input.availability.happier.enabled }) ?? descriptorReadiness;
+            hostedEnabled: input.availability.happier.enabled,
+            unavailableCause: input.hostedVoiceUnavailableCause }) ?? descriptorReadiness;
         return { ...credential, credentialSourceKind, settingsProjection, readinessFacts, readiness };
     };
     if (input.presentation === 'inspection') {

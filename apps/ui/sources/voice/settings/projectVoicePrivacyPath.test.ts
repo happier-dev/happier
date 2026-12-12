@@ -4,6 +4,7 @@ import { readLocalConversationVoiceSettings, voiceSettingsDefaults, voiceSetting
 import { t } from '@/text';
 import { OPENAI_REALTIME_DEFAULT_SETTINGS } from '../../../../../packages/plugins/openai/src/protocol/voice/settings';
 import { projectVoicePrivacyPath, projectVoiceStackPrivacy, type VoicePrivacyRow } from './projectVoicePrivacyPath';
+import { buildLocalVoiceConversationSteps } from './pipeline/voicePipelineSteps';
 
 const MACHINE = { machineId: 'm1', machineLabel: 'devbox' };
 
@@ -64,9 +65,9 @@ describe('projectVoicePrivacyPath', () => {
       }),
       machine: MACHINE,
     });
-    expect(stops(row(path.rows, 'audio'))).toEqual([t('settingsVoice.pages.privacy.pathThisDevice'), 'OpenAI or the Happier voice bridge']);
+    expect(stops(row(path.rows, 'audio'))).toEqual([t('settingsVoice.pages.privacy.pathThisDevice'), 'OpenAI or the selected custom Provider connection']);
     expect(row(path.rows, 'audio')?.note).toBe(t('settingsVoice.pages.privacy.servicePolicy'));
-    expect(stops(row(path.rows, 'reads'))).toEqual(['OpenAI or the hosted speech and model providers']);
+    expect(stops(row(path.rows, 'reads'))).toEqual(['OpenAI or the selected custom Provider']);
     expect(row(path.rows, 'replies')).toBeUndefined();
   });
 
@@ -81,6 +82,7 @@ describe('projectVoicePrivacyPath', () => {
   it('leaves Dictation out when it hears in the same place as the conversation', () => {
     const sameDevice = localVoice({ provider: 'device' }, { provider: 'device' });
     expect(row(projectVoicePrivacyPath({ voice: sameDevice, machine: MACHINE }).rows, 'dictation')).toBeUndefined();
+    expect(projectVoiceStackPrivacy(buildLocalVoiceConversationSteps(sameDevice, MACHINE))).toEqual({ kind: 'device_speech' });
   });
 
   it('summarizes Your own stack as hybrid while audio stays on your machines, naming where it stays', () => {
@@ -89,12 +91,12 @@ describe('projectVoicePrivacyPath', () => {
       { provider: 'local_neural', localNeural: { ...base.stt.localNeural, execution: 'daemon' } },
       { provider: 'local_neural', localNeural: { ...base.tts.localNeural, execution: 'daemon' } },
     );
-    expect(projectVoiceStackPrivacy({ voice: onMachine, machine: MACHINE })).toEqual({ kind: 'hybrid', audioPlace: 'devbox' });
+    expect(projectVoiceStackPrivacy(buildLocalVoiceConversationSteps(onMachine, MACHINE))).toEqual({ kind: 'hybrid', audioPlace: 'devbox' });
     const onDevice = localVoice(
       { provider: 'local_neural', localNeural: { ...base.stt.localNeural, execution: 'device' } },
       { provider: 'local_neural', localNeural: { ...base.tts.localNeural, execution: 'device' } },
     );
-    expect(projectVoiceStackPrivacy({ voice: onDevice, machine: MACHINE })).toEqual({ kind: 'hybrid', audioPlace: t('settingsVoice.pages.privacy.pathThisDevice') });
+    expect(projectVoiceStackPrivacy(buildLocalVoiceConversationSteps(onDevice, MACHINE))).toEqual({ kind: 'hybrid', audioPlace: t('settingsVoice.pages.privacy.pathThisDevice') });
   });
 
   it('reflects diagnostic recording from the settings owner', () => {

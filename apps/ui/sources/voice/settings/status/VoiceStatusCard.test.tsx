@@ -131,7 +131,7 @@ describe('VoiceStatusCard', () => {
     await act(async () => { await Promise.resolve(); });
 
     expect(screen.findAllByTestId('voice-status-card.meter')).toHaveLength(0);
-    expect(screen.findAllByTestId('voice-status-card.facts')).toHaveLength(0);
+    expect(screen.getTextContent()).toContain('20 min per conversation');
   });
 
   it('shows the next pack expiry in the hosted balance meter', async () => {

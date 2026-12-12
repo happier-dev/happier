@@ -26,6 +26,7 @@ export type VoiceReadinessCopy = {
   settings_missing_required_setting: (params: { service: string }) => string;
   provider_mode_unknown: string;
   server_feature_disabled: string;
+  hosted_voice_unconfigured: string;
   server_feature_installing: string;
   server_feature_incompatible: string;
   server_feature_unknown: string;
@@ -125,6 +126,7 @@ export const voiceReadinessTranslationsEnglish = { en: defineVoiceReadinessTrans
     settings_missing_required_setting: ({ service }) => `Finish setting up ${service} to start.`,
     provider_mode_unknown: 'Choose a supported mode for this provider.',
     server_feature_disabled: 'This service is off on this server.',
+    hosted_voice_unconfigured: 'Happier Voice isn’t configured on this server.',
     server_feature_installing: 'Voice support is being prepared by the server.',
     server_feature_incompatible: 'The server is incompatible with this Voice provider.',
     server_feature_unknown: 'Server support for this Voice provider could not be checked.',

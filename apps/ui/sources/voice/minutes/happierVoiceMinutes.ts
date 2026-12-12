@@ -27,6 +27,7 @@ export type HappierVoiceMinutes = Readonly<{
   monthlyLeftMinutes: number;
   monthlyIncludedMinutes: number;
   packMinutes: number;
+  sessionLimitMinutes?: number;
   status: HostedVoiceBalance['status'];
   canPurchaseTopUp: boolean;
   packOffers: NonNullable<HostedVoiceBalance['packOffers']>;
@@ -55,6 +56,9 @@ export function projectHappierVoiceMinutes(
     monthlyLeftMinutes: toMinutes(balance.remainingSeconds - packSeconds),
     monthlyIncludedMinutes: Math.floor(balance.monthlyIncludedSeconds / 60),
     packMinutes: toMinutes(packSeconds),
+    ...(balance.sessionLimitSeconds === undefined ? {} : {
+      sessionLimitMinutes: toMinutes(balance.sessionLimitSeconds),
+    }),
     status: balance.status,
     canPurchaseTopUp: balance.canPurchaseTopUp && supportsHappierVoicePackCheckout() && Boolean(balance.packOffers?.length),
     packOffers: balance.packOffers ?? NO_PACK_OFFERS,
@@ -63,7 +67,7 @@ export function projectHappierVoiceMinutes(
       minutes: toMinutes(balance.packNextExpiry.amount),
     } : null,
     resetsAtMs: Date.parse(balance.resetsAt),
-    lightProgress: fraction > 0 ? 0.18 + 0.82 * fraction : 0,
+    lightProgress: balance.sessionLimitSeconds !== undefined ? 1 : fraction > 0 ? 0.18 + 0.82 * fraction : 0,
   };
 }
 
@@ -107,9 +111,7 @@ export function useHappierVoiceMinutes(
 ): HappierVoiceMinutes | null {
   const balance = useHostedVoiceBalance(selectBalanceEntry, enabled).data;
   return React.useMemo(
-    () => (balance && balance.sessionLimitSeconds === undefined
-      ? projectHappierVoiceMinutes(balance)
-      : null),
+    () => (balance ? projectHappierVoiceMinutes(balance) : null),
     [balance],
   );
 }

@@ -9,8 +9,11 @@ import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { t } from '@/text';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { useHappierVoiceMinutes } from '@/voice/minutes/happierVoiceMinutes';
+import { showHappierVoiceMinutesSheet } from '@/voice/minutes/showHappierVoiceMinutesSheet';
 
 /** Company sponsorships are sold through GitHub Sponsors only. */
 const GITHUB_SPONSORS_URL = 'https://github.com/sponsors/happier-dev';
@@ -44,6 +47,8 @@ export function PlanAddOns(props: Readonly<{
 }>) {
     const router = useRouter();
     const web = Platform.OS === 'web';
+    const presented = useLayoutPresentationActive();
+    const voiceMinutes = useHappierVoiceMinutes(web && presented);
     const replacement = props.backupVaultReplacement;
     const vaultNotice = replacement?.renewed
         ? t('planSurface.vaultRenewedNotice')
@@ -60,7 +65,7 @@ export function PlanAddOns(props: Readonly<{
             onPress: props.supporterIncluded ? null : props.onSupporter,
         },
         { id: 'server', icon: 'hard-drives', title: t('planSurface.addOnServerTitle'), subtitle: t('planSurface.addOnServerBody'), onPress: () => router.push(SETTINGS_ROUTES.deployments) },
-        ...(web ? [{ id: 'voice', icon: 'microphone' as const, title: t('planSurface.addOnVoiceTitle'), subtitle: t('planSurface.addOnVoiceBody'), onPress: () => router.push(SETTINGS_ROUTES.voice) }] : []),
+        ...(voiceMinutes?.canPurchaseTopUp ? [{ id: 'voice', icon: 'microphone' as const, title: t('planSurface.addOnVoiceTitle'), subtitle: t('planSurface.addOnVoiceBody'), onPress: () => showHappierVoiceMinutesSheet() }] : []),
         ...(web ? [{
             id: 'vault', icon: 'archive' as const, title: t('planSurface.addOnVaultTitle'),
             subtitle: vaultNotice ?? t('planSurface.addOnVaultBody'), wrapSubtitle: vaultNotice !== null,

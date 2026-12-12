@@ -52,6 +52,7 @@ export function VoiceConversationsSettingsScreen() {
   }, [recoverProviderSettings, router, voice.providerId]);
   const {
     happierVoiceSupported,
+    hostedVoiceUnavailableCause,
     executionMachine,
     daemonModelCatalog,
     localAvailability,
@@ -78,6 +79,7 @@ export function VoiceConversationsSettingsScreen() {
               voice={voice}
               setVoice={setVoice}
               happierVoiceSupported={happierVoiceSupported}
+              hostedVoiceUnavailableCause={hostedVoiceUnavailableCause}
               localAvailability={localAvailability}
               executionMachineId={executionMachine.machineId}
               executionMachineSelectedId={executionMachine.selectedMachineId}

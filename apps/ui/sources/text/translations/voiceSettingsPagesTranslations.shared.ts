@@ -10,6 +10,7 @@ export type VoiceSettingsPagesCopy = Readonly<{
     }>;
     minutes: Readonly<{
       minLeft: (params: { minutes: number }) => string;
+      perConversation: (params: { minutes: number }) => string;
       dailyCapReached: string;
       leaseExpired: string;
       atATime: (params: { count: number }) => string;
@@ -349,6 +350,7 @@ export const en: VoiceSettingsPagesCopy = {
     },
     minutes: {
       minLeft: ({ minutes }) => `${minutes} min left`,
+      perConversation: ({ minutes }) => `${minutes} min per conversation`,
       dailyCapReached: 'You reached the daily Happier Voice limit. Try again tomorrow.',
       leaseExpired: 'This Voice connection expired. Start a new conversation or dictation.',
       atATime: ({ count }) => count === 1 ? '1 conversation at a time' : `${count} conversations at a time`,

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { VoiceConversationActionOutputSchemas, VoiceSetupMicrophonePermissionActionResultSchema } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
+import { resolveVoiceConversationsMode } from '@happier-dev/protocol/voice/settings/providerSelection';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
@@ -46,6 +47,7 @@ import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegi
 import { useVoiceProviderRegistryRevision } from '@/voice/registry/useVoiceProviderRegistryRevision';
 import { useVoiceSessionSnapshot } from '@/voice/session/voiceSession';
 import { resolveVoicePresentedProviderId } from '@/voice/settings/resolveVoiceProviderId';
+import { voiceConversationModeLabel } from '@/voice/settings/voiceConversationModeLabel';
 
 import { useVoiceSetupConversationMessages, useVoiceSetupDismissed, useVoiceSetupItem, VOICE_SETUP_STEP_ID } from './useVoiceSetupItem';
 import { VoiceSetupPanel, type VoiceSetupPanelActions, type VoiceSetupPanelModel } from './VoiceSetupPanel';
@@ -97,6 +99,7 @@ function useOwnedVoiceSetupBlock(input: VoiceSetupBlockInput, presentation: Voic
         voice: voiceSettings,
         setVoice: setVoiceSettings,
         happierVoiceSupported: inputs.happierVoiceSupported,
+        hostedVoiceUnavailableCause: inputs.hostedVoiceUnavailableCause,
         localAvailability: inputs.localAvailability,
         executionMachineId: inputs.executionMachine.machineId,
         executionMachineSelectedId: inputs.executionMachine.selectedMachineId,
@@ -134,12 +137,14 @@ function usePresentedVoiceSetupBlock(input: VoiceSetupBlockInput, presentation: 
         conversationSessionAddress,
     });
     const firstSuccess = voice.firstSuccessEvent ?? null;
-    const serviceTitle = readinessModel.serviceTiles.find((tile) => tile.selected)?.title ?? null;
+    const mode = resolveVoiceConversationsMode(voiceSettings, voiceProviderRegistry);
+    const serviceTitle = mode ? voiceConversationModeLabel(mode) : null;
+    const selectedProviderTitle = readinessModel.serviceTiles.find((tile) => tile.selected)?.title ?? null;
     const readinessText = React.useMemo(() => {
         if (!readiness) return null;
-        const presented = resolveVoiceProviderReadinessPresentation(readiness, translateVoiceReadiness, serviceTitle ?? undefined);
+        const presented = resolveVoiceProviderReadinessPresentation(readiness, translateVoiceReadiness, selectedProviderTitle ?? undefined);
         return { reason: presented.reason, action: presented.action };
-    }, [readiness, serviceTitle, language]);
+    }, [readiness, selectedProviderTitle, language]);
 
     const recoveryAction = readiness?.recoveryAction ?? 'open_provider_settings';
     const { dismiss } = setup;
