@@ -3541,33 +3541,49 @@ describe('workflow Session step executor', () => {
       sessionCreationCorrespondence: expect.objectContaining({ recipe: expect.objectContaining({ organization: organizationPlacement }) }) })]);
   });
 
-  it.fails('launches the Workflow step with its authored Preset default (Presets F7, PC-SPINE U1/U2/U5)', async () => {
+  it.fails('launches the Workflow step with its admitted Preset after that Preset is edited (Presets F7/F17, PC-SPINE U1/U2/U5)', async () => {
     const launches = installSessionCreationTransport();
-    const credentials = { token: 'token', encryption: null };
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`, encryption: null };
     const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
     const profile = LaunchProfileV2Schema.parse({ v: 2, id: 'release-review', name: 'Release review',
       defaultPermissionModeByTargetKey: { 'agent:happier.agent.claude/claude': 'read-only' },
       createdAt: 1, updatedAt: 1 });
     installWorkflowLaunchProfileAccount(credentials, profile);
     const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' };
+    const materializationFor = createCredentialedWorkflowMaterializationHostV1({
+      credentials, accountId: 'account-1', serverId: 'server-1',
+      callMachineAction: request => readiness.callMachineRpc(request), readWorkflowDefinition: async () => null,
+    });
     const defaults = { agentTarget, presetId: profile.id };
-    const accepted = await materializeWorkflowAcceptedSnapshotV1({
-      definition: { version: 1, defaults, blocks: [{
+    const definition = { version: 1, defaults, blocks: [{
         kind: 'step', id: 'release-review', document: { text: 'Review the release.', references: [], attachments: [] },
-      }] },
+    }] } satisfies WorkflowDefinitionV1;
+    const invocation = {
+      definition,
       context: { source: { kind: 'inline' }, inputs: {}, machineId: workspace.machineId,
         executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace },
         origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
       admission: { kind: 'user' },
+    } as const;
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({ ...invocation, ...await materializationFor(workspace) });
+    if (!accepted.ok) throw new Error(`Workflow acceptance refused: ${accepted.error.code}`);
+
+    installWorkflowLaunchProfileAccount(credentials, LaunchProfileV2Schema.parse({ ...profile, updatedAt: 2,
+      defaultPermissionModeByTargetKey: { 'agent:happier.agent.claude/claude': 'default' },
+    }));
+    readiness.get.mockClear();
+    const replay = await materializeWorkflowAcceptedSnapshotV1({ ...invocation, ...await materializationFor(workspace),
+      replay: { snapshot: accepted.snapshot },
     });
-    if (!accepted.ok) throw new Error('The saved Workflow step did not admit its Preset');
-    const selected = resolveWorkflowAcceptedStepSelectionV1(accepted.snapshot.materializedLeaves[0]!,
-      undefined, accepted.snapshot.inputs);
+    if (!replay.ok) throw new Error(`Workflow replay refused: ${replay.error.code}`);
+    const selected = resolveWorkflowAcceptedStepSelectionV1(replay.snapshot.materializedLeaves[0]!,
+      undefined, replay.snapshot.inputs);
     const create = createProductionFreshWorkflowSessionConversation({ credentials, serverId: 'server-1',
       machineId: workspace.machineId, workDepth: 0, originRunId: 'run-preset', machineAdmissionTransport: vi.fn() });
     await expect(create({ selection: selected.selection, workspace,
       creationKey: 'workflow:run-preset:release-review' })).resolves.toMatchObject({ sessionId: 'new-session' });
     expect(launches).toEqual([expect.objectContaining({ permissionMode: 'read-only' })]);
+    expect(readiness.get.mock.calls.filter(([url]) => url.endsWith(PROFILE_ROWS_ROUTE_V1))).toHaveLength(0);
   });
 
   it.each([
