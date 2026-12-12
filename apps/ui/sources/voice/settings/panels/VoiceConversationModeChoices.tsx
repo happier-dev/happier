@@ -1,10 +1,12 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { HappierRadioChoiceList } from '@happier-dev/plugin-ui/presentation';
 import {
   happierVoicePersonas,
   type HappierVoicePersonaId,
 } from '@happier-dev/protocol/voice/hostedVoice';
+import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/hostedConversation';
 import {
   applyVoiceConversationsMode,
   resolveVoiceConversationsMode,
@@ -15,16 +17,19 @@ import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/Cor
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { VoiceMarkArt } from '@/components/voice/presence/VoiceMark';
 import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import {
   selectVoiceProviderOption,
   type VoiceProviderSelectionRow,
 } from '@/voice/registry/providerSelection';
 import type { VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
 import { HostedVoiceProcessingLine } from '@/voice/settings/panels/VoiceProcessingLine';
+import { useRealtimeCatalogPreview } from './realtime/realtimeVoiceCatalogMenu';
 import { VOICE_CONVERSATIONS_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
 import { voiceConversationModeLabel } from '@/voice/settings/voiceConversationModeLabel';
 
@@ -181,39 +186,68 @@ export function HappierVoicePersonaField(
 ) {
   const [open, setOpen] = React.useState(false);
   const selected = props.voice.personaId;
-  return (
-    <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.personaId}>
-      <DropdownMenu
-        testID="settings.voice.hosted.persona"
-        open={open}
-        onOpenChange={setOpen}
-        variant="selectable"
-        search={false}
-        selectedId={selected}
-        showCategoryTitles={false}
-        matchTriggerWidth={true}
-        connectToTrigger={true}
-        rowKind="item"
-        popoverBoundaryRef={props.popoverBoundaryRef}
-        itemTrigger={{
-          title: t('settingsVoice.pages.conversations.voiceTitle'),
-          detailFormatter: () => happierVoicePersonas[selected].displayName,
-          showSelectedSubtitle: false,
-          field: { secondary: t(`settingsVoice.pages.conversations.personaDescriptions.${selected}`) },
-          itemProps: { accessoryLayout: 'stacked' },
-        }}
-        items={PERSONA_IDS.map((id) => ({
-          id,
-          title: happierVoicePersonas[id].displayName,
-          subtitle: t(`settingsVoice.pages.conversations.personaDescriptions.${id}`),
-        }))}
-        onSelect={(id) => {
-          setOpen(false);
-          const personaId = PERSONA_IDS.find((candidate) => candidate === id);
-          if (personaId && personaId !== selected)
-            props.setVoice({ ...props.voice, personaId });
+  const { theme } = useUnistyles();
+  const { previewingId, playPreview } = useRealtimeCatalogPreview(HAPPIER_HOSTED_VOICE_PROVIDER_ID);
+  const previewButton = (id: HappierVoicePersonaId, controlId: string) => {
+    const name = happierVoicePersonas[id].displayName;
+    const playing = previewingId === id;
+    return (
+      <IconButton
+        testID={`settings.voice.hosted.persona.preview.${controlId}`}
+        variant="plain"
+        iconName={playing ? 'stop-circle' : 'play-circle'}
+        accessibilityLabel={playing ? t('common.stop') : t('settingsVoice.realtimeProviders.catalog.preview', { voice: name })}
+        onPress={(event) => {
+          event?.stopPropagation?.();
+          fireAndForget(playPreview({ id, name, previewAvailable: true }), { tag: 'HappierVoicePersonaField.preview' });
         }}
       />
+    );
+  };
+  return (
+    <SettingAnchor settings={[
+      VOICE_CONVERSATIONS_SETTINGS.settings.personaId,
+      VOICE_CONVERSATIONS_SETTINGS.settings.ttsPreview,
+      VOICE_CONVERSATIONS_SETTINGS.settings.ttsPreviewStop,
+    ]}>
+      <View style={{ flexDirection: 'row', alignItems: 'flex-end', columnGap: theme.space.s4 }}>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <DropdownMenu
+            testID="settings.voice.hosted.persona"
+            open={open}
+            onOpenChange={setOpen}
+            variant="selectable"
+            search={false}
+            selectedId={selected}
+            showCategoryTitles={false}
+            matchTriggerWidth={true}
+            connectToTrigger={true}
+            rowKind="item"
+            itemRowProps={{ rightElementOutsidePressable: true }}
+            popoverBoundaryRef={props.popoverBoundaryRef}
+            itemTrigger={{
+              title: t('settingsVoice.pages.conversations.voiceTitle'),
+              detailFormatter: () => happierVoicePersonas[selected].displayName,
+              showSelectedSubtitle: false,
+              field: { secondary: t(`settingsVoice.pages.conversations.personaDescriptions.${selected}`) },
+              itemProps: { accessoryLayout: 'stacked' },
+            }}
+            items={PERSONA_IDS.map((id) => ({
+              id,
+              title: happierVoicePersonas[id].displayName,
+              subtitle: t(`settingsVoice.pages.conversations.personaDescriptions.${id}`),
+              rightElement: previewButton(id, id),
+            }))}
+            onSelect={(id) => {
+              setOpen(false);
+              const personaId = PERSONA_IDS.find((candidate) => candidate === id);
+              if (personaId && personaId !== selected)
+                props.setVoice({ ...props.voice, personaId });
+            }}
+          />
+        </View>
+        {previewButton(selected, 'selected')}
+      </View>
     </SettingAnchor>
   );
 }

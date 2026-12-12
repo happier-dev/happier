@@ -3,6 +3,7 @@ import { primeWebAudioPlayback } from '@/voice/output/webAudioContext';
 import { HAPPIER_PRIVACY_POLICY_URL } from '@/constants/legalUrls';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { getDefaultModelPackId, resolveCanonicalModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
+import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/hostedConversation';
 import type { SettingOperationContext, SettingOperationResult } from '@/components/settings/catalog/settingDeclarations';
 import { Modal } from '@/modal';
 import { readLocalConversationVoiceSettings, readVoiceDiagnosticsSettings, voiceSettingsParse, writeVoiceDiagnosticsSettings } from '@/sync/domains/settings/voiceSettings';
@@ -91,6 +92,10 @@ export async function invokeVoiceSettingsOperation(operation: VoiceSettingsOpera
         if (input && 'machineId' in input && input.machineId && input.machineId !== machineId) return unavailable('execution_machine_changed');
 
         if (operation === 'tts_preview_stop') {
+            if (voice.providerId === HAPPIER_HOSTED_VOICE_PROVIDER_ID) {
+                const { stopRealtimeCatalogPreview } = await import('./panels/realtime/catalogPreview');
+                return current() ? completed({ stopped: stopRealtimeCatalogPreview(HAPPIER_HOSTED_VOICE_PROVIDER_ID) }) : { status: 'cancelled' };
+            }
             const { localNeuralTtsPreviewController } = await import('./panels/localTts/providers/localNeural/previewLocalNeuralTts');
             if (!current()) return { status: 'cancelled' };
             return completed({ stopped: localNeuralTtsPreviewController.stop() });
@@ -194,8 +199,14 @@ export async function invokeVoiceSettingsOperation(operation: VoiceSettingsOpera
             return current() ? completed({ rows: projectVoiceSettingsCatalogList(catalog.rows, true) }) : { status: 'cancelled' };
         }
         if (operation === 'tts_test' || operation === 'tts_preview') {
-            if (voice.providerId !== 'local_conversation') return unavailable('local_voice_service_not_selected');
+            const hostedPreview = operation === 'tts_preview' && voice.providerId === HAPPIER_HOSTED_VOICE_PROVIDER_ID;
+            if (!hostedPreview && voice.providerId !== 'local_conversation') return unavailable('local_voice_service_not_selected');
             if (Platform.OS === 'web' && typeof navigator !== 'undefined' && !navigator.userActivation?.isActive) return unavailable('audio_user_gesture_required');
+            if (hostedPreview) {
+                const { playHostedPersonaPreview } = await import('./hostedPersonaPreview');
+                return playHostedPersonaPreview(input?.kind === 'voice_preview' ? input.voiceId : voice.personaId,
+                    { signal: context.signal, isCurrent: current });
+            }
             const { getLocalTtsProviderSpec } = await import('./panels/localTts/providers/registry');
             const spec = getLocalTtsProviderSpec(tts.provider);
             if (!spec) return unavailable('voice_tts_provider_unavailable');

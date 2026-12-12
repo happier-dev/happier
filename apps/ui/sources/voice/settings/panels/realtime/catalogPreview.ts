@@ -33,12 +33,14 @@ export function stopRealtimeCatalogPreview(providerId: string): boolean {
 export async function playRealtimeCatalogPreview(input: Readonly<{
     providerId: string;
     row: VoiceCatalogRow;
+    source?: string | number;
     signal?: AbortSignal;
     isCurrent(): boolean;
     subscribeCurrent?(listener: () => void): () => void;
     releaseRuntime?(): void;
 }>): Promise<SettingOperationResult> {
-    if (!input.row.previewUrl) return { status: 'unavailable', reason: 'voice_preview_unavailable' };
+    const source = input.source ?? input.row.previewUrl;
+    if (!source) return { status: 'unavailable', reason: 'voice_preview_unavailable' };
     if (input.signal?.aborted || !input.isCurrent()) return { status: 'cancelled' };
     if (snapshot) stopRealtimeCatalogPreview(snapshot.providerId);
     const attempt = ++generation;
@@ -62,7 +64,7 @@ export async function playRealtimeCatalogPreview(input: Readonly<{
         if (!current()) { stop(); return { status: 'cancelled' }; }
         const { createAudioPlayer } = await import('expo-audio');
         if (!current()) { stop(); return { status: 'cancelled' }; }
-        const player = createAudioPlayer(input.row.previewUrl, { keepAudioSessionActive: true });
+        const player = createAudioPlayer(source, { keepAudioSessionActive: true });
         if (!current()) { player.remove(); stop(); return { status: 'cancelled' }; }
         const subscription = player.addListener('playbackStatusUpdate', status => { if (status.didJustFinish) stop(); });
         preview = { stop: () => { try { subscription.remove(); } finally { player.remove(); } },

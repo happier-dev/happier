@@ -15,6 +15,7 @@ import { getVoiceContributedSettingsDeclarations, voiceSettingsDeclarationRegist
 import { VOICE_CONVERSATIONS_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
 import type { SettingRef } from '@/components/settings/catalog/settingDeclarations';
 import { BUILT_IN_LOCAL_NEURAL_VOICE_PROVIDER_ID } from '@happier-dev/protocol/sessions/instructions/sessionVoicePreferenceV1';
+import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/hostedConversation';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { localNeuralTtsPreviewController } from '../localTts/providers/localNeural/previewLocalNeuralTts';
 import type { VoiceRemoteCatalogState } from '@/voice/settings/remoteCatalogState';
@@ -42,6 +43,11 @@ function retainCatalogRows(targetKey: string, rows: readonly VoiceCatalogRow[]) 
 
 type CatalogOperation = 'preview' | 'stopPreview' | 'listCatalog' | 'retryCatalog';
 function readCatalogOperationSetting(providerId: string, operation: CatalogOperation): SettingRef | undefined {
+    if (providerId === HAPPIER_HOSTED_VOICE_PROVIDER_ID) {
+        if (operation === 'preview') return VOICE_CONVERSATIONS_SETTINGS.settings.ttsPreview;
+        if (operation === 'stopPreview') return VOICE_CONVERSATIONS_SETTINGS.settings.ttsPreviewStop;
+        return undefined;
+    }
   if (providerId === BUILT_IN_LOCAL_NEURAL_VOICE_PROVIDER_ID) {
     const localOperation = { preview: 'ttsPreview', stopPreview: 'ttsPreviewStop', listCatalog: 'ttsCatalog', retryCatalog: 'ttsCatalogRetry' } as const;
     return VOICE_CONVERSATIONS_SETTINGS.settings[localOperation[operation]];

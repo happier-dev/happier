@@ -1,3 +1,4 @@
+import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { Text } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -6,16 +7,36 @@ import {
   resolveVoiceConversationsMode,
 } from '@happier-dev/protocol/voice/settings/providerSelection';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderScreen, standardCleanup, waitForTestEvent } from '@/dev/testkit';
+import { settingsParse } from '@/sync/domains/settings/settings';
 import {
   voiceSettingsDefaults,
   type VoiceSettings,
 } from '@/sync/domains/settings/voiceSettings';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { hostedVoiceProcessingNotice } from '@/voice/settings/confirmHostedVoiceDisclosure';
-import { VoiceConversationModeChoices } from './VoiceConversationModeChoices';
+import { HappierVoicePersonaField, VoiceConversationModeChoices } from './VoiceConversationModeChoices';
+import { createVoiceSettingsAccountTestHarness } from './voiceSettingsAccountTestHarness';
+
+const player = vi.hoisted(() => ({ play: vi.fn(), remove: vi.fn() }));
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('socket.io-client', async (original) =>
+  (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
+vi.mock('@/components/ui/popover', async (original) =>
+  (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(original));
+// Expo Audio owns playback on the device. Keep the picker and its preview lifecycle real.
+vi.mock('expo-audio', () => ({
+  AudioModule: { setAudioModeAsync: async () => {} },
+  createAudioPlayer: vi.fn(() => ({
+    ...player,
+    addListener: () => ({ remove: () => {} }),
+  })),
+}));
 
 afterEach(standardCleanup);
+
+const { installDisconnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+installDisconnectedServerSocketBoundary();
 
 const registry = createDefaultVoiceProviderRegistry();
 
@@ -87,5 +108,46 @@ describe('VoiceConversationModeChoices', () => {
     await screen.pressByTestIdAsync('settings.voice.mode.off');
     expect(onSelectVoice).toHaveBeenCalledWith({ ...voice, providerId: null });
     await screen.unmount();
+  });
+});
+
+describe('HappierVoicePersonaField', () => {
+  it('previews the selected persona and a menu alternative without changing the saved voice', async () => {
+    const voice = applyVoiceConversationsMode({ ...voiceSettingsDefaults, personaId: 'clara' }, registry, 'hosted');
+    if (!voice) throw new Error('expected a hosted Voice selection');
+    const account = await createVoiceSettingsAccountTestHarness(settingsParse({
+      voice,
+      actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.invoke': ['ui'] } },
+    }));
+    vi.stubGlobal('navigator', { userActivation: { isActive: true } });
+    player.play.mockClear();
+    player.remove.mockClear();
+    const setVoice = vi.fn();
+    const screen = await renderScreen(
+      <HappierVoicePersonaField voice={voice} setVoice={setVoice} />,
+    );
+    try {
+      await screen.pressByTestIdAsync('settings.voice.hosted.persona.preview.selected');
+      await vi.waitFor(() => expect(player.play).toHaveBeenCalledTimes(1));
+      expect(screen.findByTestId('settings.voice.hosted.persona.preview.nora')).toBeNull();
+
+      await screen.pressByTestIdAsync('settings.voice.hosted.persona');
+      await waitForTestEvent(screen.tree.subscribe,
+        () => screen.findByTestId('settings.voice.hosted.persona.preview.nora'),
+        (control) => control !== null);
+      await screen.pressByTestIdAsync('settings.voice.hosted.persona.preview.nora');
+      await vi.waitFor(() => expect(player.play).toHaveBeenCalledTimes(2));
+      expect(player.remove).toHaveBeenCalledTimes(1);
+      expect(screen.findByTestId('settings.voice.hosted.persona.preview.nora')).toBeTruthy();
+      expect(setVoice).not.toHaveBeenCalled();
+      expect(account.writes).toHaveLength(0);
+
+      await screen.pressByTestIdAsync('settings.voice.hosted.persona.preview.nora');
+      await vi.waitFor(() => expect(player.remove).toHaveBeenCalledTimes(2));
+    } finally {
+      await screen.unmount();
+      vi.unstubAllGlobals();
+      await account.dispose();
+    }
   });
 });
