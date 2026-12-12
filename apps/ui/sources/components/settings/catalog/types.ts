@@ -24,6 +24,8 @@ export const SETTINGS_PAGE_IDS = {
     secrets: 'secrets',
     usage: 'usage',
     storage: 'storage',
+    plan: 'plan',
+    credits: 'credits',
     planFunding: 'planFunding',
     deployments: 'deployments',
     machines: 'machines',
@@ -98,6 +100,8 @@ export type SettingsPageId =
 
 export type SettingsPageGate = Readonly<{
     featureId?: FeatureId;
+    /** The page exists while any of these features is enabled (Plans: `plans` or `supporter`). */
+    anyOfFeatureIds?: readonly FeatureId[];
     requiresProfiles?: boolean;
     requiresDevMode?: boolean;
     requiresTauriDesktop?: boolean;

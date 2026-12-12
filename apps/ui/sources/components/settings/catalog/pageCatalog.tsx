@@ -96,6 +96,36 @@ export const SETTINGS_PAGE_CATALOG: readonly SettingsPageNode[] = [
                         icon: ({ theme }) => <Icon name="hard-drives" size={16} color={theme.colors.text.secondary} />,
                     },
                     {
+                        // Exists while either bit is on. `useResolvedSettingsPageIdentity` names it "Plans" where paid
+                        // plans are offered, else "Support Happier"; search finds it by that second name everywhere.
+                        id: 'plan',
+                        titleKey: 'planSurface.titleSupport',
+                        subtitleKey: 'planSurface.rowSubtitleSupport',
+                        keywordsKey: 'planSurface.titleSupport',
+                        route: SETTINGS_ROUTES.plan,
+                        gate: { anyOfFeatureIds: ['plans', 'supporter'] },
+                        icon: ({ theme }) => <Icon name="heart" size={16} color={theme.colors.text.secondary} />,
+                        children: [
+                            {
+                                id: 'credits',
+                                titleKey: 'planSurface.creditsTitle',
+                                subtitleKey: 'planSurface.creditsSubtitle',
+                                route: SETTINGS_ROUTES.credits,
+                                gate: { featureId: 'supporter' },
+                                searchOnly: true,
+                            },
+                            {
+                                // How Happier is funded, entered from its row on Plans, so the rail keeps Plans selected.
+                                id: 'planFunding',
+                                titleKey: 'planSurface.funding.title',
+                                subtitleKey: 'planSurface.funding.rowSubtitle',
+                                route: SETTINGS_ROUTES.planFunding,
+                                gate: { featureId: 'plans' },
+                                searchOnly: true,
+                            },
+                        ],
+                    },
+                    {
                         id: 'deployments',
                         titleKey: 'projects.deployments.title',
                         subtitleKey: 'settings.deploymentsSubtitle',

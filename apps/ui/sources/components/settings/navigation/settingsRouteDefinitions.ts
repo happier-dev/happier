@@ -18,6 +18,7 @@ export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefi
     // take that name (Plans on a paid Home, Support Happier self-hosted).
     { name: 'plan' },
     { name: 'plan/funded', titleKey: 'planSurface.funding.title' },
+    { name: 'credits', titleKey: 'planSurface.creditsTitle' },
     { name: 'account/security', titleKey: 'settingsAccount.security', headerBackTitleKey: 'settings.account' },
     { name: 'account/public-profile/index', titleKey: 'publicIdentity.profile.title', headerBackTitleKey: 'settings.account' },
     { name: 'account/public-profile/edit', titleKey: 'publicIdentity.editor.title', headerBackTitleKey: 'publicIdentity.profile.title' },

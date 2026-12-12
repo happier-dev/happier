@@ -1133,6 +1133,27 @@ describe('useResolvedSettingsPageCatalog', () => {
         await hook.unmount();
     });
 
+    it.each([
+        { server: 'one offering paid plans', off: [], title: 'planSurface.titlePlans',
+            found: ['/settings/plan', '/settings/credits', '/settings/plan/funded'] },
+        { server: 'one offering only the Supporter pack', off: ['plans', 'plans.paid'], title: 'planSurface.titleSupport',
+            found: ['/settings/plan', '/settings/credits'] },
+        { server: 'one offering neither', off: ['plans', 'plans.paid', 'supporter'], title: undefined, found: [] },
+    ])('finds Plans, Support Happier, Credits and Funding only where the server has them: $server', async ({ off, title, found }) => {
+        featureGateState.enabled = (featureId) => !off.includes(featureId);
+        const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
+        const hook = await renderHook(() => useResolvedSettingsPageCatalog());
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().presentationStatus).toBe('ready'));
+            const pages = (query: string) => hook.getCurrent().search(query).filter((row) => !row.setting);
+            const routes = ['planSurface.titleSupport', 'planSurface.creditsTitle', 'planSurface.funding.title']
+                .flatMap((query) => pages(query)[0]?.route ?? []);
+            expect(routes).toEqual(found);
+            // The page answers to the name its row carries on this server, too.
+            if (title) expect(pages(title)[0]?.route).toBe('/settings/plan');
+        } finally { await hook.unmount(); }
+    });
+
     it('finds a setting on a sub-page that is not in the rail and opens that sub-page at its row', async () => {
         const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
         const hook = await renderHook(() => useResolvedSettingsPageCatalog());

@@ -15,7 +15,8 @@ import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { SETTINGS_PAGE_CATALOG, flattenSettingsPageCatalog } from '../pageCatalog';
 import { SETTINGS_ROUTES, settingsRoutePathname } from '../routes';
 import { resolveSettingsHost, type SettingsHost } from '../settingDeclarations';
-import { resolveSettingsPageGateUnavailableReason } from '../settingsPageGateAvailability';
+import { planSurfaceTitle, usePlanSurfacePresentation } from '@/components/settings/plans/usePlanSurfaceVisibility';
+import { readSettingsPageGateFeatureIds, resolveSettingsPageGateUnavailableReason } from '../settingsPageGateAvailability';
 import type { ResolvedSettingsPageNode, SettingsPageId, SettingsPageNode } from '../types';
 import { mergeAdmittedPluginSettingsPages } from './pluginSettingsPageCatalog';
 
@@ -39,6 +40,8 @@ type CatalogVisibilityContext = Readonly<{
     features: Readonly<Record<string, boolean>>;
     teamsAdmitted: boolean;
     homeAdministrationAdmitted: boolean;
+    /** The Plans row reads "Plans" where paid plans are offered, else "Support Happier". */
+    paidPlans: boolean;
 }>;
 
 function resolveGateVisibility(node: SettingsPageNode, ctx: CatalogVisibilityContext): boolean {
@@ -56,9 +59,10 @@ function resolveTree(nodes: readonly SettingsPageNode[], ctx: CatalogVisibilityC
         out.push({
             id: node.id,
             titleKey: node.titleKey,
-            title: node.title ?? (node.titleKey ? String(t(node.titleKey)) : node.id),
+            title: node.id === 'plan' ? planSurfaceTitle({ paidPlans: ctx.paidPlans }) : node.title ?? (node.titleKey ? String(t(node.titleKey)) : node.id),
             subtitleKey: node.subtitleKey,
-            ...(node.subtitle ? { subtitle: node.subtitle } : node.subtitleKey ? { subtitle: String(t(node.subtitleKey)) } : {}),
+            ...(node.id === 'plan' ? { subtitle: t(ctx.paidPlans ? 'planSurface.rowSubtitlePlans' : 'planSurface.rowSubtitleSupport') }
+                : node.subtitle ? { subtitle: node.subtitle } : node.subtitleKey ? { subtitle: String(t(node.subtitleKey)) } : {}),
             route: node.route,
             keywords: node.keywordsKey
                 ? String(t(node.keywordsKey)).split(',').map(word => word.trim()).filter(word => word.length > 0)
@@ -99,7 +103,7 @@ function resolveActivePageIdFromPathname(pathname: string, flat: readonly Settin
 
 // Page navigation never needs section/field declarations or the Voice search registry.
 export const SETTINGS_PAGE_FEATURE_IDS: readonly FeatureId[] = [...new Set(
-    flattenSettingsPageCatalog(SETTINGS_PAGE_CATALOG).flatMap(node => node.gate?.featureId ? [node.gate.featureId] : []),
+    flattenSettingsPageCatalog(SETTINGS_PAGE_CATALOG).flatMap(node => readSettingsPageGateFeatureIds(node.gate)),
 )];
 
 /** Callers supply their constant page or search feature inventory, keeping hook order stable. */
@@ -130,13 +134,15 @@ export function useResolvedSettingsPageTree(enabled: boolean): ResolvedSettingsP
     const homeAdministrationAdmitted = homeAdministrationAdmission.admitted;
     const featureSnapshot = useSettingsPageFeatureSnapshot(SETTINGS_PAGE_FEATURE_IDS);
     const locale = usePreferredLanguage();
+    const { paidPlans } = usePlanSurfacePresentation(featureSnapshot.plans === true);
     const localize = usePluginLocalizedTextResolver({ projection: pluginUiProjection, locale, enabled });
     const catalog = React.useMemo(() => enabled ? mergeAdmittedPluginSettingsPages({
         baseCatalog: SETTINGS_PAGE_CATALOG, projection: pluginUiProjection, locale, localize,
     }) : [], [enabled, pluginUiProjection, locale, localize]);
     const tree = React.useMemo(() => resolveTree(catalog, {
         useProfiles, devModeEnabled, tauriDesktop, features: featureSnapshot, teamsAdmitted, homeAdministrationAdmitted,
-    }), [catalog, devModeEnabled, featureSnapshot, teamsAdmitted, homeAdministrationAdmitted, locale, tauriDesktop, useProfiles]);
+        paidPlans,
+    }), [catalog, paidPlans, devModeEnabled, featureSnapshot, teamsAdmitted, homeAdministrationAdmitted, locale, tauriDesktop, useProfiles]);
     // Visibility does not retire a mounted route's identity; plugin lifecycle still owns its leaves.
     const flat = React.useMemo(() => flattenSettingsPageCatalog(catalog), [catalog]);
     const activePageId = React.useMemo(() => resolveActivePageIdFromPathname(pathname ?? '/', flat), [flat, pathname]);
