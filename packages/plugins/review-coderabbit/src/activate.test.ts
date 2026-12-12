@@ -40,7 +40,7 @@ function request(options: Record<string, unknown> = {}, scope: Record<string, un
   };
 }
 
-async function runFixture(params: { cleanupFailure?: boolean; launchEnvironment?: AgentExecutionRunOpenRequest['launchEnvironment']; records: readonly unknown[]; engineId?: string; exitCode?: number; options?: Record<string, unknown>; scope?: Record<string, unknown>; cancel?: boolean; cancelPreflight?: 'reject' | 'result'; raw?: string; changeType?: 'committed' | 'uncommitted'; checkout?: PluginActionResultById['scm.status.snapshot'] }) {
+async function runFixture(params: { assertSingleShot?: boolean; cleanupFailure?: boolean; launchEnvironment?: AgentExecutionRunOpenRequest['launchEnvironment']; records: readonly unknown[]; engineId?: string; exitCode?: number; options?: Record<string, unknown>; scope?: Record<string, unknown>; cancel?: boolean; cancelPreflight?: 'reject' | 'result'; raw?: string; changeType?: 'committed' | 'uncommitted'; checkout?: PluginActionResultById['scm.status.snapshot'] }) {
   const activation = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
   const factory = activation.registration('agents', 'coderabbit')?.factory;
   if (!factory) throw new Error('Expected CodeRabbit factory');
@@ -51,12 +51,15 @@ async function runFixture(params: { cleanupFailure?: boolean; launchEnvironment?
   let processSignal: AbortSignal | undefined;
   let enterPreflight = () => {};
   const preflightEntered = new Promise<void>(resolve => { enterPreflight = resolve; });
+  let finishReview = () => {};
+  const activeReview = new Promise<void>(resolve => { finishReview = resolve; });
   const spawn: PluginServices['exec']['spawn'] = vi.fn(async (_request, options) => {
     processSignal = options?.signal;
     return { write: async () => {}, closeStdin: async () => {}, dispose: async () => { if (params.cleanupFailure) throw new Error('OS cleanup failed'); },
       waitForExit: async () => ({ observed: { kind: 'exit', exitCode: params.exitCode ?? 0 }, requestedBy: { kind: 'none' } }),
       onOutput(callback) { listener = callback; return { dispose() { listener = undefined; } }; },
       async wait() {
+        if (params.assertSingleShot) await activeReview;
         if (params.cancel) {
           await new Promise<void>(resolve => {
             if (processSignal?.aborted) resolve();
@@ -96,6 +99,13 @@ async function runFixture(params: { cleanupFailure?: boolean; launchEnvironment?
   if (!opened) throw new Error('Expected execution runtime');
   const events: AgentExecutionRunEvent[] = [];
   opened.watch(event => events.push(event));
+  if (params.assertSingleShot) {
+    try {
+      await expect(opened.send({ text: 'Follow up' })).resolves.toMatchObject({
+        status: 'unsupported', diagnostic: { code: 'coderabbit_follow_up_unsupported' },
+      });
+    } finally { finishReview(); }
+  }
   if (params.cancelPreflight) { await preflightEntered; await opened.stop(); }
   if (params.cancel) await opened.stop();
   await vi.waitFor(() => expect(['run-complete', 'run-failed', 'run-cancelled']).toContain(events.at(-1)?.kind));
@@ -106,6 +116,10 @@ async function runFixture(params: { cleanupFailure?: boolean; launchEnvironment?
 }
 
 describe('CodeRabbit native review contract (CLI 0.9.5 documented agent events)', () => {
+  it('completes one review and refuses follow-up input', async () => {
+    const result = await runFixture({ records: [complete], assertSingleShot: true });
+    expect(result.events.at(-1)).toMatchObject({ kind: 'run-complete' });
+  });
   it('preserves native findings when process cleanup fails', async () => {
     const result = await runFixture({ cleanupFailure: true, records: [finding, { ...complete, findings: 1 }] });
     expect(result.events.at(-1)?.kind).toBe('run-complete');
