@@ -34,6 +34,7 @@ import type { StorageState } from '@/sync/store/types';
 import type { MessagesByRefsSelectorOptions } from '@/sync/store/messageSelection';
 import { deriveTranscriptInteractionFromSession, type TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import { useSessionMessageAuthorshipScope } from '../useSessionMessageAuthorshipScope';
+import { useSessionMessageViewerScope } from '../useSessionMessageViewerScope';
 import { deriveReadOnlyTranscriptInteraction } from '../forkContext/deriveReadOnlyTranscriptInteraction';
 import { SessionTranscriptSourceProvider, TranscriptVisualContextProvider, useSessionTranscriptSource } from './SessionTranscriptSourceContext';
 export { useTranscriptVisualContext } from './SessionTranscriptSourceContext';
@@ -608,13 +609,14 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
         } };
     });
     React.useLayoutEffect(() => { cell.update(props); }, [cell, props.interaction, props.loadOlder]);
-    const readReactionHome = React.useCallback(() => props.readOnly === true ? null
-        : resolveTranscriptMessageServerId(props.sessionId, props.serverId, getAppliedActiveServerId()),
-    [props.readOnly, props.serverId, props.sessionId]);
+    const readReactionHome = React.useCallback(() =>
+        resolveTranscriptMessageServerId(props.sessionId, props.serverId, getAppliedActiveServerId()),
+    [props.serverId, props.sessionId]);
     const reactionHome = React.useSyncExternalStore(subscribeAppliedActiveServer, readReactionHome, readReactionHome);
-    const reactionsEnabled = useFeatureEnabled(reactionHome ? 'sessions.reactions' : null,
+    const reactionViewer = useSessionMessageViewerScope(props.sessionId, reactionHome);
+    const reactionsEnabled = useFeatureEnabled(reactionHome && props.readOnly !== true ? 'sessions.reactions' : null,
         { scopeKind: 'spawn', serverId: reactionHome ?? undefined });
-    return <SessionTranscriptSourceProvider source={cell.source} reactionHome={reactionsEnabled ? reactionHome : null}>
+    return <SessionTranscriptSourceProvider source={cell.source} reactionsEnabled={reactionsEnabled} reactionViewer={reactionViewer}>
         <TranscriptNicknameReferences source={cell.source}>{props.children}</TranscriptNicknameReferences>
     </SessionTranscriptSourceProvider>;
 }

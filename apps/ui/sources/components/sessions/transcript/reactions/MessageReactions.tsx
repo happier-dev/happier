@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type {
+  MessageReactionChangeV1,
   MessageReactionV1,
   OpenedMessageReactionV1,
 } from '@happier-dev/protocol/expressions/reactionsV1';
@@ -30,10 +31,7 @@ import {
 } from './messageReactionSummary';
 
 /** The one change a reaction control asks its owner for; the owner seals, writes and settles it. */
-export type MessageReactionChange = Readonly<
-  | { operation: 'add'; reaction: MessageReactionV1 }
-  | { operation: 'remove'; equalityToken: string }
->;
+export type MessageReactionChange = MessageReactionChangeV1;
 export type MessageReactionMutateOutcome = Readonly<{
   kind: string;
   errorCode?: string;
@@ -97,20 +95,32 @@ export function useMessageReactionToggle(
   }>,
 ) {
   const [pending, setPending] =
-    React.useState<MessageReactionPendingChange | null>(null);
+    React.useState<MessageReactionPendingChange | { operation: 'replace' } | null>(null);
+  const optimisticChange = pending?.operation === 'replace' ? null : pending;
   const pills = React.useMemo(
     () =>
       summarizeMessageReactions(
         input.reactions,
         input.viewerAccountId,
-        pending,
+        optimisticChange,
       ),
-    [input.reactions, input.viewerAccountId, pending],
+    [input.reactions, input.viewerAccountId, optimisticChange],
   );
   const { messageId, mutate } = input;
   const pillsRef = React.useRef(pills);
   pillsRef.current = pills;
   const busy = pending !== null;
+  const settle = React.useCallback(async (
+    change: MessageReactionChange,
+    presentation: NonNullable<typeof pending>,
+  ) => {
+    setPending(presentation);
+    try {
+      reportMessageReactionMutationOutcome(messageId, await mutate(change));
+    } finally {
+      setPending(null);
+    }
+  }, [messageId, mutate]);
   const toggle = React.useCallback(
     async (reaction: MessageReactionV1) => {
       if (busy) return;
@@ -121,20 +131,21 @@ export function useMessageReactionToggle(
       const change: MessageReactionChange = own?.viewerToken
         ? { operation: 'remove', equalityToken: own.viewerToken }
         : { operation: 'add', reaction };
-      setPending(
+      await settle(change,
         change.operation === 'add'
           ? { key, operation: 'add', reaction }
           : { key, operation: 'remove' },
       );
-      try {
-        reportMessageReactionMutationOutcome(messageId, await mutate(change));
-      } finally {
-        setPending(null);
-      }
     },
-    [busy, messageId, mutate],
+    [busy, settle],
   );
-  return { pills, toggle, busy };
+  const replace = React.useCallback(async (replacesEqualityToken: string, reaction: MessageReactionV1) => {
+    if (busy) return;
+    const previous = pillsRef.current.find((pill) => pill.viewerToken === replacesEqualityToken);
+    if (!previous || previous.key === messageReactionKey(reaction)) return;
+    await settle({ operation: 'replace', reaction, replacesEqualityToken }, { operation: 'replace' });
+  }, [busy, settle]);
+  return { pills, toggle, replace, busy };
 }
 
 export type ReactionAssetUriResolver = (reaction: PackAssetExpressionRefV1) => string | null;

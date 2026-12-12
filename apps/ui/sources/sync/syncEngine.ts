@@ -108,6 +108,7 @@ import { MetadataSchema, type AgentState, type Metadata } from '@happier-dev/ses
 import { InvalidateSync, SupersededOperationError } from '@/utils/sessions/sync';
 import { createScopedBatchResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import { captureSessionReactionAccountLifetime } from '@/sync/api/session/sessionMessageReactions';
 import { PauseController } from '@/utils/timing/pauseController';
 import { userRequestLeaseOwner } from '@/sync/runtime/connectivity/userRequestLease';
 import { consumeActionOperationSnapshotPush } from '@/sync/domains/actionOperations/consumeActionOperationSnapshotPush';
@@ -2284,6 +2285,7 @@ class Sync {
       }
 
       private getSessionMessagesPageOptions(sessionId: string, authority?: ServerAccountRequestAuthority, scopedRead?: Readonly<{
+          authority: ServerAccountRequestAuthority;
           serverId: string;
           encryption: Encryption | null;
           isCurrent: () => boolean;
@@ -2302,6 +2304,13 @@ class Sync {
               ) : null;
           };
           const transcriptAuthorityKey = readTranscriptAuthorityKey();
+          const reactionAuthority = scopedRead?.authority ?? authority;
+          const activeAccountScope = getActiveServerAccountScope();
+          const reactionLifetime = embedScope ? null : reactionAuthority
+              ? captureSessionReactionAccountLifetime(reactionAuthority.scope, reactionAuthority.context.credentials)
+              : activeAccountScope && areServerProfileIdentifiersEquivalent(activeAccountScope.serverId, sessionHome)
+                  ? captureSessionReactionAccountLifetime(activeAccountScope, this.credentials)
+                  : null;
           const isCurrent = (): boolean => !signal?.aborted && generation === this.serverScopeGeneration
               && (!sessionHome || areServerProfileIdentifiersEquivalent(readSessionHome(), sessionHome))
               && (scopedRead ? scopedRead.isCurrent() : encryption === this.encryption
@@ -2310,6 +2319,7 @@ class Sync {
               && (!authority || this.isServerAccountSessionReadCurrent(authority, sessionId));
           return {
               isCurrent,
+              reactionLifetime,
               signal,
               isHistoricalSessionDemandCurrent: () =>
                   isCurrent() && resolveSessionLiveConsumption(sessionId, sessionHome).isFullContentConsumer,
@@ -4279,6 +4289,7 @@ class Sync {
                 const cipherLifetime = captureEncryptionGenerationCurrentness(authority.context.encryption, authority.scope);
                 const pageOptions = options.scopeCurrentness
                     ? this.getSessionMessagesPageOptions(normalized, undefined, {
+                        authority,
                         serverId: authority.scope.serverId, encryption: authority.context.encryption,
                         isCurrent: () => options.scopeCurrentness?.() === true && cipherLifetime.isCurrent(),
                     })
@@ -8818,7 +8829,7 @@ class Sync {
             const encryption = authority.context.encryption;
             const cipherLifetime = captureEncryptionGenerationCurrentness(encryption, authority.scope);
             const isCurrent = () => credentialsCurrent && cipherLifetime.isCurrent();
-            const pageOptions = this.getSessionMessagesPageOptions(sessionId, undefined, { serverId, encryption, isCurrent }, signal);
+            const pageOptions = this.getSessionMessagesPageOptions(sessionId, undefined, { authority, serverId, encryption, isCurrent }, signal);
             const capturedAuthority = authority;
             return await operation({ serverId, isSessionKnown: id => id === sessionId && pageOptions.isCurrent(), encryption, pageOptions, signal,
                 request: path => {

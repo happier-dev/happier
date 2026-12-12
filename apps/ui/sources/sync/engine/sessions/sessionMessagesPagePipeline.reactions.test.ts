@@ -8,6 +8,7 @@ import {
     setSessionMessageReactions,
 } from '@/sync/api/session/sessionMessageReactions';
 import { runSessionMessagesPagePipeline } from '@/sync/engine/sessions/sessionMessagesPagePipeline';
+import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { prepareUserTextMessageBody, readableMessageText } from '@/components/sessions/transcript/userMessageDisplayText';
 import { resolvePendingMessageContentPresentation } from '@/components/sessions/pending/pendingMessageVisualState';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
@@ -18,36 +19,26 @@ afterEach(() => {
 
 describe('Plan E Session reaction page clearing and wake event presentation', () => {
     it('clears the final stored reaction when a fetched Session messages page returns no reactions for that message', async () => {
+        const scope = { serverId: 'message-page-home', accountId: 'alice' };
+        const reactionLifetime = captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope });
         const reaction = { kind: 'unicode' as const, emoji: '👍' };
         const token = deriveMessageReactionEqualityTokenV1(
             { targetKind: 'session_message', targetId: 'msg-1', actorId: 'bob' },
             reaction,
             null,
         );
-        setSessionMessageReactions('sess-1', 'msg-1', [{
-            targetKind: 'session_message',
-            targetId: 'msg-1',
+        setSessionMessageReactions(reactionLifetime, 'sess-1', 'msg-1', [{
             actorId: 'bob',
             equalityToken: token,
             reaction,
         }]);
-        expect(readSessionMessageReactions('sess-1', 'msg-1')).toHaveLength(1);
-
-        const plainEncryption = {
-            decryptMessages: async (messages: readonly { id: string; seq: number; createdAt: number; content: { t: string; v?: unknown } }[]) =>
-                messages.map((message) => ({
-                    id: message.id,
-                    seq: message.seq,
-                    createdAt: message.createdAt,
-                    localId: null,
-                    content: message.content.v ?? null,
-                })),
-        };
+        expect(readSessionMessageReactions(scope, 'sess-1', 'msg-1')).toHaveLength(1);
 
         await runSessionMessagesPagePipeline({
             sessionId: 'sess-1',
-            purpose: 'refresh',
-            page: { direction: 'latest', limit: 10 },
+            purpose: 'initial',
+            page: { direction: 'initial', scope: 'main', requestPath: '/v1/sessions/sess-1/messages' },
+            reactionLifetime,
             prefetchedPage: {
                 messages: [{
                     id: 'msg-1',
@@ -58,15 +49,16 @@ describe('Plan E Session reaction page clearing and wake event presentation', ()
                 }],
                 hasMore: false,
             },
-            lifecyclePolicy: { mode: 'apply' },
-            getSessionEncryption: () => plainEncryption as never,
+            lifecyclePolicy: 'emit',
+            sessionEncryptionMode: 'plain',
+            getSessionEncryption: () => null,
             request: async () => new Response('{}'),
             sessionReceivedMessages: new Map(),
             applyMessages: () => {},
             log: { log: () => {} },
         });
 
-        expect(readSessionMessageReactions('sess-1', 'msg-1')).toEqual([]);
+        expect(readSessionMessageReactions(scope, 'sess-1', 'msg-1')).toEqual([]);
     });
 
     it('presents reaction wake metadata as a compact event row rather than a user bubble', () => {

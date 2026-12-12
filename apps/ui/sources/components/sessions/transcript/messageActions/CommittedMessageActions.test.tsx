@@ -743,6 +743,13 @@ describe('Committed row and native menu availability', () => {
 
 describe('Committed message reactions', () => {
     const reaction = { kind: 'unicode', emoji: '👍' } as const;
+    async function reactionLifetime() {
+        const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } =
+            await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const account = await resolveServerCredentialAccountScope(serverId);
+        if (account.kind !== 'bound') throw new Error('Expected the Home credential fixture to bind');
+        return captureServerCredentialAccountScopeLifetime(account);
+    }
     afterEach(async () => {
         const { clearSessionMessageReactions } = await import('@/sync/api/session/sessionMessageReactions');
         clearSessionMessageReactions();
@@ -757,7 +764,7 @@ describe('Committed message reactions', () => {
         home.answer(serverId, reactionsPath, { body: { facts: [], wakeStatus: 'removed' } });
         const equalityToken = deriveMessageReactionEqualityTokenV1({ targetKind: 'session_message', targetId: 'srv-m1', actorId: 'account-a' }, reaction, null);
         // The transcript page publishes server-loaded reactions under the server row id.
-        setSessionMessageReactions('s1', 'srv-m1', [{ targetKind: 'session_message', targetId: 'srv-m1', actorId: 'account-a', equalityToken, reaction }]);
+        setSessionMessageReactions(await reactionLifetime(), 's1', 'srv-m1', [{ actorId: 'account-a', equalityToken, reaction }]);
         const features = createRootLayoutFeaturesResponse({ features: { sessions: { reactions: { enabled: true } } } });
         home.answer(serverId, '/v1/features', { body: features });
         home.answer(serverId, '/v1/features/authenticated', { body: features });
@@ -766,14 +773,17 @@ describe('Committed message reactions', () => {
         const screen = await renderScreen(element('user-text', {}, false, 'local-row-1', false, 'Useful prompt', false, false, undefined, undefined, 'srv-m1', true, 'srv-m1', true));
         const pill = screen.findHostByTestId('session-message-reactions:srv-m1:pill:unicode:👍');
         expect(pill, 'the server-loaded reaction shows on its row').not.toBeNull();
-        await act(async () => { await pill!.props.onPress(); });
+        await act(async () => {
+            pill!.props.onPress();
+            await vi.waitFor(() => expect(home.requestsFor(reactionsPath)).toHaveLength(1));
+        });
         expect(home.requests.filter((request) => request.path.includes('/reactions')).map((request) => [request.method, request.path]))
             .toEqual([['PUT', reactionsPath]]);
     });
 
     it('offers no reaction strip for a row the server has not committed', async () => {
         const { setSessionMessageReactions } = await import('@/sync/api/session/sessionMessageReactions');
-        setSessionMessageReactions('s1', 'local-row-1', [{ targetKind: 'session_message', targetId: 'local-row-1', actorId: 'account-a', equalityToken: 'x', reaction }]);
+        setSessionMessageReactions(await reactionLifetime(), 's1', 'local-row-1', [{ actorId: 'account-a', equalityToken: 'x', reaction }]);
         const screen = await renderScreen(element('user-text', {}, false, 'local-row-1'));
         expect(screen.findHostByTestId('session-message-reactions:local-row-1')).toBeNull();
         expect(home.requests.filter((request) => request.path.includes('/reactions'))).toEqual([]);

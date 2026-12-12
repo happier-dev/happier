@@ -5,6 +5,7 @@ import type { DecryptOptions } from '@/sync/encryption/encryptor';
 import { createSessionEncryptionUnavailableError } from '@/sync/encryption/sessionEncryptionUnavailableError';
 import { applyTranscriptAccountActorMetadata, qualifyTranscriptAccountActor } from "@happier-dev/session-core/messages";
 import { publishSessionMessagePageReactions, type SessionReactionEncryption } from '@/sync/api/session/sessionMessageReactions';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { isLegacyMemoryArtifactTranscriptRow } from './legacyMemoryArtifactTranscriptRows';
 import {
     readStoredSessionMessage,
@@ -54,6 +55,7 @@ export type MessageDecryptBatchOptions = {
 };
 
 export type SessionMessagesPageOptions = MessageDecryptBatchOptions & {
+    reactionLifetime?: ServerAccountScopeLifetime | null;
     isHistoricalSessionDemandCurrent?: () => boolean;
     signal?: AbortSignal;
     applyMessageMetadata?: (sessionId: string, updates: readonly TranscriptMessageMetadataUpdate[]) => void;
@@ -695,11 +697,11 @@ export async function runSessionMessagesPagePipeline(params: {
         throw new SessionMessagePageDecryptionError(params.sessionId);
     }
     params.onMessagesPage?.(data);
-    if (data.messages.length > 0) {
+    if (params.reactionLifetime && data.messages.length > 0 && isCurrent()) {
         const reactionEncryption = encryption && typeof (encryption as Partial<SessionReactionEncryption>).openMessageReaction === 'function'
             ? (encryption as unknown as SessionReactionEncryption)
             : null;
-        void publishSessionMessagePageReactions(params.sessionId, data.messages, reactionEncryption);
+        void publishSessionMessagePageReactions(params.reactionLifetime, params.sessionId, data.messages, reactionEncryption);
     }
 
     const appliedMessageIds: string[] = new Array(normalizedMessages.length);

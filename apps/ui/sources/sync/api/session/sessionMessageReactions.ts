@@ -13,6 +13,8 @@ import {
     formatMessageReactionV1,
 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import {
     openMessageReactions,
     openReactionWithContentContext,
@@ -21,18 +23,28 @@ import {
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { storage } from '@/sync/domains/state/storage';
 import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { serverAccountScopedResourceKey, serverAccountScopeKeySuffix, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 
 const EMPTY_REACTIONS: readonly OpenedMessageReactionV1[] = Object.freeze([]);
 
 type Listener = () => void;
-const reactionsByKey = new Map<string, readonly OpenedMessageReactionV1[]>();
 const listenersByKey = new Map<string, Set<Listener>>();
+const reactionsByScope = new Map<string, Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    values: Map<string, readonly OpenedMessageReactionV1[]>;
+    dispose: () => void;
+}>>();
 
-function reactionStoreKey(sessionId: string, messageId: string): string {
-    return `${sessionId}\u0000${messageId}`;
+export function captureSessionReactionAccountLifetime(
+    scope: ServerAccountScope | null,
+    credentials: AuthCredentials | null | undefined,
+): ServerAccountScopeLifetime | null {
+    return scope && credentials ? captureServerCredentialAccountScopeLifetime({
+        kind: 'bound', scope, credentialKey: resolveAuthCredentialsScopeKey(credentials),
+    }) : null;
 }
 
 function notifyKey(key: string): void {
@@ -41,36 +53,61 @@ function notifyKey(key: string): void {
     for (const listener of listeners) listener();
 }
 
-export function readSessionMessageReactions(sessionId: string, messageId: string): readonly OpenedMessageReactionV1[] {
-    return reactionsByKey.get(reactionStoreKey(sessionId, messageId)) ?? EMPTY_REACTIONS;
+export function readSessionMessageReactions(scope: ServerAccountScope | null, sessionId: string, messageId: string): readonly OpenedMessageReactionV1[] {
+    if (!scope) return EMPTY_REACTIONS;
+    return reactionsByScope.get(serverAccountScopeKeySuffix(scope))?.values.get(
+        serverAccountScopedResourceKey(scope, sessionId, messageId),
+    ) ?? EMPTY_REACTIONS;
+}
+
+function readOwnedSessionMessageReactions(
+    lifetime: ServerAccountScopeLifetime | null,
+    sessionId: string,
+    messageId: string,
+): readonly OpenedMessageReactionV1[] {
+    if (!lifetime) return EMPTY_REACTIONS;
+    const entry = reactionsByScope.get(serverAccountScopeKeySuffix(lifetime.scope));
+    if (entry?.lifetime !== lifetime) return EMPTY_REACTIONS;
+    return entry.values.get(serverAccountScopedResourceKey(lifetime.scope, sessionId, messageId)) ?? EMPTY_REACTIONS;
 }
 
 export function setSessionMessageReactions(
+    lifetime: ServerAccountScopeLifetime | null,
     sessionId: string,
     messageId: string,
     reactions: readonly OpenedMessageReactionV1[],
 ): void {
-    const key = reactionStoreKey(sessionId, messageId);
+    if (!lifetime?.isCurrent()) return;
+    const scopeKey = serverAccountScopeKeySuffix(lifetime.scope);
+    const key = serverAccountScopedResourceKey(lifetime.scope, sessionId, messageId);
+    const values = reactionsByScope.get(scopeKey)?.values;
     if (reactions.length === 0) {
-        if (!reactionsByKey.has(key)) return;
-        reactionsByKey.delete(key);
+        if (!values?.delete(key)) return;
     } else {
-        reactionsByKey.set(key, reactions);
+        if (!values) {
+            const ownedValues = new Map([[key, reactions]]);
+            const retirement = lifetime.onRetire(() => {
+                reactionsByScope.delete(scopeKey);
+                for (const ownedKey of ownedValues.keys()) notifyKey(ownedKey);
+            });
+            reactionsByScope.set(scopeKey, { lifetime, values: ownedValues, dispose: retirement.dispose });
+        } else values.set(key, reactions);
     }
     notifyKey(key);
 }
 
 export function clearSessionMessageReactions(): void {
-    const keys = [...reactionsByKey.keys()];
-    reactionsByKey.clear();
-    for (const key of keys) notifyKey(key);
+    for (const entry of reactionsByScope.values()) entry.dispose();
+    reactionsByScope.clear();
+    for (const key of listenersByKey.keys()) notifyKey(key);
 }
 
 /** Narrow per-message subscription so reacting on one message never re-renders sibling transcript rows. */
-export function useSessionMessageReactions(sessionId: string, messageId: string): readonly OpenedMessageReactionV1[] {
-    const key = reactionStoreKey(sessionId, messageId);
+export function useSessionMessageReactions(scope: ServerAccountScope | null, sessionId: string, messageId: string): readonly OpenedMessageReactionV1[] {
+    const key = scope ? serverAccountScopedResourceKey(scope, sessionId, messageId) : null;
     return React.useSyncExternalStore(
         React.useCallback((listener: Listener) => {
+            if (key === null) return () => {};
             let set = listenersByKey.get(key);
             if (!set) {
                 set = new Set();
@@ -82,7 +119,7 @@ export function useSessionMessageReactions(sessionId: string, messageId: string)
                 if (set && set.size === 0) listenersByKey.delete(key);
             };
         }, [key]),
-        () => reactionsByKey.get(key) ?? EMPTY_REACTIONS,
+        () => readSessionMessageReactions(scope, sessionId, messageId),
         () => EMPTY_REACTIONS,
     );
 }
@@ -119,6 +156,7 @@ async function openSessionFacts(
 
 /** Opens and publishes server-projected reaction facts from a fetched Session messages page. */
 export async function publishSessionMessagePageReactions(
+    lifetime: ServerAccountScopeLifetime,
     sessionId: string,
     messages: readonly Readonly<{ id: string; reactions?: readonly ReactionFactV1[] }>[],
     encryption: SessionReactionEncryption | null,
@@ -126,11 +164,11 @@ export async function publishSessionMessagePageReactions(
     await Promise.all(
         messages.map(async (message) => {
             if (!message.reactions || message.reactions.length === 0) {
-                setSessionMessageReactions(sessionId, message.id, EMPTY_REACTIONS);
+                setSessionMessageReactions(lifetime, sessionId, message.id, EMPTY_REACTIONS);
                 return;
             }
             const opened = await openSessionFacts(message.id, message.reactions, encryption);
-            setSessionMessageReactions(sessionId, message.id, opened);
+            setSessionMessageReactions(lifetime, sessionId, message.id, opened);
         }),
     );
 }
@@ -145,15 +183,15 @@ export async function mutateSessionMessageReaction(input: Readonly<{
     sessionId: string;
     messageId: string;
     actorId: string;
+    accountLifetime: ServerAccountScopeLifetime | null;
     encryptionMode: 'plain' | 'e2ee';
     encryption: SessionReactionEncryption | null;
     request: SessionReactionRequest;
     change: MessageReactionChangeV1;
     quote?: string;
-    changedFrom?: string;
     signal?: AbortSignal;
 }>): Promise<SessionMessageReactionMutationOutcome> {
-    const { sessionId, messageId, actorId, encryptionMode, encryption, request, change, quote, signal } = input;
+    const { sessionId, messageId, actorId, accountLifetime, encryptionMode, encryption, request, change, quote, signal } = input;
     if (encryptionMode === 'e2ee' && !encryption) {
         return { kind: 'failed', errorCode: 'session_content_unavailable' };
     }
@@ -166,9 +204,10 @@ export async function mutateSessionMessageReaction(input: Readonly<{
             if (!sealed) return { kind: 'failed', errorCode: 'session_content_unavailable' };
             const emoji = formatMessageReactionV1(change.reaction);
             const replacedReaction = change.operation === 'replace'
-                ? readSessionMessageReactions(sessionId, messageId).find((item) => item.equalityToken === change.replacesEqualityToken)?.reaction
+                ? readOwnedSessionMessageReactions(accountLifetime, sessionId, messageId)
+                    .find((item) => item.equalityToken === change.replacesEqualityToken)?.reaction
                 : undefined;
-            const changedFrom = input.changedFrom ?? (replacedReaction ? formatMessageReactionV1(replacedReaction) : undefined);
+            const changedFrom = replacedReaction ? formatMessageReactionV1(replacedReaction) : undefined;
             const wakeMessage = buildSessionReactionWakeMessageV1({
                 emoji,
                 target: { messageId, equalityToken: sealed.equalityToken },
@@ -210,7 +249,7 @@ export async function mutateSessionMessageReaction(input: Readonly<{
         const parsed = MessageReactionMutationResponseV1Schema.safeParse(raw);
         if (!parsed.success) return { kind: 'failed', errorCode: 'outcome_unknown' };
         const opened = await openSessionFacts(messageId, parsed.data.facts, encryptionMode === 'e2ee' ? encryption : null);
-        setSessionMessageReactions(sessionId, messageId, opened);
+        setSessionMessageReactions(accountLifetime, sessionId, messageId, opened);
         return {
             kind: 'succeeded',
             value: opened,
@@ -253,6 +292,7 @@ export async function reactToSessionMessageOnHome(input: Readonly<{
             activeRequest: async () => { throw new Error('Session reactions require captured Account authority'); },
             ...(signal ? { signal } : {}),
         }, async (authority) => {
+            const accountLifetime = captureSessionReactionAccountLifetime(authority.scope, authority.context.credentials);
             const loaded = selectHomeQualifiedSession(storage.getState(), sessionId, authority.scope.serverId,
                 getAppliedActiveServerSnapshot().serverId);
             let encryptionMode = input.encryptionMode ?? (loaded?.encryptionMode === 'plain' || loaded?.encryptionMode === 'e2ee'
@@ -273,6 +313,7 @@ export async function reactToSessionMessageOnHome(input: Readonly<{
                 sessionId,
                 messageId,
                 actorId: authority.scope.accountId,
+                accountLifetime,
                 encryptionMode,
                 encryption,
                 request: authority.request,

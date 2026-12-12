@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 import type { MessageReactionV1, ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { buildSessionReactionWakeMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
+import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 
 import {
     clearSessionMessageReactions,
@@ -11,6 +12,8 @@ import {
 } from './sessionMessageReactions';
 
 describe('sessionMessageReactions (E-R-02)', () => {
+    const scope = { serverId: 'session-reaction-test-home', accountId: 'acct-1' };
+    const accountLifetime = captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope });
     afterEach(() => {
         clearSessionMessageReactions();
     });
@@ -37,6 +40,7 @@ describe('sessionMessageReactions (E-R-02)', () => {
             sessionId: 'sess-1',
             messageId: 'msg-1',
             actorId: 'acct-1',
+            accountLifetime,
             encryptionMode: 'plain',
             encryption: null,
             request,
@@ -63,7 +67,7 @@ describe('sessionMessageReactions (E-R-02)', () => {
                     target: { messageId: 'msg-1', equalityToken: expectedToken } }),
             },
         });
-        expect(readSessionMessageReactions('sess-1', 'msg-1')).toEqual([
+        expect(readSessionMessageReactions(scope, 'sess-1', 'msg-1')).toEqual([
             { actorId: 'acct-1', equalityToken: expectedToken, reaction },
         ]);
     });
@@ -91,7 +95,7 @@ describe('sessionMessageReactions (E-R-02)', () => {
             encryptRaw,
         };
         // Seed prior reaction so replace derives changedFrom from the store.
-        await publishSessionMessagePageReactions('sess-e2ee', [{
+        await publishSessionMessagePageReactions(accountLifetime, 'sess-e2ee', [{
             id: 'msg-e2ee',
             reactions: [{
                 targetKind: 'session_message',
@@ -122,6 +126,7 @@ describe('sessionMessageReactions (E-R-02)', () => {
             sessionId: 'sess-e2ee',
             messageId: 'msg-e2ee',
             actorId: 'acct-1',
+            accountLifetime,
             encryptionMode: 'e2ee',
             encryption,
             request,
@@ -153,6 +158,7 @@ describe('sessionMessageReactions (E-R-02)', () => {
             sessionId: 'sess-e2ee',
             messageId: 'msg-2',
             actorId: 'acct-1',
+            accountLifetime,
             encryptionMode: 'e2ee',
             encryption: null,
             request: vi.fn(),
@@ -164,6 +170,7 @@ describe('sessionMessageReactions (E-R-02)', () => {
             sessionId: 'sess-1',
             messageId: 'msg-1',
             actorId: 'acct-1',
+            accountLifetime,
             encryptionMode: 'plain',
             encryption: null,
             request: async () => new Response(JSON.stringify({ error: 'session_reaction_forbidden' }), { status: 403 }),
@@ -179,7 +186,7 @@ describe('sessionMessageReactions (E-R-02)', () => {
             reaction,
             null,
         );
-        await publishSessionMessagePageReactions('sess-9', [
+        await publishSessionMessagePageReactions(accountLifetime, 'sess-9', [
             {
                 id: 'msg-9',
                 reactions: [{
@@ -191,18 +198,18 @@ describe('sessionMessageReactions (E-R-02)', () => {
                 }],
             },
         ], null);
-        expect(readSessionMessageReactions('sess-9', 'msg-9')).toEqual([
+        expect(readSessionMessageReactions(scope, 'sess-9', 'msg-9')).toEqual([
             { actorId: 'acct-2', equalityToken: token, reaction },
         ]);
 
         // Refresh with empty reactions array clears the stale chip.
-        await publishSessionMessagePageReactions('sess-9', [
+        await publishSessionMessagePageReactions(accountLifetime, 'sess-9', [
             { id: 'msg-9', reactions: [] },
         ], null);
-        expect(readSessionMessageReactions('sess-9', 'msg-9')).toEqual([]);
+        expect(readSessionMessageReactions(scope, 'sess-9', 'msg-9')).toEqual([]);
 
         // Re-populate then refresh with absent reactions field also clears the stale chip.
-        await publishSessionMessagePageReactions('sess-9', [
+        await publishSessionMessagePageReactions(accountLifetime, 'sess-9', [
             {
                 id: 'msg-9',
                 reactions: [{
@@ -214,10 +221,10 @@ describe('sessionMessageReactions (E-R-02)', () => {
                 }],
             },
         ], null);
-        expect(readSessionMessageReactions('sess-9', 'msg-9')).toHaveLength(1);
-        await publishSessionMessagePageReactions('sess-9', [
+        expect(readSessionMessageReactions(scope, 'sess-9', 'msg-9')).toHaveLength(1);
+        await publishSessionMessagePageReactions(accountLifetime, 'sess-9', [
             { id: 'msg-9' },
         ], null);
-        expect(readSessionMessageReactions('sess-9', 'msg-9')).toEqual([]);
+        expect(readSessionMessageReactions(scope, 'sess-9', 'msg-9')).toEqual([]);
     });
 });

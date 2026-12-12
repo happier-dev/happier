@@ -1217,6 +1217,7 @@ export async function fetchAndApplyMessages(params: {
     const result = await runSessionMessagesPagePipeline({
         sessionId: params.sessionId,
         purpose: 'initial',
+        reactionLifetime: params.reactionLifetime,
         prefetchedPage: scope === 'main' ? params.prefetchedMainPage : undefined,
         shouldContinue: params.shouldContinue,
         serverId: params.serverId,
@@ -1287,6 +1288,7 @@ export async function fetchAndApplyOlderMessages(params: {
     const result = await runSessionMessagesPagePipeline({
         sessionId,
         purpose: 'older',
+        reactionLifetime: params.reactionLifetime,
         serverId: params.serverId,
         isHistoricalSessionDemandCurrent: params.isHistoricalSessionDemandCurrent,
         signal: params.signal,
@@ -1353,6 +1355,7 @@ export async function fetchAndApplyNewerMessages(params: {
     const result = await runSessionMessagesPagePipeline({
         sessionId,
         purpose: 'newer',
+        reactionLifetime: params.reactionLifetime,
         serverId: params.serverId,
         isHistoricalSessionDemandCurrent: params.isHistoricalSessionDemandCurrent,
         signal: params.signal,

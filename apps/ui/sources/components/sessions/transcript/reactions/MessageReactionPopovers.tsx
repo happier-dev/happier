@@ -172,6 +172,7 @@ export function MessageReactorListPopover(
     viewerAccountId: string;
     resolveActor: (accountId: string) => MessageReactorPresentation;
     onToggle?: (reaction: MessageReactionV1) => void;
+    onReplace?: (token: string) => void;
     onClose: () => void;
   }>,
 ) {
@@ -294,27 +295,35 @@ export function MessageReactorListPopover(
                     ) : null}
                   </View>
                   <View style={styles.actorGlyphs}>
-                    {reacted.map((pill) =>
-                      you && props.onToggle ? (
-                        <HappierPressable
-                          key={pill.key}
-                          testID={`${props.testID}:remove:${pill.key}`}
-                          accessibilityRole="button"
-                          accessibilityLabel={t(
-                            'committedMessageActions.removeOwnReaction',
-                          )}
-                          onPress={() => props.onToggle?.(pill.reaction)}
-                          style={styles.ownGlyph}
-                        >
-                          <MessageReactionGlyph reaction={pill.reaction} />
-                        </HappierPressable>
-                      ) : (
-                        <MessageReactionGlyph
-                          key={pill.key}
-                          reaction={pill.reaction}
-                        />
-                      ),
-                    )}
+                    {reacted.map((pill) => (
+                      <React.Fragment key={pill.key}>
+                        {you && props.onToggle ? (
+                          <HappierPressable
+                            testID={`${props.testID}:remove:${pill.key}`}
+                            accessibilityRole="button"
+                            accessibilityLabel={t('committedMessageActions.removeOwnReaction')}
+                            onPress={() => props.onToggle?.(pill.reaction)}
+                            style={styles.ownGlyph}
+                          >
+                            <MessageReactionGlyph reaction={pill.reaction} />
+                          </HappierPressable>
+                        ) : <MessageReactionGlyph reaction={pill.reaction} />}
+                        {you && pill.viewerToken && props.onReplace ? (
+                          <HappierPressable
+                            testID={`${props.testID}:replace:${pill.key}`}
+                            accessibilityRole="button"
+                            accessibilityLabel={t('committedMessageActions.changeOwnReaction', {
+                              reaction: pill.reaction.kind === 'unicode' ? pill.reaction.emoji : pill.reaction.label,
+                            })}
+                            hasPopup="dialog"
+                            onPress={() => props.onReplace?.(pill.viewerToken!)}
+                            style={styles.ownGlyph}
+                          >
+                            <Icon name="pencil-simple" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
+                          </HappierPressable>
+                        ) : null}
+                      </React.Fragment>
+                    ))}
                   </View>
                 </View>
               );

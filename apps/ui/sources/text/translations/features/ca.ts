@@ -5063,6 +5063,7 @@ const committedMessageActionTranslations = { "ca": {
             "moreReactions": "Més reaccions",
             "reactionsAll": "Totes",
             "removeOwnReaction": "Prem la teva reacció per treure-la",
+            "changeOwnReaction": ({ reaction }: { reaction: string }) => `Canvia la reacció ${reaction}`,
             "reactionFailed": "No s’ha pogut desar la reacció. Torna-ho a provar.",
             "reactionWakeDeliveryUnknown": "S’ha eliminat la reacció, però pot ser que l’agent ja l’hagi rebuda.",
             "reacted": ({ emoji, actor, changedFrom }: { emoji: string; actor?: string; changedFrom?: string }) => `${actor ? `${actor} ha reaccionat amb` : 'Has reaccionat amb'} ${emoji}${changedFrom ? ` · abans ${changedFrom}` : ''}`,

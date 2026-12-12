@@ -8,7 +8,7 @@ import { resolveMessageActionNeighbourGapPx } from './messageActionNeighbourGap'
 import { ContextMenu, type ContextMenuItem } from '@/components/ui/forms/dropdown/ContextMenu';
 import { MessageActionIconButton } from './MessageActionIconButton';
 import { SelectMessageButton } from '../messageSelection/SelectMessageButton';
-import { useSessionReactionHome, useSessionTranscriptSource } from '../source/SessionTranscriptSourceContext';
+import { useSessionReactionContext, useSessionTranscriptSource } from '../source/SessionTranscriptSourceContext';
 import { MessageActionRow } from './MessageActionRow';
 import { MessagePinButton } from './MessagePinButton';
 import { PluginMessageActionsView } from './PluginMessageActions';
@@ -21,6 +21,7 @@ import type { SessionMessageRefV1 } from '@happier-dev/protocol/sessions/message
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { promptCollectionItemHref } from '@/components/settings/prompts/collection/promptCollectionModel';
 import { useWorkflowMakeRepeatable } from '@/components/workflows/authoring/useWorkflowMakeRepeatable';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -73,9 +74,9 @@ function MakeRepeatableSubscription(props: Readonly<{
 export function CommittedMessageActions(props: Props) {
     const { theme } = useUnistyles();
     const source = useSessionTranscriptSource();
-    const reactionHome = useSessionReactionHome();
+    const { enabled: reactionsEnabled, viewer: reactionViewer } = useSessionReactionContext();
     const routeRef = parseStableSessionMessageRouteId(buildMessageRouteId(props.message));
-    const reactableMessageId = reactionHome && routeRef?.kind === 'server' ? routeRef.value : null;
+    const reactableMessageId = reactionsEnabled && reactionViewer && routeRef?.kind === 'server' ? routeRef.value : null;
     const anchorRef = React.useRef<View>(null);
     // Save as prompt and Save as decision open from the ⋯ (or the native hold), anchored to it.
     const overflowAnchorRef = React.useRef<View>(null);
@@ -93,7 +94,7 @@ export function CommittedMessageActions(props: Props) {
         openReaction: reactableMessageId === null ? undefined : () => setQuickReactOpen(open => !open),
     }, { rowVisible: props.showActions, menuVisible: menuOpen });
     React.useEffect(() => { setSaveOpen(false); setMenuOpen(false); setSavedArtifactId(null); setDecisionSeedSource(null); setDecisionSaved(false); }, [props.message.id]);
-    React.useEffect(() => { setQuickReactOpen(false); setReactPickerOpen(false); }, [reactionHome, reactableMessageId]);
+    React.useEffect(() => { setQuickReactOpen(false); setReactPickerOpen(false); }, [reactionViewer, reactableMessageId]);
     const availableActions = actions.filter((action) => action.available);
     const saveAvailable = availableActions.some((action) => action.id === 'savePrompt');
     React.useEffect(() => { if (!saveAvailable) setSaveOpen(false); }, [saveAvailable]);
@@ -227,8 +228,9 @@ export function CommittedMessageActions(props: Props) {
     const markers = <DiscussionSourceMarkers source={committedMessage} navigate={source.navigate} />;
     // Reactions are server facts keyed by the server row id; the row id is reducer-local.
     const reactionsStrip = source.kind === 'app' && routeRef?.kind === 'server' ? <SessionMessageReactionsStrip
+        key={reactionViewer ? serverAccountScopeKeySuffix(reactionViewer) : 'unbound'}
         sessionId={props.sessionId}
-        serverId={reactionHome ?? props.serverId ?? source.serverId}
+        viewerScope={reactionViewer}
         messageId={routeRef.value}
         quote={props.copyText}
         readOnly={reactableMessageId === null}

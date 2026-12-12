@@ -5070,6 +5070,7 @@ const committedMessageActionTranslations = { "it": {
             "moreReactions": "Altre reazioni",
             "reactionsAll": "Tutte",
             "removeOwnReaction": "Premi la tua reazione per rimuoverla",
+            "changeOwnReaction": ({ reaction }: { reaction: string }) => `Cambia la reazione ${reaction}`,
             "reactionFailed": "Impossibile salvare la reazione. Riprova.",
             "reactionWakeDeliveryUnknown": "La tua reazione è stata rimossa, ma l’agente potrebbe averla già ricevuta.",
             "reacted": ({ emoji, actor, changedFrom }: { emoji: string; actor?: string; changedFrom?: string }) => `${actor ? `${actor} ha reagito con` : 'Hai reagito con'} ${emoji}${changedFrom ? ` · prima ${changedFrom}` : ''}`,

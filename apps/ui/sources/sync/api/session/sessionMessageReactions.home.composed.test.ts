@@ -201,7 +201,7 @@ describe('reactToSessionMessageOnHome', () => {
         encryptedPayload: body.encryptedPayload,
       }),
     ).toEqual(reaction);
-    expect(readSessionMessageReactions(sessionId, 'msg-1')).toHaveLength(1);
+    expect(readSessionMessageReactions({ serverId, accountId: 'alice' }, sessionId, 'msg-1')).toHaveLength(1);
   });
 
   it('refuses an E2EE Session whose key is unavailable with a typed error and writes nothing', async () => {

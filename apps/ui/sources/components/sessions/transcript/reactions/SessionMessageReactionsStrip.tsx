@@ -5,14 +5,12 @@ import type { MessageReactionV1 } from '@happier-dev/protocol/expressions/reacti
 import { SESSION_QUICK_REACTIONS } from '@/components/expressions/quickReactions';
 import { useDiscussionParticipantProfiles } from '@/components/discussions/useDiscussionParticipantProfiles';
 import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
-import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     useServerCredentialAccountScopeBinding,
     type ServerCredentialAccountScopeBinding,
 } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { useSessionMessageReactions } from '@/sync/api/session/sessionMessageReactions';
-import { resolveTranscriptMessageServerId } from '../source/resolveTranscriptMessageServerId';
 
 import {
     MessageReactionPills,
@@ -36,7 +34,7 @@ import { executeSessionMessageReactionAction } from './executeSessionMessageReac
  */
 export function SessionMessageReactionsStrip(props: Readonly<{
     sessionId: string;
-    serverId?: string | null;
+    viewerScope: ServerAccountScope | null;
     messageId: string;
     quote?: string;
     readOnly?: boolean;
@@ -47,10 +45,9 @@ export function SessionMessageReactionsStrip(props: Readonly<{
     onCloseReactPicker?: () => void;
     reactionAnchorRef?: React.RefObject<View | null>;
 }>): React.ReactElement | null {
-    const reactions = useSessionMessageReactions(props.sessionId, props.messageId);
+    const reactions = useSessionMessageReactions(props.viewerScope, props.sessionId, props.messageId);
     const {
         sessionId,
-        serverId,
         messageId,
         quote,
         readOnly = false,
@@ -61,23 +58,22 @@ export function SessionMessageReactionsStrip(props: Readonly<{
         onCloseReactPicker,
         reactionAnchorRef,
     } = props;
+    const [replacementToken, setReplacementToken] = React.useState<string | null>(null);
     const showQuickPopover = quickReactOpen && reactionAnchorRef !== undefined && onCloseQuickReact !== undefined;
     const showPickerPopover = reactPickerOpen && reactionAnchorRef !== undefined && onCloseReactPicker !== undefined;
-    const homeServerId = resolveTranscriptMessageServerId(sessionId, serverId, getAppliedActiveServerSnapshot().serverId);
+    const homeServerId = props.viewerScope?.serverId ?? null;
     // Only a row showing reactions or a picker binds its Home's credential; empty rows stay inert.
     const { binding } = useServerCredentialAccountScopeBinding(
         reactions.length > 0 || showQuickPopover || showPickerPopover ? homeServerId : null);
     // The viewer is the Account this device holds on the Session's Home: its pills are the ones it can remove.
-    const viewerAccountId = (homeServerId
-        ? selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), homeServerId)?.accountId
-        : undefined) ?? binding?.scope.accountId ?? '';
+    const viewerAccountId = props.viewerScope?.accountId ?? '';
     // The actor, Session key and write all come from this Home's captured authority, never the focused Home.
     const mutate = React.useCallback(async (change: MessageReactionChange) => {
-        if (!homeServerId) return { kind: 'failed', errorCode: 'session_content_unavailable' };
+        if (!homeServerId || !viewerAccountId) return { kind: 'failed', errorCode: 'session_content_unavailable' };
         return executeSessionMessageReactionAction({ serverId: homeServerId, accountId: viewerAccountId,
             sessionId, messageId, change, quote });
     }, [homeServerId, messageId, quote, sessionId, viewerAccountId]);
-    const { pills, toggle, busy } = useMessageReactionToggle({
+    const { pills, toggle, replace, busy } = useMessageReactionToggle({
         messageId,
         reactions,
         viewerAccountId,
@@ -91,6 +87,16 @@ export function SessionMessageReactionsStrip(props: Readonly<{
     const reactorsAnchorRef = React.useRef<View | null>(null);
     const openReactors = React.useCallback((key: string) => setReactorsTab({ key }), []);
     const closeReactors = React.useCallback(() => setReactorsTab(null), []);
+    const openReplacementPicker = React.useCallback((token: string) => {
+        setReactorsTab(null);
+        setReplacementToken(token);
+    }, []);
+    const closeReplacementPicker = React.useCallback(() => setReplacementToken(null), []);
+    const pickReplacement = React.useCallback((reaction: MessageReactionV1) => {
+        if (!readOnly && replacementToken) void replace(replacementToken, reaction);
+    }, [readOnly, replace, replacementToken]);
+    const replacing = !readOnly && replacementToken !== null
+        && pills.some((pill) => pill.viewerToken === replacementToken);
     if (pills.length === 0 && !showQuickPopover && !showPickerPopover) return null;
     return (
         <>
@@ -115,6 +121,7 @@ export function SessionMessageReactionsStrip(props: Readonly<{
                     viewerAccountId={viewerAccountId}
                     binding={binding}
                     onToggle={readOnly ? undefined : pickReaction}
+                    onReplace={readOnly || busy ? undefined : openReplacementPicker}
                     onClose={closeReactors}
                 />
             ) : null}
@@ -129,13 +136,13 @@ export function SessionMessageReactionsStrip(props: Readonly<{
                     onMore={onOpenReactPicker}
                 />
             ) : null}
-            {showPickerPopover ? (
+            {replacing || showPickerPopover ? (
                 <MessageReactionPickerPopover
-                    testID={`session-message-react-picker:${messageId}`}
+                    testID={`session-message-${replacing ? 'replace' : 'react'}-picker:${messageId}`}
                     open
-                    anchorRef={reactionAnchorRef}
-                    onClose={onCloseReactPicker}
-                    onPick={pickReaction}
+                    anchorRef={replacing ? reactorsAnchorRef : reactionAnchorRef!}
+                    onClose={replacing ? closeReplacementPicker : onCloseReactPicker!}
+                    onPick={replacing ? pickReplacement : pickReaction}
                 />
             ) : null}
         </>
@@ -151,6 +158,7 @@ function SessionMessageReactorList(props: Readonly<{
     viewerAccountId: string;
     binding: ServerCredentialAccountScopeBinding;
     onToggle?: (reaction: MessageReactionV1) => void;
+    onReplace?: (token: string) => void;
     onClose: () => void;
 }>): React.ReactElement {
     const { binding, pills, viewerAccountId } = props;
@@ -178,6 +186,7 @@ function SessionMessageReactorList(props: Readonly<{
             viewerAccountId={viewerAccountId}
             resolveActor={resolveActor}
             onToggle={props.onToggle}
+            onReplace={props.onReplace}
             onClose={props.onClose}
         />
     );

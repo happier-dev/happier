@@ -6,11 +6,13 @@ import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expr
 import type { MessageReactionV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { buildSessionReactionWakeMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 
+import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import {
     clearSessionMessageReactions,
     readSessionMessageReactions,
@@ -64,23 +66,41 @@ vi.mock('./MessageReactionPopovers', () => ({
             ),
         )
         : null),
-    MessageReactionPickerPopover: (props: Readonly<{ testID: string; open: boolean }>) =>
-        (props.open ? React.createElement('View', { testID: props.testID }) : null),
+    MessageReactionPickerPopover: (props: Readonly<{
+        testID: string;
+        open: boolean;
+        onPick: (reaction: MessageReactionV1) => void;
+        onClose: () => void;
+    }>) => (props.open ? React.createElement('Pressable', {
+        testID: `${props.testID}:👎`,
+        onPress: () => {
+            props.onPick({ kind: 'unicode', emoji: '👎' });
+            props.onClose();
+        },
+    }) : null),
     // Anchored floating chrome is the boundary here; the reactor rows it would render come from the props asserted.
     MessageReactorListPopover: (props: Readonly<{
         testID: string;
         open: boolean;
         initialKey: string | null;
-        pills: readonly Readonly<{ key: string; actorIds: readonly string[] }>[];
+        pills: readonly Readonly<{ key: string; actorIds: readonly string[]; viewerToken: string | null }>[];
         resolveActor: (accountId: string) => Readonly<{ label: string }>;
+        onReplace?: (token: string) => void;
     }>) => (props.open
         ? React.createElement('View', { testID: props.testID },
-            props.pills.flatMap((pill) => pill.actorIds.map((actorId) => React.createElement('Text', {
-                key: `${pill.key}:${actorId}`,
-                testID: `${props.testID}:actor:${actorId}`,
-                label: props.resolveActor(actorId).label,
-                initialKey: props.initialKey,
-            }))))
+            props.pills.flatMap((pill) => [
+                ...pill.actorIds.map((actorId) => React.createElement('Text', {
+                    key: `${pill.key}:${actorId}`,
+                    testID: `${props.testID}:actor:${actorId}`,
+                    label: props.resolveActor(actorId).label,
+                    initialKey: props.initialKey,
+                })),
+                ...(pill.viewerToken && props.onReplace ? [React.createElement('Pressable', {
+                    key: `replace:${pill.key}`,
+                    testID: `${props.testID}:replace:${pill.key}`,
+                    onPress: () => props.onReplace?.(pill.viewerToken!),
+                })] : []),
+            ]))
         : null),
 }));
 
@@ -92,6 +112,12 @@ installHomeGovernanceBoundaries(httpBoundary);
 installDisconnectedServerSocketBoundary();
 
 const REACTIONS_PATH = '/v1/sessions/sess-1/messages/msg-1/reactions';
+
+async function viewerLifetime(serverId: string) {
+    const viewer = await resolveServerCredentialAccountScope(serverId);
+    if (viewer.kind !== 'bound') throw new Error('Expected the Home credential fixture to bind');
+    return captureServerCredentialAccountScopeLifetime(viewer);
+}
 
 describe('SessionMessageReactionsStrip (E-R-02)', () => {
     beforeAll(async () => {
@@ -114,6 +140,7 @@ describe('SessionMessageReactionsStrip (E-R-02)', () => {
         await homes.addHome({ name: 'Focused', serverUrl: 'https://strip-focused.test', accountId: 'bob', currentAccount: true });
         const serverId = await homes.addHome({ name: 'Source', serverUrl: 'https://strip-source.test', accountId: 'alice',
             currentAccount: true, active: false });
+        const { scope } = await viewerLifetime(serverId);
         const session = createSessionFixture({ id: 'sess-1', encryptionMode: 'plain' });
         homes.answer(serverId, '/v2/sessions/sess-1', { body: createPlainSessionByIdResponseFixture(session) });
         const anchorRef = React.createRef<View | null>();
@@ -132,7 +159,7 @@ describe('SessionMessageReactionsStrip (E-R-02)', () => {
         const closedScreen = await renderScreen(
             <SessionMessageReactionsStrip
                 sessionId="sess-1"
-                serverId={serverId}
+                viewerScope={scope}
                 messageId="msg-1"
                 quote="Ship it?"
                 quickReactOpen={false}
@@ -147,7 +174,7 @@ describe('SessionMessageReactionsStrip (E-R-02)', () => {
         const openScreen = await renderScreen(
             <SessionMessageReactionsStrip
                 sessionId="sess-1"
-                serverId={serverId}
+                viewerScope={scope}
                 messageId="msg-1"
                 quote="Ship it?"
                 quickReactOpen
@@ -161,7 +188,7 @@ describe('SessionMessageReactionsStrip (E-R-02)', () => {
 
         await act(async () => {
             quickThumb!.props.onPress();
-            await vi.waitFor(() => expect(readSessionMessageReactions('sess-1', 'msg-1'),
+            await vi.waitFor(() => expect(readSessionMessageReactions(scope, 'sess-1', 'msg-1'),
                 JSON.stringify(readPresentationNotices())).toHaveLength(1));
         });
 
@@ -186,18 +213,101 @@ describe('SessionMessageReactionsStrip (E-R-02)', () => {
         // 3. That Home's Account owns the pill, so pressing it removes the last reaction and the pill row.
         await act(async () => {
             pill!.props.onPress();
-            await vi.waitFor(() => expect(readSessionMessageReactions('sess-1', 'msg-1'),
+            await vi.waitFor(() => expect(readSessionMessageReactions(scope, 'sess-1', 'msg-1'),
                 JSON.stringify(readPresentationNotices())).toEqual([]));
         });
         expect(writes()).toHaveLength(2);
         expect(writes()[1]!.input).toEqual({ operation: 'remove', equalityToken: token });
-        expect(readSessionMessageReactions('sess-1', 'msg-1')).toEqual([]);
+        expect(readSessionMessageReactions(scope, 'sess-1', 'msg-1')).toEqual([]);
         expect(openScreen.findByTestId('session-message-reactions:msg-1')).toBeNull();
+    });
+
+    it('selects reaction pills from the transcript Home and viewer', async () => {
+        const { SessionMessageReactionsStrip } = await import('./SessionMessageReactionsStrip');
+        const { reactToSessionMessageOnHome } = await import('@/sync/api/session/sessionMessageReactions');
+        const sourceUrl = 'https://strip-select-source.test';
+        const source = await homes.addHome({ name: 'Source', serverUrl: sourceUrl, accountId: 'alice', currentAccount: true });
+        const other = await homes.addHome({ name: 'Other', serverUrl: 'https://strip-select-other.test', accountId: 'bob', currentAccount: true, active: false });
+        const reaction: MessageReactionV1 = { kind: 'unicode', emoji: '👍' };
+        const token = deriveMessageReactionEqualityTokenV1({ targetKind: 'session_message', targetId: 'msg-1', actorId: 'alice' }, reaction, null);
+        homes.answer(source, REACTIONS_PATH, { body: { facts: [{
+            targetKind: 'session_message', targetId: 'msg-1', actorId: 'alice', equalityToken: token,
+            encryptedPayload: { t: 'plain', v: reaction },
+        }] } });
+        expect(await reactToSessionMessageOnHome({ home: { serverId: source, accountId: 'alice' }, sessionId: 'sess-1',
+            messageId: 'msg-1', change: { operation: 'add', reaction }, encryptionMode: 'plain' })).toMatchObject({ kind: 'succeeded' });
+
+        const row = (serverId: string, accountId: string) => <SessionMessageReactionsStrip
+            sessionId="sess-1" messageId="msg-1" viewerScope={{ serverId, accountId }} />;
+        const screen = await renderScreen(row(source, 'alice'));
+        const pill = () => screen.findByTestId('session-message-reactions:msg-1:pill:unicode:👍');
+        expect(pill()).not.toBeNull();
+        await screen.update(row(other, 'bob'));
+        expect(pill()).toBeNull();
+        await screen.update(row(source, 'alice'));
+        expect(pill()).not.toBeNull();
+        await act(async () => { await TokenStorage.removeCredentialsForServerUrl(sourceUrl, { serverId: source }); });
+        expect(pill()).toBeNull();
+    });
+
+    it('sends an additive reaction and an explicit replacement with different wake context', async () => {
+        const { SessionMessageReactionsStrip } = await import('./SessionMessageReactionsStrip');
+        const serverId = await homes.addHome({ name: 'Focused', serverUrl: 'https://strip-replace.test', accountId: 'alice', currentAccount: true });
+        const lifetime = await viewerLifetime(serverId);
+        homes.answer(serverId, '/v2/sessions/sess-1', { body: createPlainSessionByIdResponseFixture(
+            createSessionFixture({ id: 'sess-1', encryptionMode: 'plain' }),
+        ) });
+        const settledFact = (emoji: string) => {
+            const target = { targetKind: 'session_message' as const, targetId: 'msg-1', actorId: 'alice' };
+            const reaction = { kind: 'unicode' as const, emoji };
+            return { actorId: target.actorId, equalityToken: deriveMessageReactionEqualityTokenV1(target, reaction, null), reaction };
+        };
+        const initial = settledFact('👍');
+        const added = settledFact('🎉');
+        const replacement = settledFact('👎');
+        setSessionMessageReactions(lifetime, 'sess-1', 'msg-1', [initial]);
+        const facts = (values: ReturnType<typeof settledFact>[]) => values.map(({ reaction, ...fact }) =>
+            ({ targetKind: 'session_message', targetId: 'msg-1', ...fact, encryptedPayload: { t: 'plain', v: reaction } }));
+        homes.answer(serverId, REACTIONS_PATH, { select: input => ({
+            body: { facts: facts((input as { replacesEqualityToken?: string }).replacesEqualityToken
+                ? [added, replacement] : [initial, added]), wakeStatus: 'queued' },
+        }) });
+        const anchorRef = React.createRef<View | null>();
+        const row = (quickReactOpen: boolean) => <SessionMessageReactionsStrip sessionId="sess-1" messageId="msg-1"
+            viewerScope={lifetime.scope} quickReactOpen={quickReactOpen} onCloseQuickReact={() => {}} reactionAnchorRef={anchorRef} />;
+        const screen = await renderScreen(row(true));
+        const press = async (testID: string, onPress = 'onPress') => {
+            const control = await vi.waitFor(() => {
+                const found = screen.findByTestId(testID);
+                expect(found, testID).not.toBeNull();
+                return found!;
+            });
+            await act(async () => { control.props[onPress](); });
+        };
+        await press('session-message-quick-react:msg-1:🎉');
+        await vi.waitFor(() => expect(readSessionMessageReactions(lifetime.scope, 'sess-1', 'msg-1')).toEqual([initial, added]));
+        await screen.update(row(false));
+        await press('session-message-reactions:msg-1:pill:unicode:👍', 'onLongPress');
+        await press('session-message-reactors:msg-1:replace:unicode:👍');
+        await press('session-message-replace-picker:msg-1:👎');
+        await vi.waitFor(() => expect(readSessionMessageReactions(lifetime.scope, 'sess-1', 'msg-1')).toEqual([added, replacement]));
+        expect(homes.requestsFor(REACTIONS_PATH).map(({ input }) => input)).toEqual([
+            { operation: 'add', equalityToken: added.equalityToken, encryptedPayload: { t: 'plain', v: added.reaction },
+                wake: { t: 'plain', v: buildSessionReactionWakeMessageV1({
+                    emoji: '🎉', target: { messageId: 'msg-1', equalityToken: added.equalityToken },
+                }) } },
+            { operation: 'add', equalityToken: replacement.equalityToken, replacesEqualityToken: initial.equalityToken,
+                encryptedPayload: { t: 'plain', v: replacement.reaction },
+                wake: { t: 'plain', v: buildSessionReactionWakeMessageV1({
+                    emoji: '👎', changedFrom: '👍', target: { messageId: 'msg-1', equalityToken: replacement.equalityToken },
+                }) } },
+        ]);
     });
 
     it('surfaces a typed delivery_unknown warning notice when removal settles with wakeStatus delivery_unknown', async () => {
         const { SessionMessageReactionsStrip } = await import('./SessionMessageReactionsStrip');
         const serverId = await homes.addHome({ name: 'Focused', serverUrl: 'https://strip-unknown.test', accountId: 'alice', currentAccount: true });
+        const lifetime = await viewerLifetime(serverId);
         const session = createSessionFixture({ id: 'sess-1', encryptionMode: 'plain' });
         homes.answer(serverId, '/v2/sessions/sess-1', { body: createPlainSessionByIdResponseFixture(session) });
         const reaction: MessageReactionV1 = { kind: 'unicode', emoji: '👍' };
@@ -206,9 +316,7 @@ describe('SessionMessageReactionsStrip (E-R-02)', () => {
             reaction,
             null,
         );
-        setSessionMessageReactions('sess-1', 'msg-1', [{
-            targetKind: 'session_message',
-            targetId: 'msg-1',
+        setSessionMessageReactions(lifetime, 'sess-1', 'msg-1', [{
             actorId: 'alice',
             equalityToken: token,
             reaction,
@@ -216,18 +324,18 @@ describe('SessionMessageReactionsStrip (E-R-02)', () => {
         homes.answer(serverId, REACTIONS_PATH, { body: { facts: [], wakeStatus: 'delivery_unknown' } });
 
         const screen = await renderScreen(
-            <SessionMessageReactionsStrip sessionId="sess-1" serverId={serverId} messageId="msg-1" />,
+            <SessionMessageReactionsStrip sessionId="sess-1" viewerScope={lifetime.scope} messageId="msg-1" />,
         );
         const pill = screen.findByTestId('session-message-reactions:msg-1:pill:unicode:👍');
         expect(pill).not.toBeNull();
 
         await act(async () => {
             pill!.props.onPress();
-            await vi.waitFor(() => expect(readSessionMessageReactions('sess-1', 'msg-1'),
+            await vi.waitFor(() => expect(readSessionMessageReactions(lifetime.scope, 'sess-1', 'msg-1'),
                 JSON.stringify(readPresentationNotices())).toEqual([]));
         });
 
-        expect(readSessionMessageReactions('sess-1', 'msg-1')).toEqual([]);
+        expect(readSessionMessageReactions(lifetime.scope, 'sess-1', 'msg-1')).toEqual([]);
         expect(readPresentationNotices()).toEqual(
             expect.arrayContaining([
                 expect.objectContaining({
@@ -242,10 +350,9 @@ describe('SessionMessageReactionsStrip (E-R-02)', () => {
     it('opens who reacted from a long press on a pill, naming the viewer as You (matching Discussion)', async () => {
         const { SessionMessageReactionsStrip } = await import('./SessionMessageReactionsStrip');
         const serverId = await homes.addHome({ name: 'Focused', serverUrl: 'https://strip-reactors.test', accountId: 'alice', currentAccount: true });
+        const lifetime = await viewerLifetime(serverId);
         const reaction: MessageReactionV1 = { kind: 'unicode', emoji: '🚀' };
-        setSessionMessageReactions('sess-1', 'msg-1', ['alice', 'bob'].map((actorId) => ({
-            targetKind: 'session_message' as const,
-            targetId: 'msg-1',
+        setSessionMessageReactions(lifetime, 'sess-1', 'msg-1', ['alice', 'bob'].map((actorId) => ({
             actorId,
             equalityToken: deriveMessageReactionEqualityTokenV1(
                 { targetKind: 'session_message', targetId: 'msg-1', actorId }, reaction, null),
@@ -253,7 +360,7 @@ describe('SessionMessageReactionsStrip (E-R-02)', () => {
         })));
 
         const screen = await renderScreen(
-            <SessionMessageReactionsStrip sessionId="sess-1" serverId={serverId} messageId="msg-1" />,
+            <SessionMessageReactionsStrip sessionId="sess-1" viewerScope={lifetime.scope} messageId="msg-1" />,
         );
         expect(screen.findByTestId('session-message-reactors:msg-1')).toBeNull();
         const pill = screen.findByTestId('session-message-reactions:msg-1:pill:unicode:🚀');

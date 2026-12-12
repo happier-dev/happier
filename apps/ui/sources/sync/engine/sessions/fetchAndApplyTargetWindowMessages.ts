@@ -206,6 +206,7 @@ export async function fetchAndApplyTargetWindowMessages(params: {
     }>): Promise<TargetWindowPageResult> => runSessionMessagesPagePipeline({
         sessionId: params.sessionId,
         purpose: 'target-window',
+        reactionLifetime: params.reactionLifetime,
         serverId: params.serverId,
         page: {
             direction: page.direction,

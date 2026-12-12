@@ -1,12 +1,15 @@
 import * as React from 'react';
 import { SessionForkVisualOriginV1Schema, type SessionForkVisualContextV1 } from '@happier-dev/protocol/sessions/board/forkVisualCopies';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionTranscriptSource } from './types';
 
 const SessionTranscriptSourceContext = React.createContext<SessionTranscriptSource | null>(null);
-const SessionReactionHomeContext = React.createContext<string | null>(null);
+const SessionReactionContext = React.createContext<Readonly<{ enabled: boolean; viewer: ServerAccountScope | null }>>({
+    enabled: false, viewer: null,
+});
 
-export function useSessionReactionHome(): string | null {
-    return React.useContext(SessionReactionHomeContext);
+export function useSessionReactionContext() {
+    return React.useContext(SessionReactionContext);
 }
 
 const TranscriptVisualContext = React.createContext<SessionForkVisualContextV1 | undefined>(undefined);
@@ -38,12 +41,15 @@ export class SessionTranscriptSourceMissingError extends Error {
 
 export function SessionTranscriptSourceProvider(props: Readonly<{
     source: SessionTranscriptSource | null;
-    reactionHome?: string | null;
+    reactionsEnabled?: boolean;
+    reactionViewer?: ServerAccountScope | null;
     children: React.ReactNode;
 }>) {
     const key = props.source ? `${props.source.kind}:${props.source.serverId ?? ''}:${props.source.sessionId}` : 'no-session';
+    const reactions = React.useMemo(() => ({ enabled: props.reactionsEnabled === true, viewer: props.reactionViewer ?? null }),
+        [props.reactionsEnabled, props.reactionViewer]);
     return <SessionTranscriptSourceContext.Provider key={key} value={props.source}>
-        <SessionReactionHomeContext.Provider value={props.reactionHome ?? null}>{props.children}</SessionReactionHomeContext.Provider>
+        <SessionReactionContext.Provider value={reactions}>{props.children}</SessionReactionContext.Provider>
     </SessionTranscriptSourceContext.Provider>;
 }
 
