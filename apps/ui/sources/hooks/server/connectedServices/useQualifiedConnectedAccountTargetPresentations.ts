@@ -89,6 +89,7 @@ export function useQualifiedConnectedAccountTargetPresentations(input: Readonly<
                 if (!current() || account.accountId !== binding.accountId) throw new Error('action_account_scope_changed');
                 const projection: { profile: Profile | null } = { profile: null };
                 await fetchAndApplyProfile({ credentials: account.credentials, request: account.request,
+                    serverId: account.serverId, accountId: account.accountId, endpointUrl: account.endpointUrl,
                     shouldContinue: current, applyProfile: value => { projection.profile = value; } });
                 account.assertCurrent();
                 if (!current()) return;

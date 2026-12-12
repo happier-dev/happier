@@ -8,6 +8,7 @@ import {
 } from '@happier-dev/protocol/account/profile';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { captureAccountProfileAction, type AccountProfileActionExecution } from './accountProfileActions';
+import { invalidateAccountProfileHttpCache } from './accountProfileHttpCache';
 
 export async function checkAccountUsername(
     credentials: AuthCredentials,
@@ -35,6 +36,11 @@ export async function releaseAccountUsername(
     const input = AccountUsernameReleaseRequestV1Schema.parse({});
     const result = AccountUsernameReleaseResponseV1Schema.parse(await backoff(() => action.execute(input)));
     action.assertCurrent();
+    invalidateAccountProfileHttpCache({
+        credentials,
+        serverId: action.scope.serverId,
+        accountId: action.scope.accountId,
+    });
     const state = getStorage().getState();
     state.applyProfile({ ...state.profile, username: result.username });
     return result;
@@ -52,6 +58,11 @@ export async function setAccountUsername(
     }, mounted);
     const result = AccountUsernameUpdateResponseV1Schema.parse(await backoff(() => action.execute(input)));
     action.assertCurrent();
+    invalidateAccountProfileHttpCache({
+        credentials,
+        serverId: action.scope.serverId,
+        accountId: action.scope.accountId,
+    });
     const state = getStorage().getState();
     state.applyProfile({ ...state.profile, username: result.username });
     return result;

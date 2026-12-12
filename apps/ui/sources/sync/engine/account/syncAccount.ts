@@ -63,6 +63,51 @@ import { persistHomeRemoteAlertPreparedContext } from './homeRemoteAlertPrepared
 import { refreshAuthenticatedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { subscribeLocalAttentionSettingsMutations } from '@/sync/domains/state/settingsPersistence';
 import { retainAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
+import {
+    buildHttpConditionalCacheKey,
+    deleteConditionalHttpCacheEntry,
+    lendHttpConditionalTransportScope,
+    readConditionalHttpCache,
+    runCoalescedConditionalHttpRequest,
+    writeConditionalHttpCache,
+} from '@/sync/api/httpConditionalCache';
+import {
+    invalidateAccountProfileHttpCache,
+    resolveAccountProfileHttpCacheScope,
+} from '@/sync/api/account/accountProfileHttpCache';
+import {
+    readHomeAccountDepartures,
+    subscribeHomeCredentialChange,
+} from '@/sync/runtime/orchestration/homeAccountChange';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
+
+export { invalidateAccountProfileHttpCache };
+
+let accountProfileDepartureSubscriptionInstalled = false;
+
+function ensureAccountProfileCacheDepartureSubscription(): void {
+    if (accountProfileDepartureSubscriptionInstalled) return;
+    accountProfileDepartureSubscriptionInstalled = true;
+    try {
+        subscribeHomeCredentialChange((event, { accountLeft }) => {
+            if (!accountLeft && !event.previousCredentials) return;
+            if (event.previousCredentials) {
+                invalidateAccountProfileHttpCache({
+                    credentials: event.previousCredentials,
+                    serverId: event.serverId,
+                });
+            }
+            if (event.credentials) {
+                invalidateAccountProfileHttpCache({
+                    credentials: event.credentials,
+                    serverId: event.serverId,
+                });
+            }
+        });
+    } catch {
+        accountProfileDepartureSubscriptionInstalled = false;
+    }
+}
 
 type HomeNotificationSettingsTarget = Readonly<{
     id: string;
@@ -301,6 +346,13 @@ export async function handleUpdateAccountSocketUpdate(params: {
 
         // Apply the updated profile to storage
         applyProfile(updatedProfile);
+        if (params.credentials || settingsScope || updatedProfile.id) {
+            invalidateAccountProfileHttpCache({
+                credentials: params.credentials,
+                accountId: updatedProfile.id || settingsScope?.accountId,
+                serverId: settingsScope?.serverId,
+            });
+        }
     }
 
     const applyStoredAccountSettings = (paramsForSettings: Readonly<{
@@ -402,10 +454,17 @@ export async function fetchAndApplyProfile(params: {
     includeRepairCandidates?: boolean;
     request?: ServerFetch;
     shouldContinue?: () => boolean;
+    signal?: AbortSignal;
+    serverId?: string | null;
+    accountId?: string;
+    endpointUrl?: string | null;
+    transferCarrierCustody?: () => () => Promise<void>;
 }): Promise<void> {
     const { credentials, applyProfile } = params;
     const shouldContinue = params.shouldContinue ?? (() => true);
     if (!shouldContinue()) return;
+
+    ensureAccountProfileCacheDepartureSubscription();
 
     const request = params.request ?? serverFetch;
     const query = new URLSearchParams();
@@ -413,24 +472,65 @@ export async function fetchAndApplyProfile(params: {
     if (params.includeRepairCandidates) query.set('includeRepairCandidates', '1');
     const search = query.toString();
     const path = search ? `/v1/account/profile?${search}` : '/v1/account/profile';
-    const response = await request(path, {
-        headers: {
-            'Authorization': `Bearer ${credentials.token}`,
-            'Content-Type': 'application/json',
+    const scope = resolveAccountProfileHttpCacheScope({
+        credentials,
+        ...(params.accountId !== undefined ? { accountId: params.accountId } : {}),
+        ...(params.serverId !== undefined ? { serverId: params.serverId } : {}),
+        ...(params.endpointUrl !== undefined ? { endpointUrl: params.endpointUrl } : {}),
+        request,
+    });
+    const cacheKey = buildHttpConditionalCacheKey(scope, path);
+    const departuresServerId = scope.serverId || null;
+
+    const parsedProfile = await runCoalescedConditionalHttpRequest<Profile | null>(
+        cacheKey,
+        async (sharedSignal, isCurrent) => {
+            const releaseCarrier = params.transferCarrierCustody?.();
+            try {
+                throwIfAborted(sharedSignal);
+                const departuresBefore = readHomeAccountDepartures(departuresServerId);
+                const cached = readConditionalHttpCache<Profile>(cacheKey);
+                const response = await request(path, {
+                    headers: {
+                        'Authorization': `Bearer ${credentials.token}`,
+                        'Content-Type': 'application/json',
+                        ...(cached ? { 'If-None-Match': cached.etag } : {}),
+                    },
+                    signal: sharedSignal,
+                }, { includeAuth: false });
+                throwIfAborted(sharedSignal);
+
+                if (response.status === 304 && cached) {
+                    return isCurrent() ? cached.value : null;
+                }
+
+                if (!response.ok) {
+                    if (isCurrent() && (response.status === 401 || response.status === 403 || response.status === 404)) {
+                        deleteConditionalHttpCacheEntry(cacheKey);
+                    }
+                    if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
+                        throw new HappyError(`Failed to fetch profile (${response.status})`, false);
+                    }
+                    throw new Error(`Failed to fetch profile: ${response.status}`);
+                }
+
+                const data = await response.json();
+                throwIfAborted(sharedSignal);
+                const parsed = profileParse(data);
+                const etag = response.headers?.get?.('etag')?.trim();
+                const departed = readHomeAccountDepartures(departuresServerId) !== departuresBefore;
+                if (!isCurrent()) {
+                    return null;
+                }
+                writeConditionalHttpCache(scope, cacheKey, etag && !departed ? { etag, value: parsed } : null);
+                return parsed;
+            } finally {
+                await releaseCarrier?.().catch(() => {});
+            }
         },
-    }, { includeAuth: false });
-    if (!shouldContinue()) return;
-
-    if (!response.ok) {
-        if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
-            throw new HappyError(`Failed to fetch profile (${response.status})`, false);
-        }
-        throw new Error(`Failed to fetch profile: ${response.status}`);
-    }
-
-    const data = await response.json();
-    const parsedProfile = profileParse(data);
-    if (!shouldContinue()) return;
+        params.signal,
+    );
+    if (!shouldContinue() || !parsedProfile) return;
 
     // Apply profile to storage
     applyProfile(parsedProfile);
@@ -443,10 +543,18 @@ export async function refreshAccountProfileOnce(
     applyProfile: (profile: Profile) => void,
 ): Promise<void> {
     await runWithServerRequestAuthorityForServerAccountScope({ scope: lifetime.scope, signal, activeRequest: serverFetch },
-        async ({ context, request }) => {
+        async ({ context, request, transferCarrierCustody }) => {
+            const scopedRequest = lendHttpConditionalTransportScope(
+                (path: string, init?: RequestInit) => request(path, init, { retry: 'none', timeoutMs: context.timeoutMs }),
+                request,
+            );
             await fetchAndApplyProfile({
                 credentials: context.credentials ?? { token: context.token },
-                request: (path, init) => request(path, { ...init, signal }, { retry: 'none', timeoutMs: context.timeoutMs }),
+                serverId: lifetime.scope.serverId,
+                accountId: lifetime.scope.accountId,
+                request: scopedRequest,
+                signal,
+                transferCarrierCustody,
                 shouldContinue: () => lifetime.isCurrent() && !signal.aborted,
                 applyProfile: profile => {
                     if (profile.id === lifetime.scope.accountId) applyProfile(profile);

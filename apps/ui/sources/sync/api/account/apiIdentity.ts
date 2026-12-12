@@ -2,6 +2,7 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { HappyError } from '@/utils/errors/errors';
 import { backoff } from '@/utils/timing/time';
 import { createServerFetchForActiveServer } from '@/sync/http/client';
+import { invalidateAccountProfileHttpCache } from './accountProfileHttpCache';
 
 export async function setAccountIdentityShowOnProfile(params: {
     credentials: AuthCredentials;
@@ -35,4 +36,5 @@ export async function setAccountIdentityShowOnProfile(params: {
             throw new HappyError(message, false, { status: response.status, kind: response.status === 401 || response.status === 403 ? 'auth' : 'config' });
         }
     });
+    invalidateAccountProfileHttpCache({ credentials: params.credentials });
 }

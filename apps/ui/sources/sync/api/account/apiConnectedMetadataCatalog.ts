@@ -120,6 +120,7 @@ async function withAccount<T>(scope: ServerAccountScope | undefined,
 export async function readConnectedMetadataProfileInContext(context: ConnectedMetadataAccountContext): Promise<Profile> {
     const capture: { profile: Profile | null } = { profile: null };
     await fetchAndApplyProfile({ credentials: context.credentials, request: context.request,
+        serverId: context.serverId, accountId: context.accountId, endpointUrl: context.endpointUrl,
         shouldContinue: context.accountLifetime.isCurrent, applyProfile: profile => { capture.profile = profile; } });
     context.assertCurrent();
     const profile = capture.profile;

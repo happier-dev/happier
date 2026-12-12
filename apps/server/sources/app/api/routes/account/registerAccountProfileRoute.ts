@@ -1,8 +1,9 @@
 import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
 import { projectPublicImageRef } from "@/storage/blob/files";
 import { fetchLinkedProvidersForAccount } from "@/app/auth/providers/linkedProviders";
+import type { FastifyReply, FastifyRequest } from "fastify";
 import { type Fastify } from "../../types";
-import { sendJsonWithHttpEntityTag } from "@/app/api/utils/httpEntityTag";
+import { makeHttpEntityTag, sendJsonWithHttpEntityTag } from "@/app/api/utils/httpEntityTag";
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import { recordAssembledResponse } from "@/app/api/utils/enableSchemaValidation";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
@@ -129,6 +130,22 @@ async function readPostgresAccountProfileSnapshot(accountId: string) {
     };
 }
 
+function sendAccountProfileWithContentEntityTag<T extends Record<string, unknown>>(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    contentPayload: T,
+) {
+    // Compute the ETag from profile content alone so volatile read-time `timestamp`
+    // does not bust conditional GET validators while keeping the JSON wire schema intact.
+    const etag = makeHttpEntityTag(JSON.stringify(contentPayload));
+    return sendJsonWithHttpEntityTag(
+        request,
+        reply,
+        { ...contentPayload, timestamp: Date.now() },
+        etag,
+    );
+}
+
 export function registerAccountProfileRoute(app: Fastify): void {
     app.post('/v1/account/profile', {
         preHandler: app.authenticate,
@@ -196,13 +213,12 @@ export function registerAccountProfileRoute(app: Fastify): void {
                     avatar: true,
                 },
             });
-            return sendJsonWithHttpEntityTag(request, reply, {
+            return sendAccountProfileWithContentEntityTag(request, reply, {
                 id: userId,
                 name: user.name,
                 ...projectAccountNameToLegacyFieldsV1(user.name),
                 username: user.username,
                 avatar: projectPublicImageRef(user.avatar),
-                timestamp: Date.now(),
             });
         }
         if (request.headers.accept === ACCOUNT_PROFILE_CONNECTED_ACCOUNTS_ACCEPT_V1) {
@@ -231,7 +247,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
         const pgSnapshot = !includeOptionalSections ? await readPostgresAccountProfileSnapshot(userId) : null;
         if (pgSnapshot && !pgSnapshot.hasTokens && !pgSnapshot.hasGroups) {
             if (pgSnapshot.user.AccountIdentity.length === 0) {
-                return sendJsonWithHttpEntityTag(request, reply, {
+                return sendAccountProfileWithContentEntityTag(request, reply, {
                     id: userId,
                     name: pgSnapshot.user.name,
                     ...projectAccountNameToLegacyFieldsV1(pgSnapshot.user.name),
@@ -244,7 +260,6 @@ export function registerAccountProfileRoute(app: Fastify): void {
                     connectedServiceCredentialRevisionsV1: EMPTY_CONNECTED_SERVICES_PROJECTION.connectedServiceCredentialRevisionsV1,
                     connectedAccountsV4: EMPTY_CONNECTED_SERVICES_PROJECTION.connectedAccountsV4,
                     connectedAccountGroupsV4: EMPTY_CONNECTED_SERVICES_PROJECTION.connectedAccountGroupsV4,
-                    timestamp: Date.now(),
                 });
             }
             const { linkedProviders, linkedIdentityManagementV1 } = await inReadSnapshot(async tx => {
@@ -262,7 +277,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
                 });
                 return { linkedProviders, linkedIdentityManagementV1 };
             });
-            return sendJsonWithHttpEntityTag(request, reply, {
+            return sendAccountProfileWithContentEntityTag(request, reply, {
                 id: userId,
                 name: pgSnapshot.user.name,
                 ...projectAccountNameToLegacyFieldsV1(pgSnapshot.user.name),
@@ -275,7 +290,6 @@ export function registerAccountProfileRoute(app: Fastify): void {
                 connectedServiceCredentialRevisionsV1: EMPTY_CONNECTED_SERVICES_PROJECTION.connectedServiceCredentialRevisionsV1,
                 connectedAccountsV4: EMPTY_CONNECTED_SERVICES_PROJECTION.connectedAccountsV4,
                 connectedAccountGroupsV4: EMPTY_CONNECTED_SERVICES_PROJECTION.connectedAccountGroupsV4,
-                timestamp: Date.now(),
             });
         }
         const { user, connectedServiceProjection, linkedProviders, linkedIdentityManagementV1, deploymentArrival, repairCandidates } = await inReadSnapshot(async tx => {
@@ -336,7 +350,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
                 repairCandidates,
             };
         });
-        return sendJsonWithHttpEntityTag(request, reply, {
+        return sendAccountProfileWithContentEntityTag(request, reply, {
             id: userId,
             name: user.name,
             ...projectAccountNameToLegacyFieldsV1(user.name),
@@ -351,7 +365,6 @@ export function registerAccountProfileRoute(app: Fastify): void {
             connectedAccountGroupsV4: connectedServiceProjection.connectedAccountGroupsV4,
             ...(deploymentArrival === undefined ? {} : { deploymentArrival }),
             ...(repairCandidates === undefined ? {} : { repairCandidates }),
-            timestamp: Date.now(),
         });
     });
 }

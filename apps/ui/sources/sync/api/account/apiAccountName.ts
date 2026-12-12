@@ -6,6 +6,7 @@ import {
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { captureAccountProfileAction, type AccountProfileActionExecution } from './accountProfileActions';
+import { invalidateAccountProfileHttpCache } from './accountProfileHttpCache';
 
 /** Save to the captured Account and publish only its validated acknowledgment. */
 export async function setAccountName(
@@ -20,6 +21,11 @@ export async function setAccountName(
     }, mounted);
     const result = AccountNameUpdateResponseV1Schema.parse(await action.execute(input));
     action.assertCurrent();
+    invalidateAccountProfileHttpCache({
+        credentials,
+        serverId: action.scope.serverId,
+        accountId: action.scope.accountId,
+    });
 
     const state = getStorage().getState();
     if (result.timestamp >= state.profile.timestamp) {

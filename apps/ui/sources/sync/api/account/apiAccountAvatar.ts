@@ -8,6 +8,7 @@ import {
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { captureAccountProfileAction, type AccountProfileActionExecution } from './accountProfileActions';
+import { invalidateAccountProfileHttpCache } from './accountProfileHttpCache';
 
 /** Upload a new Account avatar and publish only the Home's validated acknowledgment. */
 export async function setAccountAvatar(
@@ -23,6 +24,11 @@ export async function setAccountAvatar(
     }, mounted);
     const result = AccountAvatarUpdateResponseV1Schema.parse(await action.execute(input));
     action.assertCurrent();
+    invalidateAccountProfileHttpCache({
+        credentials,
+        serverId: action.scope.serverId,
+        accountId: action.scope.accountId,
+    });
 
     const state = getStorage().getState();
     if (result.timestamp >= state.profile.timestamp) {
@@ -44,6 +50,11 @@ export async function removeAccountAvatar(
     }, mounted);
     const result = AccountAvatarUpdateResponseV1Schema.parse(await action.execute(input));
     action.assertCurrent();
+    invalidateAccountProfileHttpCache({
+        credentials,
+        serverId: action.scope.serverId,
+        accountId: action.scope.accountId,
+    });
 
     const state = getStorage().getState();
     if (result.timestamp >= state.profile.timestamp) {

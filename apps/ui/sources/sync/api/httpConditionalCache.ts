@@ -230,13 +230,50 @@ export function readConditionalHttpCache<T>(
     return entry as ConditionalHttpCacheEntry<T>;
 }
 
+function parseScopeMetaFromCacheKey(cacheKey: string): StoredScopeMeta | null {
+    const parts = cacheKey.split('\0');
+    if (parts.length < 4) return null;
+    const namespace = parts[0]!;
+    const tok = parts[1]!;
+    const acct = parts[2]!;
+    const srv = parts[3]!;
+    if (!tok.startsWith('tok:') || !acct.startsWith('acct:') || !srv.startsWith('srv:')) {
+        return null;
+    }
+    return {
+        namespace,
+        tokenFingerprint: tok.slice(4),
+        accountId: acct.slice(5),
+        serverId: srv.slice(4),
+    };
+}
+
+function matchesConditionalScope(
+    meta: StoredScopeMeta,
+    scope: ResolvedHttpConditionalScope,
+): boolean {
+    if (meta.namespace !== scope.namespace || meta.serverId !== scope.serverId) {
+        return false;
+    }
+    return scope.accountId && meta.accountId
+        ? meta.accountId === scope.accountId
+        : scope.tokenFingerprint && meta.tokenFingerprint
+            ? meta.tokenFingerprint === scope.tokenFingerprint
+            : meta.accountId === scope.accountId && meta.tokenFingerprint === scope.tokenFingerprint;
+}
+
+function clearConditionalHttpCacheEntry(cacheKey: string): void {
+    conditionalEntries.delete(cacheKey);
+    scopeMetaByCacheKey.delete(cacheKey);
+}
+
 export function writeConditionalHttpCache<T>(
     scope: ResolvedHttpConditionalScope,
     cacheKey: string,
     entry: ConditionalHttpCacheEntry<T> | null,
 ): void {
     if (!entry) {
-        deleteConditionalHttpCacheEntry(cacheKey);
+        clearConditionalHttpCacheEntry(cacheKey);
         return;
     }
     conditionalEntries.set(cacheKey, entry);
@@ -256,8 +293,8 @@ export function writeConditionalHttpCache<T>(
 }
 
 export function deleteConditionalHttpCacheEntry(cacheKey: string): void {
-    conditionalEntries.delete(cacheKey);
-    scopeMetaByCacheKey.delete(cacheKey);
+    clearConditionalHttpCacheEntry(cacheKey);
+    inFlightRequests.delete(cacheKey);
 }
 
 export function invalidateConditionalHttpCacheForServerAccount(
@@ -277,8 +314,18 @@ export function invalidateConditionalHttpCacheForServerAccount(
             && meta.serverId === normalizedServerId
             && meta.accountId === normalizedAccountId
         ) {
-            conditionalEntries.delete(key);
-            scopeMetaByCacheKey.delete(key);
+            clearConditionalHttpCacheEntry(key);
+        }
+    }
+    for (const key of inFlightRequests.keys()) {
+        const meta = parseScopeMetaFromCacheKey(key);
+        if (
+            meta
+            && meta.namespace === namespace
+            && meta.serverId === normalizedServerId
+            && meta.accountId === normalizedAccountId
+        ) {
+            inFlightRequests.delete(key);
         }
     }
 }
@@ -295,17 +342,14 @@ export function invalidateConditionalHttpCacheForScope(
             scopeMetaByCacheKey.delete(key);
             continue;
         }
-        if (meta.namespace !== scope.namespace || meta.serverId !== scope.serverId) {
-            continue;
+        if (matchesConditionalScope(meta, scope)) {
+            clearConditionalHttpCacheEntry(key);
         }
-        const sameAccount = scope.accountId && meta.accountId
-            ? meta.accountId === scope.accountId
-            : scope.tokenFingerprint && meta.tokenFingerprint
-                ? meta.tokenFingerprint === scope.tokenFingerprint
-                : meta.accountId === scope.accountId && meta.tokenFingerprint === scope.tokenFingerprint;
-        if (sameAccount) {
-            conditionalEntries.delete(key);
-            scopeMetaByCacheKey.delete(key);
+    }
+    for (const key of inFlightRequests.keys()) {
+        const meta = parseScopeMetaFromCacheKey(key);
+        if (meta && matchesConditionalScope(meta, scope)) {
+            inFlightRequests.delete(key);
         }
     }
 }
@@ -314,10 +358,12 @@ export function invalidateConditionalHttpCacheForScope(
  * Coalesce concurrent in-flight GETs sharing the exact same stable (Account + Home/transport + route/query) key.
  * When callers pass per-caller AbortSignals, aborting one borrower rejects only that borrower; the underlying
  * shared transport is retired as soon as every borrower has left.
+ * Invalidation drops the matching in-flight entry so fresh callers start a new request and `isCurrent()` returns
+ * false for the retired read so a late response does not refill the cache.
  */
 export async function runCoalescedConditionalHttpRequest<T>(
     cacheKey: string,
-    start: (sharedSignal: AbortSignal) => Promise<T>,
+    start: (sharedSignal: AbortSignal, isCurrent: () => boolean) => Promise<T>,
     signal?: AbortSignal,
 ): Promise<T> {
     if (signal?.aborted) {
@@ -332,9 +378,10 @@ export async function runCoalescedConditionalHttpRequest<T>(
             activeWaiters: 1,
         };
         inFlightRequests.set(cacheKey, created);
+        const isCurrent = () => inFlightRequests.get(cacheKey) === created;
         let task: Promise<T>;
         try {
-            task = start(controller.signal);
+            task = start(controller.signal, isCurrent);
         } catch (error) {
             if (inFlightRequests.get(cacheKey) === created) {
                 inFlightRequests.delete(cacheKey);

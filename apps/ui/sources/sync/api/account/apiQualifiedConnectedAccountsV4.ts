@@ -26,6 +26,7 @@ import { HappyError } from '@/utils/errors/errors';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { backoff } from '@/utils/timing/time';
 import { throwConnectedServiceApiError } from './connectedServiceApiError';
+import { invalidateAccountProfileHttpCache } from './accountProfileHttpCache';
 
 function headers(credentials: AuthCredentials): HeadersInit {
   return {
@@ -155,6 +156,11 @@ async function mutateQualifiedSnapshot<T>(params: Readonly<{
     serverId: params.expectedActiveServer?.serverId,
     generation: params.expectedActiveServer?.generation,
   }));
+  invalidateAccountProfileHttpCache({
+    credentials: params.credentials,
+    serverId: params.expectedActiveServer?.serverId,
+    generation: params.expectedActiveServer?.generation,
+  });
   const json: unknown = await response.json().catch(() => null);
   try {
     return params.parse(json);
