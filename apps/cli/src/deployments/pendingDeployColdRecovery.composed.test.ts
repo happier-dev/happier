@@ -19,7 +19,7 @@ import { adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfi
 import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
-import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
 import { createOwnServerDockerBoundary } from './targets/ownServer/ownServerDeployment.testkit';
 import { createOwnServerDeploymentRuntimeForHost } from './targets/ownServer/ownServerDeploymentHostRuntime';
@@ -64,6 +64,7 @@ it('re-admits an encrypted cold pending intent through compact Deploy and clears
     const unmatched = new Map<string, number>();
     const httpCalls: string[] = [];
     const fixture = await createActionOperationCancellationFixture({ mode: 'e2ee', accountId,
+        accountSecret: new Uint8Array(32).fill(17),
         actionId: 'deployments.deploy', actionInput: input, admittedMachineRole: 'manage',
         deploymentCandidateSource: { id: environment.projectSourceId, revision: 1 },
         address: { serverId, machineId, operationId }, store: operations.store, runner: operations.runner,
@@ -121,7 +122,7 @@ it('re-admits an encrypted cold pending intent through compact Deploy and clears
             return undefined;
         } });
     installationId = fixture.installation.installationId;
-    await adoptServerProfileHomeConnectionDescriptor({ observation: 'exact', createIfMissing: true,
+    await adoptServerProfileHomeConnectionDescriptor({ observation: 'exact', createIfMissing: true, expectedProfileId: serverId,
         descriptor: { v: 1, homeServerIdentityId: serverId, canonicalServerUrl: 'https://cancel-home.invalid', revision: 1,
             endpoints: [{ kind: 'https', url: 'https://cancel-home.invalid' }] } });
     if (fixture.credentials.encryption?.type !== 'dataKey') throw new Error('Expected encrypted requester');
@@ -157,6 +158,7 @@ it('re-admits an encrypted cold pending intent through compact Deploy and clears
             resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' } as const),
             preparePendingDeploymentObservation: operations.preparePendingDeploymentObservation });
         const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps, serverId, machineId,
+            actionAutomations: createEmptyActionAutomationPort(accountId),
             runActionOperation: operation => operations.runActionOperation({ ...operation,
                 recoverPendingDeployment: () => deps.readPendingDeploymentRecovery(operation.input, operation.context) }) });
         const context: ActionExecutorContext = { authority: 'present_user', actionCaller: { kind: 'ui' }, surface: 'ui', serverId,
@@ -164,7 +166,8 @@ it('re-admits an encrypted cold pending intent through compact Deploy and clears
             actionsSettings: requester.accountSettingsContext!.settings.actionsSettingsV1 };
         expect(operations.store.get(scope, operationId)).toBeNull();
         const result = await executor.execute('deployments.deploy', input, context);
-        expect(result, JSON.stringify({ ok: result.ok, ...(!result.ok ? { code: result.errorCode } : {}), unmatched: [...unmatched], httpCalls }))
+        expect(result, JSON.stringify({ ok: result.ok, ...(!result.ok ? { code: result.errorCode, cause: result.failureCause, details: result.details } : {}),
+            unmatched: [...unmatched], httpCalls }))
             .toMatchObject({ ok: true, result: { kind: 'pending', actionOperationId: operationId,
                 operation: { serverId, machineId, operationId } } });
         expect(operations.store.get(scope, 'unrelated-new-operation')).toBeNull();

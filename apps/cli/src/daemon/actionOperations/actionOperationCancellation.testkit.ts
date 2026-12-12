@@ -14,10 +14,13 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/operations/v1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
 import type { RpcHandlerConfig } from '@/api/rpc/types';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
 import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -70,6 +73,7 @@ const requesterRefusalBranches = new Set([
 export async function createActionOperationCancellationFixture(input: Readonly<{
   mode: 'plain' | 'e2ee';
   accountId: string;
+  accountSecret?: Uint8Array;
   actionId?: 'action.operations.cancel' | 'deployments.deploy';
   actionInput?: unknown;
   deploymentCandidateSource?: Readonly<{ id: string; revision: number }>;
@@ -103,7 +107,14 @@ export async function createActionOperationCancellationFixture(input: Readonly<{
   const machineKey = nacl.randomBytes(32);
   const publicKey = nacl.box.keyPair.fromSecretKey(machineKey).publicKey;
   const material = { type: 'dataKey' as const, machineKey };
+  const accountSecret = mode === 'e2ee' ? input.accountSecret : undefined;
+  const sealRecipient = accountSecret ? await createArtifactOwnerRecipientFixture({
+    homeId: address.serverId, accountId, accountSecret,
+  }) : undefined;
   const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null : { ...material, publicKey } };
+  const ownCredentials: StoredCredentials | undefined = accountSecret ? {
+    token, encryption: { ...material, publicKey, contentRoot: deriveAccountContentRootV2(accountSecret) },
+  } : undefined;
   const encodeSettings = (settings: Readonly<Record<string, unknown>>) => mode === 'plain'
     ? { t: 'plain' as const, v: settings }
     : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material,
@@ -115,9 +126,11 @@ export async function createActionOperationCancellationFixture(input: Readonly<{
     const { method, url } = request;
     if (method === 'GET' && url.endsWith('/v1/account/profile')) return { status: 200, data: { id: accountId } };
     if (method === 'GET' && url.endsWith('/v2/account/settings')) return { status: 200, data: { content: settingsContent, version: settingsVersion } };
-    if (method === 'GET' && url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+    const sealRead = url.endsWith(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1);
+    if (method === 'GET' && (url.endsWith('/v1/account/encryption/currentness') || (sealRead && sealRecipient))) return { status: 200, data: {
       mode, version: 1, signingKeyFingerprint: null,
-      contentKeyFingerprint: mode === 'plain' ? null : computeAccountEncryptionMigrateKeyFingerprintV1(publicKey), updatedAt: 1 } };
+      contentKeyFingerprint: mode === 'plain' ? null : computeAccountEncryptionMigrateKeyFingerprintV1(publicKey), updatedAt: 1,
+      ...(sealRead ? sealRecipient : {}) } };
     if (method === 'POST' && url.endsWith(`/v1/machines/${machineId}/admission/verify`)) return {
       status: current ? 200 : 403, data: current ? { v: 1, ok: true } : { code: 'access_denied' } };
     if (method === 'POST' && [actionId, 'action.operations.cancel'].some(id => url.endsWith(bindExternalActionExecutionAuthorizationVerifyHttpPathV1(id)))) return {
@@ -155,6 +168,7 @@ export async function createActionOperationCancellationFixture(input: Readonly<{
     const prepared = await prepareInstalledRequesterAccountActionContext({ ...request,
       purpose: request.purpose ?? { kind: 'external_action' }, machineId, serverId: address.serverId,
       serverHttpBaseUrl: 'https://cancel-home.invalid',
+      ...(ownCredentials ? { ownCredentials } : {}),
       resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: address.serverId }),
       createExecutor: () => createActionExecutor(createUnavailableActionTransportDeps()),
     });
