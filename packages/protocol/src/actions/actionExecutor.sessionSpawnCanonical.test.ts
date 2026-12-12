@@ -14,6 +14,7 @@ import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '../account/settings/sessi
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { ActionDefinitionV1Schema } from './actionDefinitionV1.js';
 import { ActionsSettingsV1Schema, normalizeActionsSettingsV1 } from './actionSettings.js';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from './approvalProfiles.js';
 import { doesExternalActionConsumeRequesterAccountContentV1, PUBLIC_ACTION_INPUT_SCHEMAS } from './actionSpecs.js';
 import { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
@@ -876,7 +877,7 @@ describe('session.spawn_new canonical execution', () => {
     }));
   });
 
-  it('enforces the live Agent spawn policy before creating an approval artifact', async () => {
+  it('enforces Home-admitted Machine reach before creating an Agent spawn approval artifact', async () => {
     const approvalsCreate = vi.fn();
     const sessionSpawnNew = vi.fn();
     const executor = createActionExecutor({
@@ -900,25 +901,15 @@ describe('session.spawn_new canonical execution', () => {
         via: 'action',
       },
       sessionAgentSpawnPolicyV1: {
-        v: 1,
+        ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
         allowCustomDirectory: true,
-        machineReach: { kind: 'own_machine' },
-        allowBackendTargetOverride: true,
-        allowModelOverride: true,
-        allowPermissionModeOverride: true,
-        allowAgentModeOverride: true,
-        allowConfigOptionOverrides: true,
-        allowProfileOverride: true,
-        allowConnectedServicesOverride: true,
-        allowMcpSelectionOverride: true,
-        allowTranscriptStorageOverride: true,
-        permissionCeiling: null,
       },
+      machineDriveReach: { kind: 'own_machine' },
     })).resolves.toEqual({
       ok: false,
       errorCode: 'machine_reach_denied',
       error: 'machine_reach_denied',
-      details: { code: 'machine_reach_denied', machineId: 'machine-1' },
+      details: { code: 'machine_reach_denied', machineId: 'machine-1', rule: { kind: 'own_machine' } },
     });
     expect(approvalsCreate).not.toHaveBeenCalled();
     expect(sessionSpawnNew).not.toHaveBeenCalled();
@@ -1200,9 +1191,13 @@ describe('session.spawn_new canonical execution', () => {
     const { creationKey: _creationKey, ...input } = canonicalInput;
     for (const scope of [context, { ...context, actionCaller: { kind: 'host' as const } },
       { ...context, runtimeAccountId: 'account-2' }, { ...context, serverId: 'server-2' }]) {
-      expect(await executor.execute('session.spawn_new', input, scope)).toMatchObject({ ok: true });
+      const executionTarget = { ...input.executionTarget, serverId: scope.serverId };
+      expect(await executor.execute('session.spawn_new', { ...input, executionTarget }, scope)).toMatchObject({ ok: true });
     }
+    expect(await executor.execute('session.spawn_new', input, { ...context, serverId: 'server-2' }))
+      .toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
     const args = sessionSpawnNew.mock.calls.map(([args]) => args);
+    expect(args).toHaveLength(4);
     expect(args[0]?.sessionCreationTag).toBe(deriveSessionCreationTagV1({
       callerCreationNamespace: JSON.stringify([surface, 'server-1', 'account-1']),
       creationKey: 'action-request:host-request-1',
@@ -1589,7 +1584,7 @@ describe('session.spawn_new canonical execution', () => {
     });
     expect(sessionSpawnNew).toHaveBeenCalledWith(expect.objectContaining({
       ...canonicalBirthInput,
-      approvalProfileId: undefined,
+      approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
       admittedInput: canonicalBirthInput,
       creationKey: 'plugin-operation-7',
       sessionCreationTag: deriveSessionCreationTagV1({

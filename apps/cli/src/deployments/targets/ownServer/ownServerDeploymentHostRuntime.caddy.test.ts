@@ -4,7 +4,7 @@ import { machineSetup } from '@happier-dev/cli-common';
 import { MachineEffectInternalRequestSchema } from '@/machines/setup/effectInternalProtocol';
 import type { MachineElevationSpawn } from '@/machines/adminAccess/runElevatedEffect';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveInstalledMachineEffectCli } from '@/machines/adminAccess/runElevatedEffect';
@@ -86,7 +86,8 @@ it('retains observed public listeners while preparing a Tunnel network reconcili
 });
 
 it.skipIf(process.platform === 'win32').each(['public', 'tunnel'] as const)('transitions the exact retained Happier seed to %s ingress without claiming custom seed content', async ingress => {
-    const root = await mkdtemp(join(tmpdir(), 'domain-caddy-seed-'));
+    // macOS's temporary directory can use a symlink ancestor. The native file owner requires a physical path.
+    const root = await mkdtemp(join(await realpath(tmpdir()), 'domain-caddy-seed-'));
     onTestFinished(() => rm(root, { recursive: true, force: true }));
     // Captured from eadc2422, 2026-11-02 #36; SHA256 c217df0245baab3a0f36d34716b201c5bc3a5ace4f2340cd0788b495b5f66ba9.
     const privateSeed = '{"admin":{"listen":"unix//run/happier-caddy/admin.sock|0660","config":{"persist":true}},"apps":{"http":{"servers":{"happier_private":{"listen":[":8080"],"automatic_https":{"disable":true},"routes":[{"handle":[{"handler":"static_response","status_code":404}],"terminal":true}],"errors":{"routes":[]}}}}}}';

@@ -11,7 +11,7 @@ import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketH
 import { createMachineSetupUpdatesAction } from './machineSetupUpdatesAction';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 
-describe('reviewed Machine OS update Action', () => {
+describe.runIf(process.platform === 'linux')('reviewed Machine OS update Action', () => {
   it('returns one exact hold for individual Apply and refuses it as a Fleet upgrade target', async () => {
     const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt' });
     const state = JSON.parse(await readFile(fixture.statePath, 'utf8'));

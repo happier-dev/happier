@@ -748,7 +748,7 @@ describe('Compose exact native resource lifetime', () => {
         await watch.dispose();
     });
 
-    it('projects one log page while Docker streams long lines from every admitted container', async () => {
+    it('stops reading admitted containers once long Docker lines fill the log page', async () => {
         const ids = ['a'.repeat(64), 'b'.repeat(64)];
         const args = ['compose', '--project-name', 'happier-test', '--file', '/release/compose.yaml'];
         const reads: Parameters<ProjectNativeToolchainIo['run']>[0][] = [];
@@ -770,10 +770,10 @@ describe('Compose exact native resource lifetime', () => {
             if (!result || !('kind' in result) || result.kind !== 'page') throw new Error('Expected a native log page');
             expect(result.page.text).toHaveLength(8192);
             expect(result.page.text).toBe(('useful '.repeat(2048)).slice(0, 8192));
-            expect(reads).toHaveLength(ids.length);
-            for (const request of reads) expect(request).toMatchObject({
+            expect(reads).toEqual([expect.objectContaining({
+                args: ['logs', '--tail', '8192', ids[0]],
                 maxStdoutBytes: 0, maxStderrBytes: 0, allowTruncatedStdout: true,
-            });
+            })]);
         } finally { lease.close(); }
     });
 
