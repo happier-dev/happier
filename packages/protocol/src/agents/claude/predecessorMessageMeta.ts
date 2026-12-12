@@ -3,6 +3,7 @@ import {
     CLAUDE_REMOTE_DEBUG_CATEGORIES,
     CLAUDE_SETTING_SOURCES_V2,
     CLAUDE_UNIFIED_TERMINAL_HOSTS,
+    type ClaudeUnifiedTerminalHost,
     CLAUDE_UNIFIED_TERMINAL_RESPONSE_LOCATIONS,
     resolveClaudeUnifiedTerminalResponseLocations,
     CLAUDE_UNIFIED_TERMINAL_RESUME_CHOICES,
@@ -14,7 +15,7 @@ import {
 export type ClaudePredecessorMessageMetaDefaults = Readonly<{
     claudeRemoteAgentSdkEnabled: boolean;
     claudeUnifiedTerminalEnabled: boolean;
-    claudeUnifiedTerminalHost: 'auto' | 'tmux' | 'zellij' | 'herdr';
+    claudeUnifiedTerminalHost: ClaudeUnifiedTerminalHost;
     claudeUnifiedTerminalResumeChoice: 'ask_every_time' | 'resume_from_summary' | 'resume_full_session';
     claudeRemoteSettingSourcesV2: readonly (typeof CLAUDE_SETTING_SOURCES_V2)[number][];
     claudeCodeExperimentalAgentTeamsEnabled: boolean;

@@ -1,6 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { AgentModelOptionValueIdSchema, type AgentModelOption, type ProviderModelDescriptorV1 } from '../../models/descriptor.js';
+import { AgentModelOptionValueIdSchema, type AgentModelOption, type AgentModelOptionSchema, type ProviderModelDescriptorV1 } from '../../models/descriptor.js';
 import type { AgentProviderRequirementsV1 } from '../compatibility/v1.js';
 import { providerCatalogFields } from './fields.js';
 
@@ -106,7 +106,7 @@ export function formatReasoningEffortTierLabel(tier: string): string {
 
 const catalogReasoningEffortLevels = ['none', 'minimal', ...PROVIDER_REASONING_EFFORT_LEVELS_V1] as const;
 
-function projectProviderReasoningModelOptions(levels: readonly string[], defaultEffort: unknown): readonly AgentModelOption[] {
+function projectProviderReasoningModelOptions(levels: readonly string[], defaultEffort: unknown): readonly z.output<typeof AgentModelOptionSchema>[] {
   if (levels.length === 0) return [];
   const currentValue = typeof defaultEffort === 'string' && levels.includes(defaultEffort)
     ? defaultEffort : levels.includes('high') ? 'high' : levels[levels.length - 1]!;
@@ -118,7 +118,7 @@ function projectProviderReasoningModelOptions(levels: readonly string[], default
 export function buildProviderReasoningModelOptions(input: Readonly<{
   supportedLevels: readonly ProviderReasoningEffortLevelV1[];
   defaultEffort?: ProviderReasoningEffortLevelV1 | null;
-}>): readonly AgentModelOption[] {
+}>): readonly z.output<typeof AgentModelOptionSchema>[] {
   return projectProviderReasoningModelOptions(
     PROVIDER_REASONING_EFFORT_LEVELS_V1.filter(level => input.supportedLevels.includes(level)),
     input.defaultEffort,
