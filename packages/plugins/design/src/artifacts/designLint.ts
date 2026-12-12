@@ -1,6 +1,7 @@
 import { compositeThemeColor, parseThemeColorValue, themeContrastRatio } from '@happier-dev/plugin-sdk/ui';
 import type { RenderGeometryObservationV1 } from '@happier-dev/plugin-sdk/ui/client';
 import { z } from 'zod/v4';
+import type { DesignRasterScale } from './designExport.js';
 import { designPresetSafeZone } from './designFramePresets.js';
 import { describeDesignParameterBindingMismatch } from './designParameters.js';
 
@@ -129,7 +130,7 @@ function reportParameterBindings(reporter: ReturnType<typeof lintResult>['report
     }
 }
 
-export function lintDesignGeometry(frameId: string, viewport: Viewport, observation: RenderGeometryObservationV1) {
+export function lintDesignGeometry(frameId: string, viewport: Viewport, observation: RenderGeometryObservationV1, scale: DesignRasterScale = 1) {
     const { issues, summary, reporter } = lintResult();
     reportParameterBindings(reporter, frameId, observation.parameterBindings ?? []);
     const { safeZone, minimum } = viewportRules(viewport);
@@ -149,7 +150,7 @@ export function lintDesignGeometry(frameId: string, viewport: Viewport, observat
             }, undefined);
             reportText(report, { color: text.color, size: text.fontSize, weight: text.fontWeight, background }, minimum);
         }
-        if (image || missingAlt) reportImage(report, image?.hasAlt ?? false, image, bounds);
+        if (image || missingAlt) reportImage(report, image?.hasAlt ?? false, image, bounds, scale);
     }
     return { issues, summary };
 }

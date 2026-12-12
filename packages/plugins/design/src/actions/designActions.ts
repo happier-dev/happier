@@ -9,7 +9,7 @@ import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, RegistryCopyLineageV1Schema, RegistryItemPointerV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { decodeBase64, FileUploadSourceV1ProtocolSchema, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
-import { DESIGN_ACTION_IDS as ids, DESIGN_PLUGIN_ID } from './designActionIds.js';
+import { DESIGN_ACTION_IDS as ids, DESIGN_PLUGIN_ID, designCheckHint } from './designActionIds.js';
 import {
     encodeDesignRepoActionMedia, fitDesignRepoActionMediaForEnvelope, resolveDesignRepoActionMedia,
     DesignRepoActionMediaSchema, DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
@@ -318,6 +318,14 @@ export async function readMutation(context: PluginAccountActionContext, input: W
     return basis;
 }
 
+function checkAfterEdit<T extends { ref: DesignWorkRefV1 }>(address: T, work: DesignWorkV1, frameId: string,
+    repoTokenModes?: OpenRepoWork['repoTokenModes']) {
+    const frameRevision = work.frames[frameId]!.frameRevision;
+    const scene = resolveDesignRenderScene(work, { frameId, frameRevision }, undefined, repoTokenModes);
+    if (!scene.ok) return undefined;
+    return designCheckHint({ ...address, frameId, frameRevision, viewportId: scene.viewportId, modeId: scene.modeId });
+}
+
 async function mutateFrame(context: PluginAccountActionContext, input: z.infer<z.ZodObject<typeof frameMutation>>,
     operations: readonly DesignLayerEditV1[], allowLocked?: boolean, image?: z.infer<typeof DesignUploadedImageV1Schema>,
     upload?: PickedImageUpload): Promise<Record<string, JsonValue>> {
@@ -353,8 +361,9 @@ async function mutateFrame(context: PluginAccountActionContext, input: z.infer<z
         assertInsertedAssets(workWithAsset);
         const next = editDesignWorkLayers(workWithAsset, input.frameId, operations, 1, { allowLocked });
         const saved = await saveRepo(context, basis, next.work, undefined, addedMedia, upload);
+        const designCheck = checkAfterEdit({ ref: target, repoSaveBasis: saved.repoSaveBasis }, saved.work, input.frameId, basis.repoTokenModes);
         return { repoSaveBasis: saved.repoSaveBasis, frameRevision: saved.work.frames[input.frameId]!.frameRevision,
-            result: { inverse: next.inverse }, rebased: false };
+            result: { inverse: next.inverse }, rebased: false, ...(designCheck ? { designCheck } : {}) };
     }
     if (!expected || input.repoSaveBasis || input.confirmUnsupportedMarkup) {
         fail('design_invalid_edit', 'Read the Artifact Work to get its revision.');
@@ -387,8 +396,9 @@ async function mutateFrame(context: PluginAccountActionContext, input: z.infer<z
         next = apply(basis, expected);
         saved = await persistWork(context, basis, next.work, undefined, addedMedia);
     }
+    const designCheck = checkAfterEdit({ ref: target, revision: saved.revision }, next.work, input.frameId);
     return { ...saved, frameRevision: next.work.frames[input.frameId]!.frameRevision, result: { inverse: next.inverse },
-        rebased: !pluginJsonValuesEqual(expected, basis.artifact.revision) };
+        ...(designCheck ? { designCheck } : {}), rebased: !pluginJsonValuesEqual(expected, basis.artifact.revision) };
 }
 
 const storage = (context: PluginAccountActionContext) => requireAccountStorage(context, {
@@ -765,8 +775,14 @@ export const designActions = {
                 inverses.push({ frameId, inverse: next.inverse });
             }
             context.signal.throwIfAborted();
-            return { ...await save(context, basis, work), mutationId: input.mutationId, verdict: 'committed',
-                frames: inverses.reverse().map(step => ({ ...step, frameRevision: frameOf(work, step.frameId).frameRevision })) };
+            const saved = await save(context, basis, work);
+            const distinctFrames = new Set(input.edits.map(edit => edit.frameId));
+            const designChecks = [...distinctFrames].flatMap(frameId => {
+                const hint = checkAfterEdit({ ref: input.ref, revision: saved.revision }, work, frameId);
+                return hint ? [hint] : [];
+            });
+            return { ...saved, mutationId: input.mutationId, verdict: 'committed',
+                frames: inverses.reverse().map(step => ({ ...step, frameRevision: frameOf(work, step.frameId).frameRevision })), designChecks };
         }
         return { ...await mutateFrame(context, input, input.operations, input.allowLocked, 'image' in input ? input.image : undefined,
             'source' in input ? { source: input.source, pickedImage: input.pickedImage } : undefined),

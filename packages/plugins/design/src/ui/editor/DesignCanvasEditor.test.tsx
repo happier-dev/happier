@@ -726,8 +726,15 @@ describe('DesignCanvasEditor', () => {
         await choose('frame.jpg');
         await vi.waitFor(() => expect(saved.at(-1)).toMatchObject({ name: 'frame.jpg', blob: { type: 'image/jpeg' } }));
         expect(qualityUsed).toHaveBeenLastCalledWith(0.65);
+        await act(async () => editor.button('Preview PNG')!.click());
+        expect(editor.container.querySelector('img[alt="Export preview"]')?.getAttribute('src')).toBe('blob:design');
         const output = drawn.mock.calls.at(-1);
-        expect(work.viewports.some(view => view.width * 3 === output?.[3] && view.height * 3 === output?.[4])).toBe(true);
+        const dimensions = work.viewports.find(view => view.width * 3 === output?.[3] && view.height * 3 === output?.[4]);
+        expect(dimensions).toBeDefined();
+        const width = dimensions!.width * 3;
+        const height = dimensions!.height * 3;
+        const bytes = new TextEncoder().encode(`${width}×${height}`).length;
+        expect(editor.container.querySelector('figure figcaption')?.textContent).toContain(`${width} × ${height} px · ${bytes} bytes`);
       } finally {
         if (!hadDecode) delete image.decode;
         context.mockRestore();

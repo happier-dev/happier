@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { writeZipEntriesV1 } from '@happier-dev/plugin-sdk/resources';
-import { DESIGN_CODE_EXPORT_FORMATS, DESIGN_TOKEN_EXPORT_FORMATS } from '../../artifacts/designExport.js';
+import { DESIGN_CODE_EXPORT_FORMATS, DESIGN_RASTER_SCALES, DESIGN_TOKEN_EXPORT_FORMATS, type DesignRasterScale } from '../../artifacts/designExport.js';
 import type { DesignLintIssueV1 } from '../../artifacts/designLint.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { rasterizeMountedDesignFrame } from '../../render/mountedDesignRender.js';
@@ -12,27 +12,29 @@ import { designFramePlacements, designViewports, type DesignFramePlacement } fro
 
 export type DesignEditorExportFormat = typeof DESIGN_CODE_EXPORT_FORMATS[number] | typeof DESIGN_TOKEN_EXPORT_FORMATS[number];
 type DesignExportTarget = Readonly<{ frameId: string; frameRevision: number; viewportId: string; modeId?: string }>;
+export type DesignExportIssue = Readonly<{ issue: DesignLintIssueV1; viewportId: string }>;
 export type DesignRenderExports = Readonly<{
-  pdf(target: DesignExportTarget): Promise<Blob>;
-  preflight(target: DesignExportTarget): Promise<readonly DesignLintIssueV1[]>;
-  saveImage?(target: DesignExportTarget): Promise<readonly DesignLintIssueV1[] | void>;
-  sendToSocial?(targets: readonly DesignExportTarget[]): Promise<readonly DesignLintIssueV1[] | void>;
+  pdf(target: DesignExportTarget, pages?: readonly DesignExportTarget[]): Promise<Blob>;
+  preflight(target: DesignExportTarget, scale?: DesignRasterScale): Promise<readonly DesignExportIssue[]>;
+  saveImage?(target: DesignExportTarget): Promise<readonly DesignExportIssue[] | void>;
+  sendToSocial?(targets: readonly DesignExportTarget[]): Promise<readonly DesignExportIssue[] | void>;
 }>;
 
 const DESIGN_DOWNLOADS: ReadonlyArray<Readonly<{ name: string; hint: string } & (
   { format: DesignEditorExportFormat; type: string } | { type: 'image/png' | 'image/jpeg'; transparent?: boolean }
-  | { type: 'application/zip'; scope: 'frame' | 'work' } | { type: 'application/pdf' }
+  | { type: 'application/zip' | 'application/pdf'; scope: 'frame' | 'work' }
 )>> = [
   { name: 'design.html', format: 'html-css', type: 'text/html', hint: 'Standalone page' },
   { name: 'design.svg', format: 'svg', type: 'image/svg+xml', hint: 'Vector image' },
   { name: 'tokens.css', format: 'css-tokens', type: 'text/css', hint: 'CSS custom properties' },
   { name: 'DESIGN.md', format: 'design-md', type: 'text/markdown', hint: 'Design notes and tokens' },
-  { name: 'frame.png', type: 'image/png', hint: 'PNG at 2×' },
-  { name: 'frame.jpg', type: 'image/jpeg', hint: 'JPEG at 2×' },
+  { name: 'frame.png', type: 'image/png', hint: 'PNG image' },
+  { name: 'frame.jpg', type: 'image/jpeg', hint: 'JPEG image' },
   { name: 'frame-transparent.png', type: 'image/png', hint: 'PNG without the frame background', transparent: true },
   { name: 'frame.zip', type: 'application/zip', scope: 'frame', hint: 'Current frame at each available viewport' },
   { name: 'all-frames.zip', type: 'application/zip', scope: 'work', hint: 'All frames across this design as PNGs' },
-  { name: 'frame.pdf', type: 'application/pdf', hint: 'PDF from a connected Machine' },
+  { name: 'frame.pdf', type: 'application/pdf', scope: 'frame', hint: 'Current frame on a connected Machine' },
+  { name: 'all-frames.pdf', type: 'application/pdf', scope: 'work', hint: 'One page per frame on a connected Machine' },
 ];
 
 function saveDesignFile(name: string, blob: Blob) {
@@ -131,11 +133,26 @@ export function DesignCodeSection({ frameId, modeId, viewportId, nodeId, revisio
 }
 
 
+function RasterPreview({ image, width, height }: { image: Blob; width: number; height: number }) {
+  const [url, setUrl] = useState<string>();
+  useEffect(() => {
+    const next = URL.createObjectURL(image);
+    setUrl(next);
+    return () => URL.revokeObjectURL(next);
+  }, [image]);
+  return (
+    <figure>
+      {url ? <img src={url} alt="Export preview" style={{ display: 'block', maxWidth: '100%', maxHeight: '30vh', objectFit: 'contain' }} /> : null}
+      <figcaption>{width} × {height} px · {image.size} bytes</figcaption>
+    </figure>
+  );
+}
+
 type ExportPane = 'Code' | 'Image' | 'Send to Social';
-const RASTER_SCALES = [1, 2, 3] as const;
+
 
 export function DesignExport({ work, placement, modeId, revision, readCode, rasterMedia, repoTokenModes,
-  renderExports, nodeId }: {
+  renderExports, nodeId, onIssue, canFixAlt, onFixAlt, onUndo }: {
   work: DesignWorkV1;
   placement: DesignFramePlacement;
   modeId?: string;
@@ -145,14 +162,21 @@ export function DesignExport({ work, placement, modeId, revision, readCode, rast
   rasterMedia?: DesignCanvasEditorProps['rasterMedia'];
   repoTokenModes?: DesignCanvasEditorProps['repoTokenModes'];
   renderExports?: DesignRenderExports;
+  onIssue(item: DesignExportIssue): void;
+  canFixAlt?(frameId: string): boolean;
+  onFixAlt?(item: DesignExportIssue, alt: string): void;
+  onUndo?: DesignCanvasEditorProps['onUndo'];
 }) {
   const [pane, setPane] = useState<ExportPane>('Code');
-  const [scale, setScale] = useState<(typeof RASTER_SCALES)[number]>(2);
+  const [scale, setScale] = useState<DesignRasterScale>(2);
   const [quality, setQuality] = useState(92);
   const [scope, setScope] = useState<'selection' | 'frame'>('selection');
   const [chosen, setChosen] = useState(() => new Set([placement.key]));
   const [checking, setChecking] = useState(false);
-  const [status, setStatus] = useState<{ work: DesignWorkV1; key: string; message: string; issues?: readonly DesignLintIssueV1[]; failed?: boolean }>();
+  const [appliedAlt, setAppliedAlt] = useState(false);
+  const [fix, setFix] = useState<{ item: DesignExportIssue; alt: string }>();
+  const [preview, setPreview] = useState<{ work: DesignWorkV1; key: string; image: Blob }>();
+  const [status, setStatus] = useState<{ work: DesignWorkV1; key: string; message: string; issues?: readonly DesignExportIssue[]; failed?: boolean }>();
   const { frameId, viewport } = placement;
   const targetOf = (frameId: string, viewportId: string) => ({
     frameId, frameRevision: work.frames[frameId]!.frameRevision, viewportId, modeId,
@@ -160,20 +184,29 @@ export function DesignExport({ work, placement, modeId, revision, readCode, rast
   const targets = pane === 'Send to Social'
     ? work.roots.flatMap(page => designFramePlacements(work, page)) : [];
   const selected = targets.filter(frame => chosen.has(frame.key));
-  const key = JSON.stringify([pane, placement.key, modeId, scale, quality, [...chosen]]);
+  const key = pane === 'Send to Social'
+    ? JSON.stringify([pane, modeId, [...chosen]]) : JSON.stringify([pane, placement.key, modeId, scale, quality]);
   const current = status?.work === work && status.key === key ? status : undefined;
-  async function run(label: string, operation: () => Promise<readonly DesignLintIssueV1[] | void>, success: string) {
+  async function run(label: string, operation: () => Promise<readonly DesignExportIssue[] | void>, success: string) {
     setChecking(true);
+    setFix(undefined);
     setStatus({ work, key, message: label });
     try {
       const result = await operation();
       const issues = result || undefined;
-      setStatus({ work, key, message: success, issues, failed: issues?.some(issue => issue.severity === 'error') });
+      setStatus({ work, key, message: success, issues, failed: issues?.some(({ issue }) => issue.severity === 'error') });
     } catch (error) {
       setStatus({ work, key, failed: true, message: error instanceof Error ? error.message : 'The Design action could not be completed.' });
     } finally {
       setChecking(false);
     }
+  }
+
+  function previewImage(mime: 'image/png' | 'image/jpeg', transparent?: boolean) {
+    void run('Preparing preview…', async () => {
+      setPreview(undefined);
+      setPreview({ work, key, image: await raster(frameId, viewport.id, mime, transparent) });
+    }, 'Preview ready.');
   }
 
   function raster(id: string, viewportId: string, mime: 'image/png' | 'image/jpeg', transparent?: boolean) {
@@ -208,7 +241,16 @@ export function DesignExport({ work, placement, modeId, revision, readCode, rast
       output = new Blob([await readCode(frameId, file.format, modeId, viewport.id)], { type: file.type });
     } else if (file.type === 'application/pdf') {
       if (!renderExports) throw new Error('Choose a connected Machine with managed Chromium to export PDF.');
-      output = await renderExports.pdf(targetOf(frameId, viewport.id));
+      const pages = new Map<string, DesignExportTarget>();
+      if (file.scope === 'work') {
+        for (const page of work.roots) {
+          for (const frame of designFramePlacements(work, page)) {
+            if (!pages.has(frame.frameId)) pages.set(frame.frameId, targetOf(frame.frameId, frame.viewport.id));
+          }
+        }
+      }
+      const [first, ...rest] = pages.values();
+      output = await renderExports.pdf(first ?? targetOf(frameId, viewport.id), rest);
     } else if (file.type === 'application/zip') {
       output = await archive(file.scope === 'work');
     } else {
@@ -239,18 +281,23 @@ export function DesignExport({ work, placement, modeId, revision, readCode, rast
       ) : pane === 'Image' ? (
         <>
           <div className="dce-seg" role="group" aria-label="Image scale">
-            {RASTER_SCALES.map(value => (
+            {DESIGN_RASTER_SCALES.map(value => (
               <button type="button" key={value} aria-pressed={scale === value} onClick={() => setScale(value)}>{value}×</button>
             ))}
           </div>
           <label>JPEG quality {quality}% <input aria-label="JPEG quality" type="range" min={0} max={100} value={quality}
             onChange={event => setQuality(event.currentTarget.valueAsNumber)} /></label>
           <div className="dce-row2 wrap">
+            <button type="button" className="dce-btn secondary sm" disabled={checking} onClick={() => previewImage('image/png')}>Preview PNG</button>
+            <button type="button" className="dce-btn secondary sm" disabled={checking} onClick={() => previewImage('image/jpeg')}>Preview JPEG</button>
+            <button type="button" className="dce-btn secondary sm" disabled={checking} onClick={() => previewImage('image/png', true)}>Preview transparent PNG</button>
+          </div>
+          <div className="dce-row2 wrap">
           <DownloadMenu files={DESIGN_DOWNLOADS.filter(file => !('format' in file) && (file.type !== 'application/pdf' || renderExports))} download={download} />
           {renderExports?.saveImage ? <button type="button" className="dce-btn secondary sm" disabled={checking}
             onClick={() => void run('Saving image…', () => renderExports.saveImage!(targetOf(frameId, viewport.id)), 'Image saved to Artifacts.')}>Save as image</button> : null}
           {renderExports ? <button type="button" className="dce-btn secondary sm" disabled={checking}
-            onClick={() => void run('Checking frame…', () => renderExports.preflight(targetOf(frameId, viewport.id)), 'Preflight complete.')}>Preflight</button> : null}
+            onClick={() => void run('Checking frame…', () => renderExports.preflight(targetOf(frameId, viewport.id), scale), 'Preflight complete.')}>Preflight</button> : null}
           </div>
         </>
       ) : (
@@ -278,13 +325,40 @@ export function DesignExport({ work, placement, modeId, revision, readCode, rast
               'Images ready in Social.')}>Open Composer</button>
         </>
       )}
+      {pane !== 'Code' && appliedAlt && onUndo ? <button type="button" className="dce-btn ghost sm" onClick={() => { onUndo(); setAppliedAlt(false); }}>Undo edit</button> : null}
       {current ? <div role={current.failed ? 'alert' : 'status'}>
         {current.failed && current.issues?.length ? null : current.message}
-        {current.issues?.length ? <ul>{current.issues.map(issue => (
-          <li key={JSON.stringify([issue.frameId, issue.nodeId, issue.code])}>
-            {issue.message}
-          </li>
-        ))}</ul> : null}
+        {pane === 'Image' && preview?.work === work && preview.key === key
+          ? <RasterPreview image={preview.image} width={viewport.width * scale} height={viewport.height * scale} /> : null}
+        {current.issues?.length ? <ul>{current.issues.map(item => {
+          const { issue, viewportId } = item;
+          const node = work.frames[issue.frameId]?.layerTree.nodes[issue.nodeId];
+          const canFix = onFixAlt && canFixAlt?.(issue.frameId) && issue.code === 'missing_alt' && node?.kind === 'element';
+          return (
+            <li key={JSON.stringify([issue.frameId, viewportId, issue.nodeId, issue.code])}>
+              <button type="button" className="dce-btn ghost sm" onClick={() => onIssue(item)}>{issue.message}</button>
+              {canFix && fix?.item !== item ? (
+                <button type="button" className="dce-btn secondary sm" onClick={() => {
+                  onIssue(item);
+                  setFix({ item, alt: node.attributes.alt ?? '' });
+                }}>Edit alt text</button>
+              ) : null}
+              {canFix && fix?.item === item ? (
+                <form onSubmit={event => {
+                  event.preventDefault();
+                  const alt = fix.alt.trim();
+                  if (!alt) return;
+                  onFixAlt(item, alt);
+                  setFix(undefined);
+                  setAppliedAlt(true);
+                }}>
+                  <label>Alt text <input aria-label="Alt text" value={fix.alt} onChange={event => setFix({ item, alt: event.currentTarget.value })} /></label>
+                  <button type="submit" className="dce-btn primary sm" disabled={!fix.alt.trim()}>Apply alt text</button>
+                </form>
+              ) : null}
+            </li>
+          );
+        })}</ul> : null}
       </div> : null}
     </section>
   );

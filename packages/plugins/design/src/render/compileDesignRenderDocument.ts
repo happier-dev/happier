@@ -16,20 +16,34 @@ type DesignRenderDocumentInput = Readonly<{
     fontFaces?: readonly DesignPackageFontFaceV1[];
 }>;
 
-/** The Artifact parser validates tags, attributes and styles before this inert document is compiled. */
-export function compileDesignRenderDocument(input: DesignRenderDocumentInput): string {
+function compileDesignFrameHost(input: DesignRenderDocumentInput): string {
     const frame = projectDesignFrameReferences(input.frame);
     const layerHtml = serializeDesignMarkup(frame.layerTree, {
         ...input, layerIdAttribute: DESIGN_LAYER_ATTRIBUTE,
     });
     const authorCss = serializeDesignStyleBlock(designFrameQueryCss(frame.stylesheet));
-    const fonts = serializeDesignFontFaces(input);
     const { width, height } = input.viewport;
     const style = serializeDesignInlineStyles(designFrameRootStyles({ width, height, tokens: input.tokens, frame: input.frame }));
-    return `<!doctype html><meta charset="utf-8"><style>body{margin:0}${fonts}</style>`
-        + `<div data-sc-finite-host style="width:${width}px;height:${height}px"><template shadowrootmode="open">`
+    return `<div data-sc-finite-host style="width:${width}px;height:${height}px"><template shadowrootmode="open">`
         + `<style>${DESIGN_FRAME_ISOLATION_CSS}</style><style>${authorCss}</style>`
         + `<div data-sc-frame${serializeDesignAttributes({ style })}>${layerHtml}</div></template></div>`;
+}
+
+function renderDocument(body: string, css: string, input: DesignRenderDocumentInput) {
+    return `<!doctype html><meta charset="utf-8"><style>body{margin:0}${serializeDesignFontFaces(input)}${css}</style>${body}`;
+}
+
+/** The Artifact parser validates tags, attributes and styles before these inert documents are compiled. */
+export function compileDesignRenderDocument(input: DesignRenderDocumentInput): string {
+    return renderDocument(compileDesignFrameHost(input), '', input);
+}
+
+export function compileDesignPrintDocument(inputs: readonly [DesignRenderDocumentInput, ...DesignRenderDocumentInput[]]): string {
+    const css = inputs.map(({ viewport: { width, height } }, index) =>
+        `@page design-${index}{size:${width}px ${height}px;margin:0}`).join('');
+    const body = inputs.map((input, index) =>
+        `<section style="page:design-${index};height:${input.viewport.height}px;overflow:clip">${compileDesignFrameHost(input)}</section>`).join('');
+    return renderDocument(body, css, inputs[0]);
 }
 
 /** Compile the same isolated frame for rasterization by the mounted browser's canvas. */

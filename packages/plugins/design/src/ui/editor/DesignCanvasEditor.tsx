@@ -142,6 +142,7 @@ import { DesignIcon, type DesignIconName } from './designIcons.js';
 import { useDesignPointerDrag } from './useDesignPointerDrag.js';
 import {
   designFramePlacements,
+  frameIdsUnder,
   designViewports,
   designLayerName,
   designLayerPath,
@@ -1189,7 +1190,14 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     <DesignExport work={work} placement={exportPlacement} readCode={props.readCode} revision={props.exportRevision}
       modeId={modeId ?? undefined} rasterMedia={props.rasterMedia} repoTokenModes={props.repoTokenModes}
       nodeId={activeFrameId === exportPlacement.frameId ? selectedId ?? undefined : undefined}
-      renderExports={props.renderExports} />
+      renderExports={props.renderExports} onIssue={({ issue, viewportId }) => {
+        const ownerPage = work.roots.find(page => frameIdsUnder(work, page).includes(issue.frameId));
+        if (ownerPage && ownerPage !== pageId) setPageId(ownerPage);
+        select(issue.frameId, [issue.nodeId], viewportId);
+        setInspectorTab('style');
+      }} canFixAlt={frameId => canEditWork && !readOnlyFrameIds?.has(frameId)} onFixAlt={canEditWork ? ({ issue }, alt) => {
+        countedEdit(issue.frameId, [{ op: 'set_attributes', nodeId: issue.nodeId, attributes: { alt } }]);
+      } : undefined} onUndo={canEditWork && props.canUndo ? props.onUndo : undefined} />
   );
 
   const comments = collaboration ? (props.comments ?? []) : [];

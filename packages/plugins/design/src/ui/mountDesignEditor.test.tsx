@@ -291,7 +291,7 @@ describe('hosted Design editor mounted observation', () => {
         const capture = { artifactRef: { serverId: 'home', artifactId: 'saved-png', revision },
             mime: 'image/png' as const, digest, byteSize: 64 };
         const altText = 'Plans that grow with your agents. Start free on your own machines. Bring your Team when sessions get shared.';
-        let missingAlt = hasHeadline;
+        let missingAlt = hasHeadline && !carousel;
         const storageRead = vi.fn(async () => { throw new Error('An exact receipt needs no Artifact read'); });
         const { manifest, plugin } = await import('../../../social/src/manifest.js');
         const { default: surface } = await import('../../../social/src/ui/SocialPostsSurface.js');
@@ -375,7 +375,8 @@ describe('hosted Design editor mounted observation', () => {
             await act(async () => button!.click());
         }
         await click('Export / Code');
-        if (hasHeadline) {
+        if (hasHeadline && !carousel) {
+            await click('Image');
             await click('Save as image');
             expect(host.textContent).toContain('Image needs non-empty alternative text.');
             expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.screenshot)).toHaveLength(0);
@@ -438,10 +439,12 @@ describe('hosted Design editor mounted observation', () => {
         if (hasHeadline) expect(hint.textContent).toContain('The text backdrop could not be measured.');
         expect(effects.persist).toHaveBeenCalledTimes(hasHeadline ? 2 : 1);
         expect(storageRead).not.toHaveBeenCalled();
-        expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.lint)).toHaveLength(hasHeadline ? 2 : 1);
+        const lintScales = executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.lint)
+            .map(([, request]) => typeof request === 'object' && request && 'scale' in request ? request.scale : 1);
+        expect(lintScales).toEqual(hasHeadline ? [1, 2, 1] : [1]);
     });
 
-    it('adopts an acknowledged mounted edit at the bound revision and undoes it through the editor', async () => {
+    it.each(['agent layer edit', 'preflight alt text edit'])('adopts and undoes the %s through the editor', async (flow) => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -449,6 +452,13 @@ describe('hosted Design editor mounted observation', () => {
         const work = createPricingWork();
         const frameId = 'pricing-page';
         const layerId = layerIdByName(work, frameId, 'Start a Team');
+        const fixesAlt = flow === 'preflight alt text edit';
+        const imageId = 'export-image';
+        if (fixesAlt) {
+            work.frames[frameId]!.layerTree.roots.push(imageId);
+            work.frames[frameId]!.layerTree.nodes[imageId] = { kind: 'element', namespace: 'html', tag: 'img', children: [],
+                attributes: { 'data-name': 'Cover image' }, styles: { width: '120px', height: '80px' } };
+        }
         const operations = [{ op: 'duplicate', nodeId: layerId, parentId: null }];
         const revision = { headerVersion: 1, bodyVersion: work.frames[frameId]!.frameRevision };
         let persisted = work;
@@ -496,21 +506,51 @@ describe('hosted Design editor mounted observation', () => {
         const command = publishCurrentUiContext.mock.lastCall?.[0]?.commands?.[0];
         expect(command?.command).toMatchObject({ kind: 'executeAction',
             input: { ref: { serverId: 'home', artifactId: 'work' }, frameId, expectedFrameRevision: revision.bodyVersion } });
-        const actionInput = { ...command.command.input, operations, mutationId: 'mounted-duplicate' };
-        const result = await executeAction(DESIGN_ACTION_IDS.edit, actionInput);
-        const event = { action: DESIGN_ACTION_IDS.edit, input: actionInput, result: JSON.parse(JSON.stringify(result)) };
-        await act(async () => {
-            receive?.(event);
-            receive?.(event);
-        });
-        const duplicateId = persisted.frames[frameId]!.layerTree.roots.at(-1);
-        expect(duplicateId).toBeTruthy();
-        expect([...host.querySelectorAll('[data-dce-placement]')].some(placement =>
-            placement.shadowRoot?.querySelector(`[data-sc-layer="${duplicateId}"]`))).toBe(true);
+        if (fixesAlt) {
+            async function click(label: string) {
+                const button = [...host.querySelectorAll('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === label);
+                expect(button, label).toBeDefined();
+                await act(async () => button!.click());
+            }
+            await click('Export / Code');
+            await click('Image');
+            await click('Preflight');
+            await click('Image needs non-empty alternative text.');
+            expect(host.querySelector('[role="treeitem"][aria-selected="true"]')?.textContent).toContain('Cover image');
+            await click('Edit alt text');
+            const field = host.querySelector<HTMLInputElement>('input[aria-label="Alt text"]')!;
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, 'Green cover illustration');
+                field.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+            await click('Apply alt text');
+            expect(persisted.frames[frameId]!.layerTree.nodes[imageId]).toMatchObject({ attributes: { alt: 'Green cover illustration' } });
+        } else {
+            const actionInput = { ...command.command.input, operations, mutationId: 'mounted-duplicate' };
+            const result = await executeAction(DESIGN_ACTION_IDS.edit, actionInput);
+            expect(result).toMatchObject({ designCheck: { action: DESIGN_ACTION_IDS.lint,
+                input: { ref: actionInput.ref, revision: currentRevision, frameId,
+                    frameRevision: persisted.frames[frameId]!.frameRevision } } });
+            const event = { action: DESIGN_ACTION_IDS.edit, input: actionInput, result: JSON.parse(JSON.stringify(result)) };
+            await act(async () => {
+                receive?.(event);
+                receive?.(event);
+            });
+            const duplicateId = persisted.frames[frameId]!.layerTree.roots.at(-1);
+            expect(duplicateId).toBeTruthy();
+            expect([...host.querySelectorAll('[data-dce-placement]')].some(placement =>
+                placement.shadowRoot?.querySelector(`[data-sc-layer="${duplicateId}"]`))).toBe(true);
+        }
         const undo = host.querySelector<HTMLButtonElement>('button[aria-label="Undo"]');
         expect(undo).not.toBeNull();
         expect(undo!.disabled).toBe(false);
-        await act(async () => undo!.click());
+        if (fixesAlt) {
+            const inlineUndo = [...host.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === 'Undo edit');
+            expect(inlineUndo).toBeDefined();
+            await act(async () => inlineUndo!.click());
+        } else {
+            await act(async () => undo!.click());
+        }
         expect(persisted.frames[frameId]!.layerTree).toEqual(work.frames[frameId]!.layerTree);
         expect(undo!.disabled).toBe(true);
         expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.edit)).toHaveLength(2);

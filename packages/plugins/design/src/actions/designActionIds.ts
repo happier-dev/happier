@@ -29,3 +29,8 @@ export const DESIGN_ACTION_IDS = {
     blockInsert: DESIGN_BLOCK_ACTION_IDS.insert, blockRefresh: DESIGN_BLOCK_ACTION_IDS.refresh,
     libraryImageInsert: DESIGN_BLOCK_ACTION_IDS.insertImage,
 } as const;
+
+/** Follow-up on the admitted revision so a person or agent can request rendered findings. */
+export function designCheckHint<T>(input: T) {
+    return { action: DESIGN_ACTION_IDS.lint, input } as const;
+}

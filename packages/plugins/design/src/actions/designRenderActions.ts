@@ -5,19 +5,21 @@ import type { MountedRenderRequestV1, MountedRenderResponseV1 } from '@happier-d
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 
 import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js';
+import type { DesignRasterScale } from '../artifacts/designExport.js';
 import { lintDesignGeometry } from '../artifacts/designLint.js';
-import { inspectDesignParameterBindings } from '../artifacts/designParameters.js';
+import { applyDesignParameters, inspectDesignParameterBindings } from '../artifacts/designParameters.js';
 import type { DesignPackageAssetV1, DesignPackageFontFaceV1 } from '../artifacts/designPackageV1.js';
 import type { DesignTokenModeV1 } from '../artifacts/designSystemV1.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
-import { renderInput, type RenderActionId, type RepoRenderTarget } from './designRenderDeclarations.js';
+import { designCheckHint } from './designActionIds.js';
+import { renderInput, type DesignPdfPage, type RenderActionId, type RepoRenderTarget } from './designRenderDeclarations.js';
 
 export { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './designActionIds.js';
 export { openRepoWorkOnDaemon } from './designActions.js';
 
 type RenderTarget = MountedRenderRequestV1['target'];
-type PdfOperation = Readonly<{ kind: 'pdf' }>;
+type PdfOperation = Readonly<{ kind: 'pdf'; allPages?: true }>;
 type RenderOperation = MountedRenderRequestV1['operation'] | PdfOperation;
 type RenderResult = Extract<MountedRenderResponseV1, { status: 'rendered' }>;
 type RenderObservation = RenderResult['observation'] | Readonly<{ kind: 'pdf'; pdfBase64: string }>;
@@ -77,24 +79,33 @@ function exactArtifactContent(snapshot: OpenedDesignSnapshot, requested: RenderT
     return decodeDesignWorkContent(artifact, bytes);
 }
 
-async function compileFrame({ work, media, repoTokenModes }: RenderContent, requested: DesignRenderTarget,
-    operation: RenderOperation): Promise<FiniteDesignFrame> {
+function resolveRenderFrame({ work, media, repoTokenModes }: RenderContent, requested: DesignRenderTarget) {
     const scene = resolveDesignRenderScene(work, requested, undefined, repoTokenModes);
     if (!scene.ok) failure(scene.code, 'The requested Design frame, viewport, or mode is unavailable.');
     const { frame, viewport, tokens } = scene;
-    const renderScene = { frame, viewport, tokens: tokens ?? {},
+    return { frame, viewport, tokens: tokens ?? {},
         ...(media ? { assets: media.assets, fontFaces: media.fontFaces } : {}) };
+}
+
+async function compileFrame(content: RenderContent, requested: DesignRenderTarget,
+    operation: RenderOperation, pages?: readonly DesignPdfPage[]): Promise<FiniteDesignFrame> {
+    const renderScene = resolveRenderFrame(content, requested);
+    const { viewport } = renderScene;
     if (operation.kind === 'screenshot') {
         const { compileDesignRasterExpression } = await import('../render/mountedDesignRender.js');
         return { operation, viewport, rasterExpression: compileDesignRasterExpression(renderScene) };
     }
-    const { compileDesignRenderDocument } = await import('../render/compileDesignRenderDocument.js');
+    const { compileDesignRenderDocument, compileDesignPrintDocument } = await import('../render/compileDesignRenderDocument.js');
+    if (operation.kind === 'pdf' && pages?.length) {
+        const scenes = pages.map(page => resolveRenderFrame(content, { ...requested, ...page }));
+        return { operation: { kind: 'pdf', allPages: true }, viewport, html: compileDesignPrintDocument([renderScene, ...scenes]) };
+    }
     return { operation, viewport, html: compileDesignRenderDocument(renderScene) };
 }
 
 async function renderResult(requested: DesignRenderTarget, placement: 'mounted' | 'daemon', engine: RenderResult['engine'],
     viewport: Viewport, observation: RenderObservation, effects: DesignRenderEffects, destination: CaptureDestination,
-    cleanupFailed?: true): Promise<JsonValue> {
+    scale: DesignRasterScale | undefined, cleanupFailed?: true): Promise<JsonValue> {
     const identity = 'repoSaveBasis' in requested ? {
         ref: requested.ref, frameId: requested.frameId, frameRevision: requested.frameRevision,
         viewportId: requested.viewportId, modeId: requested.modeId,
@@ -102,15 +113,16 @@ async function renderResult(requested: DesignRenderTarget, placement: 'mounted' 
     const result = { ...identity, placement, engine, viewport, ...(cleanupFailed ? { cleanupFailed } : {}) };
     if (observation.kind === 'styles') return { ...result, observation: observation.observation };
     if (observation.kind === 'lint/geometry') {
-        return { ...result, ...lintDesignGeometry(requested.frameId, { ...viewport, id: requested.viewportId }, observation) };
+        return { ...result, ...lintDesignGeometry(requested.frameId, { ...viewport, id: requested.viewportId }, observation, scale) };
     }
-    if (observation.kind === 'pdf') return { ...result, mime: 'application/pdf', pdfBase64: observation.pdfBase64 };
+    const designCheck = designCheckHint(requested);
+    if (observation.kind === 'pdf') return { ...result, designCheck, mime: 'application/pdf', pdfBase64: observation.pdfBase64 };
     if ('imageRef' in observation) {
         if (destination === 'artifact') failure('design_screenshot_output_unavailable', 'The renderer did not return an image to save.');
-        return { ...result, imageRef: observation.imageRef, width: observation.imageRef.width, height: observation.imageRef.height };
+        return { ...result, designCheck, imageRef: observation.imageRef, width: observation.imageRef.width, height: observation.imageRef.height };
     }
     effects.signal.throwIfAborted();
-    return { ...result, ...await effects.persist(observation.pngBase64, requested.ref, destination), ...viewport };
+    return { ...result, designCheck, ...await effects.persist(observation.pngBase64, requested.ref, destination), ...viewport };
 }
 
 export async function runDesignRenderAction(localId: RenderActionId, input: JsonValue, effects: DesignRenderEffects): Promise<JsonValue> {
@@ -118,18 +130,20 @@ export async function runDesignRenderAction(localId: RenderActionId, input: Json
     if (!parsed.success) failure('invalid_input', 'Select an exact Design frame, viewport, and mode.');
     const { target: requested, operation } = parsed.data;
     const destination = 'destination' in parsed.data ? parsed.data.destination : undefined;
+    const scale = 'scale' in parsed.data ? parsed.data.scale : undefined;
+    const filledValues = 'filledValues' in parsed.data ? parsed.data.filledValues : undefined;
     effects.signal.throwIfAborted();
     let content: RenderContent;
     if (parsed.data.source === 'artifact') {
         const { clientId, target } = parsed.data;
         if (operation.kind === 'pdf') {
             if (clientId) failure('design_pdf_requires_chromium', 'Choose a connected Machine with managed Chromium to export PDF.');
-        } else {
+        } else if (filledValues === undefined) {
             const mounted = await effects.reverse({ v: 1, requesterAccountId: effects.requesterAccountId, target, operation }, clientId);
             effects.signal.throwIfAborted();
             if (mounted.status === 'rendered') {
                 if (mounted.observation.kind !== operation.kind) failure('invalid_render_response', 'The mounted Design renderer returned an invalid observation.');
-                return renderResult(target, 'mounted', mounted.engine, mounted.viewport, mounted.observation, effects, destination);
+                return renderResult(target, 'mounted', mounted.engine, mounted.viewport, mounted.observation, effects, destination, scale);
             }
             if (mounted.status === 'transport_failure') {
                 throw new PluginError({ code: mounted.errorCode, message: mounted.error ?? 'The mounted Design renderer did not complete the request.',
@@ -146,7 +160,18 @@ export async function runDesignRenderAction(localId: RenderActionId, input: Json
         content = await effects.openRepo(target.ref, target.repoSaveBasis);
     }
     effects.signal.throwIfAborted();
-    const frame = await compileFrame(content, requested, operation);
+    let sceneTarget = requested;
+    if (filledValues !== undefined) {
+        // A mounted renderer has the saved scene. Fill renders an unsaved variant of that exact source revision.
+        resolveRenderFrame(content, requested);
+        const [filled] = applyDesignParameters(content.work, content.media, { rows: [{ values: filledValues }],
+            frameIds: [requested.frameId] });
+        const selected = filled!.frames[0]!;
+        sceneTarget = { ...requested, frameId: selected.frameId, frameRevision: selected.frameRevision,
+            modeId: selected.modeId ?? requested.modeId };
+        content = { ...content, work: filled!.work, ...(filled!.media ? { media: filled!.media } : {}) };
+    }
+    const frame = await compileFrame(content, sceneTarget, operation, 'pages' in parsed.data ? parsed.data.pages : undefined);
     const rendered = await effects.render([frame]);
     if (!rendered.ok) {
         if (operation.kind === 'pdf' && (rendered.errorCode === 'design_renderer_unavailable' || rendered.errorCode === 'adapter_unavailable')) {
@@ -157,7 +182,7 @@ export async function runDesignRenderAction(localId: RenderActionId, input: Json
     const observation = rendered.observations[0];
     if (!observation || observation.kind !== operation.kind) failure('invalid_render_response', 'Managed Chromium returned an invalid observation.', rendered.cleanupFailed);
     const report = observation.kind === 'lint/geometry' ? {
-        ...observation, parameterBindings: inspectDesignParameterBindings(content.work, content.work.frames[requested.frameId]!),
+        ...observation, parameterBindings: inspectDesignParameterBindings(content.work, content.work.frames[sceneTarget.frameId]!),
     } : observation;
-    return renderResult(requested, 'daemon', 'chromium', frame.viewport, report, effects, destination, rendered.cleanupFailed);
+    return renderResult(requested, 'daemon', 'chromium', frame.viewport, report, effects, destination, scale, rendered.cleanupFailed);
 }

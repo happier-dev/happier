@@ -1449,32 +1449,63 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   type AddressedExport = ReturnType<typeof renderTarget>;
-  async function checkFrame(target: AddressedExport) {
-    const result = await input.executeAction(DESIGN_ACTION_IDS.lint, target, options);
+  type ExportScale = NonNullable<Parameters<RenderExports['preflight']>[1]>;
+  async function checkFrame(target: AddressedExport, scale: ExportScale = 1, filledValues?: DesignBulkRow['values']) {
+    const result = await input.executeAction(DESIGN_ACTION_IDS.lint, {
+      ...target, ...(scale !== 1 ? { scale } : {}), ...(filledValues ? { filledValues } : {}),
+    }, options);
     input.signal.throwIfAborted();
     const parsed = DesignLintResultV1Schema.safeParse(result);
     if (!parsed.success) throw new Error('Preflight results are unavailable.');
-    lastCheck = { target, result: parsed.data };
+    if (filledValues === undefined) lastCheck = { target, scale, result: parsed.data };
     return parsed.data;
   }
-  let lastCheck: { target: AddressedExport; result: Awaited<ReturnType<typeof checkFrame>> } | undefined;
+  let lastCheck: { target: AddressedExport; scale: ExportScale; result: Awaited<ReturnType<typeof checkFrame>> } | undefined;
 
   function checkedFrame(target: AddressedExport) {
-    return lastCheck && pluginJsonValuesEqual(lastCheck.target, target) ? lastCheck.result : checkFrame(target);
+    return lastCheck?.scale === 1 && pluginJsonValuesEqual(lastCheck.target, target) ? lastCheck.result : checkFrame(target);
   }
 
-  async function captureImage(target: AddressedExport) {
-    const result = await input.executeAction(DESIGN_ACTION_IDS.screenshot, { ...target, destination: 'artifact' }, options);
+  async function captureImage(target: AddressedExport, filledValues?: DesignBulkRow['values']) {
+    const result = await input.executeAction(DESIGN_ACTION_IDS.screenshot, {
+      ...target, destination: 'artifact', ...(filledValues ? { filledValues } : {}),
+    }, options);
     input.signal.throwIfAborted();
     if (isPluginActionApprovalRequestCreated(result)) throw new Error('Approve the capture to save the image.');
     return result;
   }
 
   const openSurface = input.hostApi?.openSurface?.bind(input.hostApi);
+  async function sendFormatsToSocial(formats: readonly { target: ExportTarget; altText?: string }[], filledValues?: DesignBulkRow['values']) {
+    if (!openSurface) throw new Error('Social is unavailable.');
+    const scenes = await Promise.all(formats.map(async ({ target, altText }) => {
+      const addressed = renderTarget(target);
+      if (altText === undefined) {
+        const scene = resolveDesignRenderScene(work, addressed, breakpointProjection, repoTokenModes);
+        if (!scene.ok) throw new PluginError({ code: scene.code, message: 'The selected Design frame is unavailable.' });
+        altText = designCaptureAltText(scene.frame);
+      }
+      const check = filledValues === undefined ? await checkedFrame(addressed) : await checkFrame(addressed, 1, filledValues);
+      return { addressed, check, altText };
+    }));
+    const issues = scenes.flatMap(({ addressed, check }) => check.issues.map(issue => ({ issue, viewportId: addressed.viewportId })));
+    if (scenes.some(({ check }) => check.summary.errors > 0)) return issues;
+    const captures = [];
+    for (const { addressed, check, altText } of scenes) {
+      captures.push({ result: await captureImage(addressed, filledValues), altText, designChecks: check.issues });
+    }
+    const launch = designSocialLaunch(captures, input.socialDraftText);
+    if (!launch) throw new Error('The saved image could not be attached.');
+    await openSurface(SOCIAL_POSTS_SURFACE, launch, options);
+    return issues;
+  }
   const renderExports: RenderExports = {
-    async pdf(target) {
+    async pdf(target, pages = []) {
       try {
-        const result = await input.executeAction(DESIGN_ACTION_IDS.screenshot, { ...renderTarget(target), format: 'pdf' }, options);
+        const result = await input.executeAction(DESIGN_ACTION_IDS.screenshot, {
+          ...renderTarget(target), format: 'pdf',
+          ...(pages.length ? { pages: pages.map(page => ({ ...page, modeId: page.modeId ?? DEFAULT_DESIGN_RENDER_MODE })) } : {}),
+        }, options);
         if (!isRecord(result) || typeof result.pdfBase64 !== 'string') throw new Error('The rendered PDF is unavailable.');
         return new Blob([Uint8Array.from(decodeBase64(result.pdfBase64, 'base64'))], { type: 'application/pdf' });
       } catch (error) {
@@ -1484,8 +1515,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         throw error;
       }
     },
-    async preflight(target) {
-      return (await checkFrame(renderTarget(target))).issues;
+    async preflight(target, scale) {
+      return (await checkFrame(renderTarget(target), scale)).issues.map(issue => ({ issue, viewportId: target.viewportId }));
     },
     ...(!input.readOnly ? { saveImage: async (target: ExportTarget) => {
       const addressed = renderTarget(target);
@@ -1493,27 +1524,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (check.summary.errors === 0 && !readDesignCaptureReceipt(await captureImage(addressed))) {
         throw new Error('The saved image receipt is unavailable.');
       }
-      return check.issues;
+      return check.issues.map(issue => ({ issue, viewportId: target.viewportId }));
     } } : {}),
-    ...(!input.readOnly && openSurface ? { sendToSocial: async (targets: readonly ExportTarget[]) => {
-      const scenes = await Promise.all(targets.map(async target => {
-        const addressed = renderTarget(target);
-        const scene = resolveDesignRenderScene(work, addressed, breakpointProjection, repoTokenModes);
-        if (!scene.ok) throw new PluginError({ code: scene.code, message: 'The selected Design frame is unavailable.' });
-        const check = await checkedFrame(addressed);
-        return { addressed, check, altText: designCaptureAltText(scene.frame) };
-      }));
-      const issues = scenes.flatMap(({ check }) => check.issues);
-      if (scenes.some(({ check }) => check.summary.errors > 0)) return issues;
-      const captures = [];
-      for (const { addressed, check, altText } of scenes) {
-        captures.push({ result: await captureImage(addressed), altText, designChecks: check.issues });
-      }
-      const launch = designSocialLaunch(captures, input.socialDraftText);
-      if (!launch) throw new Error('The saved image could not be attached.');
-      await openSurface(SOCIAL_POSTS_SURFACE, launch, options);
-      return issues;
-    } } : {}),
+    ...(!input.readOnly && openSurface ? { sendToSocial: (targets: readonly ExportTarget[]) =>
+      sendFormatsToSocial(targets.map(target => ({ target }))) } : {}),
   };
 
   const history: DesignHistoryActions = {

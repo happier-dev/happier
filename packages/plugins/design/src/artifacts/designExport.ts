@@ -11,6 +11,9 @@ import {
 } from './designSystemV1.js';
 import type { DesignFrameV1, DesignWorkV1 } from './designWorkV1.js';
 
+export const DESIGN_RASTER_SCALES = [1, 2, 3] as const;
+export type DesignRasterScale = typeof DESIGN_RASTER_SCALES[number];
+
 export const DESIGN_CODE_EXPORT_FORMATS = ['react-tailwind', 'react-inline', 'html-css', 'vue', 'svelte', 'svg'] as const;
 export const DESIGN_TOKEN_EXPORT_FORMATS = ['css-tokens', 'tailwind-config', 'design-md', 'tokens-json'] as const;
 export type DesignCodeExportFormat = typeof DESIGN_CODE_EXPORT_FORMATS[number];

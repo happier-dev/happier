@@ -50,7 +50,7 @@ const work = {
     frames: { frame: { frameId: 'frame', frameRevision: 2, stylesheet: '.title { color: red }', styles: {},
         layerTree: { roots: ['title'], nodes: { title: { kind: 'element', tag: 'h1', namespace: 'html',
             styles: {}, attributes: { class: 'title' }, children: [] } } } } },
-    viewports: [{ id: 'phone', name: 'Phone', width: 390, height: 844 }], themeModes: [{ id: 'light', name: 'Light', kind: 'light', tokens: {} }], assets: [],
+    viewports: [{ id: 'phone', name: 'Phone', width: 390, height: 844 }, { id: 'square', name: 'Square', width: 256, height: 256 }], themeModes: [{ id: 'light', name: 'Light', kind: 'light', tokens: {} }], assets: [],
 };
 const observation = { nodes: [], missingNodeIds: [], unsupportedProperties: [], unavailableFonts: [] };
 const stale = { v: 1, status: 'unavailable', reason: 'stale_renderer' } as const;
@@ -82,6 +82,43 @@ describe('Design render Actions', () => {
             placement: 'mounted', engine: 'webkit', viewport: { width: 390, height: 844 }, observation,
         });
         expect(effects.open).not.toHaveBeenCalled();
+        expect(effects.render).not.toHaveBeenCalled();
+    });
+
+    it('checks one observed image at the requested export scale', async () => {
+        const effects = fixture();
+        const { nodeIds: _nodeIds, properties: _properties, ...target } = input;
+        effects.reverse.mockResolvedValue({ v: 1, status: 'rendered', target, requesterAccountId: 'requester',
+            viewport: { width: 390, height: 844 }, engine: 'webkit', observation: { kind: 'lint/geometry', nodes: [{
+                nodeId: 'image', bounds: { x: 0, y: 0, width: 100, height: 100 },
+                image: { width: 100, height: 100, hasAlt: true },
+            }] } });
+        await expect(runDesignRenderAction(DESIGN_ACTION_IDS.lint, target, effects)).resolves.toMatchObject({ issues: [] });
+        await expect(runDesignRenderAction(DESIGN_ACTION_IDS.lint, { ...target, scale: 3 }, effects)).resolves.toMatchObject({
+            issues: [{ code: 'low_resolution_image', frameId: 'frame', nodeId: 'image', severity: 'warning' }],
+        });
+    });
+
+    it('prints the exact ordered viewports in one managed Chromium operation', async () => {
+        const { nodeIds: _nodeIds, properties: _properties, ...target } = input;
+        const second = { frameId: target.frameId, frameRevision: target.frameRevision, viewportId: 'square', modeId: target.modeId };
+        const render: Parameters<typeof runDesignRenderAction>[2]['render'] = async frames => {
+            expect(frames).toHaveLength(1);
+            expect(frames[0]?.operation).toEqual({ kind: 'pdf', allPages: true });
+            const html = frames[0]?.html ?? '';
+            const phone = html.indexOf('size:390px 844px');
+            const square = html.indexOf('size:256px 256px');
+            expect(phone).toBeGreaterThan(-1);
+            expect(square).toBeGreaterThan(phone);
+            return { ok: true, observations: [{ kind: 'pdf', pdfBase64: 'JVBERg==' }] };
+        };
+        const effects = { ...fixture(), render: vi.fn(render) };
+        const capture = { ...target, format: 'pdf', pages: [second] };
+        await expect(runDesignRenderAction(DESIGN_ACTION_IDS.screenshot, capture, effects)).resolves.toMatchObject({ pdfBase64: 'JVBERg==' });
+        expect(effects.open).toHaveBeenCalledTimes(1);
+        effects.render.mockClear();
+        await expect(runDesignRenderAction(DESIGN_ACTION_IDS.screenshot,
+            { ...capture, pages: [{ ...second, frameRevision: 1 }] }, effects)).rejects.toMatchObject({ code: 'stale_renderer' });
         expect(effects.render).not.toHaveBeenCalled();
     });
 
@@ -213,6 +250,7 @@ it('executes a source-admitted Design render against the canonical mount when CL
         const sessionCapture = await screenshot('ui');
         expect(sessionCapture, JSON.stringify(sessionCapture)).toMatchObject({ status: 'executed', value: {
             imageRef: { file: { sessionId: 'design-session', mimeType: 'image/png' } },
+            designCheck: { action: DESIGN_ACTION_IDS.lint, input: localTarget },
         } });
         const saved = await screenshot('ui', 'artifact');
         expect(saved, JSON.stringify(saved)).toMatchObject({ status: 'executed', value: {
@@ -322,7 +360,7 @@ it.skipIf(!managedRuntimeHome)('routes the admitted Session requester through mo
             resolveHostBinding: createTargetActionHostBindingResolver(),
             readMachineLocalDatabaseAgentLevel: async () => undefined,
         });
-        const invoke = (accountId: string, value: typeof target & { format?: 'pdf' } = input, localId: string = DESIGN_ACTION_IDS.stylesRead) => registry!.invoke({
+        const invoke = (accountId: string, value: typeof target & { format?: 'pdf'; pages?: { frameId: string; frameRevision: number; viewportId: string; modeId: string }[] } = input, localId: string = DESIGN_ACTION_IDS.stylesRead) => registry!.invoke({
             pluginId: DESIGN_PLUGIN_ID, localId, surface: 'agent', input: value, sessionId: 'design-session',
             approvalContext: { surface: 'agent', authority: 'account_automation', runtimeAccountId: accountId, defaultSessionId: 'design-session',
                 actionCaller: { kind: 'session', sessionId: 'design-session', starterDepth: 0, turnDepth: 0 } },
@@ -378,6 +416,19 @@ it.skipIf(!managedRuntimeHome)('routes the admitted Session requester through mo
             placement: 'daemon', mime: 'application/pdf', pdfBase64: expect.stringMatching(/^JVBERi0/u),
         } });
         expect(launches).toBe(3);
+        const square = { frameId: target.frameId, frameRevision: target.frameRevision, viewportId: 'square', modeId: target.modeId };
+        const multiPage = await invoke(owner, { ...target, format: 'pdf', pages: [square] }, DESIGN_ACTION_IDS.screenshot);
+        expect(multiPage, JSON.stringify(multiPage)).toMatchObject({ status: 'executed', value: {
+            placement: 'daemon', mime: 'application/pdf', pdfBase64: expect.stringMatching(/^JVBERi0/u),
+        } });
+        if (multiPage.status !== 'executed') throw new Error('Expected the PDF');
+        const pdfText = Buffer.from((multiPage.value as { pdfBase64: string }).pdfBase64, 'base64').toString('latin1');
+        expect(pdfText.match(/\/Type\s*\/Page\b/gu)).toHaveLength(2);
+        expect(pdfText).toMatch(/\/MediaBox\s*\[0 0 192 192\]/u);
+        expect(launches).toBe(4);
+        await expect(invoke(owner, { ...target, format: 'pdf', pages: [{ ...square, frameRevision: 20 }] }, DESIGN_ACTION_IDS.screenshot))
+            .resolves.toMatchObject({ status: 'failed', code: 'stale_renderer' });
+        expect(launches).toBe(4);
     } finally {
         registry?.dispose();
         try { if (runtime.ok) await runtime.dispose?.(); }

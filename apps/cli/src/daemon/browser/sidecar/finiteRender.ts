@@ -152,7 +152,8 @@ export async function renderFiniteDocuments(
             } else if (frame.operation.kind === 'pdf') {
                 const pdf = await command('Page.printToPDF', {
                     paperWidth: frame.viewport.width / 96, paperHeight: frame.viewport.height / 96, printBackground: true,
-                    marginTop: 0, marginRight: 0, marginBottom: 0, marginLeft: 0, pageRanges: '1',
+                    marginTop: 0, marginRight: 0, marginBottom: 0, marginLeft: 0,
+                    ...(frame.operation.allPages ? { preferCSSPageSize: true } : { pageRanges: '1' }),
                 });
                 if (!pdf || typeof pdf !== 'object' || !('data' in pdf) || typeof pdf.data !== 'string' || !pdf.data) {
                     return { ok: false, errorCode: 'capture_failed' };
