@@ -116,7 +116,7 @@ function PetAppShellCompanionRuntime({
     selectedPetPackage: ReturnType<typeof useSelectedPetPackage>;
 }>): React.ReactElement {
     const { dismissedTrayItemKeys, dismissTrayItem } = usePetCompanionTrayDismissals();
-    const activity = usePetCompanionActivityModel({ dismissedTrayItemKeys });
+    const activity = usePetCompanionActivityModel({ dismissedTrayItemKeys, insideApp: true });
     const spritesheet = usePetSpritesheetSourceResult(selectedPetPackage.source, DEFAULT_BUILT_IN_PET_ID);
     const drag = useAppShellPetDrag();
     // The companion's ambient motion exists only for a user who is looking at it. The native mount

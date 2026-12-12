@@ -45,6 +45,7 @@ type PetAppShellCompanionTestState = {
         petsEnabledOverride: LocalSettings['petsEnabledOverride'];
         petsSelectedPetOverride: LocalSettings['petsSelectedPetOverride'];
         petsCompanionSizeScale: number;
+        activitySurfacePrivacyMode?: LocalSettings['activitySurfacePrivacyMode'];
     };
 };
 
@@ -325,13 +326,11 @@ describe('PetAppShellCompanionMount', () => {
     });
 
     it.each([
-        { preview: 'status_only', namesSession: false },
-        { preview: 'title_only', namesSession: true },
-    ] as const)('renders pet-attached activity bubbles with the $preview details the Home allows', async ({ preview, namesSession }) => {
+        { devicePrivacy: 'title_only', namesSession: true },
+        { devicePrivacy: 'status_only', namesSession: false },
+    ] as const)('names the Session in its activity bubble as this device allows ($devicePrivacy), not by the notification default', async ({ devicePrivacy, namesSession }) => {
         enableAccountPetsForTest();
-        saveAccountSettings({ serverId: homeA, accountId: 'owner-a' }, settingsParse({
-            attentionDeliveryPolicyV1: { privacy: { defaultPreviewBehavior: preview } },
-        }), 2);
+        settingsState.local = { ...settingsState.local, activitySurfacePrivacyMode: devicePrivacy };
         vi.spyOn(Date, 'now').mockReturnValue(3_000);
         activityState.sessions = [
             createSessionFixture({

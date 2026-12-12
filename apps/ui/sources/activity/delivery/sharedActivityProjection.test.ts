@@ -82,6 +82,20 @@ describe('shared admitted island and pet activity', () => {
         expect(next.tray[0]?.dismissKey).not.toBe(first.tray[0]?.dismissKey);
     });
 
+    it('names the Session inside the app and keeps it private on every other surface', () => {
+        const ask = candidate('ask', { metadata: { path: '/hidden-folder', host: 'machine', name: 'Private name' },
+            pendingPermissionRequestCount: 1, pendingRequestObservedAt: 3_000 });
+        const project = (privacy: 'status_only' | 'title_only' | 'include_preview', insideApp?: boolean) =>
+            JSON.stringify(buildSharedActivityProjection({ admission: admit([ask]), insideApp,
+                policy: resolveActivitySurfacePolicy({ activitySurfacePrivacyMode: privacy }) }).tray);
+        expect(project('include_preview')).not.toContain('Private name');
+        expect(project('title_only', true)).toContain('Private name');
+        // The title is all the app adds: the notification limit still holds the folder back.
+        expect(project('include_preview', true)).toContain('Private name');
+        expect(project('include_preview', true)).not.toContain('hidden-folder');
+        expect(project('status_only', true)).not.toContain('Private name');
+    });
+
     it('a later count-only request is not hidden by an earlier request dismissal', () => {
         const project = (pendingRequestObservedAt: number) => buildSharedActivityProjection({
             admission: admit([candidate('count-only', { pendingPermissionRequestCount: 1, pendingRequestObservedAt })]),

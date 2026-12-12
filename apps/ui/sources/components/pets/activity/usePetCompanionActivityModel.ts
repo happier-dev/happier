@@ -14,7 +14,10 @@ import type { PetCompanionActivityModel } from './petCompanionActivityTypes';
 
 export function usePetCompanionActivityModel(input?: Readonly<{
     dismissedTrayItemKeys?: ReadonlySet<string>;
+    /** The pet lives inside the app window, not in the desktop overlay: its bubble may name the Session. */
+    insideApp?: boolean;
 }>): PetCompanionActivityModel {
+    const insideApp = input?.insideApp === true;
     const source = useActivityAttentionSummarySource();
     const isSessionVisible = useSessionRecordingVisibility();
     const resolveAccountSettings = useExactHomeAccountSettings(source.audienceScopes);
@@ -31,8 +34,8 @@ export function usePetCompanionActivityModel(input?: Readonly<{
         const admission = resolveActivitySurfaceDeliveryAdmission({ candidates: overview.candidates.filter(candidate => isSessionVisible(candidate.address ?? candidate)),
             surface: 'desktop_overlay', resolveAccountSettings, localSettings: settings, now,
             audienceScopes: source.audienceScopes, accountDeliveryMutesByServerId: source.accountDeliveryMutesByServerId });
-        return buildSharedActivityProjection({ admission, policy: resolveActivitySurfacePolicy(settings) });
-    }, [source, resolveAccountSettings, settings, isSessionVisible]);
+        return buildSharedActivityProjection({ admission, policy: resolveActivitySurfacePolicy(settings), insideApp });
+    }, [source, resolveAccountSettings, settings, isSessionVisible, insideApp]);
     // The character remains independent; one supported island owns the attention tray.
     const suppressTray = desktopOverlayEnabled && availability?.kind === 'available';
     const previousModelRef = React.useRef<PetCompanionActivityModel | undefined>(undefined);

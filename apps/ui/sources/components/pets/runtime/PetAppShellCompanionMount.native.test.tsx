@@ -279,6 +279,7 @@ describe('PetAppShellCompanionMount.native', () => {
         const screen = await renderScreen(<PetAppShellCompanionMount />);
         await vi.waitFor(() => expect(screen.findByTestId('desktop-pet-overlay-tray-item-allowed-ask')).toBeTruthy());
         expect(screen.findByTestId('desktop-pet-overlay-tray-item-restricted-ask')).toBeNull();
+        expect(JSON.stringify(screen.tree)).toContain('Allowed title');
         expect(JSON.stringify(screen.tree)).not.toContain('Prohibited title');
         await act(async () => {
             saveAccountSettings({ serverId: homeB, accountId: 'owner-b' }, settingsParse({}), 3);

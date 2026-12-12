@@ -122,7 +122,7 @@ function NativePetCompanionLayer({
     selectedPetPackage: ReturnType<typeof useSelectedPetPackage>;
 }>): React.ReactElement {
     const { dismissedTrayItemKeys, dismissTrayItem } = usePetCompanionTrayDismissals();
-    const activity = usePetCompanionActivityModel({ dismissedTrayItemKeys });
+    const activity = usePetCompanionActivityModel({ dismissedTrayItemKeys, insideApp: true });
     const petsCompanionPosition = usePersistentUiStateValue(petCompanionPositionState, 'mobile-app-shell');
     const petsCompanionSizeScale = useLocalSetting('petsCompanionSizeScale');
     const dimensions = useWindowDimensions();

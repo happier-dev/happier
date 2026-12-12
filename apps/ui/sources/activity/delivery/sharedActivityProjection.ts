@@ -38,6 +38,12 @@ export function buildSharedActivityProjection(params: Readonly<{
     admission: ActivitySurfaceDeliveryAdmission;
     policy: ActivitySurfacePolicy;
     selectedFaces?: readonly Readonly<{ activity: BotActivity }>[];
+    /**
+     * The surface is drawn inside the app window, where the person already reads their Sessions: it names
+     * the Session unless this device's activity privacy is status only. The Home's notification limit still
+     * decides everything else, and every surface outside the app keeps that limit whole.
+     */
+    insideApp?: boolean;
 }>): SharedActivityProjection {
     const entries = params.admission.candidates.flatMap(candidate => {
         const address = candidate.address ?? normalizeSessionAddress(candidate.serverId ?? candidate.session.serverId, candidate.sessionId);
@@ -45,8 +51,12 @@ export function buildSharedActivityProjection(params: Readonly<{
         const activity = classifyBotActivity(candidate.workStatus);
         const view = buildActivitySurfaceViewModel({ candidate, policy: params.policy,
             showMachinePath: true, showPreviewText: false, isPrimary: false,
-            resolveCandidatePrivacyMode: value => resolveStricterActivitySurfacePrivacyMode(
-                params.admission.privacyModeFor(value)!, params.policy.privacyMode),
+            resolveCandidatePrivacyMode: value => {
+                const mode = resolveStricterActivitySurfacePrivacyMode(
+                    params.admission.privacyModeFor(value)!, params.policy.privacyMode);
+                return params.insideApp && mode === 'status_only' && params.policy.privacyMode !== 'status_only'
+                    ? 'title_only' : mode;
+            },
         });
         // These are the already-held attention records, never transcript inference or a pet clock.
         const requests = activity === 'needsYou'

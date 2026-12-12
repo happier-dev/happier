@@ -140,7 +140,7 @@ describe('usePetCompanionActivityModel', () => {
                     text: 'Prohibited transcript', isThinking: false,
                 }]) },
             });
-            const hook = await renderHook(() => usePetCompanionActivityModel(), {
+            const hook = await renderHook(() => usePetCompanionActivityModel({ insideApp: true }), {
                 wrapper: ({ children }) => <ActivityPersonalSessionMembershipProvider enabled={false}>{children}</ActivityPersonalSessionMembershipProvider>,
                 flushOptions: { cycles: 1, turns: 4 },
             });
@@ -176,7 +176,7 @@ describe('usePetCompanionActivityModel', () => {
                 ...buildSessionListProjection([session]),
                 sessionMessages: { [session.id]: createSessionMessages([message]) },
             }));
-            const hook = await renderHook(() => usePetCompanionActivityModel(), {
+            const hook = await renderHook(() => usePetCompanionActivityModel({ insideApp: true }), {
                 wrapper: ({ children }) => <ActivityPersonalSessionMembershipProvider enabled={false}>{children}</ActivityPersonalSessionMembershipProvider>,
                 flushOptions: { cycles: 1, turns: 4 },
             });
