@@ -10,6 +10,7 @@ import {
     PublicActionIdSchema,
 } from "@happier-dev/protocol/actions/actionSpecs";
 import {
+    COMMUNITY_INDEX_ACTION_IDS_V1,
     SESSION_SUBAGENTS_GET_ACTION_ID,
     SESSION_SUBAGENTS_LIST_ACTION_ID,
     type ActionId,
@@ -269,18 +270,14 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                 expect(spec.bindings?.mcpToolName, actionId).toBeUndefined();
             }
 
-            // Present-user report/appeal actions: approval-proposal reachable on agent/mcp (presentUserRequestable),
-            // intentionally excluded from PublicActionIdSchema & Remote MCP (no autonomous PAT execution)
-            for (const presentUserReportId of [
-                "store.listing.report",
-                "store.listing.appeal",
-            ] as const) {
-                const spec = getActionSpec(presentUserReportId);
-                expect(isHomeDomainActionIdV1(presentUserReportId), presentUserReportId).toBe(true);
-                expect(PublicActionIdSchema.safeParse(presentUserReportId).success, presentUserReportId).toBe(false);
-                expect(spec.surfaces.agent, presentUserReportId).toBe(true);
-                expect(spec.surfaces.mcp, presentUserReportId).toBe(true);
-            }
+            const report = getActionSpec(COMMUNITY_INDEX_ACTION_IDS_V1.report);
+            expect(report.requiredAuthority).toBe("present_user");
+            expect(PublicActionIdSchema.safeParse(report.id).success).toBe(false);
+            expect(report.surfaces).toMatchObject({ agent: true, mcp: true });
+
+            const appeal = getActionSpec(COMMUNITY_INDEX_ACTION_IDS_V1.appeal);
+            expect(PublicActionIdSchema.safeParse(appeal.id).success).toBe(true);
+            expect(appeal.surfaces).toMatchObject({ agent: false, mcp: false });
 
             // Operator moderation actions are intentionally excluded from agent & MCP surfaces
             for (const operatorId of [
