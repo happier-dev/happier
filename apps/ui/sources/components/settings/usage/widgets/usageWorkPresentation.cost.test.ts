@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   allocateUsageOutcomes,
   type UsageWorkContribution,
@@ -73,7 +73,8 @@ describe('usageWorkPresentation O(N) cost contracts & parity', () => {
 
     let iteratorSteps = 0;
     const nativeIterator = Array.prototype[Symbol.iterator];
-    const spy = vi.spyOn(Array.prototype, Symbol.iterator).mockImplementation(function (this: unknown[]) {
+    // Vitest's spy dispatch iterates arrays itself. Instrument only the synchronous production call.
+    Array.prototype[Symbol.iterator] = function (this: unknown[]) {
       const iterator = nativeIterator.call(this);
       const next = iterator.next.bind(iterator);
       iterator.next = () => {
@@ -82,13 +83,13 @@ describe('usageWorkPresentation O(N) cost contracts & parity', () => {
         return step;
       };
       return iterator;
-    });
+    };
 
     let autopsy: ReturnType<typeof summarizeUsageWorkSession>;
     try {
       autopsy = summarizeUsageWorkSession(graph, contributions, { metric: 'cost', costBasis: 'auto' }, 'sess-1');
     } finally {
-      spy.mockRestore();
+      Array.prototype[Symbol.iterator] = nativeIterator;
     }
 
     expect(autopsy.turns).toHaveLength(1);

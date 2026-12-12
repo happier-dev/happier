@@ -237,15 +237,18 @@ describe('UsageFilterBar', () => {
     vi.stubGlobal('navigator', { userAgent: width === 390 ? 'Mozilla/5.0 (iPhone)' : 'Mozilla/5.0 (X11; Linux x86_64)', maxTouchPoints: width === 390 ? 1 : 0 });
     const { Popover } = await import('@/components/ui/popover');
     const { t } = await import('@/text');
-    const props = barProps([]);
+    const openScopeFilter = React.createRef<(field: Bar['scopeFilters'][number]['field']) => void>();
+    const props = { ...barProps([]), openScopeFilter };
     const all = { id: USAGE_SCOPE_FILTER_ALL, label: 'All projects' };
     const inventory = (optionsPending: boolean, options = [all]) =>
       [{ ...props.scopeFilters[0]!, field: 'projects' as const, title: 'Projects', optionsPending, options }];
-    const screen = await renderBar([], { scopeFilters: inventory(true) });
+    const screen = await renderScreen(<UsageFilterBar {...props} scopeFilters={inventory(true)} />);
+    if (width === 1280) await act(async () => openScopeFilter.current!('projects'));
     const renderPicker = () => {
       const chip = screen.findAllByType(SelectionListFilterChip)
         .find(node => node.props.filter.id === (width === 390 ? 'scope' : 'projects'))!;
       const popover = chip.findByType(Popover);
+      if (width === 1280) expect(popover.props.open).toBe(true);
       return popover.props.children({ maxHeight: 600, maxWidth: width, placement: 'bottom', requestClose: () => {} });
     };
     // Invoke the existing popover content in place so no portal or focus behavior is mocked.

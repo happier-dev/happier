@@ -1159,6 +1159,7 @@ describe('mounted Usage page scope commands', () => {
         const visit = (initialParams: Parameters<typeof resolveUsagePageInitialFilters>[0], key: string) =>
             <InjectedAuthProvider credentials={credentials}>
                 <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                    <CurrentContextPort />
                     <Visit key={key} initialParams={initialParams} />
                 </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
             </InjectedAuthProvider>;
