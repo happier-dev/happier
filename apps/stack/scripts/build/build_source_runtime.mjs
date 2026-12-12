@@ -141,13 +141,14 @@ export async function captureSourceRuntimeSharedInputs({ repoDir, outputDir, sig
         files: [...new Set([...capture.files, ...selectedFiles])],
         ownerDirs: [...new Set(Object.values(ownerDirsByComponent).flat())],
         restoreOwnerDirs: [...new Set(Object.values(restoredOwners).flat())], descriptor, env, signal });
-      // A capture-owned Prisma layout's client package and clients belong to the server.
+      // Include clients generated in the capture even when the checkout had no copy.
       const serverClientRoots = readRevisionServerClientRoots(outputDir);
       filesByComponent = Object.fromEntries(Object.entries(filesByComponent).map(([component, componentFiles]) => {
         const members = new Set(componentFiles);
-        const restored = [...restoredOwners[component], ...(component === 'server' ? serverClientRoots : [])];
-        return [component, files.filter(path => members.has(path) || (!captured.has(path)
-          && restored.some(dir => path.startsWith(`${dir}/`))))];
+        return [component, files.filter(path => members.has(path)
+          || (component === 'server' && (isSourceServerGeneratedInput(path)
+            || serverClientRoots.some(dir => path.startsWith(`${dir}/`))))
+          || (!captured.has(path) && restoredOwners[component].some(dir => path.startsWith(`${dir}/`))))];
       }));
       revisionIdentity = sourceRevisionIdentity(descriptor);
     } else {
