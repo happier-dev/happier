@@ -749,6 +749,19 @@ describe('LocalServiceCaptureView', () => {
       } finally { await screen.unmount(); }
     });
 
+    it('shows the output the failed server reported and offers to start it again, through the existing restart', async () => {
+      const { invoke } = emptyCapture();
+      const run = vi.fn(async () => ({ status: 'succeeded' }));
+      const screen = await renderScreen(view(invoke, 'logs', undefined, true, { name: 'billing-api', run }, undefined, fault('failed')));
+      try {
+        await settle();
+        // The reported line is read without opening Technical details.
+        expect(screen.getTextContent()).toContain('Error: Cannot find module ./config/billing.json');
+        await screen.pressByTestIdAsync('capture-fault-restart');
+        expect(run).toHaveBeenCalledOnce();
+      } finally { await screen.unmount(); }
+    });
+
     it('also replaces the wait for a first request on Endpoints', async () => {
       const { invoke } = emptyCapture();
       const screen = await renderScreen(view(invoke, 'endpoints', undefined, true, undefined, undefined, fault('failed')));

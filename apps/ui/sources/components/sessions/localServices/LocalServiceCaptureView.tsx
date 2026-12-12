@@ -398,9 +398,16 @@ export function LocalServiceCaptureView(
         title={fault.state === 'failed'
           ? t('deploymentTelemetry.local.faultFailedTitle', { service: fault.serviceName })
           : t('deploymentTelemetry.local.faultUnhealthyTitle', { service: fault.serviceName })}
-        reason={t('deploymentTelemetry.local.faultBody')}
+        // What the server reported is read here, not only under Technical details.
+        reason={[t('deploymentTelemetry.local.faultBody'), ...(fault.recovery?.lines ?? [])].join('\n')}
         diagnosticCode={fault.diagnosticCode}
-        diagnosticDetail={fault.recovery?.lines.join('\n')}
+        {...(selected ? { action: {
+          label: t('localServices.actions.restartTitle'),
+          busy: restarting,
+          disabled: restarting,
+          onPress: () => { void restart(); },
+          testID: `${testID}-fault-restart`,
+        } } : {})}
       />
     ) : bodyKind === 'waiting' ? (
       <SurfaceStateCard
