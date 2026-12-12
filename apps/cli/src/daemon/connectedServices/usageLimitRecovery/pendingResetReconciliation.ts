@@ -1,4 +1,3 @@
-import { isCancel } from 'axios';
 import { waitForAccountEncryptionObservation as waitForSharedOperation } from '@happier-dev/sync-client';
 import type { ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol';
 import type { PendingResetStartBindingV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -20,8 +19,7 @@ export type PendingResetStartRecoveryPorts = Readonly<{
 
 type SessionReconciliation = {
   operation: Promise<void>;
-  signal?: AbortSignal;
-  followup?: SessionReconciliation;
+  followup?: Promise<void>;
 };
 
 /** Pending owns persistence. This scheduler slice owns only retained demand and pre-release reads. */
@@ -46,45 +44,30 @@ export class PendingResetReconciliation {
     if (this.disposed || !this.deps.ports) return;
     if (hasPendingResetStartDemand === false && !this.reconciliations.has(sessionId)
         && ![...this.demandKeys.values()].some(key => key.sessionId === sessionId)) return;
-    let incumbent = this.reconciliations.get(sessionId);
-    if (!incumbent) return await this.startReconciliation(sessionId, signal).operation;
-    await this.waitForReconciliation(incumbent, signal);
-    for (;;) {
-      signal?.throwIfAborted();
-      if (this.disposed) return;
-      const followup: SessionReconciliation | undefined = incumbent.followup ?? this.reconciliations.get(sessionId);
-      if (!followup) {
-        // Every overlapping wake shares this new snapshot, even if it finishes
-        // before a slower waiter resumes. Each wake can start one pass.
-        incumbent.followup = this.startReconciliation(sessionId, signal);
-        return await incumbent.followup.operation;
-      }
+    const incumbent = this.reconciliations.get(sessionId);
+    if (!incumbent) return await this.startReconciliation(sessionId, signal);
+    // The incumbent belongs to another wake. A cancelled borrower must not
+    // cancel its work or issue a follow-up.
+    await (signal ? waitForSharedOperation(incumbent.operation, signal) : incumbent.operation);
+    signal?.throwIfAborted();
+    if (this.disposed) return;
+    const followup = incumbent.followup ?? this.reconciliations.get(sessionId)?.operation;
+    if (followup) {
       incumbent.followup = followup;
-      if (await this.waitForReconciliation(followup, signal)) return;
-      // A cancelled owner leaves the fresh read owed to the other wakes.
-      incumbent = followup;
+      return await (signal ? waitForSharedOperation(followup, signal) : followup);
     }
+    // Every wake overlapping the same pass shares one new snapshot, even if it
+    // finishes before a slower borrower resumes.
+    incumbent.followup = this.startReconciliation(sessionId, signal);
+    await incumbent.followup;
   }
 
-  private async waitForReconciliation(pass: SessionReconciliation, signal?: AbortSignal): Promise<boolean> {
-    try {
-      await (signal ? waitForSharedOperation(pass.operation, signal) : pass.operation);
-      return true;
-    } catch (error) {
-      signal?.throwIfAborted();
-      // Preparation can return an Axios cancellation or the owning wake's reason.
-      if (pass.signal?.aborted && (Object.is(error, pass.signal.reason) || isCancel(error))) return false;
-      throw error;
-    }
-  }
-
-  private startReconciliation(sessionId: string, signal?: AbortSignal): SessionReconciliation {
+  private startReconciliation(sessionId: string, signal?: AbortSignal): Promise<void> {
     const operation = this.reconcileOnce(sessionId, signal).finally(() => {
       if (this.reconciliations.get(sessionId)?.operation === operation) this.reconciliations.delete(sessionId);
     });
-    const pass = { operation, signal };
-    this.reconciliations.set(sessionId, pass);
-    return pass;
+    this.reconciliations.set(sessionId, { operation });
+    return operation;
   }
 
   async reconcileTracked(signal?: AbortSignal): Promise<void> {
@@ -98,9 +81,7 @@ export class PendingResetReconciliation {
   private async reconcileOnce(sessionId: string, signal?: AbortSignal): Promise<void> {
     const ports = this.deps.ports;
     if (!ports || this.disposed) return;
-    let enteredSession = false;
     await ports.withSession(sessionId, async session => {
-      enteredSession = true;
       signal?.throwIfAborted();
       const rows = await session.read();
       signal?.throwIfAborted();
@@ -149,7 +130,5 @@ export class PendingResetReconciliation {
         this.demandKeys.delete(id);
       }
     }, signal);
-    // Requester currentness can resolve false on cancellation before the Session read begins.
-    if (!enteredSession) signal?.throwIfAborted();
   }
 }
