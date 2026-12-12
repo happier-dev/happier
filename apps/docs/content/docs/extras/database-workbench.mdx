@@ -143,13 +143,16 @@ On MariaDB, **Activity** shows the sessions visible to the login and InnoDB row-
 blockers when the login has `PROCESS`. Activity reports partial coverage for
 table metadata locks. **Tables** and **Indexes** still show catalog data when
 Performance Schema is off. Statement statistics and I/O counters require it.
-For a worktree with capture enabled, **Queries** shows captured statements and
-PostgreSQL transactions for the selected database. Open a statement to inspect
-masked parameters and errors when available, or open a transaction to see its
-outcome. Open the associated request to inspect suspected N+1 queries. Select
-a finding and choose **Send brief** to review its evidence in the composer for
-an existing Session. Queries shows a worktree-wide gap count when Capture
-misses observations. PostgreSQL
+For a worktree with capture enabled, **Queries** groups captured executions by
+statement for the selected database. Use **Calls**, **p95**, and **Per request**
+to see how often a statement ran, its 95th-percentile duration, and how many
+times it ran within a request when Capture can associate it with one. Open a
+**Likely N+1** group to see evidence from an example request. Open any group to
+see its executions, then open an execution to inspect masked parameters and
+errors when available. Choose **Inspect request** to see evidence from that
+execution's request. Choose **Send brief** on a finding to review its evidence
+in the composer for an existing Session. Queries shows a worktree-wide gap
+count when Capture misses observations. PostgreSQL
 keeps serving queries while Capture saves a batch. New observations fill a
 bounded follow-up buffer.
 Capture reports gaps when the buffer fills or a save fails, then attempts to save

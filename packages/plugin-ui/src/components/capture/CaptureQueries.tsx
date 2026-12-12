@@ -190,6 +190,7 @@ export function CaptureQueries(
     locale: string;
     more?: CapturePageMore | null;
     detail?: CaptureListDetail<DatabaseCaptureSummaryV1>;
+    onOpen?: (item: DatabaseCaptureSummaryV1) => void;
   }>,
 ) {
   const text = usePluginTranslation();
@@ -257,6 +258,7 @@ export function CaptureQueries(
         'No queries in this window',
       )}
       {...(props.detail ? { detail: props.detail } : {})}
+      {...(props.onOpen ? { onOpen: props.onOpen } : {})}
       detailHeader={detailHeader}
       more={props.more ?? null}
     />

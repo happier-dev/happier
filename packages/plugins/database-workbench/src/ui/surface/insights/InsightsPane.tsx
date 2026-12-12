@@ -134,11 +134,13 @@ export function InsightsPane(props: Readonly<{ targetKey: string }>) {
   const instance = useWorkbenchInstance();
   const descriptor = instance.target(props.targetKey);
   const [selectedTab, setTab] = React.useState<InsightsTab>('statements');
+  const [queryDetailIsPage, setQueryDetailIsPage] = React.useState(false);
   const sources = useInsightSources(descriptor);
   const worktree = descriptor.target.kind === 'worktree' ? descriptor.target : null;
   const tab = (selectedTab === 'sources' && sources.length === 0) || (selectedTab === 'queries' && !worktree)
     ? 'statements' : selectedTab;
   const presented = usePluginSurfaceActivity().active;
+  const hideChrome = tab === 'queries' && queryDetailIsPage;
   const statements = useInsightsStatements(props.targetKey, { presented: presented && tab === 'statements' });
   const activity = useDatabaseActivity(props.targetKey, ACTIVITY_READ, tab === 'activity' && presented);
   const openConsole = React.useCallback(
@@ -170,7 +172,8 @@ export function InsightsPane(props: Readonly<{ targetKey: string }>) {
   }
   return (
     <Stack gap="large" grow>
-      <PageHeader
+      {!hideChrome ? <PageHeader
+        testID="database.insights.header"
         title={translate('plugins.database.insights.title', 'Insights')}
         meta={facts}
         actions={
@@ -190,9 +193,10 @@ export function InsightsPane(props: Readonly<{ targetKey: string }>) {
             />
           )
         }
-      />
+      /> : null}
       <Tabs
         value={tab}
+        tabList={hideChrome ? 'host' : 'shown'}
         onValueChange={(value) =>
           setTab(
             value === 'tables' || value === 'activity' || value === 'sources' || value === 'findings' || value === 'queries' ? value : 'statements',
@@ -239,7 +243,8 @@ export function InsightsPane(props: Readonly<{ targetKey: string }>) {
           <NativeFindings key={props.targetKey} target={descriptor.target} targetKey={props.targetKey} />
         </Tabs.Item>
         {worktree ? <Tabs.Item value="queries" title={translate('plugins.database.capture.queries', 'Queries')}>
-          {tab === 'queries' && presented ? <WorktreeCaptureQueries key={props.targetKey} target={worktree} /> : null}
+          {tab === 'queries' && presented ? <WorktreeCaptureQueries key={props.targetKey} target={worktree}
+            onDetailIsPageChange={setQueryDetailIsPage} /> : null}
         </Tabs.Item> : null}
         {sources.length > 0 ? <Tabs.Item value="sources"
           title={translate('plugins.database.insights.sources', 'Insight sources')}>

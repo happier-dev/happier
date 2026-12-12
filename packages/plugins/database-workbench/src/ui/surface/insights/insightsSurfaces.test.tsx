@@ -221,7 +221,7 @@ function pageContext() {
 }
 
 describe('Database Insights surfaces', () => {
-  it('reads the selected Worktree database captures and likely N+1 on demand', async () => {
+  it('groups the selected Worktree queries and opens their executions and N+1 evidence on demand', async () => {
     const target = descriptor.target;
     if (target.kind !== 'worktree' || target.workspace.kind === 'managed') {
       throw new Error('Expected a local Worktree database');
@@ -232,22 +232,28 @@ describe('Database Insights surfaces', () => {
     } as const;
     const selected = {
       id: 'captured-lines', traceId: 'captured-request', worktree: 'selected-partition',
-      kind: 'query', source: 'wire', shape: LINES, at: 1, durationMs: 3,
+      kind: 'query', source: 'wire', shape: LINES, at: 1, durationMs: 3, serviceName: 'web',
     } as const;
     const older = { ...selected, id: 'older', at: 0, shape: 'SELECT * FROM archive_entries' };
     const pushed = { ...selected, id: 'newest', at: 2, shape: 'SELECT * FROM new_entries' };
-    const oldest = { ...selected, id: 'oldest', at: 0, shape: 'SELECT * FROM original_entries' };
-    const transaction = { id: 'captured-transaction', worktree: selected.worktree,
-      kind: 'transaction', source: 'wire', at: 2, durationMs: 8, outcome: 'rollback' } as const;
+    const oldest = { ...selected, id: 'oldest', at: 0, serviceName: 'archive' };
+    const repeated = { ...selected, id: 'repeated-lines', at: 2, serviceName: 'repeat' };
+    const group = (item: typeof older) => ({
+      shape: item.shape, calls: 1, p95Ms: 3, executionsPerRequest: null,
+      likelyNPlusOne: false, callsite: null, exampleRequest: null,
+    });
+    const linesGroup = {
+      ...group(selected), calls: 3, executionsPerRequest: 3, likelyNPlusOne: true,
+      exampleRequest: { traceId: selected.traceId, spanId: 'request', method: 'GET', route: '/invoices/:id' },
+    };
     const cursor = { at: selected.at, id: selected.id };
-    const olderCursor = { at: older.at, id: older.id };
     const resources = resourceHandlers();
     type QueriesReference = Extract<PluginUiResourceReference, { hostRead: 'telemetry.capture' }>;
     const watch: { reference?: QueriesReference; signal?: AbortSignal } = {};
     let resourceReads = 0;
     let watchOpens = 0;
     const commits = vi.fn();
-    let head: readonly (typeof selected | typeof pushed | typeof transaction)[] = [selected];
+    let groups: readonly (ReturnType<typeof group> | typeof linesGroup)[] = [linesGroup];
     let refused = false;
     let detailRefused = true;
     const recipient = { serverId: target.workspace.serverId, sessionId: 'running-session' };
@@ -270,10 +276,13 @@ describe('Database Insights surfaces', () => {
       verification,
     };
     const content = () => {
+      const input = DatabaseCaptureQueriesListInputV1Schema.parse(watch.reference?.input.input);
+      const grouped = 'queryView' in input;
       const snapshot = DatabaseCaptureResourceSnapshotV1Schema.parse({
         view: 'queries', coverage: { lostObservations: 2, reason: 'store_busy' },
         result: refused ? { ok: false, status: 'unavailable', code: 'target_unavailable', reason: 'capture_source_unavailable' }
-          : { ok: true, source, items: head, ...(head.length ? { nextCursor: cursor } : {}) },
+          : { ok: true, source, items: grouped ? [] : [repeated, selected],
+            ...(grouped ? { groups, ...(groups.length ? { nextGroupOffset: groups.length } : {}) } : {}) },
       });
       const text = JSON.stringify(snapshot);
       return { contentType: 'application/json', digest: `sha256:${computeSha256HexDigest(text)}`, bytes: new TextEncoder().encode(text) };
@@ -285,19 +294,20 @@ describe('Database Insights surfaces', () => {
       const action = typeof request.action === 'string' ? request.action : request.action.localId;
       switch (action) {
         case databaseActionLocalIdV1(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1): {
-          const { page } = DatabaseCaptureQueriesListInputV1Schema.parse(request.input);
-          expect(page?.before).toBeDefined();
-          if (page?.before?.id === selected.id) {
-            expect(page.before).toEqual(cursor);
-            return { ok: true, source, items: [older], nextCursor: olderCursor };
+          const input = DatabaseCaptureQueriesListInputV1Schema.parse(request.input);
+          const view = 'queryView' in input ? input.queryView : undefined;
+          if (view && typeof view === 'object' && 'kind' in view && view.kind === 'groups') {
+            expect(view).toEqual({ kind: 'groups', offset: 2 });
+            return { ok: true, source, items: [], groups: [group(older)] };
           }
-          expect(page?.before).toEqual(olderCursor);
-          return { ok: true, source, items: [oldest] };
+          expect(view).toEqual({ kind: 'executions', shape: LINES });
+          if (input.page?.before) {
+            expect(input.page.before).toEqual(cursor);
+            return { ok: true, source, items: [oldest] };
+          }
+          return { ok: true, source, items: [repeated, selected], nextCursor: cursor };
         }
         case databaseActionLocalIdV1(DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1):
-          if (request.input && typeof request.input === 'object' && 'id' in request.input && request.input.id === transaction.id) {
-            return { ok: true, source, detail: { transactionOutcome: transaction.outcome, executionIds: [selected.id] } };
-          }
           expect(request.input).toMatchObject({ id: selected.id });
           if (detailRefused) throw new PluginError({
             code: 'capture_source_unavailable', message: 'Capture is restarting; this query detail is temporarily unavailable.',
@@ -316,6 +326,7 @@ describe('Database Insights surfaces', () => {
       }
     });
     const nativeRead = daemon(statements);
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(390);
     const page = await createPluginUiTestkit({
       identity: { instanceId: 'insights-capture', mountNonce: 'insights-capture' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
@@ -354,8 +365,13 @@ describe('Database Insights surfaces', () => {
         typeof request.action !== 'string' && request.action.localId === databaseActionLocalIdV1(id)).length;
       await page.press(await page.getByRole('tab', { name: 'Queries' }));
       await settle();
+      expect(document.querySelector('[data-testid="database.insights.header"]')).toBeTruthy();
+      expect(await page.getByRole('tab', { name: 'Queries' })).toBeTruthy();
       expect(reads(DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1)).toBe(0);
       expect(await page.getByText('2 observations were missed. The latest gap occurred while Capture was saving another batch.')).toBeTruthy();
+      const statementRows = (await page.getAllByRole('button')).filter(row => row.name?.startsWith(`${LINES}, `));
+      expect(statementRows).toHaveLength(1);
+      expect(statementRows[0]?.name).toContain('3 calls');
       const before = { resourceReads, watchOpens, listActions: reads(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1) };
       const beforeNeighbor = commits.mock.calls.length;
       // The real signed collector emits nothing for this neighboring database. A distinct host
@@ -365,6 +381,7 @@ describe('Database Insights surfaces', () => {
       const neighbor = { ...target, source: { kind: 'sqlite_file', path: 'neighbor.sqlite' } };
       const queryInput = reference.input.input;
       if (!queryInput || typeof queryInput !== 'object' || Array.isArray(queryInput)) throw new Error('Expected selected Queries operands');
+      expect(queryInput).toMatchObject({ queryView: { kind: 'groups' } });
       const neighborReference = { ...reference, input: { ...reference.input,
         input: projectNativeJsonValueForTransport({ ...queryInput, databaseTarget: neighbor }),
       } };
@@ -374,7 +391,7 @@ describe('Database Insights surfaces', () => {
       expect(resourceReads).toBe(before.resourceReads);
       expect(commits).toHaveBeenCalledTimes(beforeNeighbor);
       expect((await page.getAllByRole('button')).some(row => row.name?.startsWith(`${pushed.shape}, `))).toBe(false);
-      head = [pushed, transaction, selected];
+      groups = [group(pushed), linesGroup];
       await act(async () => page.invalidateResource(reference, content().digest));
       await settle();
       const newest = (await page.getAllByRole('button')).find(row => row.name?.startsWith(`${pushed.shape}, `));
@@ -383,21 +400,26 @@ describe('Database Insights surfaces', () => {
       expect(resourceReads).toBe(2);
       expect(reads(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1)).toBe(0);
       expect(watch.signal?.aborted).toBe(false);
-      await page.press(await page.getByRole('button', { name: 'Show older' }));
+      await page.press(await page.getByRole('button', { name: 'Show more' }));
       await settle();
       expect((await page.getAllByRole('button')).some(row => row.name?.startsWith(`${older.shape}, `))).toBe(true);
       expect(reads(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1)).toBe(1);
+      const row = (await page.getAllByRole('button')).find(item => item.name?.startsWith(`${LINES}, `));
+      if (!row) throw new Error('Expected the captured statement group');
+      await page.press(row);
+      await settle();
+      expect(document.querySelector('[data-testid="database.insights.header"]')).toBeFalsy();
+      expect(await page.queryAllByRole('tab')).toHaveLength(0);
+      expect(await page.queryByText('9 ms · Different parameter values within one request')).toBeTruthy();
+      expect(reads(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1)).toBe(1);
       await page.press(await page.getByRole('button', { name: 'Show older' }));
       await settle();
-      const allRows = await page.getAllByRole('button');
-      expect(allRows.filter(row => row.name?.startsWith(`${older.shape}, `))).toHaveLength(1);
-      expect(allRows.some(row => row.name?.startsWith(`${oldest.shape}, `))).toBe(true);
-      expect(resourceReads).toBe(2);
-      expect(watchOpens).toBe(1);
-      // The row leads its name with the statement, then where and when.
-      const row = (await page.getAllByRole('button')).find(target => target.name?.startsWith(`${LINES}, `));
-      if (!row) throw new Error('Expected the captured statement row');
-      await page.press(row);
+      const executions = (await page.getAllByRole('button')).filter(item =>
+        ['repeat', 'web', 'archive'].some(service => item.name?.startsWith(`${LINES}, ${service} ·`)));
+      expect(executions).toHaveLength(3);
+      const executionRow = (await page.getAllByRole('button')).find(item => item.name?.startsWith(`${LINES}, web ·`));
+      if (!executionRow) throw new Error('Expected the selected execution');
+      await page.press(executionRow);
       await settle();
       expect(await page.queryByText('Capture is restarting; this query detail is temporarily unavailable.')).toBeTruthy();
       detailRefused = false;
@@ -407,7 +429,7 @@ describe('Database Insights surfaces', () => {
       expect(await page.queryByText('[REDACTED]')).toBeTruthy();
       expect(await page.queryByText('Statement canceled')).toBeTruthy();
       expect(reads(DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1)).toBe(2);
-      expect(reads(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1)).toBe(0);
+      expect(reads(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1)).toBe(1);
       await page.press(await page.getByRole('button', { name: 'Inspect request' }));
       await settle();
       expect(await page.queryByText('Likely N+1')).toBeTruthy();
@@ -419,23 +441,17 @@ describe('Database Insights surfaces', () => {
         kind: 'existing', session: { selector: 'sessions', addresses: [recipient] },
       } });
       expect(JSON.parse(composed.input.forgeEvidence!.items[0]!.text)).toEqual({ currentDetail: finding, verification });
-      expect(reads(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1)).toBe(1);
-      expect(reads(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1)).toBe(2);
+      expect(reads(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1)).toBe(2);
+      expect(document.querySelector('[data-testid="database.insights.header"]')).toBeFalsy();
+      expect(await page.queryAllByRole('tab')).toHaveLength(0);
       await page.press(await page.getByRole('button', { name: 'Queries' }));
       await settle();
-      const transactionRow = (await page.getAllByRole('button'))
-        .find(item => item.name !== undefined && /^Transaction(?: · [^,]+)?, /.test(item.name));
-      if (!transactionRow) throw new Error('Expected the captured transaction row');
-      await page.press(transactionRow);
-      await settle();
-      expect(await page.queryByText('rollback')).toBeTruthy();
-      expect(reads(DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1)).toBe(3);
-      expect(reads(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1)).toBe(1);
+      expect(document.querySelector('[data-testid="database.insights.header"]')).toBeTruthy();
       await page.press(await page.getByRole('tab', { name: 'Statements' }));
       await settle();
       expect(watch.signal?.aborted).toBe(true);
       const closedReads = resourceReads;
-      head = [];
+      groups = [];
       await act(async () => page.invalidateResource(reference, content().digest));
       await settle();
       expect(resourceReads).toBe(closedReads);
@@ -453,8 +469,9 @@ describe('Database Insights surfaces', () => {
       await page.press(await page.getByRole('button', { name: 'Try again' }));
       await settle();
       expect(await page.queryByText('No queries in this window')).toBeTruthy();
-      expect(reads(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1)).toBe(2);
+      expect(reads(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1)).toBe(3);
     } finally {
+      width.mockRestore();
       await page.dispose();
     }
   });
