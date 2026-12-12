@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { act, type ReactTestRenderer } from 'react-test-renderer';
+import { Dimensions } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import {
@@ -14,6 +15,7 @@ import {
     type DaemonVoiceInferenceModelStatus,
 } from '@happier-dev/protocol/daemon/voiceInference';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
@@ -123,6 +125,28 @@ describe('LocalModelsSettingsView', () => {
         expect(byTestId(tree, `local-model-${BIREFNET_LITE_MODEL_PACK_ID}-more`).length).toBeGreaterThan(0);
         expect(byTestId(tree, `local-model-${BIREFNET_GENERAL_MODEL_PACK_ID}-download`).length).toBeGreaterThan(0);
         expect(storage.getState().settings.voice.executionMachine).toEqual({ mode: 'fixed', machineId: 'machine-a' });
+    });
+
+    it('shows zero model storage only after the selected Machine returns an empty inventory', async () => {
+        const { serverId } = await restore();
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        const tree = await mount();
+        const storageTotal = t('localModels.installedUsed', { size: formatHappierDataBytes(0, { kind: 'storage' }) });
+        expect(tree.root.findAll(node => typeof node.type === 'string' && node.props.children === storageTotal).length)
+            .toBeGreaterThan(0);
+    });
+
+    it('explains device and Machine ownership when the phone target picker opens', async () => {
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });
+        const { serverId } = await restore();
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        const screen = await renderScreen(<LocalModelsSettingsView />);
+        await settle();
+        await screen.pressByTestIdAsync('local-models-target.chip');
+        await vi.waitFor(() => {
+            expect(screen.findHostByTestId('local-models-target.picker-list')).not.toBeNull();
+            expect(screen.findHostByTestId('local-models-target-owner-note')).not.toBeNull();
+        });
     });
 
     it('downloads on the chosen Machine, shows its progress, and cancels that download', async () => {

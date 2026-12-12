@@ -35,6 +35,7 @@ export type AgentInputSelectionPopoverProps = Readonly<{
     /** A pushed view's name: the title beside its Back (default) or `none` when the content draws its own. */
     sheetHeader?: 'band' | 'none';
     sheetSubtitle?: string;
+    onSheetHeightChange?: (height: number) => void;
     accessibilityLabel?: string;
     children: (args: Readonly<{
         maxHeight: number;
@@ -108,6 +109,7 @@ function OpenAgentInputSelectionPopover(props: AgentInputSelectionPopoverProps) 
             sheetBackdrop={props.sheetBackdrop}
             sheetHeader={props.sheetHeader}
             sheetSubtitle={props.sheetSubtitle}
+            onSheetHeightChange={props.onSheetHeightChange}
             accessibilityLabel={props.accessibilityLabel ?? submenu?.title}
             edgePadding={popoverLayout.edgePadding}
             closeOnAnchorPress={false}

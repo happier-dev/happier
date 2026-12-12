@@ -112,6 +112,8 @@ export type MachineAdministrationTargetSelectorProps = Readonly<{
      */
     chipOpen?: boolean;
     onChipOpenChange?: (open: boolean) => void;
+    /** Context after the Machine choices in the chip picker. */
+    chipPickerFooter?: React.ReactNode;
     /** Opt in only for choices owned by the mounted page or draft. */
     currentUiContextDraftCommandScope?: string;
 }>;
@@ -482,7 +484,7 @@ export function useMachineAdministrationTargetFilter(
         ? props.selection.state.kind
         : undefined;
     const changeTarget = useTargetChange(props.selection.changeIntent);
-    const { selection, resolveCandidateAvailability, resolveCandidatePresentation, selectionPolicy, currentUiContextDraftCommandScope } = props;
+    const { selection, resolveCandidateAvailability, resolveCandidatePresentation, selectionPolicy, currentUiContextDraftCommandScope, chipPickerFooter } = props;
     const selectedServerId = selectedRow?.serverId ?? null;
     // Like the compact section, a chip with a stored target stays openable: a consumer reading only that row
     // still recovers a missing target, and its choices are read once the chooser opens.
@@ -497,6 +499,7 @@ export function useMachineAdministrationTargetFilter(
             selectionPolicy={selectionPolicy}
             testIDPrefix={testIDPrefix}
             maxHeight={maxHeight}
+            bodyFooter={chipPickerFooter}
             onRequestClose={close}
             currentUiContextDraftCommandScope={currentUiContextDraftCommandScope}
             onSelect={(machine, activeSelection) => changeTarget(() => {
@@ -504,7 +507,7 @@ export function useMachineAdministrationTargetFilter(
                 close();
             })}
         />
-    ), [changeTarget, currentUiContextDraftCommandScope, resolveCandidateAvailability, resolveCandidatePresentation, selectedServerId, selection, selectionPolicy, testIDPrefix]);
+    ), [changeTarget, chipPickerFooter, currentUiContextDraftCommandScope, resolveCandidateAvailability, resolveCandidatePresentation, selectedServerId, selection, selectionPolicy, testIDPrefix]);
     return {
         id: props.filterId ?? 'machine',
         label: props.chipLabel ?? groupTitle,
@@ -651,6 +654,7 @@ function MachineTargetChipList(props: Readonly<{
     selectionPolicy: MachineAdministrationTargetSelectorProps['selectionPolicy'];
     testIDPrefix: string;
     maxHeight: number;
+    bodyFooter?: React.ReactNode;
     onRequestClose: () => void;
     currentUiContextDraftCommandScope?: string;
     onSelect: (machine: MachineAdministrationPickerMachine, activeSelection: MachineAdministrationTargetSelectionV1) => void;
@@ -714,6 +718,7 @@ function MachineTargetChipList(props: Readonly<{
             testIdPrefix={`${props.testIDPrefix}.picker`}
             testID={`${props.testIDPrefix}.picker-list`}
             maxHeight={props.maxHeight}
+            bodyFooter={props.bodyFooter}
         />
         </React.Suspense>
         </View>

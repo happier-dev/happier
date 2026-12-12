@@ -34,6 +34,7 @@ export function ExpressionComposerControl(
     onInsertText: (text: string) => void;
     onExpressionAttachment?: ExpressionAttachmentHandler | null;
     installedPacks?: readonly ExpressionInstalledPack[];
+    onSheetHeightChange?: (height: number) => void;
   }>,
 ): React.ReactElement {
   const anchorRef = React.useRef<View>(null);
@@ -83,6 +84,9 @@ export function ExpressionComposerControl(
           anchorRef={anchorRef}
           onRequestClose={close}
           scrollEnabled={false}
+          phonePresentation="sheet"
+          onSheetHeightChange={props.onSheetHeightChange}
+          header={{ title: t('agentInput.expressions.open'), placement: 'label' }}
           testID="agent-input-expression-popover"
           // The composer popover owner's height cap: the picker keeps that one size for every tab and search.
           content={({ maxHeight }) => (

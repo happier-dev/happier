@@ -116,12 +116,16 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
         if (!speechOnly) return built;
         const installed = built.installed.filter((item) => SPEECH_TASKS.has(item.task));
         const available = built.available.filter((item) => SPEECH_TASKS.has(item.task));
-        const installedBytes = installed.reduce((sum, item) => sum + (item.sizeBytes ?? 0), 0);
-        return { ...built, installed, available, installedBytes };
+        return { ...built, installed, available };
     }, [activeCatalog.state.actionError, activeCatalog.state.errorCode, activeCatalog.state.statuses, hasTarget, speechOnly, targetOnline]);
 
     const readFailure = targetOnline ? presentReadFailure(activeCatalog.state.errorCode) : null;
     const compact = useViewportClass() === 'compact';
+    const targetOwnerNote = compact ? (
+        <Text testID="local-models-target-owner-note" variant="meta" style={styles.targetOwnerNote}>
+            {t('localModels.targetOwnerNote')}
+        </Text>
+    ) : undefined;
 
     const handleChipOpenChange = React.useCallback((open: boolean) => {
         setChipOpen(open);
@@ -146,6 +150,7 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
                 selectionPolicy="lastKnown"
                 chipOpen={chipOpen}
                 onChipOpenChange={handleChipOpenChange}
+                chipPickerFooter={targetOwnerNote}
             />
         </View>
     );
@@ -154,7 +159,7 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
     if (!hasTarget) {
         // The header's target chip is the one way to choose a Machine; the catalog is browsable meanwhile.
         return (
-            <ItemList>
+            <ItemList pageColumn="wide">
                 {header}
                 {deviceCatalog.supported ? (
                     <ItemGroup>
@@ -203,7 +208,7 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
     );
 
     return (
-        <ItemList>
+        <ItemList pageColumn="wide">
             {header}
             {speechOnly ? (
                 <ItemGroup>
@@ -279,7 +284,9 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
             {groups.installed.length > 0 || groups.operable ? (
                 <ItemGroup
                     title={t('localModels.installedTitle')}
-                    description={groups.installed.length ? t('localModels.installedUsed', { size: formatSize(groups.installedBytes) }) : undefined}
+                    description={groups.installedBytes !== null && (groups.installedBytes > 0 || (groups.operable && !activeCatalog.state.loading))
+                        ? t('localModels.installedUsed', { size: formatSize(groups.installedBytes) })
+                        : undefined}
                 >
                     {groups.installed.length ? groups.installed.map(renderRow) : (
                         <Item
@@ -396,6 +403,7 @@ function LocalModelItem(props: Readonly<{
 
 const styles = StyleSheet.create((theme) => ({
     headerActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    targetOwnerNote: { color: theme.colors.text.secondary, paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s12 },
     progress: { gap: theme.space.s4, paddingTop: theme.space.s4 },
     progressText: { ...Typography.variant('meta'), ...Typography.tabular(), color: theme.colors.text.secondary },
     size: Typography.tabular(),

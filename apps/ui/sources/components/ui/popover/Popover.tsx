@@ -216,6 +216,8 @@ type PopoverCommonProps = Readonly<{
     sheetBackdrop?: 'scrim' | 'none';
     /** Controls pinned under the sheet's scrolling body (a filter sheet's Clear and Show results). */
     sheetFooter?: React.ReactNode;
+    /** The measured bottom sheet height, reset to zero when it leaves its host. */
+    onSheetHeightChange?: (height: number) => void;
     accessibilityLabel?: string;
     /** Move focus into the popover after it opens when the content is menu-like. */
     autoFocusOnOpen?: boolean;
@@ -574,6 +576,10 @@ function PhonePopoverSheet(props: PopoverShellProps) {
     const portalId = React.useId();
     const { width: windowWidth, height: windowHeight } = usePresentationWindowDimensions();
     const insets = useChromeSafeAreaInsets();
+    const reportHeight = props.open ? props.onSheetHeightChange : undefined;
+    React.useLayoutEffect(() => {
+        if (reportHeight) return () => reportHeight(0);
+    }, [reportHeight]);
     // A sheet about the screen keeps the upper half of that screen in view (the first-open Home look sheet).
     const aboutScreen = props.sheetBackdrop === 'none';
     const frameHeight = aboutScreen ? Math.round(windowHeight / 2) : Math.max(0, windowHeight - insets.top);
@@ -600,6 +606,8 @@ function PhonePopoverSheet(props: PopoverShellProps) {
     >
         <ModalCardFrame
             presentation="sheet"
+            testID="popover-phone-sheet"
+            onFrameHeightChange={reportHeight}
             scrollHost="bounded"
             bodyScroll="auto"
             header={pushed ? 'band' : props.sheetHeader}

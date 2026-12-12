@@ -100,6 +100,7 @@ type ModalCardFrameProps = Readonly<{
     screenKey?: string;
     bodyScroll?: 'none' | 'auto';
     onClose?: () => void;
+    onFrameHeightChange?: (height: number) => void;
     size?: ModalCardSizePreset;
     testID?: string;
     titleTestID?: string;
@@ -372,15 +373,17 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     }, [props.screenKey]);
     const [frameHeight, setFrameHeight] = React.useState(0);
     const dragLayout = dismiss ? drag.onLayout : null;
+    const reportFrameHeight = props.onFrameHeightChange;
     const onFrameLayout = React.useCallback((event: LayoutChangeEvent) => {
         const height = event.nativeEvent.layout.height;
+        const rounded = Math.round(height);
         if (bounded) {
             latestHeight.current = height;
-            const rounded = Math.round(height);
             setFrameHeight(previous => (previous === rounded ? previous : rounded));
         }
+        reportFrameHeight?.(rounded);
         dragLayout?.(event);
-    }, [bounded, dragLayout]);
+    }, [bounded, dragLayout, reportFrameHeight]);
     // A bounded body may grow by the room its card still has under its bound (a row that stacks its control,
     // a command's output); held to its first height, a phone sheet clipped the rest under its footer.
     const bodyCap = bounded && frameHeight > 0
@@ -434,7 +437,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
             {...(framed && Platform.OS === 'web'
                 ? ({ dataSet: { happyModalCardBoundary: 'true' } } as unknown as Record<string, unknown>)
                 : null)}
-            {...(dismiss || bounded ? { onLayout: onFrameLayout } : {})}
+            {...(dismiss || bounded || reportFrameHeight ? { onLayout: onFrameLayout } : {})}
             {...(bounded && !fitsPerStep && Platform.OS !== 'web' ? { onTouchStart: keepActedHeight } : {})}
             style={[
                 revealStyle,

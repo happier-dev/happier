@@ -22,8 +22,8 @@ export type LocalModelRow = Readonly<{
 export type LocalModelGroups = Readonly<{
     installed: readonly LocalModelRow[];
     available: readonly LocalModelRow[];
-    /** Sum of the installed packs' catalog sizes. */
-    installedBytes: number;
+    /** Sum of the installed packs' catalog sizes, or null if a pack has no published size. */
+    installedBytes: number | null;
     /** False while the target cannot answer: last-known rows stay, every operation is withdrawn. */
     operable: boolean;
 }>;
@@ -64,7 +64,7 @@ export function buildLocalModelRows(params: Readonly<{
     const statusUnavailable = catalogOnly || params.statusUnavailable === true;
     const installed: LocalModelRow[] = [];
     const available: LocalModelRow[] = [];
-    let installedBytes = 0;
+    let installedBytes: number | null = 0;
     for (const kind of KINDS) {
         for (const row of buildModelCatalogRowsForKind(kind, statusByPackId, null, statusUnavailable, params.actionError)) {
             const status = statusByPackId.get(row.packId);
@@ -80,7 +80,7 @@ export function buildLocalModelRows(params: Readonly<{
             };
             if (status?.installState === 'installed') {
                 installed.push(model);
-                installedBytes += model.sizeBytes ?? 0;
+                installedBytes = installedBytes === null || model.sizeBytes === null ? null : installedBytes + model.sizeBytes;
             } else if (status && row.state !== 'unsupported') {
                 // Only packs this target reported and can fetch; unpublished ones are not an offer.
                 available.push(model);

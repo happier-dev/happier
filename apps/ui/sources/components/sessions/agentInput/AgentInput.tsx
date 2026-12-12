@@ -2185,6 +2185,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     });
     // The picker spans the composer card over the transcript's bottom; its floating controls step aside meanwhile.
     useReportComposerOverlayOpen(promptPicker.isOpen);
+    const [expressionSheetHeight, setExpressionSheetHeight] = React.useState(0);
     const openPromptPicker = React.useMemo(() => Object.assign(() => {
         flushComposerInput();
         return promptPicker.open();
@@ -4661,7 +4662,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             accessory={fieldAccessory}
             expression={showExpressionButton ? (
                 <ExpressionComposerControl size={AGENT_INPUT_QUIET_ICON_SIZE_PX} interactiveTargetEdgesPx={AGENT_INPUT_FIELD_ACCESSORY_EDGES_PX}
-                    onInsertText={insertExpressionText} onExpressionAttachment={props.onExpressionAttachment} />
+                    onInsertText={insertExpressionText} onExpressionAttachment={props.onExpressionAttachment}
+                    onSheetHeightChange={setExpressionSheetHeight} />
             ) : null}
             orderedIds={resolvedControls.accessories} belowToggle={shouldShowInputExpansionToggle}
             placement={embeddedPanel ? 'inline' : 'corner'} />
@@ -4960,6 +4962,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     styles.container,
                     documentPanel ? styles.containerDocument : null,
                     { paddingHorizontal: column.paddingHorizontal },
+                    expressionSheetHeight > 0 ? { marginBottom: expressionSheetHeight } : null,
                 ]}
             >
             <View style={[

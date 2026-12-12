@@ -949,19 +949,20 @@ export function ExpressionPickerView(
             {t('agentInput.expressions.react')}
           </Text>
         ) : tabs.length > 1 ? (
-          <SegmentedTabBar
-            tabs={tabs}
-            activeTabId={tab}
-            onSelectTab={(next) => {
-              setTab(next);
-              setQuery('');
-            }}
-            compact
-            testIDPrefix="expression-picker-tab"
-            accessibilityLabel={t('agentInput.expressions.open')}
-          />
+          <View style={styles.headTabs}>
+            <SegmentedTabBar
+              tabs={tabs}
+              activeTabId={tab}
+              onSelectTab={(next) => {
+                setTab(next);
+                setQuery('');
+              }}
+              compact
+              testIDPrefix="expression-picker-tab"
+              accessibilityLabel={t('agentInput.expressions.open')}
+            />
+          </View>
         ) : null}
-        <View style={styles.headSpacer} />
         {props.onChangeSkinTone && !needsConsent ? (
           <HappierPressable
             testID="expression-picker-skin-tone"
@@ -971,6 +972,7 @@ export function ExpressionPickerView(
             onPress={() => setToneStripOpen((open) => !open)}
             style={(state) => [
               styles.toneButton,
+              styles.toneTrigger,
               toneStripOpen || state.hovered || state.pressed ? styles.cellActive : null,
             ]}
           >
@@ -1033,13 +1035,17 @@ const styles = StyleSheet.create((theme) => ({
   head: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: theme.space.s8,
     paddingHorizontal: theme.space.s12,
     paddingTop: theme.space.s10,
     paddingBottom: theme.space.s8,
     minHeight: theme.space.s48,
   },
-  headSpacer: { flex: 1 },
+  headTabs: { flex: 1, minWidth: 0 },
+  toneTrigger: { marginStart: 'auto' },
   toneButton: {
+    flexShrink: 0,
     width: theme.space.s32,
     height: theme.space.s32,
     borderRadius: theme.borderRadius.md,

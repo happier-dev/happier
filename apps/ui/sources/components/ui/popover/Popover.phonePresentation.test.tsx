@@ -34,6 +34,7 @@ vi.mock('react-native-safe-area-context', async () => {
 
 // Collect the real UI graph before the behavior deadline, as in the adjacent DOM suites.
 const { Popover } = await import('./Popover');
+const { ExpressionComposerControl } = await import('@/components/expressions/ExpressionComposerControl');
 const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { FloatingOverlay } = await import('@/components/ui/overlays/FloatingOverlay');
@@ -50,6 +51,23 @@ function flattenStyle(style: unknown): Record<string, unknown> {
 }
 
 describe('Popover phone presentation', () => {
+    it('opens the composer Expression picker in a phone sheet and reserves its measured height until it closes', async () => {
+        const reportHeight = vi.fn();
+        const screen = await renderScreen(<ExpressionComposerControl size={28} onInsertText={() => {}}
+            onSheetHeightChange={reportHeight} />);
+        await screen.pressByTestIdAsync('agent-input-expression');
+        const sheetBody = screen.findByTestId('modal-card-body-scroll');
+        expect(sheetBody?.findAllByProps({ testID: 'expression-picker' }) ?? []).not.toHaveLength(0);
+        const sheet = screen.findByTestId('popover-phone-sheet');
+        expect(sheet).not.toBeNull();
+        await act(async () => sheet?.props.onLayout({ nativeEvent: { layout: { height: 360 } } }));
+        expect(reportHeight).toHaveBeenLastCalledWith(360);
+        expect(screen.findByTestId('popover-phone-sheet.grabber')).not.toBeNull();
+        await screen.pressByTestIdAsync('agent-input-expression');
+        expect(screen.findByTestId('expression-picker')).toBeNull();
+        expect(reportHeight).toHaveBeenLastCalledWith(0);
+    });
+
     it('acquires a native sheet on opening and releases its presentation subscriptions after closing', async () => {
         vi.useFakeTimers();
         const presentation = (open: boolean) => <Popover open={open} phonePresentation="sheet"

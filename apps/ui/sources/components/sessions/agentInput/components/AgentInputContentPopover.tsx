@@ -78,6 +78,7 @@ export type AgentInputContentPopoverProps = Readonly<{
      * screen, which stays in view above it) instead of the composer's phone panel.
      */
     phonePresentation?: 'panel' | 'sheet';
+    onSheetHeightChange?: (height: number) => void;
     boundaryRef?: React.RefObject<any> | null;
     content: AgentInputPopoverContent;
     header?: AgentInputContentPopoverHeader;
@@ -141,6 +142,7 @@ function OpenAgentInputContentPopover(props: AgentInputContentPopoverProps) {
             sheetHeader={props.header && !(props.phonePresentation === 'sheet' && props.header.placement === 'label') ? 'band' : 'none'}
             accessibilityLabel={props.header?.title}
             sheetSubtitle={props.header?.description}
+            onSheetHeightChange={props.onSheetHeightChange}
             onRequestClose={props.onRequestClose}
         >
             {({ maxHeight, presentation, pushesSubmenus }) => {
