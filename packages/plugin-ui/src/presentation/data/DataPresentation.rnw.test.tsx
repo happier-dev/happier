@@ -55,6 +55,20 @@ describe('a data table in its sheet', () => {
       expect(edged(root)).toBe(sheet);
     } finally { mount.unmount(); }
   });
+
+  // A sheet's rows each stand in by its row inset; a widget body has already inset what it holds.
+  it.each([
+    { where: "a page section's sheet", wrap: (node: ReactElement) => <HappierPageSheet colors={sheetColors}>{node}</HappierPageSheet>, insetPx: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx },
+    { where: 'a sheet that sets its own row inset', wrap: (node: ReactElement) => <HappierPageSheet colors={sheetColors} rowInsetPx={20}>{node}</HappierPageSheet>, insetPx: 20 },
+    { where: 'a section without a sheet', wrap: (node: ReactElement) => <HappierPageSheet colors={sheetColors} surface="none">{node}</HappierPageSheet>, insetPx: 0 },
+    { where: 'a widget body', wrap: (node: ReactElement) => <HappierBodyEdgeContext.Provider value>{node}</HappierBodyEdgeContext.Provider>, insetPx: 0 },
+  ])('keeps its text off the edge of $where', ({ wrap, insetPx }) => {
+    const mount = mountThroughReactNativeWeb(wrap(table(createSurfaceContext().theme)));
+    try {
+      const style = getComputedStyle(query(mount.container, 'table')!);
+      expect([style.paddingLeft, style.paddingRight].map((value) => Number.parseFloat(value || '0'))).toEqual([insetPx, insetPx]);
+    } finally { mount.unmount(); }
+  });
 });
 
 describe('public data nodes through React Native Web', () => {

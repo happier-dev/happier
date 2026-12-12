@@ -282,7 +282,11 @@ export function HappierDataTable(props: HappierDataRowsProps) {
   const enclosed = onBodyEdge || enclosingSheet !== null;
   const palette = useOptionalHappierUiPalette() ?? resolveHappierUiPalette(props.theme);
   const sheetStyle = useHappierPageSheetFrameStyle(enclosed ? null : palette);
-  const sheetInsetPx = enclosed ? 0 : HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx;
+  // The text keeps a row's inset from the edge it stands against: its own, or that of the framed sheet around it, whose
+  // rows each inset themselves. A widget body has already inset what it holds.
+  const sheetInsetPx = onBodyEdge ? 0
+    : enclosingSheet === null ? HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx
+      : enclosingSheet.framed === true ? enclosingSheet.rowInsetPx : 0;
   const pending = pendingRowIndexes(props);
   const proportionIndex = props.columns.findIndex((column) => column.proportion === true);
   // A marks column draws the row's trail in its own cell; otherwise the trail follows the name.
@@ -356,9 +360,9 @@ export function HappierDataTable(props: HappierDataRowsProps) {
       role="table"
       accessibilityLabel={props.label}
       {...(pending.length ? { 'aria-busy': true } : {})}
-      style={sheetStyle ? [sheetStyle, {
+      style={sheetInsetPx === 0 ? undefined : [sheetStyle, {
         overflow: 'hidden', paddingHorizontal: sheetInsetPx, paddingTop: HAPPIER_DATA_METRICS.cellPaddingVerticalPx,
-      }] : undefined}
+      }]}
       onLayout={(event: HappierLayoutChangeEvent) => {
         // The columns share what is inside the sheet's insets.
         const visibleWidth = readHappierVisibleLayoutWidth(event.nativeEvent.layout.width - 2 * sheetInsetPx);
