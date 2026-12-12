@@ -76,6 +76,7 @@ export type UsageMeterRowProps = Readonly<{
      * Where a run-out at this pace is said. By default a note under the bar ("runs out 4:40 PM · 45m before reset").
      * `column`: a list whose rows each end in a verdict ("~52% left at reset") says it there, in the warning ink, so
      * the run-out row keeps its neighbours' anatomy: same bar length, same height, verdict in the same column (D308-3).
+     * For a stacked row its supplied reset text follows that verdict on the same line.
      */
     depletion?: 'column';
     testID?: string;
@@ -116,7 +117,8 @@ export const UsageMeterRow = React.memo(function UsageMeterRow(props: UsageMeter
             : t('connectedServicesCollection.meterResetsIn', { time }));
     const runsOut = pace?.depletesAtMs == null || props.remainingPct === 0 ? null : pace.depletesAtMs;
     const verdict = props.depletion === 'column' && runsOut !== null
-        ? t('usage.board.plans.projectionRunsOut', { time: formatMoment(runsOut, now) }) : null;
+        ? [t('usage.board.plans.projectionRunsOut', { time: formatMoment(runsOut, now) }),
+            props.layout === 'stacked' ? props.resetText : null].filter(Boolean).join(' · ') : null;
     const resetAt = verdict ?? props.resetText ?? relative ?? '';
     const wideResetAt = verdict ?? props.resetText ?? (props.size === 'wide' && relative !== null && props.resetsAt !== null
         ? t('connectedServicesCollection.meterResetsAt', { countdown: relative, time: formatResetAtTime(props.resetsAt, now) })

@@ -115,14 +115,13 @@ function buildBurnUp(
   // A line that would pass the limit flattens at it from the moment it gets there (lab p2burn "runs
   // out"), so the scale stays 0–100% instead of stretching to "578%". Every line shares the same moments
   // (now, the projected run-out, the reset), so the empirical band between them stays continuous.
-  const projectedAt = pace.projectedUsedFraction * 100;
-  const runOutAtMs = projectedAt > 100 && last.y < 100
-    ? Math.round(last.x + (resetAtMs - last.x) * (100 - last.y) / (projectedAt - last.y)) : null;
+  const runOutAtMs = pace.depletesAtMs;
   const moments = [last.x, ...(runOutAtMs !== null && runOutAtMs > last.x && runOutAtMs < resetAtMs ? [runOutAtMs] : []), resetAtMs];
   const toReset = (id: string, label: string, fraction: number, color: string, lineStyle: 'dashed' | 'dotted'): HappierSeries => ({
     id, label, color, lineStyle,
     points: moments.map((x, index) => index === 0 ? { ...last }
-      : point(x, Math.min(100, last.y + (fraction * 100 - last.y) * (x - last.x) / (resetAtMs - last.x)))),
+      : point(x, id === 'projected' && runOutAtMs !== null && x >= runOutAtMs
+        ? 100 : Math.min(100, last.y + (fraction * 100 - last.y) * (x - last.x) / (resetAtMs - last.x)))),
   });
   series.push(toReset('projected', labels.projected, pace.projectedUsedFraction, colors.line, 'dashed'));
   if (pace.empiricalRange && 'rangeLow' in labels) {
@@ -151,16 +150,16 @@ function buildBurnUp(
  * The burn-up's own marks (lab p2burn B1/B2): "30% now" on the last reading, and where this pace lands at the end of
  * its line, "~60% at reset", or where it reaches the limit, "runs out Wed 4:40 PM".
  */
-function readBurnUpMarks(series: readonly HappierSeries[], nowMs: number) {
+function readBurnUpMarks(series: readonly HappierSeries[], runOutAtMs: number | null, nowMs: number) {
   const now = series.find(entry => entry.id === 'observed')?.points.at(-1);
   const projected = series.find(entry => entry.id === 'projected')?.points ?? [];
-  const runOut = projected.find((point, index) => index > 0 && index < projected.length - 1 && point.y !== null && point.y >= 100);
-  const end = runOut ?? projected.at(-1);
+  const runOut = projected.find((point) => point.x === runOutAtMs);
+  const end = runOut ?? (projected.length > 1 ? projected.at(-1) : undefined);
   const percent = (value: number) => `${Math.round(value)}%`;
   return [
     ...(now && now.y !== null ? [{ seriesId: 'observed', bucketId: now.id, label: t('usage.board.plans.burnNowMark', { percent: percent(now.y) }) }] : []),
     // A run-out is the failed state (lab p2burn B2): its dot, label and drop line take the headline's failed ink.
-    ...(end && end !== projected[0] && end.y !== null ? [{ seriesId: 'projected', bucketId: end.id, hollow: true,
+    ...(end && end.y !== null ? [{ seriesId: 'projected', bucketId: end.id, hollow: true,
       ...(runOut ? { tone: 'danger' as const } : {}),
       label: runOut ? t('usage.board.plans.projectionRunsOut', { time: formatMoment(Number(runOut.x), nowMs) })
         : t('usage.board.plans.burnAtResetMark', { percent: percent(end.y) }) }] : []),
@@ -369,7 +368,7 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
     max: formatHappierDataExactShare(pace.empiricalRange.max, getPreferredLanguage()), count: pace.sampleCount,
   }) : null;
   // The chart says where this window stands and where this pace lands at the point it draws them (lab p2burn B1).
-  const burnMarks = focus?.window.pace ? readBurnUpMarks(series, projectionNowMs) : undefined;
+  const burnMarks = pace ? readBurnUpMarks(series, pace.depletesAtMs, projectionNowMs) : undefined;
   const depletingStatement = depleting ? planWindowStatement(depleting.window, projectionNowMs) : null;
   const depletingNote = depleting && depletingStatement ? (
     <NoticeLine
@@ -862,11 +861,13 @@ const ProjectionRow = React.memo(function ProjectionRow(
   const text = usePlanText();
   const expired = window.paceUnavailable === 'stale';
   const statusText = !props.resetOnly && statement.kind === 'unavailable' || statement.kind === 'used_up' ? statement.text : null;
-  // One kind of fact per row (acceptance 11-22 #40): the column says where this pace lands and nothing else; when the
-  // window resets, and why it has no projection, are its caption.
-  // Used up already says when it comes back; its reset is not said twice.
+  const resetPhrase = statement.kind === 'used_up' ? null : formatPlanResetPhrase(window.resetAtMs, nowMs);
+  const reset = resetPhrase && statement.kind === 'depletes'
+    ? t('usage.board.plans.capacityResets', { time: resetPhrase }) : resetPhrase;
+  // A phone has room for the run-out and its reset on one line. Inline meters keep their shared column widths.
+  const resetInVerdict = props.stacked && statement.kind === 'depletes';
   // Freshness is said once for the card; only a row whose reading is older says so, as its meta (82B B3).
-  const caption = [statement.kind === 'used_up' ? null : formatPlanResetPhrase(window.resetAtMs, nowMs), statusText,
+  const caption = [resetInVerdict ? null : reset, statusText,
     props.staleAtMs !== null ? t('usage.board.plans.cellStale', { time: formatMoment(props.staleAtMs, nowMs) }) : null]
     .filter(Boolean).join(' · ');
   const projection = !expired && statement.kind === 'at_reset' ? statement.text : '';
@@ -891,7 +892,7 @@ const ProjectionRow = React.memo(function ProjectionRow(
       hideRemaining
       size={props.stacked ? 'default' : 'wide'}
       layout={props.stacked ? 'stacked' : 'inline'}
-      resetText={projection}
+      resetText={resetInVerdict ? reset ?? '' : projection}
       depletion="column"
       pace={window.pace ?? undefined}
     />
@@ -904,7 +905,8 @@ const ProjectionRow = React.memo(function ProjectionRow(
     </ChartDatum>
     : visual;
   // The exact tooltip is pointer-only. Expose one reading for the meter and its caption in either row shape.
-  return <View accessible role="group" accessibilityLabel={[label, statement.kind === 'depletes' ? statement.text : projection, caption].filter(Boolean).join(' · ')}>
+  return <View accessible role="group" accessibilityLabel={[label, statement.kind === 'depletes' ? statement.text : projection,
+    resetInVerdict ? reset : null, caption].filter(Boolean).join(' · ')}>
     <View style={styles.windowRow} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
       {row}
       {caption ? <Text testID={props.staleAtMs !== null ? `${props.testID}.freshness` : `${props.testID}.caption`}

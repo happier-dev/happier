@@ -468,6 +468,42 @@ function expectProjectionRowReading(
   }
 }
 
+it('names the reset on the same line as the run-out in a phone projection', async () => {
+  const now = Date.now();
+  const resetAtMs = now + 5 * DAY + HOUR / 2;
+  const fixture = quotaRead('fast', now, [{ meterId: 'weekly', label: 'Weekly', usedPct: 94,
+    resetAtMs, windowDurationMs: 7 * DAY }]);
+  const read = projectProviderAccountUsageQuotaReadV1({ input: { source: fixture.source }, current: fixture.current!, nowMs: now });
+  const { UsageProjectionsWidget } = await import('../UsageProjectionsWidget');
+  const screen = await renderScreen(wrap(<WidgetPresentationProvider value={{ size: 'medium',
+    footprint: { columns: 1, columnSpan: 1, rowSpan: 2, width: 'full', height: 'regular' }, geometry: { width: 342, height: 260 } }}>
+    <UsageProjectionsWidget {...bodyProps([read])} id="usage_projections" testID="pace" />
+  </WidgetPresentationProvider>));
+  const row = screen.findHostByTestId('pace.window.fast.weekly')!;
+  const text = row.findAll(node => typeof node.type === 'string').flatMap(node => node.children).filter(child => typeof child === 'string');
+  const reset = t('usage.board.plans.capacityResets', { time: t('connectedServicesCollection.meterResetsIn', {
+    time: t('connectedServices.quota.duration.daysHours', { days: 5, hours: 0 }),
+  }) });
+  expect(text).toContainEqual(expect.stringMatching(new RegExp(`runs out.*${reset}`)));
+  expect(screen.findHostByTestId('pace.window.fast.weekly.caption')).toBeNull();
+});
+
+it('marks the admitted run-out when rounding leaves the interpolated reading below the limit', async () => {
+  const now = Date.now();
+  const fixture = quotaRead('fast', now, [{ meterId: 'weekly', label: 'Weekly', usedPct: 94,
+    resetAtMs: now + 5 * DAY, windowDurationMs: 7 * DAY }]);
+  const read = projectProviderAccountUsageQuotaReadV1({ input: { source: fixture.source }, current: fixture.current!, nowMs: now });
+  const pace = read.pace[0]?.value;
+  expect(pace?.status).toBe('available');
+  if (pace?.status !== 'available' || pace.depletesAtMs == null) throw new Error('Expected the quota owner to project run-out');
+  const { UsageProjectionsWidget } = await import('../UsageProjectionsWidget');
+  const screen = await renderScreen(wrap(<UsageProjectionsWidget {...bodyProps([read])} id="usage_projections" testID="proj" />));
+  await act(async () => screen.findHostByTestId('proj.burnUp')!.props.onLayout({ nativeEvent: { layout: { width: 320, height: 150 } } }));
+  expect(screen.getTextContent()).toContain(t('usage.board.plans.projectionRunsOutLabel'));
+  expect(screen.findHostByTestId(`proj.burnUp-mark-projected-t${pace.depletesAtMs}`)).toBeTruthy();
+  expect(screen.findByTestId(`proj.burnUp-mark-drop-projected-t${pace.depletesAtMs}`)).toBeTruthy();
+});
+
 it('presents an already exhausted window as used up in chart and list projections', async () => {
   const now = Date.now();
   const read = quotaRead('spent', now, [{ meterId: 'weekly', label: 'Weekly', usedPct: 100,
@@ -2443,9 +2479,12 @@ it('charts the picked window in the same chart, labels the empirical range with 
     windowDurationMs: 5 * HOUR,
   };
   const base = quotaRead('work', now, [weekly, session]);
+  const weeklyRunOutAtMs = now + DAY / 2;
   const recordId = base.current!.recordId;
   const read = ConnectedServiceQuotaGetResultV1Schema.parse({
     ...base,
+    pace: base.pace.map(row => row.meterId === 'weekly'
+      ? { ...row, value: { ...row.value, depletesAtMs: weeklyRunOutAtMs } } : row),
     unusedCapacity: {
       historyStatus: 'returned_page',
       windows: [
@@ -2515,7 +2554,7 @@ it('charts the picked window in the same chart, labels the empirical range with 
   expect(first.props.summary).toBeUndefined();
   expect(first.props.marks.map((mark: { seriesId: string; label: string }) => [mark.seriesId, mark.label])).toEqual([
     ['observed', t('usage.board.plans.burnNowMark', { percent: `${Math.round(projected.points[0].y)}%` })],
-    ['projected', t('usage.board.plans.projectionRunsOut', { time: formatMoment(projected.points.at(-2).x, Date.now()) })],
+    ['projected', t('usage.board.plans.projectionRunsOut', { time: formatMoment(weeklyRunOutAtMs, Date.now()) })],
   ]);
   expect(screen.findByTestId('proj.multiple.work.session')).toBeNull();
   await screen.pressByTestIdAsync('proj.reported-header');
