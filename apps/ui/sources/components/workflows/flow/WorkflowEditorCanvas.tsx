@@ -314,22 +314,20 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   );
   const canvasHeader = React.useMemo(
     () => (
-      // The card's frame takes its width from what holds it, so the width is held here.
-      <View style={styles.startsCard}>
-        <SurfaceCard testID={`${testIDPrefix}-starts-when`} padding="md">
-          <View style={styles.startsHead}>
-            <Icon
-              name="play-circle"
-              size={ICON_SIZE.xs}
-              color={theme.colors.text.secondary}
-            />
-            <Text accessibilityRole="header" style={styles.startsTitle}>
-              {t('workflows.canvas.startsWhen')}
-            </Text>
-          </View>
-          {props.triggers}
-        </SurfaceCard>
-      </View>
+      // The map holds the card's width: the Starts card heads the spine (lab `.wc-start`), or fills a narrow column.
+      <SurfaceCard testID={`${testIDPrefix}-starts-when`} padding="md">
+        <View style={styles.startsHead}>
+          <Icon
+            name="play-circle"
+            size={ICON_SIZE.xs}
+            color={theme.colors.text.secondary}
+          />
+          <Text accessibilityRole="header" style={styles.startsTitle}>
+            {t('workflows.canvas.startsWhen')}
+          </Text>
+        </View>
+        {props.triggers}
+      </SurfaceCard>
     ),
     [props.triggers, testIDPrefix, theme.colors.text.secondary],
   );
@@ -863,11 +861,6 @@ const styles = StyleSheet.create((theme) => ({
   frame: {
     overflow: 'hidden',
     width: '100%',
-  },
-  // The Starts card heads the spine at its own width (lab `.wc-start`), so the spine leaves from under its middle.
-  startsCard: {
-    width: '100%',
-    maxWidth: 360,
   },
   gripCarried: { opacity: HAPPIER_CARRIED_SOURCE_OPACITY },
   dropOver: {

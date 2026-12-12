@@ -961,7 +961,10 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
   return (
     <View testID={testIDPrefix} accessibilityRole="list" style={spine ? [styles.container, spineStyles.map] : styles.container} onLayout={onLayout}
       {...{ dataSet: { mode, layout: list ? 'list' : spine ? 'spine' : 'map' } }}>
-      {props.header}
+      {/* On the spine the header keeps the run frame's width, so the spine leaves from under its middle; stacked, it
+          fills the column its cards fill. One holder in both, so crossing between them never remounts it. */}
+      {props.header === undefined || props.header === null ? null
+        : <View style={spine ? spineStyles.header : null}>{props.header}</View>}
       {spine ? renderSpineRoots() : props.rootLayout === 'sequence' && props.map.relationships === 'authored'
         ? editing ? renderEditableRoots() : props.map.rootNodeIds.map((rootNodeId, index) => renderNode(rootNodeId, false, width, false, index))
         : props.map.rootNodeIds.map((rootNodeId) => renderNode(rootNodeId))}
@@ -980,6 +983,7 @@ function createWorkMapSpineStyles(theme: HappierWorkTheme) {
   const failure = theme.colors.danger.foreground;
   return {
     map: { alignItems: 'center', gap: 0 } satisfies ViewStyle,
+    header: { width: '100%', maxWidth: S.runFrame } satisfies ViewStyle,
     line: { position: 'absolute', backgroundColor: theme.colors.border } satisfies ViewStyle,
     elbow: { position: 'absolute', borderColor: theme.colors.border } satisfies ViewStyle,
     failureLine: { position: 'absolute', backgroundColor: softenHappierWorkColor(failure, 0.7) ?? failure } satisfies ViewStyle,
