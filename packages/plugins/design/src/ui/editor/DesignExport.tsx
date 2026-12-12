@@ -166,7 +166,8 @@ export function DesignExport({ work, placement, modeId, revision, readCode, rast
     setChecking(true);
     setStatus({ work, key, message: label });
     try {
-      const issues = await operation();
+      const result = await operation();
+      const issues = result || undefined;
       setStatus({ work, key, message: success, issues, failed: issues?.some(issue => issue.severity === 'error') });
     } catch (error) {
       setStatus({ work, key, failed: true, message: error instanceof Error ? error.message : 'The Design action could not be completed.' });
