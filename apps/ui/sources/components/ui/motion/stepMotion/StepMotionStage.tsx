@@ -50,7 +50,6 @@ type StagePaint = Readonly<{
 }>;
 type OpeningBuildGlyphs = Pick<StagePaint, 'animation' | 'duration' | 'scene' | 'finish'>;
 type OpeningInput = Readonly<{
-    web: (control: HTMLElement | null) => boolean;
     native: (event: GestureResponderEvent) => boolean;
 }>;
 type HomeGlyphArrival = Readonly<{
@@ -284,7 +283,6 @@ function createStepMotionStage(
             return effect;
         };
         const building = animation.grammar === 'home' || animation.grammar === 'opening';
-        const revealPositions = input.interactiveOpening && web ? new WeakMap<HTMLElement, number>() : null;
         const openingFront = () => visualAt('opening', readStepProgress(animation, (performance.now() - animation.epoch) / 1000)).arriveFront;
         const revealed = (front: number, at: number) => front === 1 || front > at;
         const paintIncomingWeb = (element: HTMLElement, region: StepAnchor['rect'], leafNodes: readonly StepWebLeaf[],
@@ -294,6 +292,7 @@ function createStepMotionStage(
                 : undefined;
             const radius = origin ? revealRadius(region, origin) : region.height;
             const painted = new Set<Element>();
+            const interactive = live && input.interactiveOpening;
             const paintFocal = (node: HTMLElement | undefined) => {
                 if (building || !node || !element.contains(node) || painted.has(node)) return;
                 painted.add(node);
@@ -306,10 +305,11 @@ function createStepMotionStage(
                     const midpoint = rect.y + rect.height / 2;
                     const distance = origin ? radialDistance(rect.x + rect.width / 2, midpoint, origin) : region.y + region.height - midpoint;
                     const at = Math.min(1, Math.max(0, distance / radius));
-                    if (live) revealPositions?.set(leaf, at);
-                    animate(leaf, frames.map(frame => ({
-                        opacity: frame.arriveFront === 1 ? 1 : Math.max(0, Math.min(1, (frame.arriveFront - at) * 8)),
-                    })));
+                    animate(leaf, frames.map(frame => {
+                        const opacity = frame.arriveFront === 1 ? 1 : Math.max(0, Math.min(1, (frame.arriveFront - at) * 8));
+                        // Keep browser hit testing and focus in the same animation as the reveal.
+                        return interactive ? { opacity, visibility: opacity === 0 ? 'hidden' : 'visible' } : { opacity };
+                    }));
                 }
             };
             paintFocal(focal);
@@ -433,16 +433,6 @@ function createStepMotionStage(
         };
         const skip = () => finish('skipped');
         const openingInput: OpeningInput | undefined = input.interactiveOpening ? {
-            web(control) {
-                if (!control || !revealPositions) return false;
-                const front = openingFront();
-                // Pressable contents can share their painted ancestor's keyframes; the step and its chrome are built.
-                for (let node: HTMLElement | null = control; node && node !== web; node = node.parentElement) {
-                    const at = revealPositions.get(node);
-                    if (at !== undefined) return revealed(front, at);
-                }
-                return false;
-            },
             native(event) {
                 const view = layer.nativeElement();
                 if (!view) return false;
@@ -505,13 +495,13 @@ function createStepMotionStage(
         });
     }
 
-    function layerFor(target: EventTarget | null) {
+    function layerFor(target: EventTarget | null, chromeScope?: 'shell') {
         if (!(target instanceof Node)) return undefined;
         let found: StepMotionLayerHandle | undefined;
         for (const layer of layers) {
             const candidate = layer.webElement();
             if (!candidate) continue;
-            if ((candidate.contains(target) || layer.webChrome?.().some(region => region.contains(target))) &&
+            if ((candidate.contains(target) || layer.webChrome?.(chromeScope).some(region => region.contains(target))) &&
                 (!found || found.webElement()?.contains(candidate))) found = layer;
         }
         return found;
@@ -547,12 +537,16 @@ function createStepMotionStage(
         }
         if (typeof document === 'undefined') return unwatchHost;
         const pointer = (event: PointerEvent) => {
-            const opening = active?.openingInput;
-            if (opening && !opening.web(findInteractiveWebStepTarget(event.target))) {
-                pointerCommits.set(event.pointerId, null);
-                event.preventDefault();
-                skip(true);
-                return;
+            const build = active;
+            const opening = build?.openingInput;
+            if (opening) {
+                const control = findInteractiveWebStepTarget(event.target);
+                if (!control || layerFor(control, 'shell')?.key !== build.layer) {
+                    pointerCommits.set(event.pointerId, null);
+                    event.preventDefault();
+                    skip(true);
+                    return;
+                }
             }
             pointerCommits.set(event.pointerId, commitOrder);
             webInput(event.target, !opening);

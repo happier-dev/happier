@@ -458,6 +458,84 @@ it.each(['new-layer', 'same-layer'] as const)('continues the cold-link opening w
     }
 });
 
+it.each(['mouse', 'touch', 'keyboard', 'background'] as const)('uses the opening paint as the input boundary for %s', async (input) => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    setReducedMotionPreferenceOverride(false);
+    const previousAnimate = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'animate');
+    const animate = vi.fn(function (this: HTMLElement, frames: Keyframe[]) {
+        return { element: this, frames, onfinish: null, cancel() {} };
+    });
+    Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value: animate });
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(1000);
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    const startSignup = vi.fn();
+    try {
+        await act(async () => root.render(<StepMotionStage>
+            <StepMotionLayer layerKey="workflow" stepKey="welcome">
+                <div data-testid="opening-background" />
+                <button onClick={startSignup}><span>First time here</span></button>
+            </StepMotionLayer>
+        </StepMotionStage>));
+        await act(async () => { await vi.dynamicImportSettled(); });
+        const settled = vi.fn();
+        await act(async () => {
+            void playBuild({ layer: 'workflow', choreography: 'opening', epoch: 1000, leadSeconds: 2.7, interactive: true }).then(settled);
+        });
+        const door = container.querySelector('button')!;
+        const frames = animate.mock.results.find(({ value }) => value.element === door)?.value.frames ?? [];
+        const reveal = frames.findIndex(frame => Number(frame.opacity) > 0);
+        expect(reveal).toBeGreaterThan(0);
+        if (input === 'background') {
+            expect(frames.slice(0, reveal).every(frame => frame.visibility === 'hidden')).toBe(true);
+            const background = container.querySelector<HTMLElement>('[data-testid="opening-background"]')!;
+            await act(async () => {
+                pointerDown(background, 1);
+                // Skip made the door visible between down and click; the old press still cannot act.
+                click(door, 1);
+            });
+            expect(startSignup).not.toHaveBeenCalled();
+            expect(settled).toHaveBeenCalledExactlyOnceWith('skipped');
+        } else if (input === 'keyboard') {
+            expect(frames[reveal - 1].visibility).toBe('hidden');
+            expect(frames[reveal].visibility).toBe('visible');
+            await act(async () => {
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }));
+                door.focus();
+            });
+            expect(document.activeElement).toBe(door);
+            expect(settled).not.toHaveBeenCalled();
+            await act(async () => {
+                door.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+                door.click();
+            });
+            expect(startSignup).toHaveBeenCalledOnce();
+        } else {
+            // Deliver the browser hit on the revealed control while the document clock still reads before it.
+            const label = door.querySelector('span')!;
+            await act(async () => {
+                const down = new MouseEvent('pointerdown', { bubbles: true, cancelable: true });
+                Object.assign(down, { pointerId: 1, pointerType: input });
+                label.dispatchEvent(down);
+                click(label, 1);
+            });
+            expect(startSignup).toHaveBeenCalledOnce();
+            expect(settled).not.toHaveBeenCalled();
+            expect(frames[reveal].visibility).toBe('visible');
+        }
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+        clock.mockRestore();
+        bounds.mockRestore();
+        if (previousAnimate) Object.defineProperty(HTMLElement.prototype, 'animate', previousAnimate);
+        else Reflect.deleteProperty(HTMLElement.prototype, 'animate');
+        setReducedMotionPreferenceOverride(null);
+        vi.unstubAllGlobals();
+    }
+});
+
 it.each([false, true])('keeps Welcome → Approve choreography available after the opening (compact: %s)', async (compact) => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('CSS', { escape: (id: string) => id });

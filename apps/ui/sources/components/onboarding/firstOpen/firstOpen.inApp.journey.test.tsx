@@ -180,11 +180,11 @@ it.each([
             expect(scene()).toBeNull();
             return;
         }
-        const control = input === 'built' ? login() : box.querySelector<HTMLElement>('[data-testid="welcome-create-personal-home"]')!;
-        expect(control).toBeTruthy();
+        // While the Personal Home door is still hidden, the browser hits the panel behind it.
+        const target = input === 'built' ? login() : welcome()!;
         await act(async () => {
-            control.dispatchEvent(Object.assign(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }), { pointerId: 1 }));
-            control.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+            target.dispatchEvent(Object.assign(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }), { pointerId: 1 }));
+            target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
         });
         if (input === 'built') {
             expect(onAction).toHaveBeenCalledOnce();
