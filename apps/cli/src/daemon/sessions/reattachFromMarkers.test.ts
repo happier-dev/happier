@@ -825,7 +825,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
         pid: 12345,
         daemonOwnershipEnvironmentVariables: currentOwnershipEnvironment(),
         type: 'daemon-spawned-session',
-        cwd: '/tmp/project',
+        cwd: '/tmp/project ',
         environmentVariables: {
           CLAUDE_CONFIG_DIR: '/tmp/claude-config',
         },
@@ -846,7 +846,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
             pid: 12345,
             daemonOwnershipEnvironmentVariables: currentOwnershipEnvironment(),
             type: 'daemon-spawned-session',
-            cwd: '/tmp/project',
+            cwd: '/tmp/project ',
             environmentVariables: {
               CLAUDE_CONFIG_DIR: '/tmp/claude-config',
             },
@@ -864,7 +864,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
         pid: 12345,
         vendorResumeId: 'vendor-1',
         spawnOptions: {
-          directory: '/tmp/project',
+          directory: '/tmp/project ',
           backendTarget: { kind: 'builtInAgent', agentId: 'opencode' },
           resume: 'vendor-1',
           environmentVariables: {
@@ -880,14 +880,14 @@ describe('reattachTrackedSessionsFromMarkers', () => {
       pid: 12345,
       happySessionId: 'session-123',
       startedBy: 'daemon',
-      cwd: '/tmp/project',
+      cwd: '/tmp/project ',
       processCommandHash:
         'hash:/home/guest/.happier/cli-preview/current/happier opencode --happy-starting-mode remote --started-by daemon --resume vendor-1 --existing-session session-123',
       processCommand:
         '/home/guest/.happier/cli-preview/current/happier opencode --happy-starting-mode remote --started-by daemon --resume vendor-1 --existing-session session-123',
       respawn: {
         version: 1,
-        directory: '/tmp/project',
+        directory: '/tmp/project ',
         backendTarget: { kind: 'builtInAgent', agentId: 'opencode' },
         resume: 'vendor-1',
         environmentVariables: {

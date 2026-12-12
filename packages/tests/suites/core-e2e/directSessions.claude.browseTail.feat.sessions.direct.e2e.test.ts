@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { appendFile, mkdir, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, stat, symlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 
@@ -544,19 +544,23 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
         });
         await expect(stat(missingDirectory)).rejects.toMatchObject({ code: 'ENOENT' });
 
-        const otherWorkspace = join(workspaceDir, 'another-workspace');
+        const otherWorkspace = join(testDir, 'selected-workspace');
         await mkdir(otherWorkspace);
         const conflicting = await resumeIn(otherWorkspace);
         expect(unwrapRpcResult(conflicting, 'replace the workspace of a running session')).toMatchObject({
           type: 'error',
           errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
         });
-        const matching = await resumeIn(workspaceDir);
-        expect(unwrapRpcResult(matching, 'resume in the running session workspace')).toMatchObject({
-          type: 'success',
-          sessionId,
-          runnerAcceptance: 'preexisting_or_adopted',
-        });
+        const workspaceAlias = join(testDir, 'workspace-alias');
+        await symlink(workspaceDir, workspaceAlias);
+        for (const spelling of [workspaceDir, workspaceDir + '/', workspaceAlias]) {
+          const matching = await resumeIn(spelling);
+          expect(unwrapRpcResult(matching, 'resume in the running session workspace'), spelling).toMatchObject({
+            type: 'success',
+            sessionId,
+            runnerAcceptance: 'preexisting_or_adopted',
+          });
+        }
       }
     } finally {
       ui.close();

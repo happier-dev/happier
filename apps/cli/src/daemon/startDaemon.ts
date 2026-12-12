@@ -1338,14 +1338,18 @@ async function validateExistingRunnerWorkspace(
   if (options.approvedNewDirectoryCreation !== false) return null;
   const checkedDirectory = await ensureSessionDirectory({ directory: options.directory, approvedNewDirectoryCreation: false });
   if (!checkedDirectory.ok) return checkedDirectory.response;
-  if (options.attachMetadataIdentityPolicy === 'replace_with_runtime_identity' && runningDirectory !== options.directory) {
-    return {
-      type: 'error',
-      errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
-      errorMessage: 'This session is already running. Stop it and retry Resume to use the selected workspace.',
-    };
+  if (options.attachMetadataIdentityPolicy !== 'replace_with_runtime_identity') return null;
+  if (runningDirectory === options.directory) return null;
+  if (runningDirectory) {
+    const sameDirectory = await Promise.all([fs.realpath(runningDirectory), fs.realpath(options.directory)])
+      .then(([runningPath, selectedPath]) => runningPath === selectedPath, () => false);
+    if (sameDirectory) return null;
   }
-  return null;
+  return {
+    type: 'error',
+    errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+    errorMessage: 'This session is already running. Stop it and retry Resume to use the selected workspace.',
+  };
 }
 
 async function refreshTrackedSessionsRuntimeSnapshot(params: Readonly<{
