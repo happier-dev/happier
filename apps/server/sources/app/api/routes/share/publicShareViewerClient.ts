@@ -36,7 +36,7 @@ export type PublicSessionOpenedMessage = Readonly<{
 
 export type PublicShareViewerResult =
     | { status: "ready"; title: string; text: string; networkOff?: boolean; messages?: readonly PublicSessionOpenedMessage[]; html?: ArtifactHtmlBundleV1; widgetDefinition?: WidgetDefinitionV1; binary?: { bytes: Uint8Array; mime: string }; artifact?: { kind: string; header: ArtifactReadOnlyViewerInputV1['header']; body: ArtifactReadOnlyViewerInputV1['body'] }; encrypted?: boolean; review?: PublicShareViewerReview; nextBeforeSeq: number | null; messagesAccessToken: string | null }
-    | { status: "invalid_link" | "unavailable" | "invalid_content" | "consent_required" | "network_error" | "metadata_privacy_upgrade_required" };
+    | { status: "invalid_link" | "unavailable" | "invalid_content" | "consent_required" | "network_error" | "rate_limited" | "metadata_privacy_upgrade_required" };
 
 /** What an admitted Artifact link says about guest comments, with what this visit needs to take part. */
 export type PublicShareViewerReview = Readonly<{ open: PublicShareReviewOpenV1; lookupId: string; fragmentSecret: string; guestSecret: string; consent: boolean }>;
@@ -85,6 +85,7 @@ export async function loadPublicShareViewerContent(input: ViewerInput): Promise<
         });
     } catch { return { status: "network_error" }; }
     if (response.status === 503) return { status: "network_error" };
+    if (response.status === 429) return { status: "rate_limited" };
     let raw: unknown;
     try { raw = await response.json(); } catch { return { status: response.ok ? "invalid_content" : "unavailable" }; }
     if (!response.ok) {
@@ -652,6 +653,7 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
             invalid_content: "This content could not be opened. Ask the owner for a new link.",
             consent_required: "Opening this link records a visit with the owner. Continue to view the shared content.",
             network_error: "The shared content could not be reached. Try again.",
+            rate_limited: "Too many requests. Try again in a moment.",
             metadata_privacy_upgrade_required: "This link is being updated by its owner. Ask them to open Happier, then try this link again.",
         };
         content.textContent = copy[result.status];

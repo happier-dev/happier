@@ -829,15 +829,31 @@ describe("isolated public viewer browser boundary", () => {
         expect(attachedElements(elements).find(element => element.tag === 'iframe')?.srcdoc).toContain('connect-src data:;');
     });
 
-    it.each([404, 429])('the served browser client renders denied content (%s) as the canonical unavailable state', async status => {
+    it('the served browser client renders missing content as unavailable', async () => {
         const { elements, document } = createBrowserBoundary();
-        const fetch = vi.fn<BrowserFetchBoundary>().mockResolvedValue(new Response('{"error":"public_share_unavailable"}', { status }));
+        const fetch = vi.fn<BrowserFetchBoundary>().mockResolvedValue(new Response('{"error":"public_share_unavailable"}', { status: 404 }));
         runInNewContext(viewerBrowserScript, { document, location, fetch, TextEncoder, TextDecoder, URL, URLSearchParams, crypto: globalThis.crypto, Uint8Array,
             addEventListener() {} });
         await vi.waitFor(() => expect(elements.find(element => element.tag === 'p')?.textContent).toContain('revoked'));
         expect(elements.find(element => element.tag === 'h1')?.textContent).toBe('Shared content');
         expect(elements.some(element => element.tag === 'pre')).toBe(false);
         expect(fetch.mock.calls[0]?.[1]).toMatchObject({ credentials: 'omit', redirect: 'error' });
+    });
+
+    it('lets a guest retry a rate-limited visit from the served browser viewer', async () => {
+        const { elements, document } = createBrowserBoundary();
+        const fetch = vi.fn<BrowserFetchBoundary>()
+            .mockResolvedValueOnce(new Response('{"error":"public_share_unavailable"}', { status: 429 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify(plain)));
+        runInNewContext(viewerBrowserScript, { document, location, fetch, TextEncoder, TextDecoder, URL, URLSearchParams, crypto: globalThis.crypto, Uint8Array,
+            addEventListener() {} });
+        await vi.waitFor(() => expect(elements.find(element => element.tag === 'p')?.textContent).toContain('Too many requests'));
+        const retry = elements.find(element => element.tag === 'button');
+        expect(retry?.textContent).toBe('Try again');
+        expect(fetch).toHaveBeenCalledOnce();
+        retry?.click?.();
+        await vi.waitFor(() => expect(elements.some(element => element.tag === 'pre')).toBe(true));
+        expect(fetch).toHaveBeenCalledTimes(2);
     });
 
     it('offers the existing retry state for temporarily unavailable public blob bytes', async () => {

@@ -26,6 +26,7 @@ if (root) {
         const fragment = location.hash;
         const result = await loadPublicShareViewerContent({ location, fetch: globalThis.fetch.bind(globalThis), consent, beforeSeq, messagesAccessToken: token, guestSecret });
         if (location.hash !== fragment) return;
+        const canRetry = result.status === "network_error" || result.status === "rate_limited";
         if (result.status === "ready") {
             token = result.messagesAccessToken ?? token;
             if (result.messages) {
@@ -45,14 +46,16 @@ if (root) {
                 current = { ...result, text };
             }
             renderPublicShareViewer(root, current, result.nextBeforeSeq === null ? undefined : () => { void load(result.nextBeforeSeq!); }, renderOptions);
-        } else if (result.status === "network_error" && current && beforeSeq !== undefined) {
+        } else if (canRetry && current && beforeSeq !== undefined) {
             renderPublicShareViewer(root, current, () => { void load(beforeSeq); }, renderOptions);
             const notice = root.ownerDocument.createElement("p");
-            notice.textContent = "Earlier messages could not be reached. Try again.";
+            notice.textContent = result.status === "rate_limited"
+                ? "Too many requests for earlier messages. Try again in a moment."
+                : "Earlier messages could not be reached. Try again.";
             root.append(notice);
         } else {
             renderPublicShareViewer(root, result, result.status === "consent_required" ? () => { consent = true; void load(); }
-                : result.status === "network_error" ? () => { void load(beforeSeq); } : undefined, renderOptions);
+                : canRetry ? () => { void load(beforeSeq); } : undefined, renderOptions);
         }
     };
     globalThis.addEventListener("hashchange", () => {
