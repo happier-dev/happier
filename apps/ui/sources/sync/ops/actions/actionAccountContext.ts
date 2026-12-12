@@ -42,6 +42,7 @@ import { settingsParse, type Settings } from '@/sync/domains/settings/settings';
 import { createServerFetchAtEndpoint, type ServerFetch, type ServerFetchOptions } from '@/sync/http/client';
 import { bindCurrentAccountEncryptionObservation, captureAccountEncryptionObservationForHome, lendAccountEncryptionObservation, readAccountEncryptionObservationBinding, type AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 import { resolveServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
+import { throwIfHomeKnownUnreachable } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext';
 import { createCapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { reportServerUnreachable, waitForServerReachable } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
@@ -484,6 +485,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                         && current.canonicalServerUrl === requestProfile.canonicalServerUrl
                         && current.homeConnectionDescriptor?.revision === requestProfile.homeConnectionDescriptor?.revision;
                 } : undefined;
+                throwIfHomeKnownUnreachable(serverId);
                 const transport = await resolveServerScopedTransport({ profile: requestProfile, credentials: capturedCredentials, isCurrent: isTransportCurrent });
                 try {
                     assertCurrent();
@@ -538,6 +540,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         const withAccountEncryptionRequest = async <TResult>(operationSignal: AbortSignal | undefined,
             superviseReachability: boolean, read: (request: ServerFetch, signal: AbortSignal,
                 transport: Awaited<ReturnType<typeof resolveServerScopedTransport>>) => Promise<TResult>) => {
+            throwIfHomeKnownUnreachable(serverId);
             const transport = await resolveServerScopedTransport({ profile, credentials });
             const cancellation = mergeAbortSignals([controller.signal, signal, operationSignal]);
             try {

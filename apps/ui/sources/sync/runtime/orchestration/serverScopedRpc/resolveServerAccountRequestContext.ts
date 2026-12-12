@@ -31,6 +31,7 @@ import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from './serverScopedRpcTypes';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
+import { HappyError } from '@/utils/errors/errors';
 import { createCapturedServerReadTransport, type CapturedServerReadTransport, type CapturedServerRequestPreparation } from './capturedServerReadTransport';
 import { captureAccountEncryptionObservationForHome, type AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 
@@ -115,8 +116,19 @@ async function buildScopedContext(params: Readonly<{
  * Whether the connection supervisor has concluded the active Home is not answering: the endpoint
  * status the connection summary (footer status, `HomeReachabilityGate`) reads as "unavailable".
  */
-function isActiveHomeUnreachable(): boolean {
-  return readRegisteredStorageState()?.endpointStatus === 'offline';
+function isActiveHomeUnreachable(state = readRegisteredStorageState()): boolean {
+  return state?.endpointStatus === 'offline';
+}
+
+/**
+ * Nothing is sent to the active Home while the supervisor says it is not answering. The refusal
+ * reads as `server_unreachable` and, unlike a failed request, is not retried on its own: the
+ * person's Retry or the supervisor's next answer asks again.
+ */
+export function throwIfHomeKnownUnreachable(serverId: string): void {
+  if (!isActiveHomeUnreachable()
+    || !areServerProfileIdentifiersEquivalent(serverId, getAppliedActiveServerSnapshot().serverId)) return;
+  throw new HappyError('server_unreachable', false, { code: 'endpoint_offline', kind: 'network' });
 }
 
 /**
@@ -150,7 +162,7 @@ async function settleScopedContext(
     };
     if (options.watchActiveHome) {
       unsubscribe = subscribeRegisteredStorageState((state) => {
-        if (state.endpointStatus === 'offline') abandon(new ServerScopedTransportUnavailableError());
+        if (isActiveHomeUnreachable(state)) abandon(new ServerScopedTransportUnavailableError());
       }, { endpointStatus: true });
     }
     if (options.signal) {

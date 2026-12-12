@@ -37,7 +37,7 @@ import type { ReviewCommentListResponseV1, ReviewCommentGetResponseV1 } from '@h
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { SessionArchiveActionInputV1Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { isSessionArchiveOperationCurrent, resolveSessionArchiveAddress, type SessionArchiveOperation } from '@/sync/domains/session/listing/sessionArchiveState';
-import { isTransientConnectivityError, readServerUnreachableModuleLoadCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { isTransientConnectivityError, readServerUnreachableFetchCode, readServerUnreachableModuleLoadCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { AccountStorageCurrentnessUnavailableError } from '@/sync/encryption/accountStorageReadFailure';
 import type { ApprovalStaleReason } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { executeSessionMessageReplyReview } from './sessionMessageReplyReview';
@@ -6579,7 +6579,7 @@ async function readActionAdmissionSettings(account: LazyActionAccountContext) {
     return await account.readSettings();
   } catch (error) {
     account.assertCurrent();
-    if (isTransientConnectivityError(error)) {
+    if (isTransientConnectivityError(error) || readServerUnreachableFetchCode(error)) {
       throw new ActionAdmissionHomeUnreachableError();
     }
     throw error;
