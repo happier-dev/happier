@@ -524,7 +524,7 @@ describe('approval field presentation', () => {
     }));
   });
 
-  it('admits plugin install approval only with the daemon-evaluated install disclosure', () => {
+  it('admits a Plugin preview without a pending change and requires the daemon disclosure for Apply', () => {
     const actionArgs = { path: '/plugins/acme.example', kind: 'path' as const };
     const base = ApprovalRequestV2Schema.parse({
       v: 2,
@@ -558,6 +558,23 @@ describe('approval field presentation', () => {
       reason: 'context_unavailable',
       details: { path: 'preview.pluginInstall.pendingReview' },
     });
+
+    const dryRunArgs = { ...actionArgs, dryRun: true };
+    const dryRunPreview = {
+      actionId: 'plugins.install',
+      actionArgs: dryRunArgs,
+      pluginInstall: { permissionsDisclosure: 'pendingDaemonEvaluation' },
+    };
+    expect(resolveApprovalRequestApproveAdmission({
+      ...base,
+      actionArgs: dryRunArgs,
+      preview: dryRunPreview,
+    })).toMatchObject({ status: 'available', presentation: { unrepresentable: null } });
+    expect(resolveApprovalRequestApproveAdmission({
+      ...base,
+      actionArgs: { ...actionArgs, dryRun: false },
+      preview: dryRunPreview,
+    })).toMatchObject({ status: 'unavailable', details: { path: 'preview.pluginInstall.pendingReview' } });
 
     const review = createPluginInstallationReviewFixture({
       requiredHostAccess: [{

@@ -22,6 +22,7 @@ import { evaluateInputPredicate, InputPathSchema } from '../inputs/inputPredicat
 import type { PluginActionConfirmationV2 } from '../plugins/actions/v2.js';
 import { resolvePluginLocalizedStringV2Text } from '../plugins/contributions/publicTypes.js';
 import { getActionSpec, type ActionSpec, type ApprovalPresentationContext } from './actionSpecs.js';
+import { PluginLocalInstallActionInputSchema } from './specs/pluginDevelopment.js';
 import type { ApprovalTechnicalInputPath } from './specs/definition.js';
 import { matchesConfidentialInputPath, resolveEffectiveActionInputFields } from './actionInputHintsRuntime.js';
 import { actionInputFieldAcceptsNull } from './actionInputSchemaPath.js';
@@ -620,9 +621,12 @@ export function readPluginInstallApprovalPendingReview(preview: unknown): Plugin
 }
 
 function describePluginInstallApprovalDisclosure(
-  request: Pick<ApprovalRequest, 'actionId' | 'preview'>,
+  request: Pick<ApprovalRequest, 'actionId' | 'actionArgs' | 'preview'>,
 ): ApprovalActionFieldsPresentation | null {
   if (request.actionId !== 'plugins.install') return null;
+  const localInput = PluginLocalInstallActionInputSchema.safeParse(request.actionArgs);
+  // A dry run inspects its source without preparing an install change.
+  if (localInput.success && localInput.data.dryRun === true) return null;
   const pendingReview = readPluginInstallApprovalPendingReview(request.preview);
   const path = 'preview.pluginInstall.pendingReview';
   if (!pendingReview) {
