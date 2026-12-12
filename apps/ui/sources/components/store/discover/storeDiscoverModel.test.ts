@@ -140,7 +140,7 @@ describe('projectStoreDiscover', () => {
         const apps = input.items.filter(item => item.reference.type === 'registryItem' && item.reference.kind === 'app');
         const page = projectStoreDiscover(pages, []);
         const featured = input.items.find(item => item.id === input.featured?.item)!;
-        expect(page.featured?.item).toMatchObject({ kind: 'app', reference: featured.reference });
+        expect(page.featured?.item.reference).toEqual(featured.reference);
         expect(page.jobs.map(job => job.id)).toEqual(input.jobs.map(job => job.id));
         expect(page.jobs).toHaveLength(6);
         for (const app of apps) {
