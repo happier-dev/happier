@@ -1,5 +1,6 @@
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import axios from 'axios';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import nacl from 'tweetnacl';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -64,6 +65,7 @@ const serviceReferenceSocket = vi.hoisted(() => ({ io: vi.fn() }));
 vi.mock('socket.io-client', () => ({ io: serviceReferenceSocket.io }));
 
 const artifact = { contentArtifactId: 'artifact', contentHeaderVersion: 1, contentBodyVersion: 1 };
+const collectorHome = { serverId: 'home', serverIdentityId: 'srv_runtime_home', url: 'https://home.test' };
 const environment: DeploymentEnvironmentDetailV1 = {
     environment: { v: 1, id: 'environment', serverId: 'home', projectSourceId: 'source', revision: 2,
         owner: { kind: 'account', accountId: 'owner' }, protection: 'nonProduction', purpose: 'standard',
@@ -134,14 +136,15 @@ it.skipIf(process.platform !== 'linux').for(['ready', 'removed before activation
             }); } finally { remove(); }
         } }],
     });
-    const mounted = await createAuthoredAdmittedPluginRuntimeFixture({
+    const mounted = await runWithServerHttpBaseUrl(collectorHome.url, () => createAuthoredAdmittedPluginRuntimeFixture({
         plugins: [{ manifest: plugin.manifest, files: { 'daemon.mjs': 'export function activate() {}' },
             instantiateCommittedModule: () => ({ activate: plugin.activate }) }],
         async resolveContributes(happyHomeDir) { return createResolvedContributionRegistry(projectLoadedPluginContributes({
             loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external' })); },
         runtimeOptions: { scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider() },
+            externalActionHomeBinding: { serverId: collectorHome.serverId, serverIdentityId: collectorHome.serverIdentityId },
             resolveCurrentMachineId: () => 'machine' },
-    });
+    }));
     context.onTestFinished(() => mounted.dispose());
     const keys = nacl.sign.keyPair();
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
@@ -151,8 +154,8 @@ it.skipIf(process.platform !== 'linux').for(['ready', 'removed before activation
     const document = 'services: {web: {image: app}}';
     const definition = { kind: 'stored' as const, contentRevision: 2, document,
         composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`, profiles: [], services: ['web'] };
-    const runtime = createOwnServerDeploymentRuntimeForHost({ credentials, serverId: 'home', machineId: 'machine',
-        serverHttpBaseUrl: 'https://home.test', resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
+    const runtime = createOwnServerDeploymentRuntimeForHost({ credentials, serverId: collectorHome.serverId, machineId: 'machine',
+        serverHttpBaseUrl: collectorHome.url, resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
         async acquirePluginRuntimeRegistryLease() { return mounted.lease; },
         async readEnvironmentSecretLaunchAdmission() { return { grants: [], async assertCurrent() {} }; },
     });
@@ -223,12 +226,12 @@ it.skipIf(process.platform !== 'linux').for(['ready', 'removed before activation
 beforeEach(async () => {
     const settings = await persistence.readSettings();
     const profile: ServerProfile = {
-        id: 'home', name: 'Home', serverUrl: 'https://home.test', webappUrl: 'https://home.test',
+        id: collectorHome.serverId, name: 'Home', serverUrl: collectorHome.url, webappUrl: collectorHome.url,
         createdAt: 1, updatedAt: 1, lastUsedAt: 1, homeConnectionDescriptorAuthority: 'exact',
-        homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: 'srv_runtime_home',
-            canonicalServerUrl: 'https://home.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.test' }] }),
+        homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: collectorHome.serverIdentityId,
+            canonicalServerUrl: collectorHome.url, revision: 1, endpoints: [{ kind: 'https', url: collectorHome.url }] }),
     };
-    vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue({ ...settings, servers: { home: profile } });
+    vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue({ ...settings, servers: { [profile.id]: profile } });
 });
 
 describe('own-server installed host acquisition', () => {
