@@ -308,4 +308,35 @@ describe('Design Fill', () => {
       ),
     ).toBe(true);
   });
+
+  it.each(['studio', 'touch'] as const)('Bulk (%s): keeps an explicit empty CSV row and refuses Create until it is corrected', async chrome => {
+    const kit = await mountKit(chrome);
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    await kit.press('Paste rows');
+    const paste = kit.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Rows to paste"]')!;
+    await kit.type(paste, 'headline\r\nFirst slide\r\n""\r\n\r\nLast slide');
+    await kit.press('Use rows');
+
+    expect(kit.host.querySelector('[role=alert]')?.textContent).toEqual(expect.stringContaining('Row 2 · Headline'));
+    const create = [...kit.host.querySelectorAll('button')].find(button => button.textContent === 'Create 3 slides')!;
+    expect(create.disabled).toBe(true);
+    expect(kit.applied).toEqual([]);
+
+    if (chrome === 'touch') {
+      expect(kit.host.querySelector('.dcf-prows')?.textContent).toContain('Headline missing');
+      return;
+    }
+
+    await kit.press('Row 2 headline');
+    const editor = kit.host.querySelector<HTMLInputElement>('input[aria-label="Row 2 headline"]')!;
+    await kit.type(editor, 'Middle slide');
+    await act(async () => editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    await kit.press('Create 3 slides');
+    expect(kit.applied).toEqual([expect.objectContaining({ rows: [
+      { title: 'First slide', values: { headline: 'First slide' } },
+      { title: 'Middle slide', values: { headline: 'Middle slide' } },
+      { title: 'Last slide', values: { headline: 'Last slide' } },
+    ] })]);
+  });
 });

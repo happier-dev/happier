@@ -52,10 +52,13 @@ function parseCsv(text: string): string[][] {
       finishField(index);
       fieldStart = index + 1;
     } else if (char === '\n' || char === '\r') {
-      finishField(index);
+      // An empty quoted field is a record. Only skip lines without a field.
+      if (row.length || usedQuotes || index !== fieldStart) {
+        finishField(index);
+        rows.push(row);
+        row = [];
+      }
       if (char === '\r' && text[index + 1] === '\n') index++;
-      rows.push(row);
-      row = [];
       fieldStart = index + 1;
     } else if (usedQuotes) {
       field += char;
@@ -66,8 +69,7 @@ function parseCsv(text: string): string[][] {
     finishField(text.length);
     rows.push(row);
   }
-  // A blank line is no record.
-  return rows.filter((cells) => cells.length > 1 || cells[0] !== '');
+  return rows;
 }
 
 function isRecord(value: unknown): value is Record<string, DesignParameterValue> {
