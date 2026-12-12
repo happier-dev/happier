@@ -1,7 +1,9 @@
+import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { readFileSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { uptime } from 'node:os';
+import { dirname } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -15,6 +17,8 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 const STARTUP_REACHED_LIFECYCLE_LOCK = 'test: startup reached the daemon lifecycle lock';
 const MACHINE_ID = 'machine-recycled-pid';
 const SERVICE_LABEL = 'com.happier.cli.daemon.default';
+/** Arguments that make a live process look like the background service's daemon. */
+const DAEMON_COMMAND_LINE = ['/opt/happier/node_modules/@happier-dev/cli/package-dist/index.mjs', 'daemon', 'start-sync'];
 // A shutdown can remove the state and still leave the lock, which names the PID on its own.
 const PREVIOUS_BOOT_RECORDS = [
     { record: 'state and lock', lockOnly: false },
@@ -120,7 +124,20 @@ describe('startDaemon cold start over a recycled daemon PID', () => {
         vi.resetModules();
     });
 
-    async function prepareRebootedHome(homeDir: string, recordedPid: number, lockOnly: boolean) {
+    async function spawnLiveProcess(extraArgs: readonly string[] = []): Promise<number> {
+        const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', ...extraArgs], { stdio: 'ignore' });
+        spawnedChildren.push(child);
+        await new Promise<void>((resolve, reject) => {
+            child.once('spawn', resolve);
+            child.once('error', reject);
+        });
+        return child.pid!;
+    }
+
+    async function prepareRebootedHome(homeDir: string, recordedPid: number, { lockOnly = false, processInstanceFingerprint }: Readonly<{
+        lockOnly?: boolean;
+        processInstanceFingerprint?: string;
+    }> = {}) {
         envScope.patch({
             HAPPIER_HOME_DIR: homeDir,
             HAPPIER_ACTIVE_SERVER_ID: 'cloud',
@@ -148,8 +165,13 @@ describe('startDaemon cold start over a recycled daemon PID', () => {
 
         // Published by the same CLI version during the previous boot; nothing listens on its port now.
         const previousBootAt = Date.now() - uptime() * 1000 - 3 * 24 * 60 * 60 * 1000;
+        mkdirSync(dirname(configuration.daemonLockFile), { recursive: true });
+        writeFileSync(configuration.daemonLockFile, String(recordedPid), 'utf8');
+        utimesSync(configuration.daemonLockFile, new Date(previousBootAt), new Date(previousBootAt));
         writeDaemonState({
             pid: recordedPid,
+            processInstanceFingerprint,
+            lifecycleLockMtimeMs: statSync(configuration.daemonLockFile).mtimeMs,
             httpPort: 1,
             startedAt: previousBootAt,
             lastHeartbeatAt: previousBootAt,
@@ -160,8 +182,6 @@ describe('startDaemon cold start over a recycled daemon PID', () => {
             serviceLabel: SERVICE_LABEL,
             machineId: MACHINE_ID,
         });
-        writeFileSync(configuration.daemonLockFile, String(recordedPid), 'utf8');
-        utimesSync(configuration.daemonLockFile, new Date(previousBootAt), new Date(previousBootAt));
         if (lockOnly) unlinkSync(configuration.daemonStateFile);
 
         const observed = { lockOwnerAfterAcquire: null as string | null, exitCodes: [] as Array<number | undefined> };
@@ -183,14 +203,8 @@ describe('startDaemon cold start over a recycled daemon PID', () => {
 
     it.each(PREVIOUS_BOOT_RECORDS)('takes over $record whose PID now belongs to an unrelated live process of the same user', async ({ lockOnly }) => {
         await withTempDir('happier-start-daemon-recycled-pid-', async (homeDir) => {
-            const unrelated = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
-            spawnedChildren.push(unrelated);
-            await new Promise<void>((resolve, reject) => {
-                unrelated.once('spawn', resolve);
-                unrelated.once('error', reject);
-            });
-            const recycledPid = unrelated.pid!;
-            const { startDaemon, observed, readStopRefusal } = await prepareRebootedHome(homeDir, recycledPid, lockOnly);
+            const recycledPid = await spawnLiveProcess();
+            const { startDaemon, observed, readStopRefusal } = await prepareRebootedHome(homeDir, recycledPid, { lockOnly });
 
             await startDaemon({ takeover: true }).catch(() => undefined);
 
@@ -214,7 +228,7 @@ describe('startDaemon cold start over a recycled daemon PID', () => {
                 return realKill(pid, signal);
             }) as typeof process.kill);
             const consoleLog = vi.spyOn(console, 'log');
-            const { startDaemon, observed, readStopRefusal } = await prepareRebootedHome(homeDir, foreignPid, lockOnly);
+            const { startDaemon, observed, readStopRefusal } = await prepareRebootedHome(homeDir, foreignPid, { lockOnly });
 
             await startDaemon({ takeover: true }).catch(() => undefined);
 
@@ -222,6 +236,49 @@ describe('startDaemon cold start over a recycled daemon PID', () => {
             expect(await readStopRefusal()).toBeNull();
             expect(startCaffeinateMock).toHaveBeenCalledTimes(1);
             expect(observed.lockOwnerAfterAcquire).toBe(String(process.pid));
+        });
+    }, 60_000);
+
+    it('takes over state and lock whose PID now belongs to a daemon that did not publish them', async () => {
+        await withTempDir('happier-start-daemon-recycled-daemon-pid-', async (homeDir) => {
+            // Two relays on one machine swapped PIDs over the reboot.
+            const otherDaemonPid = await spawnLiveProcess(DAEMON_COMMAND_LINE);
+            const { startDaemon, observed } = await prepareRebootedHome(homeDir, otherDaemonPid, { processInstanceFingerprint: 'previous-boot-instance' });
+
+            await startDaemon({ takeover: true }).catch(() => undefined);
+
+            expect(observed.exitCodes[0]).not.toBe(0);
+            expect(startCaffeinateMock).toHaveBeenCalledTimes(1);
+            expect(observed.lockOwnerAfterAcquire).toBe(String(process.pid));
+            expect(isPidAlive(otherDaemonPid)).toBe(true);
+        });
+    }, 60_000);
+
+    it('takes over state and lock whose PID the starting daemon itself got back', async () => {
+        await withTempDir('happier-start-daemon-recycled-own-pid-', async (homeDir) => {
+            const { startDaemon, observed } = await prepareRebootedHome(homeDir, process.pid, { processInstanceFingerprint: 'previous-boot-instance' });
+
+            await startDaemon({ takeover: true }).catch(() => undefined);
+
+            expect(observed.exitCodes[0]).not.toBe(0);
+            expect(startCaffeinateMock).toHaveBeenCalledTimes(1);
+        });
+    }, 60_000);
+
+    it('stands down for a live daemon that published the state and lock itself', async () => {
+        await withTempDir('happier-start-daemon-live-owner-', async (homeDir) => {
+            const livePid = await spawnLiveProcess(DAEMON_COMMAND_LINE);
+            const processInstanceFingerprint = readProcessInstanceFingerprintSync(livePid, { fixedPsEnvironment: true });
+            expect(processInstanceFingerprint).not.toBeNull();
+            const consoleLog = vi.spyOn(console, 'log');
+            const { startDaemon, observed } = await prepareRebootedHome(homeDir, livePid, { processInstanceFingerprint: processInstanceFingerprint! });
+
+            await startDaemon({ takeover: true }).catch(() => undefined);
+
+            expect(consoleLog).toHaveBeenCalledWith('Daemon already running with matching version');
+            expect(observed.exitCodes[0]).toBe(0);
+            expect(startCaffeinateMock).not.toHaveBeenCalled();
+            expect(isPidAlive(livePid)).toBe(true);
         });
     }, 60_000);
 });

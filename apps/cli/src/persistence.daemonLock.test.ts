@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
+import { spawn } from 'node:child_process';
 import { dirname } from 'node:path';
-import { mkdir, readFile, readdir, unlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { applyEnvValues, restoreEnvValues, snapshotEnvValues } from '@/testkit/env/envSnapshot';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -357,5 +359,97 @@ describe('acquireDaemonLock', () => {
 
     expect(fileHandle).not.toBeNull();
     await releaseDaemonLock(fileHandle!);
+  });
+
+  /** Leaves a lock and state for `pid`; the state was published under that lock or under an earlier one. */
+  async function leaveLockAndState(input: Readonly<{
+    pid: number;
+    processInstanceFingerprint: string | null;
+    publishedUnder: 'this lock' | 'an earlier lock';
+  }>): Promise<void> {
+    const { configuration } = await import('@/configuration');
+    await mkdir(dirname(configuration.daemonLockFile), { recursive: true });
+    await writeFile(configuration.daemonLockFile, String(input.pid), 'utf8');
+    const lockMtimeMs = (await stat(configuration.daemonLockFile)).mtimeMs;
+    await writeFile(configuration.daemonStateFile, JSON.stringify({
+      pid: input.pid,
+      processInstanceFingerprint: input.processInstanceFingerprint,
+      lifecycleLockMtimeMs: input.publishedUnder === 'this lock' ? lockMtimeMs : lockMtimeMs - 60_000,
+      httpPort: 1,
+      startedAt: 1_000,
+      startedWithCliVersion: '0.0.0-test',
+    }), 'utf8');
+    // The clock went back after the state was written: file times must not order state and lock.
+    const later = new Date(Date.now() + 30 * 60_000);
+    await utimes(configuration.daemonStateFile, later, later);
+  }
+
+  it('reclaims a lock naming this PID only when its creator recorded another process instance', async () => {
+    const { configuration } = await import('@/configuration');
+    const { acquireDaemonLock, releaseDaemonLock } = await import('@/persistence');
+    const own = readProcessInstanceFingerprintSync(process.pid, { fixedPsEnvironment: true });
+    expect(own).not.toBeNull();
+
+    await leaveLockAndState({ pid: process.pid, processInstanceFingerprint: own, publishedUnder: 'this lock' });
+    await expect(acquireDaemonLock(2, 1)).resolves.toBeNull();
+    // This process took the lock but has not published; the state is from an earlier daemon with its PID.
+    await leaveLockAndState({ pid: process.pid, processInstanceFingerprint: 'earlier-instance', publishedUnder: 'an earlier lock' });
+    await expect(acquireDaemonLock(2, 1)).resolves.toBeNull();
+    await expect(readFile(configuration.daemonLockFile, 'utf8')).resolves.toBe(String(process.pid));
+
+    await leaveLockAndState({ pid: process.pid, processInstanceFingerprint: 'earlier-instance', publishedUnder: 'this lock' });
+    const fileHandle = await acquireDaemonLock(2, 1);
+    expect(fileHandle).not.toBeNull();
+    await releaseDaemonLock(fileHandle!);
+  });
+
+  it.each([
+    { holder: 'looks like a daemon', unreadable: false },
+    // Reading another process's command line is an OS boundary: a Linux kernel thread or hidden process has none.
+    ...(process.platform === 'linux' ? [{ holder: 'has an unreadable command line', unreadable: true }] : []),
+  ])('reclaims a lock whose live PID $holder only when its creator recorded another process instance', async ({ unreadable }) => {
+    const holder = spawn(process.execPath, [
+      '-e',
+      'setInterval(() => {}, 1000)',
+      ...(unreadable ? [] : ['/opt/happier/node_modules/@happier-dev/cli/package-dist/index.mjs', 'daemon', 'start-sync']),
+    ], { stdio: 'ignore' });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        holder.once('spawn', resolve);
+        holder.once('error', reject);
+      });
+      const pid = holder.pid!;
+      vi.doMock('node:fs/promises', async () => {
+        const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+        return {
+          ...actual,
+          readFile: (...args: Parameters<typeof actual.readFile>) => unreadable && String(args[0]) === `/proc/${pid}/cmdline`
+            ? Promise.reject(Object.assign(new Error('command line unavailable'), { code: 'EACCES' }))
+            : actual.readFile(...args),
+        };
+      });
+      const { configuration } = await import('@/configuration');
+      const { acquireDaemonLock, releaseDaemonLock } = await import('@/persistence');
+      const { classifyDaemonLifecycleProcessByPid } = await import('@/daemon/doctor');
+      await expect(classifyDaemonLifecycleProcessByPid(pid)).resolves.toMatchObject({ kind: unreadable ? 'unknown' : 'daemon' });
+
+      const live = readProcessInstanceFingerprintSync(pid, { fixedPsEnvironment: true });
+      expect(live).not.toBeNull();
+      await leaveLockAndState({ pid, processInstanceFingerprint: live, publishedUnder: 'this lock' });
+      await expect(acquireDaemonLock(2, 1)).resolves.toBeNull();
+      // A live successor can hold the lock under a reused PID before it publishes its own state.
+      await leaveLockAndState({ pid, processInstanceFingerprint: 'earlier-instance', publishedUnder: 'an earlier lock' });
+      await expect(acquireDaemonLock(2, 1)).resolves.toBeNull();
+      await expect(readFile(configuration.daemonLockFile, 'utf8')).resolves.toBe(String(pid));
+
+      await leaveLockAndState({ pid, processInstanceFingerprint: 'earlier-instance', publishedUnder: 'this lock' });
+      const fileHandle = await acquireDaemonLock(2, 1);
+      expect(fileHandle).not.toBeNull();
+      await expect(readFile(configuration.daemonLockFile, 'utf8')).resolves.toBe(String(process.pid));
+      expect(() => process.kill(pid, 0)).not.toThrow();
+      await releaseDaemonLock(fileHandle!);
+    } finally {
+      holder.kill('SIGKILL');
+    }
   });
 });

@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -672,10 +673,15 @@ describe('daemon state canonicalization', () => {
                 machineId: 'machine-current',
                 lastHeartbeatAt: 2_000,
             })).toBe(true);
+            const processInstanceFingerprint = readProcessInstanceFingerprintSync(process.pid, { fixedPsEnvironment: true });
+            expect(processInstanceFingerprint).not.toBeNull();
             expect(JSON.parse(readFileSync(configuration.daemonStateFile, 'utf8'))).toMatchObject({
                 pid: process.pid,
                 machineId: 'machine-current',
                 lastHeartbeatAt: 2_000,
+                // Which process published this state, and under which lock file.
+                processInstanceFingerprint,
+                lifecycleLockMtimeMs: statSync(configuration.daemonLockFile).mtimeMs,
             });
 
             const successorState = {
@@ -693,6 +699,29 @@ describe('daemon state canonicalization', () => {
                 lastHeartbeatAt: 4_000,
             })).toBe(false);
             expect(JSON.parse(readFileSync(configuration.daemonStateFile, 'utf8'))).toEqual(successorState);
+        });
+    });
+
+    it('reads daemon state whose process instance record is missing or malformed as state without a record', async () => {
+        await withTempDir('happier-cli-daemon-state-instance-record-', async (homeDir) => {
+            vi.resetModules();
+            envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: 'cloud' });
+            const [{ configuration }, { readDaemonState }] = await Promise.all([
+                import('./configuration'),
+                import('./persistence'),
+            ]);
+            const published = { pid: 744, httpPort: 5173, startedAt: 1_000, startedWithCliVersion: '0.0.0-test', controlToken: 'token' };
+            mkdirSync(dirname(configuration.daemonStateFile), { recursive: true });
+
+            for (const record of [
+                {},
+                { processInstanceFingerprint: null, lifecycleLockMtimeMs: null },
+                { processInstanceFingerprint: '   ', lifecycleLockMtimeMs: 'yesterday' },
+                { processInstanceFingerprint: 42, lifecycleLockMtimeMs: {} },
+            ]) {
+                writeFileSync(configuration.daemonStateFile, JSON.stringify({ ...published, ...record }), 'utf8');
+                await expect(readDaemonState()).resolves.toEqual(published);
+            }
         });
     });
 

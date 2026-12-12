@@ -1,3 +1,4 @@
+import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
@@ -148,6 +149,60 @@ describe.sequential('daemon control client PID safety', () => {
       removeTempDirSync(homeDir);
     }
   }, 90_000);
+
+  it('lets the recorded process instance decide whether a PID that looks like a daemon is the published daemon', async () => {
+    const homeDir = createTempDirSync('happier-cli-daemon-process-instance-');
+    try {
+      envScope.patch({
+        HAPPIER_HOME_DIR: homeDir,
+        HAPPIER_DAEMON_HTTP_TIMEOUT: '150',
+        HAPPIER_DAEMON_PING_TIMEOUT_MS: '150',
+      });
+      // The command line of a background-service daemon; nothing answers on its control port.
+      const child = spawn(process.execPath, [
+        '-e',
+        'setInterval(() => {}, 1000)',
+        '/opt/happier/node_modules/@happier-dev/cli/package-dist/index.mjs',
+        'daemon',
+        'start-sync',
+      ], { stdio: 'ignore' });
+      if (!child.pid) throw new Error('missing pid for child');
+      const pid = child.pid;
+      spawnedChildren.push(child);
+      await new Promise<void>((resolve, reject) => {
+        child.once('spawn', resolve);
+        child.once('error', reject);
+      });
+
+      vi.resetModules();
+      const [{ configuration }, { inspectDaemonRunningStateAndCleanupStaleState, stopDaemon }] = await Promise.all([
+        import('@/configuration'),
+        import('./controlClient'),
+      ]);
+      const publish = (processInstanceFingerprint: string | null) => writeDaemonStateFixture(configuration.daemonStateFile, JSON.stringify({
+        pid,
+        processInstanceFingerprint,
+        httpPort: 1,
+        startedAt: Date.now() - 60_000,
+        startedWithCliVersion: '0.0.0-test',
+        controlToken: 'token-123',
+      }), 'utf-8');
+
+      // An earlier process published this state; the PID now belongs to, for example, another relay's daemon.
+      publish('earlier-instance');
+      await expect(inspectDaemonRunningStateAndCleanupStaleState()).resolves.toEqual({ status: 'not-running' });
+      await expect(stopDaemon()).resolves.toEqual({ status: 'not_running' });
+      expect(() => process.kill(pid, 0)).not.toThrow();
+
+      // The live process published this state: it may be busy, so it stays the owner and can be force-stopped.
+      publish(readProcessInstanceFingerprintSync(pid, { fixedPsEnvironment: true }));
+      await expect(inspectDaemonRunningStateAndCleanupStaleState()).resolves.toMatchObject({ status: 'starting', state: { pid } });
+      await expect(stopDaemon()).resolves.toEqual({ status: 'stopped', method: 'force' });
+      expect(() => process.kill(pid, 0)).toThrow();
+    } finally {
+      removeTempDirSync(homeDir);
+    }
+  }, 30_000);
 
   it('checkIfDaemonRunningAndCleanupStaleState probes /ping when controlToken is present', async () => {
     const homeDir = createTempDirSync('happier-cli-daemon-ping-');

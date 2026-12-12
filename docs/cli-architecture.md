@@ -624,8 +624,15 @@ probe failures as inconclusive, preserving live ownership. A live PID that class
 verifies is not a daemon was reused, so health inspection and forced stop report it not running
 without signalling it. When the signal probe is denied, both accept this only for state last
 written before the current boot; forced stop applies the same limit to a lock without state.
-For a PID hidden by a namespace,
-the existing authenticated control probe establishes publication presence. Its transport failures
+Published state also records the daemon's
+process instance (its start time) and the modification time of the lifecycle lock it was
+published under. `classifyDaemonLifecycleProcessByPid` takes that record, so health inspection,
+forced stop and lock acquisition share one verdict: a live PID with another start time is not the
+daemon that published, even when it is another relay's daemon or its command line cannot be read.
+Lock acquisition uses the record only while the lock file still has the recorded modification
+time, because a successor under a reused PID holds the lock before it publishes. State without a
+record (older CLIs) and a lock without state are still judged by the command line alone. For a PID
+hidden by a namespace, the existing authenticated control probe establishes publication presence. Its transport failures
 remain unverified. After observing a hidden owner through authenticated ping or an accepted
 authenticated stop, confirmed stop requires the matching lifecycle lock to release after control ceases, because control closes before final cleanup; without an
 observed lock confirmation remains incomplete. Ordinary dead publications remain absent, and stop
@@ -1379,7 +1386,7 @@ graph LR
 Local state lives under `~/.happier` (or `HAPPIER_HOME_DIR`):
 - `settings.json`: onboarding and profile settings (validated/migrated).
 - `access.key`: local key material for encryption/auth.
-- `daemon.state.json`: daemon PID + control port + version.
+- `daemon.state.json`: daemon PID and process instance + control port + version.
 - `logs/`: CLI/daemon logs.
 
 In development source, settings reads and updates share the parser, migrations,

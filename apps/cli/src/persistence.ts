@@ -6,7 +6,7 @@
 
 import { FileHandle } from 'node:fs/promises'
 import { readFile, writeFile, mkdir, open, unlink, rename, stat, chmod, readdir } from 'node:fs/promises'
-import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync } from 'node:fs'
 import { constants } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { configuration } from '@/configuration'
@@ -16,6 +16,11 @@ import {
   DaemonStartupSourceSchema,
   type DaemonStartupSource,
 } from '@/daemon/ownership/daemonOwnershipMetadata';
+import {
+  isDaemonProcessInstanceReplaced,
+  readDaemonProcessInstanceFingerprint,
+  type DaemonProcessInstanceRecord,
+} from '@/daemon/ownership/daemonProcessInstance';
 import { isServerIdFilesystemSafe, sanitizeServerIdForFilesystem } from '@/server/serverId';
 import { isLocalishServerUrl } from '@/server/serverUrlClassification';
 import * as z from 'zod';
@@ -329,6 +334,10 @@ function migrateSettings(raw: any, fromVersion: number): any {
  */
 export interface DaemonLocallyPersistedState {
   pid: number;
+  /** Which process published this state. Set by `writeDaemonStateIfLockOwned`, like the next field. */
+  processInstanceFingerprint?: string;
+  /** Which lifecycle lock file it was published under: that file's mtime, compared only for equality. */
+  lifecycleLockMtimeMs?: number;
   httpPort: number;
   startedAt: number;
   startedWithCliVersion: string;
@@ -356,6 +365,9 @@ export type DaemonStateCleanupOwner = Readonly<{
 
 const DaemonLocallyPersistedStateSchemaV2 = lazySchema(() => z.object({
   pid: z.number().int().positive(),
+  // Supplementary evidence: a malformed record must not hide the daemon's endpoint.
+  processInstanceFingerprint: z.string().trim().min(1).optional().catch(undefined),
+  lifecycleLockMtimeMs: z.number().optional().catch(undefined),
   httpPort: z.number().int().positive(),
   startedAt: z.number().int().nonnegative(),
   startedWithCliVersion: z.string(),
@@ -1026,22 +1038,55 @@ export function writeDaemonState(state: DaemonLocallyPersistedState): void {
   cleanupLegacyDaemonStateFilesBestEffortSync();
 }
 
+/** Read once per process: every heartbeat publishes it, and macOS and Windows start a child process to read it. */
+let ownProcessInstanceFingerprint: string | null | undefined;
+
 /**
- * Publish daemon state only while the matching daemon still owns the lifecycle lock.
+ * Publish daemon state only while the matching daemon still owns the lifecycle lock, together with
+ * the publishing process instance and the lock it holds.
  *
  * The lock read and synchronous atomic publication run in one JavaScript turn, so a self-restart
  * cannot hand the lock to its successor between the ownership check and the state replacement.
  */
 export function writeDaemonStateIfLockOwned(state: DaemonLocallyPersistedState): boolean {
   if (state.pid !== process.pid) return false;
+  if (ownProcessInstanceFingerprint === undefined) {
+    ownProcessInstanceFingerprint = readDaemonProcessInstanceFingerprint(process.pid);
+  }
+  let lifecycleLockMtimeMs: number;
   try {
     const lockOwnerPid = readFileSync(configuration.daemonLockFile, 'utf8').trim();
     if (lockOwnerPid !== String(process.pid)) return false;
+    lifecycleLockMtimeMs = statSync(configuration.daemonLockFile).mtimeMs;
   } catch {
     return false;
   }
-  writeDaemonState(state);
+  writeDaemonState({
+    ...state,
+    processInstanceFingerprint: ownProcessInstanceFingerprint ?? undefined,
+    lifecycleLockMtimeMs,
+  });
   return true;
+}
+
+/**
+ * What the creator of the current lifecycle lock recorded about its process. Only state published under
+ * this same lock file describes the creator: a successor that took the lock under a reused PID has not
+ * published yet, and the state on disk is still an earlier daemon's.
+ */
+function readDaemonLockCreatorRecord(lockPid: number): DaemonProcessInstanceRecord {
+  try {
+    const parsed = DaemonLocallyPersistedStateSchema.safeParse(
+      JSON.parse(readFileSync(configuration.daemonStateFile, 'utf8')),
+    );
+    if (!parsed.success) return {};
+    const state = normalizeDaemonState(parsed.data);
+    return state.pid === lockPid && state.lifecycleLockMtimeMs === statSync(configuration.daemonLockFile).mtimeMs
+      ? state
+      : {};
+  } catch {
+    return {};
+  }
 }
 
 /**
@@ -1239,9 +1284,15 @@ export async function acquireDaemonLock(
               ).catch(() => 'ownership_unknown' as const)
             ) === 'reclaimed';
 
+            const creatorRecord = readDaemonLockCreatorRecord(pid);
+
             // Raw PID bytes cannot distinguish stale PID reuse from another live acquisition in
-            // this process (including concurrent self-restart handoff callers). Preserve fail-closed.
+            // this process (including concurrent self-restart handoff callers). Preserve fail-closed
+            // unless the lock's creator recorded another process instance.
             if (pid === process.pid) {
+              if (isDaemonProcessInstanceReplaced(pid, creatorRecord) && await reclaimObservedOwner()) {
+                continue;
+              }
               return null;
             }
 
@@ -1249,7 +1300,7 @@ export async function acquireDaemonLock(
             if (processExists) {
               // PID reuse safety: only treat the lock as valid if the PID looks like a happier daemon.
               // Otherwise a recycled PID can wedge daemon startup forever.
-              const ownerProcess = await classifyDaemonLifecycleProcessByPid(pid)
+              const ownerProcess = await classifyDaemonLifecycleProcessByPid(pid, creatorRecord)
                 .catch(() => ({ kind: 'unknown' as const }));
               if (ownerProcess.kind === 'unknown') {
                 // We can see the PID exists, but we can't reliably classify the process.
