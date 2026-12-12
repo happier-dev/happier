@@ -22,7 +22,13 @@ import { resolveSessionControlWaitIdleConfirmMs } from '@/session/transport/shar
 /** The shared session event transport; consumers re-read their own canonical facts. */
 export function observeSessionSocketEvents(
   opts: { token: string; sessionId?: string; serverUrl?: string; scope?: 'user'; accountChangeRows?: readonly ChangeKind[] },
-  handlers: { onUpdate?: (value: unknown) => void; onEphemeral?: (value: unknown) => void; onConnected?: () => void; onError: (error: unknown) => void },
+  handlers: {
+    onUpdate?: (value: unknown) => void;
+    onEphemeral?: (value: unknown) => void;
+    onConnected?: () => void;
+    onDisconnected?: () => void;
+    onError: (error: unknown) => void;
+  },
 ): Readonly<{ dispose: () => Promise<void> }> {
   const startSupervisedObservation = (triggerReconnectHooksOnInitialConnect: boolean): Readonly<{ dispose: () => Promise<void> }> => {
     let triggeredInitialReconnectHooks = false;
@@ -62,6 +68,9 @@ export function observeSessionSocketEvents(
         }
       },
       classifyTransportErrorToProbeResult,
+      onDisconnected: ({ state, event }) => {
+        if (!event.intentional && state.lastConnectedAt !== null) handlers.onDisconnected?.();
+      },
       onAuthFailed: ({ probe }) => handlers.onError(createAuthenticationHttpStatusError(
         probe.statusCode === 403 ? 403 : 401, 'Session observation authentication failed',
       )),
@@ -107,6 +116,7 @@ export function observeSessionSocketEvents(
         fallback = startSupervisedObservation(wasPreviouslyConnected);
       };
       const disconnected = () => {
+        handlers.onDisconnected?.();
         handoffToSupervisor(true);
       };
       socket.on('update', update);

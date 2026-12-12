@@ -29,7 +29,11 @@ export function observeAccountChangeRows(
  */
 export function observeAccountChanges(
   opts: Readonly<{ token: string; serverUrl?: string; entityId?: string | (() => string); accountChangeRows?: readonly ChangeKind[] }>,
-  handlers: Readonly<{ onChange: (change?: AccountChangeNotification) => void; onError: (error: unknown) => void }>,
+  handlers: Readonly<{
+    onChange: (change?: AccountChangeNotification) => void;
+    onDisconnected?: () => void;
+    onError: (error: unknown) => void;
+  }>,
 ): Readonly<{ dispose(): Promise<void> }> {
   return observeSessionSocketEvents({
     token: opts.token,
@@ -38,6 +42,7 @@ export function observeAccountChanges(
     ...(opts.accountChangeRows ? { accountChangeRows: opts.accountChangeRows } : {}),
   }, {
     onConnected: () => handlers.onChange(),
+    ...(handlers.onDisconnected ? { onDisconnected: handlers.onDisconnected } : {}),
     onError: handlers.onError,
     onUpdate: (value) => {
       const parsed = UpdateContainerSchema.safeParse(value);

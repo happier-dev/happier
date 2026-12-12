@@ -14,7 +14,7 @@ import { createCliApprovalsArtifactStore } from './artifactStore';
 import { createCredentialedTargetActionCurrentIntent } from './credentialedTargetActionCurrentIntent';
 
 it.each(['unchanged', 'advanced-revision', 'account-mode-changed', 'bearer-revoked', 'decision-bearer-revoked',
-  'changed-input', 'local-reject', 'presentation-failure'] as const
+  'changed-input', 'local-reject', 'presentation-failure', 'home-disconnected'] as const
 )('resumes the original CLI target approval through its published origin (%s)', async mode => {
   const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'alice', session: 'terminal', tokenEpoch: 1,
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
@@ -22,7 +22,9 @@ it.each(['unchanged', 'advanced-revision', 'account-mode-changed', 'bearer-revok
   const decisionToken = `${token}-decider`;
   const isDecisionBearer = (authorization: string | undefined) => authorization === `Bearer ${decisionToken}`;
   const app = fastify();
-  const sockets = new Server(app.server, { path: '/v1/updates' });
+  const sockets = new Server(app.server, { path: '/v1/updates',
+    ...(mode === 'home-disconnected' ? { pingInterval: 100 } : {}),
+  });
   const registrations = new Map<string, Socket>();
   const calls: string[] = [];
   const artifactTraffic: string[] = [];
@@ -137,6 +139,14 @@ it.each(['unchanged', 'advanced-revision', 'account-mode-changed', 'bearer-revok
   let notificationSignal: AbortSignal | undefined;
   let notified!: () => void;
   const notification = new Promise<void>(resolve => { notified = resolve; });
+  let observed!: () => void;
+  const observationConnected = new Promise<void>(resolve => { observed = resolve; });
+  if (mode === 'home-disconnected') {
+    sockets.on('connection', socket => {
+      if (socket.handshake.auth.clientPurpose === 'scoped-rpc') return;
+      socket.conn.on('packet', packet => { if (packet.type === 'pong') observed(); });
+    });
+  }
   let effects = 0;
   const pending = runWithServerHttpBaseUrl(serverUrl, async () => {
     const admitted = await createCredentialedTargetActionCurrentIntent(credentials, {
@@ -181,6 +191,19 @@ it.each(['unchanged', 'advanced-revision', 'account-mode-changed', 'bearer-revok
     // A published live wait must be visible before another device decides it.
     await notification;
     expect(pendingApprovals).toEqual([artifactId]);
+    if (mode === 'home-disconnected') {
+      await observationConnected;
+      sockets.engine.close();
+      const observedAbort = AbortSignal.timeout(1_000);
+      const result = await Promise.race([pending, new Promise(resolve => {
+        observedAbort.addEventListener('abort', () => resolve('still_waiting'), { once: true });
+      })]);
+      expect(result).toMatchObject({ status: 'unavailable', code: 'approval_context_unavailable' });
+      expect(effects).toBe(0);
+      expect(await runWithServerHttpBaseUrl(serverUrl, () => store.targetActionApprovalsGet({ artifactId })))
+        .toMatchObject({ status: 'open' });
+      return;
+    }
     if (mode === 'local-reject' || mode === 'presentation-failure') {
       if (mode === 'local-reject') {
         expect(await pending).toMatchObject({ status: 'rejected', code: 'plugin_action_current_intent_rejected' });

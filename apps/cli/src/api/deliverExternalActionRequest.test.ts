@@ -2,9 +2,33 @@ import { createServer } from 'node:http';
 import { afterEach, expect, it } from 'vitest';
 import { configuration } from '@/configuration';
 import { deliverExternalActionRequest } from './externalActionExecutionAuthorization';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 const originalBudget = configuration.sessionControlHttpTimeoutMs;
 afterEach(() => Object.assign(configuration, { sessionControlHttpTimeoutMs: originalBudget }));
+
+it('ends an issued contributed Action wait when Home closes the original response', async () => {
+  let dispatches = 0;
+  let received!: () => void;
+  const dispatched = new Promise<void>(resolve => { received = resolve; });
+  const server = createServer(() => { dispatches++; received(); });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing test listener');
+  const envelope = { v: 1 as const, requestId: 'contributed-action-home-restart', input: {} };
+  try {
+    const pending = deliverExternalActionRequest({ actionId: ACTION_INVOKE_ACTION_ID_V1,
+      serverHttpBaseUrl: `http://127.0.0.1:${address.port}`, headers: {}, body: envelope, envelope,
+      isCurrent: async () => true });
+    await dispatched;
+    server.closeAllConnections();
+    await expect(pending).resolves.toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+    expect(dispatches).toBe(1);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
 
 it.each(['silent', 'streaming'] as const)('settles a %s Saved Secret response at the existing CLI HTTP deadline without replaying', async mode => {
   Object.assign(configuration, { sessionControlHttpTimeoutMs: 1_000 });

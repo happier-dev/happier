@@ -40,6 +40,7 @@ export function createCredentialedTargetActionCurrentIntent(
       ? options?.onApprovalRequested : undefined;
     const notificationLifetime = new AbortController();
     const signal = intent.signal ? AbortSignal.any([intent.signal, notificationLifetime.signal]) : notificationLifetime.signal;
+    const approvalDisconnected = new Error('approval_context_unavailable');
     let notify!: (artifactId: string) => void;
     const notification = new Promise<void | ActionExecuteResult>((resolve, reject) => {
       notify = artifactId => {
@@ -80,7 +81,7 @@ export function createCredentialedTargetActionCurrentIntent(
         token: credentials.token,
         serverUrl,
         entityId: artifactId,
-      }, { onChange, onError }),
+      }, { onChange, onError, onDisconnected: () => onError(approvalDisconnected) }),
     })({ ...intent, signal, reportUnavailable }));
     // Publication consumes resolveApprovalExecutor through the existing origin
     // publisher; this adapter does not decide which host owns live custody.
@@ -89,6 +90,9 @@ export function createCredentialedTargetActionCurrentIntent(
     try {
       return await Promise.race([pending, notification.then(result => result && !result.ok
         ? { status: 'unavailable' as const, code: result.errorCode } : pending)]);
+    } catch (error) {
+      if (error === approvalDisconnected) return { status: 'unavailable', code: 'approval_context_unavailable' };
+      throw error;
     } finally {
       notificationLifetime.abort();
       await pending.catch(() => undefined);
