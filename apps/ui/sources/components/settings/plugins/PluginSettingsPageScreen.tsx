@@ -18,7 +18,7 @@ import { PluginPageBackStepProvider } from '@/components/plugins/shared/PluginPa
 import { PluginPageIdentityHeaderProvider } from '@/components/plugins/shared/PluginPageIdentityHeader';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { PluginMachineExecutionOriginPickerProvider, PluginMachineExecutionOriginSelectorView } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
-import { useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
+import { useNavigationLeavesLargeTitle, useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { isPluginSurfaceMachineBound, usePluginSurfaceExecutionOrigin } from '@/components/plugins/surfaces/pluginSurfaceExecutionOrigin';
 import { PageNavigationContextActionsProvider } from '@/components/ui/layout/NavigationHeaderActions';
 import { PageFrame } from '@/components/ui/layout/PageFrame';
@@ -88,6 +88,7 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
         enabled: needsMachineExecution,
     });
     const phoneTitleChrome = useNavigationTitleChromeShowsTitle();
+    const leavesLargeTitle = useNavigationLeavesLargeTitle();
     const executionChip = React.useMemo(() => needsMachineExecution ? <PluginMachineExecutionOriginSelectorView
         pluginId={props.pluginId} selection={pageExecution.selection} presentation="chip" compact={phoneTitleChrome}
         groupTitle={t('settingsPlugins.executionOriginTitle')} testIDPrefix="plugin-page-execution" /> : null,
@@ -96,8 +97,11 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
     const identityTitle = destination?.title
         ?? (props.pluginId ? appShell.pluginUiProjection?.installedPackagesById[props.pluginId]?.displayName : undefined)
         ?? null;
-    const headerOptions = React.useMemo(() => ({ title: identityTitle ?? undefined, headerTitle: identityTitle ?? t('pluginSurfaces.appPage.title'),
-        headerRight: () => executionChip }), [identityTitle, executionChip]);
+    // On a phone the bar names the parent and the page names itself, as on every settings page: Back, a title and the
+    // Machine chip do not fit one bar.
+    const headerOptions = React.useMemo(() => ({ title: identityTitle ?? undefined,
+        headerTitle: leavesLargeTitle ? '' : identityTitle ?? t('pluginSurfaces.appPage.title'),
+        headerRight: () => executionChip }), [identityTitle, executionChip, leavesLargeTitle]);
     const renderPage = (body: React.ReactNode) => <PluginMachineExecutionOriginPickerProvider
         key={props.pluginId} pluginId={props.pluginId ?? ''} visible={isFocused}>
         <PageNavigationContextActionsProvider actions={executionChip}>

@@ -4,7 +4,7 @@
  * owner, NavigationList.
  */
 import type { ReactNode } from 'react';
-import { IconButton, Icon, NavigationList, Text, type IconName } from '@happier-dev/plugin-ui';
+import { IconButton, Icon, NavigationList, type IconName } from '@happier-dev/plugin-ui';
 import type { SeoSiteRow } from './model.js';
 import { SiteMark } from './parts.js';
 
@@ -64,35 +64,33 @@ export function SeoGrowthColumn(props: SeoGrowthColumnProps) {
         label: 'Search sites, pages, queries',
       }}
     >
-      <NavigationList.Group title="Sites" first>
-        {props.sites.length === 0 ? (
-          <Text
-            variant="meta"
-            tone="secondary"
-            value="Sites you add appear here with their health and search trend."
+      <NavigationList.Group
+        title="Sites"
+        first
+        {...(props.sites.length === 0
+          ? { empty: 'Sites you add appear here with their health and search trend.' }
+          : {})}
+      >
+        {sites.map((site) => (
+          <NavigationList.Row
+            key={site.id}
+            title={site.name}
+            mark={<SiteMark name={site.name} size="small" />}
+            selected={site.id === props.selectedId}
+            accessibilityLabel={site.state && site.state.tone !== 'danger' ? `${site.name}, ${site.state.text}` : site.name}
+            onPress={() => props.onSelect(site.id)}
+            {...(site.state?.tone === 'danger'
+              ? {
+                  status: {
+                    kind: 'attention' as const,
+                    label: site.state.text,
+                  },
+                }
+              : site.state
+                ? { detail: site.state.text }
+                : {})}
           />
-        ) : (
-          sites.map((site) => (
-            <NavigationList.Row
-              key={site.id}
-              title={site.name}
-              mark={<SiteMark name={site.name} size="small" />}
-              selected={site.id === props.selectedId}
-              accessibilityLabel={site.state && site.state.tone !== 'danger' ? `${site.name}, ${site.state.text}` : site.name}
-              onPress={() => props.onSelect(site.id)}
-              {...(site.state?.tone === 'danger'
-                ? {
-                    status: {
-                      kind: 'attention' as const,
-                      label: site.state.text,
-                    },
-                  }
-                : site.state
-                  ? { detail: site.state.text }
-                  : {})}
-            />
-          ))
-        )}
+        ))}
       </NavigationList.Group>
       {props.keywords ? (
         <NavigationList.Group title="Keywords">

@@ -480,6 +480,31 @@ describe('PluginSettingsPageScreen', () => {
         expect(fallbackSpy).not.toHaveBeenCalled();
     });
 
+    it('leaves the phone bar to Back and the Machine chip, because the page names itself', async () => {
+        const page = settingsPage();
+        appShellState.projection = { ...EMPTY_PLUGIN_UI_PROJECTION, settingsPagesById: { [page.id]: page } };
+        const { PluginSettingsPageScreen } = await import('./PluginSettingsPageScreen');
+        const { NavigationLargeTitleProvider } = await import('@/components/ui/layout/navigationTitleChrome');
+        const headerTitle = async (phone: boolean) => {
+            stackScreenSpy.mockClear();
+            await renderScreen(
+                <SettingsTargetNavigationScope>
+                    <NavigationLargeTitleProvider largeTitle={phone}>
+                        <PluginSettingsPageScreen pluginId="examples.descriptor-only" pageId="settings" />
+                    </NavigationLargeTitleProvider>
+                </SettingsTargetNavigationScope>,
+            );
+            return (stackScreenSpy.mock.calls.at(-1)?.[0] as { options?: { title?: string; headerTitle?: string } }).options;
+        };
+
+        const wide = await headerTitle(false);
+        expect(wide?.headerTitle).toBe(wide?.title);
+        const phone = await headerTitle(true);
+        expect(phone?.headerTitle).toBe('');
+        // The route keeps its name for the tab and the window.
+        expect(phone?.title).toBe(wide?.title);
+    });
+
     it('lends the active route\'s recovery action to the generic host fallback', async () => {
         const page = settingsPage();
         appShellState.projection = {

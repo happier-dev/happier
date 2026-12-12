@@ -124,6 +124,8 @@ export type NavigationListGroupProps = Readonly<{
    * narrow label shortens `detail` first, and follows it after a separator.
    */
   detailEnd?: string;
+  /** What the group will hold, said under its label on the rows' text edge while it has no rows. */
+  empty?: string;
   children?: ReactNode;
 }>;
 
@@ -238,6 +240,7 @@ function useNavigationListGlyphColor(): string {
 }
 
 const virtualizedListStyle = { flex: 1, minHeight: 0 };
+const groupEmptyStyle: ViewStyle = { paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.contentInset };
 const virtualizedListContentStyle = { paddingBottom: HAPPIER_COLLECTION_LIST_METRICS.endSpacing };
 
 function NavigationListTraversal({ children }: Readonly<{ children: ReactNode }>) {
@@ -336,6 +339,7 @@ function NavigationListGroup(props: NavigationListGroupProps): ReactElement {
   const translate = usePluginTranslation();
   const title = resolveAuthorText(translate, props.title, props.titleKey);
   const roving = useMountedRowTraversalItem(false);
+  const theme = usePluginTheme();
   return (
     <>
       {title ? (
@@ -354,6 +358,11 @@ function NavigationListGroup(props: NavigationListGroupProps): ReactElement {
           })}
         />
       ) : null}
+      {props.empty === undefined ? null : (
+        <View style={groupEmptyStyle}>
+          <HappierText variant="meta" style={{ color: theme.colors.secondaryText }}>{props.empty}</HappierText>
+        </View>
+      )}
       {props.children}
     </>
   );
