@@ -16,6 +16,7 @@ import {
 } from "@happier-dev/protocol/actions/actionIds";
 import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actions/actionToolExposure";
 import { isHomeDomainActionIdV1 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
+import { WorkflowActionOutputSchemasV1 } from "@happier-dev/protocol/workflows/actionsV1";
 import { prepareExternalActionResponseEnvelopeV1 } from "@happier-dev/protocol/actions";
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from "@happier-dev/protocol/reports/reportDigestActionV1";
 import {
@@ -532,6 +533,42 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             expect(protectedRead.statusCode).toBe(200);
             expect(protectedRead.json().result.isError).toBe(true);
             expect(JSON.parse(protectedRead.json().result.content[0].text)).toEqual(expect.objectContaining({ errorCode: "e2ee_machine_required" }));
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("lists the same Workflow Run membership over HTTP and remote MCP without a connected Machine", async () => {
+        const actionId = "workflow.run.list";
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const pat = await auth.createApiToken({
+            accountId: account.id,
+            tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "Workflow Run membership parity"),
+        });
+        const app = createComposedParityApp();
+        const headers = { authorization: `Bearer ${pat.token}` };
+        const input = { projection: "membership" };
+        try {
+            const mcp = await app.inject({
+                method: "POST", url: "/mcp", headers,
+                payload: { jsonrpc: "2.0", id: 1, method: "tools/call",
+                    params: { name: getActionSpec(actionId).bindings?.mcpToolName, arguments: input } },
+            });
+            expect(mcp.statusCode).toBe(200);
+            const mcpResult = mcp.json().result;
+            expect(mcpResult.isError).toBeUndefined();
+            const result = WorkflowActionOutputSchemasV1[actionId].parse(JSON.parse(mcpResult.content[0].text));
+            expect(result).toMatchObject({ projection: "membership", runs: [] });
+
+            const requestId = crypto.randomUUID();
+            const http = await app.inject({
+                method: "POST", url: `/v1/actions/${actionId}`, headers,
+                payload: { v: 1, requestId, input },
+            });
+            expect(http.statusCode).toBe(200);
+            expect(http.json()).toMatchObject({ v: 1, actionId, requestId, execution: { ok: true, result } });
+            WorkflowActionOutputSchemasV1[actionId].parse(http.json().execution.result);
         } finally {
             await app.close();
         }

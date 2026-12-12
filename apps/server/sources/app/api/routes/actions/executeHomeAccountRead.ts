@@ -1,3 +1,4 @@
+import { isExternalActionRequestVersionAllowedForAccountModeV1 } from "@happier-dev/protocol/actions/externalActionApi";
 import type { FastifyRequest } from "fastify";
 import { createActionExecutor } from "@happier-dev/protocol/actions/actionExecutor";
 import { createWorkflowAccountRunActionOwner } from "@happier-dev/protocol/actions/executor/workflowRunActions";
@@ -256,7 +257,7 @@ const accountReadPorts = new Map<ActionId, HomeAccountRead>([
     ["session.list", { content: "account", execute: (input, request) => listHomeSessions(request, input) }],
     ["discussion.list", { content: "account", execute: listHomeDiscussions }],
     ["artifact.list", { content: "account", execute: listHomeArtifacts }],
-    ["workflow.run.list", { content: "account", execute: listHomeWorkflowRuns }],
+    ["workflow.run.list", { content: "account", externalHttp: true, execute: listHomeWorkflowRuns }],
     ["deployments.environments.list", { content: "account", execute: listHomeDeploymentEnvironments }],
     ["deployments.environments.get", { content: "account", execute: getHomeDeploymentEnvironment }],
     ["deployments.receipts.get", { content: "account", execute: getHomeDeploymentReceipt }],
@@ -278,4 +279,23 @@ const accountReadPorts = new Map<ActionId, HomeAccountRead>([
 /** Select a Home execution port after placement has been resolved by the Action spec. */
 export function resolveHomeAccountRead(actionId: ActionId): HomeAccountRead | undefined {
     return accountReadPorts.get(actionId);
+}
+
+/** Open an admitted Home read using the plaintext transport shared by HTTP and remote MCP. */
+export async function executeHomeAccountRead(
+    read: HomeAccountRead,
+    input: unknown,
+    request: FastifyRequest,
+    admission: Readonly<{ context: ActionExecutorContext; encryptionMode: "plain" | "e2ee" }>,
+    signal: AbortSignal,
+    app: Fastify,
+): Promise<ActionExecuteResult> {
+    if (read.content !== "catalog" && !isExternalActionRequestVersionAllowedForAccountModeV1({
+        accountEncryptionMode: admission.encryptionMode,
+        envelopeVersion: 1,
+    })) {
+        return { ok: false, errorCode: "e2ee_machine_required",
+            error: "This action requires end-to-end encrypted Machine execution and cannot be decrypted on the Home server." };
+    }
+    return await read.execute(input, request, { ...admission.context, signal }, app);
 }

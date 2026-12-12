@@ -45,7 +45,7 @@ import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity
 import { db } from "@/storage/db";
 
 import { admitHeadlessAction } from "../actions/headlessActionAdmission";
-import { resolveHomeAccountRead } from "../actions/executeHomeAccountRead";
+import { executeHomeAccountRead, resolveHomeAccountRead } from "../actions/executeHomeAccountRead";
 import { readExternalActionRequestPrincipal } from "../actions/requestPrincipal";
 import {
     formatRemoteMcpWwwAuthenticateHeader,
@@ -426,23 +426,19 @@ async function executeRemoteMcpToolCall(params: Readonly<{
             return formatMcpToolError(errorCode, details);
         }
     }
-    if (
-        homeAccountRead?.content !== "catalog"
-        && !isExternalActionRequestVersionAllowedForAccountModeV1({
-            accountEncryptionMode: admission.encryptionMode,
-            envelopeVersion: 1,
-        })
-    ) {
+    if (homeAccountRead) {
+        const result = await executeHomeAccountRead(homeAccountRead, admittedInput, request, admission, signal, app);
+        if (result.ok) return formatMcpToolSuccess(result.result);
+        const { ok: _ok, errorCode, error, ...details } = result;
+        return formatMcpToolError(errorCode, { ...details, ...(error === errorCode ? {} : { message: error }) });
+    }
+    if (!isExternalActionRequestVersionAllowedForAccountModeV1({
+        accountEncryptionMode: admission.encryptionMode,
+        envelopeVersion: 1,
+    })) {
         return formatMcpToolError("e2ee_machine_required", {
             message:
                 "This action requires end-to-end encrypted Machine execution and cannot be decrypted on the Home server.",
-        });
-    }
-
-    if (homeAccountRead) {
-        const result = await homeAccountRead.execute(parsedInput.data, request, { ...admission.context, signal }, app);
-        return result.ok ? formatMcpToolSuccess(result.result) : formatMcpToolError(result.errorCode, {
-            ...(result.details === undefined ? {} : { details: result.details }),
         });
     }
     if (!dispatch) {

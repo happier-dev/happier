@@ -9,7 +9,7 @@ import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/action
 import { readExternalActionRequestPrincipal } from './requestPrincipal';
 import { admitHeadlessAction } from './headlessActionAdmission';
 import { executeAdmittedHomeDomainAction } from './executeAdmittedHomeDomainAction';
-import { resolveHomeAccountRead } from './executeHomeAccountRead';
+import { executeHomeAccountRead, resolveHomeAccountRead } from './executeHomeAccountRead';
 import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { readExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { isExternalActionManagedWakeRootV1, requiresWorkflowRequesterConfirmationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -1450,7 +1450,7 @@ export function registerExternalActionRoutes(
                         const execution = !admission.ok
                             ? { ok: false as const, errorCode: admission.errorCode, error: admission.errorCode }
                             : read
-                                ? await read.execute(input.data, request, { ...admission.context, signal: lifetime.signal }, app)
+                                ? await executeHomeAccountRead(read, input.data, request, admission, lifetime.signal, app)
                                 : await executeAdmittedHomeDomainAction(app, request, publicAction.data, input.data);
                         if (execution) {
                             const response = projectExternalActionResponseEnvelopeV1({
