@@ -284,6 +284,26 @@ jobs:
           git diff --no-renames --name-only -z "$base" HEAD -- |
             node scripts/pipeline/release/resolve-source-validation-plan.mjs --pre-release-checks
 
+  gate-source-policy:
+    name: Gate — source test policy and plugin import boundaries
+    if: ${{ !inputs.select_jobs_explicitly && ((github.event_name == 'push' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'hotfix/'))) || (github.event_name == 'pull_request' && github.base_ref == 'v0.3')) }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+      - name: Install source policy dependencies
+        uses: ./.github/actions/install-pnpm-dependencies
+        with:
+          args: --frozen-lockfile --ignore-scripts --filter .
+      - name: Enforce source test policy and plugin import boundaries
+        run: pnpm run test:policy
+
   gate-prepare:
     name: Gate — select and prepare shared workspace
     if: ${{ !inputs.select_jobs_explicitly && ((github.event_name == 'push' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'hotfix/'))) || (github.event_name == 'pull_request' && github.base_ref == 'v0.3')) }}
@@ -381,8 +401,6 @@ jobs:
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           cache-dependencies: 'true'
-      - name: Enforce source test policy and plugin import boundaries
-        run: pnpm run test:policy
       - name: Check release admission and publish conditions
         run: node --test scripts/release/release_conditions.workflow.contract.test.mjs
       - name: Report the exact dependency cache result
@@ -1139,7 +1157,7 @@ jobs:
   gate:
     name: Gate
     if: ${{ always() && !inputs.select_jobs_explicitly && ((github.event_name == 'push' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'hotfix/'))) || (github.event_name == 'pull_request' && github.base_ref == 'v0.3')) }}
-    needs: [native-runtime-policy, process-identity-windows, ci_plan, pre-release-packaged-cli, pre-release-mobile-native, self-host-schtasks-e2e, gate-prepare, gate-compiler, release-contracts, gate-unit, gate-build-artifacts, server-db-contract, installers-smoke-windows]
+    needs: [gate-source-policy, native-runtime-policy, process-identity-windows, ci_plan, pre-release-packaged-cli, pre-release-mobile-native, self-host-schtasks-e2e, gate-prepare, gate-compiler, release-contracts, gate-unit, gate-build-artifacts, server-db-contract, installers-smoke-windows]
     runs-on: ubuntu-24.04
     # Normally terminating aggregate: 6s; twice that sample rounded up.
     timeout-minutes: 1

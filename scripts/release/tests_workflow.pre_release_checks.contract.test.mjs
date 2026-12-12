@@ -43,6 +43,36 @@ test('source CI admits the release-only lanes before publication and on the nigh
     'existing explicit release verification remains supported');
 });
 
+test('source policy fails the release Gate independently of shared preparation and its consumers', () => {
+  const policyId = 'gate-source-policy';
+  const preparation = workflow.jobs['gate-prepare'];
+  const policy = workflow.jobs[policyId];
+  assert.ok(policy, 'source policy needs an independent job');
+  assert.equal(policy.if, preparation.if);
+  assert.equal(policy['continue-on-error'], undefined);
+  const check = policy.steps.find((step) => step.run === 'pnpm run test:policy');
+  assert.ok(check, 'the independent job must enforce the canonical policy');
+  assert.equal(check.if, undefined);
+  assert.equal(check['continue-on-error'], undefined);
+  assert.ok(!preparation.steps.some((step) => step.run?.includes('test:policy')));
+  const consumers = Object.entries(workflow.jobs).filter(([, job]) => dependencies(job).includes(policyId));
+  assert.deepEqual(consumers.map(([id]) => id), ['gate']);
+
+  const gate = workflow.jobs.gate;
+  const script = gate.steps.find((step) => step.name === 'Require every selected check to succeed').run;
+  const needs = Object.fromEntries(dependencies(gate).map((id) => [id, { result: 'success', outputs: {} }]));
+  needs['gate-prepare'].outputs = { packages: '["cli"]', metadata_only: 'false' };
+  for (const result of ['success', 'failure', 'skipped']) {
+    needs[policyId].result = result;
+    const verdict = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], {
+      encoding: 'utf8',
+      env: { ...process.env, NEEDS_JSON: JSON.stringify(needs) },
+    });
+    assert.equal(verdict.status, result === 'success' ? 0 : 1, verdict.stderr);
+    if (result !== 'success') assert.match(verdict.stderr, new RegExp(`${policyId}: ${result}`));
+  }
+});
+
 test('packaged CLI CI builds and executes every published target on its native runner', () => {
   const job = workflow.jobs['pre-release-packaged-cli'];
   assert.ok(job, 'the native CLI build matrix must be reachable');
