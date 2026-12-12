@@ -358,13 +358,14 @@ it('keeps maker tokens bound to creator ids across Session rename and loss, with
         expect(screen.findByTestId('skills.rail.row.from-bot')).not.toBeNull();
         expect(screen.findByTestId('skills.rail.row.mine')).toBeNull();
         await filter('session:bot-1');
-        expect(screen.getTextContent()).toContain('Researcher');
+        // The web build splits a long chip label in two runs for its middle ellipsis; a person reads the one name.
+        expect(screen.getTextContent().replace(/\s+/g, '')).toContain('Researcher');
         await act(async () => home.storage.setState({ sessionListRowsByServerId: { [home.scope.serverId]: {
             'bot-1': { ...bot, metadata: { ...bot.metadata!, name: 'Writer' } },
         } } }));
         expect(screen.findByTestId('skills.rail.row.from-bot')).not.toBeNull();
         expect(screen.getTextContent()).toContain('Writer');
-        expect(screen.getTextContent()).not.toContain('Researcher');
+        expect(screen.getTextContent().replace(/\s+/g, '')).not.toContain('Researcher');
         await act(async () => home.storage.setState({ sessionListRowsByServerId: {} }));
         expect(screen.findByTestId('skills.rail.row.from-bot')).toBeNull();
         expect(screen.findByTestId('skills.rail-filter-token:maker')).not.toBeNull();

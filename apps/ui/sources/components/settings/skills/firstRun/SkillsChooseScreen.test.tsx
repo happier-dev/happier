@@ -87,7 +87,8 @@ it('ranks used skills first and pre-ticks them, then Turn on writes Everywhere f
     await requested.promise;
     expect(capabilityDismissalState.read('skillsFirstRunDecidedAt')).toBeUndefined();
     expect(navigation.push).not.toHaveBeenCalled();
-    expect(screen.findByTestId('skills.choose.turnOn')?.props.disabled).toBe(true);
+    // A pending write is presented as disabled and busy to the person; the pressable draws that in its accessibility state.
+    expect(screen.findByTestId('skills.choose.turnOn')?.props.accessibilityState).toMatchObject({ disabled: true, busy: true });
     await act(async () => { receipt.resolve(); });
     await vi.waitFor(() =>
       expect(navigation.push).toHaveBeenCalledWith('/settings/skills'),

@@ -105,7 +105,8 @@ it('bulk-adds only addable native rows, retains their positions while settling, 
         expect(before).toHaveLength(5);
         await act(async () => screen.pressByTestId('skills.found.addAll.nl2'));
         expect(adopted).toEqual([['one', 'two']]);
-        expect(screen.findByTestId('skills.found.action.nl2.one')?.props.disabled).toBe(true);
+        // A row whose Add is in flight is presented as disabled and busy; the pressable draws that in its accessibility state.
+        expect(screen.findByTestId('skills.found.action.nl2.one')?.props.accessibilityState).toMatchObject({ disabled: true, busy: true });
         await act(async () => pending.resolve({ ok: true, skillIds: ['library-one', 'library-two'], incomplete: [], rulesMissing: [] }));
         await screen.update(<SkillsFoundPage {...props} scanOf={() => scan} />);
         expect(rows()).toEqual(before);
