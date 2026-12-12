@@ -120,7 +120,7 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
     /** Host-private service supervision/control; the SDK remains plugin-scoped. */
     projectManagedServices: Pick<ReturnType<typeof createManagedServicesOwner>,
         'superviseProject' | 'resolveProjectService' | 'resolveProjectServiceDeclaration' | 'listProjectServices' | 'isWorkspaceStopped' | 'restoreProjectServices' | 'restoreEnvironmentServices' | 'resolveEnvironmentService' | 'readEnvironmentServiceLogRedactionLease' | 'machineServiceRows' | 'bindWorkloads'
-        | 'superviseMachine' | 'listMachineServices' | 'retireMachineServices' | 'resolveNativeService'
+        | 'superviseMachine' | 'listMachineServices' | 'listInfrastructureServices' | 'reconcileInfrastructureServices' | 'retireMachineServices' | 'resolveNativeService'
         | 'activity' | 'readProcessRoots' | 'readResourceTargets' | 'readNativeContainerSources' | 'readMachineRebootServices' | 'resolveSetupScriptServiceEffects'>;
     /** Reads the retained daemon custody owner without activating a contribution. */
     readSharedProviderGatewayRuntime?: ReturnType<typeof createManagedServicesOwner>['readSharedProviderGatewayRuntime'];
