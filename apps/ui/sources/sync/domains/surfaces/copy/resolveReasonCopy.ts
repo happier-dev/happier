@@ -425,6 +425,7 @@ const PLUGIN_RUNTIME_KEYS = {
     error: 'pluginRuntime.transportUnavailable',
     local_artifact_failure: 'pluginRuntime.localArtifactFailure',
     load_error: 'pluginRuntime.localArtifactLoadFailure',
+    load_failed: 'pluginRuntime.localArtifactLoadFailure',
     render_error: 'pluginRuntime.localArtifactFailure',
     timeout: 'ui.pluginUi.actionNoAnswer',
     plugin_action_outcome_unknown: 'ui.pluginUi.actionNoAnswer',
@@ -745,6 +746,7 @@ function resolvePluginSurfaceRecoveryAction(
         case 'plugin_resource_transport_not_supported':
         case 'load_timeout':
         case 'load_error':
+        case 'load_failed':
         case 'local_artifact_failure':
         case 'render_error':
         case 'hosted_web_artifact_load_failed':

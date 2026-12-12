@@ -28,6 +28,7 @@ export type PluginHostedWebUnavailableDiagnosticCode =
     | 'artifact_graph_invalid'
     | 'artifact_graph_mismatch'
     | 'artifact_incompatible'
+    | 'artifact_lease_files_released'
     | 'artifact_lease_revoked'
     | 'artifact_not_current'
     | 'artifact_slot_ambiguous'
@@ -58,6 +59,7 @@ export type PluginHostedWebUnavailableDiagnosticCode =
     | 'operation_cancelled'
     | 'host_ui_api_incompatible'
     | 'invalid_executable_export'
+    | 'load_failed'
     | 'module_instantiation_failed'
     | 'native_artifact_resource_registration_failed'
     | 'native_artifact_response_table_invalid'
@@ -102,6 +104,7 @@ export function readPluginHostedWebUnavailableDiagnosticCode(
         case 'artifact_graph_invalid':
         case 'artifact_graph_mismatch':
         case 'artifact_incompatible':
+        case 'artifact_lease_files_released':
         case 'artifact_lease_revoked':
         case 'artifact_not_current':
         case 'artifact_slot_ambiguous':
@@ -131,6 +134,7 @@ export function readPluginHostedWebUnavailableDiagnosticCode(
         case 'hosted_web_static_artifact_missing':
         case 'host_ui_api_incompatible':
         case 'invalid_executable_export':
+        case 'load_failed':
         case 'module_instantiation_failed':
         case 'native_artifact_resource_registration_failed':
         case 'native_artifact_response_table_invalid':
@@ -155,8 +159,8 @@ export function readPluginHostedWebUnavailableDiagnosticCode(
 }
 
 export function PluginHostedWebUnavailable(props: Readonly<{
-    /** Raw runtime diagnostic exposed only through SurfaceStateCard's QA marker. */
-    diagnosticCode?: PluginHostedWebUnavailableDiagnosticCode | null;
+    /** Raw runtime diagnostic for the state card's technical details. */
+    diagnosticCode?: string | null;
     /** Mount-local retry; source selection and capability issuance remain with their incumbent owners. */
     onRetry?: () => void;
     /** Route-owned recovery callback; the shared presentation owner supplies its semantic label. */

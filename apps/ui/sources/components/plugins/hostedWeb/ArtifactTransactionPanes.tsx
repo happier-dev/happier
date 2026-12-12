@@ -23,11 +23,7 @@ import {
 } from '@/sync/domains/plugins/ui/artifactAdoption';
 import { PluginHostedWebPane } from './PluginHostedWebPane';
 import { DESKTOP_HOSTED_ARTIFACT_WAYLAND_UNAVAILABLE, resolveHostedWebFrameAvailability } from './hostedWebFrameCapability.web';
-import {
-    PluginHostedWebUnavailable,
-    readPluginHostedWebUnavailableDiagnosticCode,
-    type PluginHostedWebUnavailableDiagnosticCode,
-} from './PluginHostedWebUnavailable';
+import { PluginHostedWebUnavailable } from './PluginHostedWebUnavailable';
 
 function isNativeHostedArtifactPlatform(platform: LocalServicePreviewPlatform | undefined): boolean {
     return platform === 'ios' || platform === 'android' || platform === 'desktop';
@@ -70,9 +66,7 @@ export function PluginHostedWebArtifactAdoptionPane(props: Readonly<{
 }>): React.ReactElement {
     const [mountedArtifact, setMountedArtifact] = React.useState<MountedHostedArtifact | null>(null);
     const [pendingArtifact, setPendingArtifact] = React.useState<MountedHostedArtifact | null>(null);
-    const [unavailableDiagnosticCode, setUnavailableDiagnosticCode] = React.useState<
-        PluginHostedWebUnavailableDiagnosticCode | null
-    >(null);
+    const [unavailableDiagnosticCode, setUnavailableDiagnosticCode] = React.useState<string | null>(null);
     const [acquisitionRevision, setAcquisitionRevision] = React.useState(0);
     const currentnessRef = React.useRef(props.isCurrent);
     currentnessRef.current = props.isCurrent;
@@ -148,9 +142,7 @@ export function PluginHostedWebArtifactAdoptionPane(props: Readonly<{
                 : await owner.adoptHostedWebNative(adoptionInput);
             if (acquired.kind !== 'available') {
                 if (active && isCurrent()) {
-                    setUnavailableDiagnosticCode(
-                        readPluginHostedWebUnavailableDiagnosticCode(acquired.code) ?? 'response_invalid',
-                    );
+                    setUnavailableDiagnosticCode(acquired.code);
                 }
                 return;
             }
@@ -219,7 +211,7 @@ export function PluginHostedWebArtifactAdoptionPane(props: Readonly<{
                 onArtifactCandidateFailure: (code: string) => {
                     mounted.adoption.fail(code);
                     setPendingArtifact(null);
-                    setUnavailableDiagnosticCode(readPluginHostedWebUnavailableDiagnosticCode(code) ?? 'response_invalid');
+                    setUnavailableDiagnosticCode(code);
                 },
             } : {})}
         />
@@ -351,7 +343,7 @@ export function PluginHostedWebBrowserArtifactFramePane(props: Readonly<{
         ActivePluginAccountHostedArtifactBrowserFrameIssueResult,
         { kind: 'available' }
     > | null>(null);
-    const [candidateFailure, setCandidateFailure] = React.useState<PluginHostedWebUnavailableDiagnosticCode | null>(null);
+    const [candidateFailure, setCandidateFailure] = React.useState<string | null>(null);
     const pendingFrameRef = React.useRef(pendingFrame);
     pendingFrameRef.current = pendingFrame;
     const [expiredFrame, setExpiredFrame] = React.useState<Extract<
@@ -413,7 +405,7 @@ export function PluginHostedWebBrowserArtifactFramePane(props: Readonly<{
                 setPendingFrame(result);
                 setCandidateFailure(null);
             } else {
-                setCandidateFailure(readPluginHostedWebUnavailableDiagnosticCode(result.code) ?? 'response_invalid');
+                setCandidateFailure(result.code);
                 setFrame((current) => current ?? result);
             }
         }).catch(() => {
@@ -490,7 +482,7 @@ export function PluginHostedWebBrowserArtifactFramePane(props: Readonly<{
                 onArtifactCandidateFailure: (code: string) => {
                     if (pendingFrameRef.current !== candidate) return;
                     setPendingFrame(null);
-                    setCandidateFailure(readPluginHostedWebUnavailableDiagnosticCode(code) ?? 'response_invalid');
+                    setCandidateFailure(code);
                 },
             } : {})}
         />

@@ -437,7 +437,9 @@ describe('PluginHostedWebPane', () => {
         'feature_disabled',
         'hosted_web_static_artifact_missing',
         'hosted_web_frame_adapter_unavailable',
-    ] as const)('preserves the bounded %s hosted-web reason through the safe state card', async (reason) => {
+        'artifact_lease_files_released',
+        'load_failed',
+    ] as const)('preserves the typed %s hosted-web reason through the safe state card', async (reason) => {
         const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
         const unavailableProjection: PluginUiProjectionModel = {
             ...projection,
@@ -467,6 +469,9 @@ describe('PluginHostedWebPane', () => {
 
         expect(screen.findByTestId(`plugin-hosted-web-unavailable-diagnostic-${reason}`)).toBeTruthy();
         expect(screen.findByTestId('plugin-hosted-web-frame')).toBeNull();
+        expect(screen.getTextContent()).not.toContain(reason);
+        await act(async () => { screen.pressByTestId('plugin-hosted-web-unavailable-details-toggle'); });
+        expect(screen.getTextContent()).toContain(reason);
     });
 
     it('keeps an issuer diagnostic authoritative when a local guard also refuses the frame', async () => {

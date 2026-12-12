@@ -302,7 +302,7 @@ function readHostedWebRuntimeUnavailableDiagnosticCode(
  * changes admission, currentness, or the runtime/wire reason contract.
  */
 function resolveHostedWebPaneUnavailableDiagnosticCode(input: Readonly<{
-    upstreamDiagnosticCode: PluginHostedWebUnavailableDiagnosticCode | null;
+    upstreamDiagnosticCode: string | null;
     descriptorPresent: boolean;
     projectionPolicyRenderable: boolean;
     runtimeRenderable: boolean;
@@ -316,7 +316,7 @@ function resolveHostedWebPaneUnavailableDiagnosticCode(input: Readonly<{
     bridgeNonceAvailable: boolean;
     frameFailure: HostedFrameFailure | null;
     endpointRenderable: boolean;
-}>): PluginHostedWebUnavailableDiagnosticCode | null {
+}>): string | null {
     if (!input.descriptorPresent) {
         return input.upstreamDiagnosticCode ?? 'hosted_web_preview_unavailable';
     }
@@ -401,7 +401,7 @@ export function PluginHostedWebPane(props: Readonly<{
      */
     opaqueArtifactFrame?: boolean;
     /** A bounded issuer/projection failure fact for the safe state-card channel. */
-    unavailableDiagnosticCode?: PluginHostedWebUnavailableDiagnosticCode | null;
+    unavailableDiagnosticCode?: string | null;
     /** Retry the incumbent exact Artifact acquisition/issuance without changing source ownership. */
     onUnavailableRetry?: () => void;
     /** Existing route-owned recovery callback for settings/update/enable actions. */
