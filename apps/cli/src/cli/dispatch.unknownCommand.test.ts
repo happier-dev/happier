@@ -197,6 +197,9 @@ describe('dispatchCli unknown command', () => {
   it.each([
     { args: ['--tools', 'Read', '--model', 'sonnet', 'presence'] },
     { args: ['--add-dir=src', 'presence'] },
+    { args: ['--add-dir', 'src', 'presence'] },
+    { args: ['--betas', 'first-beta', 'presence'] },
+    { args: ['--file', 'file_a:a.txt', 'presence'] },
     { args: ['--mcp-config', '/tmp/mcp.json', 'presence'] },
   ])('refuses a bare word even when removing flags could reclassify it in $args', async ({ args }) => {
     await expect(dispatch(args)).rejects.toThrow('process.exit(1)');
@@ -206,7 +209,7 @@ describe('dispatchCli unknown command', () => {
 
   it.each([
     ['--debug', 'hooks,mcp'],
-    ['--add-dir', 'src', '-', 'tests'],
+    ['--add-dir', 'src', '--add-dir', '-', '--add-dir', 'tests'],
   ].map((args) => ({ args })))('keeps native option values in noninteractive argv $args', async ({ args }) => {
     await dispatch(args);
     expect(claudeArgs()).toEqual(args);
