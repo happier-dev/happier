@@ -38,6 +38,7 @@ import {
     type StoredCredentials,
 } from '@/persistence';
 import { signPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
+import { logger } from '@/utils/logger';
 import type { CurrentMachineInstallation } from './currentMachineInstallation';
 import { readOrCreateInstallationXWingSeed } from './store';
 
@@ -59,13 +60,14 @@ function createTransport(scope: UpgradeScope, machineId: string) {
             const proof = installation && signPluginInstallationPublisherHeader({ ...installation, method: 'GET', path, body: null });
             const response = await axios.get<unknown>(url, {
                 ...options, headers: proof ? { ...headers, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: proof } : headers,
-                validateStatus: status => status === 200 || status === 403 || status === 409,
+                validateStatus: status => status === 200 || status === 403 || status === 409 || status === 404,
             });
             return response.status === 200 ? MachineContentRootUpgradeStateV1Schema.parse(response.data) : null;
         },
         async write(operation: MachineContentRootUpgradeOperationV1) {
-            await axios.post(url, operation, { ...options, headers,
+            const response = await axios.post(url, operation, { ...options, headers,
                 validateStatus: status => status === 200 || status === 403 || status === 409 });
+            return response.status;
         },
     };
 }
@@ -99,6 +101,8 @@ async function deriveCredentialRecipientKey(encryption: AccountEncryptionCredent
 /** Consume an exact enrolled-Account wake. All credentials and installation keys are local to the daemon. */
 export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonly<{
     installation: CurrentMachineInstallation;
+    /** A recovery-key login may supply its live proof after registering this exact installation. */
+    recovery?: Readonly<{ secret: Uint8Array; locator?: Uint8Array }>;
 }>): Promise<void> {
     const { credentials, installation, signal } = scope;
     if (!hasStoredSessionCredentialProvenance(credentials) || readAccountE2eeCustody(credentials) !== 'active') return;
@@ -106,15 +110,16 @@ export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonl
     const accountId = readAccountIdFromToken(credentials.token);
     if (!accountId) return;
     let signInId = readAccountSignInIdFromToken(credentials.token);
-    if (credentials.encryption.type === 'rotatedContent' && !signInId) return;
+    if ((scope.recovery || credentials.encryption.type === 'rotatedContent') && !signInId) return;
     let transport = createTransport(scope, installation.machineId);
     let matchingLocalRecipient = false;
     const state = await transport.read(installation);
     if (!state || state.slot?.phase === 'ready') return;
     const { enrollment, legacyContentPublicKey, legacyContentPublicKeySignature } = state;
-    const secret = credentials.encryption.type === 'legacy' ? credentials.encryption.secret : null;
+    const secret = scope.recovery?.secret ?? (credentials.encryption.type === 'legacy' ? credentials.encryption.secret : null);
     const legacySecret = credentials.encryption.type === 'dataKey' ? credentials.encryption.machineKey : null;
-    const recoveryLocator = credentials.encryption.type === 'dataKey' ? undefined : credentials.encryption.recoveryLocator;
+    const recoveryLocator = scope.recovery?.locator
+        ?? (credentials.encryption.type === 'dataKey' ? undefined : credentials.encryption.recoveryLocator);
     const pinnedLocator = recoveryLocator ? encodeBase64(recoveryLocator, 'base64url') : secret
         ? deriveLocalRecoveryLocator(secret)
         : enrollment.binding.ed25519Pk;
@@ -175,8 +180,11 @@ export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonl
             const signingSeed = secret ? deriveAccountSigningSeedV2(secret) : undefined;
             try {
                 const accountSignature = signingSeed && encodeBase64(await signAccountMlDsa65(message, signingSeed, randomBytes), 'base64url');
-                await transport.write({ op: 'acknowledge', request: proposal, ack, installationSignature,
+                const status = await transport.write({ op: 'acknowledge', request: proposal, ack, installationSignature,
                     ...(accountSignature ? { accountSignature } : {}) });
+                if (scope.recovery && status !== 200) {
+                    logger.warnLocalFile('[AUTH] Machine content-root acknowledgment refused', { status });
+                }
             } finally {
                 signingSeed?.fill(0);
             }

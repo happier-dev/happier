@@ -413,6 +413,17 @@ describe("Machine installation registration at the 0.3 cutover", () => {
                     headers: { authorization: `Bearer ${fresh}` },
                     payload: { ...payload, accountSignature },
                 });
+                const pairedAck = { ...directAck, source: "paired" as const };
+                const paired = await app.inject({
+                    method: "POST", url: `/v1/machines/${offlineMachineId}/content-root-upgrade`,
+                    headers: { authorization: `Bearer ${fresh}` },
+                    payload: { ...payload, ack: pairedAck, installationSignature: encode(tweetnacl.sign.detached(
+                        createMachineContentRootDirectAcknowledgementInputV1(pairedAck), offlineInstallation.secretKey,
+                    )) },
+                });
+                expect(paired.statusCode, paired.body).toBe(403);
+                expect(paired.json()).toEqual({ error: "machine_upgrade_forbidden" });
+                expect((await db.machine.findUniqueOrThrow({ where: { id: offlineMachineId } })).contentRootUpgradeV1).toBeNull();
                 expect((await submitDirectAck()).statusCode).toBe(403);
                 const ready = await submitDirectAck(encode(await signAccountMlDsa65(acknowledgement, signing, randomBytes)));
                 expect(ready.statusCode, ready.body).toBe(200);

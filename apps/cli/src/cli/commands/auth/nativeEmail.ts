@@ -1124,6 +1124,31 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         contentRoot = deriveAccountContentRootV2(parsed.bytes);
         await writeCredentialsDataKey({ token, machineKey: legacyContentKey, contentRoot,
           publicKey: tweetnacl.box.keyPair.fromSecretKey(legacyContentKey).publicKey });
+        if (rePair) {
+          phase = 'machine_content_root_acknowledgment';
+          const [{ readCurrentMachineInstallation }, { upgradeOwnMachineContentRoot }] = await Promise.all([
+            import('@/daemon/identity/currentMachineInstallation'),
+            import('@/daemon/identity/upgradeMachineContentRoot'),
+          ]);
+          const installation = await readCurrentMachineInstallation();
+          const persisted = await readStoredCredentialCustodyForServerId(serverId);
+          signal?.throwIfAborted();
+          assertStillCaptured(captured);
+          if (installation?.machineId === registration.machineId
+            && installation.identity.installationId === rePair.installation.installationId && persisted?.token === token) {
+            await upgradeOwnMachineContentRoot({
+              installation, credentials: persisted, homeId: serverIdentityId, serverId, serverHttpBaseUrl: serverApiUrl,
+              signal: signal ?? new AbortController().signal,
+              recovery: { secret: parsed.bytes, ...(parsed.locator ? { locator: parsed.locator } : {}) },
+            }).catch(error => {
+              signal?.throwIfAborted();
+              const diagnostic = projectSafeAuthError(error);
+              logger.warnLocalFile('[AUTH] Machine content-root acknowledgment unavailable', {
+                ...(diagnostic.status ? { status: diagnostic.status } : {}),
+              });
+            });
+          }
+        }
         const data = { accountId, serverId, machineId: registration.machineId };
         if (wantsJson(args)) await printJsonEnvelope({ ok: true, kind, data });
         else console.log('Recovery-key authentication successful.');
