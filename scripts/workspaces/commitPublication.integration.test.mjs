@@ -220,7 +220,7 @@ for (const alreadySupportsWrite of [true, false]) {
     const winner = alreadySupportsWrite ? refreshed : commit(generator, sourceWriter);
     writeFileSync(join(repo, output), 'local uncommitted content\n');
     const result = await finalizeFrozenCommit({ repo, candidate: queued }, undefined, async (_, publish) => {
-      git('update-ref', 'HEAD', winner, base);
+      if (git('rev-parse', 'HEAD') === base) git('update-ref', 'HEAD', winner, base);
       return await publish();
     });
 

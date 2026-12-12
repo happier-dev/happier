@@ -1798,6 +1798,27 @@ test('rolling scopes use executor ranking rather than dedicated hosts', async t 
   assert.deepEqual(dispatched, scopes.flatMap(scope => [[scope, 'nl3'], [scope, 'mac-host']]));
 });
 
+test('publication can request SDK census bytes from an exact entry-load worker', async t => {
+  const { workerBundledManifestPublication } = await import('./commitPackageTypecheck.mjs');
+  const { repo } = await workspace(t);
+  const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: repo, encoding: 'utf8' }).trim();
+  const expected = { inputs: ['packages/plugin-sdk/src'], mode: '100644', content: 'c2RrCg==' };
+  const transport = {
+    ssh: worker => ({ alias: worker, config: '/dev/null' }),
+    listRefs: () => '',
+    push: () => ({ status: 0 }),
+    dispatch: (_worker, args, _ssh, _tooling, _signal, { request }) => {
+      if (!args.includes(`--tree=${tree}`) || request?.sdkApi !== true) return { status: 75 };
+      return { status: 0, stdout: `HAPPIER_BUNDLED_MANIFEST_PUBLICATION ${JSON.stringify({ sdkApi: expected })}\n` };
+    },
+  };
+  const packet = await workerBundledManifestPublication({
+    repo, tree, paths: [], sdkApi: true, transport,
+    env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3' },
+  });
+  assert.deepEqual(packet.sdkApi, expected);
+});
+
 test('rolling transport failures try the next executor-ranked worker', async t => {
   const { repo } = await workspace(t);
   const state = await mkdtemp(join(tmpdir(), 'happier-rolling-push-fallback-'));

@@ -15,7 +15,7 @@ import { commitSourceSyntax } from './commitSourceSyntax.mjs';
 import { syncPublishedIndex } from './commitSharedIndex.mjs';
 import { withCommitLock } from './commitWriterLock.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
-import { installCommitIndexExitSignals, registerCommitIndexScratch } from './commitGateScratch.mjs';
+import { COMMIT_GATE_DISK_LOW, installCommitIndexExitSignals, registerCommitIndexScratch } from './commitGateScratch.mjs';
 
 export { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 export { commitGateLockPath, withCommitLock } from './commitWriterLock.mjs';
@@ -186,18 +186,36 @@ export async function finalizeFrozenCommit({
   const sdkApiEntry = `${SDK_ROOT}/scripts/apiSurfaceCli.mjs`;
   const hasSdkApiWriter = tree => Boolean(git(['ls-tree', '--name-only', tree, '--', sdkApiEntry]).trim())
     && git(['show', `${tree}:${sdkApiEntry}`]).includes('--write-source-api');
-  const renderSdkApi = async tree => {
+  const renderSdkApi = async ({ tree, head }) => {
     const { regenerateCommitOutputs } = await import('./commitTreeEntryLoads.mjs');
+    let useWorker = targetRef === 'refs/heads/v0.3' && Boolean(process.env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.trim());
     let inputs;
-    const [[, output]] = await regenerateCommitOutputs({
-      repo, tree, outputs: [SDK_API_CENSUS], env: process.env, recordInputs: paths => {
-        inputs = [...paths, `:(exclude)${SDK_API_CENSUS}`];
-      },
-    });
+    let output;
+    if (!useWorker) {
+      try {
+        [[, output]] = await regenerateCommitOutputs({
+          repo, tree, outputs: [SDK_API_CENSUS], env: process.env, recordInputs: paths => { inputs = paths; },
+        });
+      } catch (error) {
+        if (targetRef !== 'refs/heads/v0.3' || error.code !== COMMIT_GATE_DISK_LOW) throw error;
+        useWorker = true;
+      }
+    }
+    if (useWorker) {
+      const { workerBundledManifestPublication } = await import('./commitPackageTypecheck.mjs');
+      const toolingTree = git(['rev-parse', `${head}^{tree}`]).trim();
+      const packet = await workerBundledManifestPublication({
+        repo, tree, paths: [], env: process.env, toolingTree, sdkApi: true,
+      });
+      if (!packet?.sdkApi) throw new Error(`Worker did not render the SDK census for tree ${tree}`);
+      const { mode, content, inputs: captured } = packet.sdkApi;
+      inputs = captured;
+      output = { mode, blob: git(['hash-object', '-w', '--stdin'], { input: Buffer.from(content, 'base64') }).trim() };
+    }
     if (!output) throw new Error(`SDK source projection did not produce ${SDK_API_CENSUS}`);
-    return { output, inputs };
+    return { tree, output, inputs: [...inputs, `:(exclude)${SDK_API_CENSUS}`] };
   };
-  const sdkApiPacket = sdkApi && hasSdkApiWriter(originalTree) ? await renderSdkApi(originalTree) : undefined;
+  let sdkApiPacket;
   const { selected, sharedRoots, generatorChanged } = selectBundledManifestChecks(changedPaths, { includeOutputChanges: false });
   const renderManifests = !mergeParents.length && (selected.size > 0 || sharedRoots.size > 0 || generatorChanged);
   const renderManifestPacket = async ({ tree, head }) => {
@@ -242,7 +260,7 @@ export async function finalizeFrozenCommit({
     let tree = originalTree;
     const env = { ...process.env, GIT_INDEX_FILE: join(scratch, 'index') };
     // Frozen packets authored before the writer landed can still replay over it.
-    const regenerateSdkApi = sdkApiPacket || (sdkApi && head !== base && hasSdkApiWriter(head));
+    const regenerateSdkApi = sdkApi && (hasSdkApiWriter(originalTree) || (head !== base && hasSdkApiWriter(head)));
     if (head !== base) {
       if (mergeParents.length) return { gate: refusal('merge_base_moved', [`Expected ${base}; found ${head}.`]) };
       try {
@@ -273,15 +291,17 @@ export async function finalizeFrozenCommit({
       }
       if (packet?.findings?.length) return { gate: refusal('bundled manifest generation', packet.findings) };
     }
+    if (regenerateSdkApi && (!sdkApiPacket || (tree !== sdkApiPacket.tree
+      && git(['diff', '--name-only', sdkApiPacket.tree, tree, '--', ...sdkApiPacket.inputs]).trim()))) {
+      return { renderSdkApi: { head, tree } };
+    }
     if (prepareOnly) return;
     if (head !== base) {
       const replayGate = await runCommitGate({ repo, base: head, tree });
       if (replayGate.verdict !== 'pass') return currentTooling() ?? { gate: replayGate };
     }
     if (regenerateSdkApi) {
-      const inputsMoved = !sdkApiPacket || (tree !== originalTree
-        && Boolean(git(['diff', '--name-only', originalTree, tree, '--', ...sdkApiPacket.inputs]).trim()));
-      const { output: { mode, blob } } = inputsMoved ? await renderSdkApi(tree) : sdkApiPacket;
+      const { output: { mode, blob } } = sdkApiPacket;
       const retained = git(['ls-tree', tree, '--', SDK_API_CENSUS]).split(/\s+/u);
       if (retained[0] !== mode || retained[2] !== blob) {
         if (head === base) git(['read-tree', tree], { env });
@@ -346,13 +366,19 @@ export async function finalizeFrozenCommit({
   const removeScratch = registerCommitIndexScratch(scratch);
   try {
     const attempt = () => dry ? publish() : withPublicationLock({ repo, lane }, publish);
-    // Prepare the replay and its manifest before joining the publication lock.
-    const prepared = renderManifests ? await publish({ prepareOnly: true }) : undefined;
-    if (prepared?.gate?.check === 'publication tooling') return prepared;
-    if (prepared?.renderManifest) manifests = await renderManifestPacket(prepared.renderManifest);
+    // Prepare both generator outputs before joining the publication lock.
+    result = renderManifests || sdkApi ? await publish({ prepareOnly: true }) : undefined;
+    for (;;) {
+      if (result?.renderManifest) manifests = await renderManifestPacket(result.renderManifest);
+      else if (result?.renderSdkApi) sdkApiPacket = await renderSdkApi(result.renderSdkApi);
+      else break;
+      result = await publish({ prepareOnly: true });
+    }
+    if (result?.gate?.check === 'publication tooling') return result;
     result = await attempt();
-    while (result.renderManifest) {
-      manifests = await renderManifestPacket(result.renderManifest);
+    while (result.renderManifest || result.renderSdkApi) {
+      if (result.renderManifest) manifests = await renderManifestPacket(result.renderManifest);
+      else sdkApiPacket = await renderSdkApi(result.renderSdkApi);
       result = await attempt();
     }
   } catch (error) {

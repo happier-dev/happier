@@ -758,6 +758,18 @@ export async function renderBundledManifestPublication({ repo, tree, paths, env,
   }
 }
 
+async function renderPublicationSdkApi({ repo, tree, env, installDir }) {
+  let inputs;
+  const [[, output]] = await regenerateCommitOutputs({
+    repo, tree, outputs: [SDK_API_CENSUS], env, installDir, recordInputs: paths => {
+      inputs = paths;
+    },
+  });
+  if (!output) throw new Error(`SDK source projection did not produce ${SDK_API_CENSUS}`);
+  const content = gitAt(repo)(['cat-file', 'blob', output.blob]).toString('base64');
+  return { inputs, mode: output.mode, content };
+}
+
 async function prepareManifestInputs(dir, repo, env) {
   const { deriveRevisionGeneratedInputs } = await import(new URL('apps/stack/scripts/build/source_revision.mjs', tooling).href);
   await deriveRevisionGeneratedInputs({ captureDir: dir, sourceDir: repo, env });
@@ -1699,12 +1711,16 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
     }
     if (args.includes('--render-bundled-manifests')) {
       try {
-        const paths = JSON.parse(readFileSync(process.env.HAPPIER_GIT_WORKER_REQUEST, 'utf8'));
+        const request = JSON.parse(readFileSync(process.env.HAPPIER_GIT_WORKER_REQUEST, 'utf8'));
+        const paths = Array.isArray(request) ? request : request?.paths;
         if (!Array.isArray(paths) || !paths.every(path => typeof path === 'string')) {
           throw new Error('Expected the publication packet’s changed paths');
         }
-        const packet = await renderBundledManifestPublication({ repo, tree, paths, env: process.env,
-          installDir: resolve(option('install-dir') ?? repo) });
+        const options = { repo, tree, env: process.env, installDir: resolve(option('install-dir') ?? repo) };
+        const manifests = paths.length ? await renderBundledManifestPublication({ ...options, paths }) : undefined;
+        const packet = request.sdkApi === true
+          ? { ...manifests, sdkApi: await renderPublicationSdkApi(options) }
+          : manifests;
         await new Promise((resolve, reject) => {
           process.stdout.write(BUNDLED_MANIFEST_PUBLICATION_RESULT + JSON.stringify(packet ?? null) + '\n',
             error => error ? reject(error) : resolve());
