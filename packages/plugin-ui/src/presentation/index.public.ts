@@ -1824,3 +1824,4 @@ export { resolveHappierFieldTextColors } from './form/fieldColors.js';
 export * from './content/CodeEditor.js';
 
 export { resolveHappierBarFit } from './navigation/barFit.js';
+export { HappierDraftComparison } from './content/DraftComparison.js';

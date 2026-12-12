@@ -2,7 +2,7 @@ import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
+import { HappierDraftComparison, HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
 
 import { formatRelativeTime, formatRelativeTimeShort, readRelativeTimeShortRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
 import { Text } from '@/components/ui/text/Text';
@@ -236,7 +236,7 @@ function WorkflowSaveComparisonSheet(props: CustomModalInjectedProps & WorkflowS
         }]),
     ], [localDraft, currentDraft, currentRevision]);
     return (
-        <View testID={props.testID} style={styles.comparison}>
+        <HappierDraftComparison testID={props.testID} style={styles.comparison}>
             <Text style={styles.comparisonLead}>
                 {attribution ?? (rows.length === 0
                     ? t('workflows.page.saveStatus.compareSame')
@@ -262,7 +262,7 @@ function WorkflowSaveComparisonSheet(props: CustomModalInjectedProps & WorkflowS
                 </View>
             )}
             <TechnicalDetailsDisclosure testID={`${props.testID}-technical`} title={t('workflows.run.technicalDetails')} lines={technicalLines} />
-        </View>
+        </HappierDraftComparison>
     );
 }
 

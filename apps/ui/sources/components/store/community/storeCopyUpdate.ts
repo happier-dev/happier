@@ -1,11 +1,11 @@
 import {
+  classifyStoreCopyReadFailureV1,
   evaluateStoreCopyUpdateV1,
   hashRegistryCopyContentV1,
   materializeRegistryWorkflowV1,
   REGISTRY_ACTION_OUTPUT_SCHEMAS_V1,
   type RegistryCopyLineageV1,
   type StoreCopyUpdateStatusV1,
-  type StoreCopyUpdateUpstreamV1,
 } from '@happier-dev/protocol/registries';
 import { REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
 import type { WorkflowArtifactRevisionV1, WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -18,9 +18,7 @@ import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { HappyError } from '@/utils/errors/errors';
 
-import { adoptStoreDesign, adoptStoreWorkflow } from './adoptStoreItem';
-
-export type StoreCopyKind = 'workflow' | 'designTemplate' | 'designSystem';
+import { adoptStoreWorkflow } from './adoptStoreItem';
 
 export type StoreCopyUpdateCheckResult = StoreCopyUpdateStatusV1 & Readonly<{
   latestTitle?: string;
@@ -30,24 +28,6 @@ type StoreCopyWorkflowUpdateResult =
   | Readonly<{ kind: 'separate'; definitionId: string; version: string }>
   | Readonly<{ kind: 'replaced'; definitionId: string; version: string; receipt: WorkflowDefinitionUpdateResultV1 }>;
 
-function classifyReadFailure(error: unknown): StoreCopyUpdateUpstreamV1 {
-  const code = typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
-    ? error.code
-    : typeof error === 'object' && error !== null && 'errorCode' in error && typeof error.errorCode === 'string'
-      ? error.errorCode
-      : '';
-  const reason = typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string'
-    ? error.message
-    : undefined;
-  if (code === 'restricted' || code === 'listing_restricted') {
-    return { kind: 'restricted', ...(reason ? { reason } : {}) };
-  }
-  if (code === 'not_found' || code === 'listing_unavailable' || code === 'removed') {
-    return { kind: 'removed' };
-  }
-  return { kind: 'unreachable', ...(reason ? { reason } : {}) };
-}
-
 /**
  * Open-time Store copy update check (Plan B FB3).
  *
@@ -56,7 +36,7 @@ function classifyReadFailure(error: unknown): StoreCopyUpdateUpstreamV1 {
  * the single protocol accepted-base evaluator.
  */
 export async function checkStoreCopyUpdate(input: Readonly<{
-  kind: StoreCopyKind;
+  kind: 'workflow';
   lineage: RegistryCopyLineageV1;
   currentContentHash: string;
   scope: ServerAccountScope;
@@ -73,7 +53,7 @@ export async function checkStoreCopyUpdate(input: Readonly<{
       return evaluateStoreCopyUpdateV1({
         lineage: input.lineage,
         currentContentHash: input.currentContentHash,
-        upstream: classifyReadFailure(result),
+        upstream: classifyStoreCopyReadFailureV1(result),
       });
     }
     const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(result.result);
@@ -88,7 +68,7 @@ export async function checkStoreCopyUpdate(input: Readonly<{
     return evaluateStoreCopyUpdateV1({
       lineage: input.lineage,
       currentContentHash: input.currentContentHash,
-      upstream: classifyReadFailure(error),
+      upstream: classifyStoreCopyReadFailureV1(error),
     });
   }
 }
@@ -203,19 +183,4 @@ export async function applyStoreCopyWorkflowUpdate(input: Readonly<{
   });
 
   return { kind: 'replaced', definitionId: input.definitionId, version: input.latestVersion, receipt };
-}
-
-/**
- * Applies a Store update to a copied Design Template or Design System as a new copy through the canonical Design
- * adoption Action (preserving any locally edited copy).
- */
-export async function applyStoreCopyDesignUpdate(input: Readonly<{
-  kind: 'designTemplate' | 'designSystem';
-  lineage: RegistryCopyLineageV1;
-  latestVersion: string;
-  recipient: ServerAccountScopeLifetime;
-}>): Promise<Readonly<{ artifactId: string; version: string }>> {
-  const nextSource = { ...input.lineage.source, version: input.latestVersion };
-  const artifactId = await adoptStoreDesign(input.kind, nextSource, input.recipient);
-  return { artifactId, version: input.latestVersion };
 }

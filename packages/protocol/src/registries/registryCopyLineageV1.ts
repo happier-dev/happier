@@ -28,6 +28,18 @@ export type StoreCopyUpdateUpstreamV1 =
   | Readonly<{ kind: 'removed' }>
   | Readonly<{ kind: 'unreachable'; reason?: string }>;
 
+/** Registry admission failures have the same meaning for every kind of saved Store copy. */
+export function classifyStoreCopyReadFailureV1(error: unknown): StoreCopyUpdateUpstreamV1 {
+  const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+    ? error.code : error && typeof error === 'object' && 'errorCode' in error && typeof error.errorCode === 'string'
+      ? error.errorCode : undefined;
+  const reason = error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
+    ? error.message : undefined;
+  if (code === 'restricted' || code === 'listing_restricted') return { kind: 'restricted', ...(reason ? { reason } : {}) };
+  if (code === 'not_found' || code === 'listing_unavailable' || code === 'removed') return { kind: 'removed' };
+  return { kind: 'unreachable', ...(reason ? { reason } : {}) };
+}
+
 export type StoreCopyUpdateStatusV1 =
   | Readonly<{ state: 'up_to_date'; currentVersion: string; locallyModified: boolean }>
   | Readonly<{
