@@ -19,6 +19,8 @@ export type ActionListItemContent = Readonly<{
     /** A status mark before the subtitle (a dot or a warning glyph); see `SelectableRow`. */
     subtitleLeading?: React.ReactNode;
     icon?: React.ReactNode;
+    /** The row's current value, right-aligned and muted on its one line (`SelectableRow` `value`). */
+    value?: string;
     right?: React.ReactNode;
     /** Keeps an interactive `right` (an inline button) outside the row's own press target. */
     rightElementOutsidePressable?: boolean;
@@ -54,9 +56,9 @@ export type ActionListItem = ActionListItemContent & Readonly<{
 }>;
 
 const stylesheet = StyleSheet.create((theme) => ({
-    // A menu's outer edges are one inset (`MENU_ROW_METRICS`) from the surface. Between two sections
-    // the hairline replaces both insets, so the space on each side of it is exactly a row's own
-    // padding: the same as the space between two rows (no wider gap before a divider than after a row).
+    // A menu's outer edges are one inset (`MENU_ROW_METRICS`) from the surface. Between two sections the
+    // hairline keeps the menu's group spacing on each side (`groupSeparatorSpacingPx`), so the words on
+    // either side stand as far from it as two rows' words from each other (owner 2026-12-12).
     section: {
         paddingVertical: MENU_ROW_METRICS.sectionPaddingVerticalPx,
     },
@@ -65,11 +67,11 @@ const stylesheet = StyleSheet.create((theme) => ({
         // A group separator stands on the menu's text edge, inset like the words it parts, in the list-row rule's
         // ink so it reads in dark too (cscomp C2plus, LABPARITY-ACCEPT-C fix 4). The rows' fills stay edge to edge.
         marginHorizontal: MENU_ROW_METRICS.paddingHorizontalPx,
-        marginTop: -MENU_ROW_METRICS.sectionPaddingVerticalPx,
+        marginTop: MENU_ROW_METRICS.groupSeparatorSpacingPx - MENU_ROW_METRICS.sectionPaddingVerticalPx,
         backgroundColor: theme.colors.border.divider,
     },
     sectionAfterSeparator: {
-        paddingTop: 0,
+        paddingTop: MENU_ROW_METRICS.groupSeparatorSpacingPx,
     },
     label: {
         color: theme.colors.text.primary,
@@ -114,6 +116,7 @@ export function ActionListSection(props: {
             onHover={action.onHover}
             onKeyDown={action.onKeyDown}
             left={action.icon ? <View>{renderActionIcon(action.icon)}</View> : null}
+            value={action.value}
             right={action.right ?? (action.checked === true ? <Icon name="check" size={ICON_SIZE.sm} color={theme.colors.text.primary} /> : null)}
             rightElementOutsidePressable={action.rightElementOutsidePressable}
             title={action.label}

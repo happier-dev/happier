@@ -44,6 +44,11 @@ export type SelectableRowProps = Readonly<{
     /** A status mark drawn before the subtitle on its line (a dot, a warning glyph), as `Item` does. */
     subtitleLeading?: React.ReactNode;
     left?: React.ReactNode;
+    /**
+     * The row's current value, on its one line at the right, muted and right-aligned before `right` (a menu's
+     * "Its own sign-in" before its caret). It shortens before the title does and joins the accessible name.
+     */
+    value?: string;
     right?: React.ReactNode;
     /** Renders the right accessory beside, rather than inside, the row activation target. */
     rightElementOutsidePressable?: boolean;
@@ -203,6 +208,22 @@ const stylesheet = StyleSheet.create((theme) => {
         alignItems: 'center',
         justifyContent: 'center',
     },
+    // A value and the glyph after it share the trailing slot, which gives way before the title does.
+    rightWithValue: {
+        flexDirection: 'row',
+        gap: MENU_ROW_METRICS.valueGapPx,
+        flexShrink: 1,
+        minWidth: 0,
+        maxWidth: '60%',
+    },
+    value: {
+        ...Typography.default(),
+        flexShrink: 1,
+        minWidth: 0,
+        color: paint.secondary.color,
+        fontSize: HAPPIER_MENU_ROW_TEXT.value.fontSize,
+        lineHeight: HAPPIER_MENU_ROW_TEXT.value.lineHeight,
+    },
     accessoryTitleAligned: {
         alignSelf: 'flex-start',
         marginTop: theme.space.s2,
@@ -215,6 +236,15 @@ const stylesheet = StyleSheet.create((theme) => {
     },
     };
 });
+
+/**
+ * A menu row's current value: muted, on the row's one line, shortened before the title. `SelectableRow` draws its
+ * `value` with it; a menu whose rows take a trailing node (a dropdown item's `rightElement`, a plugin row's `meta`)
+ * passes it there, so every menu shows a value the one way.
+ */
+export function MenuRowValue(props: Readonly<{ value: string }>) {
+    return <Text style={stylesheet.value} numberOfLines={1}>{props.value}</Text>;
+}
 
 export const SelectableRow = React.forwardRef<React.ElementRef<typeof Pressable>, SelectableRowProps>(function SelectableRow(props, ref) {
     const { theme } = useUnistyles();
@@ -264,7 +294,14 @@ export const SelectableRow = React.forwardRef<React.ElementRef<typeof Pressable>
         () => sizeRowIconForDensity(normalizeNodeForView(props.left ?? null), iconGlyphSize),
         [props.left, iconGlyphSize],
     );
-    const rightAccessory = React.useMemo(() => normalizeNodeForView(props.right ?? null), [props.right]);
+    const rightAccessory = React.useMemo(() => {
+        const right = normalizeNodeForView(props.right ?? null);
+        if (!props.value) return right;
+        return <>
+            <MenuRowValue value={props.value} />
+            {right}
+        </>;
+    }, [props.right, props.value]);
     const titleAccessory = React.useMemo(() => normalizeNodeForView(props.titleAccessory ?? null), [props.titleAccessory]);
     const titleLeading = React.useMemo(() => normalizeNodeForView(props.titleLeading ?? null), [props.titleLeading]);
     const subtitleLeading = React.useMemo(() => normalizeNodeForView(props.subtitleLeading ?? null), [props.subtitleLeading]);
@@ -274,7 +311,7 @@ export const SelectableRow = React.forwardRef<React.ElementRef<typeof Pressable>
         : undefined;
     const isRadio = props.accessibilityRole !== undefined || webRole === 'radio' || webRole === 'checkbox';
     const accessibilityLabel = props.accessibilityLabel ?? (
-        webRole ? buildActionRowAccessibilityLabel([props.title, props.subtitle]) : undefined
+        webRole ? buildActionRowAccessibilityLabel([props.title, props.value, props.subtitle]) : undefined
     );
     const accessibilityState = isRadio
         ? {
@@ -357,7 +394,7 @@ export const SelectableRow = React.forwardRef<React.ElementRef<typeof Pressable>
             ...styles,
             left: isMenu ? [styles.left, styles.leftMenu] as HappierStyleProp : styles.left,
             // A menu row's trailing controls sit on its one line and never grow it (MENU_ROW_TRAILING).
-            right: isMenu ? [styles.right, MENU_ROW_TRAILING] as HappierStyleProp : styles.right,
+            right: [styles.right, isMenu ? MENU_ROW_TRAILING : null, props.value ? styles.rightWithValue : null] as HappierStyleProp,
             // The native adapter retains its exact style binding (including registered RN styles).
             title: [styles.title, titleVariantStyle, titleColorStyle, props.titleStyle] as HappierStyleProp,
             titleWithAccessories: [styles.title, styles.titleText, titleVariantStyle, titleColorStyle, props.titleStyle] as HappierStyleProp,

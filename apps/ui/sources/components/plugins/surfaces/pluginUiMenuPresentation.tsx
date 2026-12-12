@@ -6,6 +6,7 @@ import type { PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
 import { resolveHappierMenuContent, resolveHappierMenuRadioGroups, resolveHappierMarkColor } from '@happier-dev/plugin-ui/presentation';
 import { useHappierUiTheme } from '@happier-dev/plugin-ui/environment';
 import { DropdownMenu, type DropdownMenuItem, type DropdownMenuSubmenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { MenuRowValue } from '@/components/ui/lists/SelectableRow';
 import { Avatar, Icon, TaskStatusGlyph, HappierStatusDot, Text } from '@happier-dev/plugin-ui/components';
 
 type PopoverInput = Parameters<PluginUiPresentationHost['renderPopover']>[0];
@@ -46,7 +47,8 @@ function projectMenu(menu: MenuProjectionInput, canCommitActions: boolean, theme
             rightElement: <Text variant="label" tone="neutral" value={item.price} numberOfLines={1} />,
         } : item.meta === undefined ? {} : {
             accessibilityLabel: item.action?.accessibilityLabel ?? [item.label, item.subtitle, item.meta].filter(Boolean).join(' · '),
-            rightElement: <Text variant="meta" tone="secondary" value={item.meta} numberOfLines={1} />,
+            // A plugin row's value reads the way every menu row's does (variant B): right-aligned and muted.
+            rightElement: <MenuRowValue value={item.meta} />,
         }),
         ...(item.submenu ? { submenu: projectSubmenu(item.submenu) } : {}),
     });

@@ -231,11 +231,11 @@ export function RepositoryTreeRowActionsMenu(props: Readonly<{
         ];
     }, [file, items, menuTitle, phone, props.onSelect, sharedActions, sharedItems, workspaceOpen]);
 
-    // Room for the whole menu (its title row, every item, each group's padding), so no item is cut at the
+    // Room for the whole menu (its title row, every item, each group's hairline spacing), so no item is cut at the
     // menu's foot on a desktop window (lab FB1k); the popover still shrinks to a shorter window and scrolls.
     const menuGroupCount = new Set(rowActions.map(action => action.group?.id)).size;
     const menuContentHeightPx = (rowActions.length + 1) * MENU_ROW_METRICS.minHeightPx
-        + menuGroupCount * 2 * MENU_ROW_METRICS.sectionPaddingVerticalPx;
+        + menuGroupCount * 2 * MENU_ROW_METRICS.groupSeparatorSpacingPx;
     const folder = props.path.split('/').filter(Boolean).slice(0, -1).join('/');
     const phoneSheet = React.useMemo(() => (folder ? { subtitle: folder } : {}), [folder]);
     const safePath = React.useMemo(() => toTestIdSafeValue(props.path), [props.path]);

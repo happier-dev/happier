@@ -27,6 +27,13 @@ export const HAPPIER_MENU_ROW_METRICS = {
   paddingVerticalPx: 8,
   paddingHorizontalPx: 12,
   sectionPaddingVerticalPx: 4,
+  /**
+   * The space between a group hairline and the rows on each side: a row's own padding again, so the words stand as
+   * far from the line as from each other (owner 2026-12-12, + menu variant B). Every menu's group divider uses it.
+   */
+  groupSeparatorSpacingPx: 8,
+  /** Between a row's right-aligned value and the glyph after it (a disclosure caret, a check). */
+  valueGapPx: 8,
   subtitleGapPx: 0,
 } as const;
 
@@ -49,7 +56,16 @@ export const HAPPIER_MENU_ROW_TEXT = {
     fontSize: Platform.OS === 'ios' ? HAPPIER_TYPE_SCALE.meta.ios.fontSize : HAPPIER_TYPE_SCALE.meta.fontSize,
     lineHeight: HAPPIER_TYPE_SCALE.meta.lineHeight,
   },
-} as const satisfies Readonly<Record<'label' | 'subtitle', HappierPageTextStep>>;
+  /**
+   * A row's current value, right-aligned on the row's one line and muted (the + menu's "Its own sign-in", a plugin
+   * row's `meta`): the meta step, on the label's line height so it shares the label's line.
+   */
+  value: {
+    weight: 'regular',
+    fontSize: Platform.OS === 'ios' ? HAPPIER_TYPE_SCALE.meta.ios.fontSize : HAPPIER_TYPE_SCALE.meta.fontSize,
+    lineHeight: 20,
+  },
+} as const satisfies Readonly<Record<'label' | 'subtitle' | 'value', HappierPageTextStep>>;
 
 /**
  * A menu row's trailing slot (a pin, a badge, a facepile, a check): it sits on the row's one line and never grows the

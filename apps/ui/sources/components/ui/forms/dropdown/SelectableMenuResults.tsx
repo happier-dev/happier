@@ -499,7 +499,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         height: StyleSheet.hairlineWidth,
         // The menu's one group separator (as `ActionListSection` draws it): on the text edge, in the list-row rule's ink.
         marginHorizontal: MENU_ROW_METRICS.paddingHorizontalPx,
-        marginVertical: MENU_ROW_METRICS.sectionPaddingVerticalPx,
+        marginVertical: MENU_ROW_METRICS.groupSeparatorSpacingPx,
         backgroundColor: theme.colors.border.divider,
     },
     itemRowPressable: {
@@ -1110,7 +1110,7 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                 renderedCategories++;
                 return (
                     <View key={category.id}>
-                        {separated ? <View {...{ dataSet: themeSurfaceDataSet('menu', 'separator', 'default') }} style={[styles.categorySeparator, separatorSurfaceStyle]} onLayout={chromeLayout(`${category.id}:separator`, MENU_ROW_METRICS.sectionPaddingVerticalPx * 2)} /> : null}
+                        {separated ? <View {...{ dataSet: themeSurfaceDataSet('menu', 'separator', 'default') }} style={[styles.categorySeparator, separatorSurfaceStyle]} onLayout={chromeLayout(`${category.id}:separator`, MENU_ROW_METRICS.groupSeparatorSpacingPx * 2)} /> : null}
                         {showCategoryTitles && category.title.trim().length > 0 ? (
                             decoration?.icon ? (
                                 <View style={styles.categoryHeader} accessibilityRole="header" onLayout={chromeLayout(`${category.id}:title`)}>

@@ -251,8 +251,8 @@ export function HappierChoiceField<Value = string>(
   const footerAction = props.footerAction;
   const footer = (style: 'floating' | 'inline', onOpenChange: (open: boolean) => void): ReactNode => footerAction ? (
     <View style={style === 'floating'
-      ? { borderTopWidth: 1, borderTopColor: theme.colors.border, marginTop: HAPPIER_MENU_ROW_METRICS.sectionPaddingVerticalPx,
-        paddingTop: HAPPIER_MENU_ROW_METRICS.sectionPaddingVerticalPx }
+      ? { borderTopWidth: 1, borderTopColor: theme.colors.border, marginTop: HAPPIER_MENU_ROW_METRICS.groupSeparatorSpacingPx,
+        paddingTop: HAPPIER_MENU_ROW_METRICS.groupSeparatorSpacingPx }
       : { borderTopWidth: 1, borderTopColor: theme.colors.border, paddingTop: 2 }}>
       <HappierPressable
         testID={footerAction.testID ?? (props.testID === undefined ? undefined : `${props.testID}.footer`)}

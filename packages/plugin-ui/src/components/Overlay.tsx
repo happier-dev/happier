@@ -173,8 +173,8 @@ type PopoverPresentationProps = PopoverProps & Readonly<{
   menu?: PluginUiMenuPresentation;
 }>;
 
-/** A divider between a menu's sections runs edge to edge, with the menu's section padding on each side. */
-const menuSectionDividerStyle = { marginVertical: HAPPIER_MENU_ROW_METRICS.sectionPaddingVerticalPx } as const;
+/** A divider between a menu's sections runs edge to edge, the menu's group spacing on each side (as between two rows' words). */
+const menuSectionDividerStyle = { marginVertical: HAPPIER_MENU_ROW_METRICS.groupSeparatorSpacingPx } as const;
 
 /** A group heading starts on the rows' own text edge, with the menu's row rhythm above it. */
 const groupLabelStyle = {
@@ -794,6 +794,11 @@ function MenuRows({
     ...resolveHappierTextStepStyle(HAPPIER_MENU_ROW_TEXT.subtitle, typography),
     marginTop: HAPPIER_MENU_ROW_METRICS.subtitleGapPx,
   }), [typography]);
+  // A row's value (`meta`): right-aligned and muted on the label's line, as every menu row's value reads.
+  const valueTextStyle = useMemo(() => ({
+    ...resolveHappierTextStepStyle(HAPPIER_MENU_ROW_TEXT.value, typography),
+    flexShrink: 1,
+  }), [typography]);
   const renderItem = (entry: MenuEntry) => {
     const { item, index } = entry;
     const checked = item.kind === 'radio'
@@ -861,7 +866,7 @@ function MenuRows({
           {item.subtitle ? <HappierText tone="secondary" style={subtitleTextStyle}>{item.subtitle}</HappierText> : null}
         </View>
         {item.price ? <HappierText variant="label" tone="neutral" numberOfLines={1}>{item.price}</HappierText>
-          : item.meta ? <HappierText tone="secondary" style={subtitleTextStyle} numberOfLines={1}>{item.meta}</HappierText> : null}
+          : item.meta ? <HappierText tone="secondary" style={valueTextStyle} numberOfLines={1}>{item.meta}</HappierText> : null}
         {/* The checked state is drawn, not only announced. */}
         {checked === true ? <Icon name="check" size="small" tone="accent" /> : null}
       </HappierPressable>
