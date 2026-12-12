@@ -29,7 +29,7 @@ vi.mock('@/components/sessions/panes/SessionInPane', () => ({
             focused: props.focused,
             visible: props.visible,
         });
-        return React.createElement('div', { 'data-testid': `pane-${props.sessionId}` }, props.sessionId);
+        return <PaneFixture sessionId={props.sessionId} />;
     },
 }));
 vi.mock('./SideChatSwitcher', () => ({
@@ -73,6 +73,15 @@ vi.mock('./useSideChatSwitcherShortcut', () => ({
 import { SideChatHost } from './SideChatHost';
 import { SideChatContext } from './SideChatProvider';
 import type { SideChatPresentation } from './sideChatPresentation';
+import { ReportComposerBottomSheetHeightContext } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardContext';
+
+function PaneFixture({ sessionId }: { sessionId: string }) {
+    const reportHeight = React.useContext(ReportComposerBottomSheetHeightContext);
+    return <div data-testid={`pane-${sessionId}`}>
+        <button data-testid="picker-open" onClick={() => reportHeight?.(422)}>Open picker</button>
+        <button data-testid="picker-close" onClick={() => reportHeight?.(0)}>Close picker</button>
+    </div>;
+}
 
 describe('SideChatHost phone switcher withdrawal (F-R2)', () => {
     it('withdraws SessionInPane visibility and focus while the phone switcher is open and restores them on close', async () => {
@@ -110,6 +119,13 @@ describe('SideChatHost phone switcher withdrawal (F-R2)', () => {
                 visible: true,
                 focused: true,
             });
+
+            const sheet = container.querySelector<HTMLElement>('[data-testid="side-chat-sheet"]')!;
+            const restingBottom = getComputedStyle(sheet).bottom;
+            await act(async () => sheet.querySelector<HTMLButtonElement>('[data-testid="picker-open"]')!.click());
+            expect(getComputedStyle(sheet).bottom).toBe('422px');
+            await act(async () => sheet.querySelector<HTMLButtonElement>('[data-testid="picker-close"]')!.click());
+            expect(getComputedStyle(sheet).bottom).toBe(restingBottom);
 
             // Open the phone switcher: sheet stays mounted (detent/draft retained) but withdraws visibility & focus.
             await act(async () => {

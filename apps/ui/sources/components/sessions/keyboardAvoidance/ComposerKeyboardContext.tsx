@@ -21,6 +21,9 @@ export type ComposerKeyboardLayout = Readonly<{
 
 const ComposerKeyboardContext = React.createContext<ComposerKeyboardLayout | null>(null);
 
+/** When the host lifts a floating composer frame, the frame owns clearance above its bottom sheet. */
+export const ReportComposerBottomSheetHeightContext = React.createContext<((height: number) => void) | null>(null);
+
 /**
  * Whether one of the composer's own overlays (the prompt picker) spans the bottom of the transcript.
  * Transcript controls floating there step aside while it is open; only their small leaves read it.

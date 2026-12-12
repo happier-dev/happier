@@ -12,6 +12,7 @@ import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiC
 import { AppShellTailSlot } from '@/components/navigation/shell/appShellTail';
 import { DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX } from '@/components/navigation/shell/desktopChrome/desktopChromeMetrics';
 import { useComposerKeyboardLayout } from '@/components/sessions/keyboardAvoidance';
+import { ReportComposerBottomSheetHeightContext } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardContext';
 import { useSideChatBodyTakenOver } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -696,13 +697,15 @@ const SideChatFloatingWindowFrame = React.memo(function SideChatFloatingWindowFr
 });
 
 const SideChatPhoneWindowFrame = React.memo(function SideChatPhoneWindowFrame(props: Readonly<{
+    composerBottomSheetHeight: number;
     withdrawn?: boolean;
     onMinimize?: () => void;
     onBack: () => void;
     children: React.ReactNode;
 }>) {
     const viewport = useSideChatViewport();
-    return <SideChatPhoneFrame height={viewport.height} withdrawn={props.withdrawn} onMinimize={props.onMinimize} onBack={props.onBack}>
+    return <SideChatPhoneFrame height={viewport.height} composerBottomSheetHeight={props.composerBottomSheetHeight}
+        withdrawn={props.withdrawn} onMinimize={props.onMinimize} onBack={props.onBack}>
         {props.children}
     </SideChatPhoneFrame>;
 });
@@ -942,6 +945,7 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
         focus();
         return false;
     }, [focus]);
+    const [composerBottomSheetHeight, setComposerBottomSheetHeight] = React.useState(0);
     const [draftBodyHost, setDraftBodyHost] = React.useState<HTMLElement | null>(null);
     const attachDraftBody = React.useCallback((node: unknown) => setDraftBodyHost(node as HTMLElement | null), []);
     const portalDraft = isDraft && Platform.OS === 'web' && typeof document !== 'undefined';
@@ -980,7 +984,8 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
     let window: React.ReactNode;
     if (!desktop) {
         window = collapsed ? (props.withdrawn ? null : <SideChatPhoneBar header={header} />)
-            : <SideChatPhoneWindowFrame withdrawn={props.withdrawn} onMinimize={isDraft ? undefined : collapse} onBack={isDraft ? close : collapse}>
+            : <SideChatPhoneWindowFrame composerBottomSheetHeight={composerBottomSheetHeight}
+                withdrawn={props.withdrawn} onMinimize={isDraft ? undefined : collapse} onBack={isDraft ? close : collapse}>
             {header}{contextChip}{body}
         </SideChatPhoneWindowFrame>;
     } else if (floating) {
@@ -1002,10 +1007,10 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
             </SideChatDockColumn>
         </AppShellTailSlot>;
     }
-    return <>
+    return <ReportComposerBottomSheetHeightContext.Provider value={desktop ? null : setComposerBottomSheetHeight}>
         {window}
         {portalDraft ? <AppShellTailSlot host={draftBodyHost}>{props.draft?.content}</AppShellTailSlot> : null}
-    </>;
+    </ReportComposerBottomSheetHeightContext.Provider>;
 });
 
 const SideChatReclaimButton = React.memo(function SideChatReclaimButton({ address, reclaim }: { address: SideChatTarget; reclaim: () => void | Promise<void> }) {
@@ -1029,6 +1034,7 @@ const SideChatPhoneBar = React.memo(function SideChatPhoneBar({ header }: { head
 
 const SideChatPhoneFrame = React.memo(function SideChatPhoneFrame(props: React.PropsWithChildren<{
     height: number;
+    composerBottomSheetHeight: number;
     /** Present but stepped aside while another expanded overlay (the phone switcher) is up. */
     withdrawn?: boolean;
     /** Dragging down from the medium detent; a sheet without it settles back. */
@@ -1038,7 +1044,7 @@ const SideChatPhoneFrame = React.memo(function SideChatPhoneFrame(props: React.P
     const { bottom: safeAreaBottom } = useChromeSafeAreaInsets();
     const bottomChrome = useSessionCockpitPageBottomClearance();
     const { keyboardHeightLive } = useComposerKeyboardLayout();
-    const { height } = props;
+    const { height, composerBottomSheetHeight } = props;
     const [large, setLarge] = React.useState(false);
     const onMinimize = props.onMinimize;
     const changeDetent = React.useCallback((change: SideChatSheetDetentChange) => {
@@ -1046,11 +1052,11 @@ const SideChatPhoneFrame = React.memo(function SideChatPhoneFrame(props: React.P
         else setLarge(change === 'large');
     }, [onMinimize]);
     const geometry = useAnimatedStyle(() => {
-        const keyboard = keyboardHeightLive.value;
-        const bottom = keyboard > 0 ? keyboard : Math.max(safeAreaBottom, bottomChrome);
-        return { bottom, height: Math.min(height * (large || keyboard > 0 ? SHEET_LARGE : SHEET_MEDIUM),
+        const bottomObstruction = Math.max(keyboardHeightLive.value, composerBottomSheetHeight);
+        const bottom = bottomObstruction > 0 ? bottomObstruction : Math.max(safeAreaBottom, bottomChrome);
+        return { bottom, height: Math.min(height * (large || bottomObstruction > 0 ? SHEET_LARGE : SHEET_MEDIUM),
             Math.max(0, height + safeAreaBottom - bottom)) };
-    }, [bottomChrome, height, keyboardHeightLive, large, safeAreaBottom]);
+    }, [bottomChrome, composerBottomSheetHeight, height, keyboardHeightLive, large, safeAreaBottom]);
     return <NativeBackLayerBoundary active={!props.withdrawn} onRequestClose={large ? () => changeDetent('medium') : props.onBack} forwardInputBack>
         <Animated.View style={[styles.sheet, geometry, props.withdrawn ? styles.withdrawn : null]} testID="side-chat-sheet">
             {/* Nondimming (OF-5): the page above stays visible and live while the sheet is up. */}

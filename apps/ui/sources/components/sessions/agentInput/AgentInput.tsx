@@ -23,7 +23,7 @@ import {
 } from 'react-native';
 import { layout } from '@/components/ui/layout/layout';
 import { useComposerKeyboardLayout as useComposerKeyboardLayoutContext } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardContext';
-import { useReportComposerOverlayOpen } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardContext';
+import { ReportComposerBottomSheetHeightContext, useReportComposerOverlayOpen } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardContext';
 import { usePaneMainColumn } from '@/components/appShell/panes/mainColumn/usePaneMainColumn';
 import {
     KeyPressEvent,
@@ -2186,6 +2186,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // The picker spans the composer card over the transcript's bottom; its floating controls step aside meanwhile.
     useReportComposerOverlayOpen(promptPicker.isOpen);
     const [expressionSheetHeight, setExpressionSheetHeight] = React.useState(0);
+    const reportExpressionSheetHeight = React.useContext(ReportComposerBottomSheetHeightContext) ?? setExpressionSheetHeight;
     const openPromptPicker = React.useMemo(() => Object.assign(() => {
         flushComposerInput();
         return promptPicker.open();
@@ -4663,7 +4664,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             expression={showExpressionButton ? (
                 <ExpressionComposerControl size={AGENT_INPUT_QUIET_ICON_SIZE_PX} interactiveTargetEdgesPx={AGENT_INPUT_FIELD_ACCESSORY_EDGES_PX}
                     onInsertText={insertExpressionText} onExpressionAttachment={props.onExpressionAttachment}
-                    onSheetHeightChange={setExpressionSheetHeight} />
+                    onSheetHeightChange={reportExpressionSheetHeight} />
             ) : null}
             orderedIds={resolvedControls.accessories} belowToggle={shouldShowInputExpansionToggle}
             placement={embeddedPanel ? 'inline' : 'corner'} />
