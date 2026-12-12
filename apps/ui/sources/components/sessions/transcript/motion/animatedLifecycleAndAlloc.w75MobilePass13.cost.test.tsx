@@ -73,9 +73,10 @@ vi.mock('react-native-unistyles', async () => {
     return createUnistylesMock();
 });
 
-vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({
-    useReducedMotionPreference: () => false,
-}));
+vi.mock('@/hooks/ui/useReducedMotionPreference', async () => {
+    const { createReducedMotionPreferenceModuleMock } = await import('@/dev/testkit/mocks/reducedMotionPreference');
+    return createReducedMotionPreferenceModuleMock(() => false);
+});
 
 vi.mock('@/components/ui/avatar/Avatar', () => ({
     Avatar: (props: Record<string, unknown>) => React.createElement('Avatar', props),

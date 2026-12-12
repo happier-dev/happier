@@ -5,12 +5,13 @@ import { renderScreen } from '@/dev/testkit';
 const reducedMotionState = vi.hoisted(() => ({ reads: 0, value: false }));
 const hostViewedState = vi.hoisted(() => ({ reads: 0, value: true }));
 
-vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({
-    useReducedMotionPreference: () => {
+vi.mock('@/hooks/ui/useReducedMotionPreference', async () => {
+    const { createReducedMotionPreferenceModuleMock } = await import('@/dev/testkit/mocks/reducedMotionPreference');
+    return createReducedMotionPreferenceModuleMock(() => {
         reducedMotionState.reads += 1;
         return reducedMotionState.value;
-    },
-}));
+    });
+});
 
 vi.mock('@/utils/runtime/useHostActivelyViewed', () => ({
     useHostActivelyViewed: () => {

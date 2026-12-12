@@ -86,9 +86,10 @@ vi.mock('@/components/ui/accessibility/announceAccessibilityMessage', () => ({
     announceAccessibilityMessage: runtime.announceAccessibilityMessage,
 }));
 
-vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({
-    useReducedMotionPreference: () => runtime.reducedMotion,
-}));
+vi.mock('@/hooks/ui/useReducedMotionPreference', async () => {
+    const { createReducedMotionPreferenceModuleMock } = await import('@/dev/testkit/mocks/reducedMotionPreference');
+    return createReducedMotionPreferenceModuleMock(() => runtime.reducedMotion);
+});
 
 vi.mock('expo-clipboard', () => ({
     setStringAsync: (value: string) => runtime.setClipboardStringSafe(value),

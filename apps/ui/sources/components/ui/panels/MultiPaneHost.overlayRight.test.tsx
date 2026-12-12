@@ -11,9 +11,10 @@ import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 
 const reducedMotionPreference = vi.hoisted(() => ({ value: false }));
 
-vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({
-    useReducedMotionPreference: () => reducedMotionPreference.value,
-}));
+vi.mock('@/hooks/ui/useReducedMotionPreference', async () => {
+    const { createReducedMotionPreferenceModuleMock } = await import('@/dev/testkit/mocks/reducedMotionPreference');
+    return createReducedMotionPreferenceModuleMock(() => reducedMotionPreference.value);
+});
 
 const RIGHT_OVERLAY_TEST_ID = 'multi-pane-right-overlay';
 const RIGHT_SCRIM_TEST_ID = 'multi-pane-right-scrim';

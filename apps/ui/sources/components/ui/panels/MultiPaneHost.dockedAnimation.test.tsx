@@ -45,9 +45,10 @@ installPanelCommonModuleMocks({
 });
 
 const motionPreference = vi.hoisted(() => ({ reduced: false }));
-vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({
-    useReducedMotionPreference: () => motionPreference.reduced,
-}));
+vi.mock('@/hooks/ui/useReducedMotionPreference', async () => {
+    const { createReducedMotionPreferenceModuleMock } = await import('@/dev/testkit/mocks/reducedMotionPreference');
+    return createReducedMotionPreferenceModuleMock(() => motionPreference.reduced);
+});
 
 type CompositorCall = Readonly<{ keyframes: ReadonlyArray<Record<string, unknown>>; options: Record<string, unknown> }>;
 let compositorCalls: CompositorCall[] = [];

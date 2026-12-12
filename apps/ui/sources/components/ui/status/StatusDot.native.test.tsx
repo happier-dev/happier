@@ -4,12 +4,13 @@ import { renderScreen } from '@/dev/testkit';
 
 const reducedMotionState = vi.hoisted(() => ({ reads: 0, value: false }));
 
-vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({
-    useReducedMotionPreference: () => {
+vi.mock('@/hooks/ui/useReducedMotionPreference', async () => {
+    const { createReducedMotionPreferenceModuleMock } = await import('@/dev/testkit/mocks/reducedMotionPreference');
+    return createReducedMotionPreferenceModuleMock(() => {
         reducedMotionState.reads += 1;
         return reducedMotionState.value;
-    },
-}));
+    });
+});
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');

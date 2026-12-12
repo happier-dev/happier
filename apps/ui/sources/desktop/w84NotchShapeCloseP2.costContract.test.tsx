@@ -30,9 +30,10 @@ vi.mock('react-native-svg', () => {
     };
 });
 
-vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({
-    useReducedMotionPreference: () => false,
-}));
+vi.mock('@/hooks/ui/useReducedMotionPreference', async () => {
+    const { createReducedMotionPreferenceModuleMock } = await import('@/dev/testkit/mocks/reducedMotionPreference');
+    return createReducedMotionPreferenceModuleMock(() => false);
+});
 
 import { NotchShape, type NotchPresentFrame } from '@/activity/adapters/desktop/ui/notch/NotchShape';
 

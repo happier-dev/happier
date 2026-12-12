@@ -84,9 +84,10 @@ vi.mock('@/components/ui/forms/dropdown/SelectableMenuResults', () => ({
     },
 }));
 
-vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({
-    useReducedMotionPreference: () => reducedMotion,
-}));
+vi.mock('@/hooks/ui/useReducedMotionPreference', async () => {
+    const { createReducedMotionPreferenceModuleMock } = await import('@/dev/testkit/mocks/reducedMotionPreference');
+    return createReducedMotionPreferenceModuleMock(() => reducedMotion);
+});
 
 vi.mock('@/components/ui/scroll/useScrollRectIntoView', () => ({
     useScrollRectIntoViewRegistry: (args: any) => {

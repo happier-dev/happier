@@ -329,9 +329,10 @@ vi.mock('@shopify/react-native-skia', () => {
     };
 });
 
-vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({
-    useReducedMotionPreference: () => probes.reducedMotion,
-}));
+vi.mock('@/hooks/ui/useReducedMotionPreference', async () => {
+    const { createReducedMotionPreferenceModuleMock } = await import('@/dev/testkit/mocks/reducedMotionPreference');
+    return createReducedMotionPreferenceModuleMock(() => probes.reducedMotion);
+});
 
 vi.mock('@/utils/runtime/useHostActivelyViewed', () => ({
     useHostActivelyViewed: () => probes.hostActivelyViewed,

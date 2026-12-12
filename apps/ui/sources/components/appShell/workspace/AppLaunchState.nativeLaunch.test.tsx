@@ -18,9 +18,10 @@ vi.mock('react-native-unistyles', async () =>
 vi.mock('@/text', async () =>
   (await import('@/dev/testkit/mocks/text')).createTextModuleMock(),
 );
-vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({
-  useReducedMotionPreference: () => reducedMotion.value,
-}));
+vi.mock('@/hooks/ui/useReducedMotionPreference', async () => {
+  const { createReducedMotionPreferenceModuleMock } = await import('@/dev/testkit/mocks/reducedMotionPreference');
+  return createReducedMotionPreferenceModuleMock(() => reducedMotion.value);
+});
 vi.mock('@/components/atmosphere/glyph/glyphAtlas.native', async () => ({
   glyphAtlas: (await import('@/dev/testkit/mocks/reactNativeSkia'))
     .createGlyphAtlasRasterMock,

@@ -21,9 +21,10 @@ vi.mock('react-native-unistyles', async () => {
 });
 
 const reducedMotionRef = vi.hoisted(() => ({ value: false }));
-vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({
-    useReducedMotionPreference: () => reducedMotionRef.value,
-}));
+vi.mock('@/hooks/ui/useReducedMotionPreference', async () => {
+    const { createReducedMotionPreferenceModuleMock } = await import('@/dev/testkit/mocks/reducedMotionPreference');
+    return createReducedMotionPreferenceModuleMock(() => reducedMotionRef.value);
+});
 
 const animationControls = vi.hoisted(() => ({
     timingCalls: [] as Array<{ to: unknown }>,

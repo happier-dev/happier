@@ -31,9 +31,10 @@ vi.mock('@/components/ui/lists/virtualized/VirtualizedList', () => ({
     }),
 }));
 
-vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({
-    useReducedMotionPreference: () => false,
-}));
+vi.mock('@/hooks/ui/useReducedMotionPreference', async () => {
+    const { createReducedMotionPreferenceModuleMock } = await import('@/dev/testkit/mocks/reducedMotionPreference');
+    return createReducedMotionPreferenceModuleMock(() => false);
+});
 
 const { ProseDiffViewer } = await import('@/components/ui/code/diff/prose/ProseDiffViewer');
 const { ThemeDevicePickerView } = await import('@/components/settings/appearance/themeProfiles/ThemeDevicePickerView');

@@ -13,9 +13,10 @@ import { useLayoutPresentationActive, usePluginSurfaceFocusEligibility } from '@
 
 const reducedMotionPreference = vi.hoisted(() => ({ value: false }));
 
-vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({
-    useReducedMotionPreference: () => reducedMotionPreference.value,
-}));
+vi.mock('@/hooks/ui/useReducedMotionPreference', async () => {
+    const { createReducedMotionPreferenceModuleMock } = await import('@/dev/testkit/mocks/reducedMotionPreference');
+    return createReducedMotionPreferenceModuleMock(() => reducedMotionPreference.value);
+});
 
 describe('MultiPaneHostWithBottom (overlayBottom)', () => {
     const overlayCloseDurationMs = motionTokens.durationMs.base;

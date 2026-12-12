@@ -17,9 +17,10 @@ let renderedMessageViewProps: any[] = [];
 
 installChatListHarnessCommonModuleMocks();
 
-vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({
-  useReducedMotionPreference: () => false,
-}));
+vi.mock('@/hooks/ui/useReducedMotionPreference', async () => {
+  const { createReducedMotionPreferenceModuleMock } = await import('@/dev/testkit/mocks/reducedMotionPreference');
+  return createReducedMotionPreferenceModuleMock(() => false);
+});
 
 vi.mock('@/components/sessions/chatListItems', async () => (
   (await import('@/dev/testkit/harness/chatListHarness')).createChatListHarnessItemsModuleMock(buildChatListItemsMock)

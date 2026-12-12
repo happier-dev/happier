@@ -109,9 +109,10 @@ vi.mock('@/components/ui/feedback/ShimmerView', () => ({
     ShimmerView: shimmerMock,
 }));
 
-vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({
-    useReducedMotionPreference: () => true,
-}));
+vi.mock('@/hooks/ui/useReducedMotionPreference', async () => {
+    const { createReducedMotionPreferenceModuleMock } = await import('@/dev/testkit/mocks/reducedMotionPreference');
+    return createReducedMotionPreferenceModuleMock(() => true);
+});
 
 vi.mock('@/modal', () => ({
     Modal: {

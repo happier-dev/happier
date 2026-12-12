@@ -89,7 +89,10 @@ vi.mock('@/utils/platform/desktopHost', async (importOriginal) => {
 });
 // The OS preference is the environment boundary; everything under it stays real.
 const reducedMotion = vi.hoisted(() => ({ value: false }));
-vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({ useReducedMotionPreference: () => reducedMotion.value }));
+vi.mock('@/hooks/ui/useReducedMotionPreference', async () => {
+    const { createReducedMotionPreferenceModuleMock } = await import('@/dev/testkit/mocks/reducedMotionPreference');
+    return createReducedMotionPreferenceModuleMock(() => reducedMotion.value);
+});
 const setDesktopGlassPanelShapeMock = vi.hoisted(() => vi.fn(async (_radius: number | null, _frame?: unknown) => {}));
 vi.mock('@/utils/platform/desktopGlassMaterial', () => ({
     setDesktopGlassPanelShape: setDesktopGlassPanelShapeMock,

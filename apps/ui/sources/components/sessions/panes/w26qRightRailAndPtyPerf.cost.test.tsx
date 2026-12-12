@@ -37,7 +37,10 @@ installNavigationCommonModuleMocks({
 });
 
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
-vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({ useReducedMotionPreference: () => true }));
+vi.mock('@/hooks/ui/useReducedMotionPreference', async () => {
+    const { createReducedMotionPreferenceModuleMock } = await import('@/dev/testkit/mocks/reducedMotionPreference');
+    return createReducedMotionPreferenceModuleMock(() => true);
+});
 vi.mock('@/components/sessions/transcript/navigation/TranscriptNavigationTurnFactsStrip', () => ({
     TranscriptNavigationTurnFactsStrip: React.memo((props: { testID?: string }) => {
         const id = props.testID ?? 'unknown';

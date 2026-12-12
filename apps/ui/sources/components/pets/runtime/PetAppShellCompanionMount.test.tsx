@@ -199,9 +199,10 @@ vi.mock('@/utils/platform/desktopHost', async original => ({
     isDesktopHost: () => platformState.tauri,
 }));
 
-vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({
-    useReducedMotionPreference: () => reducedMotionState.enabled,
-}));
+vi.mock('@/hooks/ui/useReducedMotionPreference', async () => {
+    const { createReducedMotionPreferenceModuleMock } = await import('@/dev/testkit/mocks/reducedMotionPreference');
+    return createReducedMotionPreferenceModuleMock(() => reducedMotionState.enabled);
+});
 
 
 vi.mock('@/hooks/server/useFeatureDecision', () => ({

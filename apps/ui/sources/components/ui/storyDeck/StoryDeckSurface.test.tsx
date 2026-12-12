@@ -11,9 +11,10 @@ const shared = vi.hoisted(() => ({
     scrollTo: vi.fn(),
 }));
 
-vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({
-    useReducedMotionPreference: () => shared.reducedMotion,
-}));
+vi.mock('@/hooks/ui/useReducedMotionPreference', async () => {
+    const { createReducedMotionPreferenceModuleMock } = await import('@/dev/testkit/mocks/reducedMotionPreference');
+    return createReducedMotionPreferenceModuleMock(() => shared.reducedMotion);
+});
 
 vi.mock('react-native', async () => {
     const ReactModule = await import('react');

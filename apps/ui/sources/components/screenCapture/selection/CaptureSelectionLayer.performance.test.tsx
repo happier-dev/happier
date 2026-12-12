@@ -25,7 +25,10 @@ vi.mock('react-native-unistyles', () => ({
         },
     }),
 }));
-vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({ useReducedMotionPreference: () => true }));
+vi.mock('@/hooks/ui/useReducedMotionPreference', async () => {
+    const { createReducedMotionPreferenceModuleMock } = await import('@/dev/testkit/mocks/reducedMotionPreference');
+    return createReducedMotionPreferenceModuleMock(() => true);
+});
 vi.mock('@/constants/Typography', () => ({
     Typography: { variant: () => ({}), default: () => ({ fontFamily: 'Inter' }), mono: () => ({ fontFamily: 'Mono' }) },
 }));

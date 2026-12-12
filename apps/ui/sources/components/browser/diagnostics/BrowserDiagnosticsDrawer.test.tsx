@@ -30,9 +30,10 @@ vi.mock('react-native-unistyles', async () => {
 });
 
 const reducedMotionRef = vi.hoisted(() => ({ value: false }));
-vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({
-    useReducedMotionPreference: () => reducedMotionRef.value,
-}));
+vi.mock('@/hooks/ui/useReducedMotionPreference', async () => {
+    const { createReducedMotionPreferenceModuleMock } = await import('@/dev/testkit/mocks/reducedMotionPreference');
+    return createReducedMotionPreferenceModuleMock(() => reducedMotionRef.value);
+});
 
 // `SegmentedTabBar` (the canonical tab list this drawer now renders) reads the app's motion
 // preferences, which live in the settings store. The canonical testkit stub is the boundary owner —

@@ -6,9 +6,10 @@ import type { LocalSettings } from '@/sync/domains/settings/localSettings';
 const reducedMotionState = vi.hoisted(() => ({ current: false }));
 const localSettingValues = vi.hoisted(() => ({}) as Partial<Record<string, unknown>>);
 
-vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({
-    useReducedMotionPreference: () => reducedMotionState.current,
-}));
+vi.mock('@/hooks/ui/useReducedMotionPreference', async () => {
+    const { createReducedMotionPreferenceModuleMock } = await import('@/dev/testkit/mocks/reducedMotionPreference');
+    return createReducedMotionPreferenceModuleMock(() => reducedMotionState.current);
+});
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
