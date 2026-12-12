@@ -60,6 +60,9 @@ import { openMachineSecretGrant, sealMachineSecretGrant } from '../../../../cli/
 import { prepareEnvironmentSecretBindingsForLaunch } from '../../../../cli/src/deployments/secrets/prepareEnvironmentSecretBindingsForLaunch';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { configuration, reloadConfiguration } from '../../../../cli/src/configuration';
+import { registerTeamCredentialProviderBrokerRoutes } from '@/app/teams/credentials/providerBrokerRoutes';
+import { createTeamDirectActionMaterialFixture } from '@/app/teams/credentials/directActionMaterial.testkit';
+import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { registerAccountProfileRoute } from '@/app/api/routes/account/registerAccountProfileRoute';
 import { registerAccountSettingsRoutes } from '@/app/api/routes/account/registerAccountSettingsRoutes';
 import { changesRoutes } from '@/app/api/routes/changes/changesRoutes';
@@ -12965,6 +12968,69 @@ describe('deployment children retain their controller Action authority', () => {
             expect(DeploymentReceiptResultV1Schema.parse(settled.json())).toMatchObject({ ok: true, state: 'failed' });
             // After settlement, the receipt is no longer active so the removed member's observer root loses read access.
             expect((await read('deployments.environments.get', { serverId, environmentId: f.environment.id })).statusCode).toBe(404);
+        }, { authentication: 'real' });
+    });
+
+    it('refuses v3 provider broker credential opens through verifyExternalActionExecutionRequest for observer roots and ungranted Team deploy roots', async () => {
+        const f = await fixture('team', 'account', { contentMode: 'plain' });
+        const shared = await createTeamDirectActionMaterialFixture({ deliveryMode: 'brokered' });
+        // Move the fixture Team credential resource into f.team so an ungranted Team member and an observer root target a same-Team resource they have no grant for.
+        await db.teamMembership.upsert({
+            where: { teamId_accountId: { teamId: f.team!.id, accountId: shared.custodian.id } },
+            create: { teamId: f.team!.id, accountId: shared.custodian.id, role: 'admin' },
+            update: { role: 'admin' },
+        });
+        await db.teamCredentialResource.update({
+            where: { id: shared.resource.id },
+            data: { teamId: f.team!.id, memberGrants: { deleteMany: {} } },
+        });
+        const target = { kind: 'machine' as const, machineId: f.controller.id };
+        const authentication = { kind: 'account' as const, tokenEpoch: f.account.tokenEpoch };
+        const observeActionId = 'deployments.receipts.observe' as const;
+        const observeInput = { serverId, environmentId: f.environment.id, deploymentId: f.receipt.id };
+        const observeRequestId = crypto.randomUUID();
+        const observeAuth = await auth.mintExternalActionExecutionAuthorization({
+            serverIdentityId: serverId, accountId: f.account.id, authentication,
+            actionId: observeActionId, machineId: f.controller.id, target, requestId: observeRequestId,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1 as const, requestId: observeRequestId, target, input: observeInput }),
+        }, { input: observeInput });
+        const brokerBody = {
+            v: 3 as const,
+            resourceId: shared.resource.id,
+            initiatorMachineId: f.controller.id,
+            consumer: shared.consumer,
+            inputDigest: computeActionInputApprovalDigestV1(shared.consumer.actionId, {}),
+        };
+        await withAuthenticatedTestApp(app => {
+            registerTeamCredentialProviderBrokerRoutes(app);
+        }, async app => {
+            const postBroker = async (authToken: string, effectActionId: string, requestId: string) => app.inject({
+                method: 'POST', url: PROVIDER_BROKER_OPEN_HTTP_PATH_V1, payload: brokerBody, headers: {
+                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authToken,
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                        authorizationToken: authToken, effectActionId, target,
+                        installationId: f.controller.installationId, requestId,
+                        method: 'POST', path: PROVIDER_BROKER_OPEN_HTTP_PATH_V1, body: brokerBody,
+                        privateKey: f.controller.keys.secretKey,
+                    }),
+                },
+            });
+            // (a) Observer root must be refused before any broker credential opens.
+            const observeOpen = await postBroker(observeAuth.token, observeActionId, observeRequestId);
+            expect([401, 200]).toContain(observeOpen.statusCode);
+            if (observeOpen.statusCode === 200) {
+                expect(observeOpen.json()).toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
+                expect(observeOpen.json()).not.toHaveProperty('authority');
+            }
+            // (b) Ungranted Team member's active deploy root must also be refused before any broker credential opens.
+            const deployOpen = await postBroker(f.authorization.token, f.authorization.binding.actionId, f.authorization.binding.requestId);
+            expect([401, 200]).toContain(deployOpen.statusCode);
+            if (deployOpen.statusCode === 200) {
+                expect(deployOpen.json()).toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
+                expect(deployOpen.json()).not.toHaveProperty('authority');
+            }
         }, { authentication: 'real' });
     });
 
