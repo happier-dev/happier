@@ -13,7 +13,7 @@ import {
   resolveImmutableCandidateIdentity,
 } from '../release/lib/immutable-release-candidate.mjs';
 import { buildRollingAssetPlan } from './rolling-release-asset-plan.mjs';
-import { downloadReleaseAssetWithRetry } from './lib/release-asset-transfer.mjs';
+import { downloadReleaseAssetWithRetry, isTransientReleaseTransportError } from './lib/release-asset-transfer.mjs';
 
 const FULL_SHA = /^[a-f0-9]{40}$/;
 const DEFAULT_UPLOAD_ATTEMPTS = 8;
@@ -330,10 +330,7 @@ function uploadReleaseAssetWithRetry({
     if (!uploadError) {
       fail(`GitHub did not upload staging asset ${name}.`);
     }
-    const transientConnectionFailure = /error connecting to (?:api\.)?uploads\.github\.com/iu.test(
-      commandFailureOutput(uploadError),
-    );
-    if (!transientConnectionFailure) {
+    if (!isTransientReleaseTransportError(uploadError)) {
       throw uploadError;
     }
     if (attempt >= attempts) {
