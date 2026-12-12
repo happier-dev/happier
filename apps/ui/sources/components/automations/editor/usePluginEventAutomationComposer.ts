@@ -6,6 +6,8 @@ import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentU
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { PluginUiOpenAutomationEventRequestV1 } from '@happier-dev/protocol/plugins/ui';
+import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { MachineServiceHealthCheckSubjectV1Schema } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
 
 import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
 import type { DaemonContributionRegistryProjectionAutomationEligibleEventV1, PluginProjectionInstalledPackageV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -769,15 +771,29 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         const seed = initialSetupSeed;
         const eventRef = selectedEvent?.event.identity ?? initialEventRef;
         if (!eventRef || (initialEditSeed && !movingSavedSource) || selectedWatcherOrigin) return;
-        const preferredMachineId = seed?.monitoringMachineId && arePluginContributionIdentitiesEqual(seed.eventRef, eventRef)
-            ? seed.monitoringMachineId : defaultWatcherMachineId;
-        if (!preferredMachineId) return;
+        const currentSeed = seed && arePluginContributionIdentitiesEqual(seed.eventRef, eventRef) ? seed : undefined;
         const machineId = (candidate: PluginExecutionOriginCandidateV1) =>
             getPluginMachineExecutionOriginRef(getPluginExecutionOriginCandidateOrigin(candidate)).machineId;
+        if (currentSeed && !currentSeed.monitoringMachineId && arePluginContributionIdentitiesEqual(eventRef, HEALTH_CHECK_EVENT_REFS_V1.status)) {
+            const subject = MachineServiceHealthCheckSubjectV1Schema.safeParse(currentSeed.setupInput?.subject);
+            if (subject.success) {
+                const serverId = params.serverId ?? accountLifetime?.scope.serverId;
+                const isOnHome = (identity: string) => Boolean(serverId && areServerProfileIdentifiersEquivalent(identity, serverId));
+                if (suppliedWatcherFacts.establishingTargets.some(target => isOnHome(target.serverIdentityId))) return;
+                const onHome = selectableWatchers.filter(candidate => isOnHome(getPluginExecutionOriginCandidateOrigin(candidate).serverIdentityId));
+                const peers = onHome.filter(candidate => machineId(candidate) !== subject.data.machineId);
+                const candidates = peers.length > 0 ? peers : onHome;
+                if (candidates.length === 1) selectWatcher(candidates[0]!);
+                return;
+            }
+        }
+        const preferredMachineId = currentSeed?.monitoringMachineId ?? defaultWatcherMachineId;
+        if (!preferredMachineId) return;
         const candidates = selectableWatchers.filter(candidate => machineId(candidate) === preferredMachineId);
         if (candidates.length === 1) selectWatcher(candidates[0]!);
-    }, [defaultWatcherMachineId, initialEditSeed, initialEventRef, initialSetupSeed, movingSavedSource, selectedEvent, selectedWatcherOrigin,
-        selectWatcher, selectableWatchers]);
+    }, [accountLifetime?.scope.serverId, defaultWatcherMachineId, initialEditSeed, initialEventRef, initialSetupSeed,
+        movingSavedSource, params.serverId, selectedEvent, selectedWatcherOrigin, selectWatcher, selectableWatchers,
+        suppliedWatcherFacts.establishingTargets]);
 
     const resolveExecutionOrigin = React.useCallback(() => {
         const event = selectedEventRef.current;

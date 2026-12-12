@@ -59,7 +59,7 @@ afterEach(async () => {
     delete fixtureGlobal.watchedHealthInputs;
 });
 
-it('opens Health setup with the exact watched Service on its first native invocation', async () => {
+it('opens Health setup for the watched Service without choosing its observer', async () => {
     const { homeId: serverIdentityId, accountId, machineId } = boundary;
     const { pluginId, localId: actionId } = HEALTH_CHECK_SETUP_OPEN_ACTION_REF_V1;
     const occurrenceId = 'health-install';
@@ -147,7 +147,7 @@ it('opens Health setup with the exact watched Service on its first native invoca
     await vi.waitFor(() => expect(actions?.addCheck).toBeTypeOf('function'));
     await act(async () => { await actions?.addCheck?.(); });
     expect({ received: fixtureGlobal.watchedHealthInputs, failure: actions?.outcome }).toEqual({
-        received: [{ subject: { kind: 'machineService', machineId, serviceId: service.serviceId }, monitoringMachineId: machineId }],
+        received: [{ subject: { kind: 'machineService', machineId, serviceId: service.serviceId } }],
         failure: null,
     });
 });

@@ -1256,6 +1256,71 @@ it.each([
     }
 });
 
+it.each([
+    { peers: [], expected: 'service-machine' },
+    { peers: ['observer-one'], expected: 'observer-one' },
+    { peers: ['observer-one', 'observer-two'], expected: null },
+])('chooses a default for a watched-service check only when its placement is unambiguous ($peers)', async ({ peers, expected }) => {
+    const { PluginEventAutomationEditor, InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { subjectStarterEventSeed } = await import('@/components/workflows/triggers/subjectTriggerStarters');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+    const { readPluginUiExecutionOriginCandidates } = await import('@/sync/domains/plugins/ui/projectionUnion');
+    const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
+    const { getPluginMachineExecutionOriginRef } = await import('@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1');
+    const { resolveFreshMachineAdministrationExecutionTarget } = await import('@/sync/domains/machines/administration/executionTarget');
+    const serverIdentityId = 'srv_watched_check_default';
+    const accountId = 'watched-check-default';
+    const http = createHomeHubArtifactHttpBoundary(accountId);
+    const connection = await restoreAccount({ serverUrl: 'https://watched-check-default.test', serverIdentityId, accountId,
+        request: (input, init) => ['/v1/features', '/v1/features/authenticated'].includes(new URL(String(input)).pathname)
+            ? Promise.resolve(Response.json(createRootLayoutFeaturesResponse())) : http.request(input, init) });
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the watched-check Account');
+    const subject = { kind: 'service' as const, machineId: 'service-machine', serviceId: 'watched-service' };
+    const machines = [subject.machineId, ...peers].map(machineId => healthSetupFixture(connection.serverId, serverIdentityId, true,
+        { eventId: HEALTH_CHECK_EVENT_REFS_V1.status.localId, actionId: 'health/setup' }, PLUGIN_MANIFEST, machineId));
+    const subjectMachine = machines[0]!;
+    const facts = readPluginUiExecutionOriginCandidates({ pluginId: subjectMachine.pluginId,
+        projection: subjectMachine.inputs.pluginUiProjection,
+        members: machines.map(({ machineId, inputs }) => ({ machineId, serverId: connection.serverId,
+            serverIdentityId, projection: inputs.pluginUiProjection, phase: 'current', interactionEnabled: true })) });
+    const disposeProjection = publishCommittedAppShellPluginUiProjection(() => subjectMachine.inputs.pluginUiProjection,
+        pluginId => pluginId === subjectMachine.pluginId ? facts : null);
+    rpc.respond = request => {
+        const machine = machines.find(candidate => candidate.machineId === request.machineId);
+        if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE && machine) {
+            return { protocolVersion: 1, projection: machine.projection, automationEligibleEvents: [machine.event] };
+        }
+        return undefined;
+    };
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    try {
+        await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
+        const activeAt = Date.now();
+        await publishMachineInventoryForTest(lifetime.scope, machines.map(row => ({ ...row.fresh.machineTarget.machine, activeAt })));
+        for (const { machineId } of machines) {
+            expect(resolveFreshMachineAdministrationExecutionTarget({ serverIdentityId, machineId }), machineId).not.toBeNull();
+        }
+        const seed = subjectStarterEventSeed('addCheck', { subject });
+        if (!seed) throw new Error('Expected the watched-check setup seed');
+        screen = await renderScreen(<PluginEventAutomationEditor automationId="new" clientId="watched-check" value={null} seed={null}
+            serverId={connection.serverId} authoringMachineId={null} initialSetupSeed={seed} onComplete={vi.fn()} onCancel={vi.fn()} />);
+        await waitForHomeGovernance(() => {
+            const model = screen!.findByType(InlinePluginEventEditor).props.model;
+            expect(model.watcherCandidates).toHaveLength(machines.length);
+            expect(model.selectedWatcherOrigin ? getPluginMachineExecutionOriginRef(model.selectedWatcherOrigin).machineId : null).toBe(expected);
+        });
+        if (expected === null) expect(screen.findByTestId('automation-event-watcher-picker')).not.toBeNull();
+    } finally {
+        await screen?.unmount();
+        disposeProjection();
+        clearDaemonMergedProjectionCacheForTests();
+        await connection.dispose();
+    }
+});
+
 it.each(['configured', 'refused'] as const)('settles native Add check while its open sheet shows the progress (%s)', async outcome => {
     const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
     const { PluginEventAutomationEditor } = await import('./PluginEventAutomationEditor');
