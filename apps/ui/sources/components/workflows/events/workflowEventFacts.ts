@@ -229,6 +229,11 @@ export function readWorkflowEventStartedRuns<T extends Pick<WorkflowRunSummaryV1
   fact: WorkflowActivityFact,
   runs: readonly T[],
 ): readonly T[] {
+  if (fact.kind === 'pluginEvent') {
+    const run = runs.find(({ origin }) => origin.kind === 'automation' && origin.automationId === fact.automationId
+      && origin.cause?.kind === 'trigger' && origin.cause.occurrenceKey === fact.cause.occurrenceKey);
+    return run === undefined ? [] : [run];
+  }
   const evidence = readWorkflowEventOccurrence(fact);
   if (evidence === null) return [];
   return runs.filter(run => {

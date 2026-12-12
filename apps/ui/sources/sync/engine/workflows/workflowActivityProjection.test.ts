@@ -63,6 +63,32 @@ describe('shared Workflow activity projection', () => {
         expect(projection.getRow(key)).toEqual(live);
         projection.dispose();
     });
+    it('keeps an admitted plugin occurrence in Events with its exact Run without opening its body', () => {
+        const frame = frameBoundary();
+        const projection = createWorkflowActivityProjection(frame.scheduler);
+        const evidence = { v: 1, kind: 'pluginEvent', eventRef: { pluginId: 'example.events', localId: 'received' },
+            sourceSelectorId: '2d6d5bd7-6922-46ac-aaf1-0cd254a388ed', occurrenceId: 'sent-once', occurredAt: 123, payload: { privateNote: 'device only' } } as const;
+        const triggerId = 'plugin-trigger';
+        const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 1,
+            occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }), occurredAt: evidence.occurredAt,
+            evidence: { eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId } });
+        const run = createWorkflowRunSummaryFixture({ id: 'admitted-run', state: 'running',
+            origin: { kind: 'automation', automationId: 'automation', cause } });
+
+        projection.applyRetained([run]);
+        frame.frame();
+        expect(projection.getKeys()).toHaveLength(1);
+        const keys = projection.getKeys();
+        const row = projection.getRow(keys[0]!);
+        expect(row).toMatchObject({ kind: 'pluginEvent', runId: run.id, automationId: 'automation', cause, occurredAt: 123 });
+        expect(JSON.stringify(row)).not.toContain('privateNote');
+
+        projection.applyRetained([{ ...run, revision: run.revision + 1 }]);
+        frame.frame();
+        expect(projection.getKeys()).toBe(keys);
+        expect(projection.getRow(keys[0]!)).toBe(row);
+    });
+
     it('publishes a burst once per frame for both hosts and preserves unchanged row identities', () => {
         const frame = frameBoundary();
         const projection = createWorkflowActivityProjection(frame.scheduler);

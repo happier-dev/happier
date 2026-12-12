@@ -5,6 +5,7 @@ import { buildDeploymentEnvironmentHref } from '@/components/projects/deployment
 import { resolveExecutionRunTitle } from '@/components/sessions/runs/resolveExecutionRunTitle';
 import { useExecutionRunHeaders } from '@/hooks/session/useExecutionRunHeaders';
 import { TRIGGER_LIFECYCLE_GLYPHS } from '@/components/workflows/triggers/triggerEventGroups';
+import { formatWorkflowTriggerEventLabel } from '@/components/workflows/presentation/workflowValuePresentation';
 import { formatWorkflowRunStateLabel } from '@/components/workflows/run/workflowRunDetailPresentation';
 import {
   formatWorkflowRunDisplayName,
@@ -179,6 +180,16 @@ export function useWorkflowEventPresentation(
     if (fact === undefined) return null;
     const runsStarted = retainedRuns === undefined ? NO_RUNS : readWorkflowEventStartedRuns(fact, retainedRuns);
     switch (fact.kind) {
+      case 'pluginEvent':
+        return {
+          fact, runsStarted, glyph: 'lightning', agentId: null, rowTitle: null, needsYou: false,
+          title: formatWorkflowTriggerEventLabel(fact.cause.evidence.eventRef), subtitle: null,
+          lines: [{ key: 'source', label: t('automations.detail.runMeta.sourceTitle'), value: fact.cause.evidence.sourceSelectorId }],
+          open: {
+            label: t('workflows.events.openRun'),
+            href: createWorkflowRunRoute({ kind: 'occurrence', automationId: fact.automationId, runId: fact.runId }, serverId),
+          },
+        };
       case 'deployment': {
         const result = formatWorkflowRunStateLabel(fact.event);
         return {

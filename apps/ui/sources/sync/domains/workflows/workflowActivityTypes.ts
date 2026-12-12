@@ -1,3 +1,4 @@
+import type { AutomationRunCause } from '@happier-dev/protocol/automations/automationRunCause';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import type { WorkflowRunStateV1, WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowActivityListRequestV1, WorkflowRunListResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -48,7 +49,18 @@ export type WorkflowActivityRetainedCauseFact = Readonly<{
     coverage: 'retained_cause';
     evidence: AutomationRunLifecycleOccurrenceEvidenceV1;
 }>;
-export type WorkflowActivityFact = WorkflowActivityLiveFact | WorkflowActivityRetainedCauseFact;
+export type WorkflowActivityPluginEventFact = Readonly<{
+    key: string;
+    kind: 'pluginEvent';
+    runId: string;
+    automationId: string;
+    sourceRevision: number;
+    occurredAt: number;
+    coverage: 'retained';
+    cause: Extract<AutomationRunCause, { triggerKind: 'pluginEvent' }>;
+}>;
+
+export type WorkflowActivityFact = WorkflowActivityLiveFact | WorkflowActivityRetainedCauseFact | WorkflowActivityPluginEventFact;
 
 /** Presentation identity of a source Event; trigger ids namespace child admissions, not this row. */
 export function workflowActivityRunEventKey(

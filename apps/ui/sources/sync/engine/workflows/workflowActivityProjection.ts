@@ -108,8 +108,15 @@ export function createWorkflowActivityProjection(
                 // cannot identify when a retained Run first asked for attention.
                 const terminal = projectWorkflowActivityRunFact(run, 'terminal', 'retained');
                 if (terminal) facts.push(terminal);
-                const cause = run.origin.kind === 'automation' ? run.origin.cause : undefined;
-                if (cause?.kind !== 'trigger' || cause.triggerKind !== 'runLifecycle') continue;
+                if (run.origin.kind !== 'automation' || run.origin.cause?.kind !== 'trigger') continue;
+                const { automationId, cause } = run.origin;
+                if (cause.triggerKind === 'pluginEvent') {
+                    facts.push({ key: `pluginEvent:${cause.occurrenceKey}`, kind: 'pluginEvent',
+                        runId: run.id, automationId, sourceRevision: cause.triggerRevision,
+                        occurredAt: cause.occurredAt, coverage: 'retained', cause });
+                    continue;
+                }
+                if (cause.triggerKind !== 'runLifecycle') continue;
                 const evidence = { v: 1, kind: 'runLifecycle', ...cause.evidence, occurredAt: cause.occurredAt } as const;
                 facts.push({ key: workflowActivityRunEventKey(evidence.source, evidence.condition, evidence.sourceRevision),
                     kind: 'run', runId: evidence.source.runId, event: evidence.condition,
