@@ -33,6 +33,7 @@ export type TerminalSessionRecord = Readonly<{
     sessionId: string;
     pids: readonly number[];
     restartTerminalKey?: string;
+    foregroundPid?: number;
 }>;
 
 type StoredRecord = {
@@ -42,6 +43,7 @@ type StoredRecord = {
     sessionId?: string;
     pids: ReadonlySet<number>;
     restartTerminalKey?: string;
+    foregroundPid?: number;
 };
 
 export type RegisterTerminalProcessesInput = Readonly<{
@@ -51,6 +53,7 @@ export type RegisterTerminalProcessesInput = Readonly<{
     terminalId: string;
     sessionId?: string;
     restartTerminalKey?: string;
+    foregroundPid?: number;
 }>;
 
 export type UnregisterTerminalInput = Readonly<{
@@ -110,6 +113,7 @@ export function createTerminalProcessRegistry(): TerminalProcessRegistry {
                 ...(input.sessionId ? { sessionId: input.sessionId } : {}),
                 ...(input.restartTerminalKey ? { restartTerminalKey: input.restartTerminalKey } : {}),
                 pids,
+                ...(input.foregroundPid && !pids.has(input.foregroundPid) ? { foregroundPid: input.foregroundPid } : {}),
             };
             recordsByKey.set(input.terminalKey, record);
             for (const pid of pids) {
@@ -150,6 +154,7 @@ export function createTerminalProcessRegistry(): TerminalProcessRegistry {
                     sessionId: record.sessionId,
                     pids: [...record.pids],
                     ...(record.restartTerminalKey ? { restartTerminalKey: record.restartTerminalKey } : {}),
+                    ...(record.foregroundPid ? { foregroundPid: record.foregroundPid } : {}),
                 });
             }
             return out;

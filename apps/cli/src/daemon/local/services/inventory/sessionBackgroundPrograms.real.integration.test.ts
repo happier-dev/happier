@@ -60,16 +60,19 @@ it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('discov
         let terminalId: string | undefined;
         try {
             const terminal = await manager.ensure({ sessionId, terminalKey: 'FINAL-V4-MCP-BROWSER-PINE', cwd,
-                launchProcess: { file: process.execPath, args: ['-e', terminalScript], env: process.env },
+                launchProcess: { file: '/bin/bash', args: ['-c', 'read -r _; exec "$@"', '--', process.execPath, '-e', terminalScript], env: process.env },
             });
             if (!terminal.ok) throw new Error(terminal.errorCode);
             terminalId = terminal.terminalId;
-            const pids: { worker: number; listener: number; port: number } = await vi.waitFor(async () =>
-                JSON.parse(await readFile(join(cwd, 'ready.json'), 'utf8')));
             const refresh = async () => LocalServiceInventorySnapshotV1Schema.parse(await execute({
                 actionId: 'localServices.inventory.refresh', input: { machineId }, context,
             }));
+            expect((await refresh()).backgroundPrograms ?? []).toEqual([]);
+            await manager.input({ terminalId, data: 'start\n' });
+            const pids: { worker: number; listener: number; port: number } = await vi.waitFor(async () =>
+                JSON.parse(await readFile(join(cwd, 'ready.json'), 'utf8')));
             const { backgroundPrograms } = await refresh();
+            expect(backgroundPrograms).toHaveLength(2);
             expect(backgroundPrograms).toEqual(expect.arrayContaining([
                 expect.objectContaining({ pid: pids.worker, sessionId, terminalId, ports: [] }),
                 expect.objectContaining({ pid: pids.listener, sessionId, terminalId,

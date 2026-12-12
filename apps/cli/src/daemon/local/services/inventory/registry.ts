@@ -407,7 +407,7 @@ export function projectSessionBackgroundPrograms(
         const terminal = terminalId ? terminals.get(terminalId) : undefined;
         const listenerEntries = listenersByPid.get(proc.pid) ?? [];
         // The PTY root is the terminal itself unless it directly owns a listener.
-        if (terminal?.pids.includes(proc.pid) && listenerEntries.length === 0) {
+        if (terminal && (terminal.foregroundPid === proc.pid || terminal.pids.includes(proc.pid)) && listenerEntries.length === 0) {
             continue;
         }
         const ports: SessionBackgroundProgramPortV1[] = listenerEntries

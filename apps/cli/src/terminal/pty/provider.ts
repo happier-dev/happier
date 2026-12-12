@@ -46,6 +46,8 @@ export type PtyProcess = Readonly<{
   /** Positive POSIX group custody from forkpty/setsid, never a relay PID guess.
    * Null or missing evidence cannot prove finite tree settlement. */
   ownedProcessGroupId?: number | null;
+  /** Relay launch reports its group through a private pipe, or settles on exit. */
+  ownedProcessGroupReady?: Promise<number | null>;
   /** Private, exact native Job custody; establishment is never inferred from a carrier PID. */
   windowsJobCustody?: ProcessCustodySpawnSpec & Readonly<{ established: Promise<Readonly<{ pid: number }> | null> }>;
   write: (data: string) => void;

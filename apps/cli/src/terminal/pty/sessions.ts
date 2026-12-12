@@ -641,7 +641,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
         terminalIdByKey.set(storageKey, legacy.terminalId);
         if (terminalRegistry && legacy.pid && !legacy.ended) terminalRegistry.registerTerminalProcesses({
           terminalKey: storageKey, workspacePath: legacy.cwd, pids: [legacy.pid], terminalId: legacy.terminalId,
-          sessionId: legacy.sessionId,
+          sessionId: legacy.sessionId, foregroundPid: legacy.pty.ownedProcessGroupId ?? undefined,
           ...(legacy.recordedRestart ? { restartTerminalKey: legacy.terminalKey } : {}),
         });
         notifyLiveWorkChanged();
@@ -1002,12 +1002,17 @@ export function createTerminalPtySessionManager(params: Readonly<{
     // Register on spawn (replace-by-terminalKey). sessionId is attribution metadata,
     // passed through when present. Skip when the backend could not supply a pid
     // (pid 0) — never register a bogus pid.
-    if (terminalRegistry && pty.pid && !session.serviceOwned) {
+    const foregroundPid = terminalRegistry && input.sessionId && !session.serviceOwned && pty.ownedProcessGroupReady
+      ? await pty.ownedProcessGroupReady
+      : pty.ownedProcessGroupId;
+    if (terminalRegistry && pty.pid && !session.serviceOwned && !session.ended
+      && terminalIdByKey.get(storageKey) === terminalId) {
       terminalRegistry.registerTerminalProcesses({
         terminalKey: storageKey,
         workspacePath: input.cwd,
         pids: [pty.pid],
         terminalId,
+        foregroundPid: foregroundPid ?? undefined,
         ...(recordedRestart ? { restartTerminalKey: input.terminalKey } : {}),
         ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       });

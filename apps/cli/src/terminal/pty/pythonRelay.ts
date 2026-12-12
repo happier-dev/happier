@@ -216,6 +216,7 @@ function childToPtyProcess(child: ChildProcessWithoutNullStreams): PtyProcess {
   let relayInputClosed = false;
   let killFallbackTimer: ReturnType<typeof setTimeout> | null = null;
   let ownedProcessGroupId: number | null = null;
+  const ownedGroup = Promise.withResolvers<number | null>();
   let controlBytes = '';
   const control = child.stdio?.[3];
   const readOwnedGroup = (chunk: Buffer | string) => {
@@ -225,12 +226,14 @@ function childToPtyProcess(child: ChildProcessWithoutNullStreams): PtyProcess {
     const value = controlBytes.slice(0, newline);
     const parsed = /^\d+$/u.test(value) ? Number(value) : NaN;
     if (Number.isInteger(parsed) && parsed > 1 && parsed <= 2_147_483_647) ownedProcessGroupId = parsed;
+    ownedGroup.resolve(ownedProcessGroupId);
     control?.off('data', readOwnedGroup);
     controlBytes = '';
   };
   control?.on('data', readOwnedGroup);
 
   const emitExit = (event: PtyExitEvent) => {
+    ownedGroup.resolve(ownedProcessGroupId);
     if (completedExit) return;
     completedExit = event;
     if (killFallbackTimer) {
@@ -292,6 +295,7 @@ function childToPtyProcess(child: ChildProcessWithoutNullStreams): PtyProcess {
   return {
     pid: typeof child.pid === 'number' && Number.isInteger(child.pid) && child.pid > 0 ? child.pid : 0,
     get ownedProcessGroupId() { return ownedProcessGroupId; },
+    ownedProcessGroupReady: ownedGroup.promise,
     write: (data) => {
       assertRelayInputWritable(child, relayInputClosed);
       child.stdin.write(data);
