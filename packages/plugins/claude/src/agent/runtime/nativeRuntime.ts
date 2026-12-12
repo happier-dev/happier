@@ -1456,10 +1456,10 @@ async function openClaudeNativeAgentSdkSession(input: Readonly<{
       includeAdvancedOptions: true,
       providerBinding: input.request.providerBinding,
     }),
-    input.context.services.exec.agentCli.checkReadiness({
+    Promise.resolve().then(() => input.context.services.exec.agentCli.checkReadiness({
       candidates: [AGENT_DEFINITION.id], requirement: 'all', includeVersion: true,
       cwd: input.request.cwd, signal: input.context.signal,
-    }).catch(() => undefined),
+    })).catch(() => undefined),
   ]);
   const installedVersion = readiness?.launchable[0]?.version;
   // Claude 2.1.216 introduced defenses against rewinding through links and replaced parents.

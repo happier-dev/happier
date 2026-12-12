@@ -10399,6 +10399,7 @@ describe('native Agent session host adapter', () => {
             'services-ready',
             'open',
         ]);
+        expect(created.runtimeCapabilities?.rollbackModes).toEqual([]);
         await created.operations.resetOrDisposeRuntime();
 
         const blockedCreateRuntime = vi.fn(createRuntime);
