@@ -107,6 +107,31 @@ function createExecFixture(count = 1, gitOrigin?: string) {
 }
 
 describe('Codex Cloud Session Exec boundary', () => {
+  it('starts on the default checkout after the host reasserts the open Cloud policy', async () => {
+    const fixture = createExecFixture(1, 'https://github.com/happier-qa/cloud-fixture.git');
+    const configuration = {
+      mode: { value: null, updatedAtMs: 0 },
+      model: { value: null, updatedAtMs: 0 },
+      permissionIntent: { value: 'default' as const, updatedAtMs: 0 },
+      options: {},
+    };
+    const { session } = await fixture.open({
+      ...fixture.request, cwd: '/checkout', sessionDirectoryKind: 'path', kind: 'create', configuration,
+      runtimeDescriptorV1: fixture.runtime.sessions.resolveCloudSourceDescriptor({ kind: 'environment' })!,
+    });
+    const update = { ...configuration, workspaceWrites: 'allow' as const };
+    await expect(session.updateConfiguration?.(update)).resolves.toEqual({ status: 'applied', changed: [] });
+    await expect(session.updateConfiguration?.({ ...update, workspaceWrites: 'deny' })).resolves.toMatchObject({
+      status: 'unsupported', diagnostic: { code: 'codex_configuration_unsupported' },
+    });
+    const send = session.send(input);
+    await vi.waitFor(() => expect(fixture.spawn).toHaveBeenCalledOnce());
+    expect(fixture.spawn.mock.calls[0]?.[0].args).toEqual(['exec', '--cloud', '--json', '--skip-git-repo-check', '-']);
+    fixture.children[0]!.emit(threadStarted, turnStarted, turnCompleted);
+    fixture.children[0]!.exit();
+    await expect(send).resolves.toEqual({ status: 'admitted' });
+  });
+
   it.each([
     'https://github.com/hapier-qa/cloud-fixture.git',
     'git@github.com:hapier-qa/cloud-fixture.git',
