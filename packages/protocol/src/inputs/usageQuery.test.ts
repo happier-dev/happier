@@ -70,6 +70,20 @@ describe('shared UsageQuery', () => {
     ].sort());
   });
 
+  it('batches default and explicit price catalog demand while preserving opt-out', () => {
+    const defaultDemand = normalizeUsageQuery({});
+    const explicitDemand = normalizeUsageQuery({ includePriceCatalog: true });
+    const optOut = normalizeUsageQuery({ includePriceCatalog: false });
+    const request = usageQueryToAnalyticsRequest(defaultDemand, 1_000);
+
+    expect(request.includePriceCatalog).toBe(true);
+    expect(usageQueryToAnalyticsRequest(explicitDemand, 1_000)).toEqual(request);
+    expect(usageQueryToAnalyticsRequest(optOut, 1_000).includePriceCatalog).toBeUndefined();
+    expect(getUsageQueryKey(explicitDemand)).toBe(getUsageQueryKey(defaultDemand));
+    expect(normalizeUsageQueryBatchInput({ queries: [defaultDemand, explicitDemand, optOut] })
+      .queries.map(getUsageQueryKey)).toEqual([getUsageQueryKey(optOut), getUsageQueryKey(defaultDemand)].sort());
+  });
+
   it('serializes admitted query identities once and composes batch keys without reflective JSON walks', () => {
     const queries = [
       normalizeUsageQuery({ period: { endMs: 200, startMs: 0 }, session: Array.from({ length: 3800 }, (_, index) => `session-${index}`) }),

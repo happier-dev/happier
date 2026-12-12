@@ -100,6 +100,7 @@ export function normalizeUsageQuery(value: unknown): UsageQuery {
     includeLeaders: query.includeLeaders ?? false, includeModelTimeline: query.includeModelTimeline ?? false,
     includeEngineTimeline: canonicalUsageEngineTimelineDemand(query),
     includeMessageStats: query.includeMessageStats ?? false,
+    includePriceCatalog: query.includePriceCatalog === false ? false : undefined,
     includeQuota: query.includeQuota === false ? false : undefined,
     includeCoach: query.includeCoach === false ? false : undefined,
     ...(query.includeActivity ? { activityResolution: query.activityResolution ?? 'both' } : { activityResolution: undefined }),
