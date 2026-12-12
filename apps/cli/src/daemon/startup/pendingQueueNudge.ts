@@ -2,7 +2,7 @@ import type { StoredCredentials } from '@/persistence';
 import type { AdmittedRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
-import { resolveSessionEncryptionContextFromCredentials, resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
+import { openSessionEncryptionContextFromCredentials, resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { logger } from '@/ui/logger';
 import { SessionPendingQueueWakeCapabilityResponseV1Schema, SessionPendingQueueWakeResponseV1Schema } from '@happier-dev/protocol/sessions/pending/sessionPendingQueueWakeV1';
@@ -27,6 +27,10 @@ type CapabilityDiscovery =
   | Readonly<{ result: Extract<ExistingSessionServiceability, { state: 'servable' }>; transport: Parameters<typeof callSessionRpc>[0] }>
   | Readonly<{ result: Exclude<ExistingSessionServiceability, { state: 'servable' }>; error?: unknown }>;
 
+class PendingQueueTransportUnavailableError extends Error {
+  constructor(readonly reason: 'transport_unavailable' | 'encryption_material_unavailable' | 'shutdown') { super(reason); }
+}
+
 async function discoverPendingQueueCapability(params: ServiceabilityParams): Promise<CapabilityDiscovery> {
   const bootstrap = params.requesterSessionBootstrap;
   const current = async () => !cancelled(params) && (!bootstrap
@@ -37,39 +41,26 @@ async function discoverPendingQueueCapability(params: ServiceabilityParams): Pro
   if (!token) return { result: { state: 'unknown', reason: 'no_token' } };
   if (cancelled(params)) return { result: { state: 'unknown', reason: 'shutdown' } };
   try {
-    const rawSession = await fetchSessionByIdCompat({ reason: 'session-control', token, sessionId: params.sessionId });
-    if (!rawSession) return { result: { state: 'unknown', reason: 'transport_unavailable' } };
-    if (!await current()) return { result: { state: 'unknown', reason: cancelled(params) ? 'shutdown' : 'transport_unavailable' } };
-    const mode = resolveSessionStoredContentEncryptionMode(rawSession);
-    const transport = mode === 'plain'
-      ? {
-          token,
-          sessionId: params.sessionId,
-          mode,
-          ctx: null,
-          method: `${params.sessionId}:${SESSION_RPC_METHODS.SESSION_PENDING_QUEUE_WAKE_CAPABILITY_GET_V1}`,
-          request: {},
-        } satisfies Parameters<typeof callSessionRpc>[0]
-      : (() => {
-          const ctx = resolveSessionEncryptionContextFromCredentials(credentials, rawSession);
-          if (!ctx) return null;
-          return {
-            token,
-            sessionId: params.sessionId,
-            mode,
-            ctx,
-            method: `${params.sessionId}:${SESSION_RPC_METHODS.SESSION_PENDING_QUEUE_WAKE_CAPABILITY_GET_V1}`,
-            request: {},
-          } satisfies Parameters<typeof callSessionRpc>[0];
-        })();
-    if (!transport) {
-      return {
-        result: {
-          state: 'recoverable_unservable',
-          reason: 'encryption_material_unavailable',
-        },
-      };
-    }
+    // The Session record is read only if the call takes the server path; the same-machine local
+    // channel reaches the Session's own host without it.
+    let encryption: Promise<Readonly<{ mode: 'plain' } | { mode: 'e2ee'; ctx: NonNullable<Awaited<ReturnType<typeof openSessionEncryptionContextFromCredentials>>> }>> | null = null;
+    const transport = {
+      token,
+      sessionId: params.sessionId,
+      mode: 'deferred',
+      resolveEncryption: () => encryption ??= (async () => {
+        const rawSession = await fetchSessionByIdCompat({ reason: 'session-control', token, sessionId: params.sessionId });
+        if (!rawSession) throw new PendingQueueTransportUnavailableError('transport_unavailable');
+        if (!await current()) throw new PendingQueueTransportUnavailableError(cancelled(params) ? 'shutdown' : 'transport_unavailable');
+        if (resolveSessionStoredContentEncryptionMode(rawSession) === 'plain') return { mode: 'plain' as const };
+        const ctx = await openSessionEncryptionContextFromCredentials(credentials, rawSession);
+        if (!await current()) throw new PendingQueueTransportUnavailableError(cancelled(params) ? 'shutdown' : 'transport_unavailable');
+        if (!ctx) throw new PendingQueueTransportUnavailableError('encryption_material_unavailable');
+        return { mode: 'e2ee' as const, ctx };
+      })().catch((error: unknown) => { encryption = null; throw error; }),
+      method: `${params.sessionId}:${SESSION_RPC_METHODS.SESSION_PENDING_QUEUE_WAKE_CAPABILITY_GET_V1}`,
+      request: {},
+    } satisfies Parameters<typeof callSessionRpc>[0];
     if (!await current()) return { result: { state: 'unknown', reason: 'transport_unavailable' } };
     const capabilityRaw = await callSessionRpc(transport);
     if (!await current()) return { result: { state: 'unknown', reason: 'transport_unavailable' } };
@@ -80,6 +71,9 @@ async function discoverPendingQueueCapability(params: ServiceabilityParams): Pro
     if (!capability.data.ok) return { result: { state: 'recoverable_unservable', reason: 'runtime_upgrade_required' } };
     return { result: { state: 'servable' }, transport };
   } catch (error) {
+    if (error instanceof PendingQueueTransportUnavailableError) return error.reason === 'encryption_material_unavailable'
+      ? { result: { state: 'recoverable_unservable', reason: 'encryption_material_unavailable' } }
+      : { result: { state: 'unknown', reason: error.reason } };
     return isRpcMethodNotAvailableError(error)
       ? { result: { state: 'recoverable_unservable', reason: 'rpc_method_unavailable' }, error }
       : { result: { state: 'unknown', reason: 'rpc_failed' }, error };
@@ -114,6 +108,7 @@ async function nudgePendingQueueInAccountScope(params: ServiceabilityParams): Pr
     if (!wake.success) return { type: 'unavailable', reason: 'malformed_response' };
     return wake.data.ok ? { type: 'wake_published' } : { type: 'unavailable', reason: 'runtime_upgrade_required' };
   } catch (error) {
+    if (error instanceof PendingQueueTransportUnavailableError) return { type: 'unavailable', reason: error.reason };
     logger.debug('[DAEMON RUN] Failed to publish pending queue wake');
     return { type: 'unavailable', reason: isRpcMethodNotAvailableError(error) ? 'rpc_method_unavailable' : 'rpc_failed', error };
   }
