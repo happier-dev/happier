@@ -6,6 +6,7 @@ import { ATMOSPHERE_PICTURES } from '@happier-dev/brand/atmosphere';
 import { DEFAULT_HOME_ATMOSPHERE } from '@happier-dev/protocol/account/settings/accountSettings';
 import { flattenTestStyle, renderScreen } from '@/dev/testkit';
 import Color from 'color';
+import { SideChatLauncherReserveContext } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 import { GlassRuntimeEnvironmentProvider } from '@/components/ui/glass/glassRuntimeEnvironment';
 import { GlassMaterialSettingsProvider } from '@/components/ui/glass/useGlassMaterialSettings';
 import { glassPresetMaterials } from '@/components/ui/glass/glassMaterial';
@@ -98,6 +99,16 @@ describe('the release caption on Home', () => {
     storage.setState({ isDataReady: true });
   });
   afterEach(() => vi.unstubAllGlobals());
+
+  it('ends the floated chips before the Side Chat launcher in the same corner', async () => {
+    const trailing = async (reservePx: number) => {
+      const screen = await renderScreen(<SideChatLauncherReserveContext.Provider value={reservePx}>
+        <AtmosphereTopChips picture={null} lookTarget={{ surface: 'home' }} />
+      </SideChatLauncherReserveContext.Provider>);
+      return flattenTestStyle(screen.findHostByTestId('atmosphere-top-chips')!.props.style).right as number;
+    };
+    expect(await trailing(38)).toBe(await trailing(0) + 38);
+  });
 
   it('does no stable chip presentation work for 50 unrelated parent renders while caption and Look state stay live', async () => {
     const lookTarget = { surface: 'home' } as const;

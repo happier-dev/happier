@@ -22,6 +22,8 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { useAtmosphereMoment } from './atmosphereMoments';
+import { useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
+
 import { LookChip, type LookTarget } from './look/LookChip';
 import { lookCopy } from './look/LookControls';
 import { pictureCreditLine, pictureTitle } from './look/pictureCredit';
@@ -235,6 +237,9 @@ const PictureCaption = React.memo(function PictureCaption(
   );
 });
 
+/** Where the floated slot ends, from the page's trailing edge. */
+const SLOT_TRAILING_PX = 16;
+
 /** The installed app's version, as the runtime reports it; it does not change while the app runs. */
 const readAppVersion = () => readCurrentAppRuntimeInfo().appVersion;
 
@@ -256,8 +261,11 @@ export const AtmosphereTopChips = React.memo(function AtmosphereTopChips(
   const openLook = React.useCallback(() => setLookOpen(true), []);
   const caption = useAtmosphereMoment('releaseCaption').on;
   const version = React.useMemo(readAppVersion, []);
+  // Floated, the slot stands in the page's top corner, where a phone's Side Chat launcher floats too.
+  const launcherReservePx = useSideChatLauncherReservePx();
   return (
-    <View ref={slotRef} collapsable={false} style={props.inline ? styles.inlineSlot : styles.slot}>
+    <View ref={slotRef} collapsable={false} testID="atmosphere-top-chips"
+      style={props.inline ? styles.inlineSlot : [styles.slot, { right: SLOT_TRAILING_PX + launcherReservePx }]}>
       {picture === null ? null : (
         <PictureCaption picture={picture} version={caption && version ? version : null} anchorRef={slotRef} onBackdrop={openLook} />
       )}
@@ -270,7 +278,6 @@ const styles = StyleSheet.create((theme) => ({
   slot: {
     position: 'absolute',
     top: 14,
-    right: 16,
     zIndex: 2,
     flexDirection: 'row',
     alignItems: 'center',
