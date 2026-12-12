@@ -1,6 +1,6 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, expect, it, onTestFailed, vi } from 'vitest';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -50,6 +50,7 @@ const nativeHomes = vi.hoisted(() => new Map<string, Readonly<{
   backingDirectory: string; uid: number; gid: number;
 }>>());
 const nativeProcess = vi.hoisted(() => ({ uid: undefined as number | undefined,
+  memberHome: undefined as { path: string; uid: number } | undefined,
   observe: undefined as ((phase: string) => void) | undefined,
   spawn: undefined as ((command: string, args: readonly string[], options: SpawnOptions) => ChildProcess | undefined) | undefined }));
 vi.mock('node:child_process', async importOriginal => {
@@ -76,6 +77,20 @@ vi.mock('node:child_process', async importOriginal => {
       return undefined;
     },
   };
+});
+// The focused fixture has no privileged member user. Substitute the framed
+// native probe at the same OS transport boundary used by launch admission tests.
+vi.mock('@happier-dev/cli-common/process', async importOriginal => {
+  const actual = await importOriginal<typeof import('@happier-dev/cli-common/process')>();
+  const run: typeof actual.execFileWithDeadline = async (...request) => {
+    if (nativeProcess.memberHome && request[0] === 'sudo' && request[1].at(-1) === 'agent-launch' && request[2].inputBytes) {
+      const { runAgentIsolationMemberReadinessBoundary } = await import('@/daemon/agentIsolation/agentIsolationEffects.testkit');
+      const result = await runAgentIsolationMemberReadinessBoundary({ request, nativeHome: nativeProcess.memberHome });
+      if (result) return result;
+    }
+    return actual.execFileWithDeadline(...request);
+  };
+  return { ...actual, execFileWithDeadline: run };
 });
 // Only native filesystem observations are substituted. The member factory,
 // private bootstrap, Session birth and ordinary MCP preparation stay real.
@@ -160,6 +175,7 @@ process.stdin.on('data', receiveChunk);
 afterEach(() => {
   nativeHomes.clear();
   nativeProcess.uid = undefined;
+  nativeProcess.memberHome = undefined;
   nativeProcess.observe = undefined;
   nativeProcess.spawn = undefined;
   resetActiveAccountSettingsSnapshotForTests();
@@ -401,6 +417,7 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
     nativeHomes.set(prepared.agentLaunchMaterials.memberIdentity.workspaceRoot, {
       backingDirectory: workingDirectory, uid: member.filesystemHome.uid, gid: member.filesystemHome.gid,
     });
+    nativeProcess.memberHome = member.filesystemHome;
     nativeProcess.uid = prepared.agentLaunchMaterials.memberIdentity.agentUid;
     if (prepared.auth?.cleanupOnExit) nativeCleanups.push(prepared.auth.cleanupOnExit);
     const descriptor = await resolveRunnerAgentSessionDescriptorForLease({ target: { kind: 'backend', backendId: 'pi' }, lease: runtimeFixture.lease });
@@ -479,7 +496,7 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
         target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1,
       })) } },
   };
-  setActiveAccountSettingsSnapshot(snapshot);
+  if (!hostedNativeCase) setActiveAccountSettingsSnapshot(snapshot);
   ownerSnapshot = snapshot;
   const metadata = createTestMetadata({ path: workingDirectory, permissionMode: nativeCase ? 'yolo' : 'default',
     ...(kind === 'legacy-empty' ? {} : {
@@ -697,12 +714,8 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
       if (nativeCase) {
         expect(params.mcpServersStrictMode).toBe(true);
         expect(Object.keys(params.mcpServers)).toEqual(['selected']);
-        const selectedPath = params.mcpServers.selected?.env?.HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE;
-        expect(selectedPath?.startsWith(`${nativeRuntimeHome}/files/`)).toBe(true);
-        expect(JSON.stringify(params.mcpServers).includes('materialized-value')).toBe(false);
-        // The native frame publisher, not daemon-private temporary files,
-        // owns publication of selected bytes after this preparation boundary.
-        expect(existsSync(selectedPath!)).toBe(false);
+        expect(params.mcpServers.selected?.env).not.toHaveProperty('HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE');
+        expect(JSON.stringify(params.mcpServers).includes('synthetic-child-value')).toBe(false);
         if (!nativeMaterial?.memberIdentity || !nativeBirth || !params.sessionMcpContext || !params.bindMcpExecService)
           throw new Error('Actual native Session MCP preparation is unavailable');
         const { createAgentIsolationSessionContext } = await import('@/daemon/agentIsolation/agentIsolationSessionContext');
@@ -768,12 +781,15 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
             _meta: { environment: { path: sessionPath ?? null, home: member.home,
               privateAccountPresent: false } },
           } });
-          expect(frames).toHaveLength(2);
+          // Discovery and call share the selected server's live connection.
+          expect(frames).toHaveLength(1);
           for (const frame of frames) {
             expect(frame.uid).toBe(member.agentUid);
             expect(frame.runtimeHome).toBe(nativeRuntimeHome);
             expect(frame.hasSessionContext).toBe(false);
-            expect(frame.selectedPaths).not.toContain(selectedPath);
+            expect(frame.selectedPaths).toEqual([
+              expect.stringContaining(`${nativeRuntimeHome}/files/happier-mcp-stdio-launcher.`),
+            ]);
           }
           expect(materialReads).toBeGreaterThan(0);
         } finally {
@@ -885,7 +901,11 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
     PRIVATE_ACCOUNT_SECRET: 'must-not-reach-mcp', PATH: sessionPath };
   if (sessionPath === undefined) delete hostedEnvironment.PATH;
   const outcome = hostedNativeCase ? runAddedHostedSession({ environment: hostedEnvironment,
-    workingDirectory, end: () => undefined }, runSession) : runSession();
+    workingDirectory, end: () => undefined }, () => {
+    // A shared host admits the Account snapshot to the added Session's slot.
+    setActiveAccountSettingsSnapshot(snapshot);
+    return runSession();
+  }) : runSession();
   if (kind === 'no-mcp-plugin-exec-refusal') {
     // The existing host turns a typed preparation refusal into a published
     // dependency failure before construction cleanup; it does not open a runtime.
