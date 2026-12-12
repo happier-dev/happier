@@ -203,6 +203,7 @@ export async function resolveSessionRunnerRespawnAccountContent(
   } catch (error) {
     logger.warn('Account custody could not seal the Session respawn environment', { error: serializeAxiosErrorForLog(error) });
   }
+  return undefined;
 }
 
 function areBackendTargetRefV1Equal(left: BackendTargetRefV1, right: BackendTargetRefV1): boolean {

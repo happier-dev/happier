@@ -403,7 +403,6 @@ export function artifactsRoutes(app: Fastify) {
             if (result.error === 'artifact_access_forbidden') return reply.code(403).send({ error: result.error });
             if (result.error === 'not-found') return reply.code(404).send({ error: 'Artifact not found' });
             if (result.error === 'invalid-params') return reply.code(400).send({ error: 'Invalid parameters' });
-            if (result.error === 'artifact_access_forbidden') return reply.code(403).send({ error: result.error });
             if (result.error === 'version-mismatch' && result.current?.body !== undefined) return reply.send({ success: false as const,
                 error: 'version-mismatch' as const, currentHeaderVersion: result.current.headerVersion, currentBodyVersion: result.current.bodyVersion,
                 currentHeader: privacyKit.encodeBase64(new Uint8Array(result.current.header)), currentBody: privacyKit.encodeBase64(new Uint8Array(result.current.body)) });
