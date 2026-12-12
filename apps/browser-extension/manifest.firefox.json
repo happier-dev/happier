@@ -23,7 +23,7 @@
   },
   "commands": {
     "_execute_action": {
-      "suggested_key": { "default": "Ctrl+Shift+Y" }
+      "suggested_key": { "default": "Ctrl+Shift+Y", "linux": "Alt+Shift+Y" }
     }
   },
   "action": {
