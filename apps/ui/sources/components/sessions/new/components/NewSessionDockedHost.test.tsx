@@ -121,6 +121,23 @@ function Journey(props: Readonly<{ route?: React.ReactNode }> = {}) {
   );
 }
 
+it('focuses the presented Home composer for an ordinary entry but docks a seeded entry', async () => {
+  await account.restore({ settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' } });
+  boundary.pathname = '/';
+  const { registerHomeNewSessionComposerFocus } = await import('../navigation/newSessionComposerFocus');
+  const focus = vi.fn(); // The native input focus effect is the boundary.
+  const unregister = registerHomeNewSessionComposerFocus(focus);
+  const screen = await renderScreen(<Journey />);
+  try {
+    await screen.pressByTestIdAsync('open-dock');
+    expect(focus).toHaveBeenCalledOnce();
+    expect(screen.tree.root.findByType('DockState' as never).props.visible).toBe(false);
+    await act(async () => { interceptNewSessionEntry({ pathname: '/new', params: { prompt: 'Continue earlier work' } }); });
+    expect(screen.tree.root.findByType('DockState' as never).props.visible).toBe(true);
+    expect(focus).toHaveBeenCalledOnce();
+  } finally { unregister(); }
+});
+
 async function openDockedDraft(text: string, presentation: { newSessionPresentationModeV1?: 'docked' } = { newSessionPresentationModeV1: 'docked' }) {
   await account.restore({
     settings: { ...presentation, glassPreset: 'solid' },

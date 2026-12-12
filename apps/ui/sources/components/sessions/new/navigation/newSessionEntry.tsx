@@ -11,6 +11,7 @@ import { useResolveNewSessionOrdinaryEntryRoute } from './newSessionOrdinaryEntr
 import { newSessionBackgroundLaunches } from '@/components/sessions/new/modules/newSessionBackgroundLaunches';
 import { useNewSessionEmbeddedHostState } from './useNewSessionEmbeddedHostState';
 import { holdNewSessionPickerReturn } from './newSessionPickerReturns';
+import { requestHomeNewSessionComposerFocus } from './newSessionComposerFocus';
 import { useNewSessionEmbeddedHost, type NewSessionEmbeddedHost, type NewSessionHostParams } from './newSessionHost';
 import { omitNewSessionPromptLinkParams, readNewSessionPromptLinkOffer, readNewSessionRouteParams } from '@/components/appShell/workspace/promptLinkParams';
 
@@ -102,6 +103,8 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
     const open = React.useCallback((params?: Readonly<Record<string, unknown>>, forceFresh = false, opener?: unknown) => {
         const parsed = readNewSessionRouteParams(params ?? {});
         const seededParams = Object.keys(parsed).length > 0 ? parsed : undefined;
+        // Only the focused, presented Home registers its field. Seeded and explicit fresh entries own the dock.
+        if (enabled && !seededParams && !forceFresh && requestHomeNewSessionComposerFocus()) return;
         if (enabled) {
             // New again focuses the current document; seeded entries and Start another
             // explicitly select a document. Page navigation never reaches this branch.

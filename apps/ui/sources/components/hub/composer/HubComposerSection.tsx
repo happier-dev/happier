@@ -8,7 +8,7 @@ import { AgentInputNewSessionRestingBox } from '@/components/sessions/agentInput
 import { ComposerBannerCollapseProvider } from '@/components/sessions/composerBanners/ComposerBannerCollapseProvider';
 import { NewSessionScreenEntry } from '@/components/sessions/new/NewSessionScreenEntry';
 import { useNewSessionDraftDockPresentation } from '@/components/sessions/new/hooks/useNewSessionDraftPresentation';
-import { focusNewSessionComposerWhenPresented } from '@/components/sessions/new/navigation/newSessionComposerFocus';
+import { focusNewSessionComposerWhenPresented, registerHomeNewSessionComposerFocus } from '@/components/sessions/new/navigation/newSessionComposerFocus';
 import { NewSessionEmbeddedHostProvider } from '@/components/sessions/new/navigation/newSessionHost';
 import { useNewSessionEmbeddedHostState } from '@/components/sessions/new/navigation/useNewSessionEmbeddedHostState';
 import { useNewSessionShellHost } from '@/components/sessions/new/navigation/newSessionEntry';
@@ -154,6 +154,8 @@ function HubComposerClosed(props: Readonly<{ draftId: string | null; onOpen: () 
     const draftBadge = hasText ? t('sessionDrafts.badge') : null;
     const input = React.useRef<NativeTextInput>(null);
     const focus = React.useCallback(() => input.current?.focus(), []);
+    const focused = useOptionalScreenIsFocused();
+    React.useLayoutEffect(() => focused ? registerHomeNewSessionComposerFocus(focus) : undefined, [focus, focused]);
     // The composer field's own size (the transcript's for this pointer), so the live field takes over without a jump.
     const fieldTextStyle = useComposerFieldTextStyle();
     const touch = useHappierTouchPrimaryPointer(Platform.OS);
@@ -200,6 +202,12 @@ function HubComposerSectionContent(props: HubComposerSectionProps & Readonly<{ c
         setPresented(current => current?.draftId === id ? current : { draftId: id, focus });
     }, []);
     const editorPresented = host.demanded && presented?.draftId === draftId;
+    const focused = useOptionalScreenIsFocused();
+    const focusEditor = React.useCallback(() => {
+        if (draftId) focusNewSessionComposerWhenPresented(draftId);
+    }, [draftId]);
+    React.useLayoutEffect(() => focused && editorPresented
+        ? registerHomeNewSessionComposerFocus(focusEditor) : undefined, [editorPresented, focusEditor, focused]);
     // The original field owns focus until the real input can be seen and focused.
     React.useLayoutEffect(() => {
         if (editorPresented && draftId && presented?.focus) return focusNewSessionComposerWhenPresented(draftId);
