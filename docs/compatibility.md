@@ -1,5 +1,15 @@
 # Compatibility and version skew
 
+## In-Session MCP tool discovery (unreleased 0.3)
+
+When a client selects MCP `2026-07-28`, the daemon's MCP bridge includes
+`ttlMs: 0` and `cacheScope: "private"` in discovery, tool, prompt, and resource
+list responses and in resource reads. Those responses can depend on the caller's
+Session and are immediately stale. The hosted MCP server supplies the same
+defaults through its SDK. Clients using `2025-11-25` continue to receive their
+existing response shape. OpenCode 2.5.1 needs the current daemon to load the
+built-in Happier tools when it negotiates `2026-07-28`.
+
 ## Cloud-hosted frozen Design previews (unreleased 0.3)
 
 The Design plugin's `preview-sources` collection advances from schema version 2

@@ -52,6 +52,14 @@ export function isStatelessMcpDiscoveryRequest(body: unknown): boolean {
 }
 
 const attachedServers = new WeakMap<object, { protocolVersion?: McpProtocolVersion; sessionProtocolVersion?: McpProtocolVersion }>();
+const UNCACHED_MCP_2026_RESULT = { ttlMs: 0, cacheScope: 'private' } as const;
+const MCP_2026_CACHEABLE_METHODS = new Set([
+  'tools/list',
+  'prompts/list',
+  'resources/list',
+  'resources/templates/list',
+  'resources/read',
+]);
 
 export function getAttachedMcpProtocolVersion(server: McpServer): McpProtocolVersion | undefined {
   const state = server.server ? attachedServers.get(server.server) : undefined;
@@ -93,18 +101,21 @@ export function attachDualMcpProtocolBoundary(
   };
   attachedServers.set(lowLevel, boundaryState);
 
-  lowLevel.setRequestHandler(McpServerDiscoverRequestSchema, async (): Promise<McpServerDiscoverResult> => {
+  lowLevel.setRequestHandler(McpServerDiscoverRequestSchema, async (): Promise<McpServerDiscoverResult & typeof UNCACHED_MCP_2026_RESULT> => {
     const internal = lowLevel as unknown as InternalSdkServerShape;
     const rawCapabilities = typeof internal.getCapabilities === 'function'
       ? internal.getCapabilities()
       : (internal._capabilities ?? {});
     const info = options?.serverInfo ?? internal._serverInfo;
     const instructions = options?.instructions ?? internal._instructions;
-    return buildMcpServerDiscoverResultV1({
-      capabilities: rawCapabilities,
-      serverInfo: info,
-      ...(typeof instructions === 'string' ? { instructions } : {}),
-    });
+    return {
+      ...buildMcpServerDiscoverResultV1({
+        capabilities: rawCapabilities,
+        serverInfo: info,
+        ...(typeof instructions === 'string' ? { instructions } : {}),
+      }),
+      ...UNCACHED_MCP_2026_RESULT,
+    };
   });
 
   if (typeof lowLevel.connect === 'function') {
@@ -136,11 +147,12 @@ export function attachDualMcpProtocolBoundary(
             && typeof message.result === 'object'
             && !Array.isArray(message.result)
           ) {
+            const result = wrapMcp2026ResultV1(effectiveVersion, message.result as Readonly<Record<string, unknown>>);
+            if (pending && MCP_2026_CACHEABLE_METHODS.has(pending.method)) {
+              Object.assign(result, UNCACHED_MCP_2026_RESULT);
+            }
             return origSend(
-              {
-                ...message,
-                result: wrapMcp2026ResultV1(effectiveVersion, message.result as Readonly<Record<string, unknown>>),
-              } as typeof message,
+              { ...message, result } as typeof message,
               sendOptions,
             );
           }

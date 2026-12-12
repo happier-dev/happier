@@ -3,7 +3,7 @@ import { createServer, type Server as HttpServer } from 'node:http';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import {
   CallToolResultSchema,
   ResourceUpdatedNotificationSchema,
@@ -389,6 +389,7 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
     await expect.poll(() => received.includes('\n')).toBe(true);
     const parsed = JSON.parse(received.trim()) as { id: string; result: Record<string, unknown> };
     expect(parsed.id).toBe('stdio-discover-1');
+    expect(parsed.result).toMatchObject({ ttlMs: 0, cacheScope: 'private' });
     const discovered = McpServerDiscoverResultSchema.parse(parsed.result);
     expect(discovered.resultType).toBe(MCP_RESULT_TYPE_COMPLETE);
     expect(discovered._meta?.[MCP_SERVER_INFO_META_KEY]).toMatchObject({
@@ -396,6 +397,63 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
       version: '1.2.3',
     });
     await server.close();
+  });
+
+  it('serves cache metadata for 2026 MCP inventory and reads over the agent stdio transport', async () => {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const server = new McpServer({ name: 'happier-stdio-2026', version: '1' });
+    server.registerTool('echo', {}, async () => ({ content: [{ type: 'text', text: 'ready' }] }));
+    server.registerPrompt('review', {}, () => ({ messages: [{ role: 'user', content: { type: 'text', text: 'Review' } }] }));
+    const uri = 'test://session/greeting';
+    const read = () => ({ contents: [{ uri, text: 'hello' }] });
+    server.registerResource('greeting', uri, {}, read);
+    server.registerResource('entry', new ResourceTemplate('test://entry/{id}', { list: undefined }), {}, read);
+    await connectMcpStdioTransport(server, new StdioServerTransport(stdin, stdout));
+
+    let received = '';
+    stdout.on('data', (chunk: Buffer) => { received += chunk.toString('utf8'); });
+    let nextId = 0;
+    const request = async (version: string, method: string, params: Record<string, unknown> = {}) => {
+      const id = ++nextId;
+      stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method,
+        params: { ...params, _meta: { [MCP_PROTOCOL_VERSION_META_KEY]: version } },
+      })}\n`);
+      const responseForId = () => received.trim().split('\n').filter(Boolean)
+        .map(line => JSON.parse(line) as { id: number; result?: Record<string, unknown>; error?: unknown })
+        .find(message => message.id === id);
+      await expect.poll(responseForId).toBeDefined();
+      const response = responseForId()!;
+      expect(response.error).toBeUndefined();
+      return response.result;
+    };
+
+    try {
+      const metadata = { resultType: MCP_RESULT_TYPE_COMPLETE, ttlMs: 0, cacheScope: 'private' };
+      expect(await request(MCP_PROTOCOL_VERSION_2026_07_28, 'tools/list')).toMatchObject({
+        ...metadata, tools: [{ name: 'echo' }],
+      });
+      expect(await request(MCP_PROTOCOL_VERSION_2026_07_28, 'prompts/list')).toMatchObject({
+        ...metadata, prompts: [{ name: 'review' }],
+      });
+      expect(await request(MCP_PROTOCOL_VERSION_2026_07_28, 'resources/list')).toMatchObject({
+        ...metadata, resources: [{ uri }],
+      });
+      expect(await request(MCP_PROTOCOL_VERSION_2026_07_28, 'resources/templates/list')).toMatchObject({
+        ...metadata, resourceTemplates: [{ uriTemplate: 'test://entry/{id}' }],
+      });
+      expect(await request(MCP_PROTOCOL_VERSION_2026_07_28, 'resources/read', { uri })).toMatchObject({
+        ...metadata, contents: [{ uri, text: 'hello' }],
+      });
+      expect(await request(MCP_PROTOCOL_VERSION_2026_07_28, 'tools/call', { name: 'echo' })).toEqual({
+        resultType: MCP_RESULT_TYPE_COMPLETE, content: [{ type: 'text', text: 'ready' }],
+      });
+      const legacy = await request(MCP_PROTOCOL_VERSION_2025_11_25, 'tools/list');
+      expect(legacy?.tools).toMatchObject([{ name: 'echo' }]);
+      expect(Object.keys(legacy ?? {})).toEqual(['tools']);
+    } finally {
+      await server.close();
+    }
   });
 
   it('MCP-W6B: supports list-change-only subscriptions/listen and retains list-change flags alongside resource URIs', async () => {
