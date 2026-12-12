@@ -24,6 +24,7 @@ import { AutomationHistoryGapRecoveryAction } from '@/components/automations/scr
 import { useAutomation } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { formatMoment } from '@/utils/datetime/formatMoment';
 import { formatAutomationTriggerObservationWarning } from '@/components/automations/list/automationListFormatting';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { createWorkflowDefinitionRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -161,7 +162,7 @@ function splitDispositionExcerpt(entry: AutomationTriggerDispositionEntryV1): Re
     }
     const raw = entry.payloadExcerpt?.trim();
     if (!raw) {
-        return { subject: null, detail: entry.reasonCode ?? null };
+        return { subject: null, detail: null };
     }
     const sep = raw.indexOf(' · ');
     if (sep > 0) {
@@ -171,14 +172,6 @@ function splitDispositionExcerpt(entry: AutomationTriggerDispositionEntryV1): Re
         };
     }
     return { subject: raw, detail: null };
-}
-
-function formatObservedTime(observedAt: number): string | null {
-    if (!Number.isFinite(observedAt) || observedAt <= 0) return null;
-    const date = new Date(observedAt);
-    const hours = String(date.getHours()).padStart(2, '0');
-    const minutes = String(date.getMinutes()).padStart(2, '0');
-    return `${hours}:${minutes}`;
 }
 
 const DISPOSITION_FILTERS = [
@@ -606,7 +599,7 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
                         const quietOutcome = formatQuietDisposition(entry);
                         const outcomeTitle = quietOutcome ?? formatTriggerDispositionTitle(entry);
                         const excerpt = splitDispositionExcerpt(entry);
-                        const timeLabel = formatObservedTime(entry.observedAt);
+                        const timeLabel = entry.observedAt > 0 ? formatMoment(entry.observedAt, nowMs) : null;
                         const iconColor = entry.disposition === 'failed'
                             ? theme.colors.state.danger.textForeground
                             : entry.disposition === 'source_unavailable'

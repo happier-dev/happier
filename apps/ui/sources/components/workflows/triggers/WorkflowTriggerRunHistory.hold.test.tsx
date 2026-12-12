@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { t } from '@/text';
+import { formatMoment } from '@/utils/datetime/formatMoment';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { act, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { buildAutomationTriggerDispositionChangeEntityIdV1 } from '@happier-dev/protocol/changes';
@@ -442,6 +443,19 @@ it('shows a quiet check from its summary without opening the Run body', async ()
   expect(screen.getTextContent()).toContain('Nothing to do');
   await screen.pressByTestIdAsync('workflow-run-row:run-quiet');
   expect(routerPush).toHaveBeenCalledWith(createWorkflowRunRoute({ kind: 'occurrence', automationId: 'hourly', runId: 'run-quiet' }, serverId));
+});
+
+it('dates an older arrival and never shows its machine reason code', async () => {
+  const observedAt = Date.now() - 2 * 24 * 60 * 60 * 1000;
+  answerDispositions([{
+    v: 1, id: 'older', triggerId, automationId: 'hourly', disposition: 'filter_rejected',
+    observedAt, reasonCode: 'overlap_coalesced', contentLocked: false,
+  }]);
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+  await waitForHomeGovernance(() =>
+    expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:older')).not.toBeNull());
+  expect(screen.getTextContent()).toContain(formatMoment(observedAt, Date.now()));
+  expect(screen.getTextContent()).not.toContain('overlap_coalesced');
 });
 
 it('presents quiet Run dispositions even when private event content is locked', async () => {
