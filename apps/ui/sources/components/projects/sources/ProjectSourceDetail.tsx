@@ -329,6 +329,8 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
   const appSubject = React.useMemo(() => current
     ? { kind: 'app' as const, serverId: controller.scope.serverId, projectSourceId: current.id } : null,
   [current?.id, controller.scope.serverId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const sourceAudience = React.useMemo(() => getProjectSourceSharingAudience(state),
+    [state.current, state.canManage, state.detailStatus]); // eslint-disable-line react-hooks/exhaustive-deps
   const machines = useActiveMachineFacts();
   // A phone reads the page as summaries that push their editor (lab `SOURCESp`), with Open pinned below.
   const compact = useViewportClass() === 'compact';
@@ -854,7 +856,7 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
         />
       ) : null}
       {current && appSubject ? (
-        <SubjectTriggersSection subject={appSubject} subjectName={current.name} />
+        <SubjectTriggersSection subject={appSubject} subjectName={current.name} sourceAudience={sourceAudience} />
       ) : null}
       {current && canEdit ? (
         // Delete closes the page as the shared quiet button row, its consequence the one footnote beneath.
