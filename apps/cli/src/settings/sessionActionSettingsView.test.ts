@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { accountSettingsParse } from '@happier-dev/protocol';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 
 import { resolveCodingPromptBehaviorV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
@@ -73,4 +74,18 @@ describe('Session advertisement under an approval profile', () => {
     expect(toolNames()).toContain('change_title');
   });
 
+  it('waits for the Session prompt plan before advertising the direct title tool', () => {
+    const settings = accountSettingsParse({ codingPromptBehaviorV1: { sessionTitleUpdates: 'ongoing' } });
+    let behavior: ReturnType<typeof resolveCodingPromptBehaviorV1> | null = null;
+    const view = createSessionActionSettingsView({ ...provider, getAccountSettings: () => settings },
+      () => ({ createdAsBot: false, profileId: 'published-profile' }), 'agent', () => behavior);
+    const toolNames = () => listBuiltInHappierTools({ surface: 'agent', actionsSettings: view.getActionsSettings() })
+      .map(tool => tool.name);
+
+    expect(toolNames()).not.toContain('change_title');
+    behavior = resolveCodingPromptBehaviorV1(settings);
+    expect(toolNames()).toContain('change_title');
+    behavior = null;
+    expect(toolNames()).not.toContain('change_title');
+  });
 });

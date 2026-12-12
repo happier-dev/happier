@@ -1,4 +1,3 @@
-import { resolveEffectiveCodingPromptBehaviorV1 } from '@happier-dev/protocol/prompts/effectiveCodingPromptBehaviorV1';
 import { usesBackgroundSessionTitleV1, type CodingPromptBehaviorV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveProfiledActionsSettingsV1, resolveSessionApprovalProfileReferenceV1, type BoundApprovalProfileV1, type ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
@@ -174,39 +173,32 @@ export function createActionSettingsProvider(params: Readonly<{
 const VOICE_HANDOFF_ACTION_SETTINGS = normalizeActionsSettingsV1(undefined);
 
 export function createSessionActionSettingsView(provider: RuntimeActionSettingsProvider,
-  readSessionMetadata: () => Readonly<{ approvalProfileId?: unknown; approvalProfileTeamOrGroupDerived?: unknown; createdAsBot?: unknown; profileId?: unknown }> | null | undefined,
+  readSessionMetadata: () => Readonly<{ approvalProfileId?: unknown; approvalProfileTeamOrGroupDerived?: unknown; createdAsBot?: unknown }> | null | undefined,
   surface?: 'agent' | 'voice',
   readCodingPromptBehavior?: () => CodingPromptBehaviorV1 | null | undefined,
 ): RuntimeActionSettingsProvider {
   // A Voice Run Session is the carrier. The App default executor reads the bound Session's profile at admission.
   if (surface === 'voice') return { ...provider, getActionsSettings: () => VOICE_HANDOFF_ACTION_SETTINGS };
-  let lastTitleSettings: Readonly<{ settings: AccountSettings | null | undefined; profileId: string | null; behavior: CodingPromptBehaviorV1 }> | undefined;
   let last: Readonly<{ settings: ActionsSettingsV1; profileId: unknown; derived: boolean;
-    catalog: readonly ReadableApprovalProfileV1[] | undefined; backgroundTitle: boolean; effective: ActionsSettingsV1 }> | undefined;
+    catalog: readonly ReadableApprovalProfileV1[] | undefined; hideDirectTitle: boolean; effective: ActionsSettingsV1 }> | undefined;
   return { ...provider, getActionsSettings: () => {
     const settings = provider.getActionsSettings();
     const metadata = readSessionMetadata();
     const catalog = provider.getApprovalProfiles?.();
-    let behavior = readCodingPromptBehavior?.();
-    if (readCodingPromptBehavior && !behavior) {
-      const accountSettings = provider.getAccountSettings?.();
-      const profileId = typeof metadata?.profileId === 'string' ? metadata.profileId : null;
-      if (!lastTitleSettings || lastTitleSettings.settings !== accountSettings || lastTitleSettings.profileId !== profileId) {
-        lastTitleSettings = { settings: accountSettings, profileId,
-          behavior: resolveEffectiveCodingPromptBehaviorV1({ settings: accountSettings, profileId }) };
-      }
-      behavior = lastTitleSettings.behavior;
-    }
-    const backgroundTitle = behavior != null && usesBackgroundSessionTitleV1(behavior, metadata?.createdAsBot === true);
+    const behavior = readCodingPromptBehavior?.();
+    // A Session reader can withdraw a stale plan. Wait for its current decision
+    // before advertising a direct title tool.
+    const hideDirectTitle = readCodingPromptBehavior !== undefined
+      && (behavior == null || usesBackgroundSessionTitleV1(behavior, metadata?.createdAsBot === true));
     // Enablement runs once per tool per listing; rebuild only when a fact changed.
     if (last?.settings === settings && last.profileId === metadata?.approvalProfileId
-      && last.catalog === catalog && last.backgroundTitle === backgroundTitle && last.derived === (metadata?.approvalProfileTeamOrGroupDerived === true)) return last.effective;
+      && last.catalog === catalog && last.hideDirectTitle === hideDirectTitle && last.derived === (metadata?.approvalProfileTeamOrGroupDerived === true)) return last.effective;
     const approvalProfileId = metadata ? resolveSessionApprovalProfileReferenceV1(metadata) : null;
     const profiled = resolveProfiledActionsSettingsV1(settings, approvalProfileId,
       { boundProfile: approvalProfileId ? bindApprovalProfileV1(catalog ?? [], approvalProfileId) : null,
         approvalProfileTeamOrGroupDerived: metadata?.approvalProfileTeamOrGroupDerived === true }).settings;
     const title = profiled.actions?.['session.title.set'];
-    const effective: ActionsSettingsV1 = backgroundTitle ? {
+    const effective: ActionsSettingsV1 = hideDirectTitle ? {
       ...profiled,
       actions: {
         ...profiled.actions,
@@ -217,7 +209,7 @@ export function createSessionActionSettingsView(provider: RuntimeActionSettingsP
       },
     } : profiled;
     last = { settings, profileId: metadata?.approvalProfileId, derived: metadata?.approvalProfileTeamOrGroupDerived === true,
-      catalog, backgroundTitle, effective };
+      catalog, hideDirectTitle, effective };
     return last.effective;
   } };
 }
