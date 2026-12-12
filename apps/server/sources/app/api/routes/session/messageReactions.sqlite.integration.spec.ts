@@ -2,18 +2,20 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1 } from '@happier-dev/protocol/discussions/api';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
-import type { MessageReactionV1, ReactionTargetKindV1 } from '@happier-dev/protocol/expressions/reactionsV1';
+import { MessageReactionMutationResponseV1Schema, type MessageReactionV1, type ReactionTargetKindV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { buildSessionReactionWakeMessageV1, readSessionReactionWakeTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
 import { createDiscussion } from '@/app/discussions/mutations';
+import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
+import { materializeNextPendingMessage, resolveAcceptedPendingDelivery } from '@/app/session/pending/pendingMessageService';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
-import { encodeBase64, encrypt } from '../../../../../../cli/src/api/encryption';
+import { decodeBase64, decrypt, encodeBase64, encrypt } from '../../../../../../cli/src/api/encryption';
 import { registerSessionMessageRoutes } from './registerSessionMessageRoutes';
 import { readSessionMessagePages } from './readSessionMessagePages';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
@@ -44,6 +46,7 @@ describe('Message reactions through Discussion and Session HTTP owners', () => {
                 HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED: '1',
                 HAPPIER_FEATURE_SESSIONS_REACTIONS__ENABLED: '1',
                 HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+                HAPPIER_SERVER_IDENTITY_ID: 'srv_01234567890123456789012345678901',
             },
         });
     }, 120_000);
@@ -178,7 +181,7 @@ describe('Message reactions through Discussion and Session HTTP owners', () => {
         });
     });
 
-    it('keeps keyed encrypted facts target-local and joins each submit-authorized occurrence to an opaque wake', async () => {
+    it('claims a sealed reaction on an old message, re-adds it after claim, and removes it after provider acceptance', async () => {
         const owner = await db.account.create({ data: createSignedAccountContentBinding(), select: { id: true } });
         const setup = async () => {
             const key = new Uint8Array(randomBytes(32));
@@ -241,6 +244,48 @@ describe('Message reactions through Discussion and Session HTTP owners', () => {
                 .toStrictEqual([{ equalityToken: nextAdd.equalityToken, encryptedPayload: nextAdd.encryptedPayload }]);
             expect((await react(first, { operation: 'remove', equalityToken: replacement.equalityToken })).json().wakeStatus).toBe('removed');
             expect(await stored()).toHaveLength(1);
+
+            const sessionId = next.session.id;
+            const { id: machineId } = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, metadata: '{}' } });
+            await db.accessKey.create({ data: { accountId: owner.id, machineId, sessionId, data: 'session-machine-binding' } });
+            const presence = createSessionPublisherPresence();
+            const socket = {};
+            const registered = await presence.registerPublisher({ socket, binding: { accountId: owner.id, machineId, sessionId },
+                completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+            if (registered.status !== 'registered') throw new Error(`Publisher registration failed: ${registered.status}`);
+            const claim = () => presence.runAsCurrentPublisher({ socket, operation: publisherAuthority => materializeNextPendingMessage({
+                actorUserId: owner.id, sessionId, publisherAuthority, deliveryState: 'provider',
+                foregroundState: 'ready', deliveryTiming: 'after_foreground_ready',
+            }) });
+            const thumbRequest = { ...nextAdd, wake: enqueue(next, thumbsUp) };
+            const remove = async () => {
+                const response = await react(next, { operation: 'remove', equalityToken: nextAdd.equalityToken });
+                expect(response.statusCode, response.body).toBe(200);
+                return MessageReactionMutationResponseV1Schema.parse(response.json());
+            };
+            const accept = (localId: string) => presence.runAsCurrentPublisher({ socket, operation: publisherAuthority =>
+                resolveAcceptedPendingDelivery({ actorUserId: owner.id, sessionId, localId, publisherAuthority }),
+            });
+            const original = await claim();
+            if (!original?.ok || !original.didMaterialize) throw new Error(`Expected the first reaction claim: ${JSON.stringify(original)}`);
+            expect(original.message).toMatchObject({ providerAction: 'send', inputAdmissionReceipt: { actorAccountId: owner.id, eventKind: 'reaction' } });
+            const claimedContent = original.message.content;
+            if (claimedContent.t !== 'encrypted') throw new Error('Expected the Session wake to remain encrypted');
+            expect(decrypt(next.key, 'dataKey', decodeBase64(claimedContent.c))).toMatchObject({
+                content: { type: 'text', text: expect.stringContaining('<happier_reaction emoji="👍">\n> Continue?') },
+            });
+            expect(await remove()).toEqual({ facts: [], wakeStatus: 'delivery_unknown' });
+            const readded = await react(next, thumbRequest);
+            expect(readded.statusCode, readded.body).toBe(200);
+            expect(MessageReactionMutationResponseV1Schema.parse(readded.json())).toMatchObject({ wakeStatus: 'queued' });
+            // Finish the in-flight provider delivery. The same reaction fact can now have a new input occurrence.
+            expect(await accept(original.message.localId)).toMatchObject({ ok: true, didResolve: true });
+            const rejoined = await claim();
+            if (!rejoined?.ok || !rejoined.didMaterialize) throw new Error(`Expected the re-added reaction claim: ${JSON.stringify(rejoined)}`);
+            expect(rejoined.message.localId).not.toBe(original.message.localId);
+            expect(await accept(rejoined.message.localId)).toMatchObject({ ok: true, didResolve: true });
+            expect(await remove()).toEqual({ facts: [], wakeStatus: 'already_delivered' });
+            expect(await claim()).toMatchObject({ ok: true, didMaterialize: false });
         });
     });
 });
