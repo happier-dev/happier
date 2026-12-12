@@ -86,14 +86,31 @@ test('inlined publication decisions preserve fresh and resumed UI, stack and run
     steps.resolve_resume.outputs.stack_requested = resumed ? 'true' : 'false';
     steps.bump_plan.outputs.publish_stack = resumed ? 'false' : 'true';
     if (steps.resolve_resume.outputs.runner_requested !== undefined) steps.resolve_resume.outputs.runner_requested = resumed ? 'true' : 'false';
-    if (steps.plan.outputs.changed_runner !== undefined) steps.plan.outputs.changed_runner = resumed ? 'false' : 'true';
+    steps.bump_plan.outputs.publish_runner_binaries = resumed ? 'false' : 'true';
     const run = expression => evaluate(expression, inputs, {}, {}, steps, {});
     assert.equal(run(plan.outputs.deploy_ui_web), true, `UI web intent survives ${resumed ? 'resume' : 'fresh release'}`);
     const admission = workflow('release-channel.yml').jobs.trusted_decisions.steps.find(step => step.run?.includes('admit-release.mjs'));
     const needs = { plan: { outputs: Object.fromEntries(Object.entries(plan.outputs).map(([key, value]) => [key, key === 'plan_json' ? '{}' : String(run(value))])) } };
     const admitted = expression => evaluate(expression, inputs, needs);
     assert.equal(String(admitted(admission.env.PUBLISH_STACK)), 'true');
-    if (admission.env.PUBLISH_RUNNER_BINARIES_NEEDED) assert.equal(admitted(admission.env.PUBLISH_RUNNER_BINARIES_NEEDED), true);
+    assert.equal(String(admitted(admission.env.PUBLISH_RUNNER_BINARIES_NEEDED)), 'true');
+  }
+});
+
+test('publication admission checks exactly the products the plan will publish', () => {
+  const admission = workflow('release-channel.yml').jobs.trusted_decisions.steps.find(step => step.run?.includes('admit-release.mjs'));
+  const flags = {
+    PUBLISH_SERVER_RUNTIME_NEEDED: 'publish_server_runtime_needed', PUBLISH_CLI_BINARIES_NEEDED: 'publish_cli_binaries_needed',
+    PUBLISH_STACK: 'publish_stack', PUBLISH_RUNNER_BINARIES_NEEDED: 'publish_runner_binaries_needed',
+  };
+  // A docs-only hotfix and a server-only release both see unrelated changes and a forced deploy.
+  for (const validation_profile of ['hotfix', 'standard']) for (const planned of ['true', 'false']) {
+    const inputs = { environment: 'production', validation_profile, deploy_targets: 'docs', force_deploy: true, candidate_run_id: '' };
+    const changed = Object.fromEntries(['ui', 'server', 'cli', 'shared', 'runner', 'cli_stack_shared'].map(key => [`changed_${key}`, 'true']));
+    const outputs = { ...changed, ...Object.fromEntries(Object.values(flags).map(key => [key, planned])) };
+    for (const [name, flag] of Object.entries(flags)) {
+      assert.equal(String(evaluate(admission.env[name], inputs, { plan: { outputs } })), planned, `${name} follows ${flag} (${validation_profile})`);
+    }
   }
 });
 

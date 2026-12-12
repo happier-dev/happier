@@ -348,7 +348,6 @@ test('publication admission requires full stable checks and risk-selected server
   );
   assert.equal(workflow.jobs.trusted_decisions.steps.find((step) => /risk-selected publication admission/.test(step.name)).env.SDK_API_HUMAN_REVIEW_REQUIRED,
     '${{ needs.plan.outputs.sdk_api_human_review_required }}');
-  assert.equal(workflow.jobs.trusted_decisions.steps.find((step) => /risk-selected publication admission/.test(step.name)).env.PUBLISH_STACK, "${{ format('{0}', needs.plan.outputs.resume_stack_requested == 'true' || needs.plan.outputs.bump_plan_publish_stack == 'true') == 'true' }}");
   assert.match(
     admissionScript,
     /scripts\/pipeline\/release\/admit-release\.mjs/,

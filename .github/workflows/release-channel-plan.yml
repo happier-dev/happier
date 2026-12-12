@@ -52,10 +52,6 @@ jobs:
       resume_server_version: ${{ steps.resolve_resume.outputs.server_version }}
       resume_runner_version: ${{ steps.resolve_resume.outputs.runner_version }}
       resume_ui_web_version: ${{ steps.resolve_resume.outputs.ui_web_version }}
-      resume_cli_requested: ${{ steps.resolve_resume.outputs.cli_requested }}
-      resume_stack_requested: ${{ steps.resolve_resume.outputs.stack_requested }}
-      resume_server_requested: ${{ steps.resolve_resume.outputs.server_requested }}
-      resume_runner_requested: ${{ steps.resolve_resume.outputs.runner_requested }}
       resume_ui_web_requested: ${{ steps.resolve_resume.outputs.ui_web_requested }}
       resume_deploy_ui_requested: ${{ steps.resolve_resume.outputs.deploy_ui_requested }}
       resume_deploy_ui_complete: ${{ steps.resolve_resume.outputs.deploy_ui_complete }}
@@ -88,7 +84,6 @@ jobs:
       changed_stack: ${{ steps.plan.outputs.changed_stack }}
       changed_plugin_sdk: ${{ steps.plan.outputs.changed_plugin_sdk }}
       changed_sdk: ${{ steps.plan.outputs.changed_sdk }}
-      changed_runner: ${{ steps.plan.outputs.changed_runner }}
       bump_app: ${{ steps.bump_plan.outputs.bump_app }}
       bump_cli: ${{ steps.bump_plan.outputs.bump_cli }}
       bump_stack: ${{ steps.bump_plan.outputs.bump_stack }}
@@ -134,7 +129,6 @@ jobs:
       deploy_ui_web: ${{ steps.resolve_resume.outputs.deploy_ui_web_requested == 'true' || format('{0}', steps.resolve_resume.outputs.ui_web_requested == 'true' || steps.bump_plan.outputs.publish_ui_web == 'true') == 'true' }}
       deploy_ui_expo_action: ${{ contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',ui,') && fromJSON(steps.request.outputs.request_json).ui_expo_action || steps.resolve_resume.outputs.deploy_ui_expo_action }}
       deploy_ui_desktop_mode: ${{ contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',ui,') && fromJSON(steps.request.outputs.request_json).desktop_mode || steps.resolve_resume.outputs.deploy_ui_desktop_mode }}
-      bump_plan_publish_stack: ${{ steps.bump_plan.outputs.publish_stack }}
       release_message: ${{ fromJSON(steps.request.outputs.request_json).release_message }}
       resume_ui_mobile_requested: ${{ steps.resolve_resume.outputs.ui_mobile_requested }}
       resume_ui_mobile_complete: ${{ steps.resolve_resume.outputs.ui_mobile_complete }}
@@ -603,10 +597,6 @@ jobs:
           PLAN_resume_server_version: ${{ steps.resolve_resume.outputs.server_version }}
           PLAN_resume_runner_version: ${{ steps.resolve_resume.outputs.runner_version }}
           PLAN_resume_ui_web_version: ${{ steps.resolve_resume.outputs.ui_web_version }}
-          PLAN_resume_cli_requested: ${{ steps.resolve_resume.outputs.cli_requested }}
-          PLAN_resume_stack_requested: ${{ steps.resolve_resume.outputs.stack_requested }}
-          PLAN_resume_server_requested: ${{ steps.resolve_resume.outputs.server_requested }}
-          PLAN_resume_runner_requested: ${{ steps.resolve_resume.outputs.runner_requested }}
           PLAN_resume_ui_web_requested: ${{ steps.resolve_resume.outputs.ui_web_requested }}
           PLAN_resume_deploy_ui_requested: ${{ steps.resolve_resume.outputs.deploy_ui_requested }}
           PLAN_resume_deploy_ui_complete: ${{ steps.resolve_resume.outputs.deploy_ui_complete }}
@@ -639,7 +629,6 @@ jobs:
           PLAN_changed_stack: ${{ steps.plan.outputs.changed_stack }}
           PLAN_changed_plugin_sdk: ${{ steps.plan.outputs.changed_plugin_sdk }}
           PLAN_changed_sdk: ${{ steps.plan.outputs.changed_sdk }}
-          PLAN_changed_runner: ${{ steps.plan.outputs.changed_runner }}
           PLAN_bump_app: ${{ steps.bump_plan.outputs.bump_app }}
           PLAN_bump_cli: ${{ steps.bump_plan.outputs.bump_cli }}
           PLAN_bump_stack: ${{ steps.bump_plan.outputs.bump_stack }}
@@ -685,7 +674,6 @@ jobs:
           PLAN_deploy_ui_web: ${{ steps.resolve_resume.outputs.deploy_ui_web_requested == 'true' || format('{0}', steps.resolve_resume.outputs.ui_web_requested == 'true' || steps.bump_plan.outputs.publish_ui_web == 'true') == 'true' }}
           PLAN_deploy_ui_expo_action: ${{ contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',ui,') && fromJSON(steps.request.outputs.request_json).ui_expo_action || steps.resolve_resume.outputs.deploy_ui_expo_action }}
           PLAN_deploy_ui_desktop_mode: ${{ contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',ui,') && fromJSON(steps.request.outputs.request_json).desktop_mode || steps.resolve_resume.outputs.deploy_ui_desktop_mode }}
-          PLAN_bump_plan_publish_stack: ${{ steps.bump_plan.outputs.publish_stack }}
           PLAN_release_message: ${{ fromJSON(steps.request.outputs.request_json).release_message }}
           PLAN_resume_ui_mobile_requested: ${{ steps.resolve_resume.outputs.ui_mobile_requested }}
           PLAN_resume_ui_mobile_complete: ${{ steps.resolve_resume.outputs.ui_mobile_complete }}

@@ -200,10 +200,6 @@ jobs:
       resume_server_version: ${{ fromJSON(inputs.shared_plan_json).resume_server_version }}
       resume_runner_version: ${{ fromJSON(inputs.shared_plan_json).resume_runner_version }}
       resume_ui_web_version: ${{ fromJSON(inputs.shared_plan_json).resume_ui_web_version }}
-      resume_cli_requested: ${{ fromJSON(inputs.shared_plan_json).resume_cli_requested }}
-      resume_stack_requested: ${{ fromJSON(inputs.shared_plan_json).resume_stack_requested }}
-      resume_server_requested: ${{ fromJSON(inputs.shared_plan_json).resume_server_requested }}
-      resume_runner_requested: ${{ fromJSON(inputs.shared_plan_json).resume_runner_requested }}
       resume_ui_web_requested: ${{ fromJSON(inputs.shared_plan_json).resume_ui_web_requested }}
       resume_deploy_ui_requested: ${{ fromJSON(inputs.shared_plan_json).resume_deploy_ui_requested }}
       resume_deploy_ui_complete: ${{ fromJSON(inputs.shared_plan_json).resume_deploy_ui_complete }}
@@ -236,7 +232,6 @@ jobs:
       changed_stack: ${{ fromJSON(inputs.shared_plan_json).changed_stack }}
       changed_plugin_sdk: ${{ fromJSON(inputs.shared_plan_json).changed_plugin_sdk }}
       changed_sdk: ${{ fromJSON(inputs.shared_plan_json).changed_sdk }}
-      changed_runner: ${{ fromJSON(inputs.shared_plan_json).changed_runner }}
       bump_app: ${{ fromJSON(inputs.shared_plan_json).bump_app }}
       bump_cli: ${{ fromJSON(inputs.shared_plan_json).bump_cli }}
       bump_stack: ${{ fromJSON(inputs.shared_plan_json).bump_stack }}
@@ -282,7 +277,6 @@ jobs:
       deploy_ui_web: ${{ fromJSON(inputs.shared_plan_json).deploy_ui_web }}
       deploy_ui_expo_action: ${{ fromJSON(inputs.shared_plan_json).deploy_ui_expo_action }}
       deploy_ui_desktop_mode: ${{ fromJSON(inputs.shared_plan_json).deploy_ui_desktop_mode }}
-      bump_plan_publish_stack: ${{ fromJSON(inputs.shared_plan_json).bump_plan_publish_stack }}
       release_message: ${{ fromJSON(inputs.shared_plan_json).release_message }}
       resume_ui_mobile_requested: ${{ fromJSON(inputs.shared_plan_json).resume_ui_mobile_requested }}
       resume_ui_mobile_complete: ${{ fromJSON(inputs.shared_plan_json).resume_ui_mobile_complete }}
@@ -351,10 +345,10 @@ jobs:
           PLANNED_SOURCE_SHA: ${{ needs.plan.outputs.source_sha }}
           VALIDATED_SOURCE_SHA: ${{ inputs.shared_source_validation_sha }}
           CI_GATE_RESULT: ${{ inputs.shared_ci_result }}
-          PUBLISH_SERVER_RUNTIME_NEEDED: ${{ format('{0}', needs.plan.outputs.resume_server_requested == 'true' || (inputs.validation_profile == 'hotfix' && contains(format(',{0},', inputs.deploy_targets), ',server,')) || (inputs.validation_profile != 'hotfix' && (needs.plan.outputs.resume_server_requested == 'true' || inputs.force_deploy == true || needs.plan.outputs.publish_server == 'true' || needs.plan.outputs.changed_ui == 'true' || needs.plan.outputs.changed_server == 'true' || needs.plan.outputs.changed_shared == 'true'))) }}
-          PUBLISH_CLI_BINARIES_NEEDED: ${{ format('{0}', needs.plan.outputs.resume_cli_requested == 'true' || (inputs.validation_profile == 'hotfix' && contains(format(',{0},', inputs.deploy_targets), ',cli,')) || (inputs.validation_profile != 'hotfix' && (needs.plan.outputs.resume_cli_requested == 'true' || inputs.candidate_run_id != '' || inputs.force_deploy == true || needs.plan.outputs.publish_cli == 'true' || needs.plan.outputs.changed_cli == 'true' || needs.plan.outputs.changed_cli_stack_shared == 'true' || needs.plan.outputs.changed_shared == 'true'))) }}
-          PUBLISH_STACK: ${{ format('{0}', needs.plan.outputs.resume_stack_requested == 'true' || needs.plan.outputs.bump_plan_publish_stack == 'true') == 'true' }}
-          PUBLISH_RUNNER_BINARIES_NEEDED: ${{ format('{0}', needs.plan.outputs.resume_runner_requested == 'true' || inputs.force_deploy == true || needs.plan.outputs.changed_runner == 'true') == 'true' }}
+          PUBLISH_SERVER_RUNTIME_NEEDED: ${{ needs.plan.outputs.publish_server_runtime_needed }}
+          PUBLISH_CLI_BINARIES_NEEDED: ${{ needs.plan.outputs.publish_cli_binaries_needed }}
+          PUBLISH_STACK: ${{ needs.plan.outputs.publish_stack }}
+          PUBLISH_RUNNER_BINARIES_NEEDED: ${{ needs.plan.outputs.publish_runner_binaries_needed }}
           RISK_MYSQL_CONTRACT: ${{ needs.plan.outputs.risk_mysql_contract }}
           RISK_PLATFORM_SERVICES: ${{ needs.plan.outputs.risk_platform_services }}
           RISK_TRUST_ROOTS: ${{ needs.plan.outputs.risk_trust_roots }}
