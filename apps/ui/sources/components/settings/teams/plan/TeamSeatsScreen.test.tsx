@@ -104,14 +104,19 @@ afterEach(() => {
 });
 
 describe('Team › Seats', () => {
-  it('lets an owner review a pending billing confirmation after reopening Seats', async () => {
+  it('shows an automatically approved seat is waiting for billing, while keeping recovery available', async () => {
     const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
     harness.answer(serverId, SEATS_PATH, { body: seats({
+      autoApproveSeats: true,
       pendingRequests: seats().pendingRequests.map((request) => ({ ...request, status: 'pending_confirmation' })),
     }) });
     const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
 
     await vi.waitFor(() => expect(ids(screen)).toContain('team-seats-review:seat-1'));
+    const copy = screen.getTextContent();
+    expect(copy).toContain('teams.billing.requestAdding');
+    expect(copy).not.toContain('teams.billing.waitingTitle');
+    expect(copy).not.toContain('teams.billing.waitingDescription');
     await screen.unmount();
   });
 
@@ -126,6 +131,8 @@ describe('Team › Seats', () => {
       'team-seats-give:account-eva',
       'team-seats-auto-approve-row',
     ]));
+    expect(screen.getTextContent()).toContain('teams.billing.waitingTitle');
+    expect(screen.getTextContent()).toContain('teams.billing.waitingDescription');
     expect(screen.findByTestId('team-seats-sub')?.props.children).toContain('$144');
     expect(screen.findByTestId('team-seats-guests-line')?.props.children).toBe('teams.billing.guestsLine(count=1,cap=5)');
     expect(harness.requestsFor(SEATS_PATH)).toHaveLength(1);

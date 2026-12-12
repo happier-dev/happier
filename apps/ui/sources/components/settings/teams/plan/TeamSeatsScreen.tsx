@@ -111,6 +111,7 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHead
       onDecided: seats.reload,
     });
   const teamFree = value.paidSeats === 0;
+  const allAwaitOwnerApproval = value.pendingRequests.every((request) => request.status === 'pending_approval');
   const person = (membership: TeamMembershipV1) =>
     resolveAccountDisplayName({
       profile: membership.account,
@@ -134,11 +135,11 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHead
       {value.pendingRequests.length > 0 ? (
         <ItemGroup
           testID="team-seats-requests"
-          title={t('teams.billing.waitingTitle', {
+          title={t(allAwaitOwnerApproval ? 'teams.billing.waitingTitle' : 'teams.billing.requestsLine', {
             count: value.pendingRequests.length,
           })}
           description={
-            seatPrice
+            allAwaitOwnerApproval && seatPrice
               ? t('teams.billing.waitingDescription', { price: seatPrice })
               : undefined
           }
