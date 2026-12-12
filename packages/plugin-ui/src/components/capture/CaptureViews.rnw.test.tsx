@@ -31,19 +31,33 @@ describe('the public capture renderers', () => {
     } finally { view.unmount(); }
   });
 
-  it('shows the captured masked parameters, error and transaction outcome without a read', () => {
+  it('shows a statement\'s masked parameters and error without a read, and says plainly when nothing was captured', () => {
     const context = createSurfaceContext();
     const view = mountThroughReactNativeWeb(
       <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
-        <CaptureQueryDetail detail={{ sql: 'select $1', parameters: ['[masked]'], error: { code: '42703' }, transactionOutcome: 'rollback' }} />
+        <CaptureQueryDetail detail={{ sql: 'select $1', parameters: ['[masked]'], error: { code: '42703' } }} />
         <CaptureQueryDetail detail={null} />
       </PluginUiProvider>,
     );
     try {
       expect(view.container.textContent).toContain('[masked]');
       expect(view.container.textContent).toContain('42703');
-      expect(view.container.textContent).toContain('rollback');
       expect(view.container.textContent).toContain('Not captured');
+      expect(view.container.textContent).not.toContain('Transaction outcome');
+    } finally { view.unmount(); }
+  });
+
+  it('shows a transaction only its outcome: it has no statement text, parameters or error to report', () => {
+    const context = createSurfaceContext();
+    const view = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <CaptureQueryDetail detail={{ executionIds: ['a', 'b'], transactionOutcome: 'rollback' }} />
+      </PluginUiProvider>,
+    );
+    try {
+      expect(view.container.textContent).toContain('Transaction outcome');
+      expect(view.container.textContent).toContain('rollback');
+      for (const absent of ['Masked parameters', 'Error', 'Not captured']) expect(view.container.textContent).not.toContain(absent);
     } finally { view.unmount(); }
   });
 

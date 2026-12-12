@@ -275,6 +275,14 @@ export function CaptureQueryDetail({ detail }: Readonly<{
   const database = span && typeof span === 'object' && !Array.isArray(span) ? span.database : null;
   const otlp = database && typeof database === 'object' && !Array.isArray(database) ? database : null;
   const sql = detail?.sql || otlp?.maskedSql;
+  const outcome = detail?.transactionOutcome === undefined ? null : (
+    <Stack gap="small">
+      <Text variant="label" value={text('happier.plugin-ui.capture.transactionOutcome', 'Transaction outcome')} />
+      <Text value={display(detail.transactionOutcome)} />
+    </Stack>
+  );
+  // A transaction row has no statement of its own: its stored detail is its outcome, with no SQL, parameters or error.
+  if (outcome && !sql) return outcome;
   return <Stack gap="medium">
     <Text variant="code" value={typeof sql === 'string' ? displayDatabaseStatementShape(sql) : unavailable} />
     <Stack gap="small">
@@ -285,9 +293,6 @@ export function CaptureQueryDetail({ detail }: Readonly<{
       <Text variant="label" value={text('happier.plugin-ui.capture.queryError', 'Error')} />
       <Text variant="code" value={display(detail?.error)} />
     </Stack>
-    <Stack gap="small">
-      <Text variant="label" value={text('happier.plugin-ui.capture.transactionOutcome', 'Transaction outcome')} />
-      <Text value={display(detail?.transactionOutcome)} />
-    </Stack>
+    {outcome}
   </Stack>;
 }
