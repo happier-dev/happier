@@ -71,6 +71,12 @@ for (const [product, file, job, legacy] of [
     f.git('update-ref', 'HEAD', f.outside);
     result = run(f.outside);
     assert.notEqual(result.status, 0, 'an existing SHA outside the admitted branch must refuse');
+    // A hotfix diverges from every channel branch, so the plan admits its exact SHA as the source.
+    f.git('--git-dir', f.remote, 'fetch', f.cwd, f.outside);
+    f.git('--git-dir', f.remote, 'update-ref', 'refs/heads/hotfix/one', f.outside);
+    result = run(f.outside, f.outside);
+    assert.equal(result.status, 0, `an admitted hotfix SHA publishes: ${result.stderr}`);
+    assert.notEqual(run(f.outside, f.candidate).status, 0, 'a hotfix cannot publish a SHA other than the admitted one');
     f.git('update-ref', 'HEAD', f.candidate);
     assert.equal(run(f.candidate, 'dev', product === 'npm' ? 'preview' : 'preview').status, 0, 'preview G3 uses dev');
     assert.equal(run(f.candidate, 'dev').status, 0, 'direct dev-to-production retains its admitted source');
