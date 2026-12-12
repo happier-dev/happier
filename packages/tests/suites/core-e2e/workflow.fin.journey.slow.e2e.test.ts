@@ -1,31 +1,36 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { HomeRetentionDryRunResultV1Schema } from '@happier-dev/protocol/home/governance';
-import { WorkflowDefinitionCreateResultV1Schema, WorkflowDefinitionGetResultV1Schema, WorkflowDefinitionListResultV1Schema, WorkflowRunGetResultV1Schema,
+import { WorkflowDefinitionCreateResultV1Schema, WorkflowDefinitionGetResultV1Schema, WorkflowDefinitionListResultV1Schema,
+  WorkflowInvocationGetResultV1Schema, WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema,
   WorkflowRunListResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { resolveSessionAgentPickerSelectionFields } from '../../../../apps/ui/sources/components/sessions/agentPicker/sessionAgentPickerSelectionFields';
 import { listAutomationDefinitionRuns } from '../../../../apps/ui/sources/sync/api/automations/apiAutomationRuns';
 import { getAutomationDefinition, getAutomationRunDetail } from '../../../../apps/ui/sources/sync/api/automations/apiAutomations';
 import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition } from '../../../../apps/ui/sources/sync/domains/workflows/workflowAuthoring';
 import { createWorkflowEditorDraft } from '../../../../apps/ui/sources/sync/domains/workflows/workflowEditorDraft';
 import { createWorkflowRunListRowRoute, readWorkflowRunTarget } from '../../../../apps/ui/sources/sync/domains/workflows/workflowRunRoute';
-import { startFinJourneyFixture, type FinJourneyFixture } from '../../src/testkit/finJourney';
+import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { waitFor } from '../../src/testkit/timing';
 import { createRunDirs } from '../../src/testkit/runDir';
 
 // Every mutation enters the same UI Action executor used by a present person.
 // The fixture owns its SQLite database and daemon; shared QA is never used.
 describe('FIN saved Workflow journeys through UI Actions and a real daemon', () => {
+  type Fixture = Awaited<ReturnType<typeof startProjectDaemonFixture>>;
   const run = createRunDirs({ runLabel: 'fin-command-journeys' });
-  let fixture: FinJourneyFixture | undefined;
+  let fixture: Fixture | undefined;
   let ui: Awaited<ReturnType<typeof connectUiPersonActionClient>> | undefined;
-  let account: Awaited<ReturnType<FinJourneyFixture['createAccount']>>;
-  let machine: Awaited<ReturnType<FinJourneyFixture['enrollDaemon']>>;
+  let account: Awaited<ReturnType<Fixture['createAccount']>>;
+  let machine: Awaited<ReturnType<Fixture['enrollDaemon']>>;
   beforeEach(async () => {
-    fixture = await startFinJourneyFixture({ testDir: run.testDir(randomUUID()),
+    fixture = await startProjectDaemonFixture({ testDir: run.testDir(randomUUID()),
+      dbProvider: 'sqlite', daemonAuthentication: 'existing-terminal',
       serverEnv: { ...process.env,
         HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
     account = await fixture.createAccount('FIN author');
@@ -65,6 +70,20 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
     return WorkflowDefinitionCreateResultV1Schema.parse(await act('workflow.definition.create', {
       definitionId: randomUUID(), metadata: { title }, definition: command(text),
     }));
+  }
+
+  async function approveHeldCode(runId: string, blockId: string) {
+    expect(await act('workflow.run.wait', { runId, conditions: ['attention'] }))
+      .toMatchObject({ observation: 'needs_attention', run: { id: runId } });
+    const history = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', {
+      runId, includeContent: true,
+    }));
+    const invocation = history.invocationDetails?.find(row => row.progress.invocationPath.blockId === blockId);
+    if (!invocation || invocation.index.lifecycle !== 'waiting_for_approval' || invocation.progress.execution?.kind !== 'action') {
+      throw new Error(`The Code step ${blockId} has no retained approval`);
+    }
+    const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(invocation.progress.execution.output);
+    await act('approval.request.decide', { artifactId, decision: 'approve' });
   }
 
   it('J2 saves a blank draft with the selected Agent and no native mode, then reopens and edits it', async () => {
@@ -164,6 +183,29 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
     expect(history.runs.map(run => run.id)).toContain(started.run.id);
   });
 
+  it('FD1-1 saves the flaky-test Check first starter and opens a quiet Run without starting the Agent branch', async () => {
+    const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(({ key }) => key === 'check-first-flaky-test-evidence');
+    if (!starter) throw new Error('The flaky-test starter is missing');
+    const saved = WorkflowDefinitionCreateResultV1Schema.parse(await act('workflow.definition.create', {
+      definitionId: randomUUID(), metadata: { title: 'Check flaky tests' }, definition: starter.definition,
+    }));
+    const { run: { id: runId } } = WorkflowRunStartResultV1Schema.parse(await act('workflow.run.start', {
+      runId: randomUUID(), executionTarget: { kind: 'session' }, inputs: { flakes: [] },
+      source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision },
+    }));
+    await approveHeldCode(runId, 'check');
+    expect(await act('workflow.run.wait', { runId, conditions: ['terminal'] }))
+      .toMatchObject({ observation: 'terminal', run: { id: runId, state: 'skipped', skippedReason: 'no_work' } });
+    const history = WorkflowRunListResultV1Schema.parse(await act('workflow.run.list', { sourceArtifactId: saved.definitionId }));
+    expect(history.runs).toEqual([expect.objectContaining({ id: runId, state: 'skipped', skippedReason: 'no_work' })]);
+    const invocations = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', {
+      runId, includeContent: true,
+    }));
+    const blocks = invocations.invocationDetails?.map(({ progress }) => progress.invocationPath.blockId);
+    expect(blocks).toContain('finish-no-work');
+    expect(blocks).not.toContain('collect-flake-evidence');
+  });
+
   it('J1 retention: schedule → run → remove the trigger → reopen History and definition', async () => {
     // Retention is independent of command approval. A read-only Action still
     // traverses the real Workflow executor and produces a completed Run.
@@ -202,23 +244,68 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
     })).definition).toEqual(saved.definition);
   });
 
-  it('J1 edit → re-run keeps each History entry bound to its accepted version', async () => {
-    const saved = await save('Editable command', 'echo FIN-before-edit');
-    const start = async (revision: typeof saved.revision) => WorkflowRunStartResultV1Schema.parse(
-      await act('workflow.run.start', { runId: randomUUID(), executionTarget: { kind: 'session' },
-        source: { kind: 'saved', definitionId: saved.definitionId, revision } }));
-    const first = await start(saved.revision);
+  it('FD4 saves a failing Workflow and debugs an edited revision from the failed occurrence without repeating upstream work', async () => {
+    const definition = (code: string) => ({
+      version: 1,
+      blocks: [
+        { kind: 'action', id: 'list-machines', actionId: 'machines.list', input: {} },
+        { kind: 'code', id: 'report', code,
+          input: [{ kind: 'result', producer: { blockId: 'list-machines', scope: { kind: 'current' } }, path: [] }] },
+      ],
+      finalOutput: { kind: 'result', producer: { blockId: 'report', scope: { kind: 'current' } }, path: [] },
+    });
+    const saved = WorkflowDefinitionCreateResultV1Schema.parse(await act('workflow.definition.create', {
+      definitionId: randomUUID(), metadata: { title: 'Editable Machine report' },
+      definition: definition('throw new Error("Cannot format the Machine inventory");'),
+    }));
+    const first = WorkflowRunStartResultV1Schema.parse(await act('workflow.run.start', {
+      runId: randomUUID(), executionTarget: { kind: 'session' },
+      source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision },
+    }));
+    await approveHeldCode(first.run.id, 'report');
+    expect(await act('workflow.run.wait', { runId: first.run.id, conditions: ['terminal'] }))
+      .toMatchObject({ observation: 'terminal', run: { state: 'failed' } });
+    const failedHistory = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', {
+      runId: first.run.id, includeContent: true,
+    }));
+    expect(failedHistory.invocationDetails).toEqual(expect.arrayContaining([
+      expect.objectContaining({ index: expect.objectContaining({ lifecycle: 'completed' }),
+        progress: expect.objectContaining({ invocationPath: { blockId: 'list-machines', scope: [] } }) }),
+    ]));
+    const failedAttempt = failedHistory.invocationDetails?.find(row => row.progress.invocationPath.blockId === 'report');
+    if (!failedAttempt) throw new Error('The failed Code step is missing from Run History');
+    const { invocation } = WorkflowInvocationGetResultV1Schema.parse(await act('workflow.run.invocations.get', {
+      runId: first.run.id, invocationId: failedAttempt.index.id,
+    }));
+    expect(invocation).toMatchObject({
+      index: { lifecycle: 'failed' }, progress: { reason: { code: 'code_step_failed' } },
+    });
+
     const updated = WorkflowDefinitionCreateResultV1Schema.parse(await act('workflow.definition.update', {
       definitionId: saved.definitionId, expectedRevision: saved.revision,
-      metadata: { title: 'Edited command' }, definition: command('echo FIN-after-edit'),
+      metadata: { title: 'Edited Machine report' },
+      definition: definition('return { inventory: input };'),
     }));
-    const second = await start(updated.revision);
+    const second = WorkflowRunStartResultV1Schema.parse(await act('workflow.run.start', {
+      runId: randomUUID(), executionTarget: { kind: 'session' },
+      source: { kind: 'inline', sourceArtifactId: saved.definitionId, definition: updated.definition,
+        replay: { intent: 'from_occurrence', runId: first.run.id, targetRevision: updated.revision,
+          sourceAttemptId: invocation.index.id, fromOccurrencePath: invocation.progress.invocationPath } },
+    }));
+    await approveHeldCode(second.run.id, 'report');
+    expect(await act('workflow.run.wait', { runId: second.run.id, conditions: ['terminal'] }))
+      .toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
+    const replayHistory = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', {
+      runId: second.run.id, includeContent: true,
+    }));
+    expect(replayHistory.invocationDetails?.filter(row => row.progress.invocationPath.blockId !== '$root')
+      .map(row => [row.progress.invocationPath.blockId, row.index.lifecycle])).toEqual([['report', 'completed']]);
     expect(second.run.id).not.toBe(first.run.id);
     const firstHistory = WorkflowRunGetResultV1Schema.parse(await act('workflow.run.get', { runId: first.run.id }));
     const secondHistory = WorkflowRunGetResultV1Schema.parse(await act('workflow.run.get', { runId: second.run.id }));
     expect(firstHistory.authoredDefinition).toEqual(saved.definition);
     expect(secondHistory.authoredDefinition).toEqual(updated.definition);
-    expect(secondHistory.authoredDefinition).not.toEqual(firstHistory.authoredDefinition);
+    expect(secondHistory.result).toMatchObject({ inventory: { items: [expect.objectContaining({ machineId: machine.target.machineId })] } });
     const history = WorkflowRunListResultV1Schema.parse(await act('workflow.run.list', { sourceArtifactId: saved.definitionId }));
     expect(history.runs.map(run => run.id)).toEqual(expect.arrayContaining([first.run.id, second.run.id]));
   });
