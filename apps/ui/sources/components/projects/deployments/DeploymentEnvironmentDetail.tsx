@@ -830,12 +830,17 @@ export const DeploymentEnvironmentDetail = React.memo(
     const liveSha = liveSource?.kind === 'repository' ? liveSource.sha : null;
     const hostedRuntime = readHostedDeploymentTarget(detail);
     const hostedSource = readHostedDeploymentSource(active.snapshot.value?.content?.sourceIntent);
-    const canRedeploy = hostedRuntime ? hostedSource !== null : liveSha !== null;
+    const redeployStoredImage = detail.content.definition.kind === 'stored'
+      && activeReceipt !== null && 'images' in activeReceipt.content
+      && activeReceipt.content.images.some(image => image.registryReference !== undefined);
+    const canRedeploy = hostedRuntime ? hostedSource !== null : liveSha !== null || redeployStoredImage;
     const pressRedeploy = async () => {
       if (!deploy || availability.kind !== 'ready') return;
       if (hostedRuntime && hostedSource) {
         const reviewed = readHostedDeploymentTarget(detail, availability.targetLinkId, { operation: 'vercel.deploy', ...hostedSource });
         await press(() => deploy({ environmentId, ...(reviewed ?? hostedRuntime), ...hostedSource }));
+      } else if (redeployStoredImage) {
+        await pressDeploy();
       } else if (liveSha) {
         await press(() => deploy({ environmentId, targetLinkId: availability.targetLinkId,
           ...(onFailure ? { onFailure } : {}), sha: liveSha, ...(sourceMethod ? { sourceMethod } : {}) }));
@@ -887,6 +892,7 @@ export const DeploymentEnvironmentDetail = React.memo(
             tint={deployTint}
             disabled={deployBlocked}
             phone={props.phone}
+            redeployStoredImage={redeployStoredImage}
             onRedeploy={() => {
               void pressRedeploy();
             }}
@@ -2594,7 +2600,7 @@ function DeploymentHistoryPage(
   );
 }
 
-/** Deploy's chevron (lab d1): Redeploy what is live. "Deploy a commit…" joins it when a commit picker exists. */
+/** Deploy's chevron distinguishes a new image deployment from rebuilding the serving commit. */
 function DeployMoreMenu(
   props: Readonly<{
     disabled: boolean;
@@ -2602,6 +2608,7 @@ function DeployMoreMenu(
     /** Deploy's own emphasis, so the split control reads as one. */
     display: 'secondary' | undefined;
     tint: string;
+    redeployStoredImage: boolean;
     onRedeploy: () => void;
   }>,
 ) {
@@ -2612,8 +2619,8 @@ function DeployMoreMenu(
       {
         id: 'redeploy',
         testID: 'project-deployments.environment.deploy.more.redeploy',
-        title: t('projects.deployments.redeployLive'),
-        subtitle: t('projects.deployments.redeployLiveHint'),
+        title: props.redeployStoredImage ? t('projects.deployments.overviewStatus.redeployImage') : t('projects.deployments.redeployLive'),
+        subtitle: props.redeployStoredImage ? t('projects.deployments.overviewStatus.redeployImageHint') : t('projects.deployments.redeployLiveHint'),
         icon: (
           <Icon
             name="arrow-clockwise"
@@ -2623,7 +2630,7 @@ function DeployMoreMenu(
         ),
       },
     ],
-    [theme.colors.text.secondary],
+    [props.redeployStoredImage, theme.colors.text.secondary],
   );
   return (
     <DropdownMenu

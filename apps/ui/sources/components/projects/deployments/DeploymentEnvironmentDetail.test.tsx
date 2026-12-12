@@ -3927,6 +3927,38 @@ describe('Project deployments page', () => {
     second.controller.retire();
   });
 
+  it('redeploys an image Environment from its current source so the tag resolves again', async () => {
+    const { ModalProvider } = await import('@/modal');
+    const base = environmentDetailForHome();
+    const sourceIntent = {
+      kind: 'stored' as const, document: 'services:\n  app:\n    image: registry.example/app:latest\n',
+      contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}`, profiles: [], services: ['app'],
+    };
+    const detail = environmentDetailForHome({ content: { ...base.content, definition: sourceIntent } });
+    const activeId = detail.targetLinks[0]!.targetLink.activeDeploymentId!;
+    const receiptBase = createDeploymentReceiptDetailV1();
+    const receipt = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: activeId, state: 'succeeded' }),
+      content: { ...receiptBase.content, sourceIntent, images: [{ service: 'app', platform: 'linux/amd64',
+        registryReference: `registry.example/app@sha256:${'b'.repeat(64)}`,
+        manifestDigest: `sha256:${'b'.repeat(64)}`, configDigest: `sha256:${'c'.repeat(64)}` }] } });
+    const { controller } = controllerFor({ detail, receipt });
+    const deploy = vi.fn(async () => { throw Object.assign(new Error('unsupported'), { code: 'unsupported' }); });
+    const screen = await renderScreen(<ModalProvider>
+      <DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id} demand={shown}
+        accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={deploy} review={noReview} onOpenReceipt={() => {}} />
+    </ModalProvider>);
+    try {
+      await act(async () => { await controller.refreshDemanded(); });
+      expect(screen.findByTestId('project-deployments.environment.deploy.more')).not.toBeNull();
+      await screen.pressByTestIdAsync('project-deployments.environment.deploy.more');
+      await waitForContent(screen, 'project-deployments.environment.deploy.more.redeploy');
+      await screen.pressByTestIdAsync('project-deployments.environment.deploy.more.redeploy');
+      await waitForHomeGovernance(() => expect(deploy).toHaveBeenCalledExactlyOnceWith({
+        environmentId: detail.environment.id, targetLinkId: detail.environment.runtimeTargetLinkId,
+      }));
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
   it('shows the Action permissions remedy on a refused Deploy', async () => {
     const { controller, detail } = controllerFor({});
     const deploy = vi.fn(async () => { throw new HappyError('action_not_allowed', false, { code: 'action_not_allowed' }); });
