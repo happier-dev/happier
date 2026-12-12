@@ -192,9 +192,9 @@ describe('ConnectedServiceSetupPanel tools disclosure', () => {
             onAddAccount={() => {}} onSignInAgain={() => {}} onOpenAccount={() => {}} onOpenPool={() => {}}
         />;
         const screen = await renderScreen(element);
-        // The device view preference applies on phones too (ee3184ecf8b); lists lead with Needs you.
-        expect(screen.findHostByTestId('connected-services-index:needs-you') !== null).toBe(presentation === 'list');
-        expect(screen.findHostByTestId('connected-services-account:happier.agent.codex/openai-codex:work')).not.toBeNull();
+        const needsYou = screen.findHostByTestId('connected-services-index:needs-you');
+        expect(needsYou?.findAll(node => node.props.testID ===
+            'connected-services-account:happier.agent.codex/openai-codex:work').length).toBeGreaterThan(0);
         expect(screen.getTextContent()).toContain('connectedServicesSettings.signedOut');
         await act(async () => screen.update(React.cloneElement(element, { settled: {
             serviceKey: 'happier.agent.codex/openai-codex', accountId: 'work',

@@ -94,6 +94,12 @@ const administrationTarget = {
     },
 };
 
+// The renderer has no viewport measurements. Render the rows supplied to the platform recycler.
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true });
+});
+
 installSettingsViewCommonModuleMocks({
     modal: async () => {
         const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
@@ -1570,7 +1576,9 @@ describe('ProviderConnectionAuthoringScreen', () => {
         modalAlert.mockClear();
         await screen.pressByTestIdAsync('settings.providers.administration.target.chip');
         await React.act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
-        await screen.pressByTestIdAsync('settings.providers.administration.target.picker-option:machine-b');
+        const otherMachine = 'settings.providers.administration.target.picker-option:machine-b';
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(otherMachine)).not.toBeNull());
+        await screen.pressByTestIdAsync(otherMachine);
         expect(modalAlert).not.toHaveBeenCalled();
         await waitForHomeGovernance(() => {
             expect(screen.findByType(MachineAdministrationContextBar).props.selection.selectedTarget?.machineId).toBe('machine-b');
