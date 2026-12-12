@@ -174,14 +174,17 @@ describe('pane DOM carry through workspace owners', () => {
         expect(Object.values(h.workspace.state.tabs).map(tab => tab.target.params.id)).toEqual(['existing', 'new-session']);
     });
 
-    it('keeps centre tabs, goes to an existing Session and leaves an own-pane tab in place', async () => {
+    it('keeps centre tabs, moves an open Session to its own pane at an edge and leaves an own-pane tab in place', async () => {
         const h = await harness();
         await h.begin(); await h.move(800); await h.drop(800);
         expect(h.workspace.state.root.kind).toBe('leaf');
         expect(h.workspace.state.groups['group:1'].tabIds).toHaveLength(2);
         expect(Object.values(h.workspace.state.tabs).every(tab => !tab.preview)).toBe(true);
         await h.begin(); await h.move(1450); await h.drop(1450);
-        expect(h.workspace.state.groups['group:1'].tabIds).toHaveLength(2);
+        // An edge drop of an already-open Session splits that tab out beside its pane instead of opening a copy.
+        expect(h.workspace.state.groups['group:1'].tabIds).toEqual(['anchor']);
+        expect(Object.keys(h.workspace.state.groups)).toHaveLength(2);
+        expect(Object.keys(h.workspace.state.tabs)).toHaveLength(2);
         const before = h.workspace.state;
         h.setItem({ kind: 'workspace-tab', scope, tabId: 'anchor' });
         await h.begin(); await h.move(800);

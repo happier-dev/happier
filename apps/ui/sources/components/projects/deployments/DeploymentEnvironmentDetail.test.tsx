@@ -1241,7 +1241,8 @@ it.each(['current', 'predecessor-only', 'unlinked', 'edited-primary'] as const)(
   try {
     const { DeploymentAdminLogin } = await import('./DeploymentAdminLogin');
     await waitForHomeGovernance(() => {
-      expect(observedDomains.getSnapshot().status).toBe('ready');
+      // An Environment with no active deployment defers the Domains read until the Domains tab opens.
+      expect(observedDomains.getSnapshot().status).toBe(selection === 'unlinked' ? 'idle' : 'ready');
       expect(screen.findAllByType(DeploymentAdminLogin)[0]?.props.servingUrl ?? null)
         .toBe(serves ? 'https://current.example.test/' : null);
     });

@@ -945,9 +945,10 @@ describe('ProjectScriptsBody setup affordance', () => {
     await act(async () => {
       await screen.pressByTestIdAsync('scripts.setup');
     });
-    expect(shared.navigate).toHaveBeenCalledWith({ pathname: '/new', params: {
+    // The draft opens after the checkout is inspected and the authoring Action admitted.
+    await vi.waitFor(() => expect(shared.navigate).toHaveBeenCalledWith({ pathname: '/new', params: {
       draftId: expect.any(String), draftAccountId: 'account-1', draftServerId: workspace.serverId,
-    } });
+    } }));
     const draftId = shared.navigate.mock.calls.at(-1)![0].params.draftId;
     expect(readNewSessionDraftFromRepository({ scope: { serverId: workspace.serverId, accountId: 'account-1' }, draftId }))
       .toMatchObject({ selectedMachineId: 'm1', selectedPath: '/repo', targetServerId: workspace.serverId });
