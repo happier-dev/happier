@@ -90,7 +90,17 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
             return committed.rowCount === 1;
         },
         async writeStandingDataView(request: StandingMutation, digest: string): Promise<boolean> {
-            const arm = request.operation === 'dataView.arm' ? request : null;
+            const address = [request.homeId, request.accountId, request.triggerId, request.automationId, request.triggerRevision, digest];
+            if (request.operation === 'dataView.disarm') {
+                // A disarm applies only to the exact standing authority. Keep its digest for retries.
+                const result = await pool.query(`
+                    UPDATE broker_data_view_arm SET digest = $6, arm = NULL
+                    WHERE home_id = $1 AND account_id = $2 AND trigger_id = $3 AND automation_id = $4 AND revision = $5
+                    AND ((arm->>'resourceId' = $7 AND arm->'resourceRevision' = to_jsonb($8::bigint))
+                        OR (arm IS NULL AND digest = $6))`,
+                [...address, request.resourceId, request.resourceRevision]);
+                return result.rowCount === 1;
+            }
             const result = await pool.query(`
                 INSERT INTO broker_data_view_arm (home_id, account_id, trigger_id, automation_id, revision, digest, arm)
                 VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -98,11 +108,8 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 SET revision = EXCLUDED.revision, digest = EXCLUDED.digest, arm = EXCLUDED.arm
                 WHERE broker_data_view_arm.automation_id = EXCLUDED.automation_id AND (
                     broker_data_view_arm.revision < EXCLUDED.revision
-                    OR (broker_data_view_arm.revision = EXCLUDED.revision AND (
-                        broker_data_view_arm.digest = EXCLUDED.digest OR EXCLUDED.arm IS NULL
-                    ))
-                )`,
-            [request.homeId, request.accountId, request.triggerId, request.automationId, request.triggerRevision, digest, arm]);
+                    OR (broker_data_view_arm.revision = EXCLUDED.revision AND broker_data_view_arm.digest = EXCLUDED.digest)
+                )`, [...address, request]);
             return result.rowCount === 1;
         },
         async readStandingDataView({ homeId, accountId, triggerId }: StandingAddress) {

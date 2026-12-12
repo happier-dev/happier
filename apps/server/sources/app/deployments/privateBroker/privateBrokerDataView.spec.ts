@@ -95,7 +95,20 @@ describe('broker admission for scheduled Data Views', () => {
                 expect((await run(definition)).json()).toEqual(result);
                 const { rows } = await storage.database.query('SELECT operation_id FROM broker_operation');
                 expect(rows).toHaveLength(1);
+                const otherResource = { ...binding, resourceId: 'broker:other-database' };
+                await registerPrivateBrokerCredential(storage.url, {
+                    binding: otherResource, target, proofLifetimeMs, dataViewSigningPublicKey,
+                });
+                for (const address of [
+                    { ...otherResource, ...scope },
+                    { ...binding, ...scope, triggerRevision: scope.triggerRevision + 1 },
+                ]) {
+                    const unrelatedCancellation = await signDataView({ ...address, ...time(), operation: 'dataView.disarm' });
+                    expect((await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, unrelatedCancellation)).statusCode).toBe(409);
+                    expect((await run(definition)).json()).toEqual(result);
+                }
                 const disarm = await signDataView({ ...binding, ...scope, ...time(), operation: 'dataView.disarm' });
+                expect((await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, disarm)).json()).toEqual({ ok: true });
                 expect((await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, disarm)).json()).toEqual({ ok: true });
                 expect((await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, signed)).statusCode).toBe(409);
                 expect((await run(definition)).json()).toMatchObject({ ok: false, errorCode: 'data_view_rearm_required' });
