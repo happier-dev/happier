@@ -6034,6 +6034,124 @@ describe('shared Account workflow run owner', () => {
     expect(excluded.usage).toBeUndefined();
   });
 
+  it('admits a completed parallel sibling as a replay prerequisite and omits downstream work', async () => {
+    if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
+    const snapshot = acceptedSnapshotResult.snapshot;
+    const leaf = (id: string, text = id) => ({
+      kind: 'step', id, document: { text, references: [], attachments: [] }, input: [], result: { kind: 'text' },
+    });
+    const parallel = {
+      kind: 'parallel', id: 'release', failurePolicy: 'collect_outcomes',
+      branches: [
+        { id: 'notes', blocks: [leaf('write-notes')] },
+        { id: 'ci', blocks: [leaf('check-ci')] },
+      ],
+    };
+    const normalize = (blocks: readonly unknown[]) => {
+      const { normalizedDefinition } = validateWorkflowDefinition({ ...definition, blocks });
+      if (!normalizedDefinition) throw new Error('parallel_definition_fixture_invalid');
+      return normalizedDefinition;
+    };
+    const draft = normalize([parallel, leaf('publish')]);
+    const revised = normalize([{ ...parallel, branches: [
+      { id: 'notes', blocks: [leaf('write-notes', 'Release notes with exclusions')] }, parallel.branches[1],
+    ] }, leaf('publish')]);
+    const source = runSnapshot();
+    source.run = { ...source.run, state: 'failed', sourceArtifactId: 'def-1' };
+    source.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+      acceptedSnapshot: WorkflowAcceptedSnapshotV1Schema.parse({
+        ...snapshot, source: { kind: 'inline', sourceArtifactId: 'def-1' }, definition: draft, authoredDefinition: draft,
+      }),
+    }));
+    const root = storedRootInvocation(source);
+    type Progress = ReturnType<typeof WorkflowProgressEnvelopeV1Schema.parse>;
+    const rows = new Map([[root.index.id, root]]);
+    const add = (
+      id: string, parentRecordId: string, memberOrdinal: string, lifecycle: WorkflowRunInvocationIndexV1['lifecycle'],
+      progress: Pick<Progress, 'invocationPath' | 'blockKind' | 'frame' | 'container' | 'result'>,
+    ) => {
+      const index = WorkflowRunInvocationIndexV1Schema.parse({
+        ...root.index, id, parentRecordId, memberOrdinal, lifecycle, sequence: String(rows.size),
+      });
+      const fact = WorkflowProgressEnvelopeV1Schema.parse({
+        ...progress, kind: 'happier.workflow-progress.v1', logicalInvocationRecordId: id, attempt: index.attempt,
+      });
+      const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId,
+          recordId: id, parentRecordId, memberOrdinal, sequence: index.sequence, attempt: index.attempt },
+        progress: fact,
+      }));
+      rows.set(id, { index, progress: fact, contentEnvelope });
+    };
+    add('parallel', root.index.id, '0', 'failed', {
+      invocationPath: { blockId: 'release', scope: [] }, blockKind: 'parallel',
+      container: { kind: 'parallel', nextBranchOrdinal: '2' },
+    });
+    const branch = (branchId: string) => [{ kind: 'branch' as const, blockId: 'release', branchId }];
+    const fromOccurrencePath = { blockId: 'write-notes', scope: branch('notes') };
+    for (const [ordinal, branchId, lifecycle] of [['0', 'notes', 'failed'], ['1', 'ci', 'completed']] as const) {
+      add(branchId, 'parallel', ordinal, lifecycle, {
+        invocationPath: { blockId: 'release', scope: branch(branchId) }, blockKind: 'parallel',
+        frame: { ownerBlockId: 'release', source: { kind: 'branch', branchId } },
+        container: { kind: 'body', nextBlockOrdinal: lifecycle === 'completed' ? '1' : '0' },
+      });
+    }
+    add('notes-attempt', 'notes', '0', 'failed', { invocationPath: fromOccurrencePath, blockKind: 'step' });
+    add('ci-attempt', 'ci', '0', 'completed', {
+      invocationPath: { blockId: 'check-ci', scope: branch('ci') }, blockKind: 'step', result: 'CI passed',
+    });
+    add('publish-attempt', root.index.id, '1', 'completed', {
+      invocationPath: { blockId: 'publish', scope: [] }, blockKind: 'step', result: 'published',
+    });
+    const destinationRunId = '77777777-7777-4777-8777-777777777777';
+    const openedIds: string[] = [];
+    let written: Readonly<Record<string, unknown>> | undefined;
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async operation => {
+        if (operation.operation === 'get' && operation.runId === runId) return source;
+        if (operation.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+        if (operation.operation === 'invocations.list') {
+          expect(operation.progressEnvelopes).toBeFalsy();
+          return { invocations: [...rows.values()].map(row => row.index), parentRevision: 0 };
+        }
+        if (operation.operation === 'invocations.get') {
+          openedIds.push(operation.invocationId);
+          const row = rows.get(operation.invocationId);
+          if (!row) throw new Error('unknown_fixture_invocation');
+          return { invocation: { index: row.index, contentEnvelope: row.contentEnvelope, parentRevision: 0 } };
+        }
+        if (operation.operation === 'admit') {
+          written = operation;
+          return { kind: 'created', run: { ...source.run, id: destinationRunId } };
+        }
+        throw new Error('unexpected_storage_operation');
+      } }),
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: snapshot.workspaceTarget }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    });
+    const input = WorkflowRunStartRequestV1Schema.parse({
+      runId: destinationRunId,
+      source: { kind: 'inline', sourceArtifactId: 'def-1', definition: revised,
+        replay: { intent: 'from_occurrence', runId, sourceAttemptId: 'notes-attempt', fromOccurrencePath } },
+    });
+    await expect(owner.execute({ actionId: 'workflow.run.start', input, context: {
+      surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
+      externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } },
+    } })).resolves.toMatchObject({ admission: 'created' });
+    const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: destinationRunId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(String(written?.acceptedEnvelope)),
+    });
+    if (opened.kind !== 'available' || !('executionSeed' in opened.content) || !opened.content.executionSeed?.source) {
+      throw new Error('destination_seed_unavailable');
+    }
+    const facts = opened.content.executionSeed.source.facts;
+    expect(facts.find(fact => fact.index.id === 'ci')).toMatchObject({ index: { lifecycle: 'completed' } });
+    expect(facts.find(fact => fact.index.id === 'ci-attempt')).toMatchObject({ progress: { result: 'CI passed' } });
+    expect(openedIds).not.toContain('publish-attempt');
+  });
+
   it('carries forward inherited prefix outputs when replaying a Run that was itself a replay (R11)', async () => {
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
     const snapshot = acceptedSnapshotResult.snapshot;

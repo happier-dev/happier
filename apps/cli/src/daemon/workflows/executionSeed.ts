@@ -5,7 +5,8 @@ import type { WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows
 import type { WorkflowInvocationPathV1, WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readWorkflowValuePathV1, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
-import { compareWorkflowAuthoredOccurrenceOrderV1, createWorkflowAuthoredOccurrenceLocatorV1, resolveWorkflowInvocationStructureV1,
+import { compareWorkflowAuthoredOccurrenceOrderV1, compareWorkflowReplayOccurrenceV1, createWorkflowAuthoredOccurrenceLocatorV1,
+  resolveWorkflowInvocationStructureV1,
   type WorkflowAuthoredOccurrencePositionV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { readWorkflowEngineChoiceV1, resolveWorkflowEngineSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import type { WorkflowCoordinatorInvocation, WorkflowCoordinatorStore } from './coordinator';
@@ -23,13 +24,13 @@ export class WorkflowExecutionSeedError extends Error {
 }
 
 /** A cut may revise a descendant without changing the enclosing block's decisions. */
-function enclosingSpec(block: WorkflowBlock): unknown {
+function enclosingSpec(block: WorkflowBlock, retainedBranchId?: string): unknown {
   switch (block.kind) {
     case 'loop': {
       const repetition = block.repetition;
       return { ...block, body: [], repetition: repetition.kind === 'evaluate' ? { ...repetition, evaluator: undefined } : repetition };
     }
-    case 'parallel': return { ...block, branches: block.branches.map(branch => ({ ...branch, blocks: [] })) };
+    case 'parallel': return { ...block, branches: block.branches.map(branch => branch.id === retainedBranchId ? branch : { ...branch, blocks: [] }) };
     case 'if': return { ...block, then: [], otherwise: [] };
     case 'group': return { ...block, body: [], always: [] };
     default: return block;
@@ -119,9 +120,19 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
     path = occurrence.parent;
     occurrence = parent;
   }
+  const completedBranches = new Set<string>();
+  for (const fact of seed.source?.facts ?? []) {
+    if (fact.index.lifecycle === 'completed' && fact.progress.frame?.source.kind === 'branch') {
+      completedBranches.add(keyOf(fact.progress.invocationPath));
+    }
+  }
+  const positionOf = (path: Address, order: readonly number[], cutOrder: readonly number[]) => seed.kind === 'replay'
+    ? compareWorkflowReplayOccurrenceV1({ path, order, cut: seed.fromOccurrencePath, cutOrder,
+      wasBranchCompleted: frame => completedBranches.has(keyOf(frame)) })
+    : compareWorkflowAuthoredOccurrenceOrderV1(order, cutOrder);
   const classify = (path: Address): WorkflowAuthoredOccurrencePositionV1 => {
     const occurrence = targetOccurrences(path);
-    return occurrence ? compareWorkflowAuthoredOccurrenceOrderV1(occurrence.order, target.order) : invalidCut();
+    return occurrence ? positionOf(path, occurrence.order, target.order) : invalidCut();
   };
   const shouldExecute = (path: Address) => {
     const position = classify(path);
@@ -177,14 +188,19 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
       if (index.lifecycle === 'superseded' || progress.invocationPath.blockId === rootPath.blockId) continue;
       const old = sourceOccurrences(progress.invocationPath);
       if (!old || index.runId !== source.seededFromRunId || index.attempt !== progress.attempt) return invalidCut();
-      const position = compareWorkflowAuthoredOccurrenceOrderV1(old.order, sourceCut.order);
+      const position = positionOf(progress.invocationPath, old.order, sourceCut.order);
       if (position !== 'before' && position !== 'enclosing') continue;
       const next = targetOccurrences(progress.invocationPath);
       const overridden = mocks.has(keyOf(progress.invocationPath));
+      // Compare a reused branch's authored body and the Parallel's policies. The
+      // selected sibling's body may change without changing this branch.
+      const retainedBranchId = position === 'before' && progress.frame?.source.kind === 'branch'
+        ? progress.frame.source.branchId : undefined;
+      const compareStructure = position === 'enclosing' || retainedBranchId !== undefined;
       if (!next || compareWorkflowAuthoredOccurrenceOrderV1(next.order, old.order) !== 'selected'
         || !overridden && (!sameAuthoredValue(old.definition.defaults, next.definition.defaults)
-        || !sameAuthoredValue(position === 'enclosing' ? enclosingSpec(old.block) : old.block,
-          position === 'enclosing' ? enclosingSpec(next.block) : next.block))) return invalidCut();
+        || !sameAuthoredValue(compareStructure ? enclosingSpec(old.block, retainedBranchId) : old.block,
+          compareStructure ? enclosingSpec(next.block, retainedBranchId) : next.block))) return invalidCut();
       if (!overridden && position === 'before' && 'execution' in old.block) {
         const choice = readWorkflowEngineChoiceV1(old.definition.defaults, old.block.execution);
         const binding = choice && !('roleId' in choice) ? choice.kind : undefined;

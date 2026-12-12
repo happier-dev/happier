@@ -77,6 +77,33 @@ describe('occurrence-seeded workflow execution', () => {
     expect(target.store.list().filter(row => row.blockKind === 'step').map(row => row.blockId)).toEqual(['third']);
   });
 
+  it('replays the selected branch and downstream steps without executing a completed parallel sibling again', async () => {
+    const parallel = { kind: 'parallel' as const, id: 'release', failurePolicy: 'collect_outcomes' as const, branches: [
+      { id: 'notes', blocks: [step('write-notes')] },
+      { id: 'ci', blocks: [step('check-ci')] },
+    ] };
+    const workflow = definition([step('prepare'), parallel, step('publish')]);
+    const source = await sourceFacts(workflow, {});
+    const editedNotes = { ...step('write-notes'), document: { text: 'Write shorter notes', references: [], attachments: [] } };
+    const editedWorkflow = definition([step('prepare'), { ...parallel, branches: [
+      { id: 'notes', blocks: [editedNotes] }, parallel.branches[1]!,
+    ] }, step('publish')]);
+    const fromOccurrencePath = { blockId: 'write-notes',
+      scope: [{ kind: 'branch', blockId: 'release', branchId: 'notes' }] } satisfies WorkflowInvocationPathV1;
+    const sourceAttemptId = source.facts.find(row => row.progress.invocationPath.blockId === 'write-notes')!.index.id;
+    const calls: string[] = [];
+    const target = coordinator(undefined, async ({ step, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      calls.push(step.id);
+      return { kind: 'completed', result: step.id };
+    });
+
+    await expect(target.run({ runId: targetRunId, definition: editedWorkflow, inputs: {},
+      executionSeed: { kind: 'replay', fromOccurrencePath, source: { ...source, sourceAttemptId } },
+    })).resolves.toMatchObject({ state: 'succeeded' });
+    expect(calls).toEqual(['write-notes', 'publish']);
+  });
+
   it('refuses changed captured upstream input before admitting effects', async () => {
     const workflow = { ...definition([step('first', [{ kind: 'input', name: 'value' }]), step('second')]),
       inputs: [{ name: 'value', valueType: 'string', required: true }] } satisfies WorkflowDefinitionV1;

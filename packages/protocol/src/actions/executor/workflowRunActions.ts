@@ -55,7 +55,7 @@ import { formatWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitio
 import { resolveWorkflowDefinitionRefV1, type WorkflowResolvedRepositoryDefinitionV1 } from '../../workflows/workflowDefinitionResolverV1.js';
 import { WorkflowRunAdmissionPreparationResultV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema, type WorkflowRunRecipientCensusResponseV1, type WorkflowRunExecutionAdmissionV1 } from '../../workflows/workflowRunKeyV1.js';
 import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, type WorkflowRunEncryptionV1, type WorkflowRunReadEncryptionV1 } from '../../workflows/workflowRunDataKeyV1.js';
-import { compareWorkflowAuthoredOccurrenceOrderV1, createWorkflowAuthoredOccurrenceLocatorV1,
+import { compareWorkflowAuthoredOccurrenceOrderV1, compareWorkflowReplayOccurrenceV1, createWorkflowAuthoredOccurrenceLocatorV1,
   resolveWorkflowInvocationStructureV1, resolveWorkflowRetainedConversationAttemptV1 } from '../../workflows/workflowInvocationStructureV1.js';
 import { decodeExecutionRunResultObservation, validateExecutionRunProfileResult, type ExecutionRunProfileResultContract } from '../../execution/runs/resultContract.js';
 import { PluginJsonSchemaV2Schema } from '../../plugins/contributions/jsonSchema.js';
@@ -1656,12 +1656,26 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           throw workflowError('currentness_conflict');
         }
       }
-      const graph = await readSeedInvocationGraph(seedAddress.seededFromRunId, seedAddress.sourceAttemptId, source, args.context.signal);
-      const exactAttempt = graph.get(seedAddress.sourceAttemptId);
-      if (!exactAttempt || !sameStrictJsonValue(exactAttempt.progress.invocationPath, fromOccurrencePath)) throw workflowError('invalid_input');
       const locate = createWorkflowAuthoredOccurrenceLocatorV1(source.accepted.authoredDefinition, source.accepted.frozenChildren);
       const cut = locate(fromOccurrencePath);
       if (!cut) throw workflowError('invalid_input');
+      const branchFrameDepths: boolean[] = [];
+      if (occurrenceReplay) {
+        let path = fromOccurrencePath;
+        for (let location = cut; location; ) {
+          const marker = path.scope.at(-1);
+          branchFrameDepths.unshift(marker?.kind === 'branch' && path.blockId === marker.blockId);
+          path = location.parent;
+          const parent = locate(path);
+          if (!parent) break;
+          location = parent;
+        }
+        branchFrameDepths.unshift(false); // The physical root has no authored occurrence.
+      }
+      const graph = await readSeedInvocationGraph(seedAddress.seededFromRunId, seedAddress.sourceAttemptId,
+        source, branchFrameDepths, args.context.signal);
+      const exactAttempt = graph.get(seedAddress.sourceAttemptId);
+      if (!exactAttempt || !sameStrictJsonValue(exactAttempt.progress.invocationPath, fromOccurrencePath)) throw workflowError('invalid_input');
       const lineage = new Set<string>();
       let ancestor: PriorInvocationRow | undefined = exactAttempt;
       while (ancestor) {
@@ -1673,6 +1687,24 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (!ancestor) throw workflowError('content_unavailable');
       }
       const pathKey = (path: { readonly blockId: string; readonly scope: readonly unknown[] }) => JSON.stringify(path);
+      const inheritedSource = 'executionSeed' in source.accepted && source.accepted.executionSeed?.kind === 'replay'
+        ? source.accepted.executionSeed.source : undefined;
+      const completedBranches = new Set<string>();
+      for (const { index, progress } of inheritedSource?.facts ?? []) {
+        if (index.lifecycle === 'completed' && progress.frame?.source.kind === 'branch') {
+          completedBranches.add(pathKey(progress.invocationPath));
+        }
+      }
+      for (const row of graph.values()) {
+        if (row.progress.frame?.source.kind !== 'branch' || !isCurrentInvocation(graph, row)) continue;
+        const key = pathKey(row.progress.invocationPath);
+        if (row.index.lifecycle === 'completed') completedBranches.add(key);
+        else completedBranches.delete(key);
+      }
+      const positionOf = (path: typeof fromOccurrencePath, order: readonly number[]) => occurrenceReplay
+        ? compareWorkflowReplayOccurrenceV1({ path, order, cut: fromOccurrencePath, cutOrder: cut.order,
+          wasBranchCompleted: frame => completedBranches.has(pathKey(frame)) })
+        : compareWorkflowAuthoredOccurrenceOrderV1(order, cut.order);
       const openSeedContainer = (
         container: NonNullable<WorkflowRunExecutionSeedV1['source']>['facts'][number]['progress']['container'],
         position: ReturnType<typeof compareWorkflowAuthoredOccurrenceOrderV1> | undefined,
@@ -1693,7 +1725,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const { index, progress } = row;
         const { blockKind, invocationPath, attempt, frame, container, result } = progress;
         const location = locate(invocationPath);
-        const position = location ? compareWorkflowAuthoredOccurrenceOrderV1(location.order, cut.order) : undefined;
+        const position = location ? positionOf(invocationPath, location.order) : undefined;
         const isCurrent = isCurrentInvocation(graph, row);
         const prior = isCurrent && (position === 'before' || position === 'enclosing');
         if (!prior && !lineage.has(index.id) && !(isCurrent && invocationPath.blockId === '$root')) continue;
@@ -1708,8 +1740,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             ...(position !== 'before' || !prior || index.lifecycle !== 'completed' || result === undefined ? {} : { result }) },
         });
       }
-      const inheritedSource = 'executionSeed' in source.accepted && source.accepted.executionSeed?.kind === 'replay'
-        ? source.accepted.executionSeed.source : undefined;
       if (inheritedSource) {
         const inheritedEntries: Array<{
           fact: NonNullable<WorkflowRunExecutionSeedV1['source']>['facts'][number];
@@ -1723,7 +1753,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           if (factIdByPath.has(key)) continue;
           const location = locate(progress.invocationPath);
           if (!location) continue;
-          const position = compareWorkflowAuthoredOccurrenceOrderV1(location.order, cut.order);
+          const position = positionOf(progress.invocationPath, location.order);
           if (position !== 'before' && position !== 'enclosing') continue;
           factIdByPath.set(key, index.id);
           inheritedEntries.push({ fact, location, position });
@@ -2282,6 +2312,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     runId: string,
     attemptId: string,
     encryption: Readonly<{ accountId: string; enc: WorkflowRunEncryptionV1 }>,
+    branchFrameDepths: readonly boolean[],
     signal?: AbortSignal,
   ): Promise<InvocationGraph> => {
     const indexById = new Map<string, WorkflowRunInvocationIndexV1>();
@@ -2323,8 +2354,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const cutOrdinal = cutDepth === null ? undefined : cut[cutDepth];
       for (const member of children.get(parentId) ?? []) {
         const ordinal = BigInt(member.memberOrdinal);
-        if (cutOrdinal !== undefined && ordinal > cutOrdinal) continue;
+        // Open sibling frame facts at a parallel cut even if authored later.
+        // Descendants are needed only for a branch whose effects already finished.
+        const siblingBranch = cutDepth !== null && branchFrameDepths[cutDepth] === true && ordinal !== cutOrdinal;
+        if (!siblingBranch && cutOrdinal !== undefined && ordinal > cutOrdinal) continue;
         applicable.add(member.id);
+        if (siblingBranch && member.lifecycle !== 'completed') continue;
         const nextDepth = cutOrdinal !== undefined && ordinal === cutOrdinal ? cutDepth! + 1 : null;
         if (nextDepth !== cut.length) pending.push({ parentId: member.id, cutDepth: nextDepth });
       }

@@ -219,6 +219,27 @@ export function compareWorkflowAuthoredOccurrenceOrderV1(left: readonly number[]
   return left.length === right.length ? 'selected' : left.length < right.length ? 'enclosing' : 'inside';
 }
 
+/** Parallel siblings have no causal order. A replay reuses only siblings that completed. */
+export function compareWorkflowReplayOccurrenceV1(input: Readonly<{
+  path: Address;
+  order: readonly number[];
+  cut: Address;
+  cutOrder: readonly number[];
+  wasBranchCompleted: (frame: Address) => boolean;
+}>): WorkflowAuthoredOccurrencePositionV1 {
+  const { path, cut, order, cutOrder, wasBranchCompleted } = input;
+  for (let depth = 0; depth < Math.min(path.scope.length, cut.scope.length); depth += 1) {
+    const marker = path.scope[depth]!;
+    const selected = cut.scope[depth]!;
+    if (sameStrictJsonValue(marker, selected)) continue;
+    if (marker.kind === 'branch' && selected.kind === 'branch' && marker.blockId === selected.blockId) {
+      return wasBranchCompleted({ blockId: marker.blockId, scope: path.scope.slice(0, depth + 1) }) ? 'before' : 'after';
+    }
+    break;
+  }
+  return compareWorkflowAuthoredOccurrenceOrderV1(order, cutOrder);
+}
+
 const rootPath: Address = { blockId: '$root', scope: [] };
 
 /** Find any reached or authored occurrence without expanding loops or executing the definition. */
