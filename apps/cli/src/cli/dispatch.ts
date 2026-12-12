@@ -99,6 +99,7 @@ export async function dispatchCli(params: Readonly<{
             providerSubcommand: subcommand,
             providerOptionValueCount: optionValueCount,
             omittedArgIndices,
+            sessionTargetWrapperIndices: tmux.removedIndices,
           });
           childArgs = argvForHeadlessTmuxChild(inputArgs, tmux, parsed.providerPositionalIndices);
         }

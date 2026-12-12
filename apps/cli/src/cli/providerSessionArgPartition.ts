@@ -43,6 +43,8 @@ export interface ProviderSessionArgPartitionOptions {
   readonly providerOptionValueCount?: ArgvOptionValueCount;
   /** Already claimed by root dispatch. Keep them in place until provider option roles are known. */
   readonly omittedArgIndices?: ReadonlySet<number>;
+  /** Preserve session targets across flags removed by the tmux launcher. */
+  readonly sessionTargetWrapperIndices?: ReadonlySet<number>;
   readonly separateProviderPositionals?: boolean;
   readonly directoryFlags?: readonly string[];
   readonly forwardModelFlag?: boolean;
@@ -280,26 +282,20 @@ export function partitionProviderSessionArgs(options: ProviderSessionArgPartitio
       }
       continue;
     }
-    if (arg === '--existing-session') {
-      const value = readOptionalValue(args, i);
-      if (value) {
-        existingSessionId = value;
-        i += 1;
-      }
-      continue;
-    }
-    if (arg === '--resume' || arg === '-r') {
-      const value = readOptionalValue(args, i);
-      if (options.forwardResumeFlag) {
-        providerArgs.push(arg);
-      }
-      if (value) {
-        resume = value;
+    if (arg === '--existing-session' || arg === '--resume' || arg === '-r') {
+      let valueAfter = i;
+      while (options.sessionTargetWrapperIndices?.has(valueAfter + 1)) valueAfter += 1;
+      const value = readOptionalValue(args, valueAfter);
+      if (arg === '--existing-session') {
+        existingSessionId = value ?? existingSessionId;
+      } else {
+        resume = value ?? resume;
         if (options.forwardResumeFlag) {
-          providerArgs.push(value);
+          providerArgs.push(arg);
+          if (value) providerArgs.push(value);
         }
-        i += 1;
       }
+      if (value) i = valueAfter + 1;
       continue;
     }
     if (arg === '--yolo') {
