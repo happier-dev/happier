@@ -64,25 +64,20 @@ describe('fetchAndApplyMachines error propagation', () => {
             },
             machineDataKeys: new Map(),
             throwOnError: true,
-            request: vi.fn(async () => ({
-                ok: true,
-                async json() {
-                    return [{
-                        id: 'm1',
-                        metadata: 'cipher',
-                        metadataVersion: 1,
-                        daemonState: null,
-                        daemonStateVersion: 0,
-                        dataEncryptionKey: null,
-                        seq: 1,
-                        active: true,
-                        activeAt: 1,
-                        revokedAt: null,
-                        createdAt: 1,
-                        updatedAt: 1,
-                    }];
-                },
-            } as any)),
+            request: vi.fn(async () => Response.json([{
+                id: 'm1',
+                metadata: 'cipher',
+                metadataVersion: 1,
+                daemonState: null,
+                daemonStateVersion: 0,
+                dataEncryptionKey: null,
+                seq: 1,
+                active: true,
+                activeAt: 1,
+                revokedAt: null,
+                createdAt: 1,
+                updatedAt: 1,
+            }])),
             applyMachines,
         });
 
@@ -95,25 +90,20 @@ describe('fetchAndApplyMachines error propagation', () => {
     it('keeps retained E2EE machines explicitly locked when token-only credentials have no encryption material', async () => {
         const credentials: AuthCredentials = { token: 'token-only' };
         const applyMachines = vi.fn();
-        const request = vi.fn(async (_path: string, _init: RequestInit) => ({
-            ok: true,
-            async json() {
-                return [{
-                    id: 'retained-e2ee',
-                    metadata: 'encrypted-metadata',
-                    metadataVersion: 7,
-                    daemonState: 'encrypted-daemon-state',
-                    daemonStateVersion: 11,
-                    dataEncryptionKey: 'encrypted-machine-key',
-                    seq: 13,
-                    active: true,
-                    activeAt: 17,
-                    revokedAt: null,
-                    createdAt: 1,
-                    updatedAt: 19,
-                }];
-            },
-        } as Response));
+        const request = vi.fn(async (_path: string, _init: RequestInit) => Response.json([{
+            id: 'retained-e2ee',
+            metadata: 'encrypted-metadata',
+            metadataVersion: 7,
+            daemonState: 'encrypted-daemon-state',
+            daemonStateVersion: 11,
+            dataEncryptionKey: 'encrypted-machine-key',
+            seq: 13,
+            active: true,
+            activeAt: 17,
+            revokedAt: null,
+            createdAt: 1,
+            updatedAt: 19,
+        }]));
         const machineDataKeys = new Map<string, MachineDataKeyCacheEntry>();
 
         await fetchAndApplyMachines({
@@ -151,25 +141,20 @@ describe('fetchAndApplyMachines error propagation', () => {
         const credentials: AuthCredentials = { token: 't', secret: 's' };
         const applyMachines = vi.fn();
         const decryptDaemonState = vi.fn(async () => ({ status: 'running' }));
-        const request = vi.fn(async (_path: string, _init: RequestInit) => ({
-            ok: true,
-            async json() {
-                return [{
-                    id: 'corrupt-e2ee',
-                    metadata: 'corrupt-metadata',
-                    metadataVersion: 23,
-                    daemonState: 'encrypted-daemon-state',
-                    daemonStateVersion: 29,
-                    dataEncryptionKey: 'encrypted-machine-key',
-                    seq: 31,
-                    active: true,
-                    activeAt: 37,
-                    revokedAt: null,
-                    createdAt: 1,
-                    updatedAt: 41,
-                }];
-            },
-        } as Response));
+        const request = vi.fn(async (_path: string, _init: RequestInit) => Response.json([{
+            id: 'corrupt-e2ee',
+            metadata: 'corrupt-metadata',
+            metadataVersion: 23,
+            daemonState: 'encrypted-daemon-state',
+            daemonStateVersion: 29,
+            dataEncryptionKey: 'encrypted-machine-key',
+            seq: 31,
+            active: true,
+            activeAt: 37,
+            revokedAt: null,
+            createdAt: 1,
+            updatedAt: 41,
+        }]));
 
         await fetchAndApplyMachines({
             credentials,
@@ -226,41 +211,36 @@ describe('fetchAndApplyMachines error propagation', () => {
                 getMachineEncryption: vi.fn(() => null),
             },
             machineDataKeys: new Map(),
-            request: vi.fn(async () => ({
-                ok: true,
-                async json() {
-                    return [
-                        {
-                            id: 'm1',
-                            metadata: 'cipher1',
-                            metadataVersion: 1,
-                            daemonState: null,
-                            daemonStateVersion: 0,
-                            dataEncryptionKey: null,
-                            seq: 1,
-                            active: true,
-                            activeAt: 10,
-                            revokedAt: null,
-                            createdAt: 1,
-                            updatedAt: 2,
-                        },
-                        {
-                            id: 'm2',
-                            metadata: 'cipher2',
-                            metadataVersion: 2,
-                            daemonState: null,
-                            daemonStateVersion: 0,
-                            dataEncryptionKey: null,
-                            seq: 2,
-                            active: false,
-                            activeAt: 20,
-                            revokedAt: null,
-                            createdAt: 3,
-                            updatedAt: 4,
-                        },
-                    ];
+            request: vi.fn(async () => Response.json([
+                {
+                    id: 'm1',
+                    metadata: 'cipher1',
+                    metadataVersion: 1,
+                    daemonState: null,
+                    daemonStateVersion: 0,
+                    dataEncryptionKey: null,
+                    seq: 1,
+                    active: true,
+                    activeAt: 10,
+                    revokedAt: null,
+                    createdAt: 1,
+                    updatedAt: 2,
                 },
-            } as any)),
+                {
+                    id: 'm2',
+                    metadata: 'cipher2',
+                    metadataVersion: 2,
+                    daemonState: null,
+                    daemonStateVersion: 0,
+                    dataEncryptionKey: null,
+                    seq: 2,
+                    active: false,
+                    activeAt: 20,
+                    revokedAt: null,
+                    createdAt: 3,
+                    updatedAt: 4,
+                },
+            ])),
             getCachedMachineDisplayEntry: (machineId) => machineId === 'm1'
                 ? { metadataVersion: 1, displayName: 'one', host: 'h1', homeDir: '/h1' } as any
                 : machineId === 'm2'
