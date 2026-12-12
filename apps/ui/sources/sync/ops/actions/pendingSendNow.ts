@@ -11,9 +11,17 @@ export function createUiPendingSendNowAction(
 ): NonNullable<ActionExecutorDeps['sessionPendingSendNow']> {
     return async input => {
         account.assertCurrent();
-        const { target, localId } = await resolvePendingMutationIdentity(input.sessionId, input.localId,
-            account.accountLifetime.scope, input.targetExecutionRunId);
+        const scope = account.accountLifetime.scope;
+        const resolveInput = () => resolvePendingMutationIdentity(input.sessionId, input.localId, scope, input.targetExecutionRunId);
+        const projected = await resolveInput();
+        let { target, localId } = projected;
         account.assertCurrent();
+        if (!target) {
+            await sync.fetchPendingMessages(input.sessionId, scope, projected.recipient, { accountLifetime: account.accountLifetime });
+            account.assertCurrent();
+            ({ target, localId } = await resolveInput());
+            account.assertCurrent();
+        }
         if (!target) return { ok: false, errorCode: 'pending_message_not_loaded', error: 'pending_message_not_loaded' };
         if (input.deliveryIntent === 'deliver_and_resume') return await deliverHeldOriginal(input, target);
         const owner = { serverId: account.serverId, accountLifetime: account.accountLifetime,

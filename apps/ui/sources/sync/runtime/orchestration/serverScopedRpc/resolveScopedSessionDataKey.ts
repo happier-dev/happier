@@ -218,6 +218,14 @@ export async function resolveScopedSessionEncryption(params: Readonly<{
    */
   readAccountCurrentness?: () => Promise<AccountEncryptionIdentity>;
 }>): Promise<SessionEncryption> {
+  const reader = await resolveScopedSessionContentReader(params);
+  if (!reader) throw createSessionEncryptionUnavailableError(params.sessionId, 'scoped_session_encryption_unavailable');
+  return reader;
+}
+
+async function resolveScopedSessionContentReader(
+  params: Parameters<typeof resolveScopedSessionEncryption>[0],
+): Promise<SessionEncryption | null> {
   const { context, sessionId, admittedSession } = params;
   const assertCurrent = () => {
     if (admittedSession && (admittedSession.id !== sessionId || !admittedSession.isCurrent())) {
@@ -250,6 +258,7 @@ export async function resolveScopedSessionEncryption(params: Readonly<{
     }),
   });
   assertCurrent();
+  if (cryptoContext.encryptionMode === 'plain') return null;
   const installed = await initializeScopedSessionReader({
     sessionId,
     serverId: context.targetServerId,
@@ -290,10 +299,10 @@ async function readRecipientEnvelopeReadiness(read: () => Promise<AccountEncrypt
  * captured Account authority. `null` for a token-only Account, which has no E2EE material.
  */
 export function createScopedSessionEncryptionSource(context: ScopedSessionEncryptionContext): Readonly<{
-  getSessionEncryption: (sessionId: string) => Promise<SessionEncryption>;
+  getSessionEncryption: (sessionId: string) => Promise<SessionEncryption | null>;
 }> | null {
   if (!context.encryption) return null;
   return {
-    getSessionEncryption: (sessionId) => resolveScopedSessionEncryption({ context, sessionId }),
+    getSessionEncryption: (sessionId) => resolveScopedSessionContentReader({ context, sessionId }),
   };
 }

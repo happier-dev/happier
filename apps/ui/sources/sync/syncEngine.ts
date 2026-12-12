@@ -6997,38 +6997,52 @@ class Sync {
         sessionId: string,
         expectedOutboxScope?: ServerAccountScope,
         recipient?: PendingMessage['recipient'],
-        options?: Readonly<Pick<Parameters<typeof fetchAndApplyPendingMessagesV2>[0], 'invalidateSnapshot' | 'reason'>>,
+        options?: Readonly<Pick<Parameters<typeof fetchAndApplyPendingMessagesV2>[0], 'invalidateSnapshot' | 'reason'> & {
+            accountLifetime?: ServerAccountScopeLifetime;
+        }>,
     ): Promise<void> {
         if (
-            expectedOutboxScope
+            !options?.accountLifetime && expectedOutboxScope
             && !areServerAccountScopesEqual(this.embedSessionScope ? this.getAppliedTransportAccountScope() : getActiveServerAccountScope(), expectedOutboxScope)
         ) {
             return;
         }
         await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request, isCurrent, serverWireMode, encryption, readBinding }) => {
-        if (
-            expectedOutboxScope
-            && !areServerAccountScopesEqual(outboxScope, expectedOutboxScope)
-        ) {
-            return;
-        }
-        for (const localId of await replayPersistedPendingOutboxForSession(sessionId, outboxScope)) {
-            if (shouldSchedulePendingOutboxTransportRetry(serverWireMode)) {
-                this.schedulePendingOutboxOperationRetry({ sessionId, localId, outboxScope });
+            if (expectedOutboxScope && !areServerAccountScopesEqual(outboxScope, expectedOutboxScope)) return;
+            // An Action replay hydrates the retained input without rearming the mounted Session's outbox.
+            if (!options?.accountLifetime) {
+                for (const localId of await replayPersistedPendingOutboxForSession(sessionId, outboxScope)) {
+                    if (shouldSchedulePendingOutboxTransportRetry(serverWireMode)) {
+                        this.schedulePendingOutboxOperationRetry({ sessionId, localId, outboxScope });
+                    }
+                }
             }
+            await fetchAndApplyPendingMessagesV2({
+                sessionId,
+                recipient,
+                invalidateSnapshot: options?.invalidateSnapshot,
+                reason: options?.reason,
+                encryption,
+                readBinding,
+                request,
+                outboxScope,
+                isOutboxScopeCurrent: isCurrent,
+            });
+        }, expectedOutboxScope, undefined, options?.accountLifetime);
+        if (!recipient && !options?.accountLifetime) {
+            this.requestTranscriptReconciliationForUncommittedLocalOutbound(sessionId, 'pending_snapshot');
         }
-        await fetchAndApplyPendingMessagesV2({
-            sessionId,
-            recipient,
-            invalidateSnapshot: options?.invalidateSnapshot,
-            reason: options?.reason,
-            encryption,
-            readBinding,
-            request,
-            outboxScope,
-            isOutboxScopeCurrent: isCurrent,
+    }
+
+    private requestTranscriptReconciliationForUncommittedLocalOutbound(
+        sessionId: string,
+        source: 'pending_snapshot' | 'socket_pending_changed',
+    ): void {
+        if (!hasUncommittedLocalOutboundProjection(storage.getState(), sessionId)) return;
+        syncReliabilityTelemetry.record('sync.pending.localOutboundTranscriptReconciliationRequested', {
+            source,
         });
-        }, expectedOutboxScope);
+        this.getOrCreateMessagesSync(sessionId).invalidateCoalesced();
     }
 
     private rearmPendingOutboxForActiveScope = (): Promise<void> => {

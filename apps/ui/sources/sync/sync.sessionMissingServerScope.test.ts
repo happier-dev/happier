@@ -3967,7 +3967,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect(storage.getState().sessionPending[sessionId]?.messages).toEqual([original]);
     });
 
-    it.each(['queued', 'blocked', 'discarded'] as const)('settles Send now for %s input through its exact Home without touching the active duplicate Session', async (status) => {
+    it.each(['queued', 'blocked', 'discarded', 'not projected'] as const)('settles Send now for %s input through its exact Home without touching the active duplicate Session', async (status) => {
         const sessionId = 'duplicate-send-now-session';
         const activeServer = await upsertServerProfile({ serverUrl: 'https://home-a.example', name: 'Home A' });
         const mountedServer = await upsertServerProfile({ serverUrl: 'https://home-b.example', name: 'Home B' });
@@ -3988,7 +3988,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             pendingOutboxScope: mountedScope,
         };
         storage.getState().applyPendingSnapshot(sessionId, {
-            messages: status === 'discarded' ? [] : [{
+            messages: status === 'discarded' || status === 'not projected' ? [] : [{
                 ...row,
                 ...(status === 'blocked' ? {
                     pendingDeliveryStatus: 'blocked',
@@ -4006,7 +4006,21 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         runtimeFetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
             const url = String(input);
             if (url.endsWith('/v1/features')) return currentPendingInputFeaturesResponse();
-            if (url.includes(`/v2/sessions/${sessionId}`) && !url.endsWith('/action')) {
+            if (new URL(url).pathname === `/v2/sessions/${sessionId}/pending`) {
+                return Response.json({ pending: [{
+                    localId: row.localId,
+                    content: { t: 'plain', v: row.rawRecord },
+                    status: 'queued',
+                    deliveryStatus: { status: 'queued' },
+                    position: 0,
+                    createdAt: 1,
+                    updatedAt: 1,
+                    discardedAt: null,
+                    discardedReason: null,
+                    authorAccountId: 'account-b',
+                }] });
+            }
+            if (new URL(url).pathname === `/v2/sessions/${sessionId}`) {
                 return Response.json({ session: {
                     id: sessionId,
                     createdAt: 1,
@@ -4039,7 +4053,9 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         const { createUiPendingSendNowAction } = await import('./ops/actions/pendingSendNow');
         const account = await captureLazyActionAccountContext(mountedServer.id);
         onTestFinished(() => account.dispose());
-        const executor = createActionExecutor({ sessionPendingSendNow: createUiPendingSendNowAction(account) });
+        const executor = createActionExecutor({ sessionPendingSendNow: createUiPendingSendNowAction(account, async () => {
+            throw new Error('Unexpected Deliver and resume');
+        }) });
         const result = await executor.execute('session.pending.sendNow', {
             sessionId, localId: row.localId, deliveryIntent: 'interrupt_and_send', serverId: mountedServer.id,
         }, { surface: 'ui', authority: 'present_user', serverId: mountedServer.id });
@@ -4054,6 +4070,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             ]);
             return;
         }
+        expect(result.ok, JSON.stringify(result)).toBe(true);
         expect(result).toMatchObject({ ok: true, result: { type: 'retry_scheduled' } });
 
         expect(requestMock).not.toHaveBeenCalled();
