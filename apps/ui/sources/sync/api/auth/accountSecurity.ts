@@ -111,24 +111,6 @@ export async function requestAccountPasswordEnrollmentEmail(
     ));
 }
 
-/**
- * Replace an existing Plain password. The expected credential revision fences
- * a concurrent change or reset; the Home refuses a stale attempt rather than
- * overwriting a newer credential.
- */
-export async function changeAccountPassword(request: ServerFetch, input: Readonly<{
-    expectedCredentialRevision: number;
-    currentPassword: string;
-    newPassword: string;
-    verificationToken?: string;
-}>, signal?: AbortSignal) {
-    return AccountPasswordMutationResponseV1Schema.parse(await call(request, ACCOUNT_PASSWORD_CHANGE_PATH_V1, {
-        v: 1,
-        kind: 'plain',
-        ...input,
-    }, signal, AccountPasswordMutationResponseV1Schema));
-}
-
 export async function submitAccountPasswordChange(
     request: ServerFetch,
     input: AccountPasswordChangeRequestV1,
@@ -137,26 +119,6 @@ export async function submitAccountPasswordChange(
     return AccountPasswordMutationResponseV1Schema.parse(await call(
         request, ACCOUNT_PASSWORD_CHANGE_PATH_V1, input, signal, AccountPasswordMutationResponseV1Schema,
     ));
-}
-
-/** Submit a fully prepared E2EE password replacement through the canonical mutation route. */
-export async function submitE2eeAccountPasswordChange(
-    request: ServerFetch,
-    input: Extract<AccountPasswordChangeRequestV1, { kind: 'e2ee' }>,
-): Promise<void> {
-    AccountPasswordMutationResponseV1Schema.parse(await call(request, ACCOUNT_PASSWORD_CHANGE_PATH_V1, input, undefined, AccountPasswordMutationResponseV1Schema));
-}
-
-/** Remove the native password credential and its email login locator. */
-export async function removeAccountPassword(request: ServerFetch, input: Readonly<{
-    expectedCredentialRevision: number;
-    currentPassword: string;
-}>, signal?: AbortSignal) {
-    return AccountPasswordMutationResponseV1Schema.parse(await call(request, ACCOUNT_PASSWORD_REMOVE_PATH_V1, {
-        v: 1,
-        kind: 'plain',
-        ...input,
-    }, signal, AccountPasswordMutationResponseV1Schema));
 }
 
 export async function submitAccountPasswordRemove(

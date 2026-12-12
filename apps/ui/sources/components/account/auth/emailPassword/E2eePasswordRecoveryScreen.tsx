@@ -25,7 +25,7 @@ import { encodeBase64 } from '@/encryption/base64';
 import {
     fetchAccountSecurity,
     prepareE2eeAccountPasswordChange,
-    submitE2eeAccountPasswordChange,
+    submitAccountPasswordChange,
 } from '@/sync/api/auth/accountSecurity';
 import { useExactHomeDestination } from '@/components/account/auth/useExactHomeDestination';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
@@ -245,7 +245,7 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
                 signal,
             });
             if (!mountedRef.current || signal.aborted || contextRef.current !== context) return;
-            await submitE2eeAccountPasswordChange(request, prepared);
+            await submitAccountPasswordChange(request, prepared);
             if (!mountedRef.current || signal.aborted || contextRef.current !== context) return;
             let completed = false;
             await presentFirstKeyCredentialLifecycle({

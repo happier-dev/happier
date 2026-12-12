@@ -21,7 +21,7 @@ import {
     prepareE2eeAccountPasswordChange,
     prepareE2eeAccountPasswordRemove,
     prepareAccountEncryptionModePasswordCredential,
-    submitE2eeAccountPasswordChange,
+    submitAccountPasswordChange,
 } from './accountSecurity';
 
 const secret = new Uint8Array(32).fill(17);
@@ -263,7 +263,7 @@ describe('E2EE Account Security mutation client', () => {
             },
         });
 
-        await submitE2eeAccountPasswordChange(request, submitted);
+        await submitAccountPasswordChange(request, submitted);
 
         expect(calls.map((call) => call.path)).toEqual([
             '/v1/auth/password/mutation/challenge',

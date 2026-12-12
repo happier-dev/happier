@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import type { ServerFetch } from '@/sync/http/client';
 import { HappyError } from '@/utils/errors/errors';
-import { changeAccountPassword, changeAccountSignInEmail, fetchAccountSecurity } from './accountSecurity';
+import { submitAccountPasswordChange, changeAccountSignInEmail, fetchAccountSecurity } from './accountSecurity';
 
-const input = { expectedCredentialRevision: 4, currentPassword: 'current password', newPassword: 'replacement password' };
+const input = { v: 1, kind: 'plain', expectedCredentialRevision: 4, currentPassword: 'current password', newPassword: 'replacement password' } as const;
 
 describe('Account Security mutation transport settlement', () => {
     it.each([false, true])('classifies transport loss from the canonical issued witness: %s', async (issued) => {
@@ -15,9 +15,9 @@ describe('Account Security mutation transport settlement', () => {
             throw failure;
         };
         if (issued) {
-            await expect(changeAccountPassword(request, input)).rejects.toMatchObject({ code: 'outcome_unknown' });
+            await expect(submitAccountPasswordChange(request, input)).rejects.toMatchObject({ code: 'outcome_unknown' });
         } else {
-            await expect(changeAccountPassword(request, input)).rejects.toBe(failure);
+            await expect(submitAccountPasswordChange(request, input)).rejects.toBe(failure);
         }
     });
 
@@ -26,7 +26,7 @@ describe('Account Security mutation transport settlement', () => {
             options?.onIssued?.();
             return Response.json({ error: 'credential_revision_conflict' }, { status: 409 });
         };
-        await expect(changeAccountPassword(request, input)).rejects.toMatchObject({
+        await expect(submitAccountPasswordChange(request, input)).rejects.toMatchObject({
             code: 'credential_revision_conflict', status: 409,
         });
     });
@@ -36,7 +36,7 @@ describe('Account Security mutation transport settlement', () => {
             options?.onIssued?.();
             return Response.json({ v: 1, status: 'not-a-verdict' });
         };
-        await expect(changeAccountPassword(request, input)).rejects.toMatchObject({ code: 'outcome_unknown' });
+        await expect(submitAccountPasswordChange(request, input)).rejects.toMatchObject({ code: 'outcome_unknown' });
     });
 
     it.each([
@@ -48,7 +48,7 @@ describe('Account Security mutation transport settlement', () => {
             options?.onIssued?.();
             return new Response(body, { status });
         };
-        await expect(changeAccountPassword(request, input)).rejects.toMatchObject({ code: 'outcome_unknown' });
+        await expect(submitAccountPasswordChange(request, input)).rejects.toMatchObject({ code: 'outcome_unknown' });
     });
 
     it('does not treat a failed projection read as a mutation', async () => {
@@ -74,7 +74,7 @@ describe('Account Security mutation transport settlement', () => {
         controller.abort();
         let requested = false;
         const request: ServerFetch = async () => { requested = true; return Response.json({ v: 1, status: 'updated' }); };
-        await expect(changeAccountPassword(request, input, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+        await expect(submitAccountPasswordChange(request, input, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
         expect(requested).toBe(false);
     });
 });
