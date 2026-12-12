@@ -10,7 +10,7 @@ import type { MachineServiceRowV1 } from '@happier-dev/protocol/actions/specs/ma
 import { createManagedServicesOwner, type ProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import { attachDeploymentServiceHealthNotices, attachInfrastructureServiceHealthNotices, notifyDeploymentServiceHealthNoticesSettled } from '@/deployments/deploymentServiceHealthNotices';
-import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { readArtifactMutationKind, readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
@@ -195,10 +195,13 @@ function createHttpHarness(accountId: string) {
         const id = typeof mutation.id === 'string' ? mutation.id : path.split('/')[3]!;
         const prior = stored.get(id);
         const version = Number(prior?.headerVersion ?? 0) + 1;
+        const kind = readArtifactMutationKind(input, mutation);
         stored.set(id, {
-            ...prior,
-            ...mutation,
             id,
+            header: mutation.header ?? prior?.header,
+            body: mutation.body ?? prior?.body,
+            kind: kind.kind ?? prior?.kind ?? null,
+            kindHint: kind.kindHint ?? prior?.kindHint ?? null,
             ownerAccountId: accountId,
             access: 'owner',
             publicAudience: 'none',
@@ -312,10 +315,12 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
         }
     });
 
-    it('coalesces the initial open-notice check across concurrent multi-environment healthy boots', async () => {
+    it('batches initial healthy-boot notice reads once per Environment', async () => {
         const http = createHttpHarness(accountId);
         const env1 = createDeploymentEnvironmentDetailV1();
         const env2 = createDeploymentEnvironmentDetailV1();
+        env2.environment.id = 'environment-b';
+        env2.targetLinks[0]!.targetLink.environmentId = env2.environment.id;
         const harness1 = createServiceHarness({
             environmentId: env1.environment.id,
             machineId: 'machine-a',
@@ -361,7 +366,7 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             expect(http.counts.machineLabelReads).toBe(0);
             expect(readHealthAlertSource).not.toHaveBeenCalled();
             expect(http.counts.artifactListGets, 'concurrent environment boots must not page all account notices').toBe(0);
-            expect(http.counts.artifactReadBatchPosts, 'concurrent environment boots share one key-based open-notice batch read').toBe(1);
+            expect(http.counts.artifactReadBatchPosts, 'each Environment batches its service notice keys once').toBe(2);
         } finally {
             a1.dispose();
             a2.dispose();

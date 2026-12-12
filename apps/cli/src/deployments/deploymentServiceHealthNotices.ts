@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentEnvironmentDetailV1, DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentHealthAggregateLeaseV1 } from '@happier-dev/deployments';
@@ -29,15 +28,6 @@ type ServiceHealthNoticeSubject = Parameters<typeof healthAlertIdentityTupleV1>[
 const serviceHealthSubjectKey = (subject: ServiceHealthNoticeSubject) =>
     JSON.stringify(healthAlertIdentityTupleV1(subject));
 
-type PendingOpenHealthNoticeBatch = {
-    subjectsByKey: Map<string, ServiceHealthNoticeSubject>;
-    abort: AbortController;
-    waiters: number;
-    promise: Promise<ReadonlySet<string> | null>;
-    resolve: (value: ReadonlySet<string> | null) => void;
-    reject: (reason: unknown) => void;
-};
-const pendingOpenHealthNoticeBatches = new Map<string, PendingOpenHealthNoticeBatch>();
 const pendingServingAdmissions = new Map<string, Set<() => void>>();
 
 const servingAdmissionKey = (environmentId: string, deploymentId: string) =>
@@ -51,97 +41,6 @@ export function notifyDeploymentServiceHealthNoticesSettled(scope: Readonly<{
     const callbacks = pendingServingAdmissions.get(servingAdmissionKey(scope.environmentId, scope.deploymentId));
     if (!callbacks) return;
     for (const recheck of [...callbacks]) recheck();
-}
-
-function openHealthNoticeScanKey(input: Readonly<{
-    serverHttpBaseUrl: string;
-    accountId: string;
-    credentials: StoredCredentials;
-}>): string {
-    const hash = createHash('sha256')
-        .update(input.serverHttpBaseUrl).update('\0')
-        .update(input.accountId).update('\0')
-        .update(input.credentials.token).update('\0');
-    const { encryption } = input.credentials;
-    if (!encryption) hash.update('plain');
-    else if (encryption.type === 'legacy') hash.update('legacy\0').update(encryption.secret);
-    else hash.update('dataKey\0').update(encryption.publicKey).update('\0').update(encryption.machineKey);
-    return hash.digest('hex');
-}
-
-function raceOpenHealthNoticeWaiter<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-    if (signal.aborted) return Promise.reject(signal.reason);
-    return new Promise<T>((resolve, reject) => {
-        const onAbort = () => reject(signal.reason);
-        signal.addEventListener('abort', onAbort, { once: true });
-        promise.then(
-            value => { signal.removeEventListener('abort', onAbort); resolve(value); },
-            error => { signal.removeEventListener('abort', onAbort); reject(error); },
-        );
-    });
-}
-
-/** Coalesces concurrent initial healthy boot checks within the same tick into one
- * key-based service_health header batch read, dropping immediately on flush (no TTL cache). */
-async function readCoalescedOpenServiceHealthNoticeKeys(params: Readonly<{
-    store: ReturnType<typeof createCredentialedAccountArtifactStore>;
-    accountId: string;
-    serverHttpBaseUrl: string;
-    credentials: StoredCredentials;
-    subjects: readonly ServiceHealthNoticeSubject[];
-    signal: AbortSignal;
-}>): Promise<ReadonlySet<string> | null> {
-    params.signal.throwIfAborted();
-    if (params.subjects.length === 0) return new Set();
-    const key = openHealthNoticeScanKey(params);
-    let batch = pendingOpenHealthNoticeBatches.get(key);
-    if (!batch) {
-        const abort = new AbortController();
-        let resolve!: (value: ReadonlySet<string> | null) => void;
-        let reject!: (reason: unknown) => void;
-        const promise = new Promise<ReadonlySet<string> | null>((res, rej) => {
-            resolve = res;
-            reject = rej;
-        });
-        promise.catch(() => {});
-        const created: PendingOpenHealthNoticeBatch = {
-            subjectsByKey: new Map(),
-            abort,
-            waiters: 0,
-            promise,
-            resolve,
-            reject,
-        };
-        pendingOpenHealthNoticeBatches.set(key, created);
-        queueMicrotask(() => {
-            if (pendingOpenHealthNoticeBatches.get(key) === created) {
-                pendingOpenHealthNoticeBatches.delete(key);
-            }
-            if (created.abort.signal.aborted) {
-                created.reject(created.abort.signal.reason);
-                return;
-            }
-            void runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => params.store.readOpenServiceHealthNoticeKeys({
-                accountId: params.accountId,
-                subjects: [...created.subjectsByKey.values()],
-                signal: created.abort.signal,
-            })).then(created.resolve, created.reject);
-        });
-        batch = created;
-    }
-    for (const subject of params.subjects) {
-        const subjectKey = serviceHealthSubjectKey(subject);
-        if (!batch.subjectsByKey.has(subjectKey)) batch.subjectsByKey.set(subjectKey, subject);
-    }
-    batch.waiters += 1;
-    try {
-        return await raceOpenHealthNoticeWaiter(batch.promise, params.signal);
-    } finally {
-        batch.waiters -= 1;
-        if (batch.waiters === 0 && !batch.abort.signal.aborted && params.signal.aborted) {
-            batch.abort.abort(params.signal.reason);
-        }
-    }
 }
 
 export type ConfiguredHealthCheckNoticeHost = Readonly<{
@@ -263,8 +162,9 @@ export function attachInfrastructureServiceHealthNotices(input: Readonly<{
             const { accountId, credentials, serverHttpBaseUrl } = runtime;
             const store = createCredentialedAccountArtifactStore(credentials, { serverIdentityId: target.serverId });
             if (recovered) {
-                const open = await readCoalescedOpenServiceHealthNoticeKeys({ store, accountId, credentials,
-                    serverHttpBaseUrl, subjects: [handle.identity], signal: joined });
+                const open = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => store.readOpenServiceHealthNoticeKeys({
+                    accountId, subjects: [handle.identity], signal: joined,
+                }));
                 if (!open?.has(serviceHealthSubjectKey(handle.identity))) return;
             }
             if (!isCurrent()) return;
@@ -512,10 +412,10 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
                 : []),
         ];
         let initialOpenNotices: Promise<ReadonlySet<string> | null> | undefined;
-        const readInitialOpenNotices = () => initialOpenNotices ??= readCoalescedOpenServiceHealthNoticeKeys({
-            store, accountId, serverHttpBaseUrl: input.serverHttpBaseUrl, credentials: input.credentials,
-            subjects: initialNoticeSubjects, signal: controller.signal,
-        });
+        const readInitialOpenNotices = () => initialOpenNotices ??= runWithServerHttpBaseUrl(input.serverHttpBaseUrl,
+            () => store.readOpenServiceHealthNoticeKeys({
+                accountId, subjects: initialNoticeSubjects, signal: controller.signal,
+            }));
         for (const service of services) attachService(service, readInitialAlertDelivery, readInitialOpenNotices);
         if (health) attachHealth(health, accountId, readInitialOpenNotices);
         const native = input.nativeWorkload;
