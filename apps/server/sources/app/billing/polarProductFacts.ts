@@ -25,7 +25,7 @@ export function resolvePolarBillingProductKind(
     return productId && taggedPlan?.prices.some(price => price.polarProductId) ? null : kind;
 }
 
-function hasYearlyPlusProductTag(item: PolarSubscription | PolarOrder): boolean {
+export function hasYearlyPlusProductTag(item: PolarSubscription | PolarOrder): boolean {
     const interval = item.product?.metadata?.happier_interval;
     const kind = productKind(item);
     return interval === 'year' && kind !== null && isPolarAccountPlanInterval(kind, interval);

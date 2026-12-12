@@ -8,6 +8,7 @@ import { anonymizeAccountDailyCostsInTx, materializeDailyAccountCosts, measuredV
 import { readOperatorEconomicsOverview, readOperatorEconomicsPeriod } from './operatorEconomicsRead';
 import { buildOperatorEconomicsCsv } from './operatorEconomicsCsv';
 import { startRetentionWorker } from '@/app/retention/runtime/startRetentionWorker';
+import { recordVerifiedPolarOrdersInTx } from '@/app/billing/revenueLedger';
 
 const dayKey = '2026-02-05';
 const cloudEnv = {
@@ -24,6 +25,33 @@ describe('operator cost sources on SQLite', () => {
         harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-operator-cost-', initAuth: false, initEncrypt: true });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it('recognizes a verified yearly Plus charge during its service months', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const orderId = randomUUID();
+        const order = {
+            id: orderId, status: 'paid', paid: true, net_amount: 6900, currency: 'usd',
+            created_at: '2026-03-01T00:00:00Z', billing_reason: 'subscription_create',
+            subscription_id: 'yearly-plus-subscription', product_id: 'yearly-plus-product',
+            product: { metadata: { happier_kind: 'plus', happier_interval: 'year' } },
+            customer: { external_id: account.id }, metadata: { reference_id: account.id },
+        };
+        const env = { ...cloudEnv, HAPPIER_FEATURE_PLANS__ENABLED: 'true' };
+        await inTx(tx => recordVerifiedPolarOrdersInTx(tx, [order], account.id, env));
+        const verified = { ...order, items: [
+            { amount: 6900, start_timestamp: '2026-03-01T00:00:00Z', end_timestamp: '2027-03-01T00:00:00Z' },
+        ] };
+        await inTx(tx => recordVerifiedPolarOrdersInTx(tx, [verified, verified], account.id, env));
+        const ranges = [['2026-03-01', '2026-04-01', 575], ['2026-04-01', '2026-05-01', 575],
+            ['2026-03-01', '2027-03-01', 6900]] as const;
+        for (const [from, to, grossCents] of ranges) {
+            const period = await readOperatorEconomicsPeriod(from, to, account.id);
+            expect(period.revenue).toMatchObject([{ accountId: account.id, currency: 'usd', grossCents }]);
+        }
+        expect((await readOperatorEconomicsPeriod('2027-03-01', '2027-04-01', account.id)).revenue).toEqual([]);
+        const charge = await db.billingRevenueEntry.findUniqueOrThrow({ where: { id: `polar:order:${orderId}` } });
+        expect(charge.grossCents).toBe(6900);
+    });
 
     it('seeds version one only once and materializes measured Voice cost off the request path', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });

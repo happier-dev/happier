@@ -6,6 +6,7 @@ import { storageSql } from '@/storage/storageSql';
 import { dayBounds, isErasedEconomicsAccountId, measuredVoice, normalizeCostMeasurementMask, readOperatorCostRateVersions } from './operatorCosts';
 import { readVoiceDayCorrections } from './operatorEconomicsVoice';
 import { PENDING_POLAR_REFUND_REVERSAL } from '@/app/billing/revenueLedger';
+import { recognizedRevenuePeriod } from './revenueRecognitionPeriod';
 
 export type OperatorEconomicsPeriod = Readonly<HomeEconomicsPeriodV1>;
 
@@ -58,12 +59,19 @@ export async function readOperatorEconomicsPeriodInTx(
     const accountWhere = accountId ? { accountId } : {};
     const overview = accountId === null;
     const lastMonth = new Date(end.getTime() - 1).toISOString().slice(0, 7);
-    const revenueWhere = { occurredAt: { gte: start, lt: end }, kind: { not: PENDING_POLAR_REFUND_REVERSAL }, ...accountWhere };
+    const revenueWhere = { recognitionEndsAt: null, occurredAt: { gte: start, lt: end },
+        kind: { not: PENDING_POLAR_REFUND_REVERSAL }, ...accountWhere };
     const costWhere = { dayKey: { gte: fromDay, lt: toDay }, ...accountWhere };
-    const [revenueGroups, rollupGroups, fixedCosts, rateVersions] = await Promise.all([
+    const [revenueGroups, annualEntries, rollupGroups, fixedCosts, rateVersions] = await Promise.all([
         overview ? tx.billingRevenueEntry.groupBy({ by: ['currency', 'feeEstimated'], where: revenueWhere, _sum: revenueAmounts })
             .then(groups => groups.map(group => ({ ...group, accountId: null })))
             : tx.billingRevenueEntry.groupBy({ by: ['accountId', 'currency', 'feeEstimated'], where: revenueWhere, _sum: revenueAmounts }),
+        tx.billingRevenueEntry.findMany({
+            where: { recognitionEndsAt: { gt: start }, recognitionStartsAt: { lt: end },
+                kind: { not: PENDING_POLAR_REFUND_REVERSAL }, ...accountWhere },
+            select: { accountId: !overview, currency: true, feeEstimated: true,
+                ...revenueAmounts, recognitionStartsAt: true, recognitionEndsAt: true },
+        }),
         overview ? tx.accountDailyCostRollup.groupBy({ by: ['measuredMask'], where: costWhere, _sum: costAmounts })
             .then(groups => groups.map(group => ({ ...group, accountId: '', _count: { _all: 0 } })))
             : tx.accountDailyCostRollup.groupBy({ by: ['accountId', 'measuredMask'], where: costWhere, _count: { _all: true }, _sum: costAmounts }),
@@ -74,15 +82,24 @@ export async function readOperatorEconomicsPeriodInTx(
         readOperatorCostRateVersions(tx),
     ]);
     const revenue = new Map<string, RevenueTotal>();
-    for (const group of revenueGroups) {
-        const key = `${visibleAccountId(group.accountId) ?? ''}\0${group.currency}`;
+    const addRevenue = (accountId: string | null, currency: string, feeEstimated: boolean,
+        amounts: { grossCents: number | null; feeCents: number | null; netCents: number | null }) => {
+        const visibleId = visibleAccountId(accountId);
+        const key = `${visibleId ?? ''}\0${currency}`;
         const previous = revenue.get(key);
         revenue.set(key, {
-            accountId: visibleAccountId(group.accountId), currency: group.currency,
-            grossCents: (previous?.grossCents ?? 0) + (group._sum.grossCents ?? 0),
-            feeCents: (previous?.feeCents ?? 0) + (group._sum.feeCents ?? 0),
-            netCents: (previous?.netCents ?? 0) + (group._sum.netCents ?? 0),
-            feeEstimated: (previous?.feeEstimated ?? false) || group.feeEstimated,
+            accountId: visibleId, currency,
+            grossCents: (previous?.grossCents ?? 0) + (amounts.grossCents ?? 0),
+            feeCents: (previous?.feeCents ?? 0) + (amounts.feeCents ?? 0),
+            netCents: (previous?.netCents ?? 0) + (amounts.netCents ?? 0),
+            feeEstimated: (previous?.feeEstimated ?? false) || feeEstimated,
+        });
+    };
+    for (const group of revenueGroups) addRevenue(group.accountId, group.currency, group.feeEstimated, group._sum);
+    for (const entry of annualEntries) {
+        const recognize = recognizedRevenuePeriod(entry, start, end);
+        addRevenue(overview ? null : entry.accountId, entry.currency, entry.feeEstimated, {
+            grossCents: recognize(entry.grossCents), feeCents: recognize(entry.feeCents), netCents: recognize(entry.netCents),
         });
     }
     const costs = new Map<string, CostTotal>();

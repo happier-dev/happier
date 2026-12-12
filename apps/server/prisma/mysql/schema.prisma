@@ -1749,11 +1749,14 @@ model BillingRevenueEntry {
     currency       String
     featureKey     String?
     occurredAt     DateTime
+    recognitionStartsAt DateTime?
+    recognitionEndsAt DateTime?
     createdAt      DateTime @default(now())
     updatedAt      DateTime @updatedAt
 
     @@index([accountId, occurredAt])
     @@index([occurredAt, currency])
+    @@index([recognitionEndsAt])
     @@index([relatedEntryId])
     @@index([provider, providerTransactionId])
     @@index([accountId, nativeReferralChain], map: "BillingRevenueEntry_native_referral_chain_idx")

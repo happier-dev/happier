@@ -125,6 +125,11 @@ const PolarOrderSchema = z.object({
     checkout_id: z.nullish(z.string()),
     subscription_id: z.nullish(z.string()),
     billing_reason: z.nullish(z.string()),
+    items: z.optional(z.array(z.object({
+        amount: z.int(),
+        start_timestamp: z.nullish(z.string()),
+        end_timestamp: z.nullish(z.string()),
+    }))),
     discount_id: z.nullish(z.string()),
     metadata: MetadataSchema,
     product: ProductMetadataSchema,

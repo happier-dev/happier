@@ -10,6 +10,7 @@ import { earnTeamCustomerReferralRewardsInTx, isReversedPolarReferralOrder, reco
 import { getNativeReferralReceipt, settleAppleReferralCreditInTx } from './nativeReferralOffers';
 import { isPolarSettledOrderStatus, teamCustomerId, type PolarDisputeWebhook, type PolarOrder, type PolarRefund } from './polarClient';
 import type { RevenueCatWebhookEvent } from './revenueCatClient';
+import { hasYearlyPlusProductTag } from './polarProductFacts';
 
 const CURRENCY_CODE_RE = /^[a-z]{3}$/i;
 export const PENDING_POLAR_REFUND_REVERSAL = 'refund_reversal_pending';
@@ -57,6 +58,22 @@ function verifiedOrderAccountId(order: PolarOrder): string | null {
     return typeof candidateId === 'string' && isAccountIdForStorageKey(candidateId) ? candidateId : null;
 }
 
+function readVerifiedAnnualPeriod(order: PolarOrder) {
+    if (!order.subscription_id || !hasYearlyPlusProductTag(order)) return undefined;
+    let period: { recognitionStartsAt: Date; recognitionEndsAt: Date } | undefined;
+    for (const item of order.items ?? []) {
+        // A prorated credit can share the order but does not define the new paid term.
+        if (item.amount <= 0) continue;
+        const startsAt = item.start_timestamp && verifiedDate(item.start_timestamp);
+        const endsAt = item.end_timestamp && verifiedDate(item.end_timestamp);
+        if (!startsAt || !endsAt || startsAt >= endsAt) return undefined;
+        if (period && (period.recognitionStartsAt.getTime() !== startsAt.getTime()
+            || period.recognitionEndsAt.getTime() !== endsAt.getTime())) return undefined;
+        period = { recognitionStartsAt: startsAt, recognitionEndsAt: endsAt };
+    }
+    return period;
+}
+
 function buildVerifiedPolarOrderEntry(order: PolarOrder, accountId: string | null) {
     const grossCents = verifiedOrderAmount(order);
     const currency = verifiedCurrency(order.currency);
@@ -68,6 +85,7 @@ function buildVerifiedPolarOrderEntry(order: PolarOrder, accountId: string | nul
         && verifiedCurrency(order.platform_fee_currency) === currency;
     const feeCents = feeMeasured ? fee : 0;
     return {
+        ...readVerifiedAnnualPeriod(order),
         id: `polar:order:${order.id}`,
         accountId,
         provider: 'polar' as const,
@@ -90,9 +108,11 @@ async function recordVerifiedPolarOrderInTx(tx: Tx, order: PolarOrder) {
     const entry = buildVerifiedPolarOrderEntry(order, accountId);
     if (!entry) return null;
     const stored = await tx.billingRevenueEntry.upsert({
-        where: { id: entry.id }, create: entry, update: {}, select: { accountId: true, feeEstimated: true },
+        where: { id: entry.id }, create: entry, update: {},
+        select: { accountId: true, feeEstimated: true, recognitionStartsAt: true },
     });
     if (stored.feeEstimated && !entry.feeEstimated) await recordMeasuredOrderFeeInTx(tx, entry);
+    if (!stored.recognitionStartsAt) await recordVerifiedRecognitionPeriodInTx(tx, entry);
     return stored;
 }
 
@@ -100,6 +120,15 @@ async function recordMeasuredOrderFeeInTx(tx: Tx, entry: NonNullable<ReturnType<
     await tx.billingRevenueEntry.updateMany({
         where: { id: entry.id, feeEstimated: true, grossCents: entry.grossCents, currency: entry.currency },
         data: { feeCents: entry.feeCents, feeEstimated: false, netCents: entry.netCents },
+    });
+}
+
+async function recordVerifiedRecognitionPeriodInTx(tx: Tx, entry: NonNullable<ReturnType<typeof buildVerifiedPolarOrderEntry>>) {
+    if (!entry.recognitionStartsAt || !entry.recognitionEndsAt) return;
+    await tx.billingRevenueEntry.updateMany({
+        where: { id: entry.id, grossCents: entry.grossCents, currency: entry.currency,
+            recognitionStartsAt: null, recognitionEndsAt: null },
+        data: { recognitionStartsAt: entry.recognitionStartsAt, recognitionEndsAt: entry.recognitionEndsAt },
     });
 }
 
@@ -115,23 +144,26 @@ async function recordVerifiedPolarOrderEntriesBatchInTx(
     }
     const existingIds = new Set<string>();
     const measuredFeeUpdates: NonNullable<ReturnType<typeof buildVerifiedPolarOrderEntry>>[] = [];
+    const annualPeriodUpdates: typeof measuredFeeUpdates = [];
     for (const chunk of portableQueryChunks({ values: [...deduplicated.keys()], bindingsPerValue: 1, fixedBindings: 1 })) {
         const existing = await tx.billingRevenueEntry.findMany({
             where: { id: { in: [...chunk] } },
-            select: { id: true, feeEstimated: true },
+            select: { id: true, feeEstimated: true, recognitionStartsAt: true },
         });
         for (const row of existing) {
             existingIds.add(row.id);
             const entry = deduplicated.get(row.id)!;
             if (row.feeEstimated && !entry.feeEstimated) measuredFeeUpdates.push(entry);
+            if (!row.recognitionStartsAt && entry.recognitionStartsAt) annualPeriodUpdates.push(entry);
         }
     }
     if (measuredFeeUpdates.length > 0) {
         await Promise.all(measuredFeeUpdates.map(entry => recordMeasuredOrderFeeInTx(tx, entry)));
     }
+    for (const entry of annualPeriodUpdates) await recordVerifiedRecognitionPeriodInTx(tx, entry);
     const missing = [...deduplicated.values()].filter((entry) => !existingIds.has(entry.id));
     if (missing.length === 0) return;
-    for (const chunk of portableQueryChunks({ values: missing, bindingsPerValue: 12, fixedBindings: 1 })) {
+    for (const chunk of portableQueryChunks({ values: missing, bindingsPerValue: 14, fixedBindings: 1 })) {
         await tx.billingRevenueEntry.createMany({ data: [...chunk] });
     }
 }
