@@ -1,3 +1,4 @@
+import { lockPendingWriteTargetsInTx } from '@/app/session/pending/lockPendingWriteTargetsInTx';
 import type { Prisma } from '@prisma/client';
 import { afterTx } from '@/storage/inTx';
 import { log } from '@/utils/logging/log';
@@ -33,14 +34,10 @@ export async function deleteOwnedSession(params: {
                 return false;
             }
 
-            const recipientAccountIds = new Set<string>();
-            recipientAccountIds.add(session.accountId);
-            for (const share of session.shares) {
-                recipientAccountIds.add(share.sharedWithUserId);
-            }
+            await lockPendingWriteTargetsInTx(tx, params.sessionId);
 
             const recipientCursors: Array<{ accountId: string; cursor: number }> = [];
-            for (const accountId of [...recipientAccountIds].sort()) {
+            for (const accountId of session.recipientAccountIds) {
                 const cursor = await markAccountChanged(tx, {
                     accountId,
                     kind: 'session',

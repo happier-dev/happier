@@ -1,3 +1,4 @@
+import { lockPendingWriteTargetsInTx } from '@/app/session/pending/lockPendingWriteTargetsInTx';
 import { invalidateSessionRelayAuthorizationForSession } from '@/app/api/socket/sessionRelayAuthCache';
 import { tombstoneSessionDraftForLifecycleInTx } from '@/app/account/sessionDrafts/sessionDraftService';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
@@ -58,6 +59,8 @@ export async function removeSessionCloudCopyInTx(tx: Tx, params: {
     const recipient = await loadSessionDeleteRecipients(tx, { sessionId });
     if (!recipient) throw new Error('Claimed session disappeared during cloud copy removal');
 
+    await lockPendingWriteTargetsInTx(tx, sessionId);
+
     await deleteSessionTranscriptChildren(tx, sessionId);
     const where = { sessionId };
     await tx.sessionTurn.deleteMany({ where });
@@ -67,15 +70,17 @@ export async function removeSessionCloudCopyInTx(tx: Tx, params: {
     await tx.sessionShare.deleteMany({ where });
     await tx.publicSessionShare.deleteMany({ where });
 
-    const ownerCursor = await markAccountChanged(tx, { accountId: recipient.accountId, kind: 'session', entityId: sessionId });
-    const sharees = new Map<string, number>();
-    for (const { sharedWithUserId: accountId } of recipient.shares) {
-        if (accountId === recipient.accountId) continue;
-        sharees.set(accountId, await markAccountChanged(tx, {
-            accountId, kind: 'session', entityId: sessionId, hint: { deleted: true },
+    const cursors = new Map<string, number>();
+    for (const accountId of recipient.recipientAccountIds) {
+        const isOwner = accountId === recipient.accountId;
+        cursors.set(accountId, await markAccountChanged(tx, {
+            accountId, kind: 'session', entityId: sessionId, ...(isOwner ? {} : { hint: { deleted: true } }),
         }));
-        await tombstoneSessionDraftForLifecycleInTx(tx, { accountId, sessionId });
+        if (!isOwner) await tombstoneSessionDraftForLifecycleInTx(tx, { accountId, sessionId });
     }
+    const ownerCursor = cursors.get(recipient.accountId);
+    if (ownerCursor === undefined) throw new Error('Missing owner cursor during cloud copy removal');
+    cursors.delete(recipient.accountId);
 
     afterTx(tx, async () => {
         invalidateSessionRelayAuthorizationForSession(sessionId);
@@ -87,7 +92,7 @@ export async function removeSessionCloudCopyInTx(tx: Tx, params: {
             }, { ...projection, cloudCopyLeftAt: now.getTime() }),
             recipientFilter: { type: 'all-interested-in-session', sessionId },
         });
-        await Promise.all(Array.from(sharees, ([accountId, cursor]) =>
+        await Promise.all(Array.from(cursors, ([accountId, cursor]) =>
             emitSessionDeletedUpdate({ sessionId, accountId, cursor }),
         ));
     });

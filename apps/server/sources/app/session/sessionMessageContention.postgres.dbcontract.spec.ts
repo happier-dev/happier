@@ -10,6 +10,7 @@ import { markAccountChanged } from "@/app/changes/markAccountChanged";
 
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
 import { deleteOwnedSession } from "@/app/session/delete/deleteOwnedSession";
+import { removeSessionCloudCopyInTx } from "@/app/session/delete/removeSessionCloudCopyInTx";
 import { materializeNextPendingMessageForCurrentPublisherInTx } from "@/app/session/pending/materializeNextPendingMessage";
 import { enqueuePendingMessage } from "@/app/session/pending/pendingMessageService";
 import { createSessionMessage } from "@/app/session/sessionWriteService";
@@ -269,7 +270,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         }
     });
 
-    it("reserves shared-session Account cursors in the same order during share changes and sends", async () => {
+    it.each(["share update", "cloud-copy retention"] as const)("reserves shared-session Account cursors in order during %s", async mutation => {
         const [recipient, owner] = (await Promise.all([
             db.account.create({ data: { publicKey: randomUUID() } }),
             db.account.create({ data: { publicKey: randomUUID() } }),
@@ -280,16 +281,21 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         const share = await db.sessionShare.create({ data: {
             sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: recipient.id, accessLevel: "edit",
         } });
-        let change: ReturnType<typeof postPendingMessage> | undefined;
+        let change: Promise<{ statusCode: number } | boolean> | undefined;
         try {
             await inTx(async tx => {
                 await tx.$queryRaw`SELECT "id" FROM "Account" WHERE "id" = ${recipient.id} FOR NO KEY UPDATE`;
-                change = app.inject({
-                    method: "PATCH",
-                    url: `/v1/sessions/${session.id}/shares/${share.id}`,
-                    headers: { "x-test-user-id": owner.id },
-                    payload: { accessLevel: "view" },
-                });
+                change = mutation === "share update"
+                    ? app.inject({
+                        method: "PATCH",
+                        url: `/v1/sessions/${session.id}/shares/${share.id}`,
+                        headers: { "x-test-user-id": owner.id },
+                        payload: { accessLevel: "view" },
+                    }).then(result => result)
+                    : inTx(tx => removeSessionCloudCopyInTx(tx, {
+                        sessionId: session.id, eligible: { active: false, cloudCopyLeftAt: null }, now: new Date(),
+                    }));
+                void change.catch(() => undefined);
                 await expect.poll(async () => {
                     const [waiting] = await db.$queryRaw<{ count: bigint }[]>`
                         SELECT COUNT(*) AS count FROM pg_stat_activity
@@ -304,7 +310,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         } finally {
             await Promise.allSettled([change]);
         }
-        await expect(change).resolves.toMatchObject({ statusCode: 200 });
+        if (mutation === "share update") {
+            await expect(change).resolves.toMatchObject({ statusCode: 200 });
+        } else {
+            await expect(change).resolves.toBe(true);
+            expect(await db.sessionShare.count({ where: { sessionId: session.id } })).toBe(0);
+        }
     });
 
     it("rejects sends from a view-only collaborator while the Session row is locked", async () => {
@@ -433,6 +444,109 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         await expect(publisher.resolveCurrentPublisher({ socket, binding })).resolves.toMatchObject({
             status: "rejected", reason: "unauthorized",
         });
+    });
+
+    it("lets an older pending edit finish before claiming its row during a rolling update", async () => {
+        const { scope, binding, socket, publisher } = await createRegisteredPublisher();
+        const localId = randomUUID();
+        await expect(postPendingMessage(scope, localId)).resolves.toMatchObject({ statusCode: 200 });
+        const legacyRowWritten = latch();
+        const legacyMayUpdateSession = latch();
+        let olderPid: number | undefined;
+        const olderEdit = db.$transaction(async tx => {
+            // v0.2.28 edits the queue row before publishing its Session version.
+            const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+            olderPid = pid;
+            await tx.sessionPendingMessage.update({
+                where: { sessionId_localId: { sessionId: scope.sessionId, localId } },
+                data: { content: { t: "encrypted", c: "edited by the older server" } },
+            });
+            legacyRowWritten.resolve();
+            await legacyMayUpdateSession.promise;
+            // Count a blocking cycle as a failure before PostgreSQL can abort and retry the writer.
+            await tx.$executeRaw`SET LOCAL lock_timeout = 650`;
+            await tx.session.update({
+                where: { id: scope.sessionId }, data: { pendingVersion: { increment: 1 } },
+            });
+        }, { isolationLevel: "Serializable", timeout: 6_000 });
+        void olderEdit.catch(() => undefined);
+        let claim: ReturnType<typeof publisher.runAsCurrentPublisherInTx> | undefined;
+        try {
+            await Promise.race([legacyRowWritten.promise, olderEdit]);
+            await db.$transaction(async barrier => {
+                const [{ pid }] = await barrier.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+                await barrier.$queryRaw`SELECT "id" FROM "Session" WHERE "id" = ${scope.sessionId} FOR NO KEY UPDATE`;
+                const waiters = async () => {
+                    const [waiting] = await db.$queryRaw<{ count: bigint }[]>`
+                        SELECT COUNT(*) AS count FROM pg_stat_activity WHERE datname = current_database()
+                            AND ${pid} = ANY(pg_blocking_pids(pid))
+                    `;
+                    return Number(waiting.count);
+                };
+                claim = publisher.runAsCurrentPublisherInTx({
+                    socket, binding, deadlineAtMs: Date.now() + 5_000,
+                    action: (current, tx) => materializeNextPendingMessageForCurrentPublisherInTx({
+                        ...scope, tx, trustedPublisherFence: { ...binding, committedFence: current.committedFence },
+                        deliveryTiming: "after_foreground_ready", foregroundState: "ready",
+                    }),
+                });
+                void claim.catch(() => undefined);
+                await expect.poll(waiters, { interval: 20 }).toBe(1);
+                legacyMayUpdateSession.resolve();
+                await expect.poll(async () => {
+                    const [{ blocked }] = await db.$queryRaw<{ blocked: boolean }[]>`
+                        SELECT cardinality(pg_blocking_pids(${olderPid}::integer)) > 0 AS blocked
+                    `;
+                    return blocked;
+                }, { interval: 20, timeout: 550 }).toBe(true);
+            });
+            await expect(olderEdit).resolves.toBeUndefined();
+            await expect(claim).resolves.toMatchObject({
+                status: "current", value: { ok: true, didMaterialize: true, message: {
+                    localId, content: { t: "encrypted", c: "edited by the older server" },
+                } },
+            });
+        } finally {
+            legacyMayUpdateSession.resolve();
+            await Promise.allSettled([olderEdit, claim]);
+        }
+    });
+
+    it("claims the row revision committed by an older server's role backfill", async () => {
+        const { scope, binding, socket, publisher } = await createRegisteredPublisher();
+        const localId = randomUUID();
+        await expect(postPendingMessage(scope, localId)).resolves.toMatchObject({ statusCode: 200 });
+        const where = { sessionId_localId: { sessionId: scope.sessionId, localId } };
+        await db.sessionPendingMessage.update({ where, data: { messageRole: null } });
+        let backfill: Date | undefined;
+        const claim = await publisher.runAsCurrentPublisherInTx({
+            socket, binding, deadlineAtMs: Date.now() + 5_000,
+            action: (current, tx) => {
+                // Observe the real Prisma boundary so the predecessor commits between candidate read and lock.
+                const pending = new Proxy(tx.sessionPendingMessage, { get(model, property, receiver) {
+                    if (property !== "findMany") return Reflect.get(model, property, receiver);
+                    return async (query: Parameters<typeof model.findMany>[0]) => {
+                        const rows = await model.findMany(query);
+                        if (!backfill) {
+                            backfill = new Date(Date.now() + 1);
+                            await db.sessionPendingMessage.update({ where, data: { messageRole: "user", updatedAt: backfill } });
+                        }
+                        return rows;
+                    };
+                } });
+                const observed = new Proxy(tx, { get(client, property, receiver) {
+                    return property === "sessionPendingMessage" ? pending : Reflect.get(client, property, receiver);
+                } });
+                return materializeNextPendingMessageForCurrentPublisherInTx({
+                    ...scope, tx: observed, trustedPublisherFence: { ...binding, committedFence: current.committedFence },
+                    deliveryTiming: "after_foreground_ready", foregroundState: "ready",
+                });
+            },
+        });
+        expect(backfill).toBeInstanceOf(Date);
+        expect(claim).toMatchObject({ status: "current", value: { ok: true, didMaterialize: true, message: {
+            localId, messageRole: "user", updatedAt: backfill,
+        } } });
     });
 
     it.each(["Session", "Account"])("releases a publisher claim on deadline while its %s row is still locked", async lockedRow => {

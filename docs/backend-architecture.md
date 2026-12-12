@@ -389,7 +389,11 @@ Account cursors. Transcript creation, pending admission, and publisher materiali
 use Read Committed so concurrent updates can wait for the latest Account cursor.
 Share mutations use the same Session lock. Collaborator sends also lock the existing
 share grant while verifying access, so downgrades and revocations from older servers
-are ordered with the send during an upgrade.
+are ordered with the send during an upgrade. Pending mutations use a nonblocking
+row lock before changing an existing Pending row. If an older server already holds
+that row and still needs the Session lock, the current transaction releases its locks
+and uses the existing retry budget. Session deletion and cloud-copy retention use
+the same recipient order for Account cursor publication.
 Message or queue state, cursor increments, and `AccountChange` rows commit together.
 Trusted publisher writes also hold a shared lock on the Machine row before
 checking its current grant, so revocation and replacement are ordered with the publication.

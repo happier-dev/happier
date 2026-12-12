@@ -125,11 +125,31 @@ function canStartAnotherSqliteTransactionAttempt(params: Readonly<{
     return elapsedMs + params.retryDelayMs + nextAttemptBudgetMs <= params.config.totalRetryBudgetMs;
 }
 
+export class PostgresWriteReplayRequiredError extends Error {
+    constructor(message: string, cause?: unknown) {
+        super(message, { cause });
+        this.name = "PostgresWriteReplayRequiredError";
+    }
+}
+
+/** Retry the transaction when an explicit NOWAIT row lock must yield to another writer. */
+export async function tryPostgresWriteLockInTx<T>(lock: () => Promise<T>): Promise<T> {
+    try {
+        return await lock();
+    } catch (error) {
+        if (readPostgresRawSqlState(error) === "55P03") {
+            throw new PostgresWriteReplayRequiredError("PostgreSQL write lock unavailable", error);
+        }
+        throw error;
+    }
+}
+
 export function isRetryableTransactionError(params: Readonly<{ provider: string; err: unknown }>): boolean {
     // Acquisition-shaped P2028 requires callback-entry context, which only inTx owns.
     if (isTransactionAcquisitionTimeout(params.err)) return false;
     if (isPrismaErrorCode(params.err, "P2034")) return true;
     if (params.provider === "postgres") {
+        if (params.err instanceof PostgresWriteReplayRequiredError) return true;
         const sqlState = readPostgresRawSqlState(params.err);
         if (sqlState === "40001" || sqlState === "40P01") return true;
     }
