@@ -4,6 +4,7 @@ import { readServerHttpRequestBodyUtf8ByteLengthV1, SERVER_HTTP_REQUEST_MAX_BODY
 import type { WorkflowTriggerEventIdentityV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { WorkflowRunObservationReservationResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import { WorkflowStepProgress, type WorkflowStepProgressPreview } from './stepProgress';
@@ -3226,8 +3227,21 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }),
     });
     claim.registerReviewHoldRefresh?.(coordinator.refreshReviewHolds);
+    const observationTriggerId = claim.automationCause?.kind === 'trigger' ? claim.automationCause.triggerId : undefined;
+    let observationSourceScope: readonly (string | number)[] | undefined;
+    if (observationTriggerId !== undefined && accepted.definition.observationFingerprint !== undefined) {
+      if (accepted.source.kind === 'catalog') {
+        observationSourceScope = ['catalog', accepted.source.ref, accepted.source.version];
+      } else if (accepted.source.kind === 'inline' || (accepted.source.kind === 'automation' && workflowRevision === undefined)) {
+        const body = createCanonicalJsonSigningInput(accepted.authoredDefinition ?? accepted.definition);
+        observationSourceScope = ['inline', createHash('sha256').update(body).digest('base64url')];
+      }
+    }
+
     let previousObservationFingerprint: Readonly<{ fingerprint: string; workflowRevision?: WorkflowArtifactRevisionV1 }> | undefined;
-    if (accepted.definition.observationFingerprint !== undefined && claim.lastSucceededRun) {
+    // Old checkpoints carry Artifact versions only. Resolve inline and catalog
+    // observations through the source-scoped reservation on the accepted Run.
+    if (observationSourceScope === undefined && accepted.definition.observationFingerprint !== undefined && claim.lastSucceededRun) {
       try {
         const previous = claim.lastSucceededRun;
         const census = WorkflowRunRecipientCensusResponseV1Schema.parse(await storage.execute({
@@ -3255,7 +3269,6 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }
     }
     const bypassObservationDedupe = claim.automationCause?.kind === 'manual';
-    const observationTriggerId = claim.automationCause?.kind === 'trigger' ? claim.automationCause.triggerId : undefined;
     const observationMaterial = accountEncryption?.material?.material;
     if (observationTriggerId !== undefined && accepted.definition.observationFingerprint !== undefined
       && accountWitness.mode === 'e2ee' && observationMaterial === undefined) {
@@ -3264,8 +3277,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     const reserveObservation = observationTriggerId === undefined || accepted.definition.observationFingerprint === undefined
       ? undefined
       : async (fingerprint: string) => {
-        const scope = JSON.stringify(['happier:workflow-observation-reservation:v1', observationTriggerId,
-          workflowRevision?.headerVersion ?? null, workflowRevision?.bodyVersion ?? null, fingerprint]);
+        const scope = JSON.stringify(observationSourceScope === undefined
+          ? ['happier:workflow-observation-reservation:v1', observationTriggerId,
+            workflowRevision?.headerVersion ?? null, workflowRevision?.bodyVersion ?? null, fingerprint]
+          : ['happier:workflow-observation-reservation:v2', observationTriggerId, observationSourceScope, fingerprint]);
         let key: string;
         if (observationMaterial === undefined) {
           key = createHash('sha256').update(scope).digest('base64url');

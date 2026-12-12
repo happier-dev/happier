@@ -182,10 +182,10 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
         }
         const first = await claimTick(dueAt);
         const second = await claimTick(new Date(dueAt.getTime() + 60_000));
-        const reserve = (claim: typeof first) => reserveWorkflowRunObservation({
+        const reserve = (claim: typeof first, key = Buffer.alloc(32, 7).toString('base64url')) => reserveWorkflowRunObservation({
             accountId, runId: claim.id, machineId: MACHINE_ID, parentAttempt: claim.attempt,
             accountCurrentness: claim.accountCurrentness,
-            key: Buffer.alloc(32, 7).toString('base64url'),
+            key,
         });
         const execute = (claim: typeof first) => createTestWorkflowCoordinator({
             store: createInMemoryWorkflowCoordinatorStore(),
@@ -210,6 +210,7 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
 
         const [winner, duplicate] = agentStarts[0] === first.id ? [first, second] : [second, first];
         expect(await reserve(winner)).toEqual({ reserved: true, runId: winner.id });
+        expect(await reserve(winner, Buffer.alloc(32, 8).toString('base64url'))).toEqual({ reserved: true, runId: winner.id });
         expect(await reserve(duplicate)).toEqual({ reserved: false, runId: winner.id });
         await db.automationRun.update({ where: { id: winner.id }, data: { state: 'failed' } });
 

@@ -3355,8 +3355,9 @@ export async function reserveWorkflowRunObservation(params: Readonly<{
         const admitted = { ...workflowInputAdmissionWhere(params), causeKind: "trigger" as const };
         const run = await tx.automationRun.findFirst({ where: admitted, select: { triggerId: true, observationReservationKey: true } });
         if (!run?.triggerId) throw new WorkflowRunServiceError("run_access_denied");
-        if (run.observationReservationKey === params.key) return { reserved: true, runId: params.runId };
-        if (run.observationReservationKey !== null) throw new WorkflowRunServiceError("currentness_conflict");
+        // An admitted Run already holds its single observation. A replay uses
+        // that result and retains the original key when key derivation evolves.
+        if (run.observationReservationKey !== null) return { reserved: true, runId: params.runId };
         const triggerId = run.triggerId;
         const incumbent = await tx.automationRun.findUnique({
             where: { triggerId_observationReservationKey: { triggerId, observationReservationKey: params.key } },

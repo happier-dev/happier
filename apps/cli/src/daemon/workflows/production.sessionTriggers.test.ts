@@ -200,6 +200,67 @@ describe('scoped workflow claim admission', () => {
       expect(settled.content.observationFingerprint).toBe(expectedState === 'succeeded' ? fingerprint : undefined);
     });
 
+  it.each(['inline', 'catalog'] as const)('runs an unchanged observation once per accepted %s revision', async (kind) => {
+    const fingerprint = 'same-check-failure';
+    const triggerId = AutomationTriggerIdSchema.parse('check-first-schedule');
+    let previous: WorkflowClaimForCoordination['lastSucceededRun'];
+    const reservedKeys = new Map<string, string>();
+    async function run(revision: number, currentRunId: string, scheduledFor: number) {
+      const authored: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {},
+        observationFingerprint: { kind: 'literal', value: fingerprint },
+        blocks: [{ kind: 'if', id: 'check', when: { kind: 'compare', operator: 'eq',
+          left: { kind: 'literal', value: kind === 'inline' ? revision : 1 }, right: { kind: 'literal', value: 0 } },
+        then: [{ kind: 'finish', id: 'empty', outcome: 'no_work' }], otherwise: [] }],
+      };
+      const source: WorkflowAcceptedSnapshotV1['source'] = kind === 'inline'
+        ? { kind: 'automation', automationId: 'automation-1' }
+        : { kind: 'catalog', ref: 'builtin:keep-going', version: revision };
+      const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: authored, context: {
+        source, inputs: {}, machineId, executionTarget: { kind: 'session' },
+        workspaceTarget: { project }, origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } },
+      }, admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true } });
+      if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+      const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: currentRunId },
+        acceptedSnapshot: accepted.snapshot,
+      }));
+      const storage = createWorkflowRunStorageTestkit({ runId: currentRunId, accountId, machineId, acceptedEnvelope,
+        origin: { kind: 'automation', automationId: 'automation-1' } });
+      const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId,
+        storage: { ...storage, execute: async operation => {
+          if (operation.operation === 'run-key.census' && operation.runId === previous?.runId) {
+            return createPlainWorkflowRunKeyCensusFixture({ runId: operation.runId, accountId });
+          }
+          if (operation.operation === 'observation.reserve') {
+            const { key } = operation;
+            if (typeof key !== 'string') throw new Error('Expected an opaque reservation key');
+            const incumbent = reservedKeys.get(key);
+            if (incumbent) return { reserved: false, runId: incumbent };
+            reservedKeys.set(key, currentRunId);
+            return { reserved: true, runId: currentRunId };
+          }
+          return storage.execute(operation);
+        } },
+        resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+        resolveAccountEncryption: async () => ({ kind: 'available', witness }), isAcceptedAuthorizationCurrent: async () => true,
+        execution: execution(), onCommittedTransition: () => {},
+      });
+      const automationCause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId,
+        triggerRevision: 7, occurredAt: scheduledFor, evidence: { scheduledFor },
+        occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } }) });
+      const result = await coordinate({ runId: currentRunId, attempt: 0, expectedRevision: storage.run().revision,
+        acceptedEnvelope, accountCurrentness: witness, automationCause, ...(previous ? { lastSucceededRun: previous } : {}) });
+      const checkpointEnvelope = storage.checkpointEnvelope();
+      if (result.state === 'succeeded' && checkpointEnvelope) previous = { runId: currentRunId, checkpointEnvelope };
+      return result;
+    }
+
+    await expect(run(1, runId, 1_800_000_000_000)).resolves.toMatchObject({ state: 'succeeded' });
+    await expect(run(2, previousRunId, 1_800_000_060_000)).resolves.toMatchObject({ state: 'succeeded' });
+    await expect(run(2, '41eacdca-06ca-44e1-b26b-b2c91a005b59', 1_800_000_120_000))
+      .resolves.toMatchObject({ state: 'skipped', reason: 'unchanged' });
+  });
+
   it('surfaces a typed installed Team arm refusal before reading any private material', async () => {
     const { runInstalledRestrictedWorkflowFirstStart } = await import('./runInstalledRestrictedWorkflowFirstStart');
     const claimRun = vi.fn(async () => { throw Object.assign(new AxiosError('Home refused the retained arm'), {
