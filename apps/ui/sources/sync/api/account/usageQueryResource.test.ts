@@ -10805,6 +10805,7 @@ describe('usage query captured Resource adapter', () => {
       includeWorkEvidence: false, includeCoach: false,
       ...(scenario === 'replacement 503' ? {
         breakdown: [], workProjection: 'detail', includeSeries: false, includeContributions: false,
+        deferUnconvertedTranscripts: true,
         includeInsights: false, includeActivity: false, includeLeaders: false, includeModelTimeline: false, includeMessageStats: false,
       } : {}) });
     const store = getUsageQueryResourceStore(captured);
