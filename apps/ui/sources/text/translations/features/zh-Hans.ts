@@ -657,6 +657,9 @@ const zhHans: Shared_deploymentTelemetryTranslations.Copy = {
       telemetry_role_inactive:
         '那台机器的遥测角色已关闭。请开启它，或选择另一台机器。',
       machine_unavailable: '那台机器已不在此 Home 中。请选择另一台。',
+      hosted_analytics_not_included: "此环境的套餐不包含托管的产品事件。",
+      hosted_analytics_not_configured: "此 Home 尚未配置托管的产品事件。",
+      plan_config_unavailable: "此 Home 无法检查托管产品事件的套餐。请重试。",
       other: '无法保存遥测。你的选择保留在这里。',
     },
   },

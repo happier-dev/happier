@@ -664,6 +664,9 @@ const ca: Shared_deploymentTelemetryTranslations.Copy = {
         'El rol de Telemetria d’aquesta Màquina està desactivat. Activa’l o tria una altra Màquina.',
       machine_unavailable:
         'Aquesta Màquina ja no és en aquesta Home. Tria’n una altra.',
+      hosted_analytics_not_included: "El pla d’aquest entorn no inclou els esdeveniments de producte allotjats.",
+      hosted_analytics_not_configured: "Els esdeveniments de producte allotjats no estan configurats en aquest Home.",
+      plan_config_unavailable: "Aquest Home no ha pogut comprovar el pla dels esdeveniments de producte allotjats. Torna-ho a provar.",
       other:
         'No s’ha pogut desar la telemetria. Les teves opcions es mantenen aquí.',
     },

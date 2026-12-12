@@ -663,6 +663,9 @@ const it: Shared_deploymentTelemetryTranslations.Copy = {
         'Il ruolo Telemetria di quella Macchina è disattivo. Attivalo o scegli un’altra Macchina.',
       machine_unavailable:
         'Quella Macchina non è più in questa Home. Scegline un’altra.',
+      hosted_analytics_not_included: "Il piano di questo ambiente non include gli eventi di prodotto ospitati.",
+      hosted_analytics_not_configured: "Gli eventi di prodotto ospitati non sono configurati su questo Home.",
+      plan_config_unavailable: "Questo Home non ha potuto verificare il piano per gli eventi di prodotto ospitati. Riprova.",
       other: 'Impossibile salvare la telemetria. Le tue scelte restano qui.',
     },
   },

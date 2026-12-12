@@ -683,6 +683,9 @@ const fr: Shared_deploymentTelemetryTranslations.Copy = {
         'Le rôle Télémétrie de cette Machine est désactivé. Activez-le ou choisissez une autre Machine.',
       machine_unavailable:
         'Cette Machine n’est plus dans ce Home. Choisissez-en une autre.',
+      hosted_analytics_not_included: "Le forfait de cet Environnement n’inclut pas les événements Produit hébergés.",
+      hosted_analytics_not_configured: "Les événements Produit hébergés ne sont pas configurés sur ce Home.",
+      plan_config_unavailable: "Ce Home n’a pas pu vérifier le forfait pour les événements Produit hébergés. Réessayez.",
       other:
         'La télémétrie n’a pas pu être enregistrée. Vos choix sont conservés ici.',
     },

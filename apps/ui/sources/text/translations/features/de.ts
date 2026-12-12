@@ -660,6 +660,9 @@ const de: Shared_deploymentTelemetryTranslations.Copy = {
         'Die Telemetrie-Rolle dieser Maschine ist aus. Aktiviere sie oder wähle eine andere Maschine.',
       machine_unavailable:
         'Diese Maschine ist nicht mehr in diesem Home. Wähle eine andere.',
+      hosted_analytics_not_included: "Der Tarif dieser Umgebung umfasst keine gehosteten Produktereignisse.",
+      hosted_analytics_not_configured: "Gehostete Produktereignisse sind auf diesem Home nicht eingerichtet.",
+      plan_config_unavailable: "Dieses Home konnte den Tarif für gehostete Produktereignisse nicht prüfen. Versuche es erneut.",
       other:
         'Die Telemetrie konnte nicht gespeichert werden. Deine Auswahl bleibt hier erhalten.',
     },
