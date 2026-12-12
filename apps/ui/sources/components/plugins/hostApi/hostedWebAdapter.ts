@@ -1317,7 +1317,7 @@ export function createPluginHostedWebHostApiBridgeHandler(
                 if (!request.success) {
                     return { kind: 'error', payload: { code: 'invalid_payload', diagnostics: [] } };
                 }
-                const options = input.activeUi && request.data.method === 'executeAction'
+                const options = input.activeUi
                     ? { ...input.options, activeHostedWebUi: true as const }
                     : input.options;
                 const settled = await settlePluginSurfaceHostApiRequest(

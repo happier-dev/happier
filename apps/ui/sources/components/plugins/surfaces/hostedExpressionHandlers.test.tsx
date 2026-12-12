@@ -1,18 +1,21 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { DiscussionDetailsResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { buildDiscussionMessageReactionsPathV1, MessageReactionMutationV1Schema } from '@happier-dev/protocol/expressions/reactionsV1';
-import type { PluginUiHostApiRequestEnvelopeV1 } from '@happier-dev/protocol/plugins/ui';
+import { PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1 } from '@happier-dev/protocol/plugins/ui';
+import type { PluginHostedWebBridgeEnvelopeV1, PluginUiHostApiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { createGifMediaSourceFixture } from '@/dev/testkit/fixtures/gifMediaSourceFixture';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { Modal } from '@/modal';
 import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { saveAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { sync } from '@/sync/sync';
+import { createPluginHostedWebHostApiBridgeHandler } from '../hostApi/hostedWebAdapter';
 import { createPluginSurfaceHostApi } from './createPluginSurfaceHostApi';
 import { createHostedExpressionHandlers } from './hostedExpressionHandlers';
 
@@ -22,7 +25,7 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).reverse().forEach(cleanup => cleanup()));
 
-it('adds an authenticated Studio reaction only from the active mounted page', async () => {
+it('adds an authenticated Studio reaction and opens the expression picker only from the active hosted page', async () => {
     const accountId = 'studio-viewer';
     const discussionId = 'studio-discussion';
     const messageId = 'studio-comment';
@@ -67,15 +70,54 @@ it('adds an authenticated Studio reaction only from the active mounted page', as
         const surface = { pluginId: 'happier.design', contributionId: 'design-studio', surfaceId: 'studio',
             placement: 'appSurface' as const, platform: 'web' as const, channel: 'internal' as const, resourceScope: [], diagnostics: [] };
         const api = createPluginSurfaceHostApi({ surfaceContext: surface, handlers: hosted.handlers });
-        const request = { version: 1, requestId: 'studio-reaction', surface, method: 'mutateDiscussionReaction',
-            payload: { discussionId, messageId, change: { operation: 'add', reaction } } } satisfies PluginUiHostApiRequestEnvelopeV1;
-        expect(await api.handleRequest(request)).toMatchObject({ code: 'inactive_surface' });
+        const identity = { instanceId: 'studio-instance', mountNonce: 'studio-mount' };
+        const context = {
+            mount: { kind: 'destination', destination: { pluginId: surface.pluginId, localId: surface.contributionId }, container: 'rightPane' },
+            target: { kind: 'app' },
+            platform: 'web', locale: 'en', direction: 'ltr', colorScheme: 'light', contrast: 'normal',
+            textScale: 1, reducedMotion: false, screenReaderEnabled: false,
+            safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 }, translations: {},
+        } satisfies PluginUiHostApiSurfaceContextV1;
+        const methods = ['mutateDiscussionReaction', 'openExpressionPicker'] as const;
+        const bridge = createPluginHostedWebHostApiBridgeHandler({
+            identity, surface, requestIdPrefix: 'studio',
+            canonicalHostApi: { identity, surface: context, methods, activity: { active: false } },
+            handleRequest: api.handleRequest,
+        });
+        cleanups.push(bridge.dispose);
+        let sequence = 0;
+        const send = (kind: PluginHostedWebBridgeEnvelopeV1['kind'], payload: PluginHostedWebBridgeEnvelopeV1['payload']) =>
+            bridge({ version: 1, identity, sequence: ++sequence, kind, payload });
+        const mutate = (requestId: string) => send('hostApi', {
+            wireVersion: 1, identity, kind: 'request', requestId, method: 'mutateDiscussionReaction',
+            payload: { discussionId, messageId, change: { operation: 'add', reaction } },
+        });
+        const pick = (requestId: string) => send('hostApi', {
+            wireVersion: 1, identity, kind: 'request', requestId, method: 'openExpressionPicker',
+            payload: null,
+        });
+        const showModal = vi.fn(() => 'studio-picker');
+        cleanups.push(Modal.registerProvider({ isRoot: true, showModal, hideModal: () => {}, hideAllModals: () => {} }));
+        await send('ready', { ready: true });
+        await expect(send('hostApi', { wireVersion: 1, identity, kind: 'negotiate', apiRange: PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1 }))
+            .resolves.toMatchObject({ payload: { kind: 'negotiated', methods: expect.arrayContaining([...methods]) } });
+        const inactive = { payload: { kind: 'error', error: { code: 'inactive_surface' } } };
+        await expect(mutate('inactive-reaction')).resolves.toMatchObject(inactive);
+        await expect(pick('inactive-picker')).resolves.toMatchObject(inactive);
         expect(home.requests.filter(row => row.path === reactionPath)).toHaveLength(0);
-        const result = await api.handleRequest(request, { activeHostedWebUi: true });
+        expect(showModal).not.toHaveBeenCalled();
+
+        bridge.pushSurfaceContext(context, { active: true });
+        await expect(mutate('active-reaction')).resolves.toMatchObject({ payload: { kind: 'result',
+            result: { ok: true, reactions: [{ actorId: accountId, reaction }] } } });
         expect(home.httpRequests.filter(row => row.path === reactionPath).map(({ method, accountId }) => ({ method, accountId })))
             .toEqual([{ method: 'PUT', accountId }]);
-        expect(result).toMatchObject({ ok: true,
-            reactions: [{ actorId: accountId, reaction }] });
+        const picker = pick('active-picker');
+        await vi.waitFor(() => expect(showModal).toHaveBeenCalledWith(
+            expect.objectContaining({ chrome: expect.objectContaining({ testID: 'hosted-expression-picker' }) }),
+        ));
+        hosted.dispose();
+        await expect(picker).resolves.toMatchObject({ payload: { kind: 'result', result: null } });
     } finally { retireActiveServerAccountScopeLifetime(); await home.dispose(); }
 });
 
