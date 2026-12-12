@@ -22,6 +22,7 @@ import type { TriageFailureSubjectV1 } from '@happier-dev/triage-protocol/v1';
 import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { formatHappierDuration } from '@happier-dev/plugin-ui/presentation';
+import { telemetryComparisonReasons } from '@happier-dev/plugins-telemetry/capture-views';
 
 import type { ConfiguredHealthResultsState } from '@/components/store/inventory/configuredHealthResults';
 import type { ConfiguredCheckDefinitionFacts } from '@/components/store/inventory/useConfiguredCheckDefinitions';
@@ -607,17 +608,24 @@ export function serviceCheckWindowEnds(since: number, until: number, nowMs: numb
   return [formatMoment(since, nowMs), formatMoment(until, nowMs)];
 }
 
-/**
- * Why a Key flow result stands as it does, from its measurement and the saved rule ("p95 1.42 s over 10 min, limit
- * 800 ms"), or that nothing reached the collector in its window. The producer's reason codes never reach the screen.
- */
-export function serviceCheckKeyFlowCauseText(config: TelemetryKeyFlowConfigV1, result: RetainedCheck['result']): string | null {
+/** Presents the saved measurement or the producer's cause when the result is Unknown. */
+export function serviceCheckKeyFlowCause(config: TelemetryKeyFlowConfigV1, result: RetainedCheck['result']): Readonly<{
+  text: string | null;
+  noTraffic: boolean;
+}> {
   const k = 'projects.deployments.monitoring' as const;
   const measured = result.measurements;
-  const window = formatServiceCheckPeriod(config.windowMs);
-  if (!measured || measured.value === undefined) return result.status === 'unknown' ? t(`${k}.keyFlowNoTraffic`, { window }) : null;
-  return t(`${k}.keyFlowMeasured`, { measure: keyFlowMeasureWord(config), value: formatServiceCheckKeyFlowValue(config, measured.value), window,
-    limit: formatServiceCheckKeyFlowValue(config, config.threshold.value) });
+  const window = formatServiceCheckPeriod(measured ? measured.window.until - measured.window.since : config.windowMs);
+  if (result.status === 'unknown') {
+    const reason = result.cause?.reason ?? measured?.reasons?.[0];
+    if (reason === 'no_traffic') return { text: t(`${k}.keyFlowNoTraffic`, { window }), noTraffic: true };
+    const text = telemetryComparisonReasons(reason ? [reason] : [], key => t(`deploymentTelemetry.comparison.${key}`)).join(' ');
+    return { text, noTraffic: false };
+  }
+  const text = measured?.value === undefined ? null
+    : t(`${k}.keyFlowMeasured`, { measure: keyFlowMeasureWord(config), value: formatServiceCheckKeyFlowValue(config, measured.value), window,
+      limit: formatServiceCheckKeyFlowValue(config, config.threshold.value) });
+  return { text, noTraffic: false };
 }
 
 /** What a Key flow measures, in one word: its latency statistic ("p95"), its error rate, its runtime metric or spend. */
@@ -630,12 +638,11 @@ function keyFlowMeasureWord(config: TelemetryKeyFlowConfigV1): string {
 
 /**
  * A Key flow's latest result as a glance says it under its figure: what it measures, over which window and against
- * which limit ("p95 · last 10 min · limit 800 ms"), or that nothing reached the collector in its window.
+ * which limit ("p95 · last 10 min · limit 800 ms").
  */
-function keyFlowRuleText(config: TelemetryKeyFlowConfigV1, result: RetainedCheck['result']): string | null {
+function keyFlowRuleText(config: TelemetryKeyFlowConfigV1): string {
   const k = 'projects.deployments.monitoring' as const;
   const window = formatServiceCheckPeriod(config.windowMs);
-  if (result.measurements?.value === undefined) return result.status === 'unknown' ? t(`${k}.keyFlowNoTraffic`, { window }) : null;
   return t(`${k}.keyFlowWindowLimit`, { measure: keyFlowMeasureWord(config), window,
     limit: formatServiceCheckKeyFlowValue(config, config.threshold.value) });
 }
@@ -784,6 +791,8 @@ export function serviceCheckListFacts(row: ListedCheck, slots: number = SERVICE_
   const shownDefinition = row.definitionFacts.kind === 'available'
     ? row.definitionFacts.checks.find((check) => check.checkId === shown?.checkId) ?? definition : null;
   const keyFlow = shownDefinition?.keyFlow ?? null;
+  const keyFlowCause = keyFlow && shown && (serviceCheckStatusTone(shown.result.status) !== null || shown.result.status === 'unknown')
+    ? serviceCheckKeyFlowCause(keyFlow, shown.result).text : null;
   const newest = recent?.results[0]?.observedAt;
   const collectorTrend = shownDefinition?.collectorMachineId && keyFlow && newest !== undefined
     ? { collectorMachineId: shownDefinition.collectorMachineId, config: keyFlow, periodMs: shownDefinition.periodMs, until: newest } : null;
@@ -809,12 +818,13 @@ export function serviceCheckListFacts(row: ListedCheck, slots: number = SERVICE_
       : formatServiceCheckKeyFlowValue(keyFlow, shown.result.measurements.value))
       : shown?.result.latencyMs === undefined ? null : formatServiceCheckLatency(shown.result.latencyMs),
     valueLabel: keyFlow ? keyFlowMeasureWord(keyFlow) : null,
-    ruleText: keyFlow && shown ? keyFlowRuleText(keyFlow, shown.result) : null,
+    ruleText: keyFlow && shown
+      ? (shown.result.status === 'unknown' ? keyFlowCause
+        : shown.result.measurements?.value === undefined ? null : keyFlowRuleText(keyFlow))
+      : null,
     uptimePercent: facts.uptimePercent,
     failingSince: recent?.failingSince ?? null,
-    // A Key flow says its measurement; an unknown one says nothing reached the collector (quiet, never a failure tone).
-    causeText: shown && keyFlow && (serviceCheckStatusTone(shown.result.status) !== null || shown.result.status === 'unknown')
-      ? serviceCheckKeyFlowCauseText(keyFlow, shown.result)
+    causeText: keyFlow ? keyFlowCause
       : shown && serviceCheckStatusTone(shown.result.status) !== null ? serviceCheckCauseText(shown.result.cause) : null,
     observationDisclosure: shown?.result.status === 'unknown' ? shown.result.cause?.disclosure ?? null : null,
     observerMachineId,

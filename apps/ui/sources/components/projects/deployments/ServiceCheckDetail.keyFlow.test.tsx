@@ -442,6 +442,48 @@ it('shows Unknown and no response line when the collector recorded no requests',
   expect(screen.tree.root.findAllByType(StackedSeriesChart)).toHaveLength(0);
 });
 
+it.each([
+  { reason: 'no_traffic', detail: null },
+  { reason: 'collector_unavailable', detail: 'collectorUnavailable' },
+  { reason: 'capture_coverage_lost', detail: 'missingCoverage' },
+] as const)('presents the saved Unknown cause $reason in the check facts', async ({ reason, detail }) => {
+  const check = row('keyFlow', keyFlow, {
+    status: 'unknown', observedAt: NOW, evidence,
+    cause: {
+      kind: TELEMETRY_KEY_FLOW_HEALTH_KIND_V1, vantage: 'sameMachine', observerMachineId: 'collector-b', reason,
+    },
+    measurements: {
+      measure: 'p95', unit: 'ms', basis: 'metric_points', producers: [],
+      window: { since: NOW - keyFlow.windowMs, until: NOW }, completeness: 'unknown', reasons: [reason],
+    },
+  });
+  // The trend and route can have different coverage from the saved evaluation.
+  const reader = async () => ({ ...read, routes: [
+    { ...read.routes[0]!, result: {
+      ...read.routes[0]!.result, status: 'unknown' as const,
+      cause: { kind: TELEMETRY_KEY_FLOW_HEALTH_KIND_V1, vantage: 'sameMachine' as const,
+        observerMachineId: 'collector-b', reason: 'capture_coverage_lost' },
+      measurements: { measure: 'p95', unit: 'ms', basis: 'metric_points' as const, producers: [],
+        window: { since: NOW - 24 * HOUR, until: NOW }, completeness: 'unknown' as const, reasons: ['capture_coverage_lost', 'no_traffic'] },
+    } },
+    read.routes[1]!,
+  ] });
+  const screen = await renderScreen(
+    <ServiceCheckCollectorTrendReaderContext.Provider value={reader}>
+      <ItemList><ServiceCheckDetail row={check} nowMs={NOW} /></ItemList>
+    </ServiceCheckCollectorTrendReaderContext.Provider>,
+  );
+  const text = screen.getTextContent();
+  expect(text).toMatch(/unknown/i);
+  expect(text).toContain(t('deploymentTelemetry.comparison.missingCoverage'));
+  if (detail) {
+    expect(text).toContain(t(`deploymentTelemetry.comparison.${detail}`));
+    expect(text).not.toMatch(/no requests/i);
+  } else {
+    expect(text).toMatch(/no requests in/i);
+  }
+});
+
 it('keeps historical errors in the graph and Routes when the saved check window has no traffic', async () => {
   const config: TelemetryKeyFlowConfigV1 = { ...keyFlow,
     measure: { ...keyFlow.measure, statistic: 'errorRate' } };

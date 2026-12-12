@@ -57,7 +57,7 @@ import {
   serviceCheckShownDefinition,
   serviceCheckTitle,
   serviceCheckCauseText,
-  serviceCheckKeyFlowCauseText,
+  serviceCheckKeyFlowCause,
   formatServiceCheckKeyFlowValue,
   formatServiceCheckShare,
   serviceCheckInvestigationSubject,
@@ -361,7 +361,8 @@ export function ServiceCheckDetail(
     ? shown?.result.evidence?.items?.find(item => item.source.kind === 'alert'
       && item.source.label === APP_CALLS_SPEND_EVIDENCE_LABEL)?.text
     : undefined;
-  const causeText = shownKeyFlow && shown ? serviceCheckKeyFlowCauseText(shownKeyFlow, shown.result) : serviceCheckCauseText(shown?.result.cause);
+  const keyFlowCause = shownKeyFlow && shown ? serviceCheckKeyFlowCause(shownKeyFlow, shown.result) : null;
+  const causeText = keyFlowCause ? keyFlowCause.text : serviceCheckCauseText(shown?.result.cause);
   const latencies = recent
     ? recent.results.slice(0, PAGE_RESULTS).flatMap((result) => (result.latencyMs === undefined ? [] : [result])).reverse()
     : [];
@@ -390,7 +391,8 @@ export function ServiceCheckDetail(
           },
         ]
       : []),
-    ...(shownKeyFlow ? keyFlowFacts(shownKeyFlow, shown?.result ?? null) : [
+    ...(shownKeyFlow ? keyFlowFacts(shownKeyFlow, shown?.result.measurements,
+      shown?.result.status === 'unknown' ? causeText : null) : [
       {
         key: 'response',
         label: t(`${k}.response`),
@@ -559,7 +561,7 @@ export function ServiceCheckDetail(
       {collectorTrend ? (
         <ServiceCheckKeyFlowSection key={JSON.stringify([addressRowKey, selectedCheckId])}
           scope={row.scope} trend={collectorTrend} collectorLabel={collectorLabel} nowMs={nowMs}
-          noTrafficInCheckWindow={shown?.result.measurements?.reasons?.includes('no_traffic') === true}
+          noTrafficInCheckWindow={keyFlowCause?.noTraffic === true}
           limitTone={failing && facts.status === 'down' ? 'error' : 'warning'} />
       ) : null}
       {latencies.length >= 2 && !keyFlow ? (
@@ -738,24 +740,25 @@ export function ServiceCheckDetail(
  * A Key flow's latest measurement beside its limit, then its latest error share (lab p7Flows detail): both from the
  * persisted result's measurements. Unknown keeps the slot with an em dash and says why, never a zero.
  */
-function keyFlowFacts(config: NonNullable<ServiceCheckSettings['keyFlow']>, result: Readonly<{ measurements?: Readonly<{
-  value?: number; errorRate?: number; requestCount?: number }> }> | null): FactStripFact[] {
-  const measured = result?.measurements;
+function keyFlowFacts(
+  config: NonNullable<ServiceCheckSettings['keyFlow']>,
+  measured: Readonly<{ value?: number; errorRate?: number }> | undefined,
+  unknownCause: string | null,
+): FactStripFact[] {
   const errorsMeasured = config.measure.kind === 'route' && config.measure.statistic === 'errorRate';
   const limit = formatServiceCheckKeyFlowValue(config, config.threshold.value);
-  const noTraffic = t(`${m}.keyFlowNoTraffic`, { window: formatServiceCheckPeriod(config.windowMs) });
   const latest = measured?.value === undefined ? null : formatServiceCheckKeyFlowValue(config, measured.value);
   const facts: FactStripFact[] = [{
     key: 'response',
     label: config.measure.kind === 'route' ? (errorsMeasured ? t(`${m}.keyFlowErrors`) : config.measure.statistic)
       : config.measure.kind === 'runtime' ? config.measure.metricName : t(`${m}.keyFlowSpend`),
     value: latest ?? '—',
-    detail: latest === null ? noTraffic : t(`${m}.keyFlowLatestLimit`, { limit }),
+    detail: unknownCause ?? (latest === null ? undefined : t(`${m}.keyFlowLatestLimit`, { limit })),
   }];
   if (config.measure.kind === 'route' && !errorsMeasured) {
     facts.push({ key: 'errors', label: t(`${m}.keyFlowErrors`),
       value: measured?.errorRate === undefined ? '—' : formatServiceCheckShare(measured.errorRate),
-      detail: measured?.errorRate === undefined ? t(`${m}.keyFlowNoRequests`) : t(`${m}.latest`) });
+      detail: measured?.errorRate === undefined ? undefined : t(`${m}.latest`) });
   }
   return facts;
 }

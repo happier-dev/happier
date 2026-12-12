@@ -20,6 +20,7 @@ import {
   formatServiceCheckKeyFlowValue,
   formatServiceCheckLatency,
   formatServiceCheckShare,
+  serviceCheckKeyFlowCause,
   serviceCheckWindowEnds,
   type ServiceCheckCollectorTrend,
 } from './serviceCheckPresentation';
@@ -149,7 +150,7 @@ export function ServiceCheckKeyFlowSection(props: Readonly<{
               <ChartHead title={charts.latency.label} latest={emptyRequestWindow ? null : latestOf(charts.latency, formatValue)}
                 detail={errorsMeasured || spend ? span : `${limitLabel} ${formatServiceCheckKeyFlowValue(config, threshold.value)} · ${span}`} />
               <StackedSeriesChart theme={pluginTheme} label={charts.latency.label} series={[charts.latency]} variant="line" size="full"
-                showLegend={false} showReadout={false} {...(routeFlow || spend ? { valueFormatter: formatValue } : {})} {...(charts.axisTicks ? { axisTicks: charts.axisTicks } : {})} unknownLabel={t(`${m}.keyFlowNoRequests`)}
+                showLegend={false} showReadout={false} {...(routeFlow || spend ? { valueFormatter: formatValue } : {})} {...(charts.axisTicks ? { axisTicks: charts.axisTicks } : {})}
                 {...(!errorsMeasured && !spend ? { threshold: { value: threshold.value, label: limitLabel, tone: props.limitTone } } : {})} />
             </View>
             {routeFlow ? (
@@ -157,7 +158,7 @@ export function ServiceCheckKeyFlowSection(props: Readonly<{
                 <ChartHead title={charts.errors.label} latest={emptyRequestWindow ? null : latestOf(charts.errors, formatServiceCheckShare)}
                   detail={errorsMeasured ? `${limitLabel} ${formatServiceCheckKeyFlowValue(config, threshold.value)} · ${span}` : span} />
                 <StackedSeriesChart theme={pluginTheme} label={charts.errors.label} series={[charts.errors]} variant="line" size="full"
-                  showLegend={false} showReadout={false} valueFormatter={formatServiceCheckShare} {...(charts.axisTicks ? { axisTicks: charts.axisTicks } : {})} unknownLabel={t(`${m}.keyFlowNoRequests`)}
+                  showLegend={false} showReadout={false} valueFormatter={formatServiceCheckShare} {...(charts.axisTicks ? { axisTicks: charts.axisTicks } : {})}
                   {...(errorsMeasured ? { threshold: { value: threshold.value, label: limitLabel, tone: props.limitTone } } : {})} />
               </View>
             ) : null}
@@ -170,15 +171,18 @@ export function ServiceCheckKeyFlowSection(props: Readonly<{
           {routes.map((route) => {
             const measured = route.result.measurements;
             const requests = measured?.requestCount;
+            const subtitle = requests !== undefined && requests > 0 ? [
+              t(`${m}.keyFlowRequests`, { count: requests, formatted: formatCount(requests) }),
+              measured?.errorRate === undefined ? null : t(`${m}.keyFlowErrorShare`, { percent: formatServiceCheckShare(measured.errorRate) }),
+            ].filter(Boolean).join(' · ')
+              : route.result.status === 'unknown' ? serviceCheckKeyFlowCause(config, route.result).text ?? undefined
+              : requests === 0 ? t(`${m}.keyFlowNoRequests`) : undefined;
             return (
               <Item
                 key={`${route.method} ${route.route}`}
                 testID={`services.check.keyFlow.route.${route.method} ${route.route}`}
                 title={<Text style={styles.route} numberOfLines={1}>{`${route.method} ${route.route}`}</Text>}
-                subtitle={requests === undefined || requests === 0 ? t(`${m}.keyFlowNoRequests`) : [
-                  t(`${m}.keyFlowRequests`, { count: requests, formatted: formatCount(requests) }),
-                  measured?.errorRate === undefined ? null : t(`${m}.keyFlowErrorShare`, { percent: formatServiceCheckShare(measured.errorRate) }),
-                ].filter(Boolean).join(' · ')}
+                subtitle={subtitle}
                 detail={measured?.p95Ms === undefined ? '—' : formatServiceCheckLatency(measured.p95Ms)}
                 mode="info"
               />
