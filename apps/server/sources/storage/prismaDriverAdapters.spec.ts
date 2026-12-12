@@ -39,6 +39,75 @@ it("runs a SQLite query in a fresh source process without loading either network
     expect(Number(result.trim())).toBe(0);
 });
 
+it("sends a PostgreSQL startup packet when Prisma and the server load different pg instances", () => {
+    const repoRoot = fileURLToPath(new URL("../../../../", import.meta.url));
+    execFileSync(process.execPath, [
+        "--conditions=happier-source",
+        "--import", "./packages/cli-common/registerSourceRuntime.mjs",
+        "--input-type=module",
+        "--eval", String.raw`
+            import assert from 'node:assert/strict';
+            import { once } from 'node:events';
+            import { createRequire, registerHooks } from 'node:module';
+            import { createServer } from 'node:net';
+
+            const serverManifest = new URL('./apps/server/package.json', import.meta.url);
+            const require = createRequire(serverManifest);
+            const prismaRequire = createRequire(require.resolve('@prisma/adapter-pg'));
+            // Prime Prisma's real driver, then reload pg for the Server import only.
+            const prismaPg = prismaRequire('pg');
+            await import('@prisma/adapter-pg');
+            delete prismaRequire.cache[prismaRequire.resolve('pg')];
+            globalThis.fixturePg = prismaRequire('pg');
+            assert.notEqual(globalThis.fixturePg.Pool, prismaPg.Pool);
+            registerHooks({
+                resolve(specifier, context, nextResolve) {
+                    if (specifier === 'pg' && context.parentURL?.endsWith('/prismaDriverAdapters.ts')) {
+                        return { url: 'data:text/javascript,export default globalThis.fixturePg', shortCircuit: true };
+                    }
+                    return nextResolve(specifier, context);
+                },
+            });
+            const { createPrismaDriverAdapter } = await import('./apps/server/sources/storage/prismaDriverAdapters.ts');
+            let startup;
+            const wire = createServer(socket => {
+                let packet = Buffer.alloc(0);
+                socket.on('data', chunk => {
+                    packet = Buffer.concat([packet, chunk]);
+                    if (packet.length < 4 || packet.length < packet.readUInt32BE(0)) return;
+                    startup = packet.subarray(8, packet.readUInt32BE(0)).toString().split('\0');
+                    socket.destroy();
+                });
+            });
+            wire.listen(0, '127.0.0.1');
+            await once(wire, 'listening');
+            const { port } = wire.address();
+            const { factory } = createPrismaDriverAdapter(
+                'postgres',
+                'postgres://fixture:fixture@127.0.0.1:' + port + '/fixture?schema=fixture',
+                { postgresApplicationName: 'happier-fixture' },
+            );
+            const adapter = await factory.connect();
+            try {
+                await assert.rejects(adapter.queryRaw({ sql: 'SELECT 1', args: [], argTypes: [] }));
+                assert.ok(startup, 'expected a PostgreSQL startup packet');
+                const params = new Map(Array.from({ length: (startup.length - 2) / 2 },
+                    (_, index) => startup.slice(index * 2, index * 2 + 2)));
+                assert.equal(params.get('options'), '-c search_path="fixture"');
+                assert.equal(params.get('application_name'), 'happier-fixture');
+                assert.equal(params.get('database'), 'fixture');
+            } finally {
+                await adapter.dispose();
+                wire.close();
+            }
+        `,
+    ], {
+        cwd: repoRoot,
+        encoding: "utf8",
+        env: { ...process.env, TSX_TSCONFIG_PATH: join(repoRoot, "apps/server/tsconfig.exec.json") },
+    });
+});
+
 it("reports SQLite statement attempts to the caller's observer, including a failed preparation", async () => {
     let attempts = 0;
     const { factory } = createPrismaDriverAdapter("sqlite", "file::memory:", {

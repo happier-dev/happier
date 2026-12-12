@@ -6086,9 +6086,11 @@ commit current presence updates synchronously. A worker with the
 `connection` role consumes released observations and deadline wakes.
 
 Happier's PostgreSQL runtime uses Prisma 7 with `@prisma/adapter-pg` and
-`pg`. `prismaDriverAdapters.ts` owns the pool and strips the Rust-engine
-`pgbouncer` and statement-cache URL options. Its queries use unnamed driver
-statements. The runtime advisory locks in repeat scheduling, automation
+`pg`. `prismaDriverAdapters.ts` strips the Rust-engine `pgbouncer` and
+statement-cache URL options and passes the pool configuration to Prisma.
+Prisma creates and disposes the pool. Happier attaches checkout tracing and
+pool statistics to that pool. Its queries use unnamed driver statements.
+The runtime advisory locks in repeat scheduling, automation
 admission and voice minting are transaction scoped. PostgreSQL transaction
 framing, timeouts, tagging and query tuning use `BEGIN`, `SET TRANSACTION`,
 `SET LOCAL` or `set_config(..., true)`. The primary application database

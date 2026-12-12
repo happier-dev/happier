@@ -581,7 +581,9 @@ function createPostgresAdapter(
             import("@prisma/adapter-pg"),
             import("pg"),
         ]);
-        const pool = new pg.Pool({
+        // PrismaPg identifies external pools using its own pg.Pool constructor.
+        // Pass config so separately loaded copies of pg cannot turn a Pool into startup options.
+        const baseFactory = new PrismaPg({
             connectionString: driverUrl.toString(),
             fallback_application_name: postgresApplicationName,
             max: connectionLimit,
@@ -589,36 +591,38 @@ function createPostgresAdapter(
             ...(ssl !== undefined ? { ssl } : {}),
             ...(schema ? { options: `-c search_path=${quotePostgresIdentifier(schema)}` } : {}),
             Client: createManagedPostgresClient(pg.Client, pg.Query, onDriverStatement, sqlTelemetry, pg.types as unknown as PgTypesLike),
-        });
+        }, schema ? { schema } : undefined);
         const transactionCheckoutStorage = new AsyncLocalStorage<PostgresTransactionCheckout>();
-        const rawConnect = pool.connect.bind(pool);
         const traceCheckout = postgresTrace?.checkout;
-        type ConnectCallback = Parameters<pg.Pool["connect"]>[0];
-        function connectManaged(): Promise<pg.PoolClient>;
-        function connectManaged(callback: ConnectCallback): void;
-        function connectManaged(callback?: ConnectCallback): Promise<pg.PoolClient> | void {
-            if (callback) return rawConnect(callback);
-            // PrismaPg starts transactions through the promise overload.
-            const checkout = transactionCheckoutStorage.getStore();
-            const connectPromise = traceCheckout ? traceCheckout(() => rawConnect()) : rawConnect();
-            if (!checkout) return connectPromise;
-            return connectPromise.then(conn => {
-                retireDisconnectedPostgresCheckout(conn, checkout.connectionLost);
-                if (checkout.begin) {
-                    const managed = conn as ManagedPostgresClientInstance;
-                    managed.__happierPendingBegin = checkout.begin;
-                    checkout.begin.client = managed;
-                }
-                return conn;
-            });
-        }
-        pool.connect = connectManaged;
-        const baseFactory = new PrismaPg(pool, { ...(schema ? { schema } : {}), disposeExternalPool: true });
+        let activePool: pg.Pool | undefined;
         const factory: SqlDriverAdapterFactory = {
             provider: baseFactory.provider,
             adapterName: baseFactory.adapterName,
             async connect(): Promise<SqlDriverAdapter> {
                 const adapter = await baseFactory.connect();
+                const pool = adapter.underlyingDriver();
+                const rawConnect = pool.connect.bind(pool);
+                type ConnectCallback = Parameters<pg.Pool["connect"]>[0];
+                function connectManaged(): Promise<pg.PoolClient>;
+                function connectManaged(callback: ConnectCallback): void;
+                function connectManaged(callback?: ConnectCallback): Promise<pg.PoolClient> | void {
+                    if (callback) return rawConnect(callback);
+                    // PrismaPg starts transactions through the promise overload.
+                    const checkout = transactionCheckoutStorage.getStore();
+                    const connectPromise = traceCheckout ? traceCheckout(() => rawConnect()) : rawConnect();
+                    if (!checkout) return connectPromise;
+                    return connectPromise.then(conn => {
+                        retireDisconnectedPostgresCheckout(conn, checkout.connectionLost);
+                        if (checkout.begin) {
+                            const managed = conn as ManagedPostgresClientInstance;
+                            managed.__happierPendingBegin = checkout.begin;
+                            checkout.begin.client = managed;
+                        }
+                        return conn;
+                    });
+                }
+                pool.connect = connectManaged;
+                activePool = pool;
                 return {
                     provider: adapter.provider,
                     adapterName: adapter.adapterName,
@@ -674,13 +678,23 @@ function createPostgresAdapter(
                         return tx;
                     },
                     ...(adapter.getConnectionInfo ? { getConnectionInfo: () => adapter.getConnectionInfo!() } : {}),
-                    dispose: () => adapter.dispose(),
+                    dispose: async () => {
+                        try {
+                            await adapter.dispose();
+                        } finally {
+                            if (activePool === pool) activePool = undefined;
+                        }
+                    },
                 };
             },
         };
         return {
             factory,
-            poolStats: () => ({ open: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount }),
+            poolStats: () => ({
+                open: activePool?.totalCount ?? 0,
+                idle: activePool?.idleCount ?? 0,
+                waiting: activePool?.waitingCount ?? 0,
+            }),
         };
     });
     return {
