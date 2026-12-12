@@ -436,14 +436,29 @@ import { resetMachineProjectionReadsForTests } from '@/sync/ops/machineContribut
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
     const { answerMachineProjectionDescribeAtRpcBoundary } = await import('@/dev/testkit/mocks/machineProjectionRpc');
     const { createPluginArtifactTransferBoundary } = await import('@/dev/testkit/harness/pluginArtifactTransferBoundary');
-    const artifacts = createPluginArtifactTransferBoundary(params => artifactByteRead(params));
+    const createAccountArtifacts = (accountId: string) => createPluginArtifactTransferBoundary(
+        params => artifactByteRead(params),
+        { homeId: APP_SCOPE_FIXTURE.serverIdentityId, accountId },
+    );
+    const artifactsByAccount = new Map<string, ReturnType<typeof createAccountArtifacts>>();
+    // The test replaces the daemon transport. The download's Home and Account
+    // are still bound by the real credentials and the finite-transfer codec.
+    async function readArtifactTransfer(params: ServerScopedMachineRpcParams<unknown>) {
+        const account = await resolveServerCredentialAccountScope(params.serverId ?? APP_SCOPE_FIXTURE.serverId);
+        if (account.kind !== 'bound') throw new Error('Artifact fixture requires a bound Account');
+        const accountId = account.scope.accountId;
+        const artifacts = artifactsByAccount.get(accountId) ?? createAccountArtifacts(accountId);
+        artifactsByAccount.set(accountId, artifacts);
+        return artifacts.request(params);
+    }
+    const { handles: isArtifactTransfer } = createPluginArtifactTransferBoundary(params => artifactByteRead(params));
     const describe = answerMachineProjectionDescribeAtRpcBoundary(
         (machineId, options) => projectionDescribeSpy(machineId, options),
     );
     return {
         machineRpcWithServerScope: (params: ServerScopedMachineRpcParams<unknown>) => (
-            artifacts.handles(params.method)
-                ? artifacts.request(params)
+            isArtifactTransfer(params.method)
+                ? readArtifactTransfer(params)
                 : params.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ
                     ? uiResourceRead(params)
                 : params.method === RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ
@@ -1051,6 +1066,9 @@ async function createAppShellClientActionFixture(input: Readonly<{
             hostUiApiRange: '^1.0.0',
         }],
     });
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Artifact fixture requires an active Account lifetime');
+    await publishMachineInventoryForTest(lifetime.scope, storageState.machines);
     expect(await resolveServerCredentialAccountScope(storageState.activeServer.serverId)).toEqual({
         kind: 'bound',
         scope: { serverId: storageState.activeServer.serverId, accountId: input.accountId ?? APP_SCOPE_FIXTURE.accountId },
@@ -2116,6 +2134,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
         const screen = await renderScreen(
             <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets />
                 <ProjectionProbe />
+                <PresentedFixturePluginOrigin pluginId={pluginId} />
                 <ClientActionHeaderPresentationProbe
                     action={clientActionHeaderAction}
                     page={clientActionHeaderPage}
@@ -2139,13 +2158,6 @@ describe('AppShellPluginUiProjectionProvider', () => {
                 }),
             }),
         );
-        await vi.waitFor(() => {
-            expect(artifactByteRead).toHaveBeenCalled();
-        });
-        await vi.waitFor(() => {
-            expect(activate).toHaveBeenCalledTimes(1);
-        });
-
         const registration = () => getPluginUiClientExecutableComposition(executableHost).read({
             family: 'actions',
             pluginId,
@@ -2161,59 +2173,39 @@ describe('AppShellPluginUiProjectionProvider', () => {
         const headerControl = () => screen.tree.findByProps({
             testID: 'plugin-app-page-header-action:run-client-action',
         });
-        // A typed executable activation failure is fail-closed at the generic
-        // registration index. The daemon projection remains current, but no
-        // client Action can be presented or dispatched before its target
-        // commits the exact registration.
-        expect(registration()).toBeNull();
-        expect(headerControl().props.disabled).toBe(true);
-        expect(headerControl().props.onPress).toBeUndefined();
-        expect(screen.tree.findByType('ProjectionProbe' as never).props.value).toEqual(
-            expect.objectContaining({
-                phase: 'current',
-                interactionEnabled: true,
-                clientExecutableActivation: expect.objectContaining({
-                    status: 'unavailable',
-                    failures: [expect.objectContaining({
-                        pluginId,
-                        code: 'activation_failed',
-                    })],
-                }),
-                reloadClientExecutables: expect.any(Function),
-            }),
-        );
+        // Action-only executables are admitted as lazy registrations. The
+        // header stays available before first use, and preparation reports
+        // failure without running a handler from the rejected activation.
+        const initialRegistration = registration();
+        expect(initialRegistration?.prepare).toEqual(expect.any(Function));
+        expect(headerControl().props.disabled).toBe(false);
+        expect(artifactByteRead).not.toHaveBeenCalled();
+        expect(activate).not.toHaveBeenCalled();
+        await expect(initialRegistration!.prepare!()).rejects.toMatchObject({ code: 'activation_failed' });
+        expect(artifactByteRead).toHaveBeenCalled();
+        expect(activate).toHaveBeenCalledTimes(1);
 
-        // The AppShell owner exposes one explicit reload of the same complete
-        // set. Recovery must not depend on a daemon projection change, a timer,
-        // or a second executable index.
+        // Explicit reload keeps the admitted declaration without acquiring
+        // code again. Preparing the exact Action retries the failed activation.
         failActivation = false;
         await act(async () => {
             screen.tree.findByType('ProjectionProbe' as never).props.value.reloadClientExecutables();
         });
         await flushHookEffects({ cycles: 6 });
-        await vi.waitFor(() => {
-            expect(registration()).not.toBeNull();
-            expect(activate).toHaveBeenCalledTimes(2);
-            const projectedAction = screen.tree.findByType('ProjectionProbe' as never)
-                .props.value.pluginUiProjection?.actionsById[`${pluginId}/${actionId}`];
-            expect(projectedAction).toEqual(expect.objectContaining({
-                authorization: expect.any(Object),
-                available: true,
-            }));
-            expect(resolvePluginUiClientActionRegistration({
-                action: projectedAction!,
-                platform: 'web',
-            })).not.toBeNull();
-            expect(screen.tree.findByType('ProjectionProbe' as never).props.value).toEqual(
-                expect.objectContaining({
-                    phase: 'current',
-                    interactionEnabled: true,
-                    clientExecutableActivation: { status: 'ready' },
-                }),
-            );
-            expect(headerControl().props.disabled).toBe(false);
-            expect(headerControl().props.onPress).toEqual(expect.any(Function));
-        });
+        expect(activate).toHaveBeenCalledTimes(1);
+        const prepared = registration();
+        expect(prepared?.prepare).toEqual(expect.any(Function));
+        await prepared!.prepare!();
+        expect(activate).toHaveBeenCalledTimes(2);
+        const projectedAction = screen.tree.findByType('ProjectionProbe' as never)
+            .props.value.pluginUiProjection?.actionsById[`${pluginId}/${actionId}`];
+        expect(projectedAction).toEqual(expect.objectContaining({ authorization: expect.any(Object), available: true }));
+        expect(resolvePluginUiClientActionRegistration({ action: projectedAction!, platform: 'web' })?.registration).toBe(prepared);
+        expect(screen.tree.findByType('ProjectionProbe' as never).props.value).toEqual(expect.objectContaining({
+            phase: 'current', interactionEnabled: true, clientExecutableActivation: { status: 'ready' },
+        }));
+        expect(headerControl().props.disabled).toBe(false);
+        expect(headerControl().props.onPress).toEqual(expect.any(Function));
         const artifactReadsBeforeMalformed = artifactByteRead.mock.calls.length;
         const admittedBytes = executableCache.readInstalledArtifact(cacheIdentity);
         expect(admittedBytes).not.toBeNull();
@@ -2224,6 +2216,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
         await screen.update(
             <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets />
                 <ProjectionProbe />
+                <PresentedFixturePluginOrigin pluginId={pluginId} />
                 <ClientActionHeaderPresentationProbe
                     action={clientActionHeaderAction}
                     page={clientActionHeaderPage}
@@ -2268,10 +2261,10 @@ describe('AppShellPluginUiProjectionProvider', () => {
         });
         await flushHookEffects({ cycles: 6 });
 
-        await vi.waitFor(() => {
-            expect(registration()).not.toBeNull();
-            expect(activate).toHaveBeenCalledTimes(3);
-        });
+        expect(registration()?.prepare).toEqual(expect.any(Function));
+        expect(activate).toHaveBeenCalledTimes(2);
+        await registration()!.prepare!();
+        expect(activate).toHaveBeenCalledTimes(3);
 
         await act(async () => {
             installActiveAccountScope('account-after-client-action');
@@ -2309,9 +2302,22 @@ describe('AppShellPluginUiProjectionProvider', () => {
         pluginExecutableHostState.override = executableHost;
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         const renderApp = () => (
-            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>
+            <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets />
+                <PresentedFixturePluginOrigin pluginId={fixture.pluginId} /><ProjectionProbe />
+            </AppShellPluginUiProjectionProvider>
         );
         const screen = await renderScreen(renderApp());
+        const registration = () => getPluginUiClientExecutableComposition(executableHost).read({
+            family: 'actions', pluginId: fixture.pluginId,
+            occurrenceId: fixture.baseClientAction.occurrenceId, localId: fixture.actionId,
+            target: { artifactId: fixture.actionArtifactId, exportName: 'activate', platform: 'web' },
+            executionOrigin: fixture.origin,
+        });
+        await vi.waitFor(() => expect(registration()?.prepare).toEqual(expect.any(Function)));
+        expect(artifactByteRead).not.toHaveBeenCalled();
+        const retiredPreparation = expect(registration()!.prepare!()).rejects.toMatchObject({
+            code: 'plugin_action_generation_retired',
+        });
         await vi.waitFor(() => expect(artifactByteRead).toHaveBeenCalledTimes(1));
         expect(loadInstalledBundle).not.toHaveBeenCalled();
 
@@ -2323,6 +2329,9 @@ describe('AppShellPluginUiProjectionProvider', () => {
         });
         await screen.update(renderApp());
         firstBytes.resolve(fixture.artifactBytesResponse);
+        await retiredPreparation;
+        await vi.waitFor(() => expect(registration()?.prepare).toEqual(expect.any(Function)));
+        await registration()!.prepare!();
         await flushHookEffects({ cycles: 8 });
         await vi.waitFor(() => {
             expect(screen.tree.findByType('ProjectionProbe' as never).props.value
@@ -2364,11 +2373,19 @@ describe('AppShellPluginUiProjectionProvider', () => {
             const accountA = captureActiveServerAccountScopeLifetime();
             const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
             const renderApp = () => (
-                <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets /><ProjectionProbe /></AppShellPluginUiProjectionProvider>
+                <AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets />
+                    <PresentedFixturePluginOrigin pluginId={fixture.pluginId} /><ProjectionProbe />
+                </AppShellPluginUiProjectionProvider>
             );
             const first = await renderScreen(renderApp());
+            await vi.waitFor(() => expect(registration()?.prepare).toEqual(expect.any(Function)));
+            expect(loadInstalledBundle).not.toHaveBeenCalled();
+            const retiring = registration()!;
+            const retiredPreparation = expect(retiring.prepare!()).rejects.toMatchObject({
+                code: 'plugin_action_generation_retired',
+            });
             await vi.waitFor(() => expect(loadInstalledBundle).toHaveBeenCalledTimes(1));
-            expect(registration()).toBeNull();
+            expect(discardedActivate).not.toHaveBeenCalled();
             expect(artifactByteRead).toHaveBeenCalled();
 
             let successor = first;
@@ -2390,6 +2407,12 @@ describe('AppShellPluginUiProjectionProvider', () => {
                 await vi.waitFor(() => expect(registration()).not.toBeNull());
                 firstLoad.resolve(discardedActivate);
             }
+            await retiredPreparation;
+            await vi.waitFor(() => {
+                expect(registration()).not.toBe(retiring);
+                expect(registration()?.prepare).toEqual(expect.any(Function));
+            });
+            await registration()!.prepare!();
             await flushHookEffects({ cycles: 8 });
             await vi.waitFor(() => {
                 expect(successorActivate).toHaveBeenCalledTimes(1);
