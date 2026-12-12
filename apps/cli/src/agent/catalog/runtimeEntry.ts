@@ -71,7 +71,7 @@ export async function observeCurrentAgentSessionFactory(agentId: CatalogAgentId,
       nativeAuthenticationRequired: Boolean(runtime.cliAuth || runtime.connectedAccountLaunch
         || definition.connectedAccounts?.length),
       // Activating a sibling can rebuild the runtime view of this same occurrence.
-      isCurrent: () => lease.registry.isPluginOccurrenceCurrent(runtime.pluginId, runtime.occurrenceId)
+      isCurrent: () => lease.registry.readPluginOccurrenceId(runtime.pluginId) === runtime.occurrenceId
         && (definition.primary === 'executionRuns' || !requiresAgentSessionCli(agentId, lease.registry)),
     });
   } finally {
