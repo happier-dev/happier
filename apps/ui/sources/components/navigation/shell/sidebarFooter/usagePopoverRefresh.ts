@@ -5,7 +5,7 @@ import {
 import type { ConnectedServiceQuotaAccountPresentation } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
 import type { ConnectedAccountIdentityPresenter } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { t } from '@/text';
-import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { formatQualifiedQuotaRetryAtMs } from '@/sync/domains/connectedServices/qualifiedConnectedAccountQuotaSnapshotStore';
 import { joinList } from '@/utils/text/joinList';
 
 export type UsagePopoverRefresh = Readonly<{
@@ -66,7 +66,7 @@ function presentFailedReads(
     }
     return retryAtMs > 0 ? t('connectedServices.errors.quotaRefreshRetryAt', {
         error,
-        time: formatWithCachedDateTimeFormatter(retryAtMs),
+        time: formatQualifiedQuotaRetryAtMs(retryAtMs),
     }) : error;
 }
 

@@ -139,7 +139,8 @@ describe('W58-A ActionOperationSelectors O(N+M) & Quota DateTimeFormat cache cos
             for (let i = 1; i < 20; i += 1) {
                 expect(formatter!(baseMs + i * 60_000)).toBeTruthy();
             }
-            expect(first).toBeTruthy();
+            // The retry-at text carries the time of day, not only the date.
+            expect(first).toBe(new Date(baseMs).toLocaleString());
             expect(ctorCalls).toBe(1);
 
             // Constructor-identity swap invalidates cached instance cleanly.

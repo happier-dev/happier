@@ -208,7 +208,7 @@ export function formatQualifiedQuotaRetryAtMs(timestampMs: number): string {
     if (typeof DateTimeFormatCtor === 'function') {
         if (cachedRetryDateTimeFormatCtor !== DateTimeFormatCtor || cachedRetryDateTimeFormat === null) {
             cachedRetryDateTimeFormatCtor = DateTimeFormatCtor;
-            cachedRetryDateTimeFormat = new DateTimeFormatCtor();
+            cachedRetryDateTimeFormat = new DateTimeFormatCtor(undefined, LOCALE_DATE_TIME_OPTIONS);
         }
         return cachedRetryDateTimeFormat.format(timestampMs);
     }
