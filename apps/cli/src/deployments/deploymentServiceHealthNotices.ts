@@ -216,40 +216,54 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
     const cleanups: Array<() => void> = [];
     let admittedEnvironment: DeploymentEnvironmentDetailV1 | null = null;
     let receiptHistoryPromise: Promise<readonly DeploymentReceiptDetailV1[]> | undefined;
-    let sharedReceiptStream: {
-        seen: DeploymentReceiptDetailV1[];
-        iterator: AsyncIterator<DeploymentReceiptDetailV1>;
-        exhausted: boolean;
-        failed: boolean;
-    } | undefined;
+    function openReceiptStream(iterator: AsyncIterator<DeploymentReceiptDetailV1>) {
+        const done = { done: true as const, value: undefined };
+        const seen: DeploymentReceiptDetailV1[] = [];
+        let exhausted = false;
+        let failed = false;
+        const next = async (duringBoot: boolean): Promise<IteratorResult<DeploymentReceiptDetailV1>> => {
+            if (exhausted) return done;
+            try {
+                const step = await iterator.next();
+                if (step.done) {
+                    exhausted = true;
+                    return done;
+                }
+                seen.push(step.value);
+                return step;
+            } catch (error) {
+                exhausted = true;
+                failed = true;
+                if (duringBoot && controller.signal.aborted) throw error;
+                logger.warnLocalFile('[deploymentHealth] Retained history unavailable', {
+                    failureCause: projectActionFailureCauseV1(error, 'deployment.notice.history', { allowUnknownErrorCode: false }),
+                });
+                return done;
+            }
+        };
+        cleanups.push(() => {
+            if (exhausted) return;
+            exhausted = true;
+            void iterator.return?.().catch(() => {});
+        });
+        return {
+            receipts: {
+                [Symbol.asyncIterator]: () => ({ next: () => next(true), return: async () => done }),
+            },
+            async readHistory() {
+                while (!exhausted) await next(false);
+                return failed ? [] : [...seen];
+            },
+        };
+    }
+    let sharedReceiptStream: ReturnType<typeof openReceiptStream> | undefined;
     const readLazyReceiptHistory = (environment: DeploymentEnvironmentDetailV1) => {
         const native = input.nativeWorkload;
         if (!input.recoveryReceipt || !native || environment.environment.controllerMachineId !== input.machineId) {
             return Promise.resolve<readonly DeploymentReceiptDetailV1[]>([]);
         }
-        return receiptHistoryPromise ??= (async () => {
-            const stream = sharedReceiptStream;
-            if (!stream) return readDeploymentNoticeHistory(native.receipts(environment, controller.signal));
-            if (stream.failed) return [];
-            try {
-                while (!stream.exhausted) {
-                    const step = await stream.iterator.next();
-                    if (step.done) {
-                        stream.exhausted = true;
-                        break;
-                    }
-                    stream.seen.push(step.value);
-                }
-                return [...stream.seen];
-            } catch (error) {
-                stream.exhausted = true;
-                stream.failed = true;
-                logger.warnLocalFile('[deploymentHealth] Retained history unavailable', {
-                    failureCause: projectActionFailureCauseV1(error, 'deployment.notice.history', { allowUnknownErrorCode: false }),
-                });
-                return [];
-            }
-        })();
+        return receiptHistoryPromise ??= sharedReceiptStream?.readHistory()
+            ?? readDeploymentNoticeHistory(native.receipts(environment, controller.signal));
     };
     const serviceRows = input.serviceRows ?? input.nativeWorkload?.rows;
     const readRows = () => (input.nativeWorkload?.handles ?? input.handles).flatMap(handle => {
@@ -366,46 +380,10 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
         if (health) attachHealth(health, accountId, readInitialOpenNotices);
         const native = input.nativeWorkload;
         if (!native || environment.controllerMachineId !== input.machineId) return;
-        const iterator = native.receipts(fresh, controller.signal)[Symbol.asyncIterator]();
-        const stream = { seen: [] as DeploymentReceiptDetailV1[], iterator, exhausted: false, failed: false };
+        const stream = openReceiptStream(native.receipts(fresh, controller.signal)[Symbol.asyncIterator]());
         sharedReceiptStream = stream;
-        cleanups.push(() => {
-            if (!stream.exhausted) {
-                stream.exhausted = true;
-                void stream.iterator.return?.().catch(() => {});
-            }
-        });
-        const lazyReceipts: AsyncIterable<DeploymentReceiptDetailV1> = {
-            [Symbol.asyncIterator]() {
-                return {
-                    async next() {
-                        if (stream.exhausted) return { done: true as const, value: undefined };
-                        try {
-                            const step = await stream.iterator.next();
-                            if (step.done) {
-                                stream.exhausted = true;
-                                return { done: true as const, value: undefined };
-                            }
-                            stream.seen.push(step.value);
-                            return { done: false as const, value: step.value };
-                        } catch (error) {
-                            stream.exhausted = true;
-                            stream.failed = true;
-                            if (controller.signal.aborted) throw error;
-                            logger.warnLocalFile('[deploymentHealth] Retained history unavailable', {
-                                failureCause: projectActionFailureCauseV1(error, 'deployment.notice.history', { allowUnknownErrorCode: false }),
-                            });
-                            return { done: true as const, value: undefined };
-                        }
-                    },
-                    async return() {
-                        return { done: true as const, value: undefined };
-                    },
-                };
-            },
-        };
         const owned = await observeNativeWorkload({ environment: fresh,
-            receipts: lazyReceipts, signal: controller.signal, observedAtMs: Date.now(),
+            receipts: stream.receipts, signal: controller.signal, observedAtMs: Date.now(),
             ...(native.edge ? { edge: native.edge } : {}),
             local: { machineId: input.machineId, installationId: native.installationId,
                 rows: native.rows,
