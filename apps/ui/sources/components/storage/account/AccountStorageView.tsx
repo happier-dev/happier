@@ -50,6 +50,7 @@ import { isManageableArtifact, useArtifactOperations } from '@/components/artifa
 import { formatStorageDay } from '@/components/machines/storage/storageCategoryText';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
+import { PlanHistorySection } from '@/components/settings/plans/PlanHistorySection';
 import { usageSignatureAccent } from '@/components/settings/usage/usageAccent';
 import {
   StorageBreakdownRow,
@@ -172,7 +173,8 @@ export function AccountStorageView(props: Readonly<{ initialFilter: AccountStora
   return (
     <AccountStorageBody inventory={read.inventory} status={read.status} failure={read.failure} onRetry={read.retry} items={items}
       itemsLoaded={read.status === 'ready'} filter={filter} onFilter={setFilter} onMore={read.more} loadingMore={read.loadingMore}
-      moreFailure={read.moreFailure} namesFailure={exact.failure} onRetryNames={exact.retry} onChanged={read.retry} />
+      moreFailure={read.moreFailure} namesFailure={exact.failure} onRetryNames={exact.retry} onChanged={read.retry}
+      history={<PlanHistorySection />} />
   );
 }
 
@@ -200,6 +202,8 @@ export function AccountStorageBody(
     onChanged?: () => void;
     /** The specimen's Map state; the person picks List or Map on a wide page. */
     initialShape?: 'list' | 'map';
+    /** Your history on this server (sessions, pins, files and the way out), under the capacity it shares. */
+    history?: React.ReactNode;
   }>,
 ): React.ReactElement {
   usePreferredLanguage();
@@ -277,6 +281,7 @@ export function AccountStorageBody(
         />
         {limit ? <ArtifactLimitRow limit={limit} /> : null}
       </ItemGroup>
+      {props.history ?? null}
       {empty ? (
         <ItemGroup>
           <EmptyState

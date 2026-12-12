@@ -25,6 +25,7 @@ import { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands }
 import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { Modal } from '@/modal';
 
 // Navigation is the platform boundary: the route's params and pathname are the router's, and a press is a push.
 const routerMock = vi.hoisted(() => ({
@@ -429,6 +430,35 @@ async function invokeStorageCommand(title: string) {
 }
 
 describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
+  it('offers one Export everything and one Local History entry on each Storage visit', async () => {
+    const disconnect = await serve(null);
+    try {
+      for (const kind of [undefined, 'artifacts']) {
+        routerMock.state.params = kind === undefined ? {} : { kind };
+        const screen = await renderScreen(<AppPaneProvider><StorageSettingsRoute /></AppPaneProvider>);
+        try {
+          expect(screen.findAll(node => typeof node.type === 'string' && node.props.testID === 'storage:view')).toHaveLength(1);
+          expect(screen.findAll(node => typeof node.type === 'string' && node.props.testID === 'plan-export-everything')).toHaveLength(1);
+          expect(screen.findAll(node => typeof node.type === 'string' && node.props.testID === 'plan-local-history')).toHaveLength(1);
+          vi.mocked(Modal.show).mockClear();
+          routerMock.spies.push.mockClear();
+          await act(async () => {
+            invokeTestInstanceHandler(screen.findHostByTestId('plan-export-everything'), 'onPress');
+            invokeTestInstanceHandler(screen.findHostByTestId('plan-local-history'), 'onPress');
+          });
+          expect(Modal.show).toHaveBeenLastCalledWith(expect.objectContaining({
+            props: expect.objectContaining({ initialScope: 'everything' }),
+          }));
+          expect(routerMock.spies.push).toHaveBeenLastCalledWith('/settings/machines');
+        } finally {
+          await screen.unmount();
+        }
+      }
+    } finally {
+      await disconnect();
+    }
+  });
+
   it('lists held storage size when the specimen device cannot read an Artifact name', async () => {
     const screen = await renderScreen(
       <AppPaneProvider>
