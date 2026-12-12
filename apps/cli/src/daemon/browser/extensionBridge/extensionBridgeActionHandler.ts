@@ -6,6 +6,7 @@ import {
   BrowserBridgeInstallHostInputV1Schema,
   BrowserBridgeStatusInputV1Schema,
   BrowserBridgeStatusResultV1Schema,
+  type BrowserBridgeTabGroupSummaryV1Schema,
 } from '@happier-dev/protocol/actions/browserBridgeActions';
 import {
   evaluateUserBrowserExtensionPolicyV1,
@@ -67,23 +68,7 @@ export type CreateExtensionBridgeActionHandlerInput = Readonly<{
 export function createExtensionBridgeActionHandler(
   options: CreateExtensionBridgeActionHandlerInput,
 ): BrowserBridgeActionHandler {
-  const attachedTargetIds = new Set<string>();
   const installHost = options.installHost ?? installNativeHostManifests;
-
-  const unsubscribeLifecycle = options.bridge.subscribeLifecycle((event) => {
-    if (event.event === 'attached') {
-      attachedTargetIds.add(event.targetId);
-    } else if (event.event === 'detached') {
-      attachedTargetIds.delete(event.targetId);
-    }
-  });
-  const unsubscribeConnection = options.bridge.subscribeConnection((event) => {
-    if (event.connected && !event.attachedTabs) return;
-    attachedTargetIds.clear();
-    if (event.connected) {
-      for (const tab of event.attachedTabs ?? []) attachedTargetIds.add(tab.targetId);
-    }
-  });
 
   function admitCapture(scope?: BrowserCommandScope):
     | Readonly<{ allowed: true }>
@@ -147,10 +132,20 @@ export function createExtensionBridgeActionHandler(
         const status = policy === 'deny' ? 'policy_disabled' : connected ? 'connected'
           : hasNativeHostManifest({ platform: options.platform, homeDir: options.homeDir }) ? 'disconnected' : 'not_installed';
         const browserName = status === 'connected' ? options.bridge.readBrowserName() : undefined;
+        const attachedTabs = options.bridge.readAttachedTabs();
+        const groups = new Map<number, ReturnType<typeof BrowserBridgeTabGroupSummaryV1Schema.parse>>();
+        if (status === 'connected' && attachedTabs) {
+          for (const group of attachedTabs.values()) {
+            if (!group) continue;
+            const current = groups.get(group.groupId);
+            groups.set(group.groupId, { ...group, tabCount: (current?.tabCount ?? 0) + group.tabCount });
+          }
+        }
         return BrowserBridgeStatusResultV1Schema.parse({
           status,
           ...(browserName ? { browserName } : {}),
-          attachedTabCount: connected ? attachedTargetIds.size : 0,
+          attachedTabCount: attachedTabs?.size ?? 0,
+          ...(groups.size ? { groups: [...groups.values()] } : {}),
         });
       }
 
@@ -229,7 +224,6 @@ export function createExtensionBridgeActionHandler(
             ...(input.viewId ? { viewId: input.viewId } : {}),
             ...(input.sessionLabel ? { sessionLabel: input.sessionLabel } : {}),
           });
-          attachedTargetIds.add(handle.targetId);
           options.adapter?.bindAttachedTab?.({
             browserSessionId: input.browserSessionId,
             ...(input.viewId ? { viewId: input.viewId } : {}),
@@ -275,10 +269,9 @@ export function createExtensionBridgeActionHandler(
             message: decision.message,
           };
         }
-        const detachedCount = attachedTargetIds.size;
+        const detachedCount = options.bridge.readAttachedTabs()?.size ?? 0;
         try {
           await options.bridge.detachAll(scope);
-          attachedTargetIds.clear();
           return {
             status: 'detached',
             detachedCount,
@@ -365,10 +358,7 @@ export function createExtensionBridgeActionHandler(
       };
     },
     dispose() {
-      unsubscribeLifecycle();
-      unsubscribeConnection();
       unsubscribeCaptures?.();
-      attachedTargetIds.clear();
     },
   };
 }

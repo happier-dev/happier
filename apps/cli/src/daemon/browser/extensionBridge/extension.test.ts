@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 
+import { createExtensionBridgeActionHandler } from './extensionBridgeActionHandler';
 import { createExtensionCdpControlTransport } from './extensionCdpControlTransport';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -217,6 +218,58 @@ describe('apps/browser-extension manifests & zero-host-permission contract', () 
 });
 
 describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup & alarms', () => {
+  it('reports the live tab group to Browser status and restores it on native reconnect', async () => {
+    const accountId = 'browser-owner';
+    const sessionId = 'design-session';
+    const mock = createMockChrome();
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
+    const actions = createExtensionBridgeActionHandler({ bridge, custodianAccountId: accountId });
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    const status = () => actions.execute('browser.bridge.status', {}, {
+      authenticatedLocalRootCustody: {
+        accountId, machineId: 'browser-machine', installationId: 'browser-installation', serverIdentityId: 'browser-home',
+      },
+    });
+    mock.nativePort.postMessage.mockImplementation(bridge.handleIncomingBridgeMessage);
+    await controller.init();
+    let disconnect = bridge.attachBridgeWriter(mock.emitNativeMessage);
+    try {
+      await mock.sendPopupMessage({ kind: 'popup_connect' });
+      const handle = await bridge.openPage({
+        url: 'https://example.test',
+        focus: false,
+        browserSessionId: 'browser-surface-1',
+        sessionLabel: 'Design Review',
+        sessionBrowserPolicy: { sessionId },
+        requester: { actorAccountId: accountId },
+      });
+      const tab = [...mock.tabs.values()][0]!;
+      const summary = {
+        attachedTabCount: 1,
+        groups: [{ groupId: tab.groupId, title: 'happier · Design Review', sessionId, tabCount: 1 }],
+      };
+      expect(mock.groups.get(tab.groupId)?.title).toBe('happier · Design Review');
+      await expect(status()).resolves.toMatchObject(summary);
+
+      controller.disconnect();
+      disconnect();
+      await expect(status()).resolves.toMatchObject({ attachedTabCount: 0 });
+      disconnect = bridge.attachBridgeWriter(mock.emitNativeMessage);
+      await mock.sendPopupMessage({ kind: 'popup_connect' });
+      await expect(status()).resolves.toMatchObject(summary);
+
+      await bridge.closeTab({ targetId: handle.targetId, requester: { actorAccountId: accountId } });
+      await expect(status()).resolves.toMatchObject({ attachedTabCount: 0 });
+      expect(await status()).not.toHaveProperty('groups');
+    } finally {
+      controller.disconnect();
+      disconnect();
+      actions.dispose();
+      bridge.dispose();
+    }
+  });
+
   it('opens mine=true tab in happier · <session>, enables focus emulation, manages alarms only while attached, and closes mine=true tab', async () => {
     const mock = createMockChrome();
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');

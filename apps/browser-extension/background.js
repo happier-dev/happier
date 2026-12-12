@@ -400,13 +400,7 @@ export function createExtensionController(chromeApi) {
         cdpAutomation: supportsCdpAutomation,
         activeTabCapture: true,
       },
-      attachedTabs: [...attachedTabs.values()].map((t) => ({
-        targetId: t.targetId,
-        sessionId: t.sessionId,
-        browserSessionId: t.ownerSessionId,
-        ...(t.viewId ? { viewId: t.viewId } : {}),
-        mine: t.mine,
-      })),
+      attachedTabs: [...attachedTabs.values()].map(describeAttachedTab),
       extensionVersion: chromeApi.runtime.getManifest?.().version ?? '0.1.0',
     });
 
@@ -610,16 +604,28 @@ export function createExtensionController(chromeApi) {
     sessionGroups.delete(ownerSessionId);
   }
 
-  function publishAttachedTab(record, url) {
-    postToNativeHost({
-      kind: 'tab_lifecycle',
-      event: 'attached',
+  function describeAttachedTab(record) {
+    const group = sessionGroups.get(record.ownerSessionId);
+    return {
       targetId: record.targetId,
       sessionId: record.sessionId,
       browserSessionId: record.ownerSessionId,
       ...(record.viewId ? { viewId: record.viewId } : {}),
-      ...(typeof url === 'string' ? { url } : {}),
       mine: record.mine,
+      ...(group && group.groupId === record.groupId ? { group: {
+        groupId: group.groupId,
+        title: formatGroupTitle(group.sessionLabel),
+        ...(group.captureSessionId ? { sessionId: group.captureSessionId } : {}),
+      } } : {}),
+    };
+  }
+
+  function publishAttachedTab(record, url) {
+    postToNativeHost({
+      kind: 'tab_lifecycle',
+      event: 'attached',
+      ...describeAttachedTab(record),
+      ...(typeof url === 'string' ? { url } : {}),
     });
   }
 
@@ -776,7 +782,7 @@ export function createExtensionController(chromeApi) {
             groupId,
             mine: true,
           });
-          replyOk({ targetId: record.targetId, sessionId: record.sessionId, mine: true });
+          replyOk(describeAttachedTab(record));
         } catch (error) {
           pruneEmptySessionGroup(ownerSessionId, hadExistingGroup);
           await Promise.resolve()

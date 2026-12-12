@@ -49,8 +49,11 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
           result: {
             status: 'connected',
             browserName: 'Chrome',
-            attachedTabCount: 1,
-            groups: [{ groupId: 7, title: 'Happier', sessionId: 'sess-1', tabCount: 1 }],
+            attachedTabCount: 2,
+            groups: [
+              { groupId: 8, title: 'Different Session group', sessionId: 'sess-2', tabCount: 1 },
+              { groupId: 7, title: 'Happier', sessionId: 'sess-1', tabCount: 1 },
+            ],
           },
         };
       }
@@ -85,6 +88,7 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
       await pressTestInstance(trigger!);
     });
     expect(screen.getTextContent()).toContain('Happier');
+    expect(screen.getTextContent()).not.toContain('Different Session group');
     expect(screen.getTextContent()).toContain(' · Chrome');
 
     const userOption = screen.findByTestId('browser-target-option-userBrowser');

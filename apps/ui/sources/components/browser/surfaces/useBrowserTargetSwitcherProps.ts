@@ -120,7 +120,7 @@ export function useBrowserTargetSwitcherProps(
             extensionConnected: bridge?.status === 'connected',
             bridgeStatus: bridge?.status ?? 'disconnected',
             browserName: bridge?.browserName,
-            groupLabel: bridge?.groups?.[0]?.title ?? null,
+            groupLabel: bridge?.groups?.find((group) => group.sessionId === sessionId)?.title ?? null,
             onSelectTarget: handleSelectTarget,
             onInstallHost: handleInstallHost,
         };
@@ -130,5 +130,6 @@ export function useBrowserTargetSwitcherProps(
         handleInstallHost,
         handleSelectTarget,
         selectedTarget,
+        sessionId,
     ]);
 }
