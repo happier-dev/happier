@@ -1,12 +1,8 @@
 import { compositeThemeColor, parseThemeColorValue, themeContrastRatio } from '@happier-dev/plugin-sdk/ui';
 import type { RenderGeometryObservationV1 } from '@happier-dev/plugin-sdk/ui/client';
 import { z } from 'zod/v4';
-import { designViewports } from '../ui/editor/designWorkProjection.js';
-import { inlineDesignCascade } from './designCode.js';
 import { designPresetSafeZone } from './designFramePresets.js';
-import type { DesignLayerTreeV1 } from './designMarkup.js';
-import { describeDesignParameterBindingMismatch, inspectDesignParameterBindings } from './designParameters.js';
-import type { DesignWorkV1 } from './designWorkV1.js';
+import { describeDesignParameterBindingMismatch } from './designParameters.js';
 
 const issue = z.strictObject({
     code: z.enum(['font_size_too_small', 'low_contrast', 'contrast_not_checked', 'safe_zone_overflow', 'outside_frame',
@@ -24,21 +20,11 @@ export type DesignLintIssueV1 = z.output<typeof issue>;
 
 type Size = Readonly<{ width: number; height: number }>;
 type Viewport = Size & Readonly<{ id: string }>;
-type Options = Readonly<{ frameId?: string; platform?: string; scale?: number; assetDimensions?: Readonly<Record<string, Size>> }>;
-type Styles = Readonly<Record<string, string>>;
 type Color = NonNullable<ReturnType<typeof parseThemeColorValue>>;
 type Paint = { color?: string; size?: number; weight?: string; background?: Color['rgb'] };
 type Axis = { start?: number; end?: number };
 type Bounds = { x: Axis; y: Axis };
 type Report = (code: DesignLintIssueV1['code'], severity: DesignLintIssueV1['severity'], message: string) => void;
-
-function pixels(value?: string, basis?: number): number | undefined {
-    const match = /^([+-]?(?:\d*\.\d+|\d+\.?\d*))(px|%)?$/iu.exec(value?.trim() ?? '');
-    if (!match) return undefined;
-    const number = Number(match[1]);
-    if (match[2] === '%') return basis === undefined ? undefined : number * basis / 100;
-    return match[2] || number === 0 ? number : undefined;
-}
 
 const clampChannel = (value: number) => Math.min(1, Math.max(0, value));
 
@@ -76,37 +62,6 @@ function solid(value: string): Color | null {
     return { rgb: [channel(0), channel(8), channel(4)], alpha: clampChannel(alpha) };
 }
 
-function paintOf(styles: Styles, parent: Paint, defaultWeight?: string): Paint {
-    const backgroundValue = styles['background-color'] ?? styles.background;
-    let background = parent.background;
-    if (styles['background-image'] && styles['background-image'] !== 'none') background = undefined;
-    else if (backgroundValue !== undefined && backgroundValue !== 'none') {
-        const paint = solid(backgroundValue);
-        if (!paint) background = undefined;
-        else if (paint.alpha === 1) background = paint.rgb;
-        else if (background) background = compositeThemeColor(paint, background);
-    }
-    const fontSize = styles['font-size'];
-    return {
-        background,
-        color: styles.color === 'inherit' || styles.color === 'currentColor' ? parent.color : styles.color ?? parent.color,
-        size: fontSize === undefined || fontSize === 'inherit' ? parent.size : pixels(fontSize, parent.size),
-        weight: styles['font-weight'] ?? defaultWeight ?? parent.weight,
-    };
-}
-
-function absoluteAxis(parent: Axis, leading?: string, trailing?: string, dimension?: string): Axis {
-    if (parent.start === undefined || parent.end === undefined) return {};
-    const basis = parent.end - parent.start;
-    const before = pixels(leading, basis);
-    const after = pixels(trailing, basis);
-    const size = pixels(dimension, basis);
-    const start = before === undefined ? undefined : parent.start + before;
-    const end = after === undefined ? undefined : parent.end - after;
-    if (start !== undefined) return { start, end: size === undefined ? end : start + size };
-    return { start: end === undefined || size === undefined ? undefined : end - size, end };
-}
-
 function isOutside(axis: Axis, min: number, max: number) {
     return [axis.start, axis.end].some(value => value !== undefined && (value < min || value > max));
 }
@@ -125,13 +80,13 @@ function reportBounds(report: Report, box: Bounds, viewport: Size, safeZone: Ret
     }
 }
 
-function reportText(report: Report, paint: Paint, minimum: number, observed: boolean) {
+function reportText(report: Report, paint: Paint, minimum: number) {
     if (paint.size !== undefined && paint.size < minimum) {
         report('font_size_too_small', 'warning', `Text is smaller than ${minimum}px for this viewport.`);
     }
     const foreground = paint.color === undefined ? null : solid(paint.color);
     if (!foreground || !paint.background) {
-        if (observed) report('contrast_not_checked', 'warning', 'The text backdrop could not be measured.');
+        report('contrast_not_checked', 'warning', 'The text backdrop could not be measured.');
         return;
     }
     const bold = paint.weight === 'bold' || Number(paint.weight) >= 700;
@@ -157,9 +112,9 @@ function lintResult() {
     return { issues, summary, reporter };
 }
 
-function viewportRules(viewport: Viewport, platform?: string) {
-    const preset = platform ?? viewport.id;
-    const social = platform === 'social' || preset.startsWith('social-');
+function viewportRules(viewport: Viewport) {
+    const preset = viewport.id;
+    const social = preset.startsWith('social-');
     return {
         safeZone: social ? designPresetSafeZone(preset) : undefined,
         minimum: social && viewport.width >= 1080 ? 14 : 11,
@@ -167,7 +122,7 @@ function viewportRules(viewport: Viewport, platform?: string) {
 }
 
 function reportParameterBindings(reporter: ReturnType<typeof lintResult>['reporter'], frameId: string,
-    mismatches: ReturnType<typeof inspectDesignParameterBindings>) {
+    mismatches: NonNullable<RenderGeometryObservationV1['parameterBindings']>) {
     for (const { nodeId, key, expected } of mismatches) {
         reporter(frameId, nodeId)('invalid_parameter_binding', 'warning',
             `Design parameter "${key}": ${describeDesignParameterBindingMismatch(expected)}`);
@@ -192,67 +147,9 @@ export function lintDesignGeometry(frameId: string, viewport: Viewport, observat
                 if (color.alpha === 0) return behind;
                 return behind ? compositeThemeColor(color, behind) : undefined;
             }, undefined);
-            reportText(report, { color: text.color, size: text.fontSize, weight: text.fontWeight, background }, minimum, true);
+            reportText(report, { color: text.color, size: text.fontSize, weight: text.fontWeight, background }, minimum);
         }
         if (image || missingAlt) reportImage(report, image?.hasAlt ?? false, image, bounds);
-    }
-    return { issues, summary };
-}
-
-export function lintDesignWork(work: DesignWorkV1, options: Options = {}) {
-    const { issues, summary, reporter } = lintResult();
-    const viewports = designViewports(work);
-    const scale = options.scale && Number.isFinite(options.scale) && options.scale > 0 ? options.scale : 1;
-    for (const [frameId, frame] of Object.entries(work.frames)) {
-        if (options.frameId !== undefined && frameId !== options.frameId) continue;
-        reportParameterBindings(reporter, frameId, inspectDesignParameterBindings(work, frame));
-        const viewport = viewports.find(view => view.id === (frame.viewportId ?? options.platform)) ?? viewports[0];
-        if (!viewport) continue;
-        const { safeZone, minimum } = viewportRules(viewport, options.platform);
-        const window = { x: { start: 0, end: viewport.width }, y: { start: 0, end: viewport.height } };
-        const framePaint = paintOf(frame.styles, {});
-        const cascade = inlineDesignCascade(frame);
-        const tree: DesignLayerTreeV1 = frame.layerTree;
-        const pending: { id: string; parent: Paint; containingBlock?: Bounds }[] = [...tree.roots].reverse()
-            .map(id => ({ id, parent: framePaint, containingBlock: window }));
-        while (pending.length) {
-            const { id, parent, containingBlock } = pending.pop()!;
-            const layer = tree.nodes[id]!;
-            if (layer.kind !== 'element') continue;
-            const styles = cascade.get(id) ?? layer.styles;
-            if (styles.display === 'none') continue;
-            const report = reporter(frameId, id);
-            const paint = paintOf(styles, parent, layer.tag === 'b' || layer.tag === 'strong' ? 'bold' : undefined);
-            if (layer.children.some(child => {
-                const node = tree.nodes[child]!;
-                return node.kind === 'text' && Boolean(node.text.trim());
-            })) {
-                reportText(report, paint, minimum, false);
-            }
-
-            const absolute = styles.position === 'absolute' || styles.position === 'fixed';
-            const reference = styles.position === 'fixed' ? window : containingBlock;
-            const box = absolute && reference ? {
-                x: absoluteAxis(reference.x, styles.left, styles.right, styles.width),
-                y: absoluteAxis(reference.y, styles.top, styles.bottom, styles.height),
-            } : undefined;
-            if (box) reportBounds(report, box, viewport, safeZone);
-
-            if (layer.tag === 'img') {
-                const native = layer.assetId ? options.assetDimensions?.[layer.assetId] : undefined;
-                const drawnWidth = pixels(styles.width, reference?.x.end !== undefined && reference.x.start !== undefined && absolute
-                    ? reference.x.end - reference.x.start : undefined) ?? Number(layer.attributes.width);
-                const drawnHeight = pixels(styles.height, reference?.y.end !== undefined && reference.y.start !== undefined && absolute
-                    ? reference.y.end - reference.y.start : undefined) ?? Number(layer.attributes.height);
-                reportImage(report, Boolean(layer.attributes.alt?.trim()), native && native.width > 0 && native.height > 0 ? native : undefined,
-                    { width: drawnWidth, height: drawnHeight }, scale);
-            }
-            const establishesContainingBlock = styles.position !== undefined && styles.position !== 'static' || Boolean(styles.transform);
-            const nextBlock = establishesContainingBlock ? box : containingBlock;
-            for (let index = layer.children.length - 1; index >= 0; index--) {
-                pending.push({ id: layer.children[index]!, parent: paint, containingBlock: nextBlock });
-            }
-        }
     }
     return { issues, summary };
 }

@@ -1,10 +1,11 @@
 import { expect, it } from 'vitest';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { DESIGN_FRAME_PRESETS } from './designFramePresets.js';
-import { lintDesignWork } from './designLint.js';
+import type { RenderGeometryObservationV1 } from '@happier-dev/plugin-sdk/ui/client';
+import { lintDesignGeometry } from './designLint.js';
 import { importDesignHtml } from './designMarkup.js';
 import { DesignWorkV1Schema } from './designWorkV1.js';
-import { applyDesignParameters } from './designParameters.js';
+import { applyDesignParameters, inspectDesignParameterBindings } from './designParameters.js';
 
 const { id, width, height, name } = DESIGN_FRAME_PRESETS.find(preset => preset.id === 'social-story-reel')!;
 const story = { id, width, height, name };
@@ -20,25 +21,35 @@ function work(html: string) {
     });
 }
 
+const bounds = { x: 100, y: 440, width: 100, height: 50 };
+const solidText = { color: '#111', fontSize: 14, fontWeight: '400', backgrounds: ['#fff'] };
+const lint = (nodes: RenderGeometryObservationV1['nodes'], parameterBindings?: RenderGeometryObservationV1['parameterBindings']) =>
+    lintDesignGeometry('story', story, { kind: 'lint/geometry', nodes, parameterBindings });
+
 it.each([
-    ['font_size_too_small', '<p style="font-size:13px;color:#111">Caption</p>', 'warning'],
-    ['safe_zone_overflow', '<p style="position:absolute;left:10px;bottom:40px;width:100px;height:100px">Caption</p>', 'warning'],
-    ['outside_frame', '<div style="position:absolute;left:1050px;top:500px;width:40px;height:50px"></div>', 'error'],
-    ['missing_alt', '<img alt=" ">', 'error'],
-] as const)('reports %s in the selected frame', (code, html, severity) => {
-    const result = lintDesignWork(work(html), { frameId: 'story' });
-    expect(result.issues).toEqual([expect.objectContaining({ frameId: 'story', code, severity })]);
-    expect(result.summary.errors + result.summary.warnings).toBe(1);
+    ['font_size_too_small', { bounds, text: { ...solidText, fontSize: 13 } }, 'warning'],
+    ['safe_zone_overflow', { bounds: { ...bounds, y: 50 } }, 'warning'],
+    ['outside_frame', { bounds: { ...bounds, x: story.width } }, 'error'],
+    ['missing_alt', { bounds, missingAlt: true }, 'error'],
+] as const)('reports %s in the measured frame', (code, node, severity) => {
+    const result = lint([{ nodeId: 'node', ...node }]);
+    // Overflow may include a second safe-zone warning when the viewport has horizontal margins.
+    expect(result.issues).toContainEqual(expect.objectContaining({ frameId: 'story', nodeId: 'node', code, severity }));
+    expect(result.summary[severity === 'error' ? 'errors' : 'warnings']).toBe(1);
 });
 
-it('reports low_contrast with the applicable large-text AA threshold', () => {
-    const result = lintDesignWork(work(`
-        <p style="font-size:19px;font-weight:700;color:#888">Large</p>
-        <p style="font-size:18px;font-weight:700;color:#888">Normal</p>
-        <div style="background:linear-gradient(#fff,#000)"><p style="font-size:18px;color:#ddd">Gradient</p></div>
-        <p style="font-size:14px;color:#111">Readable</p>
-    `), { frameId: 'story' });
-    expect(result.issues.map(issue => issue.code)).toEqual(['low_contrast']);
+it('reports low contrast for normal text and marks an unmeasured backdrop', () => {
+    const measured = { ...solidText, color: '#888', fontWeight: '700' };
+    const result = lint([
+        { nodeId: 'large', bounds, text: { ...measured, fontSize: 19 } },
+        { nodeId: 'normal', bounds, text: { ...measured, fontSize: 18 } },
+        { nodeId: 'unmeasured', bounds, text: { ...solidText, backgrounds: [] } },
+        { nodeId: 'readable', bounds, text: solidText },
+    ]);
+    expect(result.issues.map(({ code, nodeId }) => [code, nodeId])).toEqual([
+        ['low_contrast', 'normal'],
+        ['contrast_not_checked', 'unmeasured'],
+    ]);
 });
 
 it('checks a retained parameter binding against the same layer rule as Fill', () => {
@@ -49,20 +60,15 @@ it('checks a retained parameter binding against the same layer rule as Fill', ()
     expect(() => applyDesignParameters(scene, undefined, { rows: [{ values: { headline: 'Replacement' } }], frameIds: ['story'] }))
         .toThrow(expect.objectContaining({ code: 'design_template_invalid_values' }));
     const [image] = scene.frames.story!.layerTree.roots;
-    expect(lintDesignWork(scene, { frameId: 'story' })).toMatchObject({
+    expect(lint([], inspectDesignParameterBindings(scene, scene.frames.story!))).toMatchObject({
         issues: [{ code: 'invalid_parameter_binding', severity: 'warning', frameId: 'story', nodeId: image }],
         summary: { errors: 0, warnings: 1 },
     });
 });
 
-it('reports low_resolution_image at target export scale', () => {
-    const scene = work('<p style="font-size:11px">UI label</p><img alt="Logo" style="width:100px;height:50px">');
-    const frame = scene.frames.story!;
-    const img = Object.values(frame.layerTree.nodes).find(node => node.kind === 'element' && node.tag === 'img');
-    if (img?.kind !== 'element') throw new Error('Missing fixture image');
-    img.assetId = 'logo';
-    scene.assets.push('logo');
-    const options = { frameId: 'story', platform: 'ui', assetDimensions: { logo: { width: 100, height: 50 } } };
-    expect(lintDesignWork(scene, { ...options, scale: 1.5 }).issues).toEqual([]);
-    expect(lintDesignWork(scene, { ...options, scale: 2 }).issues.map(issue => issue.code)).toEqual(['low_resolution_image']);
+it('warns when the measured image is displayed above its native resolution allowance', () => {
+    const image = { width: 100, height: 50, hasAlt: true };
+    expect(lint([{ nodeId: 'logo', bounds: { ...bounds, width: 150 }, image }]).issues).toEqual([]);
+    expect(lint([{ nodeId: 'logo', bounds: { ...bounds, width: 151 }, image }]).issues.map(issue => issue.code))
+        .toEqual(['low_resolution_image']);
 });
