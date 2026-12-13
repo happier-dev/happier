@@ -234,21 +234,40 @@ describe('runWorkflowCodeStep', () => {
     });
   });
 
-  it('enforces bounded structured JSON output cap and rejects non-object outputs', async () => {
+  it.each(['machine', 'sandbox'] as const)('preserves valid %s output and logs beyond the former local caps', async (placement) => {
+    const { spawn } = await import('node:child_process');
+    const workspaceSource = {
+      kind: 'target' as const,
+      resolveExecutable: async () => process.execPath,
+      spawn: (request: { command: string; args: readonly string[] }) => {
+        const child = spawn(request.command, [...request.args], { stdio: ['pipe', 'pipe', 'pipe'] });
+        return Object.assign(child, { terminateTree: async () => { child.kill('SIGKILL'); } });
+      },
+    };
     const connection: ScriptToolConnection = { execute: vi.fn(), close: vi.fn() };
-
-    const oversized = await runWorkflowCodeStep({
-      code: 'return { outcome: "continue", data: "x".repeat(4096) };',
-      placement: 'machine',
+    const data = '🙂'.repeat(70_000);
+    const logs = '🙂'.repeat(20_000) + '\nlog complete\n';
+    const result = await runWorkflowCodeStep({
+      code: `
+        await new Promise((resolve, reject) => process.stderr.write(input.logs, error => error ? reject(error) : resolve()));
+        return { outcome: 'continue', data: input.data };
+      `,
+      placement,
+      ...(placement === 'sandbox' ? { workspaceSource } : {}),
+      input: { data, logs },
       connection,
       timeoutMs: 10_000,
-      maxOutputBytes: 512,
     });
-    expect(oversized).toMatchObject({
-      ok: false,
-      errorCode: 'code_step_output_too_large',
-    });
+    expect(result.ok, result.ok ? undefined : `${result.errorCode}: ${result.error}`).toBe(true);
+    if (!result.ok) return;
+    expect(result.output.outcome).toBe('continue');
+    expect(result.output.data === data).toBe(true);
+    expect(Buffer.byteLength(result.logs, 'utf8')).toBe(Buffer.byteLength(logs, 'utf8'));
+    expect(result.logs === logs).toBe(true);
+  });
 
+  it('rejects non-object outputs and invalid structured fields', async () => {
+    const connection: ScriptToolConnection = { execute: vi.fn(), close: vi.fn() };
     const invalidPrimitive = await runWorkflowCodeStep({
       code: 'return 42;',
       placement: 'machine',

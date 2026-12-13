@@ -25,8 +25,6 @@ export {
 } from './extractCodeModeToolReferences';
 
 export const DEFAULT_WORKFLOW_CODE_STEP_TIMEOUT_MS = 30_000;
-export const DEFAULT_WORKFLOW_CODE_STEP_MAX_OUTPUT_BYTES = 256 * 1024;
-export const DEFAULT_WORKFLOW_CODE_STEP_MAX_LOG_BYTES = 64 * 1024;
 
 export type WorkflowCodeStepPlacement = 'machine' | 'sandbox' | 'shared_server';
 
@@ -65,8 +63,6 @@ export type RunWorkflowCodeStepParams = Readonly<{
   steps?: Record<string, unknown>;
   trigger?: unknown;
   timeoutMs?: number;
-  maxOutputBytes?: number;
-  maxLogBytes?: number;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
@@ -89,7 +85,6 @@ type WorkerInboundMessage =
       input: unknown;
       steps: Record<string, unknown>;
       trigger: unknown;
-      maxOutputBytes: number;
     }
   | {
       type: 'tool_response';
@@ -200,23 +195,6 @@ function terminateChildProcessGroup(child: ChildProcess): NodeJS.Timeout | null 
   return escalationTimer;
 }
 
-function appendBoundedLog(state: { chunks: string[]; bytes: number; truncated: boolean }, chunk: Buffer, maxBytes: number): void {
-  if (state.truncated || maxBytes <= 0) return;
-  const remaining = maxBytes - state.bytes;
-  if (remaining <= 0) {
-    state.truncated = true;
-    return;
-  }
-  if (chunk.byteLength <= remaining) {
-    state.chunks.push(chunk.toString('utf8'));
-    state.bytes += chunk.byteLength;
-    return;
-  }
-  state.chunks.push(chunk.subarray(0, remaining).toString('utf8'));
-  state.bytes = maxBytes;
-  state.truncated = true;
-}
-
 /**
  * Executes a Workflow `kind: 'code'` step inside a bounded short-lived child process
  * on the user's Machine or Happier-managed Sandbox, brokering all `happier.*` and `mcp.*`
@@ -240,14 +218,6 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
     typeof params.timeoutMs === 'number' && Number.isFinite(params.timeoutMs) && params.timeoutMs > 0
       ? params.timeoutMs
       : DEFAULT_WORKFLOW_CODE_STEP_TIMEOUT_MS;
-  const maxOutputBytes =
-    typeof params.maxOutputBytes === 'number' && Number.isFinite(params.maxOutputBytes) && params.maxOutputBytes > 0
-      ? params.maxOutputBytes
-      : DEFAULT_WORKFLOW_CODE_STEP_MAX_OUTPUT_BYTES;
-  const maxLogBytes =
-    typeof params.maxLogBytes === 'number' && Number.isFinite(params.maxLogBytes) && params.maxLogBytes >= 0
-      ? params.maxLogBytes
-      : DEFAULT_WORKFLOW_CODE_STEP_MAX_LOG_BYTES;
 
   const buildCancelledResult = (): WorkflowCodeStepResult => ({
     ok: false,
@@ -366,8 +336,8 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
     signal: stepController.signal,
   });
 
-  const logState = { chunks: [] as string[], bytes: 0, truncated: false };
-  const getLogs = () => logState.chunks.join('');
+  const logChunks: Buffer[] = [];
+  const getLogs = () => Buffer.concat(logChunks).toString('utf8');
 
   return await new Promise<WorkflowCodeStepResult>((resolve) => {
     let settled = false;
@@ -622,18 +592,18 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
             try {
               handleWorkerMessage(JSON.parse(line));
             } catch {
-              appendBoundedLog(logState, Buffer.from(line + '\n', 'utf8'), maxLogBytes);
+              logChunks.push(Buffer.from(line + '\n', 'utf8'));
             }
           }
           newlineIndex = stdoutBuffer.indexOf('\n');
         }
       });
       managedChild.stderr.on('data', (chunk: Buffer | string) => {
-        appendBoundedLog(logState, typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk, maxLogBytes);
+        logChunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk);
       });
     } else if (localChild) {
-      localChild.stdout?.on('data', (chunk: Buffer) => appendBoundedLog(logState, chunk, maxLogBytes));
-      localChild.stderr?.on('data', (chunk: Buffer) => appendBoundedLog(logState, chunk, maxLogBytes));
+      localChild.stdout?.on('data', (chunk: Buffer) => logChunks.push(chunk));
+      localChild.stderr?.on('data', (chunk: Buffer) => logChunks.push(chunk));
       localChild.on('message', handleWorkerMessage);
     }
 
@@ -659,7 +629,6 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
       input: params.input ?? null,
       steps: params.steps ?? {},
       trigger: params.trigger ?? null,
-      maxOutputBytes,
     });
   });
 }

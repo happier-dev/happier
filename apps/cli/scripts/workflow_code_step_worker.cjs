@@ -172,14 +172,6 @@ function handleInboundMessage(msg) {
           });
           return;
         }
-        if (Buffer.byteLength(serialized, 'utf8') > msg.maxOutputBytes) {
-          sendAndExit({
-            type: 'error',
-            code: 'code_step_output_too_large',
-            message: 'Code step JSON output exceeded maximum allowed size (' + msg.maxOutputBytes + ' bytes).',
-          });
-          return;
-        }
         sendAndExit({ type: 'result', serialized });
       } catch (err) {
         const code = err && typeof err.code === 'string' ? err.code : 'code_step_failed';
