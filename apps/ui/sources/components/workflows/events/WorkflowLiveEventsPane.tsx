@@ -78,6 +78,7 @@ export const WorkflowLiveEventsPane = React.memo(
     }>,
   ) {
     const { feed, scope } = useWorkflowEventsFeed(props.active);
+    // The companion's draft filter is independent of the History view's selected kind.
     const [filter, setFilter] = React.useState<WorkflowEventFilter>('all');
     const [expanded, setExpanded] = React.useState<string | null>(null);
     // Which row each event's Add created; whether it still counts as added is the trigger editor's answer.

@@ -30,6 +30,7 @@ import {
   type WorkflowEventsFeed,
 } from './WorkflowEventsList';
 import type { WorkflowEventFilter } from './workflowEventFacts';
+import { useWorkflowEventsFilter } from './workflowEventsFilter';
 
 export { isWorkflowEventsPath };
 
@@ -46,7 +47,7 @@ function readOpenWorkflowEventKey(pathname: string): string | null {
 /** The Workflows column's Events view state: one feed, borrowed only while the view is presented, and its filter. */
 export function useWorkflowsColumnEvents(active: boolean) {
   const { feed, scope } = useWorkflowEventsFeed(active);
-  const [filter, setFilter] = React.useState<WorkflowEventFilter>('all');
+  const { filter, setFilter } = useWorkflowEventsFilter();
   return React.useMemo(
     () => ({ feed, scope, filter, setFilter }),
     [feed, scope, filter],

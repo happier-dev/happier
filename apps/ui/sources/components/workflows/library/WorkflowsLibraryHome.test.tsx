@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { WorkflowEventsFilterProvider } from '../events/workflowEventsFilter';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -88,7 +89,7 @@ let appliedSnapshot: typeof import('@/sync/domains/server/serverRuntime')['getAc
 const searchRuntime = { open: () => {}, buildCommands: () => [] };
 function Wrapper({ children }: React.PropsWithChildren) {
     return <ModalProvider><InjectedAuthProvider credentials={httpBoundary?.credentials ?? null}>
-        <UniversalSearchRuntimeProvider value={searchRuntime}>{children}</UniversalSearchRuntimeProvider>
+        <UniversalSearchRuntimeProvider value={searchRuntime}><WorkflowEventsFilterProvider>{children}</WorkflowEventsFilterProvider></UniversalSearchRuntimeProvider>
     </InjectedAuthProvider></ModalProvider>;
 }
 async function confirmDeletion(screen: Awaited<ReturnType<typeof renderScreen>>, accepted = true) {

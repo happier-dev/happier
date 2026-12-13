@@ -26,6 +26,7 @@ import {
 import { useAppShellLocation } from './appRail/useAppShellLocation';
 import { AppShellColumnContext, type AppShellColumnState } from './appRail/appShellColumnContext';
 import { ProjectsColumnModelProvider } from '@/components/projects/projectsColumnModelContext';
+import { WorkflowEventsFilterProvider } from '@/components/workflows/events/workflowEventsFilter';
 import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
 import { usePaneRegionFocusBoundary } from '@/components/appShell/panes/paneRegion';
 import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
@@ -146,12 +147,11 @@ const DESTINATION_STACK_OPTIONS = { ...ROUTE_STACK_OPTIONS, contentStyle: { back
 export const SidebarNavigator = React.memo(function SidebarNavigator() {
     // Dedicated destinations/presenters own their surface. Do not mount the full rail's
     // subscriptions or let the workspace shell replace their app-owned route.
-    if (resolveDesktopWindowContext().chrome === 'destination') {
-        return <AccountNoticeInvestigationBoundary>
+    return <WorkflowEventsFilterProvider>
+        {resolveDesktopWindowContext().chrome === 'destination' ? <AccountNoticeInvestigationBoundary>
             <NavigatorSafeAreaBleed><Stack screenOptions={DESTINATION_STACK_OPTIONS} screenLayout={renderAppStackScreen} /></NavigatorSafeAreaBleed>
-        </AccountNoticeInvestigationBoundary>;
-    }
-    return <FullSidebarNavigator />;
+        </AccountNoticeInvestigationBoundary> : <FullSidebarNavigator />}
+    </WorkflowEventsFilterProvider>;
 });
 
 type SidebarColumnActionState = Readonly<{

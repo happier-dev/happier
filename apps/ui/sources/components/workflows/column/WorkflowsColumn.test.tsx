@@ -23,6 +23,8 @@ import type { WorkflowRunCollectionRow } from '../library/useWorkflowRunCollecti
 import { configureSessionDraftRepository, resetSessionDraftRepositoryForTests, writeNewSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { WorkflowsRunsRoute } from '@/app/(app)/workflows/runs/index';
 import { WorkflowsColumn } from './WorkflowsColumn';
+import { WorkflowEventsFilterProvider } from '../events/workflowEventsFilter';
+import { WorkflowsColumnEventsPage, WorkflowsColumnEventsPanel } from '../events/WorkflowsColumnEvents';
 import { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { AppShellColumnContext } from '@/components/navigation/shell/appRail/appShellColumnContext';
@@ -53,7 +55,7 @@ vi.mock('@/utils/platform/responsive', async (importOriginal) => {
 const searchRuntime = { open: () => {}, buildCommands: () => [] };
 
 function TestAuth({ children }: React.PropsWithChildren) {
-    return <InjectedAuthProvider credentials={boundary?.credentials ?? null}><UniversalSearchRuntimeProvider value={searchRuntime}>{children}</UniversalSearchRuntimeProvider></InjectedAuthProvider>;
+    return <InjectedAuthProvider credentials={boundary?.credentials ?? null}><UniversalSearchRuntimeProvider value={searchRuntime}><WorkflowEventsFilterProvider>{children}</WorkflowEventsFilterProvider></UniversalSearchRuntimeProvider></InjectedAuthProvider>;
 }
 
 const executeMock = vi.hoisted(() => vi.fn());
@@ -240,6 +242,29 @@ describe('WorkflowsColumn', () => {
             context: { surface: 'agent' } })).toMatchObject({ ok: true }); });
         expect(screen.findHostByTestId('workflows-column:view:events')?.props.accessibilityState).toMatchObject({ selected: true });
         expect(routerPush).not.toHaveBeenCalled();
+    });
+    it('keeps the Events kind selection when the sidebar is replaced by the phone page and back', async () => {
+        routeState.pathname = '/workflows/events';
+        function ResponsiveEvents({ phone }: { phone: boolean }) {
+            const [head, setHead] = React.useState<React.ReactNode>(null);
+            const onChrome = React.useCallback((_view: 'events', chrome: Readonly<{ conditionsHead: React.ReactNode }>) => {
+                setHead(chrome.conditionsHead);
+            }, []);
+            return phone ? <WorkflowsColumnEventsPage active /> : <>
+                {head}<WorkflowsColumnEventsPanel active surface="plane" onChrome={onChrome} />
+            </>;
+        }
+        const screen = await renderScreen(<ResponsiveEvents phone={false} />, { wrapper: TestAuth });
+        const selected = (kind: string) => screen.findHostByTestId(`workflows-column:events:filter:${kind}`)?.props.accessibilityState?.selected;
+        await screen.pressByTestIdAsync('workflows-column:events:filter:session');
+        expect(selected('session')).toBe(true);
+        await screen.update(<ResponsiveEvents phone />);
+        expect(selected('session')).toBe(true);
+        await screen.pressByTestIdAsync('workflows-column:events:filter:run');
+        expect(selected('run')).toBe(true);
+        await screen.update(<ResponsiveEvents phone={false} />);
+        expect(selected('run')).toBe(true);
+        expect(selected('all')).toBe(false);
     });
     it('opens Events from the tab press even when the current context cannot resolve its mounted command (QA-LIVE ship3)', async () => {
         // The navigation column is not always the surface the current context publishes; a press is the person's

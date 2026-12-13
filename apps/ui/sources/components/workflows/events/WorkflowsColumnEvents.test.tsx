@@ -53,6 +53,7 @@ vi.mock('./WorkflowEventsList', () => ({
 }));
 
 import { WorkflowsColumnEventsPanel } from './WorkflowsColumnEvents';
+import { WorkflowEventsFilterProvider } from './workflowEventsFilter';
 
 afterEach(() => standardCleanup());
 
@@ -62,6 +63,7 @@ describe('WorkflowsColumnEventsPanel', () => {
 
     const screen = await renderScreen(
       <WorkflowsColumnEventsPanel active surface="plane" onChrome={onChrome} />,
+      { wrapper: WorkflowEventsFilterProvider },
     );
     expect(onChrome).toHaveBeenCalledTimes(1);
 

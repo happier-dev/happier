@@ -495,6 +495,75 @@ it('says failing curated sources on one line, names them on demand, and drops a 
   expect(screen.getTextContent()).toContain('Review skill');
 });
 
+const mcpIdentityCases: readonly Readonly<{
+  name: string; upstreamTitle?: string; curatedSource?: string; curatedVersion?: string;
+  selectionVersion?: string; unnamed?: boolean; expectedTitle: string;
+}>[] = [
+  { name: 'the authored unversioned choice resolved by its own detail', expectedTitle: 'Playwright' },
+  { name: 'the upstream authored name', upstreamTitle: 'Browser tools', expectedTitle: 'Browser tools' },
+  { name: 'a direct unnamed listing', unnamed: true, expectedTitle: 'io.github.microsoft/playwright-mcp' },
+  { name: 'a different curated source', curatedSource: 'other', expectedTitle: 'io.github.microsoft/playwright-mcp' },
+  { name: 'a different curated version', curatedVersion: '0.0.85', expectedTitle: 'io.github.microsoft/playwright-mcp' },
+  { name: 'an exact authored pin', selectionVersion: '0.0.86', curatedVersion: '0.0.86', expectedTitle: 'Playwright' },
+  { name: 'an explicit pin without its own curated version', selectionVersion: '0.0.86', expectedTitle: 'io.github.microsoft/playwright-mcp' },
+];
+it.each(mcpIdentityCases)('names the shared MCP detail from $name without opening sibling bodies', async testCase => {
+  const reference = { type: 'registryItem' as const, kind: 'mcpServer' as const,
+    sourceId: 'builtin:mcp-registry', itemId: 'io.github.microsoft/playwright-mcp',
+    ...(testCase.selectionVersion ? { version: testCase.selectionVersion } : {}) };
+  const server = { name: reference.itemId, description: 'Browser automation', version: '0.0.86',
+    ...(testCase.upstreamTitle ? { title: testCase.upstreamTitle } : {}),
+    packages: [{ registryType: 'npm', identifier: '@playwright/mcp', version: '0.0.86',
+      runtimeHint: 'npx', transport: { type: 'stdio' } }] };
+  const curated = MarketplaceIndexSourceSnapshotV1Schema.parse({
+    source: { id: HAPPIER_PICKS_SOURCE_ID, title: 'Picks', kind: 'curated', sourceUrl: DEFAULT_CURATED_MARKETPLACE_SOURCE_URL },
+    freshness: { state: 'fresh', fetchedAtMs: 1 }, entries: [], diagnostics: [],
+    discovery: { items: testCase.unnamed ? [] : [
+      { id: 'playwright', title: 'Playwright', reference: { ...reference,
+        sourceId: testCase.curatedSource ?? reference.sourceId,
+        version: testCase.curatedVersion } },
+      ...['unused-one', 'unused-two'].map(itemId => ({ id: itemId, title: itemId, reference: { ...reference, itemId } })),
+    ], categories: [], jobs: [] },
+  });
+  const bodyReads: string[] = [];
+  const fixture = await createPlainPromptLibraryCatalogHomeFixture(`https://mcp-identity-${++fixtureSequence}.test`,
+    { key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: [] } }, 'updated', {
+      handleExternalRequest: async href => {
+        if (href === DEFAULT_CURATED_MARKETPLACE_SOURCE_URL) return Response.json(curated);
+        const url = new URL(href);
+        if (url.hostname !== 'registry.modelcontextprotocol.io') return new Response(null, { status: 503 });
+        if (url.pathname.endsWith('/v0.1/servers')) return Response.json({ servers: [{ server }], metadata: { count: 1 } });
+        bodyReads.push(url.pathname);
+        return Response.json({ server });
+      },
+    });
+  onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); nav.reset(); });
+  nav.reset();
+  nav.setParams({ view: 'kind', kind: 'mcpServer', selection: JSON.stringify(reference) });
+  detailsPane.available = true;
+  let sourcesReady = false;
+  function SourceReadiness() { sourcesReady = useRegistrySources(undefined).hasValue; return null; }
+  // Match the existing native MCP fixture: the real source owner resolves before the selection is presented.
+  const tree = (visible: boolean) => <><SourceReadiness /><PluginSurfaceFocusEligibilityProvider active={visible} presentationActive={visible}>
+    <AppPaneProvider><Harness nativeListing /></AppPaneProvider>
+  </PluginSurfaceFocusEligibilityProvider></>;
+  const screen = await renderScreen(tree(false));
+  await waitForHomeGovernance(() => expect(sourcesReady).toBe(true));
+  await screen.update(tree(true));
+  await waitForHomeGovernance(() => {
+    const header = screen.findHostByTestId('mcp.add.detail.header');
+    const heading = header?.findAll(node => typeof node.type === 'string'
+      && node.props.accessibilityRole === 'header' && node.props['aria-level'] === 1)[0];
+    const title = heading?.children.filter(child => typeof child === 'string').join('');
+    expect(title).toBe(testCase.expectedTitle);
+  });
+  // The mono ID's middle-ellipsis spans are separate text nodes in this renderer.
+  if (testCase.expectedTitle !== reference.itemId) expect(screen.getTextContent().replace(/\s/g, '')).toContain(reference.itemId);
+  // An unversioned read resolves the pointer, then the detail reads that exact pin. No sibling body opens.
+  await waitForHomeGovernance(() => expect(bodyReads).toHaveLength(testCase.selectionVersion ? 1 : 2));
+  for (const path of bodyReads) expect(decodeURIComponent(path)).toContain(`/servers/${reference.itemId}/versions/`);
+});
+
 it('hands native MCP Text edits through a lazy pane-to-page transition without URL disclosure', async () => {
   const reference = { type: 'registryItem', kind: 'mcpServer', sourceId: 'builtin:mcp-registry', itemId: 'example/region', version: '1.0.0' } as const;
   const server = { name: reference.itemId, title: 'Regional tool', description: 'Choose a region', version: reference.version,
