@@ -86,11 +86,23 @@ describe('approval preparation for a pressed contributed Action', () => {
       return readContributedActionReviewV1(prepared && 'preview' in prepared ? prepared.preview : null);
     };
     expect(await review('capture/clear')).toMatchObject({
-      title: 'Clear capture', destructive: true, confirmation: { body: expect.stringContaining('Removes recorded requests') },
+      title: 'Clear capture', destructive: true,
+      confirmation: { title: 'Clear capture?', body: expect.stringContaining('Removes recorded requests') },
     });
     const ordinary = await review('capture/configure');
     expect(ordinary).toMatchObject({ confirmation: { body: expect.stringContaining('Records each request') } });
     expect(ordinary).not.toHaveProperty('destructive');
+  });
+
+  it('marks a catalog-declared irreversible contribution destructive, as the Action presentation resolver does', async () => {
+    const input = { action: { pluginId: 'happier.triage', localId: 'work-items/transition-v1' }, input: {} };
+    const review = async (irreversible: boolean) => {
+      const prepared = await prepareApprovalRequest({ actionId: 'action.invoke', input, actionArgs: input,
+        context: { surface: 'ui' }, deps: { listContributedActionDefinitions: () => [{ ...definition, ...(irreversible ? { irreversible: true as const } : {}) }] } });
+      return readContributedActionReviewV1(prepared && 'preview' in prepared ? prepared.preview : null);
+    };
+    expect(await review(true)).toMatchObject({ destructive: true });
+    expect(await review(false)).not.toHaveProperty('destructive');
   });
 
   it('names the declared input in words and keeps the ids and raw input under Technical details', async () => {

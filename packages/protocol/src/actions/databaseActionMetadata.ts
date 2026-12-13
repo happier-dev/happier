@@ -192,7 +192,7 @@ const databaseActionDeclarations = {
         // One wording for the act everywhere it is offered (menu "Clear capture…"); the body says its consequence once.
         confirmation: {
             title: 'Clear capture?',
-            body: 'Removes recorded requests, traces and logs for this checkout. Capture stays on.',
+            body: 'Removes recorded requests, traces and logs for this checkout.',
             confirmLabel: 'Clear capture',
         },
     },

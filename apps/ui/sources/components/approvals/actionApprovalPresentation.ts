@@ -223,7 +223,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const contributed = spec.id === 'action.invoke' ? readContributedActionReviewV1(input.preview) : null;
     if (contributed) {
         const verb = contributed.confirmVerb === undefined ? '' : resolvePluginLocalizedStringV2Text(contributed.confirmVerb).trim();
-        return { title: contributed.title, summary: contributed.confirmation?.body ?? contributed.description ?? null,
+        return { title: contributed.confirmation?.title ?? contributed.title, summary: contributed.confirmation?.body ?? contributed.description ?? null,
             confirmLabel: verb || (input.kind === 'confirmation' ? contributed.title : resolveActionConfirmVerb(undefined)),
             ...(contributed.destructive ? { destructive: true } : {}) };
     }

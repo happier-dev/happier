@@ -13,9 +13,12 @@ export const ContributedActionReviewV1Schema = lazyZodSchema(() =>
     title: z.string().check(z.minLength(1)),
     confirmVerb: z.optional(PluginLocalizedStringV2Schema),
     description: z.optional(z.string().check(z.minLength(1))),
-    /** The declared confirmation's own sentence: what the press does, in the author's words. */
-    confirmation: z.optional(z.object({ body: z.string().check(z.minLength(1)) })),
-    /** The declared danger level is destructive: the review draws its verb so. */
+    /** The declared confirmation's own question and sentence: what the press does, in the author's words. */
+    confirmation: z.optional(z.object({
+      title: z.optional(z.string().check(z.minLength(1))),
+      body: z.optional(z.string().check(z.minLength(1))),
+    })),
+    /** The declared danger level is destructive (or the Action irreversible): the review draws its verb so. */
     destructive: z.optional(z.literal(true)),
     fields: z.array(
       z.object({

@@ -304,15 +304,19 @@ function readContributedActionReview(deps: ActionExecutorDeps, input: unknown) {
   if (!title) return null;
   const confirmVerb = definition?.confirmVerb ?? bundledDatabase?.confirmation?.confirmLabel;
   const description = definition?.description;
-  const confirmationBody = bundledDatabase?.confirmation?.body === undefined ? ''
-    : resolvePluginLocalizedStringV2Text(bundledDatabase.confirmation.body).trim();
+  const declaredConfirmation = bundledDatabase?.confirmation;
+  const confirmationTitle = declaredConfirmation?.title === undefined ? '' : resolvePluginLocalizedStringV2Text(declaredConfirmation.title).trim();
+  const confirmationBody = declaredConfirmation?.body === undefined ? '' : resolvePluginLocalizedStringV2Text(declaredConfirmation.body).trim();
   return {
     presentation: {
       title,
       ...(confirmVerb === undefined ? {} : { confirmVerb }),
       ...(description ? { description } : {}),
-      ...(confirmationBody ? { confirmation: { body: confirmationBody } } : {}),
-      ...(bundledDatabase?.dangerLevel === 'destructive' ? { destructive: true as const } : {}),
+      ...(confirmationTitle || confirmationBody ? { confirmation: {
+        ...(confirmationTitle ? { title: confirmationTitle } : {}),
+        ...(confirmationBody ? { body: confirmationBody } : {}),
+      } } : {}),
+      ...(bundledDatabase?.dangerLevel === 'destructive' || definition?.irreversible === true ? { destructive: true as const } : {}),
       fields: (definition?.inputHints?.fields ?? []).map(field => ({ path: field.path, title: field.title })),
     },
     secretInputPaths: bundledDatabase?.secretInputPaths?.map(path => `input.${path}`) ?? [],

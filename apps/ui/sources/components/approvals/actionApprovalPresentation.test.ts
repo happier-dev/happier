@@ -76,14 +76,14 @@ describe('the shared Action approval presentation owner', () => {
         });
     });
 
-    it('says what a destructive contribution deletes, in its declared words, and draws its verb destructive', () => {
+    it('asks a destructive contribution\'s declared question, says what it deletes in its declared words and draws its verb destructive', () => {
         const actionArgs = { action: { pluginId: 'happier.telemetry', localId: 'capture/clear' }, input: {} };
         const preview = { actionId: 'action.invoke', actionArgs, summary: 'Invoke contributed action.',
             contributedAction: { title: 'Clear capture', confirmVerb: 'Clear capture', fields: [], destructive: true,
-                confirmation: { body: 'Removes recorded requests, traces and logs for this checkout.' } } };
+                confirmation: { title: 'Clear capture?', body: 'Removes recorded requests, traces and logs for this checkout.' } } };
 
         expect(presentActionApproval({ actionId: 'action.invoke', actionArgs, preview, kind: 'confirmation' })).toEqual({
-            title: 'Clear capture',
+            title: 'Clear capture?',
             summary: 'Removes recorded requests, traces and logs for this checkout.',
             confirmLabel: 'Clear capture',
             destructive: true,
