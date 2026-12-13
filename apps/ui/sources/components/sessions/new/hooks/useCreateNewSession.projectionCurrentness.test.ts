@@ -1843,24 +1843,26 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 expect(await TokenStorage.setCredentialsForServerUrl('https://session-pane.test', { serverId: runtime.serverId }, { token })).toBe(true);
             });
             expect(focusedLifetime.isCurrent()).toBe(true);
-            const { storage } = await import('@/sync/domains/state/storageStore');
-            storage.getState().applySessions([createSessionFixture({ id: 'created-session', serverId: runtime.serverId,
-                metadata: { machineId: 'm1', path: '/tmp', host: 'test' } })]);
+            // Retiring the Account aborts the in-flight request, so the Session receipt never
+            // reaches this attempt even though the daemon finishes the admitted spawn. The
+            // attempt must leave `spawning` with its typed retired outcome, not wait for it.
             spawnResult.resolve({ type: 'success', disposition: 'created', sessionId: 'created-session',
                 executionTarget: { serverId: runtime.serverId, machineId: 'm1' },
                 organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } });
             await act(async () => { await send; });
 
-            expect(attempts.at(-1)).toMatchObject({ createdSessionId: 'created-session', status: 'failed_fatal',
-                phaseErrors: { uploading_attachments: { message: 'continuation_retired', retryable: false } } });
+            expect(attempts.at(-1)).toMatchObject({ createdSessionId: null, status: 'failed_fatal',
+                phaseErrors: { spawning: { message: 'continuation_retired', retryable: false } } });
             expect(setIsCreating).toHaveBeenLastCalledWith(false);
             expect(scopeRules.size).toBe(0);
             expect(managedMachine).toEqual(originalMachine);
             expect(completedCallbacks).toEqual([]);
             expect(settlements).toEqual([{ status: 'rejected' }]);
-            // Retirement is not a daemon retry: the already-created Session stays
-            // true, but its native/FIN follow-up must not borrow the replacement bearer.
+            // Retirement is not a daemon retry: the admitted request stays the only one, and the
+            // retained attempt keeps its creation key so the next Start reconciles it idempotently.
             expect(spawnRequests).toHaveLength(1);
+            const { buildManualSessionCreationKey } = await import('@/sync/ops/actions/sessionSpawnNewAction');
+            expect(spawnRequests[0]?.creationKey).toBe(buildManualSessionCreationKey(attempts.at(-1)!.attemptId));
         } finally {
             spawnResult.resolve({ type: 'error', code: 'target_unavailable', retryable: false });
             await act(async () => { await send; });

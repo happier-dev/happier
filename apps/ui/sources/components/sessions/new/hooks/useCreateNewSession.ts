@@ -2280,6 +2280,18 @@ export function useCreateNewSession(params: Readonly<{
                         });
                         submittedLaunch.attempt(launchAttempt);
                     }
+                    if (!canonicalSettlementAdopted && isLaunchScopeStillActive()
+                        && actionResult.ok && actionResult.result.type === 'pending' && actionResult.result.outcome === 'unknown') {
+                        // Retiring the Account aborted the request, so no receipt will arrive. The admitted
+                        // spawn finishes on its own side; keep the attempt (and its creation key) so the next
+                        // Start reconciles it, and leave `spawning` instead of waiting for a result.
+                        launchAttempt = markNewSessionLaunchAttemptFailed(launchAttempt, {
+                            phase: 'spawning',
+                            error: new Error('continuation_retired'),
+                            retryable: false,
+                        });
+                        submittedLaunch.attempt(launchAttempt);
+                    }
                     if (mountedRef.current) {
                         current.setIsCreating(false);
                     }
