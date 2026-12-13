@@ -23,6 +23,7 @@ import {
 
 import { registerWorkflowRunStorageRoutes } from "@/app/api/routes/automations/registerWorkflowRunStorageRoutes";
 import { registerExternalActionRoutes } from "@/app/api/routes/actions/registerExternalActionRoutes";
+import { registerSessionArchiveRoutes } from "@/app/api/routes/session/registerSessionArchiveRoutes";
 import { artifactsRoutes } from "@/app/api/routes/artifacts/artifactsRoutes";
 import { registerDeploymentRoutes } from "@/app/api/routes/deployments/deploymentRoutes";
 import { registerDiscussionRoutes } from "@/app/api/routes/discussions/registerDiscussionRoutes";
@@ -671,6 +672,82 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 });
             }
             expect(dispatchSpy).not.toHaveBeenCalled();
+        } finally {
+            await app.close();
+        }
+    });
+
+    it.each(["named MCP", "generic MCP"] as const)("executes the Folder lifecycle without a Machine via %s", async (surface) => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const session = await db.session.create({
+            data: { accountId: account.id, tag: crypto.randomUUID(), encryptionMode: "plain", active: false,
+                metadata: JSON.stringify({ machineId: "machine", path: "/other-project" }) },
+        });
+        const projectSession = await db.session.create({
+            data: { accountId: account.id, tag: crypto.randomUUID(), encryptionMode: "plain", active: false,
+                metadata: "{}", projectKey: "folder-project" },
+        });
+        const ids = [
+            "session.folders.create", "session.folders.list", "session.folders.update", "session.folders.reorder",
+            "session.folders.delete", "session.folders.archive", "session.folder.set", "session.archive",
+        ];
+        const pat = await auth.createApiToken({
+            accountId: account.id, tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "Folder lifecycle"),
+            grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids } }),
+        });
+        const app = createTestApp();
+        registerSessionOrganizationRoutes(app);
+        registerSessionArchiveRoutes(app);
+        registerExternalActionRoutes(app);
+        async function call(actionId: string, input: object) {
+            const response = await app.inject(remoteMcpTestRequest({
+                method: "POST", url: "/mcp", headers: { authorization: `Bearer ${pat.token}` },
+                payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: surface === "generic MCP"
+                    ? { name: "action_execute", arguments: { actionId, input } }
+                    : { name: findMcpToolNameForActionId(actionId), arguments: input } },
+            }));
+            expect(response.statusCode).toBe(200);
+            const { result } = response.json();
+            return JSON.parse(result.content[0].text);
+        }
+        try {
+            const project = { t: "workspaceRef", serverId: "srv_mcp_test", workspaceRefId: "folder-project" };
+            const created = await call("session.folders.create", { name: "Project", project });
+            expect(created).toMatchObject({ folder: { folderId: expect.any(String), project } });
+            const parentId = created.folder.folderId;
+            const child = await call("session.folders.create", { name: "Child", parentId });
+            expect(child).toMatchObject({ folder: { folderId: expect.any(String), parentId, project } });
+            const childId = child.folder.folderId;
+            expect(await call("session.folder.set", { sessionIds: [session.id], folderId: childId }))
+                .toMatchObject({ errorCode: "folder_project_mismatch" });
+            expect(await call("session.folder.set", { sessionIds: [projectSession.id], folderId: childId }))
+                .toEqual({ results: [{ sessionId: projectSession.id, ok: true, folderId: childId, previousFolderId: null }] });
+            expect(await call("session.folder.set", { sessionIds: [projectSession.id], folderId: parentId }))
+                .toEqual({ results: [{ sessionId: projectSession.id, ok: true, folderId: parentId, previousFolderId: childId }] });
+            expect(await call("session.folders.update", { folderId: childId, name: "Renamed" }))
+                .toMatchObject({ folder: { displayState: { status: "available", value: { name: "Renamed" } } } });
+            const section = await call("session.folders.create", { name: "Section" });
+            const sectionId = section.folder.folderId;
+            expect(await call("session.folder.set", { entityKind: "workflow", entityId: "other", folderId: sectionId }))
+                .toMatchObject({ errorCode: "present_user_required" });
+            expect(await call("session.folder.set", { sessionIds: [session.id], folderId: sectionId }))
+                .toEqual({ results: [{ sessionId: session.id, ok: true, folderId: sectionId, previousFolderId: null }] });
+            expect(await call("session.folders.reorder", { folderId: childId, beforeFolderId: null }))
+                .toMatchObject({ folderId: childId, sortKey: expect.any(String) });
+            expect(await call("session.folders.archive", { folderId: sectionId }))
+                .toEqual({ archivedSessionIds: [session.id], failures: [], unknownSessionIds: [] });
+            expect((await db.session.findUniqueOrThrow({ where: { id: session.id } })).archivedAt).toBeInstanceOf(Date);
+            const list = await call("session.folders.list", {});
+            expect(list).toMatchObject({ folders: expect.arrayContaining([expect.objectContaining({ folderId: childId, parentId, project })]) });
+            const http = await app.inject({
+                method: "POST", url: "/v1/actions/session.folders.list", headers: { authorization: `Bearer ${pat.token}` },
+                payload: { v: 1, requestId: crypto.randomUUID(), input: {} },
+            });
+            expect(http.json()).toMatchObject({ execution: { ok: true, result: list } });
+            expect(await call("session.folders.archive", { folderId: "missing" })).toMatchObject({ errorCode: "folder_not_found" });
+            expect(await call("session.folders.delete", { folderId: childId }))
+                .toMatchObject({ folderId: childId, removed: true, affectedAssignmentCount: 0 });
         } finally {
             await app.close();
         }

@@ -1474,7 +1474,9 @@ export function registerExternalActionRoutes(
                             ? { ok: false as const, errorCode: admission.errorCode, error: admission.errorCode }
                             : read
                                 ? await executeHomeAccountRead(read, input.data, request, admission, lifetime.signal, app)
-                                : await executeAdmittedHomeDomainAction(app, request, publicAction.data, input.data);
+                                : await executeAdmittedHomeDomainAction(app, request, publicAction.data, input.data, {
+                                    encryptionMode: admission.encryptionMode, signal: lifetime.signal,
+                                });
                     }
                     if (execution) return sendHomeRead(execution, envelope.requestId);
                 }

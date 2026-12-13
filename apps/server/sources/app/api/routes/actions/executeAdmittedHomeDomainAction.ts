@@ -1,6 +1,8 @@
 import { API_TOKEN_PRESENT_USER_REFUSAL } from "@happier-dev/protocol/auth/accountApiTokenCredentialV1";
 import type { FastifyRequest } from "fastify";
 import type { ActionId } from "@happier-dev/protocol/actions/actionIds";
+import { SessionArchiveActionResultV1Schema } from "@happier-dev/protocol/sessions/control/contract";
+import { isSessionSectionActionIdV1 } from "@happier-dev/protocol/actions/sessionFolders";
 import { getActionSpec } from "@happier-dev/protocol/actions/actionSpecs";
 import {
     bindHomeDomainActionHttpRequestV1,
@@ -10,6 +12,7 @@ import {
 
 import type { Fastify } from "@/app/api/types";
 import { runWithAdmittedInternalMcpDispatch } from "@/app/api/utils/enableAuthentication";
+import { executeAdmittedSessionSectionAction } from "./executeAdmittedSessionSectionAction";
 
 type HomeDomainActionResult =
     | Readonly<{ ok: true; result: unknown }>
@@ -29,6 +32,7 @@ export async function executeAdmittedHomeDomainAction(
     request: FastifyRequest,
     actionId: ActionId,
     input: unknown,
+    execution?: Readonly<{ encryptionMode: "plain" | "e2ee"; signal: AbortSignal }>,
 ): Promise<HomeDomainActionResult | null> {
     if (!isHomeDomainActionIdV1(actionId)) {
         return null;
@@ -37,12 +41,50 @@ export async function executeAdmittedHomeDomainAction(
     if (!spec.serverTransport) {
         return null;
     }
+    if (isSessionSectionActionIdV1(actionId)) {
+        if (!execution) return null;
+        if (execution.encryptionMode !== "plain") {
+            return request.apiTokenPrincipal
+                ? { ok: false, errorCode: "present_user_required", error: API_TOKEN_PRESENT_USER_REFUSAL }
+                : { ok: false, errorCode: "e2ee_machine_required", error: "e2ee_machine_required" };
+        }
+        return executeAdmittedSessionSectionAction({
+            request, actionId, input, signal: execution.signal,
+            archiveSession: async sessionId => {
+                const effect = await executeBoundHomeDomainAction(app, request, "session.archive", {
+                    method: "POST", path: `/v2/sessions/${encodeURIComponent(sessionId)}/archive`, body: {},
+                });
+                if (!effect) return { ok: false, errorCode: "unsupported_action", error: "unsupported_action" };
+                if (!effect.ok) {
+                    const code = effect.errorCode === "session-active" ? "session_active"
+                        : effect.errorCode === "Session not found" ? "session_not_found"
+                            : effect.errorCode === "Forbidden" ? "forbidden" : effect.errorCode;
+                    return { ...effect, errorCode: code, error: code };
+                }
+                const result = effect.result;
+                const receipt = SessionArchiveActionResultV1Schema.safeParse(
+                    result && typeof result === "object" ? { ...result, sessionId } : result,
+                );
+                return receipt.success ? { ok: true, result: receipt.data }
+                    : { ok: false, errorCode: "outcome_unknown", error: "outcome_unknown" };
+            },
+        });
+    }
     let bound: ReturnType<typeof bindHomeDomainActionHttpRequestV1>;
     try {
         bound = bindHomeDomainActionHttpRequestV1(actionId, input);
     } catch (error) {
         return { ok: false, errorCode: "invalid_parameters", error: "invalid_parameters", message: error instanceof Error ? error.message : "Invalid action input" };
     }
+    return executeBoundHomeDomainAction(app, request, actionId, bound);
+}
+
+async function executeBoundHomeDomainAction(
+    app: Fastify,
+    request: FastifyRequest,
+    actionId: ActionId,
+    bound: ReturnType<typeof bindHomeDomainActionHttpRequestV1>,
+): Promise<HomeDomainActionResult | null> {
     const injected = await runWithAdmittedInternalMcpDispatch(
         {
             actionId,
