@@ -6251,12 +6251,22 @@ export async function verifyExternalActionDomainExecutionRequest(
         if (!readsSource && (proof.method.toUpperCase() !== 'POST' || !readsTrust && !opensProjectRows && !revokesTrust)) return refuse('verification_purpose');
     } else if (isOriginalAccountHandoffAction(verified.binding.actionId)) {
         const path = proof.path.split('?')[0];
-        const child = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(proof.body);
-        if (verified.binding.actionId !== 'session.handoff' || !verified.binding.handoffAdmission
+        const managedRead = verified.binding.actionId === 'session.handoff'
+            && verified.binding.handoffAdmission
+            && !verified.binding.handoffPreflight
+            && !verified.binding.handoffContinuation
+            && verified.effectActionId === 'session.handoff'
+            && proof.method.toUpperCase() === 'POST'
+            && path === managedMachineActionEndpointPathV1('machines.managed.get')
+            ? ManagedResourceTargetV1Schema.safeParse(proof.body) : null;
+        const managedWakeRead = managedRead?.success === true
+            && managedRead.data.homeId === verified.binding.serverIdentityId;
+        const child = managedWakeRead ? null : ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(proof.body);
+        if (!managedWakeRead && (verified.binding.actionId !== 'session.handoff' || !verified.binding.handoffAdmission
             || verified.binding.handoffPreflight
-            || proof.method.toUpperCase() !== 'POST' || !child.success
+            || proof.method.toUpperCase() !== 'POST' || !child?.success
             || !(child.data.handoffContinuation && readHandoffContinuationIssuanceAction(path) !== null
-                || child.data.handoffPreflight && path === bindExternalActionExecutionAuthorizationHttpPathV1('session.handoff'))) return refuse('verification_purpose');
+                || child.data.handoffPreflight && path === bindExternalActionExecutionAuthorizationHttpPathV1('session.handoff')))) return refuse('verification_purpose');
     } else if (verified.binding.actionId === 'session.agent.transition' || verified.binding.actionId === 'session.continuation.inspect') {
         if (!await isSessionAgentTransitionHttpPurpose(verified, proof)) return refuse('verification_purpose');
     } else if (isUsagePriceActionIdV1(verified.binding.actionId)) {

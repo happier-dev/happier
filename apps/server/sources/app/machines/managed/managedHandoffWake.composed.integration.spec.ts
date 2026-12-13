@@ -1,0 +1,419 @@
+import { randomUUID } from 'node:crypto';
+import fastify from 'fastify';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
+import tweetnacl from 'tweetnacl';
+import { decodeBase64 } from 'privacy-kit';
+import {
+    MACHINE_PLAIN_DATA_KEY_MARKER,
+    MachineOperationProtocolCapabilitiesV1Schema,
+    encodePlainMachineStoredContent,
+} from '@happier-dev/protocol';
+import {
+    ExternalActionExecutionAuthorizationV1Schema,
+    ExternalActionRequestEnvelopeV1Schema,
+    bindExternalActionExecutionAuthorizationHttpPathV1,
+    type ExternalActionExecutionAuthorizationV1,
+} from '@happier-dev/protocol/actions/externalActionApi';
+import {
+    ManagedMachineActionOutputSchemasV1,
+    managedMachineActionEndpointPathV1,
+    unwrapManagedMachineReadV1,
+} from '@happier-dev/protocol/machines/managed/actionsV1';
+import { createDefaultWorkspaceContentPolicyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { prepareManagedMachineWakeChildren } from '@happier-dev/cli-common/machines/managed';
+import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
+import { auth } from '@/app/auth/auth';
+import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
+import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
+import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
+import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
+import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { snapshotEnv, restoreEnv } from '@/testkit/env';
+import { createSocketRoomDiscoveryHarness } from '@/app/api/testkit/socketHarness';
+import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
+
+describe('session.handoff managed-wake authorization (composed)', () => {
+    const homeId = 'srv_handoff_wake_test';
+    const initialEnv = snapshotEnv();
+    let harness: LightSqliteHarness | undefined;
+
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: 'happier-handoff-wake-',
+            initAuth: true,
+            env: {
+                HAPPIER_SERVER_IDENTITY_ID: homeId,
+                AUTH_REQUIRED_LOGIN_PROVIDERS: '',
+                AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: '0',
+                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+                HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: 'true',
+            },
+        });
+    }, 120_000);
+
+    afterAll(async () => {
+        try {
+            if (harness) await harness.close();
+        } finally {
+            restoreEnv(initialEnv);
+        }
+    });
+
+    const createMachine = async (accountId: string, host: string, extraMetadata: Record<string, unknown> = {}) => {
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        const keys = tweetnacl.sign.keyPair();
+        await db.machine.create({
+            data: {
+                id: machineId,
+                accountId,
+                metadata: encodePlainMachineStoredContent({
+                    host,
+                    platform: 'linux',
+                    happyCliVersion: 'test',
+                    homeDir: `/home/${host}`,
+                    happyHomeDir: `/home/${host}/.happier`,
+                    ...extraMetadata,
+                }),
+                dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+                installationId,
+                installationPublicKey: new Uint8Array(keys.publicKey),
+                active: true,
+                pluginMaterializationRevision: 1n,
+                operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({
+                    externalActionExecutionAuthorization: { protocolVersions: [1] },
+                    requesterExecutionIsolation: { protocolVersions: [1] },
+                }),
+            },
+        });
+        return { machineId, installationId, keys };
+    };
+
+    const signHttpRequest = async (params: Readonly<{
+        authorization: ExternalActionExecutionAuthorizationV1;
+        effectActionId: string;
+        method: 'GET' | 'POST';
+        path: string;
+        body?: unknown;
+        daemonToken: string;
+        installationId: string;
+        privateKey: Uint8Array;
+    }>): Promise<Record<string, string>> => {
+        const { resolveExternalActionServerRequestHeaders } = await vi.importActual<{
+            resolveExternalActionServerRequestHeaders(input: unknown): { ok: true; headers: Record<string, string> } | { ok: false };
+        }>('../../../../../cli/src/api/externalActionExecutionAuthorization');
+        const signed = resolveExternalActionServerRequestHeaders({
+            context: {
+                surface: 'cli',
+                externalActionExecutionAuthorization: params.authorization,
+                externalActionTarget: params.authorization.binding.target,
+            },
+            effectActionId: params.effectActionId,
+            method: params.method,
+            path: params.path,
+            ...(params.body !== undefined ? { body: params.body } : {}),
+            daemonToken: params.daemonToken,
+            serverIdentityId: homeId,
+            installationId: params.installationId,
+            privateKey: params.privateKey,
+        });
+        if (!signed.ok) throw new Error('Failed to sign external action request');
+        return signed.headers;
+    };
+
+    it('admits managed-wake read for admitted session.handoff root and refuses cross-person and non-wake roots', async () => {
+        const owner = await db.account.create({ data: { publicKey: `owner-${randomUUID()}`, encryptionMode: 'plain' } });
+        const broker = await db.account.create({ data: { publicKey: `broker-${randomUUID()}`, encryptionMode: 'plain' } });
+        const stranger = await db.account.create({ data: { publicKey: `stranger-${randomUUID()}`, encryptionMode: 'plain' } });
+
+        const controller = await createMachine(owner.id, 'controller');
+        const guest = await createMachine(owner.id, 'lima-guest');
+        const brokerSource = await createMachine(broker.id, 'broker-source');
+        const strangerSource = await createMachine(stranger.id, 'stranger-source');
+        const strangerTarget = await createMachine(stranger.id, 'stranger-target');
+
+        const managed = await db.managedMachine.create({
+            data: {
+                homeId,
+                custodianAccountId: owner.id,
+                enrolledMachineId: guest.machineId,
+                allocation: 'bound',
+                creationState: 'active',
+                desired: 'start',
+                desiredWhen: 'now',
+                intentRevision: 2,
+                controllerMachineId: controller.machineId,
+                controllerInstallationId: controller.installationId,
+                admittedActionRequestId: randomUUID(),
+                admittedInput: {},
+                launch: {
+                    provider: { pluginId: 'custom.compute', localId: 'vm' },
+                    schemaVersion: 1,
+                    name: 'Lima Guest',
+                    choices: {},
+                },
+                resource: {
+                    contributionRef: { pluginId: 'custom.compute', localId: 'vm' },
+                    schemaVersion: 1,
+                    value: {},
+                },
+                retention: { kind: 'until-delete' },
+                wakeOnAcceptedMessage: false,
+                observation: {
+                    availability: 'present',
+                    power: 'running',
+                    storage: 'retained',
+                    observedAt: Date.now(),
+                },
+            },
+        });
+
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            actorAccountId: owner.id,
+            machineId: guest.machineId,
+            principal: { kind: 'account', accountId: broker.id },
+            level: 'view',
+        }))).toMatchObject({ kind: 'saved' });
+
+        const createSession = async (accountId: string, machineId: string) => {
+            const session = await db.session.create({
+                data: {
+                    tag: `tag-${randomUUID()}`,
+                    accountId,
+                    encryptionMode: 'plain',
+                    active: true,
+                    metadata: JSON.stringify({
+                        machineId,
+                        path: '/work/project',
+                        flavor: 'claude',
+                    }),
+                    agentState: null,
+                },
+            });
+            await db.accessKey.create({
+                data: {
+                    accountId,
+                    machineId,
+                    sessionId: session.id,
+                    data: 'source-key',
+                },
+            });
+            return session;
+        };
+
+        const brokerSession = await createSession(broker.id, brokerSource.machineId);
+        const strangerSession = await createSession(stranger.id, strangerSource.machineId);
+
+        const brokerToken = await auth.createToken(broker.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const strangerToken = await auth.createToken(stranger.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+
+        const app = fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        app.decorate('machineDaemonPresence', createSocketRoomDiscoveryHarness(async () => [
+            guest.machineId,
+            brokerSource.machineId,
+            strangerSource.machineId,
+            strangerTarget.machineId,
+        ]));
+        app.decorate('resolveCurrentSessionMachine', async (input: Readonly<{ accountId: string; sessionId: string }>) => {
+            if (input.sessionId === brokerSession.id) return brokerSource.machineId;
+            if (input.sessionId === strangerSession.id) return strangerSource.machineId;
+            return null;
+        });
+        enableAuthentication(app);
+        enableErrorHandlers(app);
+        machinesRoutes(app);
+        registerExternalActionRoutes(app);
+        await app.ready();
+
+        try {
+            const handoffEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({
+                v: 1,
+                requestId: randomUUID(),
+                target: { kind: 'machine', machineId: brokerSource.machineId },
+                handoffAdmission: {
+                    sessionId: brokerSession.id,
+                    sourceMachineId: brokerSource.machineId,
+                    targetMachineId: guest.machineId,
+                },
+                input: {
+                    sessionId: brokerSession.id,
+                    targetMachineId: guest.machineId,
+                    targetPath: '/srv/happier/members/broker/target',
+                    accountServerId: homeId,
+                    workspaceAction: {
+                        kind: 'copy_once',
+                        contentPolicy: createDefaultWorkspaceContentPolicyV1(),
+                    },
+                },
+            });
+            const minted = await app.inject({
+                method: 'POST',
+                url: bindExternalActionExecutionAuthorizationHttpPathV1('session.handoff'),
+                headers: { authorization: `Bearer ${brokerToken}` },
+                payload: { v: 1, machineId: brokerSource.machineId, envelope: handoffEnvelope },
+            });
+            expect(minted.statusCode, minted.body).toBe(200);
+            const brokerHandoffRoot = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+
+            const getPath = managedMachineActionEndpointPathV1('machines.managed.get');
+
+            // 1. Real CLI wake preparation path calling real server endpoints (no mocked wake adapter).
+            const plan = await prepareManagedMachineWakeChildren({
+                actionId: 'session.handoff',
+                input: handoffEnvelope.input,
+                context: { surface: 'cli', externalActionExecutionAuthorization: brokerHandoffRoot },
+                machineRuntimeDemand: { target: { kind: 'machine', machineId: guest.machineId } },
+            }, {
+                readSessionMachineId: async () => { throw new Error('Expected authored targetMachineId'); },
+                readMachineTarget: async (machineId) => {
+                    const res = await app.inject({
+                        method: 'GET',
+                        url: `/v1/machines/${encodeURIComponent(machineId)}`,
+                        headers: {
+                            authorization: `Bearer ${brokerToken}`,
+                            ...currentAccountStoredContentCompatibilityHeaders,
+                        },
+                    });
+                    expect(res.statusCode, res.body).toBe(200);
+                    const payload = res.json() as { machine: { active: boolean; managedMachineRef: { homeId: string; managedId: string } | null } };
+                    return { reachable: payload.machine.active, managedMachineRef: payload.machine.managedMachineRef };
+                },
+                readManagedMachine: async (ref) => {
+                    const res = await app.inject({
+                        method: 'POST',
+                        url: getPath,
+                        headers: await signHttpRequest({
+                            authorization: brokerHandoffRoot,
+                            effectActionId: 'session.handoff',
+                            method: 'POST',
+                            path: getPath,
+                            body: ref,
+                            daemonToken: brokerToken,
+                            installationId: brokerSource.installationId,
+                            privateKey: brokerSource.keys.secretKey,
+                        }),
+                        payload: ref,
+                    });
+                    if (res.statusCode !== 200) {
+                        return {
+                            ok: false,
+                            errorCode: 'action_forbidden',
+                            error: `http_${res.statusCode}:${res.body}`,
+                        };
+                    }
+                    return unwrapManagedMachineReadV1(ManagedMachineActionOutputSchemasV1['machines.managed.get'].parse(res.json()));
+                },
+            });
+            expect(plan).toMatchObject({ children: [] });
+
+            // 2. Cross-person refusal: stranger's own session.handoff root targeting strangerTarget
+            // cannot read owner's managed Machine.
+            const strangerEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({
+                v: 1,
+                requestId: randomUUID(),
+                target: { kind: 'machine', machineId: strangerSource.machineId },
+                handoffAdmission: {
+                    sessionId: strangerSession.id,
+                    sourceMachineId: strangerSource.machineId,
+                    targetMachineId: strangerTarget.machineId,
+                },
+                input: {
+                    sessionId: strangerSession.id,
+                    targetMachineId: strangerTarget.machineId,
+                    targetPath: '/tmp/stranger-target',
+                    accountServerId: homeId,
+                    workspaceAction: {
+                        kind: 'copy_once',
+                        contentPolicy: createDefaultWorkspaceContentPolicyV1(),
+                    },
+                },
+            });
+            const strangerMinted = await app.inject({
+                method: 'POST',
+                url: bindExternalActionExecutionAuthorizationHttpPathV1('session.handoff'),
+                headers: { authorization: `Bearer ${strangerToken}` },
+                payload: { v: 1, machineId: strangerSource.machineId, envelope: strangerEnvelope },
+            });
+            expect(strangerMinted.statusCode, strangerMinted.body).toBe(200);
+            const strangerHandoffRoot = ExternalActionExecutionAuthorizationV1Schema.parse(strangerMinted.json());
+
+            const crossPersonRead = await app.inject({
+                method: 'POST',
+                url: getPath,
+                headers: await signHttpRequest({
+                    authorization: strangerHandoffRoot,
+                    effectActionId: 'session.handoff',
+                    method: 'POST',
+                    path: getPath,
+                    body: { homeId, managedId: managed.id },
+                    daemonToken: strangerToken,
+                    installationId: strangerSource.installationId,
+                    privateKey: strangerSource.keys.secretKey,
+                }),
+                payload: { homeId, managedId: managed.id },
+            });
+            expect(crossPersonRead.statusCode, crossPersonRead.body).toBe(404);
+
+            // 3. Mismatched homeId is refused at authorization purpose boundary.
+            const wrongHomeRead = await app.inject({
+                method: 'POST',
+                url: getPath,
+                headers: await signHttpRequest({
+                    authorization: brokerHandoffRoot,
+                    effectActionId: 'session.handoff',
+                    method: 'POST',
+                    path: getPath,
+                    body: { homeId: 'srv_other_home', managedId: managed.id },
+                    daemonToken: brokerToken,
+                    installationId: brokerSource.installationId,
+                    privateKey: brokerSource.keys.secretKey,
+                }),
+                payload: { homeId: 'srv_other_home', managedId: managed.id },
+            });
+            expect(wrongHomeRead.statusCode, wrongHomeRead.body).toBe(401);
+            expect(wrongHomeRead.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+
+            // 4. Non-wake root action (machines.list) cannot use POST /v1/machines/managed/actions/get.
+            const listEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({
+                v: 1,
+                requestId: randomUUID(),
+                target: { kind: 'machine', machineId: brokerSource.machineId },
+                input: {},
+            });
+            const listMinted = await app.inject({
+                method: 'POST',
+                url: bindExternalActionExecutionAuthorizationHttpPathV1('machines.list'),
+                headers: { authorization: `Bearer ${brokerToken}` },
+                payload: { v: 1, machineId: brokerSource.machineId, envelope: listEnvelope },
+            });
+            expect(listMinted.statusCode, listMinted.body).toBe(200);
+            const listRoot = ExternalActionExecutionAuthorizationV1Schema.parse(listMinted.json());
+
+            const nonWakeRead = await app.inject({
+                method: 'POST',
+                url: getPath,
+                headers: await signHttpRequest({
+                    authorization: listRoot,
+                    effectActionId: 'machines.list',
+                    method: 'POST',
+                    path: getPath,
+                    body: { homeId, managedId: managed.id },
+                    daemonToken: brokerToken,
+                    installationId: brokerSource.installationId,
+                    privateKey: brokerSource.keys.secretKey,
+                }),
+                payload: { homeId, managedId: managed.id },
+            });
+            expect(nonWakeRead.statusCode, nonWakeRead.body).toBe(401);
+            expect(nonWakeRead.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+        } finally {
+            await app.close();
+        }
+    });
+});

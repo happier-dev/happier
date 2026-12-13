@@ -593,9 +593,11 @@ export function registerManagedMachineRoutes(app: Fastify): void {
             return getManagedMachineBatch({ actorAccountId: request.userId, input: request.body });
         }
         const binding = request.externalActionExecutionAuthorizationBinding;
+        const enrolledMachineId = binding && isSessionSpawnNewActionIdV1(binding.actionId) ? binding.machineId
+            : binding?.actionId === 'session.handoff' && binding.handoffAdmission ? binding.handoffAdmission.targetMachineId : undefined;
         return request.externalActionDeploymentChildAdmission?.snapshotManagedMachine
             ?? getManagedMachine({ actorAccountId: request.userId, input: request.body,
-                ...(binding && isSessionSpawnNewActionIdV1(binding.actionId) ? { enrolledMachineId: binding.machineId } : {}) });
+                ...(enrolledMachineId ? { enrolledMachineId } : {}) });
     }));
     app.post(managedMachineActionEndpointPathV1("machines.managed.cancel"), { preHandler: app.authenticate, schema: { body: ManagedMachineActionInputSchemasV1["machines.managed.cancel"], response: { 200: ManagedMachineActionOutputSchemasV1["machines.managed.cancel"] } } }, async (request, reply) => respond(reply, async () => {
         await requireManagedOperationRequest(request, request.body, MANAGED_HTTP_EFFECT_ACTION_IDS_V1.cancel, { creationMutation: true });
