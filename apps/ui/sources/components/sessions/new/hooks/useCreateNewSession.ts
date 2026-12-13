@@ -200,7 +200,7 @@ import type { ManagedMachineSelectionDraft, ManagedMachineAcquisitionDraft } fro
 import { isDeferredManagedMachineAuthorPresetDraft, readManagedMachineSelectionReceipt, readManagedMachineSelectionName, managedMachineCreationIntent } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { getSessionDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import type { NewSessionPreparedInstructions } from '../modules/newSessionLaunchIntent';
-import { runManagedMachineCreation, type ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
+import { managedCreationThrownFailure, runManagedMachineCreation, type ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
 import { confirmManagedMachineDeleteReview } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import { prepareNewSessionSpaceMembership } from '../organization/prepareNewSessionSpaceMembership';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
@@ -1145,8 +1145,8 @@ export function useCreateNewSession(params: Readonly<{
                     releaseAccount();
                     await afterCreated?.(created);
                 } };
-            } catch {
-                progress({ kind: 'failed', code: 'managed_creation_failed' });
+            } catch (error) {
+                progress(managedCreationThrownFailure(error));
                 reportAfterCreatedSettlement({ status: 'rejected' });
                 return;
             } finally {

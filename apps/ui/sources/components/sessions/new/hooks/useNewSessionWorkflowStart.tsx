@@ -28,7 +28,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { managedMachineCreationIntent, type ManagedMachineAcquisitionDraft, type ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
-import type { ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
+import { managedCreationThrownFailure, type ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
 import { runNewManagedWorkflowCreation, type AcceptedManagedWorkflowCreation } from '../modules/newManagedWorkflowCreation';
 import { confirmManagedMachineDeleteReview } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import type { NewSessionManagedMachineDraftModel } from './newSessionScreenModelTypes';
@@ -233,8 +233,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
                 }
                 admitted = result.accepted.run;
             } catch (error) {
-                progress({ kind: 'failed', code: error instanceof Error && 'code' in error && typeof error.code === 'string'
-                    ? error.code : 'managed_creation_failed' });
+                progress(managedCreationThrownFailure(error));
                 return;
             } finally {
                 retirement.dispose();

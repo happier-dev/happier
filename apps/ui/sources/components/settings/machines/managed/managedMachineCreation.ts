@@ -7,7 +7,7 @@ import {
 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { MachineReferenceCensusV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionFailureCauseV1, readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ManagedAcquireAgentStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import type { SessionAgentUpdateNoticeV1, SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -52,6 +52,13 @@ export type ManagedMachineCreationProgress =
         machineSetup?: NonNullable<ManagedMachineReadSnapshotV1['machineSetup']>; retrySetupAvailable?: boolean;
         /** Only an optional setup stage failed: the joined machine is usable without it. */
         continueWithoutSetupAvailable?: boolean }>;
+
+/** A throw keeps its owner's typed code; only a codeless one settles as the generic code, its first cause in the private diagnostic. */
+export function managedCreationThrownFailure(error: unknown): Extract<ManagedMachineCreationProgress, { kind: 'failed' }> {
+    const code = readActionErrorCodeV1(error) ?? 'managed_creation_failed';
+    const failureCause = projectActionFailureCauseV1(error);
+    return { kind: 'failed', code, failureCause, diagnosticDetail: describeManagedActionFailureDiagnostic(code, undefined, undefined, failureCause) };
+}
 
 export type ManagedMachineCreationResult =
     | Readonly<{ kind: 'enrolled'; machine: ManagedMachineReadSnapshotV1 & { enrolledMachineId: string }; agentUpdate?: SessionAgentUpdateNoticeV1 }>

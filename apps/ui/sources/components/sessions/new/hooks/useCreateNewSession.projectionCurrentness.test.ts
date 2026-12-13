@@ -1115,6 +1115,28 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             await hook.unmount();
         }
     });
+    it.each([
+        { label: 'carries the owner typed cause unchanged', thrown: Object.assign(new Error('retired'), { code: 'enrollment_retired' }),
+            code: 'enrollment_retired' },
+        { label: 'keeps the generic code for a codeless throw and its first cause in the diagnostic', thrown: new TypeError('boom'),
+            code: 'managed_creation_failed' },
+    ])('$label when the enrolled-Machine continuation throws', async ({ thrown, code }) => {
+        const selection = await createManagedDraft();
+        managedMachine = { id: 'create-only-throws', homeId: runtime.serverIdentityId, custodianAccountId: 'account-a',
+            launch: selection.receipt.launch, controller: selection.receipt.controller, enrolledMachineId: 'm1', allocation: 'bound',
+            resource: { contributionRef: selection.receipt.launch.provider, schemaVersion: 1, value: {} }, creationState: 'active',
+            desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
+        const hook = await mount(await readCurrentProjection(), false, { managedMachineSelection: selection,
+            managedMachineAcquisition: { requestId: 'create-only-throws', selection: selection.selection, managedId: managedMachine.id },
+            onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled: async () => { throw thrown; },
+            promptStore: createNewSessionPromptStore('') });
+        try {
+            await act(async () => { await hook.getCurrent().handleCreateSession({ managedMachineOnly: true }); });
+            const progress = hook.getCurrent().managedMachineCreationProgress;
+            expect(progress).toMatchObject({ kind: 'failed', code });
+            if (thrown instanceof TypeError) expect(progress).toMatchObject({ failureCause: { errorClass: 'TypeError' } });
+        } finally { await hook.unmount(); }
+    });
     it('continues the Composer requester enrollment question through the real managed Action (approve)', async () => {
         // The Composer journey proves its admitted-pairing continuation. Administrator
         // password/decline belongs to the canonical creation-owner coverage in
