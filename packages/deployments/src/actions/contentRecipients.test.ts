@@ -26,7 +26,14 @@ const reference = (id: string) => ({
 });
 
 // Home answers are the boundary here: the stored rows' read projections, built by the canonical fixtures.
-function home(options: Readonly<{ domainsFail?: boolean; receiptFails?: boolean }> = {}) {
+function domain(id: string) {
+  return {
+    v: 1, id: `${id}-domain`, environmentId: id, targetLinkId: `${id}-runtime`,
+    revision: 1, state: 'active', createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 1,
+    ...reference(`${id}-domain-content`),
+  };
+}
+function home(options: Readonly<{ domainsFail?: boolean; receiptFails?: boolean; inventory?: 'complete' | 'partial' }> = {}) {
   const prepared: string[][] = [];
   const calls: string[] = [];
   const ports = {
@@ -39,10 +46,17 @@ function home(options: Readonly<{ domainsFail?: boolean; receiptFails?: boolean 
         return {
           ok: true,
           nextCursor: null,
-          items: [
-            createDeploymentEnvironmentHeaderV1({ id: 'env-a' }),
-            createDeploymentEnvironmentHeaderV1({ id: 'env-b' }),
-          ],
+          items: ['env-a', 'env-b'].map(id => createDeploymentEnvironmentHeaderV1({ id, ...reference(`${id}-content`) })),
+          ...(options.inventory ? {
+            coverage: options.inventory,
+            runtimeTargetLinks: ['env-a', 'env-b'].flatMap(id => [
+              createDeploymentTargetLinkHeaderV1({ id: `${id}-runtime`, environmentId: id,
+                activeDeploymentId: `${id}-deploy`, ...reference(`${id}-runtime-content`) }),
+              createDeploymentTargetLinkHeaderV1({ id: `${id}-retained`, environmentId: id,
+                ...reference(`${id}-retained-content`) }),
+            ]),
+            liveAddressDomains: options.inventory === 'complete' ? [domain('env-a'), domain('env-b')] : [domain('env-a')],
+          } : {}),
         };
       const id = String(input.environmentId);
       if (actionId === 'deployments.environments.get')
@@ -80,18 +94,7 @@ function home(options: Readonly<{ domainsFail?: boolean; receiptFails?: boolean 
           environmentId: id,
           revision: 1,
           nextCursor: null,
-          domains: [
-            {
-              v: 1,
-              id: `${id}-domain`,
-              environmentId: id,
-              targetLinkId: `${id}-runtime`,
-              revision: 1,
-              state: 'active',
-              createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 1,
-              ...reference(`${id}-domain-content`),
-            },
-          ],
+          domains: [domain(id)],
         };
       }
       if (actionId === 'deployments.receipts.get') {
@@ -184,6 +187,24 @@ describe('deployment content recipient delivery', () => {
       ]),
     );
     expect(calls).not.toContain('deployments.receipts.list');
+  });
+
+  it('delivers the same Artifact ids from complete inventory and direct Domain pages', async () => {
+    const complete = home({ inventory: 'complete' });
+    const partial = home({ inventory: 'partial' });
+    const fallback = home();
+    for (const { ports } of [complete, partial, fallback]) {
+      await prepareProjectSourceDeploymentRecipientsV1(ports, { serverId: 'home', projectSourceId: 'source' }, context);
+    }
+    const selected = (fixture: ReturnType<typeof home>) => [...(fixture.prepared[0] ?? [])].sort();
+    const domainRequests = (fixture: ReturnType<typeof home>) =>
+      fixture.calls.filter(actionId => actionId === 'deployments.domains.list');
+    expect(selected(complete)).toContain('env-b-domain-content');
+    expect(selected(complete)).toEqual(selected(partial));
+    expect(selected(complete)).toEqual(selected(fallback));
+    expect(domainRequests(complete)).toHaveLength(0);
+    expect(domainRequests(partial)).toHaveLength(2);
+    expect(domainRequests(fallback)).toHaveLength(2);
   });
 
   it('still delivers readable heads when one read is refused', async () => {

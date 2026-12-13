@@ -52,7 +52,7 @@ async function collectEnvironmentDomains(ports: DeploymentContentRecipientPortsV
 
 async function collectActiveReceiptsAndDomains(ports: DeploymentContentRecipientPortsV1, serverId: string, environmentId: string,
   activeDeploymentIds: readonly string[], context: ActionExecutorContext, heads: string[],
-  knownReceiptArtifactIds?: ReadonlyMap<string, string>): Promise<void> {
+  knownReceiptArtifactIds?: ReadonlyMap<string, string>, domainsCovered = false): Promise<void> {
   const missingDeploymentIds: string[] = [];
   for (const deploymentId of activeDeploymentIds) {
     const knownArtifactId = knownReceiptArtifactIds?.get(deploymentId);
@@ -62,7 +62,7 @@ async function collectActiveReceiptsAndDomains(ports: DeploymentContentRecipient
   const [receiptsResult, domainsResult] = await Promise.allSettled([
     Promise.all(missingDeploymentIds.map(async deploymentId => readResult(DeploymentReceiptGetResultV1Schema,
       await ports.deploymentAction('deployments.receipts.get', { serverId, environmentId, deploymentId }, context)))),
-    collectEnvironmentDomains(ports, serverId, environmentId, context),
+    domainsCovered ? [] : collectEnvironmentDomains(ports, serverId, environmentId, context),
   ]);
   if (receiptsResult.status === 'fulfilled') {
     for (const receipt of receiptsResult.value) if (receipt?.ok && receipt.deployment.contentArtifactId) heads.push(receipt.deployment.contentArtifactId);
@@ -78,7 +78,8 @@ async function collectActiveReceiptsAndDomains(ports: DeploymentContentRecipient
  * receipt and its Domains. A native database read opens the active receipt for its approved input basis; receipt
  * history stays with its key holder and is never listed. */
 async function collectEnvironmentHeads(ports: DeploymentContentRecipientPortsV1, serverId: string, environmentId: string,
-  context: ActionExecutorContext, heads: string[], knownReceiptArtifactIds?: ReadonlyMap<string, string>): Promise<void> {
+  context: ActionExecutorContext, heads: string[], knownReceiptArtifactIds?: ReadonlyMap<string, string>,
+  domainsCovered = false): Promise<void> {
   const detail = readResult(DeploymentEnvironmentGetResultV1Schema,
     await ports.deploymentAction('deployments.environments.get', { serverId, environmentId }, context));
   if (!detail?.ok) return;
@@ -86,7 +87,7 @@ async function collectEnvironmentHeads(ports: DeploymentContentRecipientPortsV1,
   await collectActiveReceiptsAndDomains(
     ports, serverId, environmentId,
     detail.targetLinks.flatMap(link => link.activeDeploymentId ? [link.activeDeploymentId] : []),
-    context, heads, knownReceiptArtifactIds,
+    context, heads, knownReceiptArtifactIds, domainsCovered,
   );
 }
 
@@ -124,6 +125,7 @@ export function prepareProjectSourceDeploymentRecipientsV1(ports: DeploymentCont
   return deliver(ports, context, async heads => {
     const collectEnvironments = async () => {
       const knownReceiptArtifactIds = new Map<string, string>();
+      const completeDomainInventory = new Set<string>();
       const fallbackEnvironmentIds: string[] = [];
       const listedEnvironments: Array<Readonly<{ environmentId: string; activeDeploymentIds: string[] }>> = [];
       let cursor: string | undefined;
@@ -133,6 +135,13 @@ export function prepareProjectSourceDeploymentRecipientsV1(ports: DeploymentCont
         if (!page?.ok) break;
         for (const receipt of [...(page.servingDeployments ?? []), ...(page.currentDeployments ?? [])]) {
           if (receipt.contentArtifactId) knownReceiptArtifactIds.set(receipt.id, receipt.contentArtifactId);
+        }
+        if (page.coverage !== 'partial' && page.liveAddressDomains !== undefined) {
+          const environmentIds = new Set(page.items.map(item => item.id));
+          for (const id of environmentIds) completeDomainInventory.add(id);
+          for (const domain of page.liveAddressDomains) {
+            if (environmentIds.has(domain.environmentId)) heads.push(domain.contentArtifactId);
+          }
         }
         if (page.runtimeTargetLinks === undefined) {
           fallbackEnvironmentIds.push(...page.items.map(item => item.id));
@@ -173,9 +182,10 @@ export function prepareProjectSourceDeploymentRecipientsV1(ports: DeploymentCont
       await Promise.all([
         ...listedEnvironments.map(env => collectActiveReceiptsAndDomains(
           ports, input.serverId, env.environmentId, env.activeDeploymentIds, context, heads, knownReceiptArtifactIds,
+          completeDomainInventory.has(env.environmentId),
         )),
         ...fallbackEnvironmentIds.map(id => collectEnvironmentHeads(
-          ports, input.serverId, id, context, heads, knownReceiptArtifactIds,
+          ports, input.serverId, id, context, heads, knownReceiptArtifactIds, completeDomainInventory.has(id),
         )),
       ]);
     };

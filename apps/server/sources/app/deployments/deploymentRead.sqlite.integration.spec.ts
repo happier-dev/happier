@@ -23,6 +23,7 @@ import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { registerAccountProfileRoute } from '@/app/api/routes/account/registerAccountProfileRoute';
 import { listDeploymentEnvironmentsInTx } from './deploymentReadService';
+import { listDeploymentDomainsInTx } from './deploymentDomainService';
 import { listDeploymentDataPageInTx, listDeploymentDomainPageInTx } from './deploymentAccountPageReadService';
 import { sealDeploymentReadCursor } from './deploymentReadCursor';
 import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
@@ -729,7 +730,7 @@ describe('deployment detail admission cost', () => {
         },
     );
 
-    it('returns admitted Project Source names on the Account Domains page', async () => {
+    it('returns admitted Project Source names and the same Domain Artifact ids from both Project and Environment reads', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const source = await inTx(tx => createProjectSourceInTx(tx, owner.id,
             { serverId, requestKey: randomUUID(), name: 'Saved domain Project', audience: [] }));
@@ -749,11 +750,23 @@ describe('deployment detail admission cost', () => {
         const target = await db.deploymentTargetLink.create({ data: { environmentId: environment.id,
             createdByAccountId: owner.id, role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server',
             targetKind: 'ownServer', state: 'configured', ...await content('deployment-target-link.v1') } });
-        await db.deploymentDomain.create({ data: { id: randomUUID(), environmentId: environment.id,
-            targetLinkId: target.id, createdByAccountId: owner.id, state: 'pending', ...await content('deployment-domain.v1') } });
+        const domainBase = { environmentId: environment.id, targetLinkId: target.id, createdByAccountId: owner.id };
+        const pending = await db.deploymentDomain.create({ data: { ...domainBase,
+            state: 'pending', ...await content('deployment-domain.v1') } });
+        const warning = await db.deploymentDomain.create({ data: { ...domainBase,
+            state: 'warning', ...await content('deployment-domain.v1') } });
+        await db.deploymentDomain.create({ data: { ...domainBase,
+            state: 'active', deletedAt: new Date(), ...await content('deployment-domain.v1') } });
         const page = await inTx(tx => listDeploymentDomainPageInTx(tx, owner.id, { serverId }));
         expect(page).toMatchObject({ ok: true, projectSources: [{ id: source.source.id, name: source.source.name }],
-            items: [{ environment: { id: environment.id } }] });
+            items: [{ environment: { id: environment.id } }, { environment: { id: environment.id } }] });
+        const project = await inTx(tx => listDeploymentEnvironmentsInTx(tx, owner.id, { serverId, projectSourceId: source.source.id }));
+        const exact = await inTx(tx => listDeploymentDomainsInTx(tx, owner.id, { serverId, environmentId: environment.id }));
+        if (!project.ok || !exact.ok) throw new Error('Expected both admitted Domain reads');
+        expect(project.liveAddressDomains?.map(item => item.contentArtifactId))
+            .toEqual(exact.domains.map(item => item.contentArtifactId));
+        expect(new Set(exact.domains.map(item => item.contentArtifactId)))
+            .toEqual(new Set([pending.contentArtifactId, warning.contentArtifactId]));
     });
 
     it('scopes Account Domain pages to domainIds before pagination and binds continuation cursors to that set', async () => {
