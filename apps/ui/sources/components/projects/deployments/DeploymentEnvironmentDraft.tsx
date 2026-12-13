@@ -369,7 +369,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       /** The build preview explicitly selected by the entry point, for Review only. */
       projectChoice?: DeploymentProjectChoiceModel;
       phone: boolean;
-      actions: Pick<Actions, 'prepareCreate' | 'checkPlatformTarget' | 'inspectPlatformTarget' | 'link'> & Partial<Pick<Actions, 'deploy' | 'createHosted'>> | null;
+      actions: Pick<Actions, 'prepareCreate' | 'checkPlatformTarget' | 'inspectPlatformTarget' | 'link'> & Partial<Pick<Actions, 'deploy' | 'createHosted' | 'deleteEnvironment'>> | null;
       copyFrom?: DeploymentEnvironmentDetailV1 | null;
       createProduction?: boolean;
       /** A door that names what it starts from (Store → Apps): a stored definition, in any Project. */
@@ -1336,14 +1336,15 @@ export const DeploymentEnvironmentDraft = React.memo(
     });
     // The press saved this Environment on a Machine before its review asked: Discard deletes it through the Environment's
     // own delete Action, so a person who backs out is not left with it (UI-FIDELITY-R3 R3-6 ruling). Back only declines.
+    const deleteEnvironment = actions?.deleteEnvironment;
     const discardable = stepped && reviewingDeploy && deployAsk !== null && !deployAsk.existing && !onPlatform
-      && deployAsk.revision !== undefined;
+      && deployAsk.revision !== undefined && deleteEnvironment !== undefined;
     const discardTitle = discardable ? t('newApp.deploy.askDiscard', { name: name.trim() }) : null;
     const discardSaved = useEventCallback(async () => {
       const ask = deployAsk;
-      if (!discardable || !ask || ask.revision === undefined || !actions) return;
+      if (!discardable || !ask || ask.revision === undefined || !deleteEnvironment) return;
       answerStepConfirmation(false);
-      const result = await actions.deleteEnvironment({ environmentId: ask.environmentId, expectedRevision: ask.revision,
+      const result = await deleteEnvironment({ environmentId: ask.environmentId, expectedRevision: ask.revision,
         requestKey: randomUUID(), teardownDeploymentIds: [] }, { confirmed: true })
         .catch((error: unknown) => readDeploymentActionError(error));
       // Deleted, nothing the declined deploy left (its refusal naming the saved Environment) still stands.
