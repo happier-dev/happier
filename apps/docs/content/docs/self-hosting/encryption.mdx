@@ -75,9 +75,8 @@ HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE=e2ee|plain
 
 Important behavior:
 
-- Switching account mode affects **new sessions** created after the change.
-- Existing sessions are **not** migrated (no retroactive decrypt or re-encrypt).
-- Switching account mode is an atomic migration-backed transition (`POST /v1/account/encryption/migrate`).
+- Switching account mode sets the default for **new sessions**. Existing sessions keep their own encryption mode and stored transcripts.
+- Switching account mode is an atomic migration-backed transition (`POST /v1/account/encryption/migrate`). It converts account-scoped data, including the owner's private metadata and display fields on existing sessions.
 - Existing account-scoped rows keep their persisted representation until that transition rewrites them. Missing E2EE material is reported as locked or migration-required, never as an empty default value.
 
 ### Plaintext accounts and account-scoped data
