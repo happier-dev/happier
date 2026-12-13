@@ -744,8 +744,8 @@ live in the page-presentation owners in code.
 - **Sections read before their controls.** On a preference page (Settings), a sentence-case section
   title with its explanation above the rows, then the rows. A faint line under the heading, as wide as the content,
   opens a flat section; a card's own edge does that on cards. Row dividers are lighter and run from the rows' text edge
-  (past the leading column when the section reserves one) to the trailing edge; the last row
-  draws none. A row's icon centres across its title and description and stands a little larger than the title.
+  (past the leading column when the section reserves one) to the trailing edge, under every row, one-line rows
+  included, flat or on cards; the last row draws none (owner report 2026-12-13; final lab "A list of settings · flat"). A row's icon centres across its title and description and stands a little larger than the title.
   Flat sections keep 36 above the next title. No uppercase group labels or after-the-fact footers on page surfaces.
 - **Record pages are titled sections, not rows.** A page about one thing (a Machine, an Environment,
   a Team, a Project) is titled sections in one column; sections of rows stay the preference-page shape.
@@ -765,7 +765,9 @@ live in the page-presentation owners in code.
   more lines (a title and its description, facts or preview: Discussions, the Store, Artifacts, Projects
   with their second line) are parted by a faint hairline in the divider ink that starts at the row's text
   column and runs to its trailing edge. One-line rows (Sessions at their narrow density, a sidebar's
-  one-line rows, Scheduled, Drafts) part by spacing alone: a line under each only adds weight. None
+  one-line rows, Scheduled, Drafts) part by spacing alone: a line under each only adds weight. A page section's
+  rows (Settings and other preference pages, flat or on cards) are the exception: every row but the last is ruled,
+  so a section never shows lines under some rows and not others (owner report 2026-12-13, PC-FLAT-AUDIT-1213). None
   stands above a section title or after a section's last row, and none touches a filled row: a selected
   row draws neither its own line nor the one above it, a hovered row hides its own. The list that knows
   the order decides where it falls and the row's anatomy whether it draws; rows never draw their own
