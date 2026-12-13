@@ -13941,14 +13941,19 @@ export async function startDaemonSessionControlRuntime(
                     scopeKey: resolveForegroundAccountSettingsScopeKey(custody.credentials),
                     allowEnvironmentOverride: false,
                   }).getAccountSettings();
-                  return settings ? { ok: true as const, result: { kind: 'agent_start.policy' as const,
-                    policy: { ...projectRequesterAgentStartPolicyV1(settings), ...await reach } } } : unavailable;
+                  if (!settings) return unavailable;
+                  const machineDriveReach = await reach;
+                  if (!machineDriveReach) return unavailable;
+                  return { ok: true as const, result: { kind: 'agent_start.policy' as const,
+                    policy: { ...projectRequesterAgentStartPolicyV1(settings), machineDriveReach } } };
                 }
                 const policy = await withSessionAccountHome(requester,
                   () => readRequesterAgentStartPolicyV1({ runtime: requester, signal }));
                 if (!policy || signal.aborted || !await context.isCurrent()) return unavailable;
                 await assertSessionAccountCurrent(sessionId, requester, attribution, signal);
-                return { ok: true as const, result: { kind: 'agent_start.policy' as const, policy: { ...policy, ...await reach } } };
+                const machineDriveReach = await reach;
+                if (!machineDriveReach) return unavailable;
+                return { ok: true as const, result: { kind: 'agent_start.policy' as const, policy: { ...policy, machineDriveReach } } };
               }, attribution, signal);
             } catch {
               return unavailable;
