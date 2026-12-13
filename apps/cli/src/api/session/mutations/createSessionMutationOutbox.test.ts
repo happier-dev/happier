@@ -3672,4 +3672,111 @@ describe('createSessionMutationOutbox', () => {
         await expect(readPersistedOutboxMutations(sessionId)).resolves.toEqual([]);
         await outbox.close();
     }, 120_000);
+
+    it('admits a large parked recovered_history backlog on released_server_v0_2_1 without per-row flush rebuilds and preserves history metadata', async () => {
+        const sessionId = 's-large-parked-recovered-history';
+        const rowCount = 500;
+        let persistedRows: unknown[] = [];
+        let saveCalls = 0;
+        let deadLetterRecoveryCalls = 0;
+        installPersistenceMock(async (importOriginal) => {
+            const actual = await importOriginal<typeof import('./sessionMutationPersistence')>();
+            return {
+                ...actual,
+                loadSessionMutationOutbox: vi.fn(async () => []),
+                saveSessionMutationOutbox: vi.fn(async (_context, nextMutations) => {
+                    saveCalls += 1;
+                    persistedRows = [...nextMutations];
+                }),
+                recoverAuthoritativeSessionMutationDeadLetters: vi.fn(async () => {
+                    deadLetterRecoveryCalls += 1;
+                    return [];
+                }),
+                appendSessionMutationDeadLetters: vi.fn(async () => undefined),
+            };
+        });
+        const emitted: Array<{ event: string; payload: unknown }> = [];
+        const socket = createApiSessionSocketStub({
+            connected: true,
+            emitWithAck: async (event, payload) => {
+                emitted.push({ event, payload });
+                if (event === SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1) {
+                    return { ok: true, capability: SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_V1 };
+                }
+                if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) {
+                    const localId = String((payload as { localId?: unknown }).localId ?? '');
+                    return {
+                        ok: true,
+                        status: 'observed',
+                        id: `server-${localId}`,
+                        seq: 1,
+                        localId,
+                        didWrite: true,
+                        ingestedAt: 9_000,
+                    };
+                }
+                return { ok: false, error: 'unsupported' };
+            },
+        });
+        const { createSessionMutationOutbox } = await import('./createSessionMutationOutbox');
+        const { createTranscriptMessageAppendMutation } = await import('./sessionMutationTypes');
+        const outbox = createSessionMutationOutbox({
+            token: 'tok',
+            sessionId,
+            getSocket: () => socket,
+            requestReconnect: () => {},
+        });
+        await outbox.setSessionSyncPendingInputServerContract(serverContract('released_server_v0_2_1'));
+
+        const recoveryCallsBeforeAdmissions = deadLetterRecoveryCalls;
+        for (let index = 0; index < rowCount; index += 1) {
+            const mutation = createTranscriptMessageAppendMutation({
+                sessionId,
+                provenance: { kind: 'non_dependent', source: 'history' },
+                localId: `parked-history-${index}`,
+                messageRole: 'agent',
+                content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: `History ${index}` } } },
+                createdAt: 100 + index,
+                updatedAt: 200 + index,
+            });
+            // eslint-disable-next-line no-await-in-loop
+            const res = await outbox.enqueueTranscriptMessage(mutation);
+            expect(res).toEqual({ persisted: true, delivered: false });
+        }
+
+        expect(saveCalls).toBe(rowCount);
+        expect(deadLetterRecoveryCalls).toBe(recoveryCallsBeforeAdmissions);
+        expect(emitted).toEqual([]);
+        expect(persistedRows).toHaveLength(rowCount);
+        expect(persistedRows[0]).toEqual(expect.objectContaining({
+            kind: 'transcript_message_append',
+            payload: expect.objectContaining({
+                localId: 'parked-history-0',
+                createdAt: 100,
+                updatedAt: 200,
+                provenance: { kind: 'non_dependent', source: 'history' },
+            }),
+        }));
+        expect(persistedRows[rowCount - 1]).toEqual(expect.objectContaining({
+            kind: 'transcript_message_append',
+            payload: expect.objectContaining({
+                localId: `parked-history-${rowCount - 1}`,
+                createdAt: 100 + rowCount - 1,
+                updatedAt: 200 + rowCount - 1,
+                provenance: { kind: 'non_dependent', source: 'history' },
+            }),
+        }));
+
+        await outbox.setSessionSyncPendingInputServerContract(serverContract('session_sync_v2_pending_input_v1'));
+        await outbox.flush('flush');
+
+        const observedLocalIds = emitted
+            .filter((entry) => entry.event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1)
+            .map((entry) => (entry.payload as { localId?: string }).localId);
+        expect(observedLocalIds).toHaveLength(rowCount);
+        expect(observedLocalIds[0]).toBe('parked-history-0');
+        expect(observedLocalIds[rowCount - 1]).toBe(`parked-history-${rowCount - 1}`);
+        expect(persistedRows).toEqual([]);
+        await outbox.close();
+    });
 });
