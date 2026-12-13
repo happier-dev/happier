@@ -43,7 +43,7 @@ async function observeColdStartup() {
     }
 }
 const startup = await observeColdStartup();
-const { installDisconnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+const { installDisconnectedServerSocketBoundary, configureConnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { createHomeGovernanceHarness } = await import('@/dev/testkit/harness/homeGovernanceHarness');
@@ -290,6 +290,9 @@ describe('switchConnectionToActiveServer', () => {
         const second = connection.restoreConnectionToActiveServer({ ...home.credentials });
         const mounted = connection.switchConnectionToActiveServer();
         const outcomes = Promise.allSettled([first, second, mounted]);
+        await flushHookEffects();
+        // Concurrent readers share the one read that is in flight.
+        expect(homes.requestsFor(currentnessPath)).toHaveLength(1);
         releaseRead.resolve();
 
         const endpoints = [
@@ -303,14 +306,27 @@ describe('switchConnectionToActiveServer', () => {
                 .filter(request => request.serverId === home.serverId && request.method === 'GET')
                 .map(request => request.path);
             const counts = endpoints.map(endpoint => paths.filter(path => path === endpoint).length);
-            expect(counts, paths.join(', ')).toEqual([1, 1, 1, 1, 1, 1]);
+            // Disconnected bootstrap: one currentness read per later consumer (settings, syncEngine.ts:11831, :11710), each after
+            // the previous settled, so 3; every other step is 1.
+            expect(counts, paths.join(', ')).toEqual([3, 1, 1, 1, 1, 1]);
         });
         expect((await outcomes).map(outcome => outcome.status)).toEqual(['fulfilled', 'fulfilled', 'fulfilled']);
     });
 
-    it.each(['revision update', 'first adoption'] as const)(
-        'defers cold Account reads until authenticated feature discovery resolves a descriptor %s',
-        async (scenario) => {
+    // Disconnected socket: the cold-read discovery wait applies, so nothing is read until discovery resolves; then one currentness
+    // read per consumer (settings, syncEngine.ts:11831, :11710) = [3,1,1,1].
+    // Connected socket: the Home was admitted on that socket, so the discovery wait does not apply and step 0 makes one currentness
+    // read. COLD-HOME's identity check gates signed requests before a carrier exists; it does not apply to a connected socket.
+    it.each([
+        ['revision update', 'disconnected', [0, 0, 0, 0], [3, 1, 1, 1]],
+        ['first adoption', 'disconnected', [0, 0, 0, 0], [3, 1, 1, 1]],
+        ['revision update', 'connected', [1, 1, 1, 1], [1, 1, 1, 1]],
+        ['first adoption', 'connected', [1, 1, 1, 1], [1, 1, 1, 1]],
+    ] as const)(
+        'defers cold Account reads until authenticated feature discovery resolves a descriptor %s (%s socket)',
+        async (scenario, socket, beforeDiscovery, afterBootstrap) => {
+            installDisconnectedServerSocketBoundary(socket === 'connected' ? configureConnectedServerSocketBoundary : undefined);
+            releases.add(() => { installDisconnectedServerSocketBoundary(); });
             const home = await addHome(scenario === 'first adoption' ? 'cold-first-descriptor' : 'cold-descriptor-home');
             if (!home.credentials) throw new Error('The Home needs a signed-in Account');
             const { adoptHomeProfile, getServerProfileById, setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
@@ -351,12 +367,16 @@ describe('switchConnectionToActiveServer', () => {
                 const counts = () => bootPaths.map(path => homes.requests.filter(request => request.path === path).length);
                 await vi.waitFor(() => expect(discoveryEntered || counts().some(Boolean)).toBe(true));
                 await flushHookEffects();
-                expect(counts()).toEqual([0, 0, 0, 0]);
+                expect(counts()).toEqual(beforeDiscovery);
                 releaseFeatures.resolve();
                 await expect(outcome).resolves.toBe('restored');
-                expect(getServerProfileById(home.serverId)?.homeConnectionDescriptor?.revision).toBe(scenario === 'first adoption' ? 1 : 2);
+                if (socket === 'disconnected') {
+                    expect(getServerProfileById(home.serverId)?.homeConnectionDescriptor?.revision).toBe(scenario === 'first adoption' ? 1 : 2);
+                }
                 await expect(connection.switchConnectionToActiveServer()).resolves.toEqual(home.credentials);
-                await vi.waitFor(() => expect(counts()).toEqual([1, 1, 1, 1]));
+                await vi.waitFor(() => expect(counts()).toEqual(afterBootstrap));
+                await flushHookEffects();
+                expect(counts()).toEqual(afterBootstrap);
             } finally {
                 releaseFeatures.resolve();
                 await outcome;
