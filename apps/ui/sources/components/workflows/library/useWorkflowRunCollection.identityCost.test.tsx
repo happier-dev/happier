@@ -109,6 +109,28 @@ function makeRun(id: string, state: 'running' | 'succeeded'): WorkflowRunRow {
     } as unknown as WorkflowRunRow;
 }
 
+describe('useWorkflowRunCollection workflow group title', () => {
+    it('names an inline Workflow whose label is unavailable by its Run, never by a raw id', async () => {
+        mockState.rows = [{
+            id: 'run-inline',
+            metadata: { kind: 'available', value: { title: 'Nightly dependency check' } },
+            summary: {
+                runId: 'run-inline', state: 'succeeded', ownerAccountId: 'account-1', startedBy: 'automation',
+                createdAt: '2026-11-29T10:00:00.000Z',
+                origin: { kind: 'automation', automationId: '21b9a4fe-2fa1-4f37-b640-f3d761ff5871' },
+            },
+        } as unknown as WorkflowRunRow];
+        const snapshots: (readonly WorkflowRunCollectionRow[])[] = [];
+        function Harness() {
+            snapshots.push(useWorkflowRunCollection(true).rows);
+            return null;
+        }
+        await renderScreen(<Harness />);
+        const [row] = snapshots.at(-1)!;
+        expect(row?.workflow).toEqual({ key: '21b9a4fe-2fa1-4f37-b640-f3d761ff5871', title: 'Nightly dependency check' });
+    });
+});
+
 describe('F11: useWorkflowRunCollection per-row identity cost contract', () => {
     it('retains exact row object identity for unchanged runs when another run or auxiliary input updates', async () => {
         const runA = makeRun('run-a', 'running');

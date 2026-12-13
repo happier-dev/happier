@@ -225,7 +225,7 @@ const WorkflowRunsNowCard = React.memo(function WorkflowRunsNowCard(
   const held = row.run.summary?.heldStep ?? null;
   const status = row.status;
   // The section already says these runs need the person: each row says what it waits on, then whose run it is.
-  const description = [held?.label ?? null, row.workflow.title]
+  const description = [held?.label ?? null, row.workflow.title === row.title ? null : row.workflow.title]
     .filter(Boolean)
     .join(' · ');
   return (

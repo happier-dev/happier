@@ -194,9 +194,8 @@ export function useWorkflowRunCollection(focused: boolean) {
         const next = runs.rows.map((run): WorkflowRunCollectionRow => {
             const { summary } = run;
             const savedSourceTitle = summary?.sourceArtifactId ? savedWorkflowTitle(summary.sourceArtifactId) : null;
-            const title = formatWorkflowRunDisplayName(
-                resolveWorkflowRunDisplayName(run.metadata, undefined, savedSourceTitle), summary?.state,
-            );
+            const displayName = resolveWorkflowRunDisplayName(run.metadata, undefined, savedSourceTitle);
+            const title = formatWorkflowRunDisplayName(displayName, summary?.state);
             const workflowId = summary?.sourceArtifactId
                 ?? (summary?.origin.kind === 'automation' ? summary.origin.automationId : run.automation?.automationId);
             const project = summary?.where && runs.serverId ? census?.sessionProjectKeyResolver?.({
@@ -230,7 +229,8 @@ export function useWorkflowRunCollection(focused: boolean) {
             const result = summary?.state ?? run.automation?.workflowRunState;
             const workflowTitle = summary?.sourceArtifactId
                 ? savedSourceTitle
-                : workflowId ? inlineWorkflowTitles.get(workflowId) : undefined;
+                // An inline Workflow whose label is unreadable is named by its Run, not by a raw id.
+                : workflowId ? inlineWorkflowTitles.get(workflowId) ?? (displayName.kind === 'name' ? displayName.value : undefined) : undefined;
             return {
                 key: run.id, title, route: createWorkflowRunListRowRoute(run, runs.serverId), run, date,
                 project: { key: projectKey ?? 'noProject', title: projectTitle ?? t('workflows.destination.sections.noProject') },
