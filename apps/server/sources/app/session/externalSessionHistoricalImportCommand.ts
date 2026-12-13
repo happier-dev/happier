@@ -1679,6 +1679,7 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                 },
                 data: {
                     currentStorageState: "snapshot_complete",
+                    cloudCopyLeftAt: null,
                     acceptedThroughServerSeq: null,
                     materializationPublicationId:
                         publication.materializationPublicationId,

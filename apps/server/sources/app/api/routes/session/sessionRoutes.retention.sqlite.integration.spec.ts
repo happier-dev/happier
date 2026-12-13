@@ -1,7 +1,14 @@
+import {
+    buildAccountStoredContentCompatibilityHttpHeadersV1,
+    createPlainSessionOwnerMetadataEnvelopeV1,
+    CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+    projectSessionSharedMetadataV1,
+} from '@happier-dev/protocol';
 import { ACCOUNT_PLAN_GET_ACTION_ID, SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SESSION_RETENTION_SUMMARY_PATH_V1, SessionRetentionSummaryV1Schema } from '@happier-dev/protocol/retention/sessionRetentionSummaryV1';
+import { makeExternalSessionHistoricalImportBatchIdV1 } from '@happier-dev/protocol/sessions/external/operationActionsV1';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
@@ -13,9 +20,13 @@ import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
-import { recordDeliveredSessionRetentionNotice } from '@/app/retention/sessionRetentionNoticeDelivery';
+import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
+import { readSessionRetentionNoticeDeadline, recordDeliveredSessionRetentionNotice } from '@/app/retention/sessionRetentionNoticeDelivery';
+import { runRetentionSweep } from '@/app/retention/runtime/runRetentionSweep';
+import { executeExternalSessionHistoricalImportCommand } from '@/app/session/externalSessionHistoricalImportCommand';
 
 import { registerSessionLeavingRoutes } from './registerSessionLeavingRoutes';
+import { registerSessionListingRoutes } from './registerSessionListingRoutes';
 
 describe('session retention routes', () => {
     let harness: LightSqliteHarness;
@@ -194,5 +205,99 @@ describe('session retention routes', () => {
 
         await db.account.update({ where: { id: 'paid' }, data: { plan: 'unknown' } });
         expect((await invoke()).reply.statusCode).toBe(404);
+    });
+
+    it('serves a second notice and sweeps the same Session after publishing its native history again', async () => {
+        const now = new Date('2026-12-13T12:00:00Z');
+        const dayMs = 86_400_000;
+        const retentionDays = 60;
+        const noticeDays = 1;
+        const startsAt = now.getTime() - dayMs;
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__ENABLED', 'true');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__DRY_RUN', 'false');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__STARTS_AT', new Date(startsAt).toISOString());
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__MODE', 'remove_cloud_copy');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS', String(retentionDays));
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__NOTICE_DAYS', String(noticeDays));
+        vi.stubEnv('HAPPIER_PLANS__CONFIG', undefined);
+        vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
+
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(now);
+        try {
+            const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const activity = new Date(now.getTime() - (retentionDays + 2) * dayMs);
+            const content = { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Keep my native history' } } };
+            const session = await db.session.create({ data: {
+                accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadataLayoutVersion: 1,
+                metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata: {} })),
+                ownerMetadata: JSON.stringify(createPlainSessionOwnerMetadataEnvelopeV1({ v: 1 })),
+                currentStorageState: 'hosted', seq: 1, updatedAt: activity, lastActiveAt: activity,
+                messages: { create: { seq: 1, content } },
+            } });
+            const sweep = (at: Date) => runRetentionSweep({ policy: readRetentionPolicyFromEnv(process.env), env: process.env, now: at });
+            const compatibilityHeaders = buildAccountStoredContentCompatibilityHttpHeadersV1(
+                CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+            );
+            await withAuthenticatedTestApp(app => {
+                registerSessionLeavingRoutes(app);
+                registerSessionListingRoutes(app);
+            }, async app => {
+                const read = async (url: string) => {
+                    const signed = await auth.createToken(owner.id, undefined,
+                        { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+                    const response = await app.inject({ url, headers: { ...compatibilityHeaders, authorization: `Bearer ${signed}` } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response.json();
+                };
+                const notice = () => read('/v2/sessions/leaving?projection=ids');
+                const firstNotice = await notice();
+                expect(firstNotice).toMatchObject({ sessions: [{ id: session.id }] });
+                const nextDay = now.getTime() + noticeDays * dayMs;
+                expect(firstNotice.rule.floorAt).toBe(nextDay);
+                const identity = { mode: 'remove_cloud_copy' as const, startsAt, noticeDays, retentionDays };
+                const firstSweepAt = new Date(nextDay + 1);
+                await expect.poll(() => readSessionRetentionNoticeDeadline(identity, owner.id, firstSweepAt)).toBe(nextDay);
+                vi.setSystemTime(firstSweepAt);
+                await sweep(firstSweepAt);
+                const detail = () => read(`/v2/sessions/${session.id}`);
+                const moved = { id: session.id, currentStorageState: 'machine_only', cloudCopyLeftAt: firstSweepAt.getTime() };
+                expect(await detail()).toMatchObject({ session: moved });
+                expect(await db.sessionMessage.count({ where: { sessionId: session.id } })).toBe(0);
+
+                const claim = { sessionId: session.id, operationId: crypto.randomUUID(), operationClaimId: crypto.randomUUID() };
+                const execute = (command: unknown) => executeExternalSessionHistoricalImportCommand({
+                    actorUserId: owner.id, transportMachineId: 'native-history-fixture', command,
+                    limits: { maxBatchItems: 100, maxSerializedBytes: 1_000_000 },
+                });
+                await expect(execute({ v: 1, kind: 'begin', claim, expectedRevision: 0,
+                    expectedPriorStableStorage: { state: 'machine_only' },
+                })).resolves.toMatchObject({ kind: 'ready' });
+                const localId = 'historical-user-turn';
+                const appended = await execute({ v: 1, kind: 'batch', claim, expectedRevision: 0,
+                    batchId: makeExternalSessionHistoricalImportBatchIdV1([localId]),
+                    items: [{ localId, sidechainId: null, messageRole: 'user', content, sourceCreatedAtMs: activity.getTime() }],
+                });
+                if (appended.kind !== 'batch_accepted') throw new Error(JSON.stringify(appended));
+                expect(await detail()).toMatchObject({ session: { ...moved, currentStorageState: 'server_partial' } });
+                await expect(execute({ v: 1, kind: 'finalize', claim, expectedRevision: 0,
+                    expectedAcceptedThroughServerSeq: appended.acceptedThroughServerSeq,
+                })).resolves.toMatchObject({ kind: 'finalized' });
+                const restored = await detail();
+                expect(restored).toMatchObject({ session: { id: session.id, currentStorageState: 'snapshot_complete' } });
+                expect(await db.sessionMessage.findMany({ where: { sessionId: session.id }, select: { content: true } }))
+                    .toEqual([{ content }]);
+
+                const secondSweepAt = new Date(firstSweepAt.getTime() + (retentionDays + 2) * dayMs);
+                vi.setSystemTime(secondSweepAt);
+                expect(await notice()).toMatchObject({ sessions: [{ id: session.id }] });
+                expect(restored.session).not.toHaveProperty('cloudCopyLeftAt');
+                await sweep(secondSweepAt);
+                expect(await detail()).toMatchObject({ session: { ...moved, cloudCopyLeftAt: secondSweepAt.getTime() } });
+                expect(await db.sessionMessage.count({ where: { sessionId: session.id } })).toBe(0);
+            }, { authentication: 'real' });
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });
