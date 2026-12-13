@@ -406,6 +406,7 @@ describe("Polar billing end to end on a real database", () => {
         const monitorSku = randomUUID();
         const serverId = `srv_${"c".repeat(32)}`;
         const polar = createFakePolar();
+        let holdSubscriptionRead: (() => Promise<void>) | undefined;
         let holdRevocation: (() => Promise<void>) | undefined;
         let loseNextPatch = false;
         let loseNextRevoke = false;
@@ -420,7 +421,16 @@ describe("Polar billing end to end on a real database", () => {
         }) };
         let providerReads = 0;
         const fetchImpl: typeof fetch = async (input, init) => {
-            if (new URL(String(input)).pathname === '/v1/subscriptions/') providerReads++;
+            if (new URL(String(input)).pathname === '/v1/subscriptions/') {
+                providerReads++;
+                if (holdSubscriptionRead) {
+                    const hold = holdSubscriptionRead;
+                    holdSubscriptionRead = undefined;
+                    const snapshot = await polar.fetchImpl(input, init);
+                    await hold();
+                    return snapshot;
+                }
+            }
             if (init?.method === "DELETE") {
                 await holdRevocation?.();
                 if (loseNextRevoke) {
@@ -742,6 +752,28 @@ describe("Polar billing end to end on a real database", () => {
             expect((await readPlan()).offers?.alwaysOn?.serverMonitors.addOnUnits).toBe(1);
             expect((await update(true)).statusCode).toBe(200);
             expect((await monitor(randomUUID())).statusCode).toBe(200);
+
+            // A provider read that started before the newer resize cannot charge for another pack after it settles.
+            let captured!: () => void;
+            let release!: () => void;
+            const atRead = new Promise<void>(resolve => { captured = resolve; });
+            const releaseRead = new Promise<void>(resolve => { release = resolve; });
+            holdSubscriptionRead = async () => { captured(); await releaseRead; };
+            const mutationsBefore = polar.state.unitMutations.length;
+            const older = resize("serverMonitors", 3);
+            try {
+                await Promise.race([atRead, older.then(response => {
+                    throw new Error(`Resize settled before its provider read: ${response.statusCode}`);
+                })]);
+                expect((await resize("serverMonitors", 2)).json()).toEqual({ ok: true, kind: "updated", units: 2 });
+            } finally {
+                release();
+                await older;
+            }
+            expect((await older).json()).toEqual({ ok: false, error: 'add_on_change_pending' });
+            expect(polar.state.unitMutations.slice(mutationsBefore)).toEqual([
+                { method: "PATCH", id: replacementMonitorPack.id, body: { units: 2 } },
+            ]);
         } finally {
             await app.close();
         }
