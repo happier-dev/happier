@@ -82,7 +82,7 @@ describe('DropdownMenu (selection modifiers)', () => {
         standardCleanup();
     });
 
-    async function renderMenuAndPress(event: unknown) {
+    async function renderMenuAndPress(primaryModifier?: boolean) {
         const { DropdownMenu } = await import('./DropdownMenu');
         const onSelect = vi.fn();
         const screen = await renderScreen(
@@ -95,17 +95,17 @@ describe('DropdownMenu (selection modifiers)', () => {
             />,
         );
         const results = screen.findByType('SelectableMenuResults' as any) as any;
-        results.props.onPressItem({ id: 'stop', title: 'Stop' }, event);
+        results.props.onPressItem({ id: 'stop', title: 'Stop' }, primaryModifier);
         return onSelect;
     }
 
     it('reports a held primary modifier with the selected item', async () => {
-        const onSelect = await renderMenuAndPress({ ctrlKey: true, metaKey: true });
+        const onSelect = await renderMenuAndPress(true);
         expect(onSelect).toHaveBeenCalledWith('stop', { primaryModifier: true });
     });
 
     it('reports no modifier for a plain press', async () => {
-        const onSelect = await renderMenuAndPress({ button: 0 });
+        const onSelect = await renderMenuAndPress();
         expect(onSelect).toHaveBeenCalledWith('stop', { primaryModifier: false });
     });
 });

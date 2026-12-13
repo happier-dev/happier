@@ -1,6 +1,5 @@
 import * as React from 'react';
 
-import { isPrimaryModifierHeld, isPrimaryModifierPressEvent } from '@/keyboard/pressModifiers';
 import { resolveKeyboardPlatform } from '@/keyboard/runtime';
 import type { KeyboardPlatform } from '@/keyboard/types';
 import type { NewSessionDraftEntryMode } from '@/sync/domains/settings/registry/account/accountSessionCreationSettingDefinitions';
@@ -59,14 +58,24 @@ export function shouldForceFreshNewSessionEntry(params: Readonly<{
     metaKey: boolean;
     ctrlKey: boolean;
 }>): boolean {
-    return isPrimaryModifierHeld(params);
+    return params.platform === 'macos' ? params.metaKey : params.ctrlKey;
 }
 
 export function shouldForceFreshNewSessionEntryFromPressEvent(
     event?: unknown,
     platform: KeyboardPlatform = resolveKeyboardPlatform(),
 ): boolean {
-    return isPrimaryModifierPressEvent(event, platform);
+    const eventRecord = event && typeof event === 'object'
+        ? event as Readonly<Record<string, unknown>>
+        : null;
+    const nativeEvent = eventRecord?.nativeEvent && typeof eventRecord.nativeEvent === 'object'
+        ? eventRecord.nativeEvent as Readonly<Record<string, unknown>>
+        : null;
+    return shouldForceFreshNewSessionEntry({
+        platform,
+        metaKey: eventRecord?.metaKey === true || nativeEvent?.metaKey === true,
+        ctrlKey: eventRecord?.ctrlKey === true || nativeEvent?.ctrlKey === true,
+    });
 }
 
 export function useResolveNewSessionOrdinaryEntryRoute(): (

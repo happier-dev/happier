@@ -40,7 +40,7 @@ vi.mock('@/components/ui/lists/SelectableRow', () => {
             type: 'button',
             'data-testid': props.testID,
             onMouseDownCapture: props.onMouseDownCapture,
-            onClick: props.onPressWithEvent ?? props.onPress,
+            onClick: props.onPress,
         }, props.title, props.right),
     };
 });
@@ -94,11 +94,11 @@ describe('SelectableMenuResults (web mouse down activation)', () => {
                 );
             });
             await act(async () => {
-                container.querySelector('button')!.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, ctrlKey: true, detail: 1 }));
+                container.querySelector('button')!.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, ctrlKey: true, metaKey: true, detail: 1 }));
             });
             expect(onPressItem).toHaveBeenCalledWith(
                 expect.objectContaining({ id: 'stop' }),
-                expect.objectContaining({ ctrlKey: true }),
+                true,
             );
         } finally {
             await act(async () => root.unmount());
@@ -134,7 +134,7 @@ describe('SelectableMenuResults (web mouse down activation)', () => {
         }
     });
 
-    it('forwards the activating mouse event so callers can read held modifiers', async () => {
+    it('waits for a modified click and cancels when release happens outside the row', async () => {
         const { SelectableMenuResults } = await import('./SelectableMenuResults');
         const onPressItem = vi.fn();
         const container = document.createElement('div');
@@ -155,12 +155,22 @@ describe('SelectableMenuResults (web mouse down activation)', () => {
             });
 
             await act(async () => {
-                container.querySelector('button')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, ctrlKey: true }));
+                container.querySelector('button')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, ctrlKey: true, metaKey: true }));
             });
 
+            await act(async () => {
+                document.body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }));
+            });
+            expect(onPressItem).not.toHaveBeenCalled();
+
+            await act(async () => {
+                container.querySelector('button')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, ctrlKey: true, metaKey: true }));
+                container.querySelector('button')!.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, ctrlKey: true, metaKey: true, detail: 1 }));
+            });
+            expect(onPressItem).toHaveBeenCalledTimes(1);
             expect(onPressItem).toHaveBeenCalledWith(
                 expect.objectContaining({ id: 'stop' }),
-                expect.objectContaining({ ctrlKey: true }),
+                true,
             );
         } finally {
             await act(async () => {
@@ -204,7 +214,7 @@ describe('SelectableMenuResults (web mouse down activation)', () => {
             });
 
             expect(onPressItem).toHaveBeenCalledTimes(1);
-            expect(onPressItem).toHaveBeenCalledWith(expect.objectContaining({ id: 'upload' }), expect.anything());
+            expect(onPressItem).toHaveBeenCalledWith(expect.objectContaining({ id: 'upload' }));
 
             await act(async () => {
                 button!.click();
@@ -255,7 +265,7 @@ describe('SelectableMenuResults (web mouse down activation)', () => {
             });
 
             expect(onPressItem).toHaveBeenCalledTimes(1);
-            expect(onPressItem).toHaveBeenCalledWith(expect.objectContaining({ id: 'upload' }), expect.anything());
+            expect(onPressItem).toHaveBeenCalledWith(expect.objectContaining({ id: 'upload' }));
 
             await act(async () => {
                 (option as HTMLButtonElement).click();

@@ -107,7 +107,7 @@ test.describe('ui e2e: stop session modifier bypass', () => {
       await stopItem.click({ modifiers: [primaryModifier] });
       await expect(page.getByRole('heading', { name: 'Warning', exact: true })).toBeVisible({ timeout: 30_000 });
       await expect(page.getByText(warningBody, { exact: true })).toBeVisible();
-      await expect(page.getByTestId('web-modal-cancel')).toHaveText('Abort');
+      await expect(page.getByTestId('web-modal-cancel')).toHaveText('Cancel');
       await expect(page.getByTestId('web-modal-confirm')).toHaveText('Acknowledge');
       await page.screenshot({ path: testInfo.outputPath('primary-modifier-stop-warning.png') });
       const before = stopCalls().length;

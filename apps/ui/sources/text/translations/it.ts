@@ -1535,7 +1535,6 @@ export const it: TranslationStructure = {
         title: 'Avviso',
         body: ({ modifier }: { modifier: string }) => `Mantenendo ${modifier} mentre fai clic su questo controllo, la conferma verrà bypassata. Devi confermarlo una sola volta su questo dispositivo. Vale per l’interruzione delle sessioni, la rimozione dei messaggi e l’invio immediato dei messaggi.`,
         acknowledge: 'Ho capito',
-        abort: 'Interrompi',
     },
     close: "Chiudi",
     minimizeWindow: "Riduci a icona la finestra",

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { MMKV } from 'react-native-mmkv';
+import { storage } from '@/sync/domains/state/storage';
 import { Modal } from '@/modal';
 
 const resolveKeyboardPlatform = vi.hoisted(() => vi.fn(() => 'windows'));
@@ -17,8 +17,9 @@ import { confirmPrimaryModifierConfirmationBypass } from './primaryModifierConfi
 
 describe('confirmPrimaryModifierConfirmationBypass', () => {
     beforeEach(() => {
+        storage.getState().applyLocalSettings({ primaryModifierConfirmationBypassAcknowledged: false });
         resolveKeyboardPlatform.mockReturnValue('windows');
-        vi.mocked(Modal.confirm).mockClear();
+        vi.mocked(Modal.confirm).mockReset().mockResolvedValue(true);
     });
 
     it('warns on the first use and does not bypass when aborted', async () => {
@@ -30,7 +31,7 @@ describe('confirmPrimaryModifierConfirmationBypass', () => {
             'Warning',
             'Holding CTRL while clicking this control will bypass confirmation. You only need to acknowledge this once on this device. It applies to stopping sessions, removing messages, and sending messages now.',
             expect.objectContaining({
-                cancelText: 'Abort',
+                cancelText: 'Cancel',
                 confirmText: 'Acknowledge',
             }),
         );
@@ -60,6 +61,17 @@ describe('confirmPrimaryModifierConfirmationBypass', () => {
         expect(Modal.confirm).not.toHaveBeenCalled();
     });
 
+    it('shows one warning and admits only the action that opened it', async () => {
+        let acknowledge!: (value: boolean) => void;
+        vi.mocked(Modal.confirm).mockReturnValueOnce(new Promise((resolve) => { acknowledge = resolve; }));
+        const first = confirmPrimaryModifierConfirmationBypass();
+        const second = confirmPrimaryModifierConfirmationBypass();
+        expect(Modal.confirm).toHaveBeenCalledTimes(1);
+        acknowledge(true);
+        await expect(first).resolves.toBe(true);
+        await expect(second).resolves.toBe(false);
+    });
+
     it('warns again when the first use was aborted', async () => {
         vi.mocked(Modal.confirm).mockResolvedValue(false);
 
@@ -67,14 +79,6 @@ describe('confirmPrimaryModifierConfirmationBypass', () => {
         await expect(confirmPrimaryModifierConfirmationBypass()).resolves.toBe(false);
 
         expect(Modal.confirm).toHaveBeenCalledTimes(2);
-    });
-
-    it('warns again when the device acknowledged the older scope without Send Now', async () => {
-        new MMKV().set('primary-modifier-confirmation-bypass-acknowledged-v1', '1');
-        vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
-
-        await expect(confirmPrimaryModifierConfirmationBypass()).resolves.toBe(false);
-        expect(Modal.confirm).toHaveBeenCalledWith('Warning', expect.stringContaining('sending messages now'), expect.anything());
     });
 
 });

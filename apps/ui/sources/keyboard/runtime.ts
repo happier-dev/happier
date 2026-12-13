@@ -3,6 +3,7 @@ import { Platform } from 'react-native';
 import { defaultKeyboardCommands } from './commands';
 import {
     formatKeybindingLabel,
+    isPrimaryModifierMouseEvent,
     matchKeybindingRule,
     parseKeybindingRule,
     readKeybindingRuleModifierShape,
@@ -300,4 +301,8 @@ export function buildKeyboardShortcutLabels(
             })
             .filter((entry): entry is [KeyboardCommandId, string] => entry != null),
     ) as Partial<Record<KeyboardCommandId, string>>;
+}
+
+export function isPrimaryModifierWebMouseEvent(event: unknown, phase?: 'click' | 'mousedown'): boolean {
+    return Platform.OS === 'web' && isPrimaryModifierMouseEvent(event, resolveKeyboardPlatform(), phase);
 }

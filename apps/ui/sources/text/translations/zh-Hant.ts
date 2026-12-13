@@ -2333,7 +2333,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               title: '警告',
               body: ({ modifier }: { modifier: string }) => `按住 ${modifier} 並按一下此控制項將略過確認。你只需在此裝置上確認一次。它適用於停止工作階段、移除訊息和立即傳送訊息。`,
               acknowledge: '知道了',
-              abort: '中止',
           },
           close: '關閉',
           minimizeWindow: "最小化視窗",

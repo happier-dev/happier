@@ -23,7 +23,9 @@ installSessionActionsCommonModuleMocks({
     },
     storage: async () => {
         const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
+        const actual = await vi.importActual<typeof import('@/sync/domains/state/storage')>('@/sync/domains/state/storage');
         return createStorageModuleStub({
+            storage: actual.storage,
             useSession: () => testState.session,
             useIsDataReady: () => true,
         });
@@ -205,7 +207,7 @@ describe('session info lifecycle actions', () => {
                 'common.primaryModifierBypassWarning.title',
                 'common.primaryModifierBypassWarning.body',
                 expect.objectContaining({
-                    cancelText: 'common.primaryModifierBypassWarning.abort',
+                    cancelText: 'common.cancel',
                     confirmText: 'common.primaryModifierBypassWarning.acknowledge',
                 }),
             );

@@ -69,7 +69,7 @@ import { createSessionActionTarget } from '@/components/sessions/actions/session
 import { useSessionAttentionStandingInputs } from '@/hooks/session/useSessionAttentionStandingInputs';
 import { resolveSessionAttentionStanding } from '@/sync/domains/session/organization/attentionStanding';
 import { confirmSessionStop, executeSessionAction } from '@/components/sessions/actions/sessionActionExecution';
-import { isPrimaryModifierPressEvent } from '@/keyboard/pressModifiers';
+import { isPrimaryModifierWebMouseEvent } from '@/keyboard/runtime';
 import {
     SESSION_ACTION_ARCHIVE_ID,
     SESSION_ACTION_DELETE_ID,
@@ -851,9 +851,7 @@ function SessionInfoContent({ session, sessionServerId, sourceMachineIdForHandof
 
     // Item forwards the activating event; keyboard clicks have detail=0 and must still confirm.
     const handleStopSession = useCallback(async (event?: unknown) => {
-        const click = event as { nativeEvent?: { detail?: number }; detail?: number } | null;
-        const detail = click?.nativeEvent?.detail ?? click?.detail;
-        const primaryModifier = typeof detail === 'number' && detail > 0 && isPrimaryModifierPressEvent(event);
+        const primaryModifier = isPrimaryModifierWebMouseEvent(event);
         if (!await confirmSessionStop({ primaryModifier })) return;
         await performStop();
     }, [performStop]);

@@ -295,3 +295,29 @@ export function formatKeybindingCaptureEvent(
 
     return parts.join('+');
 }
+
+type MouseModifierEvent = Readonly<{
+    ctrlKey?: boolean;
+    metaKey?: boolean;
+    button?: number;
+    detail?: number;
+    pointerType?: string;
+    sourceCapabilities?: { firesTouchEvents?: boolean } | null;
+}>;
+
+export function isPrimaryModifierMouseEvent(
+    event: unknown,
+    platform: KeyboardPlatform,
+    phase: 'click' | 'mousedown' = 'click',
+): boolean {
+    if (!event || typeof event !== 'object') return false;
+    const mouse = event as MouseModifierEvent & { nativeEvent?: MouseModifierEvent };
+    const native = mouse.nativeEvent;
+    if (phase === 'click' && !((native?.detail ?? mouse.detail ?? 0) > 0)) return false;
+    if ((native?.button ?? mouse.button ?? 0) !== 0) return false;
+    const pointerType = native?.pointerType ?? mouse.pointerType;
+    if (pointerType && pointerType !== 'mouse') return false;
+    if ((native?.sourceCapabilities ?? mouse.sourceCapabilities)?.firesTouchEvents) return false;
+    const key = resolveModModifier(platform) === 'meta' ? 'metaKey' : 'ctrlKey';
+    return (native?.[key] ?? mouse[key]) === true;
+}

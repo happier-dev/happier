@@ -1374,7 +1374,6 @@ export const en = {
 	            title: 'Warning',
 	            body: ({ modifier }: { modifier: string }) => `Holding ${modifier} while clicking this control will bypass confirmation. You only need to acknowledge this once on this device. It applies to stopping sessions, removing messages, and sending messages now.`,
 	            acknowledge: 'Acknowledge',
-	            abort: 'Abort',
 	        },
 	        close: 'Close',
 	        minimizeWindow: "Minimize window",

@@ -58,6 +58,7 @@ const resolvePreferredServerIdForSessionId = vi.fn();
 const setClipboardStringSafe = vi.hoisted(() => vi.fn(async (_value: string) => true));
 
 let sessionValue: any = null;
+let primaryModifierConfirmationBypassAcknowledged = false;
 let settingValues: Record<string, unknown> = {};
 
 installPendingMessagesCommonModuleMocks({
@@ -72,7 +73,12 @@ installPendingMessagesCommonModuleMocks({
                     ...sessionValue,
                 },
             useSetting: (key: string) => settingValues[key],
-            storage: { getState: () => ({}) },
+            storage: { getState: () => ({
+                localSettings: { primaryModifierConfirmationBypassAcknowledged },
+                applyLocalSettings: (delta: { primaryModifierConfirmationBypassAcknowledged: boolean }) => {
+                    primaryModifierConfirmationBypassAcknowledged = delta.primaryModifierConfirmationBypassAcknowledged;
+                },
+            }) },
         });
     },
     modal: async () => {
@@ -285,6 +291,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         setClipboardStringSafe.mockResolvedValue(true);
         sessionValue = null;
         settingValues = {};
+        primaryModifierConfirmationBypassAcknowledged = false;
     });
 
     function flattenStyle(style: any): Record<string, any> {
@@ -1453,7 +1460,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         const remove = screen.findByTestId('pendingMessages.remove:p1');
 
         await act(async () => {
-            invokeTestInstanceHandler(remove, 'onPress', { nativeEvent: { ctrlKey: true, metaKey: true } }, 'pendingMessages.remove:p1');
+            invokeTestInstanceHandler(remove, 'onPress', { nativeEvent: { ctrlKey: true, metaKey: true, detail: 1 } }, 'pendingMessages.remove:p1');
             await Promise.resolve();
             await Promise.resolve();
             await Promise.resolve();
@@ -1462,12 +1469,12 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(modalConfirm).toHaveBeenCalledWith(
             'Warning',
             'Holding CTRL while clicking this control will bypass confirmation. You only need to acknowledge this once on this device. It applies to stopping sessions, removing messages, and sending messages now.',
-            expect.objectContaining({ cancelText: 'Abort', confirmText: 'Acknowledge' }),
+            expect.objectContaining({ cancelText: 'Cancel', confirmText: 'Acknowledge' }),
         );
         expect(deletePendingMessage).toHaveBeenCalledWith('s1', 'p1');
 
         await act(async () => {
-            invokeTestInstanceHandler(remove, 'onPress', { nativeEvent: { ctrlKey: true, metaKey: true } }, 'pendingMessages.remove:p1');
+            invokeTestInstanceHandler(remove, 'onPress', { nativeEvent: { ctrlKey: true, metaKey: true, detail: 1 } }, 'pendingMessages.remove:p1');
             await Promise.resolve();
             await Promise.resolve();
             await Promise.resolve();
@@ -1490,7 +1497,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         const remove = screen.findByTestId('pendingMessages.remove:p1');
 
         await act(async () => {
-            invokeTestInstanceHandler(remove, 'onPress', { nativeEvent: { ctrlKey: true, metaKey: true } }, 'pendingMessages.remove:p1');
+            invokeTestInstanceHandler(remove, 'onPress', { nativeEvent: { ctrlKey: true, metaKey: true, detail: 1 } }, 'pendingMessages.remove:p1');
             await Promise.resolve();
             await Promise.resolve();
             await Promise.resolve();
@@ -1513,7 +1520,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         const remove = screen.findByTestId('pendingMessages.discarded.remove:d1');
 
         await act(async () => {
-            invokeTestInstanceHandler(remove, 'onPress', { ctrlKey: true, metaKey: true }, 'pendingMessages.discarded.remove:d1');
+            invokeTestInstanceHandler(remove, 'onPress', { ctrlKey: true, metaKey: true, detail: 1 }, 'pendingMessages.discarded.remove:d1');
             await Promise.resolve();
             await Promise.resolve();
             await Promise.resolve();
@@ -1522,7 +1529,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(modalConfirm).toHaveBeenCalledWith(
             'Warning',
             'Holding CTRL while clicking this control will bypass confirmation. You only need to acknowledge this once on this device. It applies to stopping sessions, removing messages, and sending messages now.',
-            expect.objectContaining({ cancelText: 'Abort', confirmText: 'Acknowledge' }),
+            expect.objectContaining({ cancelText: 'Cancel', confirmText: 'Acknowledge' }),
         );
         expect(deleteDiscardedPendingMessage).toHaveBeenCalledWith('s1', 'd1');
     });

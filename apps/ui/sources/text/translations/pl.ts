@@ -1561,7 +1561,6 @@ export const pl: TranslationStructure = {
         title: 'Ostrzeżenie',
         body: ({ modifier }: { modifier: string }) => `Przytrzymanie ${modifier} podczas klikania tego elementu spowoduje pominięcie potwierdzenia. Wystarczy potwierdzić to raz na tym urządzeniu. Dotyczy to zatrzymywania sesji, usuwania wiadomości oraz natychmiastowego wysyłania wiadomości.`,
         acknowledge: 'Rozumiem',
-        abort: 'Przerwij',
     },
     close: "Zamknij",
     minimizeWindow: "Minimalizuj okno",

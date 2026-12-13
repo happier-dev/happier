@@ -1517,7 +1517,6 @@ export const zhHans: TranslationStructure = {
         title: '警告',
         body: ({ modifier }: { modifier: string }) => `按住 ${modifier} 并点击此控件将绕过确认。你只需在此设备上确认一次。它适用于停止会话、移除消息和立即发送消息。`,
         acknowledge: '知道了',
-        abort: '中止',
     },
     close: "关闭",
     minimizeWindow: "最小化窗口",
