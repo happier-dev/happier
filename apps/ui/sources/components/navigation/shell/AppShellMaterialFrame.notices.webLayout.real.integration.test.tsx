@@ -26,7 +26,7 @@ vi.mock('@/utils/web/reactDomCjs', async () => {
 
 installWebLayoutBridge();
 
-it.each([1440, 390])('draws a mounted notice below the navigation chrome and within the content at %i px', async (width) => {
+it.each([1440, 390])('draws a mounted notice below the navigation chrome, under the page header and within the content at %i px', async (width) => {
     const desktop = width === 1440;
     const height = 900;
     const container = document.createElement('div');
@@ -42,10 +42,8 @@ it.each([1440, 390])('draws a mounted notice below the navigation chrome and wit
                             <AppShellMaterialFrame showChrome={desktop} dragEnabled={false} leftOffsetPx={0}
                                 sidebarWidth={320} column={desktop ? <View /> : null} rail={null} peek={null}
                                 titleStrip={desktop ? <AppShellTitleStrip columnVisible columnToggleAvailable onToggleColumn={() => {}} /> : null}>
-                                {desktop ? <View style={{ display: 'none' }}><PresentationNoticeHost /></View> : <>
-                                    <Header title={<Text>Home</Text>} />
-                                    <PresentationNoticeHost />
-                                </>}
+                                <Header title={<Text>Home</Text>} />
+                                {desktop ? <View style={{ display: 'none' }}><PresentationNoticeHost /></View> : <PresentationNoticeHost />}
                             </AppShellMaterialFrame>
                         </AppShellColumnContext.Provider>
                     </View>
@@ -55,12 +53,15 @@ it.each([1440, 390])('draws a mounted notice below the navigation chrome and wit
         });
         const layout = await measureWebLayout(document.body, { viewport: { width, height }, settle: (replay) => act(replay) });
         const chrome = layout.rect(desktop ? 'app-shell-title-strip' : 'desktop-route-header-drag-region');
+        const header = layout.rect('desktop-route-header-drag-region');
         const sheet = layout.rect('app-shell-content-sheet');
         const notice = layout.rect('current-session-presentation-notice');
 
         expect(chrome.height).toBeGreaterThan(0);
         expect(notice.height).toBeGreaterThan(0);
         expect(notice.top).toBeGreaterThanOrEqual(chrome.bottom);
+        expect(header.height, 'the page header is drawn').toBeGreaterThan(0);
+        expect(notice.top, 'the notice rests under the page header, not over its controls').toBeGreaterThanOrEqual(header.bottom);
         expect(notice.left).toBeGreaterThanOrEqual(sheet.left);
         expect(notice.right).toBeLessThanOrEqual(sheet.right);
     } finally {

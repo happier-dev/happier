@@ -181,7 +181,10 @@ function PositionedNoticeStack(props: StackProps) {
 
     if (desktopPane && !sheetBounds) return null;
     const horizontalGutter = theme.space.s16;
-    const restingTop = sheetBounds && desktopPane ? sheetBounds.top : column.present ? 0 : safeArea.top + headerHeight;
+    // At rest it stands under the band every column opens with (`useHeaderHeight`, which page headers, the session
+    // header and the stack header all take), below the shell chrome: the content sheet's top on desktop, the safe area on
+    // a phone. One rule for both, so the band's controls (the editor's view switcher, Run now) stay uncovered.
+    const restingTop = (sheetBounds && desktopPane ? sheetBounds.top : safeArea.top) + headerHeight;
     const vertical: ViewStyle = dialogInFront
         ? { bottom: Math.max(safeArea.bottom, footerExtent) + theme.space.s12 }
         : { top: restingTop + theme.space.s12 };
