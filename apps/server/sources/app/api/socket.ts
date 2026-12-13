@@ -273,7 +273,7 @@ const SOCKET_IO_PATH = '/v1/updates';
 
 export function startSocket(app: Fastify): () => Promise<void> {
     const sessionPublisherPresence = createSessionPublisherPresence({
-        poolTransport: () => ({ io, forwardRpcForUser: app.forwardRpcForUser }),
+        poolTransport: () => ({ io }),
     });
     const socketAdapterConfig = readSocketAdapterRuntimeConfigFromEnv(process.env, "memory");
     const socketAdapter = socketAdapterConfig.adapter;

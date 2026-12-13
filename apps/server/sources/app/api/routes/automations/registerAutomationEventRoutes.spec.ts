@@ -290,8 +290,7 @@ describe("Automation Event HTTP routes", () => {
     it("binds Event admission to the signed exact caller and the canonical server writer", async () => {
         const app = createFakeRouteApp();
         const machineDaemonPresence = { server: { sockets: new Map() } };
-        const forwardRpcForUser = vi.fn();
-        Object.assign(app, { machineDaemonPresence, forwardRpcForUser });
+        Object.assign(app, { machineDaemonPresence });
         const admitEvent = vi.fn(async () => ({
             results: [{ kind: "admitted" as const, runId: "run-1", checkpointSafe: true as const }],
             continuation: {
@@ -345,7 +344,6 @@ describe("Automation Event HTTP routes", () => {
         expect(admitEvent).toHaveBeenCalledWith({
             accountId: "requester-account",
             io: machineDaemonPresence,
-            forwardRpcForUser,
             caller: {
                 materializationAccountId: "installed-account",
                 pluginId: "com.acme.github",

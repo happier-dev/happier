@@ -3,7 +3,6 @@ import { db } from '@/storage/db';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
-import type { Fastify } from '@/app/api/types';
 import { resolveArtifactAudiencesInTx } from '@/app/artifacts/artifactAccessService';
 import { automationActionTriggerConfigurationSelect } from '@/app/automations/automationActionTriggerConfiguration';
 import { projectAutomationActionIndexRows, readAutomationActionWorkflowRevisionsInTx, type AutomationActionIndexDefinition } from '@/app/automations/automationActionIndex';
@@ -276,7 +275,6 @@ export async function resolveDeploymentPreviewRetirementPoolSelections(input: Re
     projectSourceId: string;
     expectedRevision: number;
     io: MachineDaemonPresenceSocketServer;
-    forwardRpcForUser: Fastify['forwardRpcForUser'];
 }>): Promise<DeploymentPreviewRetirementPoolSelections> {
     const candidates = await db.automation.findMany({ where: {
         deploymentEnvironment: { projectSourceId: input.projectSourceId, purpose: 'standard', deletedAt: null },
@@ -290,7 +288,6 @@ export async function resolveDeploymentPreviewRetirementPoolSelections(input: Re
     }
     return new Map(await Promise.all([...byAccount].map(async ([accountId, ids]) => [accountId,
         await resolveAutomationPresetPoolSelections({ accountId, io: input.io,
-            forwardRpcForUser: input.forwardRpcForUser,
             requests: ids.map(automationId => ({ automationId,
                 requestKey: `${input.projectSourceId}:${input.expectedRevision}:${automationId}` })) })] as const)));
 }

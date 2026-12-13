@@ -14,8 +14,7 @@ function readUrl(value: string | undefined, protocols: readonly string[]): URL |
 function readConfig(env: NodeJS.ProcessEnv) {
     const endpointUrl = readUrl(env.VOICE_BRIDGE_WS_URL, ["ws:", "wss:"]);
     const signingSecret = env.VOICE_BRIDGE_SIGNING_SECRET?.trim();
-    const internalSecret = env.VOICE_BRIDGE_INTERNAL_SECRET?.trim();
-    if (!endpointUrl || !signingSecret || !internalSecret) return null;
+    if (!endpointUrl || !signingSecret) return null;
     return { endpointUrl: endpointUrl.href, signingSecret };
 }
 

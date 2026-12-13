@@ -113,10 +113,14 @@ export function registerMachinePoolRoutes(
         schema: { body: MachinePoolResolveInputV1Schema, response: { 200: MachinePoolResolveResultV1Schema, ...errors } },
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ code: "invalid_request", message: "Invalid Machine Pool request." });
-        const result = request.body.purpose === 'managed-preset'
-            ? await resolveManagedPresetPool({ accountId: request.userId, authentication: readTeamOperationAuthenticationFromRequest(request),
-                input: request.body, io: deps.io, forwardRpcForUser: app.forwardRpcForUser })
-            : await resolveMachinePool({ accountId: request.userId, input: request.body, io: deps.io });
+        if (request.body.purpose === 'managed-preset') {
+            const { repository, ...input } = request.body;
+            const result = await resolveManagedPresetPool({ accountId: request.userId,
+                authentication: readTeamOperationAuthenticationFromRequest(request), input, io: deps.io,
+                ...(repository ? { repositoryLookup: { repository, forwardRpcForUser: app.forwardRpcForUser } } : {}) });
+            return await reply.send(result.value);
+        }
+        const result = await resolveMachinePool({ accountId: request.userId, input: request.body, io: deps.io });
         return result.ok ? await reply.send(result.value) : await reply.code(statusForError(result.error.code)).send(result.error);
     });
 }

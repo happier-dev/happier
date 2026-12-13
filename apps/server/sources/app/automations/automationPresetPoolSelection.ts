@@ -3,7 +3,6 @@ import { parseAutomationStoredWorkflowDefinitionRecipeV2,
 import type { MachineDaemonPresenceSource } from '@/app/machines/machineDaemonPresence';
 import { db } from '@/storage/db';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import type { Fastify } from '@/app/api/types';
 import type { ManagedMachineError } from '@/app/machines/managed/managedRows';
 
 export type AutomationPresetPoolSelection = Readonly<{
@@ -27,7 +26,6 @@ export async function resolveAutomationPresetPoolSelections(params: Readonly<{
     requests: readonly Readonly<{ automationId: string; requestKey: string;
         /** A just-authored Session birth has not inserted its Automation row yet. */
         executionRecipe?: AutomationStoredWorkflowDefinitionRecipeV2 }>[];
-    forwardRpcForUser: Fastify['forwardRpcForUser'];
 }> & MachineDaemonPresenceSource): Promise<ReadonlyMap<string, AutomationPresetPoolSelection>> {
     const requestKeys = new Map<string, (typeof params.requests)[number]>();
     for (const request of params.requests) {
@@ -63,8 +61,7 @@ export async function resolveAutomationPresetPoolSelections(params: Readonly<{
         const resolved = await resolveManagedPresetPool({ accountId: params.accountId,
             input: { purpose: 'managed-preset', poolId, requestKey: request.requestKey,
                 preset: { homeId, id: presetId, revision: found.preset.revision } },
-            ...('io' in params ? { io: params.io } : { readMachinePresence: params.readMachinePresence }),
-            forwardRpcForUser: params.forwardRpcForUser });
+            ...('io' in params ? { io: params.io } : { readMachinePresence: params.readMachinePresence }) });
         const value = resolved.value;
         selected.set(automationId, value.kind === 'resolved' && value.managedPreset
             ? { kind: 'resolved', homeId, presetId, presetRevision: found.preset.revision,

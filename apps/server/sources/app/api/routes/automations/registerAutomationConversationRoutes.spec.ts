@@ -328,8 +328,7 @@ describe("Automation conversation target-verification route", () => {
     it("registers canonical conversation admission with the same host-derived caller fence", async () => {
         const app = createFakeRouteApp();
         const machineDaemonPresence = { marker: "presence-for-pool-preflight" };
-        const forwardRpcForUser = vi.fn();
-        Object.assign(app, { machineDaemonPresence, forwardRpcForUser });
+        Object.assign(app, { machineDaemonPresence });
         const admit = vi.fn(async () => ({
             kind: "admitted" as const,
             runId: "run-1",
@@ -376,7 +375,6 @@ describe("Automation conversation target-verification route", () => {
             },
             input: ADMIT_BODY.input,
             io: machineDaemonPresence,
-            forwardRpcForUser,
         });
         expect(reply.headers).toEqual({ "Cache-Control": "no-store" });
         expect(reply.send).toHaveBeenCalledWith({
@@ -389,8 +387,7 @@ describe("Automation conversation target-verification route", () => {
     it("routes a sealed E2EE body to the encrypted admitter and never into the plain reader", async () => {
         const app = createFakeRouteApp();
         const machineDaemonPresence = { marker: "presence-for-pool-preflight" };
-        const forwardRpcForUser = vi.fn();
-        Object.assign(app, { machineDaemonPresence, forwardRpcForUser });
+        Object.assign(app, { machineDaemonPresence });
         const admit = vi.fn(async () => ({
             kind: "admitted" as const,
             runId: "run-plain",
@@ -444,7 +441,6 @@ describe("Automation conversation target-verification route", () => {
             },
             hostEvidence: ENCRYPTED_ADMIT_BODY.hostEvidence,
             io: machineDaemonPresence,
-            forwardRpcForUser,
         });
         expect(reply.send).toHaveBeenCalledWith({
             kind: "admitted",

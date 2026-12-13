@@ -199,7 +199,6 @@ export function registerAutomationConversationRoutes(
                     caller: admissionCaller,
                     hostEvidence: request.body.hostEvidence,
                     io: app.machineDaemonPresence,
-                    forwardRpcForUser: app.forwardRpcForUser,
                     ...webhookEvidence,
                 })
                 : await resolvedDependencies.admit({
@@ -208,7 +207,6 @@ export function registerAutomationConversationRoutes(
                     input: request.body.input,
                     replyHandoff: request.body.replyHandoff,
                     io: app.machineDaemonPresence,
-                    forwardRpcForUser: app.forwardRpcForUser,
                     ...webhookEvidence,
                 }));
         } catch (error) {

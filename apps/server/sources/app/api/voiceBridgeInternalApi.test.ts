@@ -27,8 +27,9 @@ it("does not expose bridge lease callbacks on public Home routes, even with the 
 
 it("binds callbacks privately and keeps their typed secret refusals", async () => {
     const { startVoiceBridgeInternalApi } = await import("./voiceBridgeInternalApi");
-    vi.stubEnv("VOICE_BRIDGE_INTERNAL_SECRET", "private-callback-secret");
-    const app = await startVoiceBridgeInternalApi({ VOICE_BRIDGE_INTERNAL_PORT: "0" });
+    const env = { VOICE_BRIDGE_INTERNAL_PORT: "0", VOICE_BRIDGE_INTERNAL_SECRET: "private-callback-secret" };
+    vi.stubEnv("VOICE_BRIDGE_INTERNAL_SECRET", "");
+    const app = await startVoiceBridgeInternalApi(env);
     if (!app) throw new Error("Internal listener did not start");
     try {
         expect(app.server.address()).toMatchObject({ address: "127.0.0.1" });
@@ -44,10 +45,6 @@ it("binds callbacks privately and keeps their typed secret refusals", async () =
                 expect(await response.json()).toEqual({ ok: false, reason: "unauthorized" });
             }
         }
-        vi.stubEnv("VOICE_BRIDGE_INTERNAL_SECRET", "");
-        const response = await post("claim", "Bearer private-callback-secret");
-        expect(response.status).toBe(503);
-        expect(await response.json()).toEqual({ ok: false, reason: "misconfigured" });
         expect((await fetch(`${app.listeningOrigin}/v1/voice/balance`)).status).toBe(404);
     } finally {
         await app.close();
@@ -55,7 +52,8 @@ it("binds callbacks privately and keeps their typed secret refusals", async () =
     }
 });
 
-it("leaves the callback listener disabled without an explicit port", async () => {
+it("leaves the callback listener disabled without a port or callback secret", async () => {
     const { startVoiceBridgeInternalApi } = await import("./voiceBridgeInternalApi");
-    expect(await startVoiceBridgeInternalApi({})).toBeNull();
+    expect(await startVoiceBridgeInternalApi({ VOICE_BRIDGE_INTERNAL_SECRET: "private-callback-secret" })).toBeNull();
+    expect(await startVoiceBridgeInternalApi({ VOICE_BRIDGE_INTERNAL_PORT: "0", VOICE_BRIDGE_INTERNAL_SECRET: " " })).toBeNull();
 });

@@ -14,11 +14,16 @@ export async function startVoiceBridgeInternalApi(env: NodeJS.ProcessEnv = proce
     if (!Number.isInteger(port) || port < 0 || port > 65_535) {
         throw new Error("VOICE_BRIDGE_INTERNAL_PORT must be a valid TCP port");
     }
+    const secret = env.VOICE_BRIDGE_INTERNAL_SECRET?.trim();
+    if (!secret) {
+        log({ module: "voice", level: "warn" }, "Voice bridge internal listener requires a callback secret");
+        return null;
+    }
     const app = createApiServer();
     enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as Fastify;
     enableErrorHandlers(typed);
-    registerVoiceBridgeLeaseRoutes(typed, onLeaseCommitted);
+    registerVoiceBridgeLeaseRoutes(typed, onLeaseCommitted, secret);
     try {
         await app.listen({ port, host: env.VOICE_BRIDGE_INTERNAL_HOST?.trim() || "127.0.0.1" });
         return app;

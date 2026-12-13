@@ -60,8 +60,9 @@ socket path. Set it on the worker to both API socket paths in preferred order,
 separated by a comma. Set `HAPPIER_VOICE_WORKER_SOCKET` to the same absolute path
 on all three processes. The worker serves Voice readiness there and the API
 checks it when minting a hosted Voice lease. Route the provider's bridge
-callbacks to the worker's existing private TCP listener and keep its callback
-secret configured.
+callbacks to the worker's existing private TCP listener. Set
+`VOICE_BRIDGE_SIGNING_SECRET` on both APIs and the Voice bridge. Set
+`VOICE_BRIDGE_INTERNAL_SECRET` on the worker and the Voice bridge.
 
 Give each service its own supervisor-managed runtime directory, writable by
 that service and searchable by the trusted shared service group. Give each

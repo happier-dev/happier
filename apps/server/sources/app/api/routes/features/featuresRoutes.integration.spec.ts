@@ -863,7 +863,7 @@ describe("featuresRoutes", () => {
     });
 
     describe("voice", () => {
-        it("keeps local and BYOK voice available when bridge attestation is unconfigured", async () => {
+        it("advertises hosted signing configuration without the worker callback secret", async () => {
             resetEnv({
                 NODE_ENV: "production",
                 HAPPIER_FEATURE_VOICE__ENABLED: "1",
@@ -873,9 +873,9 @@ describe("featuresRoutes", () => {
 
             const { payload } = await getFeaturesPayload();
             expect(payload.features.voice.enabled).toBe(true);
-            expect(payload.features.voice.happierVoice.enabled).toBe(false);
-            expect(payload.capabilities.voice.configured).toBe(false);
-            expect(payload.capabilities.voice.provider).toBe(null);
+            expect(payload.features.voice.happierVoice.enabled).toBe(true);
+            expect(payload.capabilities.voice.configured).toBe(true);
+            expect(payload.capabilities.voice.provider).toBe("hosted_realtime_bridge");
         });
 
         it("advertises hosted voice when enabled and the bridge is configured", async () => {

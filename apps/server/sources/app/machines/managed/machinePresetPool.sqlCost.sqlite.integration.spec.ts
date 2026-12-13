@@ -196,13 +196,12 @@ describe('machinePresetPool resolveManagedPresetPool SQL cost (SQLite integratio
                         poolId: fixture.poolId,
                         requestKey: `req-${fixture.poolId}`,
                         preset: { homeId: HOME_ID, id: fixture.presetId, revision: 0 },
-                        repository: { kind: 'github', deployment: 'https://github.com', repository: 'happier-dev/happier' },
                     },
                     io: presenceIo(
                         fixture.custodianId,
                         fixture.controllers.map((c) => c.machineId),
                     ),
-                    forwardRpcForUser,
+                    repositoryLookup: { repository: { kind: 'github', deployment: 'https://github.com', repository: 'happier-dev/happier' }, forwardRpcForUser },
                 }),
             );
 

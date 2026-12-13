@@ -76,7 +76,7 @@ export function registerSessionArchiveRoutes(app: Fastify) {
 
         const presetPoolSelections = await prepareSessionLifecyclePoolSelections({
             sessionId, event: 'sessionArchived',
-            transport: { io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser },
+            transport: { io: app.machineDaemonPresence },
         });
         const res = await inTx(async (tx) => {
             if (originRunId !== undefined && (!originPublisher || !await isAutomationOriginRunPublisherTx(tx, {

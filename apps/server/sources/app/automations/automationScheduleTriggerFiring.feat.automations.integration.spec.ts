@@ -370,9 +370,7 @@ describe("Automation schedule trigger firing (integration)", () => {
         const io = { in: () => ({ fetchSockets: async () => [{ data: {
             clientType: 'machine-scoped', userId: owner.id, machineId: controller.id,
         } }] }) };
-        const forwardRpcForUser = async () => { throw new Error('No repository locality request expected'); };
-        await runAutomationScheduleWorkerPass({ now: dueAt, io,
-            forwardRpcForUser });
+        await runAutomationScheduleWorkerPass({ now: dueAt, io });
         const run = await db.automationRun.findFirstOrThrow({ where: { automationId: allowed.id } });
         expect(run).toMatchObject({ state: 'queued', accountId: requester.id,
             admittedPresetPlacement: { kind: 'controller', homeId, presetId: preset.id,
@@ -385,10 +383,8 @@ describe("Automation schedule trigger firing (integration)", () => {
             enabled: true, sourceRunId: source.id, remainingOccurrences: 1,
             runLifecycleConfigurationJson: JSON.stringify({ kind: 'runLifecycle',
                 source: { kind: 'workflow_run', runId: source.id }, condition: 'terminal' }) } });
-        await setAutomationEnabled({ accountId: requester.id, automationId: allowed.id, enabled: false,
-            io, forwardRpcForUser });
-        await setAutomationEnabled({ accountId: requester.id, automationId: allowed.id, enabled: true,
-            io, forwardRpcForUser });
+        await setAutomationEnabled({ accountId: requester.id, automationId: allowed.id, enabled: false, io });
+        await setAutomationEnabled({ accountId: requester.id, automationId: allowed.id, enabled: true, io });
         expect(await db.automationRun.findFirst({ where: { triggerId: watcher.id } })).toMatchObject({
             accountId: requester.id, state: 'queued', admittedPresetPlacement: {
                 kind: 'controller', controllerMachineId: controller.id,
@@ -396,11 +392,9 @@ describe("Automation schedule trigger firing (integration)", () => {
             },
         });
         await db.machinePoolMember.updateMany({ where: { poolId }, data: { enabled: false } });
-        await expect(runAutomationNow({ accountId: requester.id, automationId: allowed.id, io,
-            forwardRpcForUser })).rejects.toMatchObject({ code: 'pool_no_available_machine' });
+        await expect(runAutomationNow({ accountId: requester.id, automationId: allowed.id, io })).rejects.toMatchObject({ code: 'pool_no_available_machine' });
         await withAuthenticatedTestApp((app) => {
             app.decorate('machineDaemonPresence', io);
-            app.decorate('forwardRpcForUser', forwardRpcForUser);
             return automationRoutes(app);
         }, async app => {
             const response = await app.inject({ method: 'POST', url: `/v3/automations/${allowed.id}/run-now`,

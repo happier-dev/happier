@@ -146,7 +146,7 @@ export function registerMachineReplacementRoutes(app: Fastify): void {
         const presetPoolSelections = await resolveAutomationPresetPoolSelections({ accountId: userId,
             requests: candidateIds.map(automationId => ({ automationId,
                 requestKey: `machine-restored:${oldMachineId}:${automationId}` })),
-            io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser });
+            io: app.machineDaemonPresence });
 
         const result = await inTx(async (tx) => {
             const machine = await tx.machine.findFirst({

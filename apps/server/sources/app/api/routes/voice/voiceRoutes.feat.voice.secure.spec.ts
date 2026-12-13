@@ -87,12 +87,12 @@ describe("voiceRoutes (secure)", () => {
         expect(reply.send).toHaveBeenCalledWith(expect.objectContaining({ allowed: false, reason: "voice_disabled" }));
     });
 
-    it("returns 503 when bridge attestation is not configured", async () => {
+    it("returns 503 when hosted signing is not configured", async () => {
         resetVoiceEnv({
             NODE_ENV: "production",
             HAPPIER_FEATURE_VOICE__ENABLED: "1",
             ...hostedVoiceBridgeTestEnv,
-            VOICE_BRIDGE_INTERNAL_SECRET: undefined,
+            VOICE_BRIDGE_SIGNING_SECRET: undefined,
             VOICE_FREE_SESSIONS_PER_MONTH: "0",
             VOICE_MAX_CONCURRENT_SESSIONS: "1",
             VOICE_MAX_SESSION_SECONDS: "600",
@@ -108,7 +108,7 @@ describe("voiceRoutes (secure)", () => {
         const { reply } = await route.invoke({ userId: "u1", body: { sessionId: "s1" } });
 
         expect(reply.code).toHaveBeenCalledWith(503);
-        expect(reply.send).toHaveBeenCalledWith(expect.objectContaining({ allowed: false }));
+        expect(reply.send).toHaveBeenCalledWith({ allowed: false, reason: "misconfigured" });
     });
 
 });

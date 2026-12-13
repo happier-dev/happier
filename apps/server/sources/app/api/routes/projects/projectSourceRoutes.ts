@@ -131,8 +131,7 @@ export function projectSourceRoutes(app: Fastify, deps: ProjectSourceRouteDeps =
                 && !isDeepStrictEqual(source.source.repository, request.body.patch.repository ?? undefined);
             const presetPoolSelectionsByAccount = repositoryChanged && app.machineDaemonPresence
                 ? await resolveDeploymentPreviewRetirementPoolSelections({ projectSourceId: request.body.sourceId,
-                    expectedRevision: request.body.expectedRevision, io: app.machineDaemonPresence,
-                    forwardRpcForUser: app.forwardRpcForUser }) : undefined;
+                    expectedRevision: request.body.expectedRevision, io: app.machineDaemonPresence }) : undefined;
             const result = await inTx(tx => updateProjectSourceInTx(tx, request.userId, request.body,
                 authentication, presetPoolSelectionsByAccount), { /* Source and preview-role admission span independent rows. */ isolationLevel: "Serializable" });
             return reply.code(resultStatus(result)).send(result);

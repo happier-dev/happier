@@ -67,7 +67,6 @@ import { appendAutomationTriggerDispositionsInTx, type AutomationTriggerDisposit
 import { isHomeMonitorTrigger } from '@/app/workers/homeMonitorStorage';
 import { ManagedRefusalCodeV1Schema } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
-import type { Fastify } from '@/app/api/types';
 import { resolveAutomationPresetPoolSelections, type AutomationPresetPoolSelection } from './automationPresetPoolSelection';
 
 function encodeExecutionTriggerEvidence(evidence: AutomationRunPluginEventTriggerEvidenceV1): string {
@@ -1630,7 +1629,6 @@ export async function admitAutomationEventV1(params: Readonly<{
     caller: AutomationEventAdmissionCallerV1;
     request: unknown;
     io?: MachineDaemonPresenceSocketServer;
-    forwardRpcForUser?: Fastify['forwardRpcForUser'];
 }>): Promise<AutomationEventAdmitHttpResultV1>;
 export async function admitAutomationEventV1(params: Readonly<{
     kind: "verifiedWebhookIngress";
@@ -1651,7 +1649,6 @@ export async function admitAutomationEventV1(
             caller: AutomationEventAdmissionCallerV1;
             request: unknown;
             io?: MachineDaemonPresenceSocketServer;
-            forwardRpcForUser?: Fastify['forwardRpcForUser'];
         }>
         | Readonly<{
             kind: "verifiedWebhookIngress";
@@ -1704,14 +1701,13 @@ export async function admitAutomationEventV1(
     }
     const serverIdentityId = await getOrCreateServerIdentityId(process.env);
     if (!("input" in admission)) {
-        const presetPoolSelections = params.io && params.forwardRpcForUser ? await resolveAutomationPresetPoolSelections({
+        const presetPoolSelections = params.io ? await resolveAutomationPresetPoolSelections({
             accountId: params.accountId,
             requests: admission.hostEvidence.definitions.map((definition) => ({
                 automationId: definition.automationId,
                 requestKey: definition.occurrenceKey,
             })),
             io: params.io,
-            forwardRpcForUser: params.forwardRpcForUser,
         }) : new Map<string, AutomationPresetPoolSelection>();
         return await admitEncryptedAutomationEventV1({
             accountId: params.accountId,
@@ -1736,14 +1732,13 @@ export async function admitAutomationEventV1(
             triggerId: group.definition.triggerId, evidence,
         }) }] as const;
     }));
-    const presetPoolSelections = params.io && params.forwardRpcForUser ? await resolveAutomationPresetPoolSelections({
+    const presetPoolSelections = params.io ? await resolveAutomationPresetPoolSelections({
         accountId: params.accountId,
         requests: groups.map((group) => ({
             automationId: group.definition.automationId,
             requestKey: occurrenceByGroupKey.get(group.key)!.occurrenceKey,
         })),
         io: params.io,
-        forwardRpcForUser: params.forwardRpcForUser,
     }) : new Map<string, AutomationPresetPoolSelection>();
 
     return await rejoinAutomationOccurrenceInsertRace(() => inTx(async (tx) => {

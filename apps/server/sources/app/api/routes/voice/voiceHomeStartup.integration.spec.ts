@@ -261,7 +261,7 @@ it.skipIf(process.platform === "win32")("keeps both API replicas free of worker 
     const directory = await mkdtemp(join(tmpdir(), "u4-"));
     harness.resetEnv({ SERVER_ROLE: "api", VOICE_BRIDGE_INTERNAL_PORT: "0",
         HAPPIER_VOICE_WORKER_SOCKET: join(directory, "voice.sock") });
-    const { mint } = await createMintAccount();
+    const { account, mint } = await createMintAccount();
     const publicApis: Awaited<ReturnType<typeof startRoleApi>>[] = [];
     let stopWorker: (() => Promise<void>) | undefined;
     const owners = new Set<string>();
@@ -295,6 +295,17 @@ it.skipIf(process.platform === "win32")("keeps both API replicas free of worker 
         const refusedAfterStop = await mint(publicApis[0]!.listeningOrigin);
         expect(refusedAfterStop.status).toBe(503);
         expect(await refusedAfterStop.json()).toEqual({ allowed: false, reason: "misconfigured" });
+
+        const unconfiguredWorker = prepareServerRoleWork({
+            env: { ...process.env, VOICE_BRIDGE_INTERNAL_SECRET: undefined },
+            role: "worker",
+            roles: new Set(["runtime_worker"]),
+        });
+        stopWorker = await unconfiguredWorker.start();
+        const refusedWithoutSecret = await mint(publicApis[0]!.listeningOrigin);
+        expect(refusedWithoutSecret.status).toBe(503);
+        expect(await refusedWithoutSecret.json()).toEqual({ allowed: false, reason: "misconfigured" });
+        expect(await db.voiceSessionLease.count({ where: { accountId: account.id } })).toBe(1);
     } finally {
         stopObserving();
         await stopWorker?.();

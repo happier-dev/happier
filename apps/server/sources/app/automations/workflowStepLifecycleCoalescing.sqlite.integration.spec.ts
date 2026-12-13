@@ -218,8 +218,7 @@ describe("Wave 6A server step lifecycle coalescing (sqlite)", () => {
                 source: { kind: "workflow_run", runId: ctx.runId } }) } });
         await withAuthenticatedTestApp(app => {
             registerWorkflowRunStorageRoutes(app);
-            Object.assign(app, { machineDaemonPresence: { server: { sockets: new Map() } },
-                forwardRpcForUser: async () => { throw new Error("Fixture uses an assigned Machine"); } });
+            Object.assign(app, { machineDaemonPresence: { server: { sockets: new Map() } } });
         }, async app => {
             const url = "/v3/automations/runs/workflow-storage";
             let watcherReads = 0;

@@ -20,9 +20,12 @@ const refusal = z.object({ ok: z.literal(false), reason: z.string() });
 const response = { 200: ok, 401: refusal, 404: refusal, 503: refusal };
 const notFound = { ok: false, reason: "not_found" } as const;
 
-export function registerVoiceBridgeLeaseRoutes(app: Fastify, onLeaseCommitted?: () => void): void {
+export function registerVoiceBridgeLeaseRoutes(
+    app: Fastify,
+    onLeaseCommitted?: () => void,
+    secret = process.env.VOICE_BRIDGE_INTERNAL_SECRET?.trim(),
+): void {
     const authorize = async (request: FastifyRequest, reply: FastifyReply) => {
-        const secret = process.env.VOICE_BRIDGE_INTERNAL_SECRET?.trim();
         if (!secret) return reply.code(503).send({ ok: false, reason: "misconfigured" });
         const token = request.headers.authorization?.match(/^Bearer (\S+)$/i)?.[1];
         if (!token || !timingSafeEqual(digest(token), digest(secret))) {

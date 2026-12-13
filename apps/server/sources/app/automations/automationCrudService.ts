@@ -5701,7 +5701,6 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
 
 type AutomationCrudPoolPreflight = Readonly<{
     io?: MachineDaemonPresenceSocketServer;
-    forwardRpcForUser?: Parameters<typeof resolveAutomationPresetPoolSelections>[0]['forwardRpcForUser'];
 }>;
 
 async function prepareAutomationCrudPoolSelections(params: AutomationCrudPoolPreflight & Readonly<{
@@ -5709,11 +5708,11 @@ async function prepareAutomationCrudPoolSelections(params: AutomationCrudPoolPre
     automationId: string;
     executionRecipe?: AutomationStoredWorkflowDefinitionRecipeV2;
 }>): Promise<WorkflowLifecyclePoolSelections | undefined> {
-    if (!params.io || !params.forwardRpcForUser) return undefined;
+    if (!params.io) return undefined;
     const selected = await resolveAutomationPresetPoolSelections({ accountId: params.accountId,
         requests: [{ automationId: params.automationId, requestKey: params.automationId,
             ...(params.executionRecipe ? { executionRecipe: params.executionRecipe } : {}) }],
-        io: params.io, forwardRpcForUser: params.forwardRpcForUser });
+        io: params.io });
     return new Map([[params.accountId, selected]]);
 }
 
@@ -7546,7 +7545,6 @@ export async function setAutomationEnabled(params: AutomationCrudPoolPreflight &
     return await updateAutomation({
         accountId: params.accountId,
         ...(params.io ? { io: params.io } : {}),
-        ...(params.forwardRpcForUser ? { forwardRpcForUser: params.forwardRpcForUser } : {}),
         authentication: params.authentication,
         automationId: params.automationId,
         input: { enabled: params.enabled },
@@ -7560,14 +7558,14 @@ export async function runAutomationNow(params: {
     idempotencyKey?: string;
     expectedCloudSeoTarget?: NonNullable<ReturnType<typeof readCloudSeoCrawlTarget>>;
     io?: MachineDaemonPresenceSocketServer;
-    forwardRpcForUser?: Parameters<typeof resolveAutomationPresetPoolSelections>[0]['forwardRpcForUser'];
+
 }): Promise<AutomationRunItem | null> {
     const idempotencyKey = params.idempotencyKey?.trim();
     if (params.idempotencyKey !== undefined && !idempotencyKey) {
         throw new AutomationValidationError("Idempotency-Key must not be empty");
     }
-    const presetPoolSelections = params.io && params.forwardRpcForUser ? await resolveAutomationPresetPoolSelections({
-        accountId: params.accountId, io: params.io, forwardRpcForUser: params.forwardRpcForUser,
+    const presetPoolSelections = params.io ? await resolveAutomationPresetPoolSelections({
+        accountId: params.accountId, io: params.io,
         requests: [{ automationId: params.automationId,
             requestKey: idempotencyKey ?? randomUUID() }],
     }) : undefined;

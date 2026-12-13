@@ -7,24 +7,16 @@ import {
     AutomationReplyHandoffDispatchResultV1Schema,
     type AutomationReplyHandoffDispatchResultV1,
 } from '@happier-dev/protocol/automations/event';
-import {
-    MANAGED_REPOSITORY_PRESENCE_RPC_METHOD_V1,
-    ManagedRepositoryPresenceRequestV1Schema,
-    ManagedRepositoryPresenceResponseV1Schema,
-} from '@happier-dev/protocol/machines/managed/repositoryPresenceV1';
-import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import {
     getMachineDaemonPresenceInventory,
     type ReadMachineDaemonPresence,
 } from '@/app/machines/machineDaemonPresence';
 import type { Fastify } from '@/app/api/types';
-import type { ForwardRpcForUser, ServerRpcForwardResult } from './serverRpcForwarder';
 
 const id = z.string().check(z.minLength(1));
 const operationSchema = z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('machinePresence'), accountId: id, machineIds: z.optional(z.array(id)) }),
-    z.strictObject({ kind: z.literal('automationRpc'), accountId: id, input: ManagedRepositoryPresenceRequestV1Schema }),
     z.strictObject({ kind: z.literal('replyHandoff'), input: AutomationReplyHandoffDispatchRequestV1Schema }),
     z.strictObject({ kind: z.literal('voiceReady') }),
 ]);
@@ -33,14 +25,8 @@ const presenceReplySchema = z.union([
     z.strictObject({ state: z.literal('unavailable') }),
     z.strictObject({ state: z.enum(['known', 'partial']), machineIds: z.array(id) }),
 ]);
-const rpcReplySchema = z.discriminatedUnion('ok', [
-    z.strictObject({ ok: z.literal(true), result: ManagedRepositoryPresenceResponseV1Schema,
-        verifiedMachineInstallationId: z.optional(z.string()) }),
-    z.strictObject({ ok: z.literal(false), error: z.string(), errorCode: z.optional(z.string()) }),
-]);
 type WorkerSocketResults = {
     machinePresence: z.infer<typeof presenceReplySchema>;
-    automationRpc: ServerRpcForwardResult;
     replyHandoff: AutomationReplyHandoffDispatchResultV1;
     voiceReady: boolean;
 };
@@ -55,15 +41,13 @@ type SocketReply =
 
 export interface AutomationWorkerRuntime {
     readMachinePresence: ReadMachineDaemonPresence;
-    forwardRpcForUser: ForwardRpcForUser;
     dispatchReplyHandoff: (request: unknown) => Promise<AutomationReplyHandoffDispatchResultV1>;
 }
 
 export function automationWorkerRuntimeFromApi(api: Pick<Fastify,
-    'machineDaemonPresence' | 'forwardRpcForUser' | 'forwardAutomationReplyHandoffToMachine'>): AutomationWorkerRuntime {
+    'machineDaemonPresence' | 'forwardAutomationReplyHandoffToMachine'>): AutomationWorkerRuntime {
     return {
         readMachinePresence: input => getMachineDaemonPresenceInventory({ ...input, io: api.machineDaemonPresence }),
-        forwardRpcForUser: api.forwardRpcForUser,
         dispatchReplyHandoff: api.forwardAutomationReplyHandoffToMachine,
     };
 }
@@ -78,9 +62,6 @@ export async function startWorkerSocket(path: string, handlers: Partial<WorkerSo
         switch (operation.kind) {
             case 'machinePresence':
                 if (handlers.machinePresence) return reply.send(await handlers.machinePresence(operation));
-                break;
-            case 'automationRpc':
-                if (handlers.automationRpc) return reply.send(await handlers.automationRpc(operation));
                 break;
             case 'replyHandoff':
                 if (handlers.replyHandoff) return reply.send(await handlers.replyHandoff(operation));
@@ -164,9 +145,6 @@ export function startAutomationWorkerSocket(path: string, api: AutomationWorkerR
             return inventory.state === 'unavailable'
                 ? inventory : { state: inventory.state, machineIds: [...inventory.machineIds] };
         },
-        automationRpc: ({ accountId, input }) => api.forwardRpcForUser({
-            userId: accountId, method: `${input.machineId}:${MANAGED_REPOSITORY_PRESENCE_RPC_METHOD_V1}`, params: input,
-        }),
         replyHandoff: ({ input }) => api.dispatchReplyHandoff(input),
     });
 }
@@ -180,16 +158,6 @@ export function connectAutomationWorkerRuntime(paths: readonly string[], signal?
             if (!parsed.success || parsed.data.state === 'unavailable') return { state: 'unavailable' };
             return { state: parsed.data.state, machineIds: new Set(parsed.data.machineIds),
                 ...(machineIds === undefined ? {} : { queriedMachineIds: new Set(machineIds) }) };
-        },
-        forwardRpcForUser: async ({ userId, method, params }) => {
-            const parsed = ManagedRepositoryPresenceRequestV1Schema.safeParse(params);
-            if (!parsed.success || method !== `${parsed.data.machineId}:${MANAGED_REPOSITORY_PRESENCE_RPC_METHOD_V1}`) {
-                return { ok: false, error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
-            }
-            const reply = await call({ kind: 'automationRpc', accountId: userId, input: parsed.data }, signal);
-            if (reply.kind === 'unavailable') return { ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable' };
-            const response = rpcReplySchema.safeParse(reply.kind === 'reply' ? reply.value : undefined);
-            return response.success ? response.data : { ok: false, error: 'outcome_uncertain', errorCode: 'outcome_uncertain' };
         },
         dispatchReplyHandoff: async raw => {
             const input = AutomationReplyHandoffDispatchRequestV1Schema.safeParse(raw);

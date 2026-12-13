@@ -308,18 +308,20 @@ describe('W87 server warm wake & pool sandbox start tx cost contracts', () => {
           poolId,
           requestKey: `req-${poolId}`,
           preset: { homeId: HOME_ID, id: presetId, revision: 0 },
-          repository: { kind: 'github', deployment: 'https://github.com', repository: 'happier-dev/happier' },
         },
         readMachinePresence: async () => ({
           state: 'known',
           machineIds: new Set(controllers.map((c) => c.machineId)),
         }),
-        forwardRpcForUser: async (req) => {
-          const body = req.params as { machineId: string };
-          return {
-            ok: true as const,
-            result: { status: body.machineId === preferredMachineId ? 'present' : 'absent' },
-          };
+        repositoryLookup: {
+          repository: { kind: 'github', deployment: 'https://github.com', repository: 'happier-dev/happier' },
+          forwardRpcForUser: async (req) => {
+            const body = req.params as { machineId: string };
+            return {
+              ok: true as const,
+              result: { status: body.machineId === preferredMachineId ? 'present' : 'absent' },
+            };
+          },
         },
       });
       return { result, summary: readSqlTelemetrySummary()! };
@@ -340,10 +342,12 @@ describe('W87 server warm wake & pool sandbox start tx cost contracts', () => {
         poolId,
         requestKey: `req-unavail-${poolId}`,
         preset: { homeId: HOME_ID, id: presetId, revision: 0 },
-        repository: { kind: 'github', deployment: 'https://github.com', repository: 'happier-dev/happier' },
       },
       readMachinePresence: async () => ({ state: 'unavailable' }),
-      forwardRpcForUser: async () => ({ ok: false as const, error: 'unexpected' }),
+      repositoryLookup: {
+        repository: { kind: 'github', deployment: 'https://github.com', repository: 'happier-dev/happier' },
+        forwardRpcForUser: async () => ({ ok: false as const, error: 'unexpected' }),
+      },
     });
     expect(unavailableResult.value).toMatchObject({ kind: 'unavailable', reason: 'presence_unavailable' });
   });

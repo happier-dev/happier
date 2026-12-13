@@ -193,7 +193,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
             presenceReads++;
             return [{ data: { clientType: 'machine-scoped', userId: accountId, machineId: controllerId } }];
         } }) };
-        const poolTransport = { io, forwardRpcForUser: async () => ({ ok: false as const, error: 'unused' }) };
+        const poolTransport = { io };
         return { controllerId, installationId, poolTransport, presenceReadCount: () => presenceReads };
     }
 
@@ -281,7 +281,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
             data: { clientType: 'machine-scoped', userId: custodian.id, machineId: controllerMachineId },
         }] }) };
         const outcome = await createOrRejoinLayout1SessionByTag(prepared.prepared, authentication, undefined,
-            { io, forwardRpcForUser: async () => ({ ok: false as const, error: 'unused' }) });
+            { io });
         expect(outcome).toMatchObject({ kind: 'created' });
         const run = await db.automationRun.findFirstOrThrow({ where: { automationId },
             select: { admittedPresetPlacement: true } });

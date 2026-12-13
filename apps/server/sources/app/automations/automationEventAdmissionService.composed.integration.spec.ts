@@ -917,7 +917,6 @@ async function admitAutomationEventV1Raw(params: Readonly<{
     input: unknown;
     hostEvidence?: unknown;
     io?: Parameters<typeof admitAutomationEventV1Impl>[0]['io'];
-    forwardRpcForUser?: Parameters<typeof admitAutomationEventV1Impl>[0]['forwardRpcForUser'];
 }>) {
     const hostEvidence = AutomationEventAdmitHostEvidenceV1Schema.parse(
         params.hostEvidence ?? await plainHostEvidence(),
@@ -926,7 +925,6 @@ async function admitAutomationEventV1Raw(params: Readonly<{
         accountId: params.accountId,
         caller: params.caller,
         ...(params.io ? { io: params.io } : {}),
-        ...(params.forwardRpcForUser ? { forwardRpcForUser: params.forwardRpcForUser } : {}),
         request: hostEvidence.t === "encrypted"
             ? {
                 v: 1,
@@ -2842,7 +2840,6 @@ describe("Automation Event admission", () => {
             hostEvidence: encryptedHostEvidence({ event, snapshot: e2ee.snapshot,
                 accountCurrentness: e2ee.accountCurrentness }),
             io,
-            forwardRpcForUser: (async () => { throw new Error('No repository locality request expected'); }) as NonNullable<Parameters<typeof admitAutomationEventV1Impl>[0]['forwardRpcForUser']>,
         });
         expect(admitted.results).toMatchObject([{ kind: 'admitted' }]);
         const run = await db.automationRun.findFirstOrThrow({ where: { automationId: AUTOMATION_ID } });
@@ -2856,13 +2853,11 @@ describe("Automation Event admission", () => {
         const offline = await admitAutomationEventV1Raw({
             accountId: ACCOUNT_ID, caller, input: retryEvent, hostEvidence: retryHostEvidence,
             io: { in: () => ({ fetchSockets: async () => [] }) } as typeof io,
-            forwardRpcForUser: (async () => { throw new Error('No repository locality request expected'); }) as NonNullable<Parameters<typeof admitAutomationEventV1Impl>[0]['forwardRpcForUser']>,
         });
         expect(offline.results).toMatchObject([{ kind: 'blocked', reason: 'controller_unavailable', checkpointSafe: false }]);
         expect(await db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).toBe(1);
         const retried = await admitAutomationEventV1Raw({
             accountId: ACCOUNT_ID, caller, input: retryEvent, hostEvidence: retryHostEvidence, io,
-            forwardRpcForUser: (async () => { throw new Error('No repository locality request expected'); }) as NonNullable<Parameters<typeof admitAutomationEventV1Impl>[0]['forwardRpcForUser']>,
         });
         expect(retried.results).toMatchObject([{ kind: 'admitted' }]);
         expect(await db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).toBe(2);

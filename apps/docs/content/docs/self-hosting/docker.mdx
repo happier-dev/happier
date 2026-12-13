@@ -170,6 +170,11 @@ separate worker needs Redis and `HAPPIER_SOCKET_ADAPTER=redis-streams` on both
 containers. The API accepts client connections on port 3005; the worker does not
 serve the client API. Only the API runs migrations.
 
+Hosted Voice and Automation worker handoffs also require the private Unix
+sockets in the [same-host setup](/self-hosting/scaling#same-host-api-replicas).
+The environment above configures Redis fanout. Hosted Voice and Automation
+worker handoffs are unavailable when these containers run on separate hosts.
+
 Development change, pending publication: the generic `happierdev/webapp` and
 `ghcr.io/happier-dev/webapp` images serve the web app on port 8080. Set
 `HAPPIER_WEBAPP_SERVER_URL=https://your-api.example.com` when the container starts
@@ -320,7 +325,7 @@ Before changing the PostgreSQL major in a scaled deployment, stop all API and wo
 
 These are **reference points from our local full-compose validation runs**, not a universal production guarantee. They are useful as a starting point for Docker / Dokploy sizing, but you should still watch Prometheus/Grafana and re-measure on your own hardware.
 
-Reference observations from the current Compose-backed campaigns:
+Reference observations from Compose-backed realtime and presence campaigns:
 
 - `1 API / 1 worker`
   - passed presence pressure at `1000 users × 2 machines × 2 sessions = 4000` machine sockets
@@ -340,11 +345,11 @@ Practical guidance:
   - websocket/RPC handling
   - request latency
   - cross-replica listener routing
-- Add **worker replicas** when the dominant pressure is:
+- The worker replica measurements cover the connection-worker workload:
   - presence fan-in
   - Redis stream backlog
   - reclaim/flush lag
-- If transcript writes and RPC are healthy but machine-bound sockets are the first thing to time out, scale workers and reduce per-user machine/session fan-in before scaling API replicas.
+- If transcript writes and RPC are healthy but machine-bound sockets time out, reduce per-user machine/session fan-in before adding API replicas. For deployments using hosted Voice or Automation worker handoffs, follow the [same-host setup with one worker](/self-hosting/scaling#same-host-api-replicas).
 - Treat **sticky sessions** as mandatory when you run more than one API replica and keep Socket.IO polling enabled.
 - Keep the Socket.IO Redis Streams adapter enabled for multi-replica API topologies:
 
@@ -644,6 +649,10 @@ If you split roles, run:
 
 With more than one API replica, enable Redis fanout (`REDIS_URL` + `HAPPIER_SOCKET_ADAPTER=redis-streams`) and configure sticky sessions at your load balancer.
 
+For hosted Voice and Automation worker handoffs, follow the [same-host socket
+setup](/self-hosting/scaling#same-host-api-replicas) with one worker. The Compose
+role settings above are sufficient for realtime fanout on separate hosts.
+
 For adapter `0.2` → `0.3` upgrades, stop every old API replica before starting
 the new API pool. A normal rolling update creates an unsupported mixed discovery
 backplane even though ordinary room broadcasts may appear healthy. Follow
@@ -936,6 +945,10 @@ In this Postgres/S3 recipe, authoritative database and uploaded-file data live o
 Before increasing the replica count, use the same `REDIS_URL` and `HAPPIER_SOCKET_ADAPTER=redis-streams` on every API and worker. Redis is optional for the single `all` replica; sticky sessions alone do not provide cross-pod fanout.
 
 Split the Deployment into API replicas with `SERVER_ROLE=api` and one worker with `SERVER_ROLE=worker`. Use the same database, master secret, file backend, Redis, and image revision; keep migrations disabled on both. Probe the worker on port `9090`, exclude it from the API Service, and expose only API pods through ingress. Configure sticky sessions at the ingress/load balancer for Socket.IO HTTP polling, as described by [Socket.IO's multiple-node guide](https://socket.io/docs/v4/using-multiple-nodes/). WebSocket-only connections do not need polling affinity, but Redis fanout is still required across API pods.
+
+Hosted Voice and Automation worker handoffs are unavailable in this split-pod
+example. For those features with split roles, use the [same-host socket
+setup](/self-hosting/scaling#same-host-api-replicas).
 
 `happy-redis.yaml` is an optional Redis StatefulSet example, not a prerequisite for this recipe. It assumes a default StorageClass and a private network; it provides no authentication, TLS, or NetworkPolicy. Use your secured Redis service or add those controls before exposing it to other workloads. The examples supply no ingress-specific affinity configuration: configure and verify it for your own controller.
 

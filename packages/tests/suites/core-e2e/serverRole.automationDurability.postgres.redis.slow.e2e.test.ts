@@ -7,24 +7,30 @@ import { join, resolve } from 'node:path';
 
 import {
   buildAccountStoredContentCompatibilityHttpHeadersV1,
+  buildAutomationConversationOccurrenceEvidenceV1,
   CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+  deriveAutomationOccurrenceKeyV1,
   encodePlainMachineStoredContent,
   MACHINE_PLAIN_DATA_KEY_MARKER,
+  sealAutomationConversationReplyContextStoredEnvelopeV1,
+  sealAutomationRunResultStoredEnvelopeV1,
+  serializeAutomationStoredDefinitionExecutionRecipeV1,
 } from '@happier-dev/protocol';
 import {
   AUTOMATION_REPLY_HANDOFF_BLOCKED_EVENT_TYPE,
   AUTOMATION_REPLY_HANDOFF_DAEMON_RPC_METHOD_V1,
+  AutomationReplyHandoffDispatchRequestV1Schema,
 } from '@happier-dev/protocol/automations/automationEventV1';
-import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceKeyV1';
-import { MANAGED_REPOSITORY_PRESENCE_RPC_METHOD_V1 } from '@happier-dev/protocol/machines/managed/repositoryPresenceV1';
+import { AutomationV3RunMutationResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 
 import { createTestAuth } from '../../src/testkit/auth';
 import {
   buildMachineInstallationProof,
   createMachineInstallationIdentityFixture,
   registerMachineIdentity,
+  type MachineInstallationIdentityFixture,
 } from '../../src/testkit/machineIdentity';
-import { repoRootDir } from '../../src/testkit/paths';
 import {
   resolveServerStartLaunchSpec,
   startServerLight,
@@ -56,6 +62,7 @@ async function requestJson(params: Readonly<{
   path: string;
   method?: 'GET' | 'POST';
   body?: unknown;
+  headers?: Record<string, string>;
 }>): Promise<Readonly<{ status: number; body: JsonRecord }>> {
   const response = await fetch(`${params.baseUrl}${params.path}`, {
     method: params.method ?? 'GET',
@@ -65,6 +72,7 @@ async function requestJson(params: Readonly<{
         CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
       ),
       ...(params.body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      ...params.headers,
     },
     ...(params.body === undefined ? {} : { body: JSON.stringify(params.body) }),
   });
@@ -80,7 +88,7 @@ async function startConnectionAndRuntimeWorker(params: Readonly<{
   authKeyring: string;
   apiSockets: readonly string[];
   voiceSocket: string;
-  voiceBridgeInternalSecret: string;
+  voiceBridgeInternalSecret?: string;
 }>): Promise<SpawnedProcess> {
   const workerDataDir = resolve(params.testDir, `worker-${randomUUID()}`);
   await mkdir(resolve(workerDataDir, 'files'), { recursive: true });
@@ -197,10 +205,107 @@ async function mintVoiceLease(baseUrl: string, token: string): Promise<Readonly<
   return await requestJson({
     baseUrl,
     token,
-    path: '/v1/voice/lease/mint',
+    path: '/v1/voice/token',
     method: 'POST',
     body: {},
   });
+}
+
+const replyAction = { pluginId: 'u4.reply', localId: 'deliver' } as const;
+
+async function writeAutomationReply(params: Readonly<{
+  database: DirectDatabase;
+  baseUrl: string;
+  token: string;
+  accountId: string;
+  machineId: string;
+  installation: MachineInstallationIdentityFixture;
+}>) {
+  const { database, accountId, machineId, installation } = params;
+  const { inTx } = await import('../../../../apps/server/sources/storage/inTx');
+  const { admitAutomationRunTx } = await import('../../../../apps/server/sources/app/automations/automationRunAdmissionService');
+  const { encodePlainAutomationOccurrenceEvidence } = await import('../../../../apps/server/sources/app/automations/automationOccurrencePersistence');
+  const { claimAutomationRun, toAutomationV3WorkerClaimResponse } = await import('../../../../apps/server/sources/app/automations/automationClaimService');
+  const { startAutomationRun } = await import('../../../../apps/server/sources/app/automations/automationRunService');
+  const { signPluginInstallationPublisherHeader } = await import('../../../../apps/cli/src/plugins/installations/publisherProof');
+  const session = await database.session.create({ data: { accountId, tag: randomUUID(), metadata: '{}' }, select: { id: true } });
+  const recipe = serializeAutomationStoredDefinitionExecutionRecipeV1({
+    v: 1,
+    templateVersion: 1,
+    template: { t: 'plain', v: { v: 1, prompt: 'U4 durable reply fixture' } },
+    triggerEvidence: null,
+    target: { kind: 'existingSession', sessionId: session.id },
+  });
+  if (recipe.kind !== 'available') throw new Error('Expected a valid reply Automation recipe');
+  const { id: automationId } = await database.automation.create({
+    data: {
+      accountId, name: 'U4 durable reply', enabled: true, targetType: 'existing_session',
+      templateVersion: 1, templateCiphertext: recipe.serialized,
+      assignments: { create: { machineId, enabled: true, priority: 1 } },
+    },
+    select: { id: true },
+  });
+  const now = new Date();
+  const opaqueContext = { conversationId: 'u4-durable', messageId: randomUUID() };
+  const evidence = buildAutomationConversationOccurrenceEvidenceV1({
+    accountMode: 'plain',
+    bindingId: 'u4-binding',
+    occurrenceId: opaqueContext.messageId,
+    occurredAt: now.getTime(),
+    caller: { pluginId: replyAction.pluginId, contributionLocalId: 'ingest', machineId },
+    sender: { id: 'u4-sender' },
+    text: 'Write a durable reply',
+    resultDelivery: { kind: 'finalResult', actionRef: replyAction, opaqueContext },
+  });
+  const occurrenceKey = deriveAutomationOccurrenceKeyV1(evidence);
+  const admitted = await inTx(tx => admitAutomationRunTx({
+    tx, accountId, automationId, now,
+    cause: { kind: 'conversation', occurrenceKey, occurredAt: now.getTime() },
+    triggerEvidenceEnvelope: encodePlainAutomationOccurrenceEvidence(evidence),
+    executionTriggerEvidenceEnvelope: JSON.stringify({ t: 'plain', v: { ...evidence, observationReceivedAt: now.getTime() } }),
+    replyHandoff: {
+      contextEnvelope: JSON.stringify(sealAutomationConversationReplyContextStoredEnvelopeV1({
+        mode: 'plain', correspondence: { automationId, occurrenceKey }, opaqueContext,
+      })),
+      actionPluginId: replyAction.pluginId,
+      actionLocalId: replyAction.localId,
+      targetMachineId: machineId,
+      targetMachineInstallationId: installation.installationId,
+      targetMaterializationId: 'u4-durable-materialization',
+    },
+  }));
+  if (admitted.kind !== 'admitted') throw new Error(`Expected reply admission, got ${JSON.stringify(admitted)}`);
+  const claim = await claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000 });
+  const { run } = toAutomationV3WorkerClaimResponse(claim, accountId);
+  if (!run || run.id !== admitted.run.id || !claim.accountCurrentness || !('resultDelivery' in run) || !run.resultDelivery) {
+    throw new Error('The claimed Automation Run must carry its admitted reply identity');
+  }
+  const { id: runId, attempt, resultDelivery: { handoffId } } = run;
+  const started = await startAutomationRun({ accountId, machineId, runId, attempt, accountCurrentness: claim.accountCurrentness });
+  if (!started) throw new Error('Expected the claimed reply Automation to start');
+  const path = `/v3/automations/runs/${encodeURIComponent(runId)}/succeed`;
+  const body = {
+    machineId, attempt, accountCurrentness: started.accountCurrentness,
+    resultEnvelope: JSON.stringify(sealAutomationRunResultStoredEnvelopeV1({
+      mode: 'plain', correspondence: { accountId, automationId, runId, handoffId },
+      result: { v: 1, kind: 'text', text: 'U4 durable reply' },
+    })),
+  };
+  const response = await requestJson({
+    baseUrl: params.baseUrl, token: params.token, path, method: 'POST', body,
+    headers: {
+      [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: signPluginInstallationPublisherHeader({
+        identity: {
+          version: 1, createdAt: now.getTime(), installationId: installation.installationId,
+          publicKey: installation.publicKeyBase64, privateKey: installation.privateKeyBase64,
+        },
+        machineId, path, body,
+      }),
+    },
+  });
+  expect(response.status, 'Automation reply success').toBe(200);
+  expect(AutomationV3RunMutationResponseSchema.parse(response.body).run).toMatchObject({ id: runId, state: 'succeeded' });
+  return { runId, handoffId };
 }
 
 describe.skipIf(!hasDisposablePostgres || process.platform === 'win32')('core e2e: split-role worker durable recovery', () => {
@@ -239,7 +344,7 @@ describe.skipIf(!hasDisposablePostgres || process.platform === 'win32')('core e2
     const testDir = run.testDir('u4-split-role-durable-recovery');
     const { resolveRedisAdapterValidationRedisUrl } = await import('../../../../apps/server/scripts/resolveRedisAdapterValidationRedisUrl');
     const resolvedRedis = await resolveRedisAdapterValidationRedisUrl({
-      env: { REDIS_URL: process.env.HAPPIER_E2E_DISPOSABLE_REDIS_URL },
+      env: { NODE_ENV: 'test', REDIS_URL: process.env.HAPPIER_E2E_DISPOSABLE_REDIS_URL },
     });
     const embeddedRedis = resolvedRedis.redisMemory;
     if (embeddedRedis) stopRedis = () => embeddedRedis.stop();
@@ -290,6 +395,7 @@ describe.skipIf(!hasDisposablePostgres || process.platform === 'win32')('core e2
       dbProvider: 'postgres',
       extraEnv: {
         ...sharedApiEnv,
+        VOICE_BRIDGE_INTERNAL_SECRET: undefined,
         DATABASE_URL: apiOne.databaseUrl,
         HAPPIER_CANONICAL_SERVER_URL: apiOne.baseUrl,
         HAPPIER_DB_CONTRACT_CONTAINER_ID: undefined,
@@ -364,19 +470,18 @@ describe.skipIf(!hasDisposablePostgres || process.platform === 'win32')('core e2
       failFast: true,
       context: 'Machine socket connected to API two',
     });
-    const presenceMethod = `${registered.machineId}:${MANAGED_REPOSITORY_PRESENCE_RPC_METHOD_V1}`;
     const handoffMethod = `${registered.machineId}:${AUTOMATION_REPLY_HANDOFF_DAEMON_RPC_METHOD_V1}`;
-    const accountCurrentness = { mode: 'plain' as const, version: 0, contentKeyFingerprint: null };
-    const receivedMethods: string[] = [];
-    machineSocket.onRpcRequest(({ method }) => {
-      receivedMethods.push(method);
-      if (method === presenceMethod) return { status: 'present' };
+    const receivedHandoffIds: string[] = [];
+    machineSocket.onRpcRequest(({ method, params }) => {
       if (method === handoffMethod) {
-        return { kind: 'settled', settlement: { kind: 'accepted' }, accountCurrentness };
+        const { handoff } = AutomationReplyHandoffDispatchRequestV1Schema.parse(
+          typeof params === 'string' ? JSON.parse(params) : params,
+        );
+        receivedHandoffIds.push(handoff.handoffId);
+        return { kind: 'settled', settlement: { kind: 'accepted' }, accountCurrentness: handoff.accountCurrentness };
       }
       throw new Error(`Unexpected Machine RPC method: ${method}`);
     });
-    await machineSocket.rpcRegister(presenceMethod);
     await machineSocket.rpcRegister(handoffMethod);
 
     for (const key of ['DATABASE_URL', 'HAPPIER_DB_PROVIDER', 'HANDY_MASTER_SECRET'] as const) {
@@ -387,56 +492,7 @@ describe.skipIf(!hasDisposablePostgres || process.platform === 'win32')('core e2
     const { connectAutomationWorkerRuntime } = await import('../../../../apps/server/sources/app/api/socket/workerSocket');
     const transport = connectAutomationWorkerRuntime([apiOneSocket], AbortSignal.timeout(30_000));
     const presence = await transport.readMachinePresence({ accountId, machineIds: [registered.machineId] });
-    expect(presence).toMatchObject({ state: 'known' });
-    expect([...presence.machineIds]).toEqual([registered.machineId]);
-    const forwarded = await transport.forwardRpcForUser({
-      userId: accountId,
-      method: presenceMethod,
-      params: {
-        machineId: registered.machineId,
-        managedId: 'u4-managed',
-        requesterAccountId: accountId,
-        repository: { kind: 'github', deployment: 'https://github.com', repository: 'happier/u4' },
-      },
-    });
-    expect(forwarded, JSON.stringify(forwarded)).toMatchObject({ ok: true, result: { status: 'present' } });
-
-    const controlAutomationId = randomUUID();
-    const controlRunId = randomUUID();
-    const controlHandoffId = randomUUID();
-    const controlOccurrenceKey = 'A'.repeat(43);
-    const controlHandoff = await transport.dispatchReplyHandoff({
-      v: 1,
-      kind: 'automation.replyHandoff.dispatch',
-      target: {
-        accountId,
-        machineId: registered.machineId,
-        machineInstallationId: installation.installationId,
-        materializationId: 'u4-control-materialization',
-        actionRef: { pluginId: 'u4.reply', localId: 'deliver' },
-      },
-      handoff: {
-        handoffId: controlHandoffId,
-        runId: controlRunId,
-        automationId: controlAutomationId,
-        occurrenceKey: controlOccurrenceKey,
-        cause: { kind: 'conversation', occurrenceKey: controlOccurrenceKey, occurredAt: Date.now() },
-        accountCurrentness,
-        resultEnvelope: { t: 'plain', v: {
-          v: 1,
-          correspondence: { accountId, automationId: controlAutomationId, runId: controlRunId, handoffId: controlHandoffId },
-          result: { v: 1, kind: 'text', text: 'U4 control' },
-        } },
-        replyContextEnvelope: { t: 'plain', v: {
-          v: 1,
-          correspondence: { automationId: controlAutomationId, occurrenceKey: controlOccurrenceKey },
-          opaqueContext: { conversationId: 'u4-control', messageId: 'u4-control' },
-        } },
-      },
-    });
-    expect(controlHandoff).toEqual({ kind: 'settled', settlement: { kind: 'accepted' }, accountCurrentness });
-    expect(receivedMethods).toEqual([presenceMethod, handoffMethod]);
-
+    expect(presence).toMatchObject({ state: 'known', machineIds: new Set([registered.machineId]) });
     worker = await startConnectionAndRuntimeWorker({
       testDir,
       databaseUrl: apiOne.databaseUrl,
@@ -448,14 +504,30 @@ describe.skipIf(!hasDisposablePostgres || process.platform === 'win32')('core e2
       voiceSocket,
       voiceBridgeInternalSecret,
     });
-    for (const api of [apiOne, apiTwo]) {
-      const admission = await mintVoiceLease(api.baseUrl, auth.token);
-      expect(admission.status, `Voice admission reason: ${admission.body.reason ?? 'none'}`).toBe(200);
-    }
+    const admission = await mintVoiceLease(apiOne.baseUrl, auth.token);
+    expect(admission.status, `Voice admission reason: ${admission.body.reason ?? 'none'}`).toBe(200);
 
     await worker.stop();
     worker = null;
     await waitFor(() => !existsSync(voiceSocket), { timeoutMs: 30_000, context: 'stopped worker Voice socket removal' });
+
+    worker = await startConnectionAndRuntimeWorker({
+      testDir,
+      databaseUrl: apiOne.databaseUrl,
+      redisUrl: resolvedRedis.redisUrl,
+      socketScope,
+      masterSecret,
+      authKeyring,
+      apiSockets: [apiOneSocket, apiTwoSocket],
+      voiceSocket,
+    });
+    const leaseCount = await database.voiceSessionLease.count({ where: { accountId } });
+    const missingWorkerSecret = await mintVoiceLease(apiOne.baseUrl, auth.token);
+    expect(missingWorkerSecret).toMatchObject({ status: 503, body: { allowed: false, reason: 'misconfigured' } });
+    expect(await database.voiceSessionLease.count({ where: { accountId } })).toBe(leaseCount);
+    await worker.stop();
+    worker = null;
+    await waitFor(() => !existsSync(voiceSocket), { timeoutMs: 30_000, context: 'unconfigured worker Voice socket removal' });
 
     const durableAutomationId = randomUUID();
     const durableTriggerId = randomUUID();
@@ -467,68 +539,8 @@ describe.skipIf(!hasDisposablePostgres || process.platform === 'win32')('core e2
       triggerId: durableTriggerId,
       scheduledAt: Date.now() + 500,
     });
-    const durableReplyAutomationId = randomUUID();
-    const durableReplyRunId = randomUUID();
-    const durableReplyHandoffId = randomUUID();
-    const durableReplyOccurrenceKey = AutomationOccurrenceKeyV1Schema.parse(Buffer.alloc(32, 1).toString('base64url'));
-    const now = new Date();
-    await database.automation.create({
-      data: {
-        id: durableReplyAutomationId,
-        accountId,
-        name: 'U4 durable reply',
-        enabled: true,
-        targetType: 'new_session',
-        templateVersion: 1,
-        templateCiphertext: JSON.stringify({
-          kind: 'happier_automation_template_plain_v1',
-          payload: { prompt: 'U4 durable reply fixture' },
-        }),
-      },
-    });
-    await database.automationRun.create({
-      data: {
-        id: durableReplyRunId,
-        automationId: durableReplyAutomationId,
-        accountId,
-        state: 'succeeded',
-        causeKind: 'conversation',
-        causeOccurredAt: now,
-        occurrenceKey: durableReplyOccurrenceKey,
-        triggerEvidenceEnvelope: JSON.stringify({ t: 'plain', v: {} }),
-        resultEnvelope: JSON.stringify({
-          t: 'plain',
-          v: {
-            v: 1,
-            correspondence: {
-              accountId,
-              automationId: durableReplyAutomationId,
-              runId: durableReplyRunId,
-              handoffId: durableReplyHandoffId,
-            },
-            result: { v: 1, kind: 'text', text: 'U4 durable reply' },
-          },
-        }),
-        replyContextEnvelope: JSON.stringify({
-          t: 'plain',
-          v: {
-            v: 1,
-            correspondence: { automationId: durableReplyAutomationId, occurrenceKey: durableReplyOccurrenceKey },
-            opaqueContext: { conversationId: 'u4-durable', messageId: 'u4-durable' },
-          },
-        }),
-        replyHandoffId: durableReplyHandoffId,
-        replyHandoffState: 'ready',
-        replyHandoffActionPluginId: 'u4.reply',
-        replyHandoffActionLocalId: 'deliver',
-        replyHandoffTargetMachineId: registered.machineId,
-        replyHandoffTargetMachineInstallationId: installation.installationId,
-        replyHandoffTargetMaterializationId: 'u4-durable-materialization',
-        replyHandoffDueAt: now,
-        scheduledAt: now,
-        dueAt: now,
-        finishedAt: now,
-      },
+    const { runId: durableReplyRunId, handoffId: durableReplyHandoffId } = await writeAutomationReply({
+      database, baseUrl: apiOne.baseUrl, token: auth.token, accountId, machineId: registered.machineId, installation,
     });
     await sleep(1_000);
     expect(await database.automationRun.count({
@@ -572,12 +584,12 @@ describe.skipIf(!hasDisposablePostgres || process.platform === 'win32')('core e2
       return {
         scheduleRuns,
         reply,
-        handoffs: receivedMethods.filter(method => method === handoffMethod).length,
+        handoffs: receivedHandoffIds,
       };
     }, { timeout: 60_000 }).toMatchObject({
       scheduleRuns: [{ causeKind: 'trigger', causeTriggerKind: 'schedule' }],
-      reply: { replyHandoffState: 'accepted' },
-      handoffs: 2,
+      reply: { replyHandoffState: 'accepted', replyHandoffAttempt: 1 },
+      handoffs: [durableReplyHandoffId],
     }).catch(async error => {
       const blocked = await database!.automationRunEvent.findFirst({
         where: { runId: durableReplyRunId, type: AUTOMATION_REPLY_HANDOFF_BLOCKED_EVENT_TYPE },
@@ -589,10 +601,18 @@ describe.skipIf(!hasDisposablePostgres || process.platform === 'win32')('core e2
     });
     expect((await mintVoiceLease(apiTwo.baseUrl, auth.token)).status).toBe(200);
 
+    // Drain the first API while the worker and the registered Machine stay up.
+    await apiOne.stop();
+    apiOne = null;
+    expect(await connectAutomationWorkerRuntime([apiOneSocket, apiTwoSocket], AbortSignal.timeout(30_000))
+      .readMachinePresence({ accountId, machineIds: [registered.machineId] })).toMatchObject({
+      state: 'known', machineIds: new Set([registered.machineId]),
+    });
+
     const wakeAutomationId = randomUUID();
     const wakeTriggerId = randomUUID();
     await createScheduleAutomation({
-      baseUrl: apiOne.baseUrl,
+      baseUrl: apiTwo.baseUrl,
       token: auth.token,
       machineId: registered.machineId,
       automationId: wakeAutomationId,

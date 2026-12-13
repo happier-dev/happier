@@ -10,7 +10,7 @@ import { log } from '@/utils/logging/log';
 import { shutdownSignal } from '@/utils/process/shutdown';
 
 type Stop = () => Promise<void>;
-type ApiRuntime = Pick<Fastify, 'machineDaemonPresence' | 'forwardRpcForUser' | 'forwardAutomationReplyHandoffToMachine'>;
+type ApiRuntime = Pick<Fastify, 'machineDaemonPresence' | 'forwardAutomationReplyHandoffToMachine'>;
 
 async function listenPrivately(start: () => Promise<Stop>, module: string): Promise<Stop | undefined> {
     try {

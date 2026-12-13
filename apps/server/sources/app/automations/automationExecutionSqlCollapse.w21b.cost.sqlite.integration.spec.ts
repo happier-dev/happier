@@ -165,7 +165,6 @@ describe('W21-B Automations & Workflow SQL/TX Collapse + 500 Envelope Fix', () =
             await createAutomation({
                 accountId: account.id,
                 io: {} as never,
-                forwardRpcForUser: vi.fn() as never,
                 input,
             }),
         );
@@ -192,7 +191,6 @@ describe('W21-B Automations & Workflow SQL/TX Collapse + 500 Envelope Fix', () =
         const rejoined = await createAutomation({
             accountId: account.id,
             io: {} as never,
-            forwardRpcForUser: vi.fn() as never,
             input,
         });
         expect(rejoined.id).toBe(automationId);
@@ -203,7 +201,6 @@ describe('W21-B Automations & Workflow SQL/TX Collapse + 500 Envelope Fix', () =
             createAutomation({
                 accountId: account.id,
                 io: {} as never,
-                forwardRpcForUser: vi.fn() as never,
                 input: { ...input, name: 'Different Name' },
             }),
         ).rejects.toBeInstanceOf(AutomationDefinitionCreateConflictError);
@@ -237,7 +234,6 @@ describe('W21-B Automations & Workflow SQL/TX Collapse + 500 Envelope Fix', () =
                 automationId: created.id,
                 enabled: false,
                 io: {} as never,
-                forwardRpcForUser: vi.fn() as never,
             }),
         );
 
@@ -261,7 +257,6 @@ describe('W21-B Automations & Workflow SQL/TX Collapse + 500 Envelope Fix', () =
                 accountId: account.id,
                 automationId: created.id,
                 io: {} as never,
-                forwardRpcForUser: vi.fn() as never,
                 input: {
                     name: 'W21B Renamed',
                     executionRecipe: {
@@ -297,7 +292,6 @@ describe('W21-B Automations & Workflow SQL/TX Collapse + 500 Envelope Fix', () =
             await prepareWorkflowRunLifecyclePoolSelections({
                 runId,
                 io: {} as never,
-                forwardRpcForUser: vi.fn() as never,
             }),
         );
 
@@ -379,7 +373,6 @@ describe('W21-B Automations & Workflow SQL/TX Collapse + 500 Envelope Fix', () =
         const hitResult = await prepareWorkflowRunLifecyclePoolSelections({
             runId: source.id,
             io: {} as never,
-            forwardRpcForUser: vi.fn() as never,
         });
         expect([...hitResult.keys()]).toEqual([account.id]);
         expect(poolSpy).toHaveBeenCalledTimes(0);

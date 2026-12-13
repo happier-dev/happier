@@ -441,7 +441,7 @@ export function registerAutomationV3Routes(
             const publicBaseUrl = await admitManagedRepositoryWebhookSaves(request, body.triggers);
             const automation = await createAutomation({
                 accountId: request.userId,
-                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
+                io: app.machineDaemonPresence,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
                 termsAcceptance: body.termsAcceptance,
                 input: {
@@ -519,7 +519,7 @@ export function registerAutomationV3Routes(
                     : { ...commonInput, ...(body.templateCiphertext !== undefined ? { templateCiphertext: body.templateCiphertext } : {}) };
             const automation = await updateAutomation({
                 accountId: request.userId,
-                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
+                io: app.machineDaemonPresence,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
                 automationId: request.params.id,
                 input,
@@ -573,7 +573,7 @@ export function registerAutomationV3Routes(
             const hookRemoval = collectManagedWebhookRemovals(app, request.userId);
             const automation = await reconcileAutomationDefinition({
                 accountId: request.userId,
-                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
+                io: app.machineDaemonPresence,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
                 automationId: request.params.id,
                 input: body,
@@ -632,7 +632,7 @@ export function registerAutomationV3Routes(
             const publicBaseUrl = await admitManagedRepositoryWebhookSaves(request, [body]);
             const automation = await createAutomationTrigger({
                 accountId: request.userId,
-                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
+                io: app.machineDaemonPresence,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
                 automationId: request.params.id,
                 triggerId: body.triggerId,
@@ -681,7 +681,7 @@ export function registerAutomationV3Routes(
             const automation = await updateAutomationTrigger({
                 onDeletedWebhookConsumer: hookRemoval.onDeletedWebhookConsumer,
                 accountId: request.userId,
-                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
+                io: app.machineDaemonPresence,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
                 automationId: request.params.id,
                 triggerId: body.triggerId,
@@ -779,7 +779,7 @@ export function registerAutomationV3Routes(
         if (!accountCurrentness) return sendStoredContentFailure(reply);
         try {
             const automation = await setAutomationEnabled({ accountId: request.userId, automationId: request.params.id,
-                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
+                io: app.machineDaemonPresence,
                 authentication: readTeamOperationAuthenticationFromRequest(request), enabled: false });
             if (!automation) return reply.code(404).send({ error: "automation_not_found" });
             return reply.send(await toAutomationDefinitionDetailWithCurrentEventStatus(automation, accountCurrentness));
@@ -797,7 +797,7 @@ export function registerAutomationV3Routes(
         if (!accountCurrentness) return sendStoredContentFailure(reply);
         try {
             const automation = await setAutomationEnabled({ accountId: request.userId, automationId: request.params.id,
-                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
+                io: app.machineDaemonPresence,
                 authentication: readTeamOperationAuthenticationFromRequest(request), enabled: true });
             if (!automation) return reply.code(404).send({ error: "automation_not_found" });
             return reply.send(await toAutomationDefinitionDetailWithCurrentEventStatus(automation, accountCurrentness));
@@ -820,7 +820,7 @@ export function registerAutomationV3Routes(
             const body = request.body;
             const automation = await updateAutomation({
                 accountId: request.userId,
-                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
+                io: app.machineDaemonPresence,
                 automationId: request.params.id,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
                 input: { assignments: body.assignments },
@@ -861,7 +861,6 @@ export function registerAutomationV3Routes(
                 authentication: readTeamOperationAuthenticationFromRequest(request),
                 automationId: request.params.id,
                 ...(app.machineDaemonPresence ? { io: app.machineDaemonPresence } : {}),
-                ...(app.forwardRpcForUser ? { forwardRpcForUser: app.forwardRpcForUser } : {}),
                 ...(key
                     ? { idempotencyKey: key }
                     : {}),
@@ -981,7 +980,7 @@ export function registerAutomationV3Routes(
             const presetPoolSelections = await resolveAutomationPresetPoolSelections({ accountId: request.userId,
                 requests: candidateIds.map(automationId => ({ automationId,
                     requestKey: `${body.occurrence.source.runId}:${body.occurrence.sourceRevision}` })),
-                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser });
+                io: app.machineDaemonPresence });
             const results = await inTx(tx => admitExecutionRunLifecycleAutomationRunsTx({ tx, accountId: request.userId,
                 machineId: body.machineId, occurrence: body.occurrence, presetPoolSelections }), {
                     // Trigger revision/budget CAS and occurrence uniqueness own admission.
@@ -1236,8 +1235,8 @@ export function registerAutomationV3Routes(
             && await failUninitializedWorkflowRunForPrivateRefusal({
                 errorCode: 'waiting_for_keys', accountId: request.userId, runId: request.params.runId, machineId: body.machineId,
                 installationId: publisher.machineInstallationId, attempt: body.attempt, accountCurrentness: body.accountCurrentness,
-                ...(app.machineDaemonPresence && app.forwardRpcForUser ? { lifecyclePoolSelections: await prepareWorkflowRunLifecyclePoolSelections({
-                    runId: request.params.runId, io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
+                ...(app.machineDaemonPresence ? { lifecyclePoolSelections: await prepareWorkflowRunLifecyclePoolSelections({
+                    runId: request.params.runId, io: app.machineDaemonPresence,
                 }) } : {}),
             })) return reply.code(204).send();
         try {

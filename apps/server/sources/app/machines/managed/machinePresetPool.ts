@@ -75,11 +75,17 @@ function readLocalityControllers(snapshot: MachinePoolCandidateSnapshot, candida
     return eligible.filter(member => member.priorityTier === tier).map(member => controllers.get(member.machineId)!);
 }
 
+type ManagedPresetPoolInput = Extract<MachinePoolResolveInputV1, { purpose: 'managed-preset' }>;
+
 /** The only pool selection: fresh acquire resolves once; admission later consumes its exact input. */
 export async function resolveManagedPresetPool(params: Context & Readonly<{
-    input: Extract<MachinePoolResolveInputV1, { purpose: 'managed-preset' }>;
-    forwardRpcForUser: ForwardRpcForUser;
+    input: ManagedPresetPoolInput & { repository?: never };
+    repositoryLookup?: Readonly<{
+        repository: NonNullable<ManagedPresetPoolInput['repository']>;
+        forwardRpcForUser: ForwardRpcForUser;
+    }>;
 }> & MachineDaemonPresenceSource): Promise<Readonly<{ ok: true; value: MachinePoolResolveResultV1 }>> {
+    const { repositoryLookup } = params;
     const unavailable = (code: ConstructorParameters<typeof ManagedMachineError>[0],
         reason: Extract<MachinePoolResolveResultV1, { kind: 'unavailable' }>['reason'] = 'managed_preset_unavailable') =>
         ({ ok: true as const, value: { kind: 'unavailable' as const, poolId: params.input.poolId, reason, code } });
@@ -95,7 +101,7 @@ export async function resolveManagedPresetPool(params: Context & Readonly<{
                 | Readonly<{ ok: true; candidates: Awaited<ReturnType<typeof readPoolControllersInTx>>; reusableTargets: Map<string, string> }>
                 | Readonly<{ ok: false; error: ManagedMachineError }>
                 | undefined;
-            if (params.input.repository && pool.enabledMachineIds.length > 0) {
+            if (repositoryLookup && pool.enabledMachineIds.length > 0) {
                 try {
                     const candidates = await readPoolControllersInTx(tx, pool.custodianAccountId, pool.enabledMachineIds);
                     const reusableTargets = await findReusableManagedRequesterTargetsInTx(tx, {
@@ -124,7 +130,7 @@ export async function resolveManagedPresetPool(params: Context & Readonly<{
             presence.state === 'known' ? 'no_available_machine' : 'presence_unavailable');
         const repositoryPresentMachineIds = new Set<string>();
         let repositoryLocality: 'matched' | 'not_found' | 'unavailable' | undefined;
-        if (params.input.repository && initial.locality) {
+        if (repositoryLookup && initial.locality) {
             if (!initial.locality.ok) throw initial.locality.error;
             const snapshot = initial.projectSnapshot(presence);
             // Locality is advisory. Reuse the authorized roster, controller installations,
@@ -133,11 +139,11 @@ export async function resolveManagedPresetPool(params: Context & Readonly<{
             const targets = [...initial.locality.reusableTargets].filter(([machineId]) => localityMachineIds.has(machineId));
             const observations = await Promise.all(targets.map(async ([machineId, managedId]) => {
                 try {
-                    const forwarded = await params.forwardRpcForUser({
+                    const forwarded = await repositoryLookup.forwardRpcForUser({
                         userId: initial.custodianAccountId,
                         method: `${machineId}:${MANAGED_REPOSITORY_PRESENCE_RPC_METHOD_V1}`,
                         params: { machineId, managedId,
-                            requesterAccountId: params.accountId, repository: params.input.repository },
+                            requesterAccountId: params.accountId, repository: repositoryLookup.repository },
                     });
                     if (!forwarded.ok) return { machineId, status: 'unavailable' as const };
                     const parsed = ManagedRepositoryPresenceResponseV1Schema.safeParse(forwarded.result);

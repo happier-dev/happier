@@ -14,6 +14,7 @@ import { getDbProviderFromEnv } from "@/storage/prisma";
 import { db } from '@/storage/db';
 import { log } from '@/utils/logging/log';
 import { timeWebLatencyPhase } from '@/utils/webLatencyTrace';
+import type { MachineDaemonPresenceSource } from '@/app/machines/machineDaemonPresence';
 
 import { emitAutomationSourceStatusUpdated } from "./automationChangePublisher";
 import {
@@ -27,7 +28,7 @@ import { readAutomationLifecycleOriginRunIdTx, readAutomationRunCauseChainTx } f
 import { resolveAutomationPresetPoolSelections, type AutomationPresetPoolSelection } from './automationPresetPoolSelection';
 import type { SessionInitialTriggerAdmissionV1 } from '@happier-dev/protocol/sessions/creation/sessionInitialTriggerAdmissionV1';
 
-export type SessionLifecyclePoolTransport = Pick<Parameters<typeof resolveAutomationPresetPoolSelections>[0], 'io' | 'forwardRpcForUser'>;
+export type SessionLifecyclePoolTransport = MachineDaemonPresenceSource;
 export type SessionLifecyclePoolSelections = ReadonlyMap<string, ReadonlyMap<string, AutomationPresetPoolSelection>>;
 
 /** Prepare possible existing trigger targets outside the Session write transaction. Membership stays authoritative in that transaction. */

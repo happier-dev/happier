@@ -50,12 +50,11 @@ export async function admitAutomationActionOccurrencesV1(params: Readonly<{
     accountId: string;
     input: AutomationActionAdmitRequestV1;
     io?: MachineDaemonPresenceSocketServer;
-    forwardRpcForUser?: Parameters<typeof resolveAutomationPresetPoolSelections>[0]['forwardRpcForUser'];
 }>): Promise<AutomationActionAdmitResultV1> {
     const input = AutomationActionAdmitRequestV1Schema.parse(params.input);
     if (input.triggers.length === 0) return { results: [] };
-    const presetPoolSelections = params.io && params.forwardRpcForUser ? await resolveAutomationPresetPoolSelections({
-        accountId: params.accountId, io: params.io, forwardRpcForUser: params.forwardRpcForUser,
+    const presetPoolSelections = params.io ? await resolveAutomationPresetPoolSelections({
+        accountId: params.accountId, io: params.io,
         requests: input.triggers.map(ref => ({
             automationId: ref.automationId, requestKey: `${ref.triggerId}:${input.evidence.occurredAt}`,
         })),

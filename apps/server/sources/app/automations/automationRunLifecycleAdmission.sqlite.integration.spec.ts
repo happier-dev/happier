@@ -17,7 +17,6 @@ import { decodeAutomationRunCause, encodeAutomationRunCause } from './automation
 import { automationRunCauseSelect } from './automationPersistenceSelect';
 import { cancelWorkflowRun } from '@/app/workflows/workflowRunService';
 import { applyMachineReplacement, clearMachineReplacement } from '@/app/machines/applyMachineReplacement';
-import type { Fastify } from '@/app/api/types';
 import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
@@ -87,8 +86,7 @@ describe('Run lifecycle source admission (retained SQLite owners)', () => {
           source: { kind: 'workflow_run', runId: source.id }, condition: 'terminal' }) } });
     }
     const selections = await prepareWorkflowRunLifecyclePoolSelections({ runId: source.id,
-      io: {} as MachineDaemonPresenceSocketServer,
-      forwardRpcForUser: (async () => { throw new Error('No pool transport expected'); }) as Fastify['forwardRpcForUser'] });
+      io: {} as MachineDaemonPresenceSocketServer });
     expect([...selections.keys()]).toEqual([owner.accountId]);
   });
 

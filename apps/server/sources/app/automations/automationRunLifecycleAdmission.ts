@@ -15,7 +15,6 @@ import { automationRunCauseSelect } from "./automationPersistenceSelect";
 import { admitAutomationRunsTx } from "./automationRunAdmissionService";
 import type { AutomationPresetPoolSelection } from './automationPresetPoolSelection';
 import { resolveAutomationPresetPoolSelections } from './automationPresetPoolSelection';
-import type { Fastify } from '@/app/api/types';
 import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
 import { decodeAutomationRunLifecycleConfiguration } from "./automationRunLifecycleConfigurationCodec";
 import {
@@ -380,7 +379,6 @@ async function admitWorkflowRunLifecycleWatchersTx(
 export async function prepareWorkflowRunLifecyclePoolSelections(params: Readonly<{
     runId: string;
     io: MachineDaemonPresenceSocketServer;
-    forwardRpcForUser: Fastify['forwardRpcForUser'];
 }>): Promise<WorkflowLifecyclePoolSelections> {
     // Fast-path outside inReadSnapshot: one single-statement read avoids opening a
     // RepeatableRead transaction on every workflow invocation fact and transition
@@ -454,7 +452,6 @@ export async function prepareWorkflowRunLifecyclePoolSelections(params: Readonly
                     ...(executionRecipe ? { executionRecipe } : {}),
                 })),
                 io: params.io,
-                forwardRpcForUser: params.forwardRpcForUser,
             }).then((resolved) => [accountId, resolved] as const),
         );
     }

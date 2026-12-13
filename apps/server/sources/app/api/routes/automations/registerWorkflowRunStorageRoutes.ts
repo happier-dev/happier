@@ -175,9 +175,9 @@ export function registerWorkflowRunStorageRoutes(
             path: `/v3/automations/runs/${encodeURIComponent(request.params.runId)}/requester-custody-unavailable`,
             machineId: request.body.machineId, runId: request.params.runId, purpose: 'custody_refusal' });
         if (!publisher) return reply.code(401).send(null);
-        const lifecyclePoolSelections = app.machineDaemonPresence && app.forwardRpcForUser
+        const lifecyclePoolSelections = app.machineDaemonPresence
             ? await prepareWorkflowRunLifecyclePoolSelections({ runId: request.params.runId,
-                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser })
+                io: app.machineDaemonPresence })
             : undefined;
         await recordWorkflowRequesterCustodyUnavailable({ runId: request.params.runId,
             machineId: publisher.machineId, installationId: publisher.machineInstallationId, lifecyclePoolSelections });
@@ -230,13 +230,13 @@ export function registerWorkflowRunStorageRoutes(
         try {
             // Carry only server-verified credential facts; the strict body cannot supply Team authority.
             const authentication = request.authAuthority ? readTeamOperationAuthenticationFromRequest(request) : undefined;
-            const lifecyclePoolSelections = app.machineDaemonPresence && app.forwardRpcForUser && (
+            const lifecyclePoolSelections = app.machineDaemonPresence && (
                 body.operation === 'accepted-snapshot.resolve' || body.operation === 'pause' || body.operation === 'resume'
                 || body.operation === 'cancel' || body.operation === 'origin-input.withdrawn'
                 || body.operation === 'invocations.publish_draft' || body.operation === 'invocations.complete_review'
                 || body.operation === 'transition' || body.operation === 'invocations.recover')
                 ? await prepareWorkflowRunLifecyclePoolSelections({ runId: body.runId,
-                    io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser })
+                    io: app.machineDaemonPresence })
                 : undefined;
             switch (body.operation) {
                 case "run-key.census": return await inReadSnapshot(tx => readWorkflowRunRecipientCensusInTx(tx, { ...body, actorAccountId: request.userId, authentication }), { transactionClass: "workflow-run-key-census" });
@@ -325,9 +325,9 @@ export function registerWorkflowRunStorageRoutes(
                     parentAttempt: body.parentAttempt, accountCurrentness: body.accountCurrentness, key: body.key,
                 });
                 case "invocations.fact": {
-                    const { machineDaemonPresence: io, forwardRpcForUser } = app;
+                    const { machineDaemonPresence: io } = app;
                     const prepareLifecyclePools = io
-                        ? () => prepareWorkflowRunLifecyclePoolSelections({ runId: body.runId, io, forwardRpcForUser })
+                        ? () => prepareWorkflowRunLifecyclePoolSelections({ runId: body.runId, io })
                         : undefined;
                     const fact = { accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId,
                         accountCurrentness: body.accountCurrentness, cancelCleanup: body.cancelCleanup, invocationId: body.invocationId,
