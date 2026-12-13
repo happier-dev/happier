@@ -880,6 +880,36 @@ describe('Project Design tab (native)', () => {
     });
   });
 
+  it('browses the attached System’s component categories and opens it in Studio without a second library read', async () => {
+    const layerTree = {
+      roots: ['label'],
+      nodes: { label: { kind: 'text', text: 'Start now' } },
+    };
+    const view = await mount(renderProject, respond({
+      'artifact.get': input => input.artifactId === 'northstar'
+        ? artifactDoc('northstar', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'Northstar', {
+            ...system,
+            blocks: [
+              { id: 'cta', title: 'Primary action', revision: 3, category: 'Buttons', layerTree },
+              { id: 'hero', title: 'Feature banner', revision: 2, category: 'Cards', layerTree },
+            ],
+          })
+        : artifactDoc('hero', DESIGN_WORK_ARTIFACT_KIND_V1, 'Hero', createPricingWork()),
+    }), { target });
+
+    const library = document.querySelector('[data-testid="design.project.components"]');
+    expect(library?.textContent).toContain('Buttons');
+    expect(library?.textContent).toContain('Primary action');
+    expect(library?.textContent).toContain('Cards');
+    expect(library?.textContent).toContain('Feature banner');
+    expect(testIds('design.project.components.cta.cover.frame')).toHaveLength(1);
+    expect(testIds('design.project.components.hero.cover.frame')).toHaveLength(1);
+    expect(view.calls.filter(call => call.id === 'artifact.get'
+      && (call.input as { artifactId: string }).artifactId === 'northstar')).toHaveLength(1);
+    await view.press('Open component library in Studio');
+    expect(view.opened).toEqual([studio('system/northstar', LAUNCH)]);
+  });
+
   it('marks each breakpoint with its device and draws a linked Work with its cover and frame count', async () => {
     const view = await mount(
       renderProject,

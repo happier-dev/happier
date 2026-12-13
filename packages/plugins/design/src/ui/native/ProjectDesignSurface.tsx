@@ -38,6 +38,7 @@ import type {
 } from '@happier-dev/plugin-sdk/ui';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import type { DesignBlockV1 } from '../../artifacts/designSystemV1.js';
 import { DesignEvidenceV1Schema } from '../../sources/designEvidenceV1.js';
 import { DesignPreferencesSchema } from '../../actions/designWorkBreakpoints.js';
 import {
@@ -81,6 +82,7 @@ import {
   errorText,
   openDesignStudio,
 } from './designNativeActions.js';
+import { ProjectDesignComponents } from './ProjectDesignComponents.js';
 import { ProjectRepositoryDesigns } from './ProjectRepositoryDesigns.js';
 
 type Preferences = Readonly<{
@@ -92,6 +94,7 @@ type SystemCard = Readonly<{
   title: string;
   provenance: string;
   face: DesignSystemFace;
+  blocks: readonly DesignBlockV1[];
   /** The checkout revision a repo-made system was extracted at; absent when no source is the Project's repo. */
   repoRevision?: string;
 }>;
@@ -625,6 +628,7 @@ export function ProjectDesignPage({
             title,
             provenance: provenanceOf(parsed, project.name),
             face: designSystemFace(parsed),
+            blocks: parsed.blocks ?? [],
             ...repoRevisionOf(parsed.provenance, project.checkout),
           },
         });
@@ -796,6 +800,13 @@ export function ProjectDesignPage({
           onRefresh={(card) => void refreshFromRepo(card)}
           onRetry={() => void loadSystem(source)}
         />
+        {system.state === 'ready' ? (
+          <ProjectDesignComponents
+            blocks={system.card.blocks}
+            modes={system.card.face.modes}
+            onOpen={() => go(designStudioSystemPath(system.card.artifactId))}
+          />
+        ) : null}
         <BreakpointsSection
           project={source?.designBreakpoints}
           preferences={preferences}

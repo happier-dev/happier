@@ -241,6 +241,13 @@ function coverBlocks(tree: DesignLayerTreeV1): DesignCoverBlock[] {
   return blocks;
 }
 
+/** A component cover uses the same layer projection as a Work cover. */
+export function designComponentCover(
+  id: string, tree: DesignLayerTreeV1, modes: readonly DesignTokenModeV1[], aspect: number,
+): DesignWorkCover {
+  return { frameCount: 1, modes, frames: [{ id, aspect, blocks: coverBlocks(tree) }] };
+}
+
 /** A Work's cover from its stored frames, in page order: each frame at its viewport's proportions with its layers' lines. */
 export function designWorkCover(work: DesignWorkV1): DesignWorkCover {
   const ids = work.roots.flatMap((root) => frameIdsUnder(work, root));
