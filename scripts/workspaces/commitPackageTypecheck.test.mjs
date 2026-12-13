@@ -2875,6 +2875,72 @@ test('entry-load worker executes in its admitted exact slot', { skip: process.pl
   }, { lockPath: join(state, 'worktree-2.lock') });
 });
 
+test('a retained publication worker renders twice under one native grant and refuses changed installation inputs', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const { createInterface } = await import('node:readline');
+  const home = await mkdtemp(join(tmpdir(), 'entry-load-retained-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const worker = join(home, '.happier-stack/cache/commit-typecheck-worker/fixture');
+  const pool = join(worker, 'lane-entryloads');
+  const worktree = join(pool, 'worktree');
+  const repo = join(worker, 'repo.git');
+  const request = join(home, 'publication-request.json');
+  await mkdir(join(worktree, 'scripts/workspaces'), { recursive: true });
+  await mkdir(join(worktree, 'node_modules'));
+  execFileSync('git', ['init', '--quiet', '--bare', repo]);
+  const git = (args, input) => execFileSync('git', ['--git-dir', repo, ...args], { input, encoding: 'utf8' }).trim();
+  const toolingTree = git(['mktree'], '');
+  const nextBlob = git(['hash-object', '-w', '--stdin'], '{"name":"changed-install-input"}');
+  const changedTooling = git(['mktree'], `100644 blob ${nextBlob}\tpackage.json\n`);
+  await writeFile(join(pool, 'worktree-tree'), toolingTree);
+  await writeFile(join(pool, 'dependencies-generation'), 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
+  await writeFile(request, '{"paths":["first"]}');
+  await writeFile(join(worktree, 'scripts/workspaces/commitTreeEntryLoads.mjs'), `
+    import { readFileSync } from 'node:fs';
+    const { paths } = JSON.parse(readFileSync(process.env.HAPPIER_GIT_WORKER_REQUEST));
+    console.log(JSON.stringify({ paths, slot: process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT }));
+  `);
+  const env = { ...process.env, HOME: home, HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_GIT_WORKER_REQUEST: request };
+  delete env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT;
+  delete env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE;
+  delete env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT;
+  delete env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN;
+  const child = spawn(process.execPath, [
+    fileURLToPath(new URL('./commitPackageTypecheck.mjs', import.meta.url)), '--worker-runtime-entry-loads',
+    '--slug=fixture', '--ref=rolling-entryloads', `--base=${toolingTree}`, `--tree=${toolingTree}`,
+    `--tooling-tree=${toolingTree}`, '--graphs=[]', '--render-publication', '--retain-publication-worker',
+  ], { env, stdio: ['pipe', 'pipe', 'pipe'], signal: t.signal });
+  child.stdin.on('error', () => {});
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  const ended = once(child, 'close');
+  const frames = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const rows = frames[Symbol.asyncIterator]();
+  try {
+    const first = await rows.next();
+    assert.equal(first.done, false, stderr);
+    const initial = JSON.parse(first.value);
+    assert.deepEqual(initial.paths, ['first']);
+    assert.ok(initial.slot, 'the real worker has a native admission slot');
+
+    child.stdin.write(JSON.stringify({ tree: changedTooling, toolingTree, request: { paths: ['second'] } }) + '\n');
+    const second = await rows.next();
+    assert.equal(second.done, false, 'the native grant must still carry the next render');
+    assert.deepEqual(JSON.parse(second.value), { paths: ['second'], slot: initial.slot });
+    child.stdin.write(JSON.stringify({
+      tree: changedTooling, toolingTree: changedTooling, request: { paths: ['cannot-run-with-old-install'] },
+    }) + '\n');
+    assert.equal((await ended)[0], 75, stderr);
+    assert.match(stderr, /HSTACK_PUBLICATION_WORKER_PREREQUISITE/u);
+    assert.equal((await rows.next()).done, true);
+  } finally {
+    child.stdin.end();
+    frames.close();
+    await ended;
+  }
+});
+
 test('exact gate worktree jobs can hold four distinct turns at once', async t => {
   const state = await mkdtemp(join(tmpdir(), 'exact-commit-pool-'));
   t.after(() => rm(state, { recursive: true, force: true }));
@@ -2924,6 +2990,65 @@ test('an exact worker request reaches SSH stdin while overlap evidence can arriv
     await result;
   }
 });
+
+for (const ending of ['close', 'disconnect', 'abort']) {
+  test(`retained publication SSH custody reuses the process and settles on ${ending}`, async () => {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+    });
+    const abort = new AbortController();
+    const writes = [];
+    let spawns = 0;
+    let control = false;
+    const frame = request => `HAPPIER_BUNDLED_MANIFEST_PUBLICATION ${JSON.stringify({ request })}\n`;
+    const finish = status => {
+      child.stdout.end();
+      child.stderr.end();
+      child.emit('close', status, null);
+    };
+    child.stdin.on('end', () => { if (ending === 'abort') finish(255); });
+    child.stdin.on('data', chunk => {
+      const row = JSON.parse(String(chunk));
+      writes.push(row);
+      if (writes.length === 1) {
+        child.stdout.write(frame(row));
+        if (!control) setImmediate(() => finish(0));
+      } else if (row === null) {
+        finish(0);
+      } else if (ending === 'disconnect') {
+        finish(255);
+      } else if (ending === 'close') {
+        child.stdout.write(frame(row));
+      }
+    });
+    const first = await runGitTypecheckWorker({
+      ssh: { alias: 'fixture', config: '/dev/null', cliHomeDir: '/fixture', hostMemoryFloorKiB: 0 },
+      remoteRepo: 'fixture/repo.git', controllerTree: 'first', entry: 'scripts/workspaces/commitPackageTypecheck.mjs',
+      args: ['--worker-runtime-entry-loads', '--render-publication', '--retain-publication-worker'],
+      env: {}, request: { paths: ['initial'] }, signal: abort.signal,
+      spawnWorker: (_file, args) => {
+        spawns++;
+        control = args.at(-1).includes('export HAPPIER_REMOTE_EXEC_CONTROL_STDIN=1');
+        return child;
+      },
+    });
+    assert.ok(first.continuation, 'the first render leaves SSH custody available');
+    const next = { tree: 'f'.repeat(40), toolingTree: 'b'.repeat(40), request: { paths: ['successor'] } };
+    const pending = first.continuation.render(next);
+    if (ending === 'abort') abort.abort();
+    const result = await pending;
+    if (ending === 'close') {
+      assert.equal(result.stdout, frame(next).trimEnd());
+      await first.continuation.close();
+      assert.equal(child.stdin.writableEnded, true);
+      assert.deepEqual(writes, [{ paths: ['initial'] }, next, null]);
+    } else {
+      assert.equal(result.status, 255);
+      assert.deepEqual(writes, [{ paths: ['initial'] }, next]);
+    }
+    assert.equal(spawns, 1);
+  });
+}
 
 test('a Git runtime entry worker exports the ranked host disk floor', async () => {
   const child = Object.assign(new EventEmitter(), {

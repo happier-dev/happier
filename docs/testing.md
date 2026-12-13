@@ -924,14 +924,20 @@ If Git cannot fast-forward, reconcile the local work and the origin history
 before resubmitting the packet.
 
 For packets that touch generated inputs, the gate replays source changes and
-runs the freshness registry's generators on exact candidate trees through
-one-shot worker commands. Worker admission, rendering and candidate checks
-finish before the gate takes the publication lock. The gate publishes the
-prepared candidate only if its parent is still the target tip. If another
-writer wins, the gate releases the lock and prepares a fresh candidate
-against the new tip. The gate drops submitted copies of outputs owned by a
-producer that will run in that turn. A failed renderer leaves the ref
-unchanged.
+runs the freshness registry's generators on exact candidate trees. The first
+render admits a worker and opens SSH custody. Other renders for that
+publication use the same grant, including when a new tip requires a replay
+or a stale-tooling verdict reloads the committed gate. The admitted worker
+updates its exact worktree for each render. A different dependency
+installation signature produces a typed incomplete result.
+
+The gate acquires no publication lock while admitting a worker or rendering.
+It publishes the prepared candidate only while its parent is the target tip.
+The SSH lifetime ends on a terminal verdict or cancellation, and a lost
+connection settles any pending render. These boundaries prevent a gate
+holding the publication lock while queued for a renderer and a queued
+request outliving its worker. Before publishing, the gate drops submitted
+copies of outputs owned by a producer that will run in that turn.
 
 For an authorized dependency packet, prefix the partial writer invocation with
 `P03_CP_EXACT_PREIMAGE=1`. Reconciliation applies the landed changes, including

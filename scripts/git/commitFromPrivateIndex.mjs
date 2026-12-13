@@ -337,9 +337,9 @@ export async function commitFromPrivateIndex({
     const candidate = commitPacket(packet.base, packet.tree);
     const { withCommittedCommitGate } = await import('../workspaces/commitGateBootstrap.mjs');
     let tooling;
-    const result = await withCommittedCommitGate({ repo: cwd }, (loaded, verifyTooling) => {
+    const result = await withCommittedCommitGate({ repo: cwd }, (loaded, verifyTooling, publication) => {
       tooling = loaded;
-      return tooling.finalizeFrozenCommit({ repo: cwd, candidate, label: 'commitFromPrivateIndex', message, verifyTooling });
+      return tooling.finalizeFrozenCommit({ repo: cwd, candidate, label: 'commitFromPrivateIndex', message, verifyTooling, publication });
     });
     if (result.gate?.verdict === 'incomplete') {
       throw Object.assign(new Error(tooling.formatCommitGateIncomplete(result.gate)), { exitCode: tooling.COMMIT_GATE_EXIT.incomplete });

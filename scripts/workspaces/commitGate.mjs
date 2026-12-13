@@ -194,7 +194,7 @@ function publishToOrigin(git, { head, commit, ref, checkedOut }) {
 }
 
 export async function finalizeFrozenCommit({
-  repo, candidate, label = 'commit-partial', ref = 'HEAD', dry = false, sign = false, verifyTooling,
+  repo, candidate, label = 'commit-partial', ref = 'HEAD', dry = false, sign = false, verifyTooling, publication,
 }, beforePublish, withPublicationLock = withCommitLock, renderOnWorker) {
   const git = gitIn(repo);
   const [, base, ...mergeParents] = git(['rev-list', '--parents', '-1', candidate]).trim().split(' ');
@@ -228,12 +228,14 @@ export async function finalizeFrozenCommit({
   const { needsRegisteredGeneration, registeredReplayOutputs, renderRegisteredGeneratedOutputs } =
     await import('./commitTreeEntryLoads.mjs');
   const generated = needsRegisteredGeneration({ repo, tree: originalTree, paths: changedPaths });
+  const ownsPublication = !publication;
+  publication ??= {};
   const readHead = () => git(['rev-parse', '--verify', targetRef]).trim();
   const workerRender = async (head, request) => {
     renderOnWorker ??= (await import('./commitPackageTypecheck.mjs')).renderCommitPublicationOnWorker;
     const toolingTree = git(['rev-parse', `${head}^{tree}`]).trim();
     const requested = performance.now();
-    const rendered = await renderOnWorker({ repo, env: process.env, toolingTree, ...request });
+    const rendered = await renderOnWorker({ repo, env: process.env, toolingTree, publication, ...request });
     reportCommitPublicationSegment('render-done', { candidate, tree: request.tree, toolingTree,
       elapsedMs: Math.round(performance.now() - requested) });
     return rendered;
@@ -412,8 +414,8 @@ export async function finalizeFrozenCommit({
     if (mayGenerate) {
       do {
         const head = readHead();
-        // An exact render ends and releases its worker before waiting for
-        // publication. Retry against a new tip outside the lock if either ref moves.
+        // Admission and rendering stay outside the publication lock. The
+        // retained renderer accepts the next exact tree if either ref moves.
         const prepared = await prepare(head).then(value => ({ value }), error => ({ error }));
         result = await finalize(() => {
           if (readHead() !== head) return { retryOrigin: true };
@@ -434,8 +436,18 @@ export async function finalizeFrozenCommit({
     if (published) throw error;
     const staleTooling = currentTooling('failed-before-publication');
     if (staleTooling) return staleTooling;
+    if (error.publicationWorkerPrerequisite) return { gate: {
+      verdict: 'incomplete', check: 'publication worker', reason: error.publicationWorkerPrerequisite,
+    } };
     throw error;
   } finally {
+    if (ownsPublication) {
+      try {
+        await publication.renderer?.close();
+      } catch (error) {
+        console.error(`WARNING HSTACK_PUBLICATION_WORKER_RELEASE: ${error.message}`);
+      }
+    }
     removeScratch();
   }
   if (result.commit && syncIndex) {
@@ -467,7 +479,7 @@ export function reportCommitGateCandidate(result, dry) {
   return 0;
 }
 
-async function main(args, verifyTooling) {
+async function main(args, verifyTooling, publication) {
   const repo = gitIn(process.cwd())(['rev-parse', '--show-toplevel']).trim();
   const option = name => args.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
   if (args.includes('--writer-attempt') && process.connected) {
@@ -492,7 +504,7 @@ async function main(args, verifyTooling) {
       process.disconnect();
     }
     const dry = args.includes('--dry');
-    return await finalizeFrozenCommit({ repo, candidate: option('candidate'), ref: option('ref'), dry, verifyTooling });
+    return await finalizeFrozenCommit({ repo, candidate: option('candidate'), ref: option('ref'), dry, verifyTooling, publication });
   }
   const base = option('base');
   const tree = option('tree');
@@ -510,12 +522,12 @@ async function main(args, verifyTooling) {
   return report(result);
 }
 
-export async function runCommitGateCli(args, verifyTooling, { deferCandidateReport = false, installSignals = true } = {}) {
+export async function runCommitGateCli(args, verifyTooling, { deferCandidateReport = false, installSignals = true, publication } = {}) {
   try {
     if (installSignals && args.some(argument => argument.startsWith('--candidate=') || argument === '--writer-attempt')) {
       installCommitIndexExitSignals();
     }
-    const result = await main(args, verifyTooling);
+    const result = await main(args, verifyTooling, publication);
     if (typeof result === 'number') process.exitCode = result;
     else if (deferCandidateReport) return result;
     else process.exitCode = reportCommitGateCandidate(result, args.includes('--dry'));

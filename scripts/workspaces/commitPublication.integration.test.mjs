@@ -157,7 +157,8 @@ function committedToolingFixture(t) {
   const source = fileURLToPath(new URL('../..', import.meta.url));
   const archive = execFileSync('git', ['archive', 'HEAD', wrapperPath, 'scripts/workspaces',
     'scripts/board', 'scripts/git', 'scripts/plugins', 'scripts/testing/lib', 'apps/stack/scripts/utils', 'apps/stack/scripts/perf/entry-graphs.mjs',
-    'apps/ui/scripts', 'apps/cli/scripts', 'packages/cli-common'],
+    'apps/ui/scripts', 'apps/cli/scripts', 'packages/cli-common',
+    'apps/stack/scripts', 'apps/server/scripts', 'packages/tests/src/testkit', 'scripts/testing'],
     { cwd: source, maxBuffer: 64 * 1024 * 1024 });
   execFileSync('tar', ['-xf', '-'], { cwd: repo, input: archive });
   // The fixture's published tooling is the version under test.
@@ -417,6 +418,161 @@ for (const writer of ['shell', 'private index']) {
       }
     });
   }
+}
+
+const publicationWriterCases = [
+  ...['bootstrap CLI', 'private index', 'type coherence'].map(writer => ({ writer, scenario: 'tooling' })),
+  { writer: 'private index', scenario: 'worker unavailable' },
+  ...['moved tip', 'typed prerequisite', 'worker unavailable', 'throw', 'bootstrap change', 'multiple generators'].map(scenario => ({ writer: 'bootstrap CLI', scenario })),
+];
+
+for (const { writer, scenario } of publicationWriterCases) {
+  const name = scenario === 'tooling' ? 'through the ' + writer : 'on ' + scenario;
+  test('held publication worker ' + name, {
+    skip: process.platform === 'win32' || spawnSync('flock', ['--version']).status !== 0,
+    timeout: 60_000,
+  }, t => {
+    const { repo, git, freeze, origin, attachOrigin } = committedToolingFixture(t);
+    const toolRoot = fileURLToPath(new URL('../..', import.meta.url));
+    for (const path of ['scripts/workspaces/commitPackageTypecheck.mjs', 'scripts/workspaces/checkCommitTypeCoherence.mjs']) {
+      writeFileSync(join(repo, path), readFileSync(join(toolRoot, path)));
+    }
+    const worker = join(repo, '.git', 'worker.git');
+    const events = join(repo, '.git', 'worker-events');
+    const fakeBin = join(repo, '.git', 'fixture-bin');
+    const launcher = join(repo, 'apps/stack/bin/hstack-exec');
+    mkdirSync(fakeBin);
+    mkdirSync(dirname(launcher), { recursive: true });
+    writeFileSync(launcher, [
+      '#!/bin/sh',
+      'case "$1" in',
+      "  --execution-workers-with-resource-floors=gate-entry-loads) printf '%s\\000' nl3 fixture-worker /dev/null /tmp /usr/bin 0 0 ;;",
+      '  --select-git-worker) test ! -s "$FIXTURE_EVENTS" && printf "nl3\\n" ;;',
+      '  *) exit 2 ;;',
+      'esac',
+    ].join('\n'), { mode: 0o755 });
+    git('add', '--', 'apps/stack/bin/hstack-exec', 'scripts/workspaces/commitPackageTypecheck.mjs', 'scripts/workspaces/checkCommitTypeCoherence.mjs');
+    git('commit', '--allow-empty', '-qm', 'publish fixture launcher');
+    const fixtureBase = git('rev-parse', 'HEAD');
+    const entry = 'packages/plugin-sdk/scripts/generateActionTypeMap.mjs';
+    const source = 'packages/protocol/src/actions/specs/fixture.ts';
+    const output = 'packages/plugin-sdk/src/actions/actionTypeMap.generated.ts';
+    let withWriter = freeze(entry, 'export {};\n', fixtureBase);
+    if (scenario === 'multiple generators') {
+      withWriter = freeze('apps/website/package.json', '{"name":"@fixture/website"}\n', withWriter);
+    }
+    const start = freeze(source, 'export const action = "before";\n', withWriter);
+    git('update-ref', ref, start, fixtureBase);
+    git('read-tree', '--reset', '-u', start);
+    mkdirSync(join(repo, 'node_modules'));
+    for (const dependency of ['esbuild', 'typescript']) {
+      symlinkSync(join(toolRoot, 'node_modules', dependency), join(repo, 'node_modules', dependency), 'dir');
+    }
+    attachOrigin();
+    git('init', '--bare', '-q', worker);
+    const candidate = freeze(source, 'export const action = "after";\n', start);
+    const movedTooling = scenario === 'bootstrap change' ? bootstrapPath : gatePath;
+    const successor = scenario === 'moved tip'
+      ? freeze('unrelated.txt', 'independent publication\n', start)
+      : freeze(movedTooling, readFileSync(join(repo, movedTooling), 'utf8') + '\n// newer publication tooling\n', start);
+    const firstTooling = git('rev-parse', start + '^{tree}');
+    const secondTooling = git('rev-parse', successor + '^{tree}');
+    writeFileSync(join(fakeBin, 'ssh'), '#!' + process.execPath + '\n' + [
+      "const assert = require('node:assert/strict');",
+      "const { execFileSync, spawnSync } = require('node:child_process');",
+      "const { appendFileSync, existsSync } = require('node:fs');",
+      "const { createInterface } = require('node:readline');",
+      'const env = process.env;',
+      'const command = process.argv.at(-1);',
+      "const pack = command.match(/^git-(upload|receive)-pack /);",
+      "if (pack) process.exit(spawnSync('git', [pack[1] + '-pack', env.FIXTURE_WORKER], { stdio: 'inherit' }).status);",
+      "if (!command.includes('--render-publication')) process.exit(0);",
+      "const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();",
+      "const record = (...row) => appendFileSync(env.FIXTURE_EVENTS, JSON.stringify(row) + '\\n');",
+      "const flag = name => command.match(new RegExp('--' + name + '=([a-z0-9/-]+)'))?.[1];",
+      "const turn = flag('ref');",
+      "const retained = command.includes('HAPPIER_REMOTE_EXEC_CONTROL_STDIN=1');",
+      "let render = 0;",
+      "const input = createInterface({ input: process.stdin, crlfDelay: Infinity });",
+      "input.on('line', line => {",
+      "  const frame = JSON.parse(line);",
+      "  if (frame === null) { record('release', turn); process.exit(0); }",
+      "  const tree = render ? frame.tree : flag('tree');",
+      "  const tooling = render ? frame.toolingTree : flag('tooling-tree');",
+      "  assert.equal(existsSync(env.FIXTURE_HOLDER), false);",
+      "  assert.equal(git('--git-dir', env.FIXTURE_WORKER, 'rev-parse', 'refs/heads/' + turn + '^{tree}'), tree);",
+      "  git('--git-dir', env.FIXTURE_WORKER, 'cat-file', '-e', tooling + '^{tree}');",
+      "  const phase = (render ? frame.request : frame).afterManifests;",
+      "  record('render', turn, tree, tooling, phase);",
+      "  if (++render === 1 && env.FIXTURE_SCENARIO !== 'multiple generators') {",
+      "    git('push', '-q', 'origin', env.FIXTURE_SUCCESSOR + ':' + env.FIXTURE_REF);",
+      "    git('update-ref', env.FIXTURE_REF, env.FIXTURE_SUCCESSOR, env.FIXTURE_START);",
+      "  }",
+      "  if (render === 2 && env.FIXTURE_SCENARIO === 'typed prerequisite') {",
+      "    record('refused', turn);",
+      "    process.stderr.write('HSTACK_PUBLICATION_WORKER_PREREQUISITE: different fixture installation\\n', () => process.exit(75));",
+      "    return;",
+      "  }",
+      "  if (render === 2 && env.FIXTURE_SCENARIO === 'worker unavailable') {",
+      "    record('unavailable', turn);",
+      "    process.exit(75);",
+      "  }",
+      "  const content = Buffer.from('export const toolingTree = ' + JSON.stringify(tooling) + ';\\n').toString('base64');",
+      "  const mode = render === 2 && env.FIXTURE_SCENARIO === 'throw' ? 'invalid' : '100644';",
+      "  const payload = JSON.stringify({ generated: [[env.FIXTURE_OUTPUT, { mode, content }]] });",
+      "  process.stdout.write('HAPPIER_BUNDLED_MANIFEST_PUBLICATION ' + payload + '\\n', () => { if (!retained) process.exit(0); });",
+      '});',
+    ].join('\n'), { mode: 0o755 });
+
+    const message = 'fix: publish with one worker\n\nLane: FIXTURE\n';
+    const candidateTree = git('rev-parse', candidate + '^{tree}');
+    writeFileSync(join(repo, '.git', 'message'), message);
+    writeFileSync(join(repo, '.git', 'packet.patch'), git('diff', start, candidate) + '\n');
+    const args = {
+      'bootstrap CLI': ['--input-type=module', '-e', git('show', start + ':' + bootstrapPath), '--',
+        '--committed-gate', repo, start, '--candidate=' + candidate, '--ref=' + ref],
+      'private index': [join(repo, 'scripts/git/commitFromPrivateIndex.mjs'), '--message-file', '.git/message', '--patch-file', '.git/packet.patch'],
+      'type coherence': ['--input-type=module', '-e', [
+        'import { finalizeCommitTypeCoherence } from ' + JSON.stringify(new URL('./checkCommitTypeCoherence.mjs', import.meta.url).href),
+        'const outcome = await finalizeCommitTypeCoherence(' + JSON.stringify({ repo, checked: { base: start, tree: candidateTree }, message, ref }) + ')',
+        'if (!outcome.commit) throw new Error(JSON.stringify(outcome.checked.gate))',
+      ].join('\n')],
+    }[writer];
+    const result = spawnSync(process.execPath, args, { cwd: repo, encoding: 'utf8', timeout: 45_000,
+      env: { ...process.env, PATH: fakeBin + delimiter + process.env.PATH,
+        HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3', HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS: '',
+        FIXTURE_EVENTS: events, FIXTURE_WORKER: worker, FIXTURE_SUCCESSOR: successor, FIXTURE_START: start,
+        FIXTURE_REF: ref, FIXTURE_OUTPUT: output, FIXTURE_HOLDER: commitGateLockPath(repo) + '.holder',
+        FIXTURE_SCENARIO: scenario,
+      },
+    });
+    const trace = existsSync(events) ? readFileSync(events, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+    const detail = result.stdout + result.stderr + JSON.stringify(trace);
+    assert.equal(trace[0]?.[3], firstTooling, detail);
+    const terminal = {
+      'bootstrap change': [11, /stale_publication_tooling/u, ['render', 'release']],
+      'typed prerequisite': [11, /publication_worker_prerequisite/u, ['render', 'render', 'refused']],
+      'worker unavailable': [75, /Publication worker unavailable/u, ['render', 'render', 'unavailable']],
+      throw: [75, /Invalid generated publication output/u, ['render', 'render', 'release']],
+    }[scenario];
+    assert.equal(result.status, terminal?.[0] ?? 0, 'retains the first publication worker after it leaves placement\n' + detail);
+    assert.deepEqual(trace.map(row => row[0]), terminal?.[2] ?? ['render', 'render', 'release'], detail);
+    assert.equal(new Set(trace.map(row => row[1])).size, 1, detail);
+    const published = git('--git-dir', origin, 'rev-parse', ref);
+    if (terminal) {
+      assert.match(result.stderr, terminal[1], detail);
+      assert.equal(published, successor);
+      return;
+    }
+    assert.notEqual(trace[1][2], trace[0][2], detail);
+    const multipleGenerators = scenario === 'multiple generators';
+    const expectedTooling = multipleGenerators ? firstTooling : secondTooling;
+    assert.equal(trace[1][3], expectedTooling, detail);
+    if (multipleGenerators) assert.deepEqual(trace.slice(0, 2).map(row => row[4]), [false, true], detail);
+    assert.equal(git('--git-dir', origin, 'rev-parse', published + '^'), multipleGenerators ? start : successor);
+    assert.equal(git('--git-dir', origin, 'show', published + ':' + output),
+      'export const toolingTree = ' + JSON.stringify(expectedTooling) + ';');
+  });
 }
 
 test('publication with superseded gate code returns a replay status before judging the candidate', t => {

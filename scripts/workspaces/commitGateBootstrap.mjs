@@ -23,21 +23,31 @@ export async function withCommittedCommitGate({
   const targetRef = git('rev-parse', '--symbolic-full-name', ref).toString().trim();
   const toolingGit = gitAt(toolingRepo);
   const gateUrl = pathToFileURL(resolve(toolingRepo, gatePath));
-  if (!sameRepo && !revision) return await run(await import(gateUrl.href));
-  const readTargetTip = () => git('rev-parse', '--verify', targetRef).toString().trim();
-  let tip = revision ?? readTargetTip();
+  const publication = {};
+  const runAttempt = (loaded, verifyTooling) => run(loaded, verifyTooling, publication);
+  try {
+    if (!sameRepo && !revision) return await runAttempt(await import(gateUrl.href));
+    const readTargetTip = () => git('rev-parse', '--verify', targetRef).toString().trim();
+    let tip = revision ?? readTargetTip();
 
-  // Standalone packet fixtures can use the tool checkout to judge repositories
-  // which carry no publication tooling of their own.
-  if (!toolingGit('ls-tree', '--name-only', tip, '--', gatePath).length) {
-    return await run(await import(gateUrl.href));
-  }
-  for (;;) {
-    const result = await runCommittedTooling({ toolingRepo, toolingGit, gateUrl, tip }, run);
-    if (result?.gate?.reason?.code !== 'stale_publication_tooling') return result;
-    const current = readTargetTip();
-    if (current === tip || toolingGit('diff', '--name-only', tip, current, '--', bootstrapPath).length) return result;
-    tip = current;
+    // Standalone packet fixtures can use the tool checkout to judge repositories
+    // which carry no publication tooling of their own.
+    if (!toolingGit('ls-tree', '--name-only', tip, '--', gatePath).length) {
+      return await runAttempt(await import(gateUrl.href));
+    }
+    for (;;) {
+      const result = await runCommittedTooling({ toolingRepo, toolingGit, gateUrl, tip }, runAttempt);
+      if (result?.gate?.reason?.code !== 'stale_publication_tooling') return result;
+      const current = readTargetTip();
+      if (current === tip || toolingGit('diff', '--name-only', tip, current, '--', bootstrapPath).length) return result;
+      tip = current;
+    }
+  } finally {
+    try {
+      await publication.renderer?.close();
+    } catch (error) {
+      console.error(`WARNING HSTACK_PUBLICATION_WORKER_RELEASE: ${error.message}`);
+    }
   }
 }
 
@@ -88,10 +98,10 @@ if (process.argv[1] === '--committed-gate') {
   const ref = args.find(arg => arg.startsWith('--ref='))?.slice(6);
   try {
     let reportCandidate;
-    const result = await withCommittedCommitGate({ repo: process.cwd(), ref, toolingRepo, revision }, (gate, verifyTooling) => {
+    const result = await withCommittedCommitGate({ repo: process.cwd(), ref, toolingRepo, revision }, (gate, verifyTooling, publication) => {
       const installSignals = !reportCandidate;
       reportCandidate = gate.reportCommitGateCandidate;
-      return gate.runCommitGateCli(args, verifyTooling, { deferCandidateReport: true, installSignals });
+      return gate.runCommitGateCli(args, verifyTooling, { deferCandidateReport: true, installSignals, publication });
     });
     if (result && reportCandidate) process.exitCode = reportCandidate(result, args.includes('--dry'));
   } catch (error) {
