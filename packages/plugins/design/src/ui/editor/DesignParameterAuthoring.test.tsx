@@ -5,6 +5,7 @@ import { expect, it, vi } from 'vitest';
 
 import { editDesignWorkLayers } from '../../artifacts/designWorkV1.js';
 import { createFillTemplate } from '../../testkit/fillTemplate.js';
+import { blockSandboxedFormSubmission } from '../../testkit/sandboxedFormSubmission.js';
 import { DesignCanvasEditor } from './DesignCanvasEditor.js';
 
 it.each(['studio', 'touch'] as const)('declares and renames a selected layer parameter in %s', async chrome => {
@@ -14,12 +15,14 @@ it.each(['studio', 'touch'] as const)('declares and renames a selected layer par
     const host = document.createElement('div');
     document.body.append(host);
     const root = createRoot(host);
+    const sandbox = blockSandboxedFormSubmission();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     let latest = original;
     function Editor() {
         const [work, setWork] = useState(original);
         return <DesignCanvasEditor title="Launch kit" work={work} chrome={chrome}
             initialSelection={{ frameId: 'og', layerId }}
+            readCode={async () => { throw new Error('Unexpected code preview'); }}
             onEdit={(frameId, operations) => {
                 latest = editDesignWorkLayers(latest, frameId, operations, latest.frames[frameId]!.frameRevision + 1).work;
                 setWork(latest);
@@ -45,6 +48,9 @@ it.each(['studio', 'touch'] as const)('declares and renames a selected layer par
         await type('Parameter key', 'brandName');
         await type('Label in Fill', 'Brand name');
         await press('Bind parameter');
+        expect(latest.parameters).toEqual(expect.arrayContaining([
+            expect.objectContaining({ key: 'brandName', label: 'Brand name' }),
+        ]));
         await type('Parameter key', 'companyName');
         await press('Save parameter');
         const node = latest.frames.og!.layerTree.nodes[layerId]!;
@@ -54,6 +60,7 @@ it.each(['studio', 'touch'] as const)('declares and renames a selected layer par
         ]));
         expect(latest.parameters!.some(parameter => parameter.key === 'brandName')).toBe(false);
     } finally {
+        sandbox.dispose();
         await act(async () => root.unmount());
         host.remove();
         vi.unstubAllGlobals();

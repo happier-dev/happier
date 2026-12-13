@@ -1,9 +1,10 @@
-import { useState, type FormEvent } from 'react';
+import { useState } from 'react';
 
 import { designBlockParameterKey } from '../../artifacts/designBlocks.js';
 import { DesignParameterV1Schema, type DesignParameterV1 } from '../../artifacts/designParameterSchema.js';
 import { isDesignCssProperty } from '../../artifacts/designMarkup.js';
 import type { DesignLayerEditV1, DesignLayerV1, DesignWorkV1 } from '../../artifacts/designWorkV1.js';
+import { DesignForm } from '../DesignForm.js';
 
 const kinds = {
   text: 'Text',
@@ -90,9 +91,8 @@ function ParameterForm({ work, existing, boundKey, imageLayer, onSave, onCancel 
 }) {
   const [kind, setKind] = useState<DesignParameterV1['kind']>(existing?.kind ?? (imageLayer ? 'image' : 'text'));
   const [error, setError] = useState('');
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
+  function submit(form: HTMLFormElement) {
+    const data = new FormData(form);
     const field = (name: string) => String(data.get(name) ?? '').trim() || undefined;
     const number = (name: string) => field(name) === undefined ? undefined : Number(field(name));
     const list = (name: string) => field(name)?.split('\n').map(line => line.trim()).filter(Boolean);
@@ -139,7 +139,7 @@ function ParameterForm({ work, existing, boundKey, imageLayer, onSave, onCancel 
   }
   const defaultValue = existing && 'defaultValue' in existing ? existing.defaultValue : undefined;
   const switches = work.parameters?.filter(parameter => parameter.kind === 'boolean' && parameter.key !== existing?.key) ?? [];
-  return <form onSubmit={submit}>
+  return <DesignForm onSubmit={submit}>
     <label>Key <input name="key" aria-label="Parameter key" defaultValue={existing?.key} required /></label>
     <label>Label <input name="label" aria-label="Label in Fill" defaultValue={existing?.label} required /></label>
     <label>Kind <select value={kind} disabled={Boolean(existing)} onChange={event => {
@@ -182,5 +182,5 @@ function ParameterForm({ work, existing, boundKey, imageLayer, onSave, onCancel 
     <button type="submit">{existing && existing.key === boundKey ? 'Save parameter' : 'Bind parameter'}</button>
     {(!existing || existing.key !== boundKey) ? <button type="button" onClick={onCancel}>Cancel</button> : null}
     {error ? <p role="alert">{error}</p> : null}
-  </form>;
+  </DesignForm>;
 }
