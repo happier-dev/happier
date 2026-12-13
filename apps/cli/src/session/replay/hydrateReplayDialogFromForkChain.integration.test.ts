@@ -1,5 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import nacl from 'tweetnacl';
 import { buildHappierReplayPromptFromDialog } from '@happier-dev/agents';
@@ -10,6 +10,7 @@ import {
   SessionOwnerMetadataV1Schema,
 } from '@happier-dev/protocol';
 import { SessionMessageV1Schema, type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { sealSessionStoredContent } from '@/session/transport/encryption/sessionEncryptionContext';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -66,18 +67,26 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
     const guestReads: string[] = [];
     const ownerReads: string[] = [];
     const secret = new Uint8Array(32).fill(1);
-    const ownerMetadata = SessionOwnerMetadataV1Schema.parse({
-      v: 1,
-      history: {
+    const credentials = { token: 't', encryption: { type: 'legacy' as const, secret } };
+    const fields = buildSessionMetadataEnvelopeCreateFields({
+      credentials,
+      accountEncryptionMode: 'e2ee',
+      storedContentMode: 'plain',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      metadata: {
+        summary: { text: 'Shared Replay title', updatedAt: 5 },
         forkV1: {
-          v: 1,
+          v: 1 as const,
           parentSessionId,
           parentCutoffSeqInclusive: strategy === 'first_prompt' ? 0 : 1,
           createdAtMs: 200,
           strategy,
         },
       },
+      agentState: null,
     });
+    expect(fields.ownerMetadata.t).toBe('encrypted');
+    expect(fields.sharedMetadata.ciphertext).not.toContain(parentSessionId);
     const sessions = new Map([
       [childSessionId, {
         id: childSessionId,
@@ -88,10 +97,10 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
         activeAt: 0,
         archivedAt: null,
         encryptionMode: 'plain',
-        metadataLayoutVersion: 1,
-        metadata: JSON.stringify({ v: 1, summary: { text: 'Shared Replay title', updatedAt: 5 } }),
+        metadataLayoutVersion: fields.metadataLayoutVersion,
+        metadata: fields.sharedMetadata.ciphertext,
         metadataVersion: 0,
-        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret }, ownerMetadata, randomBytes: length => new Uint8Array(length).fill(5) }),
+        ownerMetadata: fields.ownerMetadata,
         agentState: null,
         agentStateVersion: 0,
         pendingCount: 0,
@@ -151,6 +160,11 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
 
       const messagesMatch = /^\/v1\/sessions\/([^/]+)\/messages$/u.exec(url.pathname);
       if (req.method === 'GET' && messagesMatch) {
+        if (guest && messagesMatch[1] !== childSessionId) {
+          res.statusCode = 404;
+          res.end();
+          return;
+        }
         if (respondTranscriptMessagesQueryRejection(url.searchParams, res)) return;
         res.statusCode = 200;
         res.setHeader('content-type', 'application/json');
@@ -178,19 +192,19 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
     reloadConfiguration();
 
     const { hydrateReplayDialogFromForkChain } = await import('./hydrateReplayDialogFromForkChain');
-    const openOwnerEnvelope = vi.spyOn(nacl.secretbox, 'open');
-    onTestFinished(() => { openOwnerEnvelope.mockRestore(); });
     const result = await hydrateReplayDialogFromForkChain({
-      credentials: { token: 't', encryption: { type: 'legacy', secret } },
+      credentials,
       startingSessionId: childSessionId,
       limit: 10,
       wantSynopsisText: false,
     });
 
-    expect(openOwnerEnvelope).toHaveBeenCalledTimes(1);
-    if (strategy === 'first_prompt') expect(ownerReads).toEqual([
-      `/v2/sessions/${childSessionId}`, `/v1/sessions/${childSessionId}/messages`,
-    ]);
+    if (strategy === 'first_prompt') {
+      expect(result?.reachedSourceStart).toBe(true);
+      expect(ownerReads).toEqual([
+        `/v2/sessions/${childSessionId}`, `/v1/sessions/${childSessionId}/messages`,
+      ]);
+    }
     /**
      * Every row says which Session's seq space its `seq` is numbered in.
      *
@@ -206,17 +220,16 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
       { text: 'child turn', seq: 1, sessionId: childSessionId },
     ]);
 
-    openOwnerEnvelope.mockClear();
     const guest = await hydrateReplayDialogFromForkChain({
       credentials: { token: 'guest', encryption: null },
       startingSessionId: childSessionId,
       limit: 10,
       wantSynopsisText: false,
     });
+    if (strategy === 'first_prompt') expect(guest?.reachedSourceStart).toBe(false);
     expect(guest?.sourceTitleText).toBe('Shared Replay title');
     expect(guest?.dialog.map((item) => item.text)).toEqual(['child turn']);
     expect(guestReads).toEqual([`/v2/sessions/${childSessionId}`, `/v1/sessions/${childSessionId}/messages`]);
-    expect(openOwnerEnvelope).not.toHaveBeenCalled();
   });
 
   it('does not carry media from rows rejected by the replay window', async () => {
@@ -656,7 +669,10 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
     expect(result?.synopsisText).toBeNull();
   });
 
-  it('prefers memorySynopsisPointerV1 when present (no pagination needed)', async () => {
+  it.each([
+    { payloadSeqTo: 49, expectedSynopsis: 'SYNOPSIS_OK' },
+    { payloadSeqTo: 52, expectedSynopsis: null },
+  ])('uses the pointed synopsis only when its decoded coverage at $payloadSeqTo fits the fork', async ({ payloadSeqTo, expectedSynopsis }) => {
     const sessionId = 'sess_plain_chain_3';
     const synopsisLocalId = 'memory:synopsis:v1:49';
 
@@ -721,7 +737,7 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
               v: {
                 role: 'agent',
                 content: { type: 'text', text: '[memory]' },
-                meta: { happier: { kind: 'session_synopsis.v1', payload: { v: 1, seqTo: 49, updatedAtMs: 9999, synopsis: 'SYNOPSIS_OK' } } },
+                meta: { happier: { kind: 'session_synopsis.v1', payload: { v: 1, seqTo: payloadSeqTo, updatedAtMs: 9999, synopsis: 'SYNOPSIS_OK' } } },
               },
             },
             createdAt: 5000,
@@ -770,16 +786,43 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
     const result = await hydrateReplayDialogFromForkChain({
       credentials: { token: 't', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
       startingSessionId: sessionId,
+      upToSeqInclusive: 49,
       limit: 200,
       wantSynopsisText: true,
     });
 
     expect(result).not.toBeNull();
-    expect(result?.synopsisText).toBe('SYNOPSIS_OK');
+    expect(result?.synopsisText).toBe(expectedSynopsis);
   });
 
-  it('prefers the latest synopsis system record before legacy transcript artifacts', async () => {
+  it.each([
+    { scenario: 'valid system record takes precedence', cutoff: 400, rollback: false, summary: 'SYSTEM_RECORD_SYNOPSIS' },
+    { scenario: 'system and legacy coverage exceed the cutoff', cutoff: 48, rollback: false, summary: null },
+    { scenario: 'system and legacy coverage include a rolled-back turn', cutoff: 51, rollback: true, summary: null },
+  ])('builds a replay seed when $scenario', async ({ cutoff, rollback, summary }) => {
     const sessionId = 'sess_plain_chain_system_record';
+    const credentials = { token: 't', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) } };
+    const fields = buildSessionMetadataEnvelopeCreateFields({
+      credentials,
+      accountEncryptionMode: 'e2ee',
+      storedContentMode: 'plain',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      metadata: {
+        flavor: 'claude',
+        path: '/tmp',
+        ...(rollback ? { sessionRollbackRangesV1: {
+          v: 1,
+          updatedAt: 6000,
+          ranges: [{
+            target: { type: 'before_user_message', userMessageSeq: 46 },
+            startSeqInclusive: 46,
+            endSeqInclusive: 46,
+            rolledBackAt: 6000,
+          }],
+        } } : {}),
+      },
+      agentState: null,
+    });
 
     const sessionRow = {
       id: sessionId,
@@ -790,8 +833,10 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
       activeAt: 0,
       archivedAt: null,
       encryptionMode: 'plain',
-      metadata: JSON.stringify({ flavor: 'claude', path: '/tmp' }),
+      metadataLayoutVersion: fields.metadataLayoutVersion,
+      metadata: fields.sharedMetadata.ciphertext,
       metadataVersion: 0,
+      ownerMetadata: fields.ownerMetadata,
       agentState: null,
       agentStateVersion: 0,
       pendingCount: 0,
@@ -803,7 +848,7 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
     const rows = Array.from({ length: 400 }, (_, index) => ({
       seq: index + 1,
       createdAt: 1000 + index + 1,
-      content: index === 399
+      content: index === 46
         ? {
             t: 'plain' as const,
             v: {
@@ -812,12 +857,12 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
               meta: {
                 happier: {
                   kind: 'session_synopsis.v1',
-                  payload: { v: 1, seqTo: 400, updatedAtMs: 9998, synopsis: 'LEGACY_TRANSCRIPT_SYNOPSIS_STALE' },
+                  payload: { v: 1, seqTo: 49, updatedAtMs: 9998, synopsis: 'LEGACY_TRANSCRIPT_SYNOPSIS' },
                 },
               },
             },
           }
-        : { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: `u${index + 1}` } } },
+        : { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: index === 45 ? 'REMOVED_TURN' : index === 47 ? 'ACCESSIBLE_TURN' : `u${index + 1}` } } },
     }));
 
     server = createServer((req, res) => {
@@ -841,7 +886,7 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
             namespace: 'memory',
             kind: 'synopsis.v1',
             localId: 'memory:synopsis:v1:49',
-            content: { t: 'plain', v: { v: 1, seqTo: 49, updatedAtMs: 9999, synopsis: 'SYSTEM_RECORD_SYNOPSIS_OK' } },
+            content: { t: 'plain', v: { v: 1, seqTo: 49, updatedAtMs: 9999, synopsis: 'SYSTEM_RECORD_SYNOPSIS' } },
             createdAt: '2026-05-19T00:00:00.000Z',
             updatedAt: '2026-05-19T00:00:00.000Z',
           },
@@ -881,17 +926,27 @@ describe('hydrateReplayDialogFromForkChain (integration)', () => {
     const { reloadConfiguration } = await import('@/configuration');
     reloadConfiguration();
 
-    const { hydrateReplayDialogFromForkChain } = await import('./hydrateReplayDialogFromForkChain');
+    const { resolveReplaySeedDraft } = await import('./resolveReplaySeedDraft');
 
-    const result = await hydrateReplayDialogFromForkChain({
-      credentials: { token: 't', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
-      startingSessionId: sessionId,
-      limit: 200,
-      wantSynopsisText: true,
+    const result = await resolveReplaySeedDraft({
+      credentials,
+      cwd: '/tmp',
+      source: { kind: 'fork_chain', previousSessionId: sessionId, upToSeqInclusive: cutoff },
+      strategy: 'summary_plus_recent',
+      recentMessagesCount: 10,
+      maxSeedChars: 4_000,
+      candidateLimit: 200,
     });
 
-    expect(result).not.toBeNull();
-    expect(result?.synopsisText).toBe('SYSTEM_RECORD_SYNOPSIS_OK');
+    expect(result.status).toBe('seeded');
+    if (result.status !== 'seeded') return;
+    expect(result.summaryText).toBe(summary);
+    expect(result.seedDraft).not.toContain('LEGACY_TRANSCRIPT_SYNOPSIS');
+    if (summary === null) {
+      expect(result.seedDraft).not.toContain('SYSTEM_RECORD_SYNOPSIS');
+      expect(result.seedDraft).toContain('ACCESSIBLE_TURN');
+    }
+    if (rollback) expect(result.seedDraft).not.toContain('REMOVED_TURN');
   });
 
   /**
@@ -1556,5 +1611,187 @@ describe('hydrateReplayDialogFromForkChain — character-budget window', () => {
 
     const untitled = await run({ rows: [textRow(1, 'user', 'hello')], charBudget: 100_000 });
     expect(untitled.result!.sourceTitleText).toBeNull();
+  });
+  /**
+   * A conversation rollback (`metadata.sessionRollbackRangesV1`) removes turns from
+   * the Agent's own context. Replay is how the NEXT reader gets that context —
+   * an Agent switch, a replay fork, continue-with-replay — so a rolled-back turn
+   * it carries is the tangent the user removed, handed straight back.
+   *
+   * A parent segment's rollback applies only to children forked AFTER it: a
+   * child forked before the rollback holds those turns as its own history.
+   */
+  describe('conversation rollback ranges', () => {
+    const plainRow = (seq: number, role: 'user' | 'agent', text: string) => ({
+      seq,
+      createdAt: 1_000 + seq,
+      content: role === 'user'
+        ? { t: 'plain', v: { role: 'user', content: { type: 'text', text } } }
+        : { t: 'plain', v: { role: 'agent', content: { type: 'text', text } } },
+    });
+    const rollbackRanges = (ranges: ReadonlyArray<{ start: number; end: number; at: number }>) => ({
+      v: 1,
+      updatedAt: 1,
+      ranges: ranges.map((range) => ({
+        target: { type: 'before_user_message', userMessageSeq: range.start },
+        startSeqInclusive: range.start,
+        endSeqInclusive: range.end,
+        rolledBackAt: range.at,
+      })),
+    });
+    const makeSession = (id: string, seq: number, createdAt: number, metadata: Record<string, unknown>) => ({
+      id,
+      seq,
+      createdAt,
+      updatedAt: createdAt + 1,
+      active: false,
+      activeAt: 0,
+      archivedAt: null,
+      encryptionMode: 'plain',
+      metadata: JSON.stringify(metadata),
+      metadataVersion: 0,
+      agentState: null,
+      agentStateVersion: 0,
+      pendingCount: 0,
+      pendingVersion: 0,
+      dataEncryptionKey: null,
+      share: null,
+    });
+
+    async function hydrate(params: Readonly<{
+      startingSessionId: string;
+      sessions: Map<string, ReturnType<typeof makeSession>>;
+      messages: Map<string, Array<ReturnType<typeof plainRow>>>;
+      charBudget?: number;
+    }>) {
+      server = createServer((req, res) => {
+        const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
+        if (respondAccountEncryptionCurrentness(url, res)) return;
+        const sessionMatch = /^\/v2\/sessions\/([^/]+)$/u.exec(url.pathname);
+        if (req.method === 'GET' && sessionMatch) {
+          const session = params.sessions.get(sessionMatch[1]!);
+          res.statusCode = session ? 200 : 404;
+          res.setHeader('content-type', 'application/json');
+          res.end(session ? JSON.stringify({ session }) : undefined);
+          return;
+        }
+        const messagesMatch = /^\/v1\/sessions\/([^/]+)\/messages$/u.exec(url.pathname);
+        if (req.method === 'GET' && messagesMatch) {
+          if (respondTranscriptMessagesQueryRejection(url.searchParams, res)) return;
+          const beforeSeq = Number(url.searchParams.get('beforeSeq') ?? Number.POSITIVE_INFINITY);
+          const limit = Number(url.searchParams.get('limit') ?? 500);
+          const roles = url.searchParams.getAll('roles').flatMap((value) => value.split(','));
+          const rows = (params.messages.get(messagesMatch[1]!) ?? [])
+            .filter((row) => row.seq < beforeSeq)
+            .filter((row) => roles.length === 0 || roles.includes((row.content.v as { role: string }).role))
+            .sort((a, b) => b.seq - a.seq)
+            .slice(0, limit);
+          res.statusCode = 200;
+          res.setHeader('content-type', 'application/json');
+          res.end(JSON.stringify(createReplayMessagesPage({ hasMore: false, messages: rows })));
+          return;
+        }
+        res.statusCode = 404;
+        res.end();
+      });
+      await new Promise<void>((resolve) => {
+        server!.listen(0, '127.0.0.1', () => resolve());
+      });
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Failed to resolve server address');
+      envScope.patch({
+        HAPPIER_SERVER_URL: `http://127.0.0.1:${address.port}`,
+        HAPPIER_WEBAPP_URL: 'http://127.0.0.1:3000',
+        HAPPIER_HOME_DIR: happyHomeDir,
+      });
+      const { reloadConfiguration } = await import('@/configuration');
+      reloadConfiguration();
+      const { hydrateReplayDialogFromForkChain } = await import('./hydrateReplayDialogFromForkChain');
+      const { charBudget } = params;
+      return await hydrateReplayDialogFromForkChain({
+        credentials: { token: 't', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
+        startingSessionId: params.startingSessionId,
+        limit: 10,
+        wantSynopsisText: false,
+        ...(charBudget === undefined ? {} : { planTranscriptCharBudget: () => charBudget }),
+      });
+    }
+
+    it('omits rolled-back turns of the source Session from the dialog and the latest user turn', async () => {
+      const sessionId = 'sess_rolled_back';
+      const result = await hydrate({
+        startingSessionId: sessionId,
+        sessions: new Map([[sessionId, makeSession(sessionId, 5, 100, {
+          flavor: 'codex',
+          path: '/tmp',
+          sessionRollbackRangesV1: rollbackRanges([{ start: 3, end: 4, at: 500 }]),
+        })]]),
+        messages: new Map([[sessionId, [
+          plainRow(1, 'user', 'feature A'),
+          plainRow(2, 'agent', 'working on A'),
+          plainRow(3, 'user', 'tangent B'),
+          plainRow(4, 'agent', 'working on B'),
+          plainRow(5, 'agent', 'continuing A'),
+        ]]]),
+      });
+
+      expect(result?.dialog.map((item) => item.text)).toEqual(['feature A', 'working on A', 'continuing A']);
+      expect(result?.lastUserDialogItem?.text).toBe('feature A');
+    });
+
+    it('pins the surviving user turn when the replay budget only fits the latest Agent reply', async () => {
+      const sessionId = 'sess_rollback_pinned_user';
+      const result = await hydrate({
+        startingSessionId: sessionId,
+        sessions: new Map([[sessionId, makeSession(sessionId, 5, 100, {
+          flavor: 'codex',
+          path: '/tmp',
+          sessionRollbackRangesV1: rollbackRanges([{ start: 3, end: 4, at: 500 }]),
+        })]]),
+        messages: new Map([[sessionId, [
+          plainRow(1, 'user', 'feature A'),
+          plainRow(2, 'agent', 'working on A'),
+          plainRow(3, 'user', 'tangent B'),
+          plainRow(4, 'agent', 'working on B'),
+          plainRow(5, 'agent', 'continuing A'),
+        ]]]),
+        charBudget: 1,
+      });
+
+      expect(result?.dialog.map(item => item.text)).toEqual(['continuing A']);
+      expect(result?.lastUserDialogItem?.text).toBe('feature A');
+    });
+
+    it('applies a parent rollback only to children forked after it', async () => {
+      const parentSessionId = 'sess_rollback_parent';
+      const forkedBefore = 'sess_forked_before_rollback';
+      const forkedAfter = 'sess_forked_after_rollback';
+      const forkMetadata = { flavor: 'claude', path: '/tmp', forkV1: { v: 1, parentSessionId, parentCutoffSeqInclusive: 3 } };
+      const sessions = new Map([
+        [parentSessionId, makeSession(parentSessionId, 3, 100, {
+          flavor: 'codex',
+          path: '/tmp',
+          sessionRollbackRangesV1: rollbackRanges([{ start: 2, end: 2, at: 500 }]),
+        })],
+        [forkedBefore, makeSession(forkedBefore, 0, 400, forkMetadata)],
+        [forkedAfter, makeSession(forkedAfter, 0, 600, forkMetadata)],
+      ]);
+      const messages = new Map([[parentSessionId, [
+        plainRow(1, 'user', 'feature A'),
+        plainRow(2, 'user', 'tangent B'),
+        plainRow(3, 'agent', 'answer'),
+      ]]]);
+
+      const before = await hydrate({ startingSessionId: forkedBefore, sessions, messages });
+      expect(before?.dialog.map((item) => item.text)).toEqual(['feature A', 'tangent B', 'answer']);
+
+      await new Promise<void>((resolve, reject) => {
+        server!.close((error) => (error ? reject(error) : resolve()));
+      });
+      server = null;
+
+      const after = await hydrate({ startingSessionId: forkedAfter, sessions, messages });
+      expect(after?.dialog.map((item) => item.text)).toEqual(['feature A', 'answer']);
+    });
   });
 });

@@ -2,6 +2,7 @@ import { createExternalActionHeaderRefusalError } from '@/api/externalActionHead
 import type { StoredCredentials } from '@/persistence';
 
 import { measureHappierReplayDialogLineChars } from '@happier-dev/agents';
+import { readSessionRollbackRangesV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import { findTranscriptEncryptedMessageByLocalId } from '@/api/session/transcriptMessageLookup';
@@ -22,6 +23,38 @@ import { decryptTranscriptReplaySlice } from './decryptTranscriptReplaySlice';
 import { fetchForkTranscriptSegments } from './fetchForkTranscriptSegments';
 
 export const DEFAULT_REPLAY_FORK_CHAIN_MAX_DEPTH = 10;
+
+type SeqRange = Readonly<{ startSeqInclusive: number; endSeqInclusive: number }>;
+
+/**
+ * The conversation-rollback ranges (`sessionRollbackRangesV1`) a reader of this
+ * segment must not see.
+ *
+ * A rollback removed those turns from the Agent's own context, and replay is how
+ * the next reader (an Agent switch, a replay fork, continue-with-replay) receives
+ * that context, so carrying them would hand back exactly what the user removed.
+ * For a parent segment the reader is a fork: a rollback applied after the fork
+ * was created is not part of the fork's history, so only earlier ones apply.
+ */
+function readSegmentRollbackRanges(
+  metadata: Readonly<Record<string, unknown>> | null,
+  appliedNoLaterThan: number | null,
+): readonly SeqRange[] {
+  const ranges = readSessionRollbackRangesV1FromMetadata(metadata)?.ranges ?? [];
+  return ranges
+    .filter((range) => appliedNoLaterThan === null || range.rolledBackAt <= appliedNoLaterThan)
+    .map((range) => ({ startSeqInclusive: range.startSeqInclusive, endSeqInclusive: range.endSeqInclusive }));
+}
+
+function findContainingRange(seq: unknown, ranges: readonly SeqRange[]): SeqRange | null {
+  if (typeof seq !== 'number') return null;
+  return ranges.find((range) => seq >= range.startSeqInclusive && seq <= range.endSeqInclusive) ?? null;
+}
+
+/** A rolling synopsis covers the whole Session prefix through its decoded last sequence. */
+function acceptsReplaySynopsisCoverage(seqTo: number, cutoff: number, rollbackRanges: readonly SeqRange[]): boolean {
+  return seqTo <= cutoff && !rollbackRanges.some(range => range.startSeqInclusive <= seqTo);
+}
 
 type RawTranscriptRow = Readonly<{
   seq?: unknown;
@@ -100,15 +133,15 @@ function readSessionTitleText(metadata: Record<string, unknown> | null | undefin
 
 async function tryHydrateSynopsisFromMetadataPointer(params: Readonly<{
   credentials: StoredCredentials;
-  rawSession: any;
+  metadata: Record<string, unknown> | null;
   sessionId: string;
   maxTextChars?: number;
+  acceptSynopsisCoverage: (seqTo: number) => boolean;
   /** The segment's established mode and, for an e2ee Session, its opened key. */
   crypto: SessionStoredContentCryptoContext;
 }>): Promise<string | null> {
-  const metadata = tryDecryptSessionMetadata({ credentials: params.credentials, rawSession: params.rawSession });
-  if (!metadata) return null;
-  const pointer = readMemorySynopsisPointerV1FromSessionMetadata(metadata);
+  if (!params.metadata) return null;
+  const pointer = readMemorySynopsisPointerV1FromSessionMetadata(params.metadata);
   if (!pointer) return null;
 
   const found = await findTranscriptEncryptedMessageByLocalId({
@@ -126,6 +159,7 @@ async function tryHydrateSynopsisFromMetadataPointer(params: Readonly<{
     crypto: params.crypto,
     maxTextChars: params.maxTextChars,
     maxDialogItems: 1,
+    acceptSynopsisCoverage: params.acceptSynopsisCoverage,
   });
   return slice.latestSynopsisText;
 }
@@ -134,6 +168,7 @@ async function tryHydrateSynopsisFromSystemRecord(params: Readonly<{
   credentials: StoredCredentials;
   sessionId: string;
   encryptionMode: 'plain' | 'e2ee';
+  acceptSynopsisCoverage: (seqTo: number) => boolean;
   /** Null for a `plain` Session; otherwise the canonical owner's answer. */
   ctx?: SessionEncryptionContext | null;
 }>): Promise<string | null> {
@@ -146,8 +181,7 @@ async function tryHydrateSynopsisFromSystemRecord(params: Readonly<{
     if (isAuthenticationError(error)) throw error;
     return null;
   });
-  const text = typeof synopsis?.synopsis === 'string' ? synopsis.synopsis.trim() : '';
-  return text.length > 0 ? text : null;
+  return synopsis && params.acceptSynopsisCoverage(synopsis.seqTo) ? synopsis.synopsis.trim() || null : null;
 }
 
 function readMinSeq(rows: readonly { seq?: unknown }[]): number | null {
@@ -309,6 +343,13 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
   if (isAuthenticationError(acquisitionError)) throw acquisitionError;
 
   if (segments.length === 0) return null;
+  const rollbackRangesBySegment = new Map(segments.map((segment, index) => {
+    const forkChildCreatedAt = index > 0 ? segments[index - 1]!.rawSession.createdAt : undefined;
+    return [segment, readSegmentRollbackRanges(
+      segment.metadata,
+      typeof forkChildCreatedAt === 'number' && Number.isFinite(forkChildCreatedAt) ? forkChildCreatedAt : null,
+    )] as const;
+  }));
 
   /**
    * "This Session carries no dialog" and "a segment could not be read" are
@@ -369,19 +410,24 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
   let synopsisText: string | null = null;
   if (wantSynopsisText && startingCtx !== 'unavailable') {
     const encryptionMode = (startingSegment.rawSession as any)?.encryptionMode === 'plain' ? 'plain' : 'e2ee';
+    const startingRollbackRanges = rollbackRangesBySegment.get(startingSegment) ?? [];
+    const acceptSynopsisCoverage = (seqTo: number) =>
+      acceptsReplaySynopsisCoverage(seqTo, sourceCutoffSeqInclusive, startingRollbackRanges);
     synopsisText = await tryHydrateSynopsisFromSystemRecord({
       credentials: params.credentials,
       sessionId: startingSegment.sessionId,
       encryptionMode,
       ctx: startingCtx.ctx,
+      acceptSynopsisCoverage,
     });
     if (!synopsisText) {
       synopsisText = await tryHydrateSynopsisFromMetadataPointer({
         credentials: params.credentials,
-        rawSession: startingSegment.rawSession,
+        metadata: startingMetadata,
         sessionId: startingSegment.sessionId,
         maxTextChars: params.maxTextChars,
         crypto: startingCtx,
+        acceptSynopsisCoverage,
       });
     }
   }
@@ -468,11 +514,14 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
       }
       firstPage = false;
 
+      const segmentRollbackRanges = rollbackRangesBySegment.get(segment) ?? [];
       const slice = decryptTranscriptReplaySlice({
-        rows: withinDepartureBound(page.messages as readonly RawTranscriptRow[]),
+        rows: withinDepartureBound(page.messages as readonly RawTranscriptRow[])
+          .filter((row) => findContainingRange(row.seq, segmentRollbackRanges) === null),
         crypto: ctx,
         maxTextChars: params.maxTextChars,
         maxDialogItems: pageSize,
+        acceptSynopsisCoverage: seqTo => acceptsReplaySynopsisCoverage(seqTo, cutoff, segmentRollbackRanges),
       });
       unreadableRowCount += slice.unreadableRowCount;
       if (wantSynopsisText && !pageSynopsisText) pageSynopsisText = slice.latestSynopsisText;
@@ -567,12 +616,20 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
   // The window is all agent output, so the instruction it is serving is outside
   // it. One targeted lookup — the newest user row of the source, nothing else —
   // is the whole cost of not handing the target Agent the work without the ask.
-  if (params.sourceKind !== 'side_question' && !lastUserDialogItem && startingCtx !== 'unavailable') {
+  // A rolled-back user row is not the newest instruction: the lookup steps below
+  // its range and asks again, at most once per range.
+  const startingRollbackRanges = rollbackRangesBySegment.get(startingSegment) ?? [];
+  let pinnedBeforeSeq = Math.max(0, sourceCutoffSeqInclusive + 1);
+  for (
+    let attempt = 0;
+    params.sourceKind !== 'side_question' && !lastUserDialogItem && startingCtx !== 'unavailable' && attempt <= startingRollbackRanges.length;
+    attempt += 1
+  ) {
     const pinnedPage = await fetchEncryptedTranscriptMessagesPage({
       token: params.credentials.token,
       sessionId: startingSegment.sessionId,
       limit: 1,
-      beforeSeq: Math.max(0, sourceCutoffSeqInclusive + 1),
+      beforeSeq: pinnedBeforeSeq,
       roles: ['user'],
       deadlineAtMs,
       ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
@@ -580,20 +637,28 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
       if (isAuthenticationError(error)) throw error;
       return null;
     });
-    if (pinnedPage) {
-      const pinnedSlice = decryptTranscriptReplaySlice({
-        // Bounded the same way as the walk, and for the same reason it cannot be
-        // an `afterSeq`: a user turn from BEFORE the returning Agent left is
-        // already in that Agent's own conversation, and pinning it as "the
-        // latest instruction" would restate an ask it has already served.
-        rows: withinDepartureBound(pinnedPage.messages as readonly RawTranscriptRow[]),
-        crypto: startingCtx,
-        maxTextChars: params.maxTextChars,
-        maxDialogItems: 1,
-      });
-      const pinned = pinnedSlice.dialog.find((item) => item.role === 'User');
-      lastUserDialogItem = pinned ? { ...pinned, sessionId: startingSegment.sessionId } : null;
+    const pinnedRolledBackRange = findContainingRange(
+      (pinnedPage?.messages[0] as RawTranscriptRow | undefined)?.seq,
+      startingRollbackRanges,
+    );
+    if (pinnedRolledBackRange) {
+      pinnedBeforeSeq = pinnedRolledBackRange.startSeqInclusive;
+      continue;
     }
+    if (!pinnedPage) break;
+    const pinnedSlice = decryptTranscriptReplaySlice({
+      // Bounded the same way as the walk, and for the same reason it cannot be
+      // an `afterSeq`: a user turn from BEFORE the returning Agent left is
+      // already in that Agent's own conversation, and pinning it as "the
+      // latest instruction" would restate an ask it has already served.
+      rows: withinDepartureBound(pinnedPage.messages as readonly RawTranscriptRow[]),
+      crypto: startingCtx,
+      maxTextChars: params.maxTextChars,
+      maxDialogItems: 1,
+    });
+    const pinned = pinnedSlice.dialog.find((item) => item.role === 'User');
+    lastUserDialogItem = pinned ? { ...pinned, sessionId: startingSegment.sessionId } : null;
+    break;
   }
 
   /**

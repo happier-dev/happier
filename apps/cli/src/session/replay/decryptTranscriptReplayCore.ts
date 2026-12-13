@@ -70,6 +70,7 @@ export function decryptTranscriptReplayCore(params: Readonly<{
   crypto: SessionStoredContentCryptoContext;
   maxTextChars?: number;
   maxDialogItems?: number;
+  acceptSynopsisCoverage?: (seqTo: number) => boolean;
 }>): Readonly<{
   dialog: HappierReplayDialogItem[];
   /**
@@ -123,9 +124,11 @@ export function decryptTranscriptReplayCore(params: Readonly<{
       const synopsisCandidate = tryReadSessionSynopsisText(decryptedValue.meta);
       if (synopsisCandidate) {
         if (
-          !bestSynopsis ||
-          synopsisCandidate.updatedAtMs > bestSynopsis.updatedAtMs ||
-          (synopsisCandidate.updatedAtMs === bestSynopsis.updatedAtMs && synopsisCandidate.seqTo > bestSynopsis.seqTo)
+          params.acceptSynopsisCoverage?.(synopsisCandidate.seqTo) !== false && (
+            !bestSynopsis ||
+            synopsisCandidate.updatedAtMs > bestSynopsis.updatedAtMs ||
+            (synopsisCandidate.updatedAtMs === bestSynopsis.updatedAtMs && synopsisCandidate.seqTo > bestSynopsis.seqTo)
+          )
         ) {
           bestSynopsis = synopsisCandidate;
         }

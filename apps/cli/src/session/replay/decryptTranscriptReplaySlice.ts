@@ -14,6 +14,7 @@ export function decryptTranscriptReplaySlice(params: Readonly<{
   crypto: SessionStoredContentCryptoContext;
   maxTextChars?: number;
   maxDialogItems?: number;
+  acceptSynopsisCoverage?: (seqTo: number) => boolean;
 }>): Readonly<{
   dialog: HappierReplayDialogItem[];
   dialogReferencedSessionMediaWorkspacePaths: readonly (readonly string[])[];
