@@ -2,7 +2,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import nacl from 'tweetnacl';
-import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 import { plugin as workbench } from '../../../../../packages/plugins/database-workbench/src/manifest.js';
 import { definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
@@ -237,7 +237,12 @@ it.each([['worktree', 'endpoints', 'retained producer'], ['environment', 'endpoi
             const storage = createStablePluginStorageService({ pluginId: readAccess.pluginId,
                 paths: resolvePluginStorePaths({ happyHomeDir: fixture.happyHomeDir }), occurrenceId: 'seed-access',
                 signal, isOccurrenceCurrent: () => true });
-            const kit = await createPluginTestkit({ manifest: workbench.manifest, module: workbench, services: { storage } });
+            const resources = {
+                ...createTestResourceInvocationContext().resources,
+                // Access is seeded before the signed reader opens any Resource demand.
+                async notifyDemands() {},
+            };
+            const kit = await createPluginTestkit({ manifest: workbench.manifest, module: workbench, services: { storage, resources } });
             try {
                 const discovery = kit.registration('serviceLaunchEnvironments', 'database-discovery');
                 if (!discovery) throw new Error('Missing Workbench service discovery');
