@@ -374,6 +374,9 @@ jobs:
           # empty string to publish an intentionally blind one.
           VITE_POSTHOG_KEY: ${{ vars.VITE_POSTHOG_KEY }}
           HAPPIER_WEBSITE_PLANS_URL: ${{ vars.HAPPIER_WEBSITE_PLANS_URL }}
+          # Each public checkout link must return to /thanks on this target's origin.
+          VITE_POLAR_SUPPORTER_ONCE_CHECKOUT_URL: ${{ vars[format('VITE_POLAR_SUPPORTER_ONCE_CHECKOUT_URL_{0}', inputs.environment)] }}
+          VITE_POLAR_SUPPORTER_MONTHLY_CHECKOUT_URL: ${{ vars[format('VITE_POLAR_SUPPORTER_MONTHLY_CHECKOUT_URL_{0}', inputs.environment)] }}
         run: pnpm --filter @happier-dev/website run build
       - name: Upload built site across the trust boundary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
