@@ -6592,6 +6592,11 @@ without an installation key requires re-pairing.
   encryption migration and API-token issuance require a current unbound Account
   app sign-in with present-user authority. Home returns `present_user_required`
   for Machine-bound, terminal, legacy and automation credentials on these writes.
+  PQ enrollment preparation (`prepare_pq_enrollment`), PQ enrollment (`enroll_pq`),
+  and Account-scoped reseal completion (`reseal/complete`) instead accept any
+  person-class credential (CLI and daemon included), because the incumbent-key
+  enrollment proof and server-verified reseal state are the barrier; mode changes
+  and the other Account Security writes keep the unbound app sign-in requirement.
 - An unbound Account app sign-in can read or save `cloudMachineDefaultAccess`
   using `GET` or `PUT /v1/account/cloud-machine-default-access`. The stored
   preference starts at Full and applies to eligible newly enrolled cloud

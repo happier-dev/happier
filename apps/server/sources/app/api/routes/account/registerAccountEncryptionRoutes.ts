@@ -233,7 +233,7 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
     app.post(
         "/v1/account/encryption/reseal/complete",
         {
-            preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
+            preHandler: [app.authenticate, requirePresentUser],
             schema: {
                 body: AccountScopedResealCompletionRequestSchema,
                 response: {
@@ -263,7 +263,11 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                     }
                 },
                 app.authenticate,
-                requireNonMachinePresentUserSignIn,
+                async (request, reply) => {
+                    return "operation" in request.body
+                        ? requirePresentUser(request, reply)
+                        : requireNonMachinePresentUserSignIn(request, reply);
+                },
             ],
             schema: {
                 body: z.union([AccountEncryptionModeUpdateRequestSchema, AccountPqEnrollmentMutationRequestV1Schema]),
