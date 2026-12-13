@@ -271,7 +271,6 @@ async function resolveQualifiedUsageBinding(
         accountId: string;
         source: QualifiedConnectedServiceUsageSourceV4;
         allowLegacyUnfencedCredential?: boolean;
-        fenceGroupMembership?: boolean;
         expectedBasis?: QualifiedUsageWriteBasis;
     }>,
 ) {
@@ -284,167 +283,161 @@ async function resolveQualifiedUsageBinding(
             params.allowLegacyUnfencedCredential,
     });
     if (params.expectedBasis) assertQualifiedUsageWriteBasis(binding.credential, params.expectedBasis);
-    let groupGeneration: number | null = null;
-    if (source.bindingKind === "group_member") {
-        const qualifiedGroupDigest =
-            createQualifiedConnectedAccountGroupDigest({
-                service: source.ref.service,
-                groupId: source.groupId,
-            });
-        const group = await tx.connectedServiceAuthGroup.findUnique({
+    if (source.bindingKind !== "group_member") return { source, ...binding };
+    const groupGeneration = await resolveQualifiedUsageGroupGeneration(tx, {
+        accountId: params.accountId, source, credential: binding.credential,
+    });
+    return { source: { ...source, groupGeneration }, ...binding };
+}
+
+async function resolveQualifiedUsageGroupGeneration(
+    tx: QualifiedUsageStorage,
+    params: Readonly<{
+        accountId: string;
+        source: Extract<QualifiedConnectedServiceUsageSourceV4, { bindingKind: "group_member" }>;
+        credential: QualifiedUsageCredential;
+        fenceGroupMembership?: true;
+    }>,
+): Promise<number> {
+    const { source, credential } = params;
+    const qualifiedGroupDigest =
+        createQualifiedConnectedAccountGroupDigest({
+            service: source.ref.service,
+            groupId: source.groupId,
+        });
+    const group = await tx.connectedServiceAuthGroup.findUnique({
+        where: {
+            accountId_qualifiedGroupDigest: {
+                accountId: params.accountId,
+                qualifiedGroupDigest,
+            },
+        },
+        select: {
+            id: true,
+            accountId: true,
+            servicePluginId: true,
+            serviceLocalId: true,
+            generation: true,
+            qualifiedServiceDigest: true,
+            qualifiedGroupDigest: true,
+            groupId: true,
+        },
+    });
+    if (!group) {
+        throw new ConnectedServiceUsageSourceBindingError(
+            "Qualified Connected Account group binding does not exist",
+            "unavailable",
+        );
+    }
+    try {
+        const storedGroupRef =
+            parseStoredQualifiedConnectedAccountGroupRef(group);
+        if (
+            group.accountId !== params.accountId
+            || storedGroupRef.service.pluginId
+                !== source.ref.service.pluginId
+            || storedGroupRef.service.localId
+                !== source.ref.service.localId
+            || storedGroupRef.groupId !== source.groupId
+            || group.qualifiedServiceDigest
+                !== credential.qualifiedServiceDigest
+            || group.qualifiedGroupDigest
+                !== qualifiedGroupDigest
+        ) {
+            throw new Error("group binding mismatch");
+        }
+    } catch {
+        throw new ConnectedServiceUsageSourceBindingError(
+            "Qualified Connected Account group binding identity mismatch",
+        );
+    }
+    const member =
+        await tx.connectedServiceAuthGroupMember.findUnique({
             where: {
-                accountId_qualifiedGroupDigest: {
-                    accountId: params.accountId,
-                    qualifiedGroupDigest,
+                groupDbId_credentialId: {
+                    groupDbId: group.id,
+                    credentialId: credential.id,
                 },
             },
             select: {
-                id: true,
                 accountId: true,
-                servicePluginId: true,
-                serviceLocalId: true,
-                generation: true,
+                credentialId: true,
                 qualifiedServiceDigest: true,
                 qualifiedGroupDigest: true,
-                groupId: true,
+                qualifiedIdentityDigest: true,
+                enabled: true,
+                updatedAt: true,
             },
         });
-        if (!group) {
+    if (!member) {
+        throw new ConnectedServiceUsageSourceBindingError(
+            "Qualified Connected Account group member is unavailable",
+            "unavailable",
+        );
+    }
+    if (
+        member.accountId !== params.accountId
+        || member.credentialId
+            !== credential.id
+        || member.qualifiedServiceDigest
+            !== group.qualifiedServiceDigest
+        || member.qualifiedGroupDigest
+            !== group.qualifiedGroupDigest
+        || member.qualifiedIdentityDigest
+            !== credential.qualifiedIdentityDigest
+    ) {
+        throw new ConnectedServiceUsageSourceBindingError(
+            "Qualified Connected Account group member identity mismatch",
+        );
+    }
+    if (!member.enabled) {
+        throw new ConnectedServiceUsageSourceBindingError(
+            "Qualified Connected Account group member is unavailable",
+            "unavailable",
+        );
+    }
+    let admittedGeneration = group.generation;
+    if (params.fenceGroupMembership) {
+        const fenced = await tx.connectedServiceAuthGroupMember.updateMany({
+            where: {
+                groupDbId: group.id,
+                credentialId: credential.id,
+                accountId: params.accountId,
+                enabled: true,
+                updatedAt: member.updatedAt,
+            },
+            // Like credential admission, retain the tuple lock without
+            // changing metadata. Lifecycle removal waits for source insertion
+            // and then removes its committed sources in its current statement view.
+            data: { updatedAt: member.updatedAt },
+        });
+        if (fenced.count !== 1) {
+            throw new ConnectedServiceUsageSourceBindingError(
+                "Qualified Connected Account group member is unavailable",
+                "unavailable",
+            );
+        }
+        const currentGroup = await tx.connectedServiceAuthGroup.findUnique({
+            where: { id: group.id }, select: { generation: true },
+        });
+        if (!currentGroup) {
             throw new ConnectedServiceUsageSourceBindingError(
                 "Qualified Connected Account group binding does not exist",
                 "unavailable",
             );
         }
-        try {
-            const storedGroupRef =
-                parseStoredQualifiedConnectedAccountGroupRef(group);
-            if (
-                group.accountId !== params.accountId
-                || storedGroupRef.service.pluginId
-                    !== source.ref.service.pluginId
-                || storedGroupRef.service.localId
-                    !== source.ref.service.localId
-                || storedGroupRef.groupId !== source.groupId
-                || group.qualifiedServiceDigest
-                    !== binding.credential.qualifiedServiceDigest
-                || group.qualifiedGroupDigest
-                    !== qualifiedGroupDigest
-            ) {
-                throw new Error("group binding mismatch");
-            }
-        } catch {
-            throw new ConnectedServiceUsageSourceBindingError(
-                "Qualified Connected Account group binding identity mismatch",
-            );
-        }
-        const member =
-            await tx.connectedServiceAuthGroupMember.findUnique({
-                where: {
-                    groupDbId_credentialId: {
-                        groupDbId: group.id,
-                        credentialId: binding.credential.id,
-                    },
-                },
-                select: {
-                    accountId: true,
-                    credentialId: true,
-                    qualifiedServiceDigest: true,
-                    qualifiedGroupDigest: true,
-                    qualifiedIdentityDigest: true,
-                    enabled: true,
-                    updatedAt: true,
-                },
-            });
-        if (!member) {
-            throw new ConnectedServiceUsageSourceBindingError(
-                "Qualified Connected Account group member is unavailable",
-                "unavailable",
-            );
-        }
-        if (
-            member.accountId !== params.accountId
-            || member.credentialId
-                !== binding.credential.id
-            || member.qualifiedServiceDigest
-                !== group.qualifiedServiceDigest
-            || member.qualifiedGroupDigest
-                !== group.qualifiedGroupDigest
-            || member.qualifiedIdentityDigest
-                !== binding.credential.qualifiedIdentityDigest
-        ) {
-            throw new ConnectedServiceUsageSourceBindingError(
-                "Qualified Connected Account group member identity mismatch",
-            );
-        }
-        if (!member.enabled) {
-            throw new ConnectedServiceUsageSourceBindingError(
-                "Qualified Connected Account group member is unavailable",
-                "unavailable",
-            );
-        }
-        let admittedGeneration = group.generation;
-        if (params.fenceGroupMembership) {
-            const fenced = await tx.connectedServiceAuthGroupMember.updateMany({
-                where: {
-                    groupDbId: group.id,
-                    credentialId: binding.credential.id,
-                    accountId: params.accountId,
-                    enabled: true,
-                    updatedAt: member.updatedAt,
-                },
-                // Like credential admission, retain the tuple lock without
-                // changing metadata. Lifecycle removal waits for source insertion
-                // and then removes its committed sources in its current statement view.
-                data: { updatedAt: member.updatedAt },
-            });
-            if (fenced.count !== 1) {
-                throw new ConnectedServiceUsageSourceBindingError(
-                    "Qualified Connected Account group member is unavailable",
-                    "unavailable",
-                );
-            }
-            const currentGroup = await tx.connectedServiceAuthGroup.findUnique({
-                where: { id: group.id }, select: { generation: true },
-            });
-            if (!currentGroup) {
-                throw new ConnectedServiceUsageSourceBindingError(
-                    "Qualified Connected Account group binding does not exist",
-                    "unavailable",
-                );
-            }
-            admittedGeneration = currentGroup.generation;
-        }
-        if (
-            source.groupGeneration !== undefined
-            && source.groupGeneration !== admittedGeneration
-        ) {
-            throw new ConnectedServiceUsageSourceBindingError(
-                "Qualified Connected Account group generation is stale",
-                "unavailable",
-            );
-        }
-        groupGeneration = source.groupGeneration ?? admittedGeneration;
+        admittedGeneration = currentGroup.generation;
     }
-    if (source.bindingKind === "group_member") {
-        if (groupGeneration === null) {
-            throw new ConnectedServiceUsageSourceBindingError(
-                "Qualified Connected Account group generation is unavailable",
-                "unavailable",
-            );
-        }
-        return {
-            source: { ...source, groupGeneration },
-            credential: binding.credential,
-            providerAccountId: binding.providerAccountId,
-            providerOrganizationId: binding.providerOrganizationId,
-        };
+    if (
+        source.groupGeneration !== undefined
+        && source.groupGeneration !== admittedGeneration
+    ) {
+        throw new ConnectedServiceUsageSourceBindingError(
+            "Qualified Connected Account group generation is stale",
+            "unavailable",
+        );
     }
-    return {
-        source,
-        credential: binding.credential,
-        providerAccountId: binding.providerAccountId,
-        providerOrganizationId: binding.providerOrganizationId,
-    };
+    return source.groupGeneration ?? admittedGeneration;
 }
 
 function assertQualifiedUsageOwnership(params: Readonly<{
@@ -1014,7 +1007,10 @@ async function fenceQualifiedUsageWrite(tx: Tx, params: Readonly<{
         throw new QualifiedConnectedAccountUsageBasisError({ reason: "concurrent_mutation", credentialRevision, configurationRevision: latest.credential.configurationRevision });
     }
     if (params.source.bindingKind === "group_member") {
-        await resolveQualifiedUsageBinding(tx, { accountId: params.accountId, source: params.source, fenceGroupMembership: true });
+        // The credential comparison above holds the admitted tuple until commit.
+        await resolveQualifiedUsageGroupGeneration(tx, {
+            accountId: params.accountId, source: params.source, credential, fenceGroupMembership: true,
+        });
     }
 }
 

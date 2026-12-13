@@ -16,6 +16,7 @@ import { teamId, teamResponse } from '../../../../../../../../packages/plugins/m
 
 import { db } from "@/storage/db";
 import { inTx } from '@/storage/inTx';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { QualifiedConnectedServiceUsageSourceV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -588,8 +589,14 @@ describe("qualified Connected Account usage stored identity", () => {
         await writeQualifiedProviderAccountUsageRecord({ ...write, expectedCredentialRevision: otherCredential.credentialRevision,
             source: { ref: otherRef, bindingKind: 'account' } });
         await writeQualifiedProviderAccountUsageRecord({ ...write, source: { ref, bindingKind: 'account' } });
-        await writeQualifiedProviderAccountUsageRecord({ ...write, source: { ref, bindingKind: 'group_member', groupId: groupRef.groupId,
-            groupGeneration: member.group.generation } });
+        let credentialReads = 0;
+        const stopObserving = observeSqliteRequests({ before: ({ model, action }) => {
+            if (model === 'ServiceAccountToken' && action === 'findUnique') credentialReads++;
+        } });
+        await expect(writeQualifiedProviderAccountUsageRecord({ ...write,
+            source: { ref, bindingKind: 'group_member', groupId: groupRef.groupId, groupGeneration: member.group.generation },
+        }).finally(stopObserving)).resolves.toEqual({ sourceOutcome: { status: 'linked' } });
+        expect(credentialReads).toBe(1);
         expect(await db.connectedServiceUsageSource.count({ where: { accountId: account.id } })).toBe(3);
         const refusedKey = createProviderAccountUsageRecordKey({
             accountSubjectId: buildQualifiedConnectedAccountLocalSubjectId(ref), subjectKind: 'unknown',
