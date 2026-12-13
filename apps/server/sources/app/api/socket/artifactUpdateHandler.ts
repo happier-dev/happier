@@ -11,6 +11,7 @@ import { readSessionAccessAuthenticationFromSocket } from "@/app/session/access/
 import { hasCurrentSocketCredential } from "./socketCredentialCurrentness";
 import { ArtifactStoredKindV1Schema } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ApprovalArtifactQueryHintsV1Schema, type ApprovalArtifactQueryHintsV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
+import { ContentPublicKeyFingerprintSchema } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 
 /**
  * Refuses a socket operation whose credential is no longer current and closes
@@ -263,11 +264,12 @@ export function artifactUpdateHandler(userId: string, socket: Socket) {
         dataEncryptionKey: string;
         provenance?: string | null;
         provenanceDataEncryptionKey?: string | null;
+        expectedOwnerContentPublicKeyFingerprint?: string;
     } & Partial<ApprovalArtifactQueryHintsV1>, callback: (response: any) => void) => {
         try {
             websocketEventsCounter.inc({ event_type: 'artifact-create' });
 
-            const { id, header, body, dataEncryptionKey } = data;
+            const { id, header, body, dataEncryptionKey, expectedOwnerContentPublicKeyFingerprint } = data;
 
             if (!ApprovalArtifactQueryHintsV1Schema.safeParse({ approvalState: data.approvalState ?? null,
                 approvalSessionId: data.approvalSessionId ?? null }).success) {
@@ -292,7 +294,9 @@ export function artifactUpdateHandler(userId: string, socket: Socket) {
             }
 
             // Validate input
-            if (!id || typeof header !== 'string' || typeof body !== 'string' || typeof dataEncryptionKey !== 'string') {
+            if (!id || typeof header !== 'string' || typeof body !== 'string' || typeof dataEncryptionKey !== 'string'
+                || (expectedOwnerContentPublicKeyFingerprint !== undefined
+                    && !ContentPublicKeyFingerprintSchema.safeParse(expectedOwnerContentPublicKeyFingerprint).success)) {
                 if (callback) {
                     callback({ result: 'error', message: 'Invalid parameters' });
                 }
@@ -316,6 +320,7 @@ export function artifactUpdateHandler(userId: string, socket: Socket) {
                 provenance: data.provenance == null ? undefined : privacyKit.decodeBase64(data.provenance),
                 provenanceDataEncryptionKey: data.provenanceDataEncryptionKey == null ? undefined : privacyKit.decodeBase64(data.provenanceDataEncryptionKey),
                 writerAuthTokenKind: socket.data.authTokenKind,
+                expectedOwnerContentPublicKeyFingerprint,
             });
 
             if (!result.ok) {

@@ -692,7 +692,8 @@ connection types receives no response.
   - Response: `{ result: "success", artifact }` or `{ result: "error", message }`
 
 - `artifact-create`
-  - `{ id, header, body, dataEncryptionKey }`
+  - `{ id, header, body, dataEncryptionKey, expectedOwnerContentPublicKeyFingerprint? }`
+  - In 0.3 development, encrypted creates whose key envelope targets an Account recipient carry the current recipient fingerprint. The Artifact write owner applies the same admission as HTTP.
   - Response: `{ result: "success", artifact }` or `{ result: "error", message }`
 
 - `artifact-update`
