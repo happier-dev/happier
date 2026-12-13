@@ -718,7 +718,8 @@ export const DeploymentEnvironmentDraft = React.memo(
         : others;
     }, [allMachines, answers, lookedAfterMachineId, lookedAfterMachineName, lookedAfterMachineOnline]);
     const alwaysOn = useAlwaysOnLookAfter({ serverId: props.lifetime?.scope.serverId ?? null, machine: lookedAfterMachine,
-      scope: props.lifetime?.scope, caretakerMachines, enabled: machineLookAfterDemanded, testID: 'project-deployments.draft' });
+      scope: props.lifetime?.scope, caretakerMachines, enabled: machineLookAfterDemanded, disabled: setupReadOnly,
+      testID: 'project-deployments.draft' });
     const setupProviderNotice = onPlatform && platformTarget ? platformProvider?.reviewNotice : null;
     const railpack = !onPlatform && repositoryBuild === 'railpack' && !storedDefinition && !props.copyFrom && !hasCatalogApp
       && effectiveRepository != null;

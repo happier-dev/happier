@@ -35,6 +35,7 @@ vi.mock('expo-router', () => routerMock.module);
 
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { alwaysOnAccountPlanFixture } from '@/dev/testkit/fixtures/alwaysOnAccountPlan';
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -1087,6 +1088,8 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
     const modalShow = vi.spyOn(Modal, 'show');
     const modalConfirm = vi.spyOn(Modal, 'confirm');
     try {
+      // A Home that offers Always-On, so Setup carries "Looked after by" beside the Machine.
+      homes.answer(serverId, '/v1/account/plan', { body: alwaysOnAccountPlanFixture('proAtLimit') });
       homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
         actionId: 'deployments.environments.create', tokenEpoch: 0, execute: (input) => {
@@ -1146,6 +1149,10 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       await act(async () => field(screen, 'project-deployments.draft.project.newName').props.onChangeText('Operations'));
       await act(async () => field(screen, 'project-deployments.draft.composeDocument').props.onChangeText('services:\n  web:\n    image: nginx\n'));
       await settle(() => expect(frame().primary.disabled).toBe(false));
+      const lookedAfterBy = () => screen.root.findAll(node => node.props.testID === 'project-deployments.draft.lookedAfterBy'
+        && typeof node.props.onSelect === 'function')[0];
+      await settle(() => expect(lookedAfterBy()).toBeDefined());
+      expect(lookedAfterBy()!.props.disabled).not.toBe(true);
       expect(field(screen, 'project-deployments.draft.nameField').props.editable).not.toBe(false);
       await act(async () => { void frame().press(); });
       await settle(() => expect(screen.findByTestId('project-deployments.draft.deployAsk')).not.toBeNull());
@@ -1153,6 +1160,8 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       // Saved and asking: Setup reads back what was saved, so nothing on it can change what is about to run.
       for (const id of ['project-deployments.draft.nameField', 'project-deployments.draft.composeDocument',
         'project-deployments.draft.project.newName']) expect(field(screen, id).props.editable).toBe(false);
+      // "Looked after by" is part of Setup too: it reads back while the ask is open.
+      expect(lookedAfterBy()?.props.disabled).toBe(true);
       // Beside Back (which only declines), the ask offers to discard the Environment the press saved.
       expect(frame().secondary).toMatchObject({ title: translate('newApp.deploy.askDiscard', { name: 'Production' }),
         testID: 'project-deployments.draft.deployAsk.discard' });
