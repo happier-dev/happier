@@ -19,6 +19,14 @@ const output = {
 };
 
 describe('operation attachment output adapter', () => {
+  it('carries a confirmed cancellation refusal from the Machine RPC to the Action', async () => {
+    const errorCode = 'database_transaction_timeout';
+    const failureCause = { phase: 'home.database.transaction', errorClass: 'HttpStatusError', errorCode, httpStatus: 503 };
+    const transport: ActionOperationMachineTransportV1 = async () => ({ error: errorCode, errorCode, failureCause, effectAttempted: false });
+    await expect(executeActionOperationActionV1({ actionId: 'action.operations.cancel', input: address, transport }))
+      .rejects.toMatchObject({ rpcErrorCode: errorCode, failureCause, effectAttempted: false });
+  });
+
   it('reads a failed operation and its output when the worker adds an unfamiliar cause', async () => {
     const transport: ActionOperationMachineTransportV1 = async ({ method }) => method === 'actionOperation.get.v2'
       ? { kind: 'found', operation: { ...command, error: { ...command.error,

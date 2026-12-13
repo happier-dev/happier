@@ -18,13 +18,14 @@ it.each(['plain', 'e2ee'] as const)('clears exact pending through the fresh canc
     await exerciseCancellation(mode, 'accepted');
 });
 
-it.each(['clear refused', 'proof withdrawn after read', 'newer pending'] as const)(
+it.each(['clear refused', 'proof withdrawn after read', 'newer pending', 'read rolled back', 'clear rolled back'] as const)(
     'keeps the accepted operation running when %s prevents protected cleanup', async outcome => {
         await exerciseCancellation('e2ee', outcome);
     },
 );
 
-async function exerciseCancellation(mode: 'plain' | 'e2ee', outcome: 'accepted' | 'clear refused' | 'proof withdrawn after read' | 'newer pending') {
+async function exerciseCancellation(mode: 'plain' | 'e2ee', outcome: 'accepted' | 'clear refused' | 'proof withdrawn after read' | 'newer pending'
+    | 'read rolled back' | 'clear rolled back') {
     const detail = createDeploymentEnvironmentDetailV1();
     const receipt = createDeploymentReceiptDetailV1();
     const serverId = 'srv_cancel_pending';
@@ -61,6 +62,10 @@ async function exerciseCancellation(mode: 'plain' | 'e2ee', outcome: 'accepted' 
             if (request.method === 'GET' && url.pathname === `/v1/deployments/environments/${environment.id}`) {
                 metadataReads += 1;
                 if (cancellationStarted && outcome === 'proof withdrawn after read') fixture?.setCurrent(false);
+                if (cancellationStarted && outcome === 'read rolled back') {
+                    expect(request.options?.headers).toMatchObject({ [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: fixture?.root.token });
+                    return { status: 503, data: { error: 'database_transaction_timeout', statusCode: 503, transactionOutcome: 'rolled_back' } };
+                }
                 return { status: 200, data: { ok: true, environment: { ...environment, revision: metadataRevision },
                     targetLinks: detail.targetLinks.map(item => item.targetLink), ...(retained ? { pendingDeploy: retained } : {}) } };
             }
@@ -72,6 +77,9 @@ async function exerciseCancellation(mode: 'plain' | 'e2ee', outcome: 'accepted' 
                 clearBodies.push(request.body);
                 expect(request.options?.headers).toMatchObject({ [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: fixture?.root.token });
                 if (outcome === 'clear refused') return { status: 403, data: { ok: false, error: 'deployment_access_denied' } };
+                if (outcome === 'clear rolled back') {
+                    return { status: 503, data: { error: 'database_transaction_conflict_exhausted', statusCode: 503 } };
+                }
                 retained = undefined;
                 metadataRevision += 1;
                 return { status: 200, data: { ok: true, environmentId: environment.id, revision: metadataRevision } };
@@ -127,25 +135,28 @@ async function exerciseCancellation(mode: 'plain' | 'e2ee', outcome: 'accepted' 
             expect(clearBodies).toEqual([{ serverId, environmentId: environment.id, expectedRevision: environment.revision + 1,
                 actionOperationId: operationId, pendingDeploy }]);
             expect(retained).toBeUndefined();
-            await expect(runner.waitForTerminal(scope, operationId, undefined, true)).resolves.toMatchObject({ state: 'cancelled' });
+            await expect(runner.waitForTerminal(scope, operationId, undefined, { includeSetupReview: true })).resolves.toMatchObject({ state: 'cancelled' });
         } else {
-            const errorCode = outcome === 'clear refused' ? 'deployment_access_denied'
-                : outcome === 'newer pending' ? 'deployment_conflict' : 'action_forbidden';
+            const rollback = outcome === 'read rolled back' ? 'database_transaction_timeout'
+                : outcome === 'clear rolled back' ? 'database_transaction_conflict_exhausted' : undefined;
+            const errorCode = rollback ?? (outcome === 'clear refused' ? 'deployment_access_denied'
+                : outcome === 'newer pending' ? 'deployment_conflict' : 'action_forbidden');
             // Exercise the public Action adapter after the real RPC response;
             // an exception message alone must not erase the domain refusal code.
             await expect(executeActionOperationActionV1({ actionId: 'action.operations.cancel',
                 input: { serverId, machineId: scope.machineId, operationId },
                 transport: async () => cancel(operationId),
-            })).rejects.toMatchObject({ rpcErrorCode: errorCode });
+            })).rejects.toMatchObject({ rpcErrorCode: errorCode, ...(rollback ? { effectAttempted: false,
+                failureCause: { phase: 'home.database.transaction', errorCode: rollback, httpStatus: 503 } } : {}) });
             expect(store.get(scope, operationId)).toMatchObject({ state: 'running' });
             expect(retained).toEqual(before);
-            expect(clearBodies).toHaveLength(outcome === 'clear refused' ? 1 : 0);
+            expect(clearBodies).toHaveLength(outcome === 'clear refused' || outcome === 'clear rolled back' ? 1 : 0);
         }
         expect(metadataReads).toBe(readsBeforeCancellation + 1);
         expect(artifactOpens).toBe(opensBeforeCancellation);
         expect(native).not.toHaveBeenCalled();
     } finally {
         runner.cancel(scope, operationId);
-        await runner.waitForTerminal(scope, operationId, undefined, true);
+        await runner.waitForTerminal(scope, operationId, undefined, { includeSetupReview: true });
     }
 }

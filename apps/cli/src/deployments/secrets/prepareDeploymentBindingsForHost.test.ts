@@ -10,6 +10,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, accou
     type ActionExecutorContext, type DeploymentBindingsSetInputV1 } from '@happier-dev/protocol';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
@@ -31,7 +32,7 @@ import { createOwnServerDeploymentRuntimeForHost } from '../targets/ownServer/ow
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encodeBase64, encryptWithDataKey, getRandomBytes } from '@/api/encryption';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import type { StoredCredentials } from '@/persistence';
@@ -93,6 +94,8 @@ it.each([
         name: 'binds the generated E2EE read login inside its reviewed read setup next to a Railway runtime and its writer' },
     { placementChange: false, mode: 'e2ee' as const, external: false, managedDataRole: true, providerRuntime: true, readAccessChild: true, replay: true,
         name: 'binds the read login under the signed E2EE read-setup root it was reviewed in' },
+    { placementChange: false, mode: 'e2ee' as const, external: false, managedDataRole: true, providerRuntime: true, readAccessChild: true, replay: true,
+        metadataRollback: true, name: 'preserves Home snapshot rollback during signed E2EE read-access bindings preparation' },
     { placementChange: false, mode: 'plain' as const, external: false, preTarget: true, managedDataRole: true,
         name: 'seals a managed read role to its admitted controller without a runtime target' },
     { placementChange: false, mode: 'plain' as const, external: false, preTarget: true, managedDataRole: true, replaceManagedDataRole: true,
@@ -103,7 +106,7 @@ it.each([
     { placementChange: false, mode: 'e2ee' as const, external: false, atomicMove: true, name: 'saves the reviewed database connection and ordinary secret bindings atomically for E2EE' },
     { placementChange: true, mode: 'plain' as const, external: false, name: 'refreshes exact shared-resource uses after the current placement writer moves builder C to runtime A' },
     { placementChange: true, mode: 'plain' as const, external: true, name: 'acquires one selected vault field for build and runtime through real deployment preparation' },
-])('$name', async ({ placementChange, mode, external, replay, atomicMove, preTarget, preTargetWithBuilder, configureChild, templateChild, missingCustody, managedDataRole, replaceManagedDataRole, readAccessChild, ownDataRole, removeOwnDataRole, unregisteredCli, uncodedReadFailure, providerRuntime }) => {
+])('$name', async ({ placementChange, mode, external, replay, atomicMove, preTarget, preTargetWithBuilder, configureChild, templateChild, missingCustody, managedDataRole, replaceManagedDataRole, readAccessChild, ownDataRole, removeOwnDataRole, unregisteredCli, uncodedReadFailure, providerRuntime, metadataRollback }) => {
     const detail = createDeploymentEnvironmentDetailV1();
     if (ownDataRole) delete detail.targetLinks[0]!.targetLink.activeDeploymentId;
     if (atomicMove) detail.content.definition = await normalizeStoredComposeDefinitionInput({ from: 'compose',
@@ -113,8 +116,13 @@ it.each([
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', fixture })).toString('base64url')}.signature`;
     const requesterToken = `header.${Buffer.from(JSON.stringify({ sub: 'requester', fixture })).toString('base64url')}.signature`;
     const machineKey = new Uint8Array(32).fill(47);
+    const enrolledReadAccess = readAccessChild && mode === 'e2ee';
+    const serverId = enrolledReadAccess ? 'srv_bindings_read_access' : 'home';
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null : {
-        type: 'dataKey', machineKey, publicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey } };
+        type: 'dataKey', machineKey, publicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey,
+        ...(enrolledReadAccess ? { contentRoot: deriveAccountContentRootV2(machineKey) } : {}) } };
+    const currentness = enrolledReadAccess ? await createAccountSealCurrentnessFixture(credentials, serverId)
+        : createAccountEncryptionCurrentnessFixture({ mode });
     const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'saved-secret', credentials, mode });
     const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
         : encodeBase64(encryptWithDataKey(value, resource.dataKey));
@@ -142,7 +150,7 @@ it.each([
     const seed = new Uint8Array(32).fill(31), keys = nacl.sign.keyPair.fromSeed(seed);
     const installation = { machineId: 'machine-a', installationId: 'installation-a', publicKey: Buffer.from(keys.publicKey).toString('base64url'),
         xWingPublicKey: (await machineSecretGrantTestKeys(seed)).wire.xWingPublicKey };
-    const requesterIdentity = selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: 'home',
+    const requesterIdentity = selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: serverId,
         hostAccountAutomation: { accountId: 'owner', custodianAccountId: 'owner', machineId: installation.machineId,
             installationId: installation.installationId } });
     const builderKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(32));
@@ -166,11 +174,11 @@ it.each([
     // The reviewed read setup (one Apply) whose binding child consumes that admission.
     const readSetupParent = managedDataLink ? { actionId: 'action.invoke' as const, input: {
         action: { pluginId: 'happier.database', localId: 'read-access/create' }, input: { target: { kind: 'managed_deployment',
-            environment: { serverId: 'home', environmentId: detail.environment.id, projectSourceId: detail.environment.projectSourceId },
+            environment: { serverId, environmentId: detail.environment.id, projectSourceId: detail.environment.projectSourceId },
             targetLinkId: managedDataLink.id, contribution: { pluginId: 'fixture.data', contributionId: 'database' },
             platformProjectId: 'project', branchId: 'branch', database: 'app' },
             mode: 'apply', role: 'happier_ro_fixture', statements: ['CREATE ROLE happier_ro_fixture'] } } } : undefined;
-    let environment = { ...detail.environment, revision: configureChild ? 2 : detail.environment.revision, buildMachineId: preTarget && !preTargetWithBuilder ? undefined : placementChange ? builder.machineId : installation.machineId,
+    let environment = { ...detail.environment, serverId, revision: configureChild ? 2 : detail.environment.revision, buildMachineId: preTarget && !preTargetWithBuilder ? undefined : placementChange ? builder.machineId : installation.machineId,
         runtimeTargetLinkId: preTarget ? undefined : detail.environment.runtimeTargetLinkId };
     vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
         installationId: installation.installationId, publicKey: installation.publicKey,
@@ -264,8 +272,7 @@ it.each([
             expect(options?.params).toEqual({ account: 'vault-owner', reference: 'op://selected/field' });
             return { status: 200, data: { value: 'private-runtime-value' } };
         }
-        if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200,
-            data: createAccountEncryptionCurrentnessFixture({ mode }) };
+        if (new URL(url, serverHttpBaseUrl).pathname === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
         if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode, updatedAt: 0 } };
         if (url.endsWith('/v1/account/saved-secrets/resources/materials')) {
             materialReads++;
@@ -337,6 +344,11 @@ it.each([
         }
         if (uncodedReadFailure) throw new Error('binding_read_unavailable token=private-boundary-token');
         environmentReads++;
+        if (metadataRollback) {
+            expect(config.method).toBe('GET');
+            expect(new URL(config.url!).pathname).toBe(`/v1/deployments/environments/${environment.id}`);
+            return { status: 503, data: { error: 'database_transaction_timeout', statusCode: 503, transactionOutcome: 'rolled_back' } };
+        }
         const data = { ok: true, environment, targetLinks: detail.targetLinks.map(item => item.targetLink) };
         const parsed = DeploymentEnvironmentGetResultV1Schema.safeParse(data);
         if (!parsed.success) boundaryIssues.push(parsed.error.issues.map(issue => ({ code: issue.code, path: issue.path })));
@@ -354,10 +366,10 @@ it.each([
             const channel = await createRequesterCurrentnessSocketHarness();
             onTestFinished(() => channel.close());
             const requester = await admitRequesterAccountActionContext({ credentials: missingCustody ? { ...credentials, token: requesterToken } : credentials,
-                serverId: 'home', serverIdentityId: 'home',
+                serverId, serverIdentityId: serverId,
                 serverHttpBaseUrl, isCurrent: async () => current,
                 authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'approved-copy-root', binding: {
-                    accountId: missingCustody ? 'requester' : 'owner', custodianAccountId: 'owner', accountEncryptionMode: mode, serverIdentityId: 'home',
+                    accountId: missingCustody ? 'requester' : 'owner', custodianAccountId: 'owner', accountEncryptionMode: mode, serverIdentityId: serverId,
                     machineId: installation.machineId, installationId: installation.installationId,
                     actionId: readAccessChild ? 'action.invoke' : templateChild ? 'deployments.templates.instantiate' : configureChild ? 'deployments.environments.create' : 'deployments.bindings.set',
                     ...(readAccessChild && readSetupParent ? {
@@ -379,7 +391,7 @@ it.each([
             if (!requester) throw new Error('The root requester must be admitted');
             onTestFinished(() => requester.dispose());
             const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: requester.authorization,
-                serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl, target: requester.authorization.binding.target,
+                serverId, serverIdentityId: serverId, serverHttpBaseUrl, target: requester.authorization.binding.target,
                 installationId: installation.installationId, privateKey: keys.secretKey, rootAdmitted: true });
             if (!authorization) throw new Error('The root requester HTTP custody must be projected');
             replayContext = { externalActionExecutionAuthorization: authorization,
@@ -394,7 +406,8 @@ it.each([
                     requesterAccountProjection: projection, requesterHttpProjection: authorization.requesterHttpProjection } };
             }
         }
-        const host = { credentials, serverId: 'home', serverHttpBaseUrl,
+        const host = { credentials, serverId, serverHttpBaseUrl,
+            ...(enrolledReadAccess ? { accountArtifacts: createCredentialedAccountArtifactStore(credentials, { serverIdentityId: serverId }) } : {}),
             machineId: installation.machineId, ...(replay && !missingCustody ? {} : { savedSecretOperationContext: operation }) };
         const runtime = createOwnServerDeploymentRuntimeForHost({
             resolveRequesterIdentity: async () => requesterIdentity,
@@ -599,7 +612,7 @@ it.each([
             expect(JSON.stringify(result)).not.toContain('sealedContent');
             return written;
         };
-        const input = { serverId: 'home', environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
+        const input = { serverId, environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
             contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1,
             referencedSavedSecretRevisions: [{ resourceId: 'credential', revision: 1 }] };
         const authored = { serverId: input.serverId, environmentId: input.environmentId,
@@ -610,6 +623,15 @@ it.each([
             const settled = await invokeHostReviewedChildV1({ parent, child, context: replayContext,
                 admittedReview: { action: child.action, role: child.role, surface: 'api' },
                 execute: async (_input, childContext) => daemon.deploymentAction!('deployments.bindings.set', authored, childContext) });
+            if (metadataRollback) {
+                expect(environmentReads).toBe(1);
+                expect(settled).toMatchObject({ ok: false, errorCode: 'database_transaction_timeout', effectAttempted: false,
+                    failureCause: { phase: 'home.database.transaction', errorCode: 'database_transaction_timeout', httpStatus: 503 } });
+                expect(bindingAdmissionReads).toBe(0);
+                expect(materialReads).toBe(0);
+                expect(writes).toHaveLength(0);
+                return;
+            }
             expect(settled, JSON.stringify({ settled, writes: writes.map(write => ({ ...write, grants: write.grants.map(grant => grant.kind) })) }))
                 .toMatchObject({ ok: true });
             const written = writes.at(-1)!;

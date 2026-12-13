@@ -355,6 +355,15 @@ describe('opened Environment content preparation', () => {
         const input = { serverId: 'home', environmentId: detail.environment.id, expectedRevision: 1,
             contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1 };
         const update = () => deps.deploymentAction!('deployments.environments.update', input, {});
+        vi.mocked(axios.request).mockImplementationOnce(async request => {
+            expect(request.method).toBe('GET');
+            expect(new URL(request.url!).pathname).toBe(`/v1/deployments/environments/${detail.environment.id}`);
+            return { status: 503, data: { error: 'database_transaction_conflict_exhausted', statusCode: 503 } };
+        });
+        await expect(update()).resolves.toMatchObject({ ok: false, errorCode: 'database_transaction_conflict_exhausted',
+            effectAttempted: false, failureCause: { phase: 'home.database.transaction',
+                errorCode: 'database_transaction_conflict_exhausted', httpStatus: 503 } });
+        expect(writes).toHaveLength(0);
         await expect(update()).resolves.toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
         expect(writes).toHaveLength(0);
         candidate = { ...detail.content, definition: { ...definition('one', 4), services: ['worker'] } };

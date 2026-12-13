@@ -21,7 +21,7 @@ import { admitPreviewEnvironmentForHost, prepareProposedPreviewForkEligibilityFo
 import type { DeploymentEnvironmentListInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { createDeploymentArtifactForHost } from './createArtifactForHost';
-import { projectDeploymentException, projectDeploymentFailure } from './deploymentFailure';
+import { projectDeploymentException, projectDeploymentFailure, readHomeStorageRefusal } from './deploymentFailure';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { createDeploymentEnvironmentContentArtifactIdV1,
     isDeploymentEnvironmentUpdateNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -87,6 +87,8 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                 if (!headers) throw createActionExecuteFailureError({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' });
                 const response = await axios.request<unknown>({ method: wire.method, url: `${host.serverHttpBaseUrl}${wire.path}`,
                     headers, signal: request.context.signal, validateStatus: () => true });
+                const storageRefusal = readHomeStorageRefusal(response);
+                if (storageRefusal) throw createActionExecuteFailureError(storageRefusal);
                 const loaded = DeploymentEnvironmentGetResultV1Schema.parse(response.data);
                 if (!loaded.ok) throw createActionExecuteFailureError({ ok: false, errorCode: loaded.error, error: loaded.error });
                 return loaded;

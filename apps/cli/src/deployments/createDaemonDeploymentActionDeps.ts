@@ -9,7 +9,7 @@ import { createOwnServerDataRoleBindingsForHost } from './targets/ownServer/data
 import { createDomainDnsActionsForHost } from './targets/domainDnsActionsForHost';
 import { isDeploymentDomainDnsActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { deploymentOutputValidationFailure } from './outputValidation';
-import { projectDeploymentException, projectDeploymentFailure, stripDurableDeploymentReceiptTextExcerpts } from './deploymentFailure';
+import { projectDeploymentException, projectDeploymentFailure, readHomeStorageRefusal, stripDurableDeploymentReceiptTextExcerpts } from './deploymentFailure';
 import { settleDeploymentCleanup } from './settleDeploymentCleanup';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -88,7 +88,7 @@ import { createDeploymentMemberVersionProjectionV1, deploymentDomainProbeVantage
     projectDeploymentDomainHealthFactsV1 } from '@happier-dev/deployments';
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { RpcError } from '@happier-dev/protocol/rpcErrors';
+import { createRpcCallError, RpcError } from '@happier-dev/protocol/rpcErrors';
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { buildDeploymentChildMachineReadProof, callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { createExternalActionAuthorizedRequestHeaders, createExternalActionMachineRpcExecution,
@@ -2692,6 +2692,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                             headers: readHeaders, signal: fresh.signal, validateStatus: () => true });
                         await fresh.assertCurrent();
                         await assertCurrent(currentContext);
+                        const readRefusal = readHomeStorageRefusal(read);
+                        if (readRefusal) throw createRpcCallError(readRefusal);
                         const metadata = DeploymentEnvironmentGetResultV1Schema.parse(read.data);
                         if (!metadata.ok) return refuse(metadata.error);
                         if (read.status < 200 || read.status >= 300 || metadata.environment.id !== environmentId) return refuse(deploymentOutputValidationFailure('deployments.pending.cancel', undefined));
@@ -2708,6 +2710,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                             headers: requestHeaders, data: body, signal: fresh.signal, validateStatus: () => true });
                         await fresh.assertCurrent();
                         await assertCurrent(currentContext);
+                        const cancelRefusal = readHomeStorageRefusal(response);
+                        if (cancelRefusal) throw createRpcCallError(cancelRefusal);
                         const cleared = DeploymentEnvironmentCreateResultV1Schema.parse(response.data);
                         if (!cleared.ok) return refuse(cleared.error);
                         if (response.status < 200 || response.status >= 300 || cleared.environmentId !== environmentId

@@ -41,7 +41,7 @@ import type { DeploymentBindingPreparationRequestV1, PreparedDeploymentBindingSt
 import { createDeploymentArtifactForHost } from '../createArtifactForHost';
 import { prepareEnvironmentSecretBindings, type EnvironmentSecretInstallation } from './environmentSecretBindingService';
 import { assertDeploymentSecretInvocationCurrent, readEnvironmentSecretBindingPreparationForHost } from './readEnvironmentSecretLaunchAdmissionForHost';
-import { deploymentUnavailableError, projectDeploymentFailure } from '../deploymentFailure';
+import { deploymentUnavailableError, projectDeploymentFailure, readHomeStorageRefusal } from '../deploymentFailure';
 
 const refuse = (code: string): never => { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); };
 /**
@@ -146,6 +146,8 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 const response = await axios.request<unknown>({ method: 'GET', url: `${host.serverHttpBaseUrl}${path}`,
                     headers: await headers({ method: 'GET', path }, 'deployments.environments.get'), signal: context.signal, maxRedirects: 0, validateStatus: () => true });
                 await assertAuthority();
+                const storageRefusal = readHomeStorageRefusal(response);
+                if (storageRefusal) throw createActionExecuteFailureError(storageRefusal);
                 const loaded = DeploymentEnvironmentGetResultV1Schema.parse(response.data);
                 if (!loaded.ok) return refuse(loaded.error);
                 if (response.status !== 200) return refuse('deployment_access_denied');

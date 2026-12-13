@@ -53,6 +53,8 @@ export async function executeActionOperationActionV1(args: Readonly<{
       && !('ok' in raw) && !('type' in raw)) {
       throw createRpcCallError({ error: raw.error,
         ...('errorCode' in raw && typeof raw.errorCode === 'string' ? { errorCode: raw.errorCode } : {}),
+        failureCause: 'failureCause' in raw ? raw.failureCause : undefined,
+        effectAttempted: 'effectAttempted' in raw ? raw.effectAttempted : undefined,
       });
     }
     return raw;
