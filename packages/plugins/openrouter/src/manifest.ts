@@ -43,7 +43,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
     'openrouter-api-key': {
       declaration: {
         title: 'OpenRouter API key',
-        ui: { iconResourceId: 'brand-icon' },
+        ui: { iconResourceId: 'brand-icon', shortName: 'OpenRouter' },
         authentication: { defaultModeId: 'token', modes: [{
           id: 'token', kind: 'manual', apiKey: true, outcomeReconciliation: 'none',
           directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },

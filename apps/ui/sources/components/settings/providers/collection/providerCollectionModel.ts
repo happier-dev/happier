@@ -22,6 +22,37 @@ type Connection = DescribeSuccess['connections'][number];
 type LocalInstallation = DescribeSuccess['localInstallations'][number];
 export type ProviderAvailableContribution = DescribeSuccess['available'][number];
 
+/** The kinds a short shelf shows first, one of each, so a few marks say how wide the catalog is. */
+const FEATURED_KIND_ORDER: readonly ProviderAvailableContribution['kind'][] = ['aggregator', 'frontier', 'cloud', 'local'];
+
+/**
+ * The few providers an invitation or the overview's shelf offers: one of each kind in a fixed order, then a second
+ * round, keeping the catalog's order within a kind. A mark already shown is not shown again (three Cloudflare
+ * entries are one Cloudflare); the rest stay one press away in Add.
+ */
+export function selectFeaturedProviders(
+    available: readonly ProviderAvailableContribution[],
+    count: number,
+): readonly ProviderAvailableContribution[] {
+    const seenMarks = new Set<string>();
+    const queues = FEATURED_KIND_ORDER.map(kind => available.filter(provider => provider.kind === kind));
+    const featured: ProviderAvailableContribution[] = [];
+    while (featured.length < count && queues.some(queue => queue.length > 0)) {
+        for (const queue of queues) {
+            if (featured.length >= count) break;
+            while (queue.length > 0) {
+                const provider = queue.shift()!;
+                const mark = provider.icon ?? provider.contributionKey;
+                if (seenMarks.has(mark)) continue;
+                seenMarks.add(mark);
+                featured.push(provider);
+                break;
+            }
+        }
+    }
+    return featured;
+}
+
 export type ProviderCollectionConnectionRow = Readonly<{
     connectionId: string;
     detailRoute: string;

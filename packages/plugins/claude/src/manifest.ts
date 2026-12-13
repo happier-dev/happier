@@ -292,7 +292,7 @@ export const CLAUDE_PLUGIN = definePlugin({
     [ANTHROPIC_CONNECTED_ACCOUNT_SERVICE.localId]: {
       declaration: {
         title: 'Anthropic API key',
-        ui: { iconResourceId: 'anthropic-mark', setup: { order: 3, firstRun: false, catalogDescription: { key: 'connectedServicesSettings.catalogAnthropic', fallback: 'Pay per use, billed to your Anthropic organization.' } } },
+        ui: { iconResourceId: 'anthropic-mark', shortName: 'Anthropic', setup: { order: 3, firstRun: false, catalogDescription: { key: 'connectedServicesSettings.catalogAnthropic', fallback: 'Pay per use, billed to your Anthropic organization.' } } },
         billingUrl: 'https://platform.claude.com/settings/billing',
         authentication: {
           defaultModeId: 'api-key',
@@ -305,7 +305,7 @@ export const CLAUDE_PLUGIN = definePlugin({
               checklist: [{ key: 'connectedServicesSettings.keyCreateAnthropic', fallback: 'Create an API key in the [Anthropic Console], then paste it here.' }],
               createKeyTitle: { key: 'connectedServicesSettings.keyCreateAnthropic', fallback: 'Create an API key in the Anthropic Console, then paste it here.' },
               billingNote: { key: 'connectedServicesSettings.keyBillingAnthropic', fallback: 'API usage is billed separately from a Claude subscription.' },
-              shapeHint: { key: 'connectedServicesSettings.keyShapeAnthropic', fallback: 'This looks like an Anthropic API key.' },
+              shapeHint: { key: 'connectedServicesSettings.keyShapeAnthropic', fallback: 'Anthropic API keys start with sk-ant-.' },
             },
             credentialOrigin: 'authentication',
             outcomeReconciliation: 'none',

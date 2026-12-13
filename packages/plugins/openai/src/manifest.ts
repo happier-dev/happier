@@ -36,7 +36,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
     [OPENAI_CONNECTED_ACCOUNT_SERVICE.localId]: {
       declaration: {
         title: 'OpenAI API key',
-        ui: { iconResourceId: 'service-mark', setup: { order: 4, firstRun: false, catalogDescription: { key: 'connectedServicesSettings.catalogOpenAi', fallback: 'Pay per use, billed to your OpenAI organization.' } } },
+        ui: { iconResourceId: 'service-mark', shortName: 'OpenAI', setup: { order: 4, firstRun: false, catalogDescription: { key: 'connectedServicesSettings.catalogOpenAi', fallback: 'Pay per use, billed to your OpenAI organization.' } } },
         authentication: {
           defaultModeId: 'api-key',
           modes: [{

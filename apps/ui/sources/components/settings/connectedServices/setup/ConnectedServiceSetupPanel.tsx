@@ -36,7 +36,8 @@ import { getConnectedServiceSetupPresentation, type ConnectedServiceRegistryEntr
 import type { PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { ConnectedServiceCatalogBlock, describeConnectedServiceCatalogEntry } from './ConnectedServiceCatalogBlock';
 import { ConnectedServiceSetupFlowActions } from './ConnectedServiceSetupFlowBody';
-import { HappierRadioChoiceList } from '@happier-dev/plugin-ui/presentation';
+import { COLLECTION_ADD_MENU_SEARCH_THRESHOLD, HappierRadioChoiceList } from '@happier-dev/plugin-ui/presentation';
+import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { resolveProjectedLocalizedText } from '@/components/plugins/surfaces/resolvePluginDisplayString';
 import { namedByWhatYouPaste, presentNewConnectedAccountDraftTitle, signsInWithAnAccount } from './connectMoreBlocks';
@@ -365,6 +366,11 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
 
     // The sheet catalog's choice, confirmed by the footer's primary (a row is a choice, not a step).
     const [chosenServiceKey, setChosenServiceKey] = React.useState<string | null>(null);
+    // A long catalog (dozens of services) is searched, by the threshold every add menu uses.
+    const [serviceQuery, setServiceQuery] = React.useState('');
+    const sheetCandidates = [...blocks, ...groups.flatMap((group) => group.entries)];
+    const searchableCatalog = sheetCandidates.length > COLLECTION_ADD_MENU_SEARCH_THRESHOLD;
+    const serviceNeedle = searchableCatalog ? serviceQuery.trim().toLocaleLowerCase() : '';
     // Only a catalog with nothing else on it shows its one group bare, without a disclosure to open.
     const soleGroup = agentItems.length === 0 && groups.length === 1;
     // A flow sheet holds no grid of cards (FLOW-GRAMMAR-DECISIONS-1203 §7, JOURNEYS-A-ACCEPT-1204 fix 10): the services
@@ -372,14 +378,17 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
     // Continue opens the chosen one's sign-in in the sheet.
     const sheetCatalog = props.chrome !== 'page' ? (
         <>
+        {searchableCatalog ? <CompactSearchField testID="connected-service-setup:service-search" value={serviceQuery}
+            onChangeText={setServiceQuery} placeholder={t('connectedServicesCollection.menuSearch')} placement="page" /> : null}
         <HappierRadioChoiceList<string>
             presentation="rows"
             theme={pluginTheme}
             testIDPrefix="connected-service-setup:service"
             accessibilityLabel={title}
-            options={[...blocks, ...groups.flatMap((group) => group.entries)].map((candidate) => {
+            options={sheetCandidates.flatMap((candidate) => {
                 const description = candidate.statusLine ?? describeConnectedServiceCatalogEntry(candidate, localizePluginText);
-                return {
+                if (serviceNeedle && !`${candidate.label} ${description ?? ''}`.toLocaleLowerCase().includes(serviceNeedle)) return [];
+                return [{
                     id: candidate.serviceKey,
                     title: candidate.label,
                     leading: <ConnectedServiceMark legacyServiceId={candidate.legacyServiceId} service={candidate.service} size="inline" />,
@@ -387,7 +396,7 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
                     ...(candidate.connectedCount > 0
                         ? { trailing: t('connectedServicesSettings.setupConnectedCount', { count: candidate.connectedCount }) } : {}),
                     disabled: !candidate.canAdd,
-                };
+                }];
             })}
             value={chosenServiceKey}
             onChange={setChosenServiceKey}

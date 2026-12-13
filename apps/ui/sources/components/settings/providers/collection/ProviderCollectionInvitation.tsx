@@ -14,7 +14,7 @@ import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { PROVIDERS_SETTINGS } from '../providersSettings';
-import type { ProviderAvailableContribution } from './providerCollectionModel';
+import { selectFeaturedProviders, type ProviderAvailableContribution } from './providerCollectionModel';
 
 /** How many providers an invitation to connect shows before "Browse all": its marks here, its rows on the home. */
 export const INVITATION_MARK_COUNT = 5;
@@ -31,7 +31,7 @@ export const ProviderCollectionInvitation = React.memo(function ProviderCollecti
 }>) {
     const router = useRouter();
     const { theme } = useUnistyles();
-    const marks = props.available.slice(0, INVITATION_MARK_COUNT);
+    const marks = selectFeaturedProviders(props.available, INVITATION_MARK_COUNT);
     const openConnectedServices = () => {
         const result = runGuardedNavigation(() => router.push(CONNECTED_SERVICES_ROUTE as never));
         if (result !== true) fireAndForget(result, { tag: 'ProviderCollectionInvitation.connectedServices' });

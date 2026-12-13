@@ -357,6 +357,18 @@ describe('ConnectedServiceSetupPanel tools disclosure', () => {
         expect(onTargetChange).toHaveBeenCalledWith({ kind: 'service', serviceKey: tool.serviceKey });
         await screen.unmount();
     });
+    it('finds a service in a long sheet catalog by name', async () => {
+        const catalog = Array.from({ length: 12 }, (_, index): ConnectedServiceSetupCatalogEntry => ({ ...tool,
+            serviceKey: `happier.tool.t${index}/account`, service: { pluginId: `happier.tool.t${index}`, localId: 'account' },
+            label: index === 7 ? 'Linear' : `Tool ${index}` }));
+        const screen = await renderScreen(<ConnectedServiceSetupPanel target={{ kind: 'catalog' }} chrome="sheet"
+            catalog={catalog} onTargetChange={() => {}} onClose={() => {}} renderServiceFlow={() => null} />);
+        const { HappierRadioChoiceList } = await import('@happier-dev/plugin-ui/presentation');
+        await act(async () => { screen.changeTextByTestId('connected-service-setup:service-search', 'lin'); });
+        expect(screen.root.findByType(HappierRadioChoiceList).props.options.map((option: { id: string }) => option.id))
+            .toEqual(['happier.tool.t7/account']);
+        await screen.unmount();
+    });
     it('offers the agent\'s own login only while an agent uses a listed service', async () => {
         const agentService: ConnectedServiceSetupCatalogEntry = { ...tool, serviceKey: 'happier.agent.claude/claude-subscription',
             service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, legacyServiceId: 'claude-subscription',

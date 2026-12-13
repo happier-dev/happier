@@ -15,7 +15,7 @@ import { t } from '@/text';
 
 import { PROVIDERS_SETTINGS } from '../providersSettings';
 import { INVITATION_MARK_COUNT } from './ProviderCollectionInvitation';
-import type { ProviderAvailableContribution } from './providerCollectionModel';
+import { selectFeaturedProviders, type ProviderAvailableContribution } from './providerCollectionModel';
 
 /** The card's facts line: what connecting asks for, from the declaration (no invented description). */
 const credentialFact = (provider: ProviderAvailableContribution) =>
@@ -91,8 +91,8 @@ export const ProviderConnectShelf = React.memo(function ProviderConnectShelf(
   const { theme } = useUnistyles();
   const { onAdd, onConnect } = props;
   if (props.available.length === 0) return null;
-  // A few to start with, in the catalog's own order; the rest are one press away, never a catalog on the overview.
-  const featured = props.available.slice(0, INVITATION_MARK_COUNT);
+  // A few to start with, one of each kind (selectFeaturedProviders); the rest are one press away, never a catalog on the overview.
+  const featured = selectFeaturedProviders(props.available, INVITATION_MARK_COUNT);
   const more = props.available.length - featured.length;
   return (
     <ItemGroup

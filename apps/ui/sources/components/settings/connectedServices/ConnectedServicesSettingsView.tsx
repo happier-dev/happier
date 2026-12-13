@@ -239,6 +239,26 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
     />
   );
 
+  const addMenu = (testID: string, triggerTestID: string) => (
+    <ConnectedServicesAddMenu
+      testID={testID}
+      model={indexModel}
+      gatewayFacts={index}
+      registryReadFailure={registryReadFailure}
+      onOpen={(href) => navigate(href as never, 'ConnectedServices.add')}
+      onConnected={settleAccount}
+      renderTrigger={(toggle) => (
+        <IconButton
+          testID={triggerTestID}
+          iconName="plus"
+          accessibilityLabel={t('connectedServicesCollection.connectService')}
+          variant="plain"
+          onPress={toggle}
+        />
+      )}
+    />
+  );
+
   if (firstRun) {
     // First run (P0): no rail, the promise and the set-up blocks; nothing to add says why.
     const canAdd = projectionLoading || indexModel.connectable.some((service) => service.section === 'agents');
@@ -246,7 +266,10 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
       <ItemList>
         <ConnectedAccountActionApprovalNotice execution={purposeExecution} testID="connected-services-default-approval-pending" />
         <ConnectedAccountActionApprovalNotice execution={privacy.execution} testID="connected-services-privacy-approval-pending" />
-        {!canAdd ? <SettingsPageHeader description={t('settings.connectedServicesSubtitle')} /> : null}
+        {/* Without a rail beside it (a phone) the page carries the collection's "+", so a pool, a gateway or a
+            Secret can be added before the first account. */}
+        {!canAdd || compact ? <SettingsPageHeader description={!canAdd ? t('settings.connectedServicesSubtitle') : undefined}
+          actions={compact ? addMenu('connected-services-index:first-run-add-menu', 'connected-services-index:first-run-connect') : undefined} /> : null}
         {banner}
         {canAdd ? <ItemGroup surface="none">{connectMore}</ItemGroup> : !projectionFailed ? (
           <View style={styles.firstRun}>
@@ -274,23 +297,7 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
         <View style={styles.headerActions}>
           {eye}
           {/* The phone's "+" is the same grouped, searchable menu as the column's (a bottom sheet here). */}
-          <ConnectedServicesAddMenu
-            testID="connected-services-index:add-menu"
-            model={indexModel}
-            gatewayFacts={index}
-            registryReadFailure={registryReadFailure}
-            onOpen={(href) => navigate(href as never, 'ConnectedServices.add')}
-            onConnected={settleAccount}
-            renderTrigger={(toggle) => (
-              <IconButton
-                testID="connected-services-index:connect"
-                iconName="plus"
-                accessibilityLabel={t('connectedServicesCollection.connectService')}
-                variant="plain"
-                onPress={toggle}
-              />
-            )}
-          />
+          {addMenu('connected-services-index:add-menu', 'connected-services-index:connect')}
         </View>
       )}
       summary={{

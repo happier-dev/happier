@@ -38,7 +38,7 @@ export function BuiltInProviderAuthoringView(props: Readonly<{
     /** The optional Name row, owned by the screen that holds the draft. */
     nameField?: React.ReactNode;
     /** Managed configuration has no external endpoint preview or pasted API key. */
-    gatewayDraft?: Readonly<{ ready: boolean; fields?: React.ReactNode }>;
+    gatewayDraft?: Readonly<{ title: string; ready: boolean; fields?: React.ReactNode }>;
     machineId: string | null;
     currentMachineName: string;
     providerName: string | null;
@@ -101,7 +101,7 @@ export function BuiltInProviderAuthoringView(props: Readonly<{
             <PageHeader
                 testID="settings-provider-authoring-header"
                 alwaysShowTitle
-                title={props.providerName
+                title={props.gatewayDraft ? props.gatewayDraft.title : props.providerName
                     ? t('settingsProvidersCollection.addTitle', { provider: props.providerName })
                     : t('settingsProviders.authoring.providerTitle')}
                 titleAccessory={props.provenance === 'external' ? (

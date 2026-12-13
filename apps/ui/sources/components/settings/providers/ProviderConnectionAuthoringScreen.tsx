@@ -852,6 +852,8 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
                     />
                 )}
                 gatewayDraft={managedDeployment ? {
+                    // The draft is called what its row in the column says, the name it will be saved under.
+                    title: contributionDisplayName?.trim() || t('settingsProvidersCollection.gateway.mainGatewayName'),
                     ready: managedReady,
                     fields: props.renderManagedDeployment?.({ scope: addressedScope, deployment: managedDeployment,
                         declarations: managedPurposes, families: managedFamilies, modelRoles: managedModelRoles, machines: providerTarget.machineRows,

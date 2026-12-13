@@ -32,6 +32,12 @@ import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugi
 import { installTimerCensus } from '@/dev/testkit/performance/timerCensus';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 
+// The window-size boundary: a case reads the page as a phone, where no rail stands beside it.
+const phoneWindow = vi.hoisted(() => ({ on: false }));
+vi.mock('@/utils/platform/responsive', async (importOriginal) => {
+    const original = await importOriginal<typeof import('@/utils/platform/responsive')>();
+    return { ...original, useDeviceType: () => (phoneWindow.on ? 'phone' : original.useDeviceType()) };
+});
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
@@ -625,6 +631,19 @@ describe('ConnectedServicesSettingsView', () => {
             await act(async () => sheet.onRequestClose?.());
         }
         expect(connectedServicesModuleState.routerPushSpy).not.toHaveBeenCalled();
+    });
+
+    it('offers the collection\'s "+" on a phone before the first account, where no rail carries it', async () => {
+        profileState.connectedServicesV2 = [];
+        phoneWindow.on = true;
+        try {
+            const { ConnectedServicesSettingsView } = await import('./ConnectedServicesSettingsView');
+            const screen = await renderScreen(React.createElement(ConnectedServicesSettingsView));
+            expect(screen.tree.root.findByType(ConnectedServicesConnectMore).props.layout).toBe('firstRun');
+            expect(screen.findHostByTestId('connected-services-index:first-run-connect')).not.toBeNull();
+        } finally {
+            phoneWindow.on = false;
+        }
     });
 
     it('renders first-run setup blocks when agents have services to connect', async () => {

@@ -12,6 +12,8 @@ import {
   buildProviderGatewayCollection,
   providerConnectionDetailRoute,
   resolveProviderConnectionIcon,
+  selectFeaturedProviders,
+  type ProviderAvailableContribution,
 } from './providerCollectionModel';
 
 function candidate(overrides: Record<string, unknown>) {
@@ -393,4 +395,23 @@ describe('buildProviderCollection', () => {
     ]);
     expect(collection.total).toBe(2);
   });
+});
+
+describe('featured providers', () => {
+    const provider = (name: string, kind: 'frontier' | 'aggregator' | 'cloud' | 'local', icon: string | null = name.toLowerCase()) =>
+        ({ contributionKey: `plugin:${name.toLowerCase()}`, name, kind, icon }) as unknown as ProviderAvailableContribution;
+
+    it('chooses one of each kind before a second of any, and never the same mark twice', () => {
+        const featured = selectFeaturedProviders([
+            provider('Cloudflare AI Gateway', 'cloud', 'cloudflare'),
+            provider('Cloudflare Workers AI', 'cloud', 'cloudflare'),
+            provider('Cloudflare Vertex', 'cloud', 'cloudflare'),
+            provider('Anthropic', 'frontier'),
+            provider('DeepSeek', 'frontier'),
+            provider('OpenRouter', 'aggregator'),
+            provider('Ollama', 'local'),
+            provider('Mistral', 'frontier'),
+        ], 5);
+        expect(featured.map(entry => entry.name)).toEqual(['OpenRouter', 'Anthropic', 'Cloudflare AI Gateway', 'Ollama', 'DeepSeek']);
+    });
 });

@@ -19,7 +19,7 @@ export const setupFidelityCopy = {
     // The bracketed destination is the only linked words (ConnectedAccountGuide); the title reads them plain.
     keyCreateAnthropic: 'Create a key in the [Anthropic console]',
     keyBillingAnthropic: 'Use is billed to that Anthropic organization. API keys report no limits, so Happier can’t show what’s left.',
-    keyShapeAnthropic: 'Looks like an Anthropic key',
+    keyShapeAnthropic: 'Anthropic API keys start with sk-ant-.',
     manualFieldInvalid: ({ field }: { field: string }) => `Enter a valid ${field}.`,
     keyOpenConsole: 'Open console',
     // A key field's source, beside its label (lab credentials crConnect): opens the console the service declares.
