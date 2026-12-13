@@ -1,6 +1,7 @@
 import { USAGE } from './apiTokensHelp';
 import type { ActionExecuteResult, AccountApiTokenSummaryV1 } from '@happier-dev/protocol';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import type { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { StoredCredentials } from '@/persistence';
 import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 
@@ -10,6 +11,7 @@ class ApiTokenCommandError extends Error {
   constructor(
     readonly code: string,
     message?: string,
+    readonly reason?: AccountRecipientKeyUnavailableError['reason'],
   ) {
     const messages: Readonly<Record<string, string>> = {
       unsupported: 'This Home does not support this operation. Update it or create an ordinary API token.',
@@ -404,10 +406,16 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
     let data: unknown;
     let openedListedTokens: readonly OpenedAccountApiTokenSummaryV1[] | null = null;
     if (command === 'create') {
-      const [{ randomUUID }, { fetchAccountProfile }, { CliPrivateLabelError, prepareCliPrivateLabel }] = await Promise.all([
+      const [
+        { randomUUID },
+        { fetchAccountProfile },
+        { CliPrivateLabelError, prepareCliPrivateLabel },
+        { AccountRecipientKeyUnavailableError },
+      ] = await Promise.all([
         import('node:crypto'),
         import('@/api/accountProfile'),
         import('@/api/privateLabels'),
+        import('@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1'),
       ]);
       const tokenId = randomUUID();
       const expiresAt = readFlagValue(args, '--expires-at');
@@ -436,8 +444,13 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
           ...(signal ? { signal } : {}),
         });
         return { accountId: profile.id, currentness, label };
-      }).catch((error: unknown) => {
+      }).catch(async (error: unknown) => {
         if (error instanceof CliPrivateLabelError) throw new ApiTokenCommandError('private_label_unavailable');
+        if (error instanceof AccountRecipientKeyUnavailableError) {
+          const { resolveActionFailureMessage } = await import('../session/shared/projectCliActionFailure');
+          const message = resolveActionFailureMessage(undefined, undefined, error.code, { reason: error.reason });
+          throw new ApiTokenCommandError(error.code, message ?? `${error.code}: ${error.reason}`, error.reason);
+        }
         throw error;
       });
       const parsed = AccountApiTokensCreateActionInputV1Schema.safeParse({
@@ -531,7 +544,8 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
       ? 'Creation may have committed. List tokens and revoke the requested token before deliberately creating a replacement.'
       : 'Creation may have committed. The one-time secret cannot be recovered. Review the token list before deliberately creating a replacement.'
       : error instanceof ApiTokenCommandError ? error.message : 'The API-token operation failed.';
-    const failure = { code, message, ...(recoveryTokenId ? { tokenId: recoveryTokenId } : {}) };
+    const reason = error instanceof ApiTokenCommandError ? error.reason : undefined;
+    const failure = { code, message, ...(reason ? { reason } : {}), ...(recoveryTokenId ? { tokenId: recoveryTokenId } : {}) };
     if (wantsJson(args)) await printJsonEnvelope({ ok: false, kind, error: failure });
     else { console.error(`${message}${recoveryTokenId ? ` Requested token: ${recoveryTokenId}` : ''}`); process.exitCode = 1; }
   }

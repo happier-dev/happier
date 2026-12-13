@@ -233,6 +233,11 @@ For interactive creation that prepares encryption access, use
 In 0.3 development, create API tokens from the app or an interactive CLI sign-in.
 A credential bound to a Machine cannot create an API token.
 
+For an end-to-end encrypted Account, the CLI needs a current Account recipient
+to protect the token label. If it reports `recipient_key_unavailable` with
+`encryption_setup_required`, finish encryption setup on a signed-in device or
+sign in with `happier auth recovery-key login` before retrying.
+
 To renew unattended Team access in this development flow, a signed-in person
 can invoke `account.apiTokens.update` with `tokenId` and
 `authorizeUnattendedTeamAccess: true`. Happier verifies that person's current

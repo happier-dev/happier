@@ -12,6 +12,7 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 
 import { reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -150,6 +151,64 @@ describe('trusted auth api-tokens commands', () => {
       output.restore();
       restore();
       release();
+      await app.close();
+    }
+  });
+
+  it('preserves the typed E2EE label recipient refusal before requesting a PAT', async () => {
+    const app = fastify();
+    const key = tweetnacl.box.keyPair();
+    const requests: string[] = [];
+    app.addHook('onRequest', async (request) => { requests.push(request.url); });
+    app.get('/v1/account/profile', async () => ({ id: 'account-one' }));
+    app.get('/v1/account/encryption/currentness', async () => ({
+      mode: 'e2ee',
+      version: 1,
+      updatedAt: 1,
+      signingKeyFingerprint: 'signing',
+      contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(key.publicKey),
+      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+    }));
+    app.post('/v1/account/private-labels/recipient-census', async () => ({
+      contentEncryptionMode: 'e2ee',
+      recipients: [{
+        account: { kind: 'account', accountId: 'account-one', firstName: null, lastName: null, username: null, avatarUrl: null },
+        readiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+        envelopeStatus: 'missing',
+      }],
+    }));
+    app.post('/v1/auth/api-tokens/create', async () => ({}));
+    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+    const nativeFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', async (...args: Parameters<typeof nativeFetch>) => {
+      const [input] = args;
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/v1/features') || url.endsWith('/v1/features/authenticated')) {
+        return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_cli_token_home' } } });
+      }
+      return await nativeFetch(...args);
+    });
+    const output = captureConsoleText();
+    try {
+      await writeCredentialsDataKey({ token: 'interactive', machineKey: key.secretKey, publicKey: key.publicKey });
+      await handleAuthCommand(['api-tokens', 'create', '--label', 'private-build', '--yes', '--json']);
+
+      expect(requests).toContain(PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH);
+      expect(requests).not.toContain('/v1/auth/api-tokens/create');
+      const result = JSON.parse(output.text());
+      expect(result).toMatchObject({
+        ok: false,
+        error: {
+          code: 'recipient_key_unavailable',
+          reason: 'encryption_setup_required',
+          message: expect.stringContaining('happier auth recovery-key login'),
+        },
+      });
+      expect(result.error).not.toHaveProperty('tokenId');
+      expect(output.text()).not.toContain('private-build');
+    } finally {
+      output.restore();
+      restore();
       await app.close();
     }
   });
