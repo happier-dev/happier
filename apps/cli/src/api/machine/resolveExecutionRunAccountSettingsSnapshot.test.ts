@@ -32,6 +32,7 @@ import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/re
 import { authorizePluginExecLaunchForHost, createStablePluginExecService, issueAgentNativeLaunchQualifierForHost } from '@/plugins/runtime/invocation/services/exec';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { configuration } from '@/configuration';
 
 // Load the publication policy before replacing its filesystem boundary.
 const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () =>
@@ -116,11 +117,14 @@ describe('Machine Execution Run owner account snapshot', () => {
     });
 
     it('keeps newer captured Settings without extra Home reads when reusable active Settings are older', async () => {
+        const configuredHome = configuration.apiServerUrl;
         const home = captureHomeReads();
         const resolver = createExecutionRunAccountSettingsSnapshotResolver({ machineId: 'run-machine',
             serverHttpBaseUrl: 'https://run-owner.test', readCredentials: async () => credentials,
             isOwnerCurrent: () => true, onSettings() {} });
         try {
+            // Only the configured Home can offer its active Settings projection.
+            Object.assign(configuration, { apiServerUrl: 'https://run-owner.test' });
             const initial = await resolver();
             expect(initial.settingsVersion).toBe(7);
             setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({ preferredLanguage: 'de' }),
@@ -142,7 +146,10 @@ describe('Machine Execution Run owner account snapshot', () => {
                 settings: accountSettingsParse({ preferredLanguage: 'it' }) });
             expect(await resolver()).toMatchObject({ settingsVersion: 8, settings: { preferredLanguage: 'it' } });
             expect(home).not.toHaveBeenCalled();
-        } finally { await resolver.dispose(); }
+        } finally {
+            Object.assign(configuration, { apiServerUrl: configuredHome });
+            await resolver.dispose();
+        }
     });
     it('keeps an admitted Workflow requester snapshot separate from the Machine custodian and refuses retired custody', async () => {
         const f = await createProjectSessionRuntimeFixture({ serverId: 'session-home', serverUrl: 'https://session-home.test',
@@ -500,6 +507,7 @@ describe('Machine Execution Run owner account snapshot', () => {
             const native = createTestExecutionRunHostRuntime({
                 onProvisionRuntime: async () => {
                     await actionSettled.promise;
+                    if (outcome === 'failed Start') throw new Error('Native Agent provisioning failed');
                     const projectContext = runtimeOptions?.projectLaunchContext;
                     if (!projectContext) throw new Error('Missing Project launch context');
                     const signal = native.getRuntimeLifetimeSignal();
@@ -556,24 +564,14 @@ describe('Machine Execution Run owner account snapshot', () => {
                     } });
                 },
             });
-            let consultations = 0;
-            let clockFailed = false;
+            const admitStart = vi.fn(async () => {});
             const bridge = new ExecutionRunHostBridge({ parentProvider: 'codex', cwd: project.cwd, happyHomeDir: f.directory,
                 machineId: machineAdmission.machineId, sendAcp: async () => {},
-                resolveExecutionRunProfileCatalog: outcome === 'failed Start' ? undefined : async () => ({
+                resolveExecutionRunProfileCatalog: async () => ({
                     profileCatalog: await registry.resolveExecutionRunProfileCatalog(), engineRegistry,
                 }),
                 resolveAccountSettingsSnapshot: observedResolver,
-                admitStart: async () => { consultations++; },
-                getNowMs: () => {
-                    // Startup persistence reads the clock after both consultations and
-                    // before provider provisioning. The public Start acknowledges a known failed Run.
-                    if (outcome === 'failed Start' && consultations >= 2 && !clockFailed) {
-                        clockFailed = true;
-                        throw new Error('Test startup clock unavailable');
-                    }
-                    return Date.now();
-                },
+                admitStart,
             });
             try {
                 expect(await requester.refreshAccountSettings()).toBe(true);
@@ -603,9 +601,9 @@ describe('Machine Execution Run owner account snapshot', () => {
                 actionSettled.resolve();
 
                 if (outcome === 'failed Start') {
+                    await bridge.waitForTerminal(runId);
                     expect(bridge.get(runId)).toMatchObject({ status: 'failed' });
-                    expect(clockFailed).toBe(true);
-                    expect(createNative).not.toHaveBeenCalled();
+                    expect(projectOpened).not.toHaveBeenCalled();
                 } else {
                     const authorization = bridge.get(runId)?.executionAuthorization;
                     await expect(authorization?.requesterHttpProjection?.isCurrent()).resolves.toBe(true);
@@ -630,7 +628,7 @@ describe('Machine Execution Run owner account snapshot', () => {
                     }
                 }
                 // Observe retirement before disposing the bridge, which could mask a leak.
-                expect(consultations).toBeGreaterThan(1);
+                expect(admitStart).toHaveBeenCalledTimes(1);
                 await expect.poll(() => ({ retains: capturedReleases.length, releases: released.mock.calls.length,
                     snapshotRetired: requester.savedSecretOperationContext.readSnapshot() === null }))
                     .toEqual({ retains: 1, releases: 1, snapshotRetired: true });
@@ -734,12 +732,15 @@ describe('Machine Execution Run owner account snapshot', () => {
         const references = listSelectedMcpSharedSecretReferences(select(initial).selectedServersByName);
         expect(references).toEqual([{ ref: 'happier:shared-secret:v1:wilson-token' }]);
         const admitted = await resolver({ mcpServerCatalog: true, savedSecretReferences: references });
+        const { selectedServersByName, mcpServerIdentities } = select(admitted);
         const materialized = await materializeMcpServerConfigRecord({
-            resolved: { directory: '/repo', strictMode: true, serversByName: select(admitted).selectedServersByName },
+            resolved: { directory: '/repo', strictMode: true, serversByName: selectedServersByName },
             savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(admitted), processEnv: {}, tmpDir: null,
         });
         try {
-            const configPath = materialized.mcpServers['wilson-brief']?.env?.HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE;
+            const launchedServers = Object.entries(materialized.mcpServers);
+            expect(launchedServers.map(([wireName]) => mcpServerIdentities[wireName]?.serverId)).toEqual(['wilson-brief']);
+            const configPath = launchedServers[0]?.[1].env?.HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE;
             if (!configPath) throw new Error('Missing owned MCP launcher configuration');
             // The real stdio materializer protects secret values in this file,
             // rather than publishing them in the Agent-facing launcher env.
