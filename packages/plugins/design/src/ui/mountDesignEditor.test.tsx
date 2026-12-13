@@ -1023,7 +1023,10 @@ describe('hosted Design editor mounted observation', () => {
         const executeAction = vi.fn(async (id: string, input: unknown) => {
             if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
             if (id === DESIGN_ACTION_IDS.previewList) return { previews: [{ artifactId: 'preview-1' }, { artifactId: 'older-preview' }] };
-            if (id === 'artifact.public_link.list') return { publicShares: (input as { artifactId: string }).artifactId === 'preview-1' ? [share] : [] };
+            if (id === 'artifact.public_link.list') return {
+                publicShares: (input as { artifactId: string }).artifactId === 'preview-1' ? [share] : [],
+                unsplashPhotoDelivery: 'embedded',
+            };
             if (id === 'artifact.public_link.comments.list') return { discussionId: 'review', nextBeforeSeq: null,
                 comments: (input as { messageSeq?: number }).messageSeq === 1
                     ? [{ ...guest, reactions: guest.reactions.slice(0, 1) }]
@@ -1038,6 +1041,9 @@ describe('hosted Design editor mounted observation', () => {
                 comments = comments.map(comment => ({ ...(comment as object), hidden: (input as { hidden: boolean }).hidden }));
                 return { success: true };
             }
+            if (id === 'artifact.public_link.comments.delete') return {
+                kind: 'approval_request_created', artifactId: 'delete-guest-review', actionId: id,
+            };
             throw new Error(id);
         });
         let detach: (() => void) | undefined;
@@ -1106,6 +1112,17 @@ describe('hosted Design editor mounted observation', () => {
         expect(executeAction).toHaveBeenCalledWith('artifact.public_link.comments.set_hidden',
             { artifactId: 'preview-1', shareId: 'share-1', commentId: 'c1', hidden: true }, expect.anything());
         expect(host.querySelector('.dce-thread')?.textContent).toContain('Hidden from guests');
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Delete comment"]')!.click());
+        expect(host.querySelector('.dce-thread')?.textContent).toContain('Show the yearly price?');
+        const callsBeforeApproval = executeAction.mock.calls.length;
+        await act(async () => {
+            comments = comments.filter(comment => comment !== guest && (comment as { id: string }).id !== guest.id);
+            pushReviewChange?.();
+        });
+        expect(host.querySelector('.dce-thread')?.textContent ?? '').not.toContain('Show the yearly price?');
+        expect(executeAction.mock.calls.slice(callsBeforeApproval)).toEqual([
+            ['artifact.public_link.comments.list', { artifactId: 'preview-1', shareId: 'share-1' }, expect.anything()],
+        ]);
     });
 
     it('shows Home and Cloud guest reviews and addresses replies and moderation to the same Cloud publication', async () => {

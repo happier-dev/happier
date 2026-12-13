@@ -85,6 +85,21 @@ describe('mounted Design Discussion approval', () => {
     expect(route({ context: { ...mounted, mountedHostedUiEffect: undefined } })).toBe(true);
     expect(route({ context: { ...mounted, callerSurface: 'foreign_session_html' } })).toBe(true);
   });
+
+  it('lets the mounted owner list links, reply and hide without prompting again', () => {
+    for (const id of ['artifact.public_link.list', 'artifact.public_link.comments.reply',
+      'artifact.public_link.comments.set_hidden'] as const) {
+      const request = { actionId: id, spec: getActionSpec(id), settings: EMPTY_SETTINGS };
+      expect(resolveActionApprovalRouting({ ...request, context: mounted }).required).toBe(false);
+      expect(resolveActionApprovalRouting({ ...request,
+        context: { ...mounted, callerSurface: 'foreign_session_html' } }).required).toBe(true);
+      const explicitAsk = normalizeActionsSettingsV1({ v: 1, actions: { [id]: { approvalRequiredSurfaces: ['ui'] } } });
+      expect(resolveActionApprovalRouting({ ...request, settings: explicitAsk, context: mounted }).required).toBe(true);
+    }
+    const deleteId = 'artifact.public_link.comments.delete';
+    expect(resolveActionApprovalRouting({ actionId: deleteId, spec: getActionSpec(deleteId),
+      settings: EMPTY_SETTINGS, context: mounted }).required).toBe(true);
+  });
 });
 
 it.each([BROWSER_RECORDING_ACTION_IDS_V1, COMPUTER_RECORDING_ACTION_IDS_V1])(

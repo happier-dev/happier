@@ -128,8 +128,12 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
     // Guest comments carry owner-only email: the same agent egress default as link activity.
     ...(id === 'artifact.public_link.audit' ? { approvalPolicy: { agentDefault: 'egress' as const } } : {}),
     ...(id === 'artifact.public_link.comments.list' ? { approvalPolicy: { agentDefault: 'egress' as const, uiConfirmation: 'direct' as const } } : {}),
-    // Opening the share sheet reads the document's links; a present-user read is not confirmed.
-    ...(id === 'artifact.public_link.list' || id === 'artifact.public_link.join' ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
+    // The share sheet and mounted review both read the document's links on the person's behalf.
+    ...(id === 'artifact.public_link.list'
+      ? { approvalPolicy: { uiConfirmation: 'direct' as const, mountedHostedUiDirect: true as const } } : {}),
+    ...(id === 'artifact.public_link.join' ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
+    // A mounted Resource can borrow this read through its authenticated plugin caller.
+    ...(id === 'artifact.get' ? { pluginCallerPolicy: { kind: 'caller' as const } } : {}),
     ...(id === ARTIFACT_CREATE_ACTION_ID_V1 || id === ARTIFACT_UPDATE_ACTION_ID_V1
       ? { approvalPolicy: { uiConfirmation: 'direct' as const, mountedHostedUiDirect: true as const } } : {}),
     // Publishing from a file creates a private Account document.
@@ -138,8 +142,9 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
     ...(id === 'artifact.publish_from_file' || id === 'artifact.public_link.create'
       ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
     // A person's Send or Hide on a link comment is the confirmation; Delete keeps its irreversible confirm.
-    ...(id === 'artifact.public_link.update' || id === 'artifact.public_link.comments.reply'
-      || id === 'artifact.public_link.comments.set_hidden' ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
+    ...(id === 'artifact.public_link.update' ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
+    ...(id === 'artifact.public_link.comments.reply' || id === 'artifact.public_link.comments.set_hidden'
+      ? { approvalPolicy: { uiConfirmation: 'direct' as const, mountedHostedUiDirect: true as const } } : {}),
     title: ARTIFACT_ACTION_COPY[id][0], description: id === 'artifact.export' || id === 'artifact.revisions.trim' || id === STORAGE_INVENTORY_READ_ACTION_ID_V1 ? ARTIFACT_ACTION_COPY[id][1]
       : 'Read, publish and manage ordinary Account Artifacts through their mode-aware store.',
     safety: read ? 'safe' : 'danger', sideEffectClass: read || id === 'artifact.public_link.list' ? 'read' : 'write',

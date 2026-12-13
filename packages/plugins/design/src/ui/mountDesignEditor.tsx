@@ -13,8 +13,8 @@ import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happie
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, PublicShareReviewOwnerOpenedCommentsV1Schema,
-  StoredContentPublicSharesListResponseV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+import { ArtifactActionOutputSchemasV1, ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1,
+  PublicShareReviewOwnerOpenedCommentsV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema,
   DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1, type DiscussionReadInputV1 } from '@happier-dev/plugin-sdk/actions';
 
@@ -521,6 +521,22 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
   }
 
+  async function readLinkReviewComments(link: DesignLinkReviewLink, signal: AbortSignal) {
+    const comments: DesignLinkReviewComment[] = [];
+    let beforeSeq: number | undefined;
+    let discussionId: string | undefined;
+    for (;;) {
+      const page = PublicShareReviewOwnerOpenedCommentsV1Schema.parse(await input.executeAction(
+        'artifact.public_link.comments.list', beforeSeq === undefined ? link : { ...link, beforeSeq }, { signal },
+      ));
+      discussionId = page.discussionId ?? discussionId;
+      comments.push(...page.comments);
+      if (page.nextBeforeSeq === null || (beforeSeq !== undefined && page.nextBeforeSeq >= beforeSeq)) break;
+      beforeSeq = page.nextBeforeSeq;
+    }
+    return { comments, discussionId };
+  }
+
   async function readLinkReview() {
     const { ref } = artifactBasis();
     const signal = observationSignal;
@@ -534,26 +550,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     let cloudFailure: { cause: unknown } | undefined;
     for (const publication of publications) {
       try {
-        const { publicShares } = StoredContentPublicSharesListResponseV1Schema.parse(
+        const { publicShares } = ArtifactActionOutputSchemasV1['artifact.public_link.list'].parse(
           await input.executeAction('artifact.public_link.list', publication, { signal }));
         for (const share of publicShares) {
           const link: DesignLinkReviewLink = { ...publication, shareId: share.id };
-          const comments: DesignLinkReviewComment[] = [];
-          let beforeSeq: number | undefined;
-          let discussionId: string | undefined;
-          for (;;) {
-            const page = PublicShareReviewOwnerOpenedCommentsV1Schema.parse(await input.executeAction(
-              'artifact.public_link.comments.list', beforeSeq === undefined ? link : { ...link, beforeSeq }, { signal },
-            ));
-            if (page.discussionId && !publication.cloudDestination) {
-              discussionId = page.discussionId;
-              activeDiscussions.set(discussionId, link);
-            }
-            comments.push(...page.comments);
-            if (page.nextBeforeSeq === null || (beforeSeq !== undefined && page.nextBeforeSeq >= beforeSeq)) break;
-            beforeSeq = page.nextBeforeSeq;
-          }
-          if (comments.length) reviews.push({ link, comments, ...(discussionId ? { discussionId } : {}) });
+          const { comments, discussionId } = await readLinkReviewComments(link, signal);
+          const observedDiscussionId = publication.cloudDestination ? undefined : discussionId;
+          if (observedDiscussionId) activeDiscussions.set(observedDiscussionId, link);
+          if (comments.length) reviews.push({ link, comments, ...(observedDiscussionId ? { discussionId: observedDiscussionId } : {}) });
         }
       } catch (cause) {
         if (!publication.cloudDestination || signal.aborted) throw cause;
@@ -578,7 +582,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const signal = AbortSignal.any([observationSignal, lifetime.signal]);
       linkReviewWatches.set(discussionId, { lifetime, shareId: link.shareId });
       void watch(discussionId, sequences => {
-        if (sequences?.length && !signal.aborted) void refreshLinkReviewComments(link, discussionId, sequences, signal);
+        if (!signal.aborted && (sequences === undefined || sequences.length > 0)) {
+          void refreshLinkReviewComments(link, discussionId, sequences, signal);
+        }
       }, { signal }).then(subscription => {
         const release = () => { void Promise.resolve().then(() => subscription.dispose()).catch(error => {
           if (root && !observationSignal.aborted) input.onStatus(errorMessage(error, 'This review observation could not be closed.'));
@@ -593,17 +599,26 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
   }
 
-  async function refreshLinkReviewComments(link: DesignLinkReviewLink, discussionId: string, sequences: readonly number[], signal: AbortSignal) {
+  async function refreshLinkReviewComments(link: DesignLinkReviewLink, discussionId: string, sequences: readonly number[] | undefined, signal: AbortSignal) {
     try {
-      const pages = await Promise.all([...new Set(sequences)].map(async messageSeq => PublicShareReviewOwnerOpenedCommentsV1Schema.parse(
-        await input.executeAction('artifact.public_link.comments.list', { ...link, messageSeq }, { signal }))));
+      let comments: readonly DesignLinkReviewComment[];
+      if (sequences === undefined) {
+        // A whole-Discussion invalidation can remove a message, so replace this link's retained comments.
+        const review = await readLinkReviewComments(link, signal);
+        if (review.discussionId !== discussionId) return;
+        comments = review.comments;
+      } else {
+        const pages = await Promise.all([...new Set(sequences)].map(async messageSeq => PublicShareReviewOwnerOpenedCommentsV1Schema.parse(
+          await input.executeAction('artifact.public_link.comments.list', { ...link, messageSeq }, { signal }))));
+        const changes = pages.flatMap(page => page.discussionId === discussionId ? page.comments : []);
+        if (!changes.length) return;
+        const retained = linkReview.find(review => review.link.shareId === link.shareId);
+        const byId = new Map((retained?.comments ?? []).map(comment => [comment.id, comment]));
+        for (const comment of changes) byId.set(comment.id, comment);
+        comments = [...byId.values()];
+      }
       if (!root || signal.aborted) return;
-      const changes = pages.flatMap(page => page.discussionId === discussionId ? page.comments : []);
-      if (!changes.length) return;
-      const current = linkReview.find(review => review.link.shareId === link.shareId);
-      const comments = new Map((current?.comments ?? []).map(comment => [comment.id, comment]));
-      for (const comment of changes) comments.set(comment.id, comment);
-      linkReview = [...linkReview.filter(review => review.link.shareId !== link.shareId), { link, discussionId, comments: [...comments.values()] }];
+      linkReview = [...linkReview.filter(review => review.link.shareId !== link.shareId), { link, discussionId, comments }];
       projected = undefined;
       render();
     } catch (error) {
