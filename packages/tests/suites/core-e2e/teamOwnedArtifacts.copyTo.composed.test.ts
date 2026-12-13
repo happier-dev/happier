@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { BOT_TEMPLATE_DRAFT_ACTION_ID_V1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
-import { BotTemplateDraftResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionSchemasV1';
+import { BotTemplateDraftResultV1Schema, BotTemplateInstantiateResultV1Schema, BotTemplateReleaseResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionSchemasV1';
+import { readBotTemplateInstance } from '@happier-dev/protocol/bots/templates/templateInstanceV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles/profileActionsV1';
 import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
@@ -14,9 +16,11 @@ import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessi
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
-import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
+import { createIsolatedFakeClaudeControlShim, fakeClaudeFixturePath, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
+import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'team-owned-artifacts-copy' });
 type Account = Awaited<ReturnType<TeamSetupFFixture['createAccount']>>;
@@ -150,6 +154,7 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
     describe('release-bound Bot template', () => {
         let machine: Awaited<ReturnType<TeamSetupFFixture['enrollDaemon']>>;
         let original: ReturnType<typeof BotTemplateDraftResultV1Schema.parse>;
+        let nativeLog: string;
         const content = { v: 1, identity: { name: 'Release evidence Bot', description: '' },
             instructions: { markdown: 'Read the release evidence before reporting.' }, memoryRules: [], skills: [],
             needs: { software: [], connectedAccounts: [], mcpServers: [] } };
@@ -165,7 +170,10 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
         }
 
         beforeAll(async () => {
-            machine = await fixture.enrollDaemon(author, { env: { HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath() } });
+            const shim = await createIsolatedFakeClaudeControlShim({ testDir: join(run.testDir('release-bound-bot'), 'agent'),
+                invocationId: 'release-bound-bot', captureEnvironmentKeys: [], logFullStdin: true });
+            nativeLog = shim.logPath;
+            machine = await fixture.enrollDaemon(author, { env: { HAPPIER_CLAUDE_PATH: shim.executablePath } });
             const sourceSessionRef = await startDraftSource();
             const drafted = await author.executeAsPerson(BOT_TEMPLATE_DRAFT_ACTION_ID_V1, { sourceSessionRef, content });
             if (!drafted.ok) throw new Error(`Personal draft refused: ${drafted.errorCode}`);
@@ -176,6 +184,47 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
             expect(original.summary.identity).toEqual(content.identity);
             expect(await author.executeAsPerson('template.preview', { source: { kind: 'artifact', serverId: fixture.serverId,
                 artifactId: original.draftArtifactId } })).toMatchObject({ ok: false, errorCode: 'invalid_request' });
+        });
+
+        async function startReleasedBot(firstTask: string) {
+            const draft = BotTemplateDraftResultV1Schema.parse(await reviewed(author, BOT_TEMPLATE_DRAFT_ACTION_ID_V1, {
+                sourceSessionRef: await startDraftSource(), content: { ...content, firstTask },
+            }));
+            const released = BotTemplateReleaseResultV1Schema.parse(await reviewed(author, 'template.release', {
+                draftArtifactId: draft.draftArtifactId, expectedRevision: draft.revision, version: '1.0.0', changelog: '',
+            }));
+            const source = { kind: 'artifact' as const, serverId: fixture.serverId, artifactId: released.artifactId };
+            fixture.takeRequestObservations();
+            const instantiated = await author.executeAsPerson('template.instantiate', {
+                source,
+                expectedVersion: released.release.version, expectedRevision: released.revision,
+                creation: { creationKey: randomUUID(), executionTarget: machine.target,
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+                    directory: { kind: 'path', path: machine.workspaceDir }, permissionMode: 'default' },
+            });
+            if (!instantiated.ok) throw new Error(`Released Bot refused: ${instantiated.errorCode}`);
+            const birth = BotTemplateInstantiateResultV1Schema.parse(instantiated.result);
+            if (birth.type !== 'success') throw new Error(`Released Bot birth settled ${birth.type}`);
+            expect(birth.initialInput.status).toBe('accepted');
+            expect(fixture.takeRequestObservations().filter(({ method, path }) => method === 'POST' && path === '/v1/sessions'))
+                .toHaveLength(1);
+            return { birth, source, version: released.release.version };
+        }
+
+        it('creates one signed Bot with the accepted release and initial onboarding input', async () => {
+            const { birth, source, version } = await startReleasedBot('Check the prepared release evidence.');
+            const metadata = await author.readSessionMetadata(birth.sessionId);
+            expect(metadata).toMatchObject({ bot: { kind: 'bot' } });
+            const instance = readBotTemplateInstance(isRecord(metadata.work) ? metadata.work.templateInstance : undefined);
+            expect(instance).toMatchObject({ source, acceptedVersion: version });
+        });
+
+        it.fails('delivers the released first-task choice to the native Bot onboarding turn (PC-CORE-S1 U2)', async () => {
+            const firstTask = 'Prepare the release evidence for the next review.';
+            const { birth } = await startReleasedBot(firstTask);
+            await waitForFakeClaudeUserText(nativeLog, prompt => prompt.includes('host-owned onboarding kickoff') && prompt.includes(firstTask));
+            await waitFor(async () => (await fetchSessionV2(fixture.server.baseUrl, author.auth.token, birth.sessionId))
+                .latestTurnStatus === 'completed', { context: 'the released Bot completes its native onboarding' });
         });
 
         it.fails('copies portable template content as a new Team draft without creating a release (PC-TEAM U2)', async () => {
