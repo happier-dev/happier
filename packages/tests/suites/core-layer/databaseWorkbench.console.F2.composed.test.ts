@@ -59,6 +59,22 @@ describe('F2 composed Console cases', { concurrent: false }, () => {
         { type: 'integer', value: '9007199254740993' }, { type: 'null' }, { type: 'text', value: '' },
       ] }] }] });
   }, 0);
+  it('names every PostgreSQL enum result type even on a one-row Console page', async () => {
+    const fixture = currentFixture();
+    await fixture.postgres.sql('dbw_selected',
+      "CREATE TYPE invoice_status AS ENUM ('paid'); CREATE TYPE invoice_priority AS ENUM ('normal')");
+    expect(await read("SELECT 'paid'::invoice_status AS status, 'normal'::invoice_priority AS priority, ARRAY['paid'::invoice_status] AS statuses",
+      { rows: 1 })).toMatchObject({ ok: true, operation: 'statement.run', results: [{
+        columns: [
+          { name: 'status', nativeType: 'invoice_status' },
+          { name: 'priority', nativeType: 'invoice_priority' },
+          { name: 'statuses', nativeType: 'invoice_status[]' },
+        ],
+        rows: [{ cells: [
+          { type: 'text', value: 'paid' }, { type: 'text', value: 'normal' }, { type: 'text', value: '{paid}' },
+        ] }],
+      }] });
+  }, 0);
   it('binds typed parameters and returns exact cells to the requester', async () => {
     const sqlText = "'); SELECT 42; --";
     // The successful result returns to the requester. Derived booleans also

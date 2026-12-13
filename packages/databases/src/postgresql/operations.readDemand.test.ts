@@ -3,6 +3,46 @@ import { executePostgresqlOperation, type PostgresqlQuery } from './operations.j
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 
 describe('PostgreSQL page and cell demand', () => {
+    it('resolves repeated enum columns in one catalogue read and skips it for built-in results', async () => {
+        const target = createDatabaseDescriptorV1Fixture().target;
+        const statements: string[] = [];
+        const query: PostgresqlQuery = async ({ text }) => {
+            statements.push(text);
+            if (text === 'SELECT 1 AS id') {
+                return { fields: [{ name: 'id', dataTypeID: 23 }], rows: [['1']], command: 'SELECT', rowCount: 1 };
+            }
+            if (text === 'SELECT status, status AS previous, id FROM invoices') {
+                return {
+                    fields: [{ name: 'status', dataTypeID: 16541 }, { name: 'previous', dataTypeID: 16541 }, { name: 'id', dataTypeID: 23 }],
+                    rows: [['paid', 'paid', '1'], ['draft', 'draft', '2']], command: 'SELECT', rowCount: 2,
+                };
+            }
+            return { fields: [{ name: 'oid', dataTypeID: 25 }, { name: 'native_type', dataTypeID: 25 }],
+                rows: [['16541', 'invoice_status']], command: 'SELECT', rowCount: 1 };
+        };
+        const read = (sql: string) => executePostgresqlOperation({ operation: 'statement.run', target, mode: 'read',
+            statement: { sql, parameters: [] } }, query);
+
+        expect(await read('SELECT 1 AS id')).toMatchObject({
+            ok: true, results: [{ columns: [{ nativeType: 'int4' }] }],
+        });
+        expect(statements.splice(0)).toHaveLength(1);
+
+        expect(await read('SELECT status, status AS previous, id FROM invoices')).toMatchObject({
+            ok: true,
+            results: [{
+                columns: [
+                    { name: 'status', nativeType: 'invoice_status' },
+                    { name: 'previous', nativeType: 'invoice_status' },
+                    { name: 'id', nativeType: 'int4' },
+                ],
+                rows: [{ cells: [{ type: 'text', value: 'paid' }, { type: 'text', value: 'paid' }, { type: 'integer', value: '1' }] },
+                    { cells: [{ type: 'text', value: 'draft' }, { type: 'text', value: 'draft' }, { type: 'integer', value: '2' }] }],
+            }],
+        });
+        expect(statements).toHaveLength(2);
+    });
+
     it('reads only columns and primary-key metadata per page and cell while Structure keeps its foreign keys', async () => {
         const relation = { schema: 'public', name: 'items' };
         const target = createDatabaseDescriptorV1Fixture().target;

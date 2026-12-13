@@ -72,7 +72,7 @@ export function postgresqlFailureCause(error: unknown): DatabaseFailureCauseV1 {
         ...(position !== undefined && Number.isSafeInteger(position) && position > 0 ? { position } : {}) };
 }
 
-/** PostgreSQL's stable built-in pg_type OIDs; extension/domain OIDs keep their native text. */
+/** PostgreSQL's stable built-in pg_type OIDs. Other types keep their text representation. */
 const builtinTypes: Readonly<Record<number, readonly [string, DatabaseSemanticTypeV1]>> = {
     16: ['bool', 'boolean'], 17: ['bytea', 'binary'], 18: ['char', 'text'], 19: ['name', 'text'],
     20: ['int8', 'integer'], 21: ['int2', 'integer'], 23: ['int4', 'integer'], 25: ['text', 'text'],
@@ -128,7 +128,10 @@ export function decodePostgresqlValue(value: string | null, oid: number, nativeT
     const semantic = builtin?.[1] ?? 'unknown';
     return decodePostgresqlValueWithType(value, native, semantic);
 }
-export function decodePostgresqlResult(result: PostgresqlNativeResult): DatabaseStatementResultV1 {
+export function decodePostgresqlResult(
+    result: PostgresqlNativeResult,
+    nativeTypeNames?: ReadonlyMap<number, string>,
+): DatabaseStatementResultV1 {
     const colCount = result.fields.length;
     const columns = new Array<DatabaseStatementResultV1['columns'][number]>(colCount);
     const natives = new Array<string>(colCount);
@@ -137,7 +140,7 @@ export function decodePostgresqlResult(result: PostgresqlNativeResult): Database
         const field = result.fields[c]!;
         const oid = field.dataTypeID;
         const builtin = builtinTypes[oid];
-        const native = builtin ? builtin[0] : `oid:${oid}`;
+        const native = builtin?.[0] ?? nativeTypeNames?.get(oid) ?? `oid:${oid}`;
         const semantic: DatabaseSemanticTypeV1 = builtin ? builtin[1] : 'unknown';
         natives[c] = native;
         semantics[c] = semantic;
@@ -175,6 +178,20 @@ function scalar(row: ReadonlyArray<string | null>, index: number): string {
     const value = row[index];
     if (typeof value !== 'string') throw new Error('PostgreSQL returned invalid catalog metadata');
     return value;
+}
+async function readResultTypeNames(query: PostgresqlQuery, fields: PostgresqlNativeResult['fields']) {
+    const oids = new Set<number>();
+    for (const { dataTypeID } of fields) {
+        if (!builtinTypes[dataTypeID]) oids.add(dataTypeID);
+    }
+    if (!oids.size) return undefined;
+    const { rows } = await query({
+        text: postgresqlWorkbenchReadSql(`SELECT t.oid::text AS oid, pg_catalog.format_type(t.oid,NULL) AS native_type
+            FROM pg_catalog.pg_type t WHERE t.oid = ANY($1::oid[])`),
+        values: [`{${[...oids].join(',')}}`],
+        resultFields: [{ name: 'oid', dataTypeID: 25 }, { name: 'native_type', dataTypeID: 25 }],
+    });
+    return new Map(rows.map(row => [Number(scalar(row, 0)), scalar(row, 1)]));
 }
 function stringArray(value: string): string[] {
     const parsed: unknown = JSON.parse(value);
@@ -499,7 +516,8 @@ async function executeDialectOperation(input: DatabaseOperationInputV1, query: P
             for (const [statementIndex, statement] of statements.entries()) {
                 const text = admitPostgresqlWorkbenchStatement(statement.sql);
                 try {
-                    results.push(decodePostgresqlResult(await query({ text, values: statement.parameters.map(postgresqlParameter) })));
+                    const native = await query({ text, values: statement.parameters.map(postgresqlParameter) });
+                    results.push(decodePostgresqlResult(native, await readResultTypeNames(query, native.fields)));
                 } catch (error) {
                     if (error instanceof PostgresqlOperationError) throw error;
                     const cause = { ...postgresqlFailureCause(error), statementIndex };

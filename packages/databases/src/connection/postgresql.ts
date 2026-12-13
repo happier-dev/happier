@@ -220,7 +220,8 @@ export async function openPostgresqlConnection(connectionString: string, signal?
             const maxRows = databaseStatementReadPrefix(input);
             const queryOperation = (statement: PostgresqlCompiledStatement) => {
                 if (indexAdvice) operationSignal?.throwIfAborted();
-                return query(statement, maxRows);
+                // The Console window limits user rows. Catalogue reads have their own bounded projection.
+                return query(statement, statement.resultFields ? undefined : maxRows);
             };
             if (input.operation === 'stats.read') {
                 executionOptions = postgresqlStatsExecutionOptions(await loadSetup(queryOperation), input, backendKey.processID ?? undefined);

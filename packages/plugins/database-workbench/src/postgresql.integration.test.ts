@@ -117,7 +117,7 @@ $guard$`;
         const empty = await connection.execute({ operation: 'statement.run', target, mode: 'read', statement: { sql: 'SELECT id, note FROM items WHERE false', parameters: [] } });
         expect(empty).toMatchObject({ ok: true, results: [{ columns: [{ name: 'id', nativeType: 'int8' }, { name: 'note', nativeType: 'text' }], rows: [] }] });
         const before = (await readFile(join(directory, 'postgres.log'), 'utf8')).length;
-        expect(await connection.execute({ operation: 'statement.run', target, mode: 'read', statement: { sql: "SELECT 'quiet'::fixture_mood AS mood", parameters: [] } })).toMatchObject({ ok: true, results: [{ columns: [{ nativeType: expect.stringMatching(/^oid:\d+$/u) }], rows: [{ cells: [{ type: 'text', value: 'quiet' }] }] }] });
+        expect(await connection.execute({ operation: 'statement.run', target, mode: 'read', statement: { sql: "SELECT 'quiet'::fixture_mood AS mood", parameters: [] } })).toMatchObject({ ok: true, results: [{ columns: [{ nativeType: 'fixture_mood' }], rows: [{ cells: [{ type: 'text', value: 'quiet' }] }] }] });
         const log = (await readFile(join(directory, 'postgres.log'), 'utf8')).slice(before);
         expect(log.match(/execute <unnamed>: SELECT /gu)).toHaveLength(1);
     });
