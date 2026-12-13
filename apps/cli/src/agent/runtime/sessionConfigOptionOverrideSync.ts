@@ -1,4 +1,5 @@
 import type { Metadata } from '@/api/types';
+import { AgentSessionConfigurationSnapshotV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import type { AgentSessionModelsSnapshot, AgentSessionModelsSource } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   isRuntimeConfigUpdateOutcomeApplied,
