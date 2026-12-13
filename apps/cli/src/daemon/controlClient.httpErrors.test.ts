@@ -248,7 +248,7 @@ describe('daemon control client (HTTP error responses)', () => {
         actionRequired: 'CREATE_DIRECTORY',
         directory: '/tmp',
       });
-      expect(observedConnectionHeader).toBe('close');
+      expect(observedConnectionHeader).toBe('keep-alive');
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

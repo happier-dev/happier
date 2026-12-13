@@ -1,3 +1,4 @@
+import { stat } from 'node:fs/promises';
 import { loadUndici } from '@/utils/loadUndici';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 
@@ -18,6 +19,90 @@ type DaemonPostOptions = DaemonControlRequestOptions & {
   onJsonLine?: (value: unknown) => void;
 };
 
+type LoadedUndiciAgentCtor = Awaited<ReturnType<typeof loadUndici>>['Agent'];
+type LoadedUndiciAgent = InstanceType<LoadedUndiciAgentCtor>;
+
+type DaemonControlDispatcherEntry = Readonly<{
+  agentCtor: unknown;
+  dispatcher: LoadedUndiciAgent;
+}>;
+
+let sharedDaemonControlDispatcher: DaemonControlDispatcherEntry | null = null;
+
+function getSharedDaemonControlDispatcher(Agent: LoadedUndiciAgentCtor): LoadedUndiciAgent {
+  if (
+    sharedDaemonControlDispatcher
+    && sharedDaemonControlDispatcher.agentCtor === Agent
+    && !sharedDaemonControlDispatcher.dispatcher.closed
+    && !sharedDaemonControlDispatcher.dispatcher.destroyed
+  ) {
+    return sharedDaemonControlDispatcher.dispatcher;
+  }
+  const previous = sharedDaemonControlDispatcher?.dispatcher;
+  // Use Undici defaults for keep-alive pooling; the containing operation owns the deadline.
+  const dispatcher = new Agent({ connect: { timeout: 0 }, headersTimeout: 0, bodyTimeout: 0 });
+  sharedDaemonControlDispatcher = { agentCtor: Agent, dispatcher };
+  if (previous && !previous.closed && !previous.destroyed) {
+    void previous.close().catch(() => undefined);
+  }
+  return dispatcher;
+}
+
+export async function closeDaemonControlHttpDispatcher(): Promise<void> {
+  const entry = sharedDaemonControlDispatcher;
+  sharedDaemonControlDispatcher = null;
+  if (entry && !entry.dispatcher.closed && !entry.dispatcher.destroyed) {
+    await entry.dispatcher.close().catch(() => undefined);
+  }
+}
+
+type DaemonStateCacheEntry = Readonly<{
+  statKey: string;
+  reader: unknown;
+  state: Readonly<{ pid: number; httpPort: number; controlToken?: string }>;
+}>;
+
+let cachedDaemonState: DaemonStateCacheEntry | null = null;
+
+async function readDaemonStateStatKey(stateFilePath: string): Promise<string | null> {
+  try {
+    const info = await stat(stateFilePath, { bigint: true });
+    return `${stateFilePath}\0${info.dev}\0${info.ino}\0${info.mtimeNs}\0${info.ctimeNs}\0${info.size}`;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveDaemonControlState(): Promise<Readonly<{ pid: number; httpPort: number; controlToken?: string }> | null> {
+  const [{ configuration }, persistence] = await Promise.all([
+    import('@/configuration'),
+    import('@/persistence'),
+  ]);
+  const reader = persistence.readDaemonState;
+  const stateFilePath = configuration.daemonStateFile;
+  const statKey = stateFilePath ? await readDaemonStateStatKey(stateFilePath) : null;
+  if (
+    statKey !== null
+    && cachedDaemonState
+    && cachedDaemonState.statKey === statKey
+    && cachedDaemonState.reader === reader
+  ) {
+    return cachedDaemonState.state;
+  }
+  cachedDaemonState = null;
+  const state = await reader();
+  if (!state?.httpPort) {
+    return null;
+  }
+  if (statKey !== null) {
+    const postReadStatKey = await readDaemonStateStatKey(stateFilePath);
+    if (postReadStatKey === statKey) {
+      cachedDaemonState = { statKey, reader, state };
+    }
+  }
+  return state;
+}
+
 /** The containing operation owns the deadline, including human approval waits. */
 export async function readDaemonControlHttpResponse(params: Readonly<{
   httpPort: number;
@@ -33,55 +118,51 @@ export async function readDaemonControlHttpResponse(params: Readonly<{
     import('@happier-dev/release-runtime/httpRedirects'),
   ]);
   params.signal?.throwIfAborted();
-  const dispatcher = new Agent({ connect: { timeout: 0 }, headersTimeout: 0, bodyTimeout: 0 });
-  try {
-    const options = {
-      method: 'POST', headers: params.headers, body: JSON.stringify(params.body),
-    };
-    // Keep fetch and its dispatcher on the same Undici ABI. The guest's native
-    // fetch may use a newer handler contract than the bundled package.
-    Object.assign(options, { dispatcher, ...(params.signal ? { signal: params.signal } : {}) });
-    const response = await fetchWithCredentialRedirectRefusal(
-      `http://127.0.0.1:${params.httpPort}${params.path}`, options,
-      // This boundary sends URL strings and JSON strings; Undici returns the standard Fetch response.
-      fetchWithDispatcher as unknown as typeof fetch,
-      new Set([DAEMON_CONTROL_TOKEN_HEADER]),
-    );
-    if (!params.onJsonLine || !response.ok || response.headers.get('content-type')?.split(';')[0]?.trim() !== 'application/x-ndjson' || !response.body) {
-      return { ok: response.ok, status: response.status, body: await response.text() };
-    }
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffered = '';
-    let lastLine = '';
-    const consumeLine = (line: string) => {
-      if (!line.trim()) return;
-      let value: unknown;
-      try { value = JSON.parse(line); }
-      catch { throw new Error('Invalid daemon control progress'); }
-      params.onJsonLine!(value);
-      lastLine = line;
-    };
-    try {
-      while (true) {
-        const { value, done } = await reader.read();
-        buffered += done ? decoder.decode() : decoder.decode(value, { stream: true });
-        let newline: number;
-        while ((newline = buffered.indexOf('\n')) !== -1) {
-          consumeLine(buffered.slice(0, newline));
-          buffered = buffered.slice(newline + 1);
-        }
-        if (done) break;
-      }
-      consumeLine(buffered);
-      return { ok: response.ok, status: response.status, body: lastLine };
-    } catch (error) {
-      await reader.cancel().catch(() => undefined);
-      throw error;
-    } finally { reader.releaseLock(); }
-  } finally {
-    await dispatcher.close();
+  const dispatcher = getSharedDaemonControlDispatcher(Agent);
+  const options = {
+    method: 'POST', headers: params.headers, body: JSON.stringify(params.body),
+  };
+  // Keep fetch and its dispatcher on the same Undici ABI. The guest's native
+  // fetch may use a newer handler contract than the bundled package.
+  Object.assign(options, { dispatcher, ...(params.signal ? { signal: params.signal } : {}) });
+  const response = await fetchWithCredentialRedirectRefusal(
+    `http://127.0.0.1:${params.httpPort}${params.path}`, options,
+    // This boundary sends URL strings and JSON strings; Undici returns the standard Fetch response.
+    fetchWithDispatcher as unknown as typeof fetch,
+    new Set([DAEMON_CONTROL_TOKEN_HEADER]),
+  );
+  if (!params.onJsonLine || !response.ok || response.headers.get('content-type')?.split(';')[0]?.trim() !== 'application/x-ndjson' || !response.body) {
+    return { ok: response.ok, status: response.status, body: await response.text() };
   }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffered = '';
+  let lastLine = '';
+  const consumeLine = (line: string) => {
+    if (!line.trim()) return;
+    let value: unknown;
+    try { value = JSON.parse(line); }
+    catch { throw new Error('Invalid daemon control progress'); }
+    params.onJsonLine!(value);
+    lastLine = line;
+  };
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      buffered += done ? decoder.decode() : decoder.decode(value, { stream: true });
+      let newline: number;
+      while ((newline = buffered.indexOf('\n')) !== -1) {
+        consumeLine(buffered.slice(0, newline));
+        buffered = buffered.slice(newline + 1);
+      }
+      if (done) break;
+    }
+    consumeLine(buffered);
+    return { ok: response.ok, status: response.status, body: lastLine };
+  } catch (error) {
+    await reader.cancel().catch(() => undefined);
+    throw error;
+  } finally { reader.releaseLock(); }
 }
 
 function positiveTimeout(raw: string | number | undefined, fallback: number, max: number): number {
@@ -135,7 +216,7 @@ async function logControlError(message: string): Promise<void> {
 // HTTP JSON is an untyped external boundary. Existing control callers validate
 // their own domain responses; new callers must do the same before consuming it.
 export async function daemonPost(path: string, body?: unknown, options: DaemonPostOptions = {}): Promise<any> {
-  const state = options.target ?? await (await import('@/persistence')).readDaemonState();
+  const state = options.target ?? await resolveDaemonControlState();
   if (!state?.httpPort) {
     const error = 'No daemon running, no state file found';
     await logControlError(error);
@@ -170,6 +251,9 @@ export async function daemonPost(path: string, body?: unknown, options: DaemonPo
       ...(signal ? { signal } : {}),
       ...(options.onJsonLine ? { onJsonLine: options.onJsonLine } : {}),
     });
+    if (!response.ok && (!options.target || cachedDaemonState?.state.httpPort === state.httpPort)) {
+      cachedDaemonState = null;
+    }
     const raw = response.body;
     let parsed: unknown = null;
     if (raw.trim()) {
@@ -189,6 +273,9 @@ export async function daemonPost(path: string, body?: unknown, options: DaemonPo
     await logControlError(error);
     return { error, errorCode, response: parsed, ...diagnostic };
   } catch (cause) {
+    if (!options.target || cachedDaemonState?.state.httpPort === state.httpPort) {
+      cachedDaemonState = null;
+    }
     const { CredentialRequestRedirectError } = await import('@happier-dev/release-runtime/httpRedirects');
     if (cause instanceof CredentialRequestRedirectError) {
       return { error: cause.message, errorCode: cause.code, retryable: cause.retryable, status: cause.status };
@@ -219,7 +306,6 @@ export function buildDaemonControlHttpHeaders(
 ): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    Connection: 'close',
   };
   if (controlToken) {
     headers[DAEMON_CONTROL_TOKEN_HEADER] = controlToken;

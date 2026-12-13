@@ -274,7 +274,6 @@ describe('daemon control HTTP authentication', () => {
 
     expect(buildDaemonControlHttpHeaders('daemon-control-token')).toEqual({
       'Content-Type': 'application/json',
-      Connection: 'close',
       'x-happier-daemon-token': 'daemon-control-token',
     });
   });
