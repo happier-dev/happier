@@ -390,8 +390,9 @@ function HomeFolderRail(props: Readonly<{
           </>
         )}
       </NavigationList.Group>
-      <Row gap="small">
-        <Icon name="locked" />
+      {/* The lock leads the note's first line, not the middle of its wrapped lines. */}
+      <Row gap="small" align="flex-start">
+        <Icon name="locked" size="small" tone="secondary" />
         <Text
           variant="meta"
           tone="secondary"
