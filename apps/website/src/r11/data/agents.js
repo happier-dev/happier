@@ -953,7 +953,7 @@ export default {
   hero: {
     layout: 'center',
     title: 'Run all your coding agents from one app, on any&nbsp;device.',
-    lede: `Drive Claude Code, Codex, Antigravity, and ${NAMED_AGENTS.length - 3} other coding agents on your own machines. Switch agents mid-thread, launch native subagents on any other agent from inside a session, and approve changes from your desk or phone.`,
+    lede: `Drive Claude Code, Codex, Antigravity, and ${NAMED_AGENTS.length - 3} other coding agents on your own machines. Switch agents mid-thread, delegate to a Happier Subagent that uses another Agent or model, and approve changes from your desk or phone.`,
     desk: { r11: 'agents/work-W2-top', size: DESK, crop: [700, 64, 2100, 1776], alt: 'Ship Channels v2, a Claude Code lead session, running four worker sessions on Claude Code and Codex. Its Work panel shows the goal at 2 of 4 and one question waiting in Needs you.' },
     narrow: { r11: 'agents/work-W2-390', size: PHONE, crop: [0, 200, 780, 1160], alt: 'The Ship Channels v2 Work tab on a phone: the goal at 2 of 4 and one question from the Slack worker, answerable in place.' },
     cap: 'One session coordinating parallel workers, tracking the goal, and surfacing only what needs your decision.',
