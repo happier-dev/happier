@@ -529,6 +529,8 @@ describe('hosted Design editor mounted observation', () => {
                 Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, 'Green cover illustration');
                 field.dispatchEvent(new Event('input', { bubbles: true }));
             });
+            // Hosted frames block native submit before React receives it.
+            field.form!.addEventListener('submit', event => { event.preventDefault(); event.stopImmediatePropagation(); }, { capture: true });
             await click('Apply alt text');
             expect(persisted.frames[frameId]!.layerTree.nodes[imageId]).toMatchObject({ attributes: { alt: 'Green cover illustration' } });
         } else {

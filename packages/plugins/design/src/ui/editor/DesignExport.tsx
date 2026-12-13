@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { DesignForm } from '../DesignForm.js';
 import { designPngArchive, saveDesignFile } from './designDownload.js';
 import { DESIGN_CODE_EXPORT_FORMATS, DESIGN_RASTER_SCALES, DESIGN_TOKEN_EXPORT_FORMATS, type DesignRasterScale } from '../../artifacts/designExport.js';
 import type { DesignLintChecksV1, DesignLintIssueV1 } from '../../artifacts/designLint.js';
@@ -356,8 +357,7 @@ export function DesignExport({ work, placement, modeId, revision, readCode, rast
                 }}>Edit alt text</button>
               ) : null}
               {canFix && fix?.item === item ? (
-                <form onSubmit={event => {
-                  event.preventDefault();
+                <DesignForm onSubmit={() => {
                   const alt = fix.alt.trim();
                   if (!alt) return;
                   onFixAlt(item, alt);
@@ -366,7 +366,7 @@ export function DesignExport({ work, placement, modeId, revision, readCode, rast
                 }}>
                   <label>Alt text <input aria-label="Alt text" value={fix.alt} onChange={event => setFix({ item, alt: event.currentTarget.value })} /></label>
                   <button type="submit" className="dce-btn primary sm" disabled={!fix.alt.trim()}>Apply alt text</button>
-                </form>
+                </DesignForm>
               ) : null}
             </li>
           );
