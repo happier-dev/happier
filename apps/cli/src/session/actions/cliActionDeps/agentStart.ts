@@ -106,21 +106,33 @@ export function createCliAgentStartContext(
       if (!scopeOnly && (!session.backendTarget || (!hasLaunchBaseline && !directParentCustody && needsAppliedParent))) {
         return { effectiveSnapshotUnavailable: true } as const;
       }
-      if (hasLaunchBaseline) await measureActionStartPhaseV1(context, 'role_overrides', () => prepareAccountRoleOverrides(context.signal));
-      // The live Session owns fresh Role resolution, including its installed
-      // Agent sources. A runner's cold built-in inventory cannot re-admit it.
-      const roleSources = !hasLaunchBaseline || sessionRoleContext ? undefined
-        : await measureActionStartPhaseV1(context, 'role_sources', () => readRoleSources(context.signal));
-      const settings = !readsWorkPolicy ? null : await measureActionStartPhaseV1(context, 'account_settings', async () =>
-        {
-        const [{ readCurrentRunnerAgentStartPolicyV1 }, { bootstrapAccountSettingsContext }] = await Promise.all([import("@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient"), import("@/settings/accountSettings/bootstrapAccountSettingsContext")]);
-        return requiresBoundStartPolicy ? await (params.readAgentStartPolicy
-          ? params.readAgentStartPolicy(context.signal) : readCurrentRunnerAgentStartPolicyV1(session.sessionId, context.signal, environment))
-        : params.actionsSettingsProvider?.getAccountSettings?.()
-        ?? (params.credentials ? (await bootstrapAccountSettingsContext({ credentials: params.credentials, mode: 'blocking' })).settings : null);
-      });
-      const availableAgents = hasLaunchBaseline ? await measureActionStartPhaseV1(context, 'agent_inventory',
-        async () => readEffectiveDeps().agentsBackendsList?.({ includeDisabled: false })) : undefined;
+      const [roleSourceResult, settingsResult, agentInventoryResult] = await Promise.allSettled([
+        hasLaunchBaseline ? (async () => {
+          await measureActionStartPhaseV1(context, 'role_overrides', () => prepareAccountRoleOverrides(context.signal));
+          // A live Session resolves Roles using its own installed Agent sources.
+          return sessionRoleContext ? undefined
+            : await measureActionStartPhaseV1(context, 'role_sources', () => readRoleSources(context.signal));
+        })() : undefined,
+        readsWorkPolicy ? measureActionStartPhaseV1(context, 'account_settings', async () => {
+          if (requiresBoundStartPolicy) {
+            if (params.readAgentStartPolicy) return await params.readAgentStartPolicy(context.signal);
+            const { readCurrentRunnerAgentStartPolicyV1 } = await import("@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient");
+            return await readCurrentRunnerAgentStartPolicyV1(session.sessionId, context.signal, environment);
+          }
+          const currentSettings = params.actionsSettingsProvider?.getAccountSettings?.();
+          if (currentSettings || !params.credentials) return currentSettings ?? null;
+          const { bootstrapAccountSettingsContext } = await import("@/settings/accountSettings/bootstrapAccountSettingsContext");
+          return (await bootstrapAccountSettingsContext({ credentials: params.credentials, mode: 'blocking' })).settings;
+        }) : null,
+        hasLaunchBaseline ? measureActionStartPhaseV1(context, 'agent_inventory',
+          async () => readEffectiveDeps().agentsBackendsList?.({ includeDisabled: false })) : undefined,
+      ]);
+      if (roleSourceResult.status === 'rejected') throw roleSourceResult.reason;
+      if (settingsResult.status === 'rejected') throw settingsResult.reason;
+      if (agentInventoryResult.status === 'rejected') throw agentInventoryResult.reason;
+      const roleSources = roleSourceResult.value;
+      const settings = settingsResult.value;
+      const availableAgents = agentInventoryResult.value;
       if (hasLaunchBaseline && !availableAgents) return { effectiveSnapshotUnavailable: true } as const;
       // Only a complete child snapshot updates the live Role owner's resolution.
       const roles = sessionRoleContext && session.backendTarget && availableAgents ? await measureActionStartPhaseV1(context, 'role_sources', () =>

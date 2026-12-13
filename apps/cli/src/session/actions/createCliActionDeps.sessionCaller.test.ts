@@ -1363,6 +1363,54 @@ describe('daemon Account Action Session caller context', () => {
     } finally { cleanup(); }
   });
 
+  it('reads the requester policy while the Agent child Role inventory is still loading', async () => {
+    const { params, sessionId, metadata, settings, cleanup } = callerSessionFixture();
+    const roleReadStarted = Promise.withResolvers<void>();
+    const releaseRoleRead = Promise.withResolvers<void>();
+    let policyReads = 0;
+    let roleReads = 0;
+    const deps = createCliActionDeps({
+      ...params, sessionId,
+      getCurrentSessionMetadata: () => metadata,
+      rawSession: { path: metadata.path, machineId: metadata.machineId, workDepth: 2 },
+      getCurrentSessionBackendTarget: () => metadata.backendTarget,
+      getCurrentAppliedChildSelection: () => ({
+        status: 'applied', backendTarget: metadata.backendTarget,
+        modelId: 'applied-model', connectedServices: null,
+      }),
+      readRoleSources: createRoleSourceReaderV1({
+        async readPluginRoles() {
+          roleReads++;
+          roleReadStarted.resolve();
+          await releaseRoleRead.promise;
+          return [];
+        },
+      }),
+      async readAgentStartPolicy() {
+        policyReads++;
+        return settings;
+      },
+    });
+    const snapshot = deps.resolveAgentStartContext!({
+      surface: 'agent', defaultSessionId: sessionId, callerPermissionMode: 'default',
+      actionCaller: { kind: 'session', sessionId, starterDepth: 2, turnDepth: 3 },
+    });
+    try {
+      await roleReadStarted.promise;
+      await expect.poll(() => policyReads).toBe(1);
+    } finally {
+      releaseRoleRead.resolve();
+      await snapshot.finally(cleanup);
+    }
+    expect(await snapshot).toMatchObject({
+      caller: { kind: 'session', sessionId },
+      baseline: { machineId: metadata.machineId, directory: metadata.path },
+      workDepthLimit: settings.workDepthLimit,
+    });
+    expect(roleReads).toBe(1);
+    expect(policyReads).toBe(1);
+  });
+
   it('refuses a fresh child snapshot when the real Role source inventory is partial', async () => {
     const { params, sessionId, metadata, cleanup } = callerSessionFixture();
     try {
