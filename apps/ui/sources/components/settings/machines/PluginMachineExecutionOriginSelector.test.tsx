@@ -83,7 +83,8 @@ vi.mock('@/components/sessions/new/components/ServerScopedMachineSelector', () =
     },
 }));
 
-const { PluginMachineExecutionOriginSelectorView, resolvePluginMachineExecutionOriginPresentation }
+const { PluginMachineExecutionOriginSelectorView, resolvePluginMachineExecutionOriginPresentation,
+    PluginMachineExecutionOriginPickerProvider, usePluginMachineExecutionOriginPagePickerState, usePluginMachineExecutionOriginPickerOpener }
     = await import('./PluginMachineExecutionOriginSelector');
 const { storage } = await import('@/sync/domains/state/storageStore');
 
@@ -593,4 +594,33 @@ it('draws no Run-on chip while there is no Machine to name or choose', async () 
     const screen = await renderScreen(<PluginMachineExecutionOriginSelectorView selection={fixture.value} presentation="chip" testIDPrefix="run-on" />);
     expect(screen.root.findAll(node => node.props.filter?.id === 'plugin-execution')).toHaveLength(0);
     await screen.unmount();
+});
+
+it('opens the Machine picker of a chip the phone bar mounts outside the page provider, from the page\'s own opener', async () => {
+    // The page builds its chip in its own tree and hands it the page's picker; the bar mounts the element elsewhere.
+    const machineA = candidate({ machineId: 'machine-a', materializationId: 'mat-a', version: '1.0.0' });
+    const machineB = candidate({ machineId: 'machine-b', materializationId: 'mat-b', version: '1.0.0' });
+    const fixture = selection({ candidates: [machineA, machineB],
+        state: { kind: 'selectionRequired', candidates: [machineA, machineB] } });
+    let barChip: React.ReactElement | null = null;
+    let chooseAnother: (() => void) | null = null;
+    function PageBody() {
+        chooseAnother = usePluginMachineExecutionOriginPickerOpener('acme.plugin');
+        return null;
+    }
+    function Page() {
+        const picker = usePluginMachineExecutionOriginPagePickerState('acme.plugin');
+        barChip = <PluginMachineExecutionOriginSelectorView pluginId="acme.plugin" pagePicker={picker}
+            selection={fixture.value} testIDPrefix="bar.origin" />;
+        return <PluginMachineExecutionOriginPickerProvider picker={picker}><PageBody /></PluginMachineExecutionOriginPickerProvider>;
+    }
+    capturedPickerProps.length = 0;
+    const page = await renderScreen(<Page />);
+    const bar = await renderScreen(barChip!);
+    expect(capturedPickerProps).toHaveLength(0);
+    await act(async () => { chooseAnother!(); });
+    await bar.update(barChip!);
+    expect(capturedPickerProps.length).toBeGreaterThan(0);
+    await bar.unmount();
+    await page.unmount();
 });

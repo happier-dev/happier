@@ -101,12 +101,10 @@ export const RemoteHostsActiveTask = React.memo(function RemoteHostsActiveTask()
 
 /**
  * The collection's "+": a new host starts as a draft in the collection, with its editor as the page.
+ * Built in the page tree: the phone bar mounts it outside the collection provider, so the page hands it
+ * the callback from `useAddRemoteHost` and it reads no page context.
  */
-export const AddRemoteHostButton = React.memo(function AddRemoteHostButton(props: Readonly<{ replace: boolean }>) {
-    const router = useRouter();
-    const collection = useRemoteHostsCollection();
-    const addHost = () => { void collection.openHost(null, href => props.replace ? router.replace(href as never) : router.push(href as never)); };
-    usePublishPageCreateAction({ label: t('settings.remoteHostsAddHost'), testID: 'settings.remoteHosts.add', onPress: addHost });
+export const AddRemoteHostButton = React.memo(function AddRemoteHostButton(props: Readonly<{ onAdd: () => void }>) {
     return (
         <IconButton
             testID="settings.remoteHosts.add"
@@ -115,9 +113,23 @@ export const AddRemoteHostButton = React.memo(function AddRemoteHostButton(props
             accessibilityLabel={t('settings.remoteHostsAddHost')}
             tooltip={t('settings.remoteHostsAddHost')}
             variant="plain"
-            onPress={addHost}
+            onPress={props.onAdd}
         />
     );
+});
+
+/** The page's add-host action, also published as the phone bar's "+" while the page is in front. */
+function useAddRemoteHost(replace: boolean): () => void {
+    const router = useRouter();
+    const collection = useRemoteHostsCollection();
+    const addHost = () => { void collection.openHost(null, href => replace ? router.replace(href as never) : router.push(href as never)); };
+    usePublishPageCreateAction({ label: t('settings.remoteHostsAddHost'), testID: 'settings.remoteHosts.add', onPress: addHost });
+    return addHost;
+}
+
+/** The rail's "+": it mounts in the page beside the open host, so it can call the hook where it draws. */
+const AddRemoteHostRailAction = React.memo(function AddRemoteHostRailAction(props: Readonly<{ replace: boolean }>) {
+    return <AddRemoteHostButton onAdd={useAddRemoteHost(props.replace)} />;
 });
 
 /**
@@ -196,7 +208,7 @@ export const RemoteHostsCollectionList = React.memo(function RemoteHostsCollecti
             testID="settings.remoteHosts.rail"
             title={t('settings.remoteHostsTitle')}
             count={catalogComplete ? hosts.length : undefined}
-            headerAction={<AddRemoteHostButton replace={onDetailRoute} />}
+            headerAction={<AddRemoteHostRailAction replace={onDetailRoute} />}
         >
             {selected?.kind === 'new' ? <RemoteHostDraftRow /> : null}
             {hostRows}
@@ -236,12 +248,17 @@ export const RemoteHostsSettingsIndex = React.memo(function RemoteHostsSettingsI
     const view = useHappierCollectionIndexView();
     if (view === 'pending') return null;
     if (view === 'land') return <RemoteHostsLanding />;
+    return <RemoteHostsIndexPage />;
+});
+
+const RemoteHostsIndexPage = React.memo(function RemoteHostsIndexPage() {
+    const addHost = useAddRemoteHost(false);
     return (
         <ItemList>
             <SettingsPageHeader
                 testID="settings.remoteHosts.header"
                 description={t('settingsRemoteHostsPage.pageDescription')}
-                actions={<AddRemoteHostButton replace={false} />}
+                actions={<AddRemoteHostButton onAdd={addHost} />}
             />
             <RemoteHostsCollectionList variant="page" />
         </ItemList>

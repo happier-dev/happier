@@ -50,11 +50,15 @@ type PreferenceActionSettlement = ReturnType<typeof PluginExecutionOriginActionO
 const EMPTY_MACHINE_CANDIDATES: readonly MachineAdministrationCandidateV1[] = Object.freeze([]);
 type PluginOriginPickerState = readonly [boolean, React.Dispatch<React.SetStateAction<boolean>>];
 type PluginOriginProjectionTarget = MachineAdministrationTargetV1;
-const PluginOriginPickerStateContext = React.createContext<Readonly<{
+/** The page's open intent for its Machine picker, and the targets its open picker presents. */
+export type PluginOriginPagePicker = Readonly<{
     pluginId: string;
+    open: boolean;
+    targets: readonly PluginOriginProjectionTarget[];
     state: PluginOriginPickerState;
     presentTargets: (targets: readonly PluginOriginProjectionTarget[]) => void;
-}> | null>(null);
+}>;
+const PluginOriginPickerStateContext = React.createContext<PluginOriginPagePicker | null>(null);
 
 /** Open the existing page-owned picker without creating a second presenter. */
 export function usePluginMachineExecutionOriginPickerOpener(pluginId: string): (() => void) | null {
@@ -63,30 +67,49 @@ export function usePluginMachineExecutionOriginPickerOpener(pluginId: string): (
     return React.useMemo(() => setOpen ? () => setOpen(true) : null, [setOpen]);
 }
 
-/** Page-owned presentation survives replacement of a loading header by its renderer. */
-export function PluginMachineExecutionOriginPickerProvider(props: React.PropsWithChildren<{ pluginId: string; visible?: boolean }>) {
-    const [{ open, targets }, setPicker] = React.useState<Readonly<{
-        open: boolean; targets: readonly PluginOriginProjectionTarget[];
-    }>>({ open: false, targets: [] });
+/**
+ * The page's picker state. The page that builds its Machine chip owns it and hands the chip this value:
+ * the phone bar mounts the chip outside the page's providers, so the chip reads no page context.
+ * `identity` is the page's own key; a different page starts closed.
+ */
+export function usePluginMachineExecutionOriginPagePickerState(pluginId: string, identity: string = pluginId): PluginOriginPagePicker {
+    const [held, setHeld] = React.useState<Readonly<{
+        identity: string; open: boolean; targets: readonly PluginOriginProjectionTarget[];
+    }>>({ identity, open: false, targets: [] });
+    const open = held.identity === identity && held.open;
+    const targets = held.identity === identity ? held.targets : [];
     const setOpen = React.useCallback<React.Dispatch<React.SetStateAction<boolean>>>(update => {
-        setPicker(previous => {
-            const open = typeof update === 'function' ? update(previous.open) : update;
-            return previous.open === open ? previous : { open, targets: open ? previous.targets : [] };
+        setHeld(previous => {
+            const current = previous.identity === identity && previous.open;
+            const next = typeof update === 'function' ? update(current) : update;
+            if (previous.identity === identity && current === next) return previous;
+            return { identity, open: next, targets: next && previous.identity === identity ? previous.targets : [] };
         });
-    }, []);
+    }, [identity]);
     const presentTargets = React.useCallback((next: readonly PluginOriginProjectionTarget[]) => {
-        setPicker(previous => {
-            if (!previous.open) return previous;
+        setHeld(previous => {
+            if (previous.identity !== identity || !previous.open) return previous;
             return previous.targets === next ? previous : { ...previous, targets: next };
         });
-    }, []);
-    const value = React.useMemo(() => ({ pluginId: props.pluginId, state: [open, setOpen] as const, presentTargets }),
-        [open, presentTargets, props.pluginId, setOpen]);
+    }, [identity]);
+    return React.useMemo(() => ({ pluginId, open, targets, state: [open, setOpen] as const, presentTargets }),
+        [open, pluginId, presentTargets, setOpen, targets]);
+}
+
+/** The page's own picker for body consumers (its Machine recovery, a surface's chip), read in the page tree. */
+export function usePluginMachineExecutionOriginPagePicker(pluginId: string | undefined): PluginOriginPagePicker | null {
+    const picker = React.useContext(PluginOriginPickerStateContext);
+    return pluginId !== undefined && picker?.pluginId === pluginId ? picker : null;
+}
+
+/** Page-owned presentation survives replacement of a loading header by its renderer. */
+export function PluginMachineExecutionOriginPickerProvider(props: React.PropsWithChildren<{ picker: PluginOriginPagePicker; visible?: boolean }>) {
     // The page keeps the open intent acquired while physical headers hand it
     // off. A new presenter may still revalidate a settled failure; the shared
     // loader joins its read without cancelling this page's pending acquisition.
-    return <PluginOriginPickerStateContext.Provider value={value}>
-        {open && props.visible !== false ? <PluginPresentedExecutionOriginProjectionDemand key={props.pluginId} targets={targets} /> : null}
+    return <PluginOriginPickerStateContext.Provider value={props.picker}>
+        {props.picker.open && props.visible !== false
+            ? <PluginPresentedExecutionOriginProjectionDemand key={props.picker.pluginId} targets={props.picker.targets} /> : null}
         {props.children}
     </PluginOriginPickerStateContext.Provider>;
 }
@@ -318,6 +341,8 @@ export function resolvePluginMachineExecutionOriginPresentation(
 export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
     /** Identifies the page-owned picker; nested unrelated selectors keep local presentation. */
     pluginId?: string;
+    /** The page's picker, handed over by the page that built this chip (see `usePluginMachineExecutionOriginPagePickerState`). */
+    pagePicker?: PluginOriginPagePicker | null;
     selection: PluginMachineExecutionOriginSelectionV1;
     testIDPrefix?: string;
     /** Contextual label for the machine scope this selector presents. */
@@ -334,13 +359,12 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     const localPickerState = React.useState(false);
-    const pagePickerState = React.useContext(PluginOriginPickerStateContext);
     const toolbarFit = React.useContext(PluginMachineExecutionChipFitContext);
     const railFit = toolbarFit && 'rail' in toolbarFit ? toolbarFit : undefined;
     const rail = railFit !== undefined;
     const publishLeading = railFit?.publishLeading;
     const [menuAnchor, setMenuAnchor] = React.useState<React.RefObject<unknown> | undefined>();
-    const pagePicker = pagePickerState?.pluginId === props.pluginId ? pagePickerState : null;
+    const pagePicker = props.pagePicker?.pluginId === props.pluginId ? props.pagePicker : null;
     const [pickerOpen, setPickerOpen] = pagePicker ? pagePicker.state : localPickerState;
     const [settlementError, setSettlementError] = React.useState<string | null>(null);
     const [pendingApproval, setPendingApproval] = React.useState<PluginExecutionOriginPreferenceApproval | null>(null);

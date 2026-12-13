@@ -50,7 +50,7 @@ import type { PluginUiTargetedSurfaceMountCoreV1, DaemonContributionRegistryProj
 import type { PluginDeclarativePreparedTargetedSurfaceInventoryEntryV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDocument';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, getPluginMachineExecutionRouting, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
-import { PluginMachineExecutionOriginSelectorView, usePluginMachineExecutionOriginPickerOpener } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
+import { PluginMachineExecutionOriginSelectorView, usePluginMachineExecutionOriginPagePicker, usePluginMachineExecutionOriginPickerOpener } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
 import { useAddMachineAction } from '@/components/settings/machines/collection/useAddMachineAction';
 import { readPluginSurfaceMachineDemand, usePluginSurfaceExecutionOrigin } from './pluginSurfaceExecutionOrigin';
 import { useWidgetFrameHeaderBinding, WidgetFrameHeaderAction } from '@/components/widgets/frame/widgetFrameHeaderBinding';
@@ -2156,6 +2156,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         surfaceTarget: surfaceScope.declared && surfaceScope.targetKind === 'project' ? projectContext?.target : undefined,
     });
     const openMachinePicker = usePluginMachineExecutionOriginPickerOpener(mountedPluginId);
+    const pagePicker = usePluginMachineExecutionOriginPagePicker(ephemeralMachineChoice ? mountedPluginId : undefined);
     const addMachineAction = useAddMachineAction(router);
     // Unverified or offline, the recovery is the same: retry, or choose another Machine (lab: nothing is a dead end).
     const selectionOffline = isPluginSurfaceSelectionOffline(pluginExecution.selection);
@@ -4558,7 +4559,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                 <WidgetFrameHeaderAction>{inHeader => {
                     const chip = <PluginMachineExecutionOriginSelectorView selection={pluginExecution.selection}
                         // A picker's chip answers its host's "Choose another Machine"; placements keep their own picker.
-                        {...(ephemeralMachineChoice ? { pluginId: mountedPluginId } : {})}
+                        {...(ephemeralMachineChoice ? { pluginId: mountedPluginId, pagePicker } : {})}
                         presentation="chip" compact={inHeader} groupTitle={t('settingsPlugins.executionOriginTitle')}
                         testIDPrefix="plugin-surface-execution" />;
                     return inHeader ? chip : (

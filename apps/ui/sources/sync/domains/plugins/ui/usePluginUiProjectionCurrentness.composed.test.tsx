@@ -265,7 +265,7 @@ it.each(['observed', 'withdrawn-online', 'withdrawn-offline', 'header-refresh', 
             expect(resolveMachineReachability(scope, machine)).toBe('unknown');
         }
         batches.length = 0;
-        const { PluginMachineExecutionOriginSelectorView } = await import('@/components/settings/machines/PluginMachineExecutionOriginSelector');
+        const { PluginMachineExecutionOriginSelectorView, usePluginMachineExecutionOriginPagePickerState } = await import('@/components/settings/machines/PluginMachineExecutionOriginSelector');
         const candidates = machines.map(value => ({
             source: { origin: { serverIdentityId: serverId, sourceRef: { machineId: value.id, pluginId: 'acme.plugin',
                 sourceCustody: { kind: 'development' as const, registeredRootId: 'picker-source' } } },
@@ -287,6 +287,7 @@ it.each(['observed', 'withdrawn-online', 'withdrawn-offline', 'header-refresh', 
         const { createCanonicalPluginReactNativeHostApiAdapter } = await import('@/components/plugins/reactNative/hostApi');
         const { PluginPageIdentityHeaderProvider } = await import('@/components/plugins/shared/PluginPageIdentityHeader');
         const { PluginPagePresentation } = await import('@/components/plugins/pages/PluginPagePresentation');
+        type PluginOriginPagePicker = import('@/components/settings/machines/PluginMachineExecutionOriginSelector').PluginOriginPagePicker;
         const surface = createPluginSurfaceContextFixture();
         const host = createCanonicalPluginReactNativeHostApiAdapter({ surface,
             requestSurface: { pluginId: 'acme.plugin', contributionId: 'picker', surfaceId: 'picker', placement: 'appPage',
@@ -315,15 +316,23 @@ it.each(['observed', 'withdrawn-online', 'withdrawn-offline', 'header-refresh', 
         const { Stack } = await import('@/components/appShell/workspace/destinationRoute');
         const { PageHeader } = await import('@/components/ui/layout/PageHeader');
         let changePresentedTargets: ((presented: boolean) => void) | undefined;
-        function PresentedPicker() {
+        function PresentedPicker(props: { pagePicker?: PluginOriginPagePicker }) {
             const [presented, setPresented] = React.useState(true);
             changePresentedTargets = setPresented;
-            return <PluginMachineExecutionOriginSelectorView pluginId="acme.plugin"
+            return <PluginMachineExecutionOriginSelectorView pluginId="acme.plugin" pagePicker={props.pagePicker}
                 selection={presented ? selection : { ...selection, candidates: [] }}
                 presentation="chip" testIDPrefix="demand.execution" />;
         }
-        const picker = scenario === 'unpinned-target-withdrawal' ? <PresentedPicker />
-            : <PluginMachineExecutionOriginSelectorView pluginId="acme.plugin" selection={selection} presentation="chip" testIDPrefix="demand.execution" />;
+        // The chip the page builds in its own tree, handed the page's picker (the bar mounts it outside the page's providers).
+        const pickerFor = (pagePicker?: PluginOriginPagePicker) => scenario === 'unpinned-target-withdrawal' ? <PresentedPicker pagePicker={pagePicker} />
+            : <PluginMachineExecutionOriginSelectorView pluginId="acme.plugin" pagePicker={pagePicker} selection={selection} presentation="chip" testIDPrefix="demand.execution" />;
+        const picker = pickerFor();
+        function PickerPagePresentation(props: React.PropsWithChildren<{ localId: string; visible?: boolean }>) {
+            const pagePicker = usePluginMachineExecutionOriginPagePickerState('acme.plugin',
+                JSON.stringify([scope.serverId, scope.accountId, 'acme.plugin', props.localId]));
+            return <PluginPagePresentation pluginId="acme.plugin" localId={props.localId} picker={pagePicker} accountScope={scope}
+                visible={props.visible} actions={pickerFor(pagePicker)}>{props.children}</PluginPagePresentation>;
+        }
         const { createWorkspaceState } = await import('@/components/appShell/workspace/workspaceState');
         const { restoreWorkspaceNavigationEntry } = await import('@/components/appShell/workspace/workspaceNavigationHistory');
         let workspace = createWorkspaceState({ id: 'picker-demand', target: { kind: 'settings', params: {} }, pinned: true, preview: false });
@@ -353,22 +362,21 @@ it.each(['observed', 'withdrawn-online', 'withdrawn-offline', 'header-refresh', 
             changePageAvailability = setAvailable;
             changeAddressedPage = setLocalId;
             changePageVisibility = setVisible;
-            return <PluginPagePresentation pluginId="acme.plugin" localId={localId} accountScope={scope} visible={visible} actions={picker}>
+            return <PickerPagePresentation localId={localId} visible={visible}>
                 {!visible ? null : available ? <PluginPageIdentityHeaderProvider pluginId="acme.plugin" title="Picker" headerStyle="toolbar">
                     <BodyLifetime />{nativeSurface}
                 </PluginPageIdentityHeaderProvider> : <PageHeader title="Picker" />}
-            </PluginPagePresentation>;
+            </PickerPagePresentation>;
         }
         screen = await renderScreen(scenario === 'module-error-swap' || unpinnedHandoff ? <DestinationInstanceHost tabId="picker-demand"
             ref={workspace.tabs['picker-demand']!.target} pathname="/settings" focused visible navigation={navigation}>
             <Stack.Screen options={{ headerRight: () => picker }} />
             <ProjectionReader machineId={machine.id} serverId={serverId} load={false} reader="shell" phases={phases} />
             {scenario === 'unpinned-page-revalidation' || scenario === 'unpinned-page-change-pending'
-                || scenario === 'unpinned-page-hidden-pending' ? <RevalidatingPage /> : <PluginPagePresentation
-                pluginId="acme.plugin" localId="picker" accountScope={scope} actions={picker}>
+                || scenario === 'unpinned-page-hidden-pending' ? <RevalidatingPage /> : <PickerPagePresentation localId="picker">
             <PluginPageIdentityHeaderProvider pluginId="acme.plugin" title="Picker" headerStyle="toolbar">
                 {nativeSurface}
-            </PluginPageIdentityHeaderProvider></PluginPagePresentation>}
+            </PluginPageIdentityHeaderProvider></PickerPagePresentation>}
         </DestinationInstanceHost> : scenario === 'module-swap' ? <SelectedTargetOwner>
             <ProjectionReader machineId={machine.id} serverId={serverId} load={false} reader="shell" phases={phases} />
             <PluginSurfacePageHeaderContext.Provider value={{ header: picker, loadingFrame: 'column' }}>

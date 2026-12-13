@@ -2,7 +2,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Dimensions, Platform, View } from 'react-native';
+import { View } from 'react-native';
 import { expect, it, vi } from 'vitest';
 
 (
@@ -37,10 +37,6 @@ vi.mock('@/utils/web/radixCjs', async () => {
     await import('@/dev/testkit/mocks/radixCjs');
   return createRadixCjsRealModule();
 });
-vi.mock('@/utils/web/reactDomCjs', async () => {
-  const dom = await import('react-dom');
-  return { requireReactDOM: () => dom };
-});
 vi.mock('react-native-keyboard-controller', () => ({
   KeyboardAvoidingView: (
     props: React.PropsWithChildren<Record<string, unknown>>,
@@ -52,114 +48,24 @@ const { useNavigationHeaderActions } =
 const { PageHeaderMenu } = await import('../PageHeaderEntityParts');
 const { Button: PluginButton } = await import('../../../../../../../packages/plugin-ui/src/components/Button');
 
-// The page's own React context, the way a plugin's Workbench provider sits around its page. The navigation bar is
-// mounted by the navigator, outside the page, so it is a second React root here.
+// The page's own React context, the way a plugin's Workbench provider sits around its page. The navigator mounts the
+// phone bar outside the page, so what the bar draws never sees it.
 const PageContext = React.createContext<string | null>(null);
 
-function PageControl(props: Readonly<{ onChosen: (context: string) => void }>) {
-  const context = React.useContext(PageContext);
-  if (context === null)
-    throw new Error('Page controls require the page provider');
-  return (
-    <button data-testid="page-control" onClick={() => props.onChosen(context)}>
-      Saved queries
-    </button>
-  );
-}
-
-it('keeps the page\'s React context for a control the phone bar keeps in its "More actions" menu', async () => {
-  const chosen = vi.fn();
-  const actions = (
-    <View>
-      <PageControl onChosen={chosen} />
-    </View>
-  );
-  function Publisher() {
-    const published = useNavigationHeaderActions({
-      enabled: true,
-      primary: null,
-      actions,
-    }) as React.ReactNode;
-    return <>{published ?? null}</>;
-  }
-  const pageHost = document.createElement('div');
-  const barHost = document.createElement('div');
-  document.body.append(pageHost, barHost);
-  const page = createRoot(pageHost);
-  const bar = createRoot(barHost);
-  const rect = vi
-    .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
-    .mockReturnValue({
-      x: 300,
-      y: 10,
-      width: 32,
-      height: 32,
-      top: 10,
-      left: 300,
-      right: 332,
-      bottom: 42,
-      toJSON: () => ({}),
-    });
-  const dimensions = vi
-    .spyOn(Dimensions, 'get')
-    .mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
-  try {
-    await act(async () =>
-      page.render(
-        <PageContext.Provider value="workbench">
-          <Publisher />
-        </PageContext.Provider>,
-      ),
-    );
-    const options = navigation.setOptions.mock.calls.at(-1)?.[0] as {
-      headerRight: () => React.ReactElement;
-    };
-    await act(async () => bar.render(options.headerRight()));
-    await act(async () => {
-      barHost
-        .querySelector<HTMLElement>(
-          '[data-testid="page-header-actions.trigger"]',
-        )!
-        .click();
-    });
-    const control = await vi.waitFor(() => {
-      const found = document.querySelector<HTMLElement>(
-        '[data-testid="page-control"]',
-      );
-      expect(found).not.toBeNull();
-      return found!;
-    });
-    await act(async () => {
-      control.click();
-    });
-    expect(chosen).toHaveBeenCalledWith('workbench');
-  } finally {
-    await act(async () => {
-      page.unmount();
-      bar.unmount();
-    });
-    rect.mockRestore();
-    dimensions.mockRestore();
-    pageHost.remove();
-    barHost.remove();
-  }
-});
-
-// On native the bar's menu is drawn by the overlay host, which has no page context either, and React Native has no
-// portal that keeps it. A page's controls reach the phone bar as rows that call back into the page tree.
-it('on native, folds a page\'s plain controls into rows that call back with the page\'s context and mounts nothing in the bar', async () => {
+// The bar's menu is drawn outside the page on every platform, and React Native has no portal that keeps the page's
+// context. A page's controls reach the phone bar as rows that call back into the page tree.
+it('folds a page\'s plain controls into rows that call back with the page\'s context and mounts nothing in the bar', async () => {
     const chosen = vi.fn();
     function PageActions() {
         const context = React.useContext(PageContext);
         // Built in the page tree: the closure carries the page's context.
-        return <>{useNavigationHeaderActions({ enabled: true, primary: null, actions: (
+        useNavigationHeaderActions({ enabled: true, primary: null, actions: (
             <View><PluginButton variant="plain" title="New query" onPress={() => chosen(context)} /></View>
-        ) })}</>;
+        ) });
+        return null;
     }
     const host = document.createElement('div');
     const root = createRoot(host);
-    const platform = Object.getOwnPropertyDescriptor(Platform, 'OS');
-    Object.defineProperty(Platform, 'OS', { value: 'ios', configurable: true });
     try {
         await act(async () => root.render(<PageContext.Provider value="workbench"><PageActions /></PageContext.Provider>));
         const options = navigation.setOptions.mock.calls.at(-1)?.[0] as { headerRight: () => React.ReactElement<{ children: React.ReactNode }> };
@@ -172,7 +78,6 @@ it('on native, folds a page\'s plain controls into rows that call back with the 
         await act(async () => { await menu!.props.actions.find(action => action.title === 'New query')!.onSelect(); });
         expect(chosen).toHaveBeenCalledWith('workbench');
     } finally {
-        if (platform) Object.defineProperty(Platform, 'OS', platform);
         await act(async () => root.unmount());
     }
 });

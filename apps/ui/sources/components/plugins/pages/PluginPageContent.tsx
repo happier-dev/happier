@@ -23,7 +23,7 @@ import { PluginPageBackStepProvider } from '@/components/plugins/shared/PluginPa
 import {
     PluginAppPageLoadingFrame, PluginPageColumnEdges, PluginPageIdentityHeaderProvider, pluginPageContentFrameStyle,
 } from '@/components/plugins/shared/PluginPageIdentityHeader';
-import { PluginMachineExecutionOriginSelectorView } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
+import { PluginMachineExecutionOriginSelectorView, usePluginMachineExecutionOriginPagePickerState, type PluginOriginPagePicker } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
 import { NavigationLargeTitleProvider, useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { PluginPagePresentation } from './PluginPagePresentation';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -81,6 +81,7 @@ function PluginPageRouteActions(props: Readonly<{
     surfaceTarget?: Parameters<typeof usePluginSurfaceExecutionOrigin>[0]['surfaceTarget'];
     contextualExecutionTarget?: React.ComponentProps<typeof PluginSurfacePlacementHost>['contextualExecutionTarget'];
     accountLifetime: PluginUiProjectionCurrentness['accountLifetime'];
+    pagePicker: PluginOriginPagePicker;
     compact: boolean;
     headerActions: Omit<React.ComponentProps<typeof PluginPageHeaderActions>, 'isDaemonExecutionCurrent'> | null;
 }>): React.ReactElement {
@@ -106,7 +107,7 @@ function PluginPageRouteActions(props: Readonly<{
         })
         : props.headerActions?.actionAuthority;
     return <>
-        {needsMachineExecution && !fixedMachine ? <PluginMachineExecutionOriginSelectorView pluginId={props.pluginId} selection={execution.selection} presentation="chip" compact={props.compact}
+        {needsMachineExecution && !fixedMachine ? <PluginMachineExecutionOriginSelectorView pluginId={props.pluginId} pagePicker={props.pagePicker} selection={execution.selection} presentation="chip" compact={props.compact}
             groupTitle={t('settingsPlugins.executionOriginTitle')} testIDPrefix="plugin-page-execution" /> : null}
         {props.headerActions ? <PluginPageHeaderActions {...props.headerActions}
             actionAuthority={actionAuthority}
@@ -387,8 +388,12 @@ export function PluginPageContent(props: Readonly<{
         [page],
     );
     const activePageForHeader = pageIsLive ? page : null;
+    // The page owns its picker and hands it to the Machine chip the bar mounts, outside the page's providers.
+    const pageIdentity = JSON.stringify([accountLifetime?.scope?.serverId, accountLifetime?.scope?.accountId, props.pluginId, props.localId]);
+    const pagePicker = usePluginMachineExecutionOriginPagePickerState(props.pluginId, pageIdentity);
     const routeActions = React.useMemo(() => <PluginPageRouteActions
         pluginId={props.pluginId}
+        pagePicker={pagePicker}
         page={page}
         projection={projection.pluginUiProjection}
         // A phone keeps the Machine chip compact (its mark), so a name arriving late never widens the head and wraps it
@@ -416,6 +421,7 @@ export function PluginPageContent(props: Readonly<{
         pageHeaderActionAuthority,
         isPageHeaderActionCurrent,
         page,
+        pagePicker,
         props.contextualExecutionTarget,
         props.pluginId,
         props.projectContext?.target,
@@ -451,7 +457,7 @@ export function PluginPageContent(props: Readonly<{
         : mainScreenHead ? { ...headerOptions, headerTitle: '', headerShown: false } : { ...headerOptions, headerTitle: '' },
     [headerOptions, largeTitle, mainScreenHead]);
     // A settled App Shell catalog can still lack the exact declaration for this route.
-    const renderPage = (body: React.ReactNode) => <PluginPagePresentation pluginId={props.pluginId} localId={props.localId}
+    const renderPage = (body: React.ReactNode) => <PluginPagePresentation pluginId={props.pluginId} localId={props.localId} picker={pagePicker}
         accountScope={accountLifetime?.scope ?? null} visible={isVisible}
         contextualTarget={props.contextualExecutionTarget ?? undefined}
         demandProjection={props.subPath !== null && (!page || (!page.disabledReason && isPluginSurfaceMachineBound({

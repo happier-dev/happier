@@ -46,7 +46,7 @@ const { useRemoteHostsCollectionController, RemoteHostsCollectionProvider } = aw
 const { RemoteHostPage } = await import('./RemoteHostPage');
 const { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
-const { RemoteHostsCollectionList, RemoteHostsSettingsIndex } = await import('./RemoteHostsCollection');
+const { RemoteHostsCollectionList, RemoteHostsSettingsIndex, AddRemoteHostButton } = await import('./RemoteHostsCollection');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { refreshRemoteHostCatalog, resetRemoteHostCatalogEngineForTests } = await import('@/sync/engine/settings/remoteHostCatalogEngine');
 const { SharedSavedSecretCreateInputV1Schema } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
@@ -549,6 +549,19 @@ it('uses Account Action policy before navigating from add and saved-host afforda
   } finally {
     await screen.unmount();
     resetRemoteHostCatalogSnapshotsForTests();
+  }
+});
+
+it('draws the add control where the phone navigation bar mounts it, outside the collection provider', async () => {
+  // The bar mounts page-supplied header controls in the navigator tree, above the screen's providers:
+  // the control takes the page's callback and reads no page context.
+  const onAdd = vi.fn();
+  const screen = await renderScreen(<AddRemoteHostButton onAdd={onAdd} />);
+  try {
+    await screen.pressByTestIdAsync('settings.remoteHosts.add');
+    expect(onAdd).toHaveBeenCalledOnce();
+  } finally {
+    await screen.unmount();
   }
 });
 

@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { PageNavigationContextActionsProvider } from '@/components/ui/layout/NavigationHeaderActions';
-import { PluginMachineExecutionOriginPickerProvider } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
+import { PluginMachineExecutionOriginPickerProvider, type PluginOriginPagePicker } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
 import { PluginSurfaceProjectionDemand } from '@/components/plugins/surfaces/PluginSurfaceProjectionDemand';
 import { mountedPluginUiSections } from '@/sync/domains/plugins/ui/projectionSections';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -11,6 +11,7 @@ import type { PluginExecutionOriginContextualTarget } from '@/sync/domains/machi
 export function PluginPagePresentation(props: React.PropsWithChildren<Readonly<{
     pluginId: string;
     localId: string;
+    picker: PluginOriginPagePicker;
     accountScope: ServerAccountScope | null;
     visible?: boolean;
     demandProjection?: boolean;
@@ -24,7 +25,7 @@ export function PluginPagePresentation(props: React.PropsWithChildren<Readonly<{
         <PageNavigationContextActionsProvider actions={props.actions}>{props.children}</PageNavigationContextActionsProvider>
     </>;
     if (props.contextualTarget?.installationId !== undefined) return content;
-    return <PluginMachineExecutionOriginPickerProvider pluginId={props.pluginId} visible={props.visible}
+    return <PluginMachineExecutionOriginPickerProvider picker={props.picker} visible={props.visible}
         key={JSON.stringify([props.accountScope?.serverId, props.accountScope?.accountId, props.pluginId, props.localId])}>
         {content}
     </PluginMachineExecutionOriginPickerProvider>;

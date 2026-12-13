@@ -31,7 +31,7 @@ import { Text } from '@/components/ui/text/Text';
 import { useUnistyles } from 'react-native-unistyles';
 import { useMachineListForServer, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
-import { PluginMachineExecutionOriginPickerProvider } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
+import { PluginMachineExecutionOriginPickerProvider, usePluginMachineExecutionOriginPagePickerState } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
 import { Modal } from '@/modal';
 import type { CustomModalInjectedProps } from '@/modal';
 import type { BaseModalConfig } from '@/modal/types';
@@ -261,6 +261,7 @@ function PluginEventAutomationSetupSurfaceModal(
         if (!settledRef.current) onSettleRef.current({ kind: 'cancelled' });
     }, []);
 
+    const originPicker = usePluginMachineExecutionOriginPagePickerState(setupSurface?.contribution.pluginId ?? '');
     if (!mount || !setupSurface) return null;
     const actionInputSelectionFactsKey = props.projection.ephemeralInputSurfaceActionInputSelectionFacts.get(setupSurface);
     if (!actionInputSelectionFactsKey) throw new Error('ephemeral_input_surface_action_input_selection_facts_missing');
@@ -289,7 +290,7 @@ function PluginEventAutomationSetupSurfaceModal(
     // The picker owns its plugin's Run-on picker, so an offline Machine's "Choose another" opens it here.
     return (
         <PluginModalCardFooterSlotContext.Provider value={footerSlot.set}>
-        <PluginMachineExecutionOriginPickerProvider pluginId={setupSurface.contribution.pluginId}>
+        <PluginMachineExecutionOriginPickerProvider picker={originPicker}>
             {/* A setup form stands on the card's content edge, in line with its title and footer; a picker's rows run to
                 the card edge themselves (ROWS-FLEET-OPS-177 F4: the health setup form sat flush against the card). */}
             {props.presentation === 'setup' ? <View style={SETUP_SURFACE_INSET}>{origin}{host}</View> : host}

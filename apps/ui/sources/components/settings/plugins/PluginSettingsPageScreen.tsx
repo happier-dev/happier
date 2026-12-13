@@ -17,7 +17,7 @@ import { PluginSurfaceFallback } from '@/components/sessions/panes/PluginSurface
 import { PluginPageBackStepProvider } from '@/components/plugins/shared/PluginPageBackStep';
 import { PluginPageIdentityHeaderProvider } from '@/components/plugins/shared/PluginPageIdentityHeader';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { PluginMachineExecutionOriginPickerProvider, PluginMachineExecutionOriginSelectorView } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
+import { PluginMachineExecutionOriginPickerProvider, PluginMachineExecutionOriginSelectorView, usePluginMachineExecutionOriginPagePickerState } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
 import { useNavigationLeavesLargeTitle, useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { isPluginSurfaceMachineBound, usePluginSurfaceExecutionOrigin } from '@/components/plugins/surfaces/pluginSurfaceExecutionOrigin';
 import { PageNavigationContextActionsProvider } from '@/components/ui/layout/NavigationHeaderActions';
@@ -89,10 +89,12 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
     });
     const phoneTitleChrome = useNavigationTitleChromeShowsTitle();
     const leavesLargeTitle = useNavigationLeavesLargeTitle();
+    // The page owns its picker and hands it to the chip the bar mounts, outside the page's providers.
+    const pagePicker = usePluginMachineExecutionOriginPagePickerState(props.pluginId ?? '');
     const executionChip = React.useMemo(() => needsMachineExecution ? <PluginMachineExecutionOriginSelectorView
-        pluginId={props.pluginId} selection={pageExecution.selection} presentation="chip" compact={phoneTitleChrome}
+        pluginId={props.pluginId} pagePicker={pagePicker} selection={pageExecution.selection} presentation="chip" compact={phoneTitleChrome}
         groupTitle={t('settingsPlugins.executionOriginTitle')} testIDPrefix="plugin-page-execution" /> : null,
-    [needsMachineExecution, pageExecution.selection, phoneTitleChrome, props.pluginId]);
+    [needsMachineExecution, pagePicker, pageExecution.selection, phoneTitleChrome, props.pluginId]);
     // The page's name before its destination resolves is still its plugin's, never another page's.
     const identityTitle = destination?.title
         ?? (props.pluginId ? appShell.pluginUiProjection?.installedPackagesById[props.pluginId]?.displayName : undefined)
@@ -103,7 +105,7 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
         headerTitle: leavesLargeTitle ? '' : identityTitle ?? t('pluginSurfaces.appPage.title'),
         headerRight: () => executionChip }), [identityTitle, executionChip, leavesLargeTitle]);
     const renderPage = (body: React.ReactNode) => <PluginMachineExecutionOriginPickerProvider
-        key={props.pluginId} pluginId={props.pluginId ?? ''} visible={isFocused}>
+        key={props.pluginId} picker={pagePicker} visible={isFocused}>
         <PageNavigationContextActionsProvider actions={executionChip}>
             {props.pluginId && props.pageId && props.subPath !== null ? <PluginSurfaceProjectionDemand
                 pluginId={props.pluginId} sections={mountedPluginUiSections(props.pluginId)} accountScope={appShell.accountLifetime?.scope ?? null}

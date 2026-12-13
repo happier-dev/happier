@@ -52,7 +52,7 @@ import { createPluginSurfaceActionControls } from './pluginSurfaceActionControls
 import { readPluginUiContributionOrigin, readPluginUiContributionSupplies } from '@/sync/domains/plugins/ui/projectionUnion';
 import type { PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
 import { usePluginSurfaceExecutionOrigin } from './pluginSurfaceExecutionOrigin';
-import { PluginMachineExecutionOriginSelectorView } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
+import { PluginMachineExecutionOriginSelectorView, usePluginMachineExecutionOriginPagePickerState } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
 import { SettingsCatalogOverviewGroup } from '@/components/settings/SettingsCatalogOverviewGroup';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { t } from '@/text';
@@ -87,6 +87,12 @@ import { ReviewDetailHost } from '@/components/reviews/detail/ReviewDetailHost';
 import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { Dimensions } from 'react-native';
+
+/** A page presentation whose page owns its Machine picker, as the page screens do. */
+function ColdPagePresentation(props: Omit<React.ComponentProps<typeof PluginPagePresentation>, 'picker' | 'actions'>) {
+    const picker = usePluginMachineExecutionOriginPagePickerState(props.pluginId, `${props.pluginId}/${props.localId}`);
+    return <PluginPagePresentation {...props} picker={picker} actions={null} />;
+}
 
 vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
@@ -367,8 +373,8 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
                     .map(kind => React.createElement('StoreKind', { key: kind.key, testID: kind.key }))}
             </AppShellPluginUiProjectionValueProvider>;
             // A presented page or widget shows one Administration-selected origin; the app shell owns that selection.
-            return <AppShellPluginUiProjectionProvider>{surface === 'page' ? <PluginPagePresentation pluginId={pluginId} localId="channels"
-                accountScope={lifetime.scope} visible={visible} demandProjection actions={null} /> : <WidgetSurface
+            return <AppShellPluginUiProjectionProvider>{surface === 'page' ? <ColdPagePresentation pluginId={pluginId} localId="channels"
+                accountScope={lifetime.scope} visible={visible} demandProjection /> : <WidgetSurface
                 scope={{ ...lifetime.scope, owner: { kind: 'home' } }}
                 instance={{ v: 1, id: 'cold-widget', definition, bindings: {} }}
                 descriptor={readWidgetDescriptor(current.pluginUiProjection, definition)} appRuntime={current}
@@ -912,8 +918,8 @@ it.each(['surface', 'Action control', 'Review New Task control', 'Review selecti
                     attribution={null} reviewers={[]} original={null} divided={false} decision={null}
                     decisionDisabled={false} decisionNote={null} onDecide={() => {}} followUp={null} threadEntries={[]}
                     pendingQuestion={null} expanded onToggleExpanded={() => {}} askContext={null} onAsk={async () => false} />
-                : <PluginPagePresentation pluginId={pluginId} localId="detail" accountScope={lifetime.scope}
-                    demandProjection actions={null} />}
+                : <ColdPagePresentation pluginId={pluginId} localId="detail" accountScope={lifetime.scope}
+                    demandProjection />}
         </AppShellPluginUiProjectionProvider>);
         if (reviewHost) {
             await waitForHomeGovernance(() => expect(tree!.getTextContent()).toContain(reviewRoot.finding!.title));
