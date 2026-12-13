@@ -219,7 +219,7 @@ function createSlackPlugin() {
     machineRoles: { intake: { title: 'Slack Channels', description: 'Slack Socket Mode ingress on this Machine.', partOf: 'intake',
       backgroundServices: [SLACK_SOCKET_BACKGROUND_SERVICE_ID] } },
     backgroundServices: [{ declaration: { id: SLACK_SOCKET_BACKGROUND_SERVICE_ID, title: 'Slack Socket Mode supervisor' }, runner: context => current().run(context) }],
-    contributesTo: { 'happier.channels': { providers: { [SLACK_CHANNEL_PROVIDER_CONTRIBUTION_ID]: protocol.contribute({ descriptor: { v: 1, displayName: 'Slack' }, operations: {
+    contributesTo: { 'happier.channels': { providers: { [SLACK_CHANNEL_PROVIDER_CONTRIBUTION_ID]: protocol.contribute({ descriptor: { v: 1, displayName: 'Slack', description: 'An app in your workspace’s channels and DMs. You need its bot and app tokens.' }, operations: {
       setup: roles.setup.bind(SLACK_CHANNEL_ACTION_IDS.setup), notificationDestinationSetup: roles.notificationDestinationSetup.bind(SLACK_CHANNEL_ACTION_IDS.notificationSetup),
       connectionTest: roles.connectionTest.bind(SLACK_CHANNEL_ACTION_IDS.connectionTest),
       endpointResolve: roles.endpointResolve.bind(SLACK_CHANNEL_ACTION_IDS.endpointResolve), principalResolve: roles.principalResolve.bind(SLACK_CHANNEL_ACTION_IDS.principalResolve),

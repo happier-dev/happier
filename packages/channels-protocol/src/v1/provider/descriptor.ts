@@ -11,6 +11,8 @@ import { ScmHostingProviderKindProtocolSchema } from '@happier-dev/plugin-sdk/sc
 export const ConversationProviderDescriptorV1Schema = defineProtocolObject({
     v: defineProtocolLiteral(1),
     displayName: defineProtocolString({ minLength: 1, pattern: '\\S' }),
+    /** One sentence: what the provider connects and what a person needs first ("You need a bot token from @BotFather"). */
+    description: defineProtocolString({ minLength: 1, pattern: '\\S' }).optional(),
     /** Static, credential-free instructions available before setup invocation. */
     setupGuidance: ConversationProviderSetupGuidanceV1ProtocolSchema.optional(),
     /** Native PR facts; the host retains relation, watch and caller-origin policy. */

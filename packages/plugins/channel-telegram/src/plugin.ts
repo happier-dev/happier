@@ -420,7 +420,7 @@ function createTelegramPluginDefinition() {
     [CONVERSATION_CORE_PLUGIN_ID_V1]: {
       providers: {
         [TELEGRAM_CHANNEL_PROVIDER_CONTRIBUTION_ID]: providers.contribute({
-          descriptor: { v: 1, displayName: 'Telegram', setupGuidance: TELEGRAM_SETUP_GUIDANCE },
+          descriptor: { v: 1, displayName: 'Telegram', description: 'A bot in a chat, group or channel. You need a bot token from @BotFather.', setupGuidance: TELEGRAM_SETUP_GUIDANCE },
           operations: {
             setup: providers.operations.setup.bind(TELEGRAM_CHANNEL_ACTION_IDS.setup),
             webhookRegistration: providers.operations.webhookRegistration.bind(TELEGRAM_CHANNEL_ACTION_IDS.webhookRegister),

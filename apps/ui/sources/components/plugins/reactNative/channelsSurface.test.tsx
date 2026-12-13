@@ -2457,13 +2457,11 @@ describe('Channels settings surface (real source, mounted)', () => {
     });
     const brands = createChannelsBrandPresentationHost({ [alpha]: 'Alpha Provider', [beta]: 'Beta Provider' });
     renderer = await renderChannelsSurface(host.hostApi, createChannelsSettingsSurfaceContextFixture({ targetedContributions }), brands.presentationHost);
+    // Both apps are connected: Settings offers another connection rather than each app again.
     for (const providerId of [alpha, beta]) {
-      const setup = findPressableByTestId(renderer, `channels-provider-setup-${providerId}-provider`);
-      expect(setup.props.accessibilityLabel).toBe(`Set up ${providerId === alpha ? 'Alpha Provider' : 'Beta Provider'}`);
-      expect(findByTestId(renderer, `channels-provider-setup-brand-${providerId}-provider`).some(
-        (instance) => instance.props.accessible === false && instance.props.accessibilityLabel === undefined,
-      )).toBe(true);
+      expect(findByTestId(renderer, `channels-provider-setup-${providerId}-provider`)).toHaveLength(0);
     }
+    expect(findPressableByTestId(renderer, 'channels-provider-setup-another')).toBeDefined();
     expect(findByTestId(renderer, 'channels-settings-open-channels').length).toBeGreaterThan(0);
     expect(findByTestId(renderer, 'channels-page-row-binding-0')).toHaveLength(0);
     act(() => renderer?.unmount());
@@ -2564,7 +2562,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     expect(findByTestId(renderer, 'channels-binding-create')).toHaveLength(0);
     expect(findByTestId(renderer, 'channels-connections-list').length).toBeGreaterThan(0);
     expect(findByTestId(renderer, 'channels-connection-connection-1').length).toBeGreaterThan(0);
-    expect(findByTestId(renderer, 'channels-resource-refresh').length).toBeGreaterThan(0);
+    expect(findByTestId(renderer, 'channels-connections-add').length).toBeGreaterThan(0);
   });
 
   it('uses the management Resource row and its revision for the canonical update action', async () => {
@@ -2610,14 +2608,14 @@ describe('Channels settings surface (real source, mounted)', () => {
     expect(findByTestId(renderer, 'channels-provider-brand-connection-1').some(
       (instance) => instance.props.accessible === false && instance.props.accessibilityLabel === undefined,
     )).toBe(true);
-    expect(brands.renderBrandMark).toHaveBeenCalledWith({
+    // A settings connection is a catalog record: its mark takes the catalog row's identity size.
+    expect(brands.renderBrandMark).toHaveBeenCalledWith(expect.objectContaining({
       pluginId: connection.providerPluginId,
-      size: 'small',
-      pixelSize: 16,
+      pixelSize: 28,
       showName: false,
       externallyLabelled: true,
       testID: 'channels-provider-brand-connection-1',
-    });
+    }));
 
     await act(async () => {
       connectionRow.props.onPress();
@@ -3139,7 +3137,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     failRefresh = true;
 
     await act(async () => {
-      findPressableByTestId(renderer!, 'channels-resource-refresh').props.onPress();
+      host.invalidateResource(resourceDigest('e'));
     });
     await flushHookEffects();
 
@@ -3171,7 +3169,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     renderer = await renderChannelsSurface(staleHost.hostApi);
     failRefresh = true;
     await act(async () => {
-      findPressableByTestId(renderer!, 'channels-resource-refresh').props.onPress();
+      staleHost.invalidateResource(resourceDigest('e'));
     });
     await flushHookEffects();
 
@@ -3213,7 +3211,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     expect(attentionReads()).toHaveLength(0);
     failRefresh = true;
     await act(async () => {
-      findPressableByTestId(renderer!, 'channels-resource-refresh').props.onPress();
+      host.invalidateResource(resourceDigest('e'));
     });
     await flushHookEffects();
 
@@ -3259,7 +3257,7 @@ describe('Channels settings surface (real source, mounted)', () => {
       renderer,
       'channels-provider-setup-example.channel.beta-provider',
     );
-    expect(betaPicker.props.accessibilityLabel).toBe('Set up Beta Channels');
+    expect(betaPicker.props.accessibilityLabel).toBe('Connect Beta Channels');
     expect(findByTestId(renderer, 'channels-provider-setup-brand-example.channel.beta-provider').some(
       (instance) => instance.props.accessible === false && instance.props.accessibilityLabel === undefined,
     )).toBe(true);
@@ -3862,6 +3860,76 @@ describe('Channels settings surface (real source, mounted)', () => {
       instance.props?.role === 'alert' && instance.props?.accessibilityLiveRegion === 'assertive'
     )).length).toBeGreaterThan(0);
     expect(JSON.stringify(renderer.toJSON())).not.toContain(diagnostic);
+  });
+
+  it('offers the Connect sheet from the Connections header and lists only the apps not connected yet', async () => {
+    const targetedContributions = channelsProviderTargetedContributions();
+    const betaSetupOperation = targetedContributions.points[0]!.protocols[0]!.contributions[1]!.operations[0]!;
+    const host = createChannelsHostApi({
+      methods: ['executeAction', 'readResource', 'selectActionInput', 'watchContext', 'watchResource'],
+      readResource: async () => connectionResourceContent([
+        connectionFixture({ providerPluginId: 'example.channel.alpha', integrationPrincipalLabel: '@storefront_ops_bot' }),
+      ]),
+      selectActionInput: async () => ({ kind: 'cancelled' }),
+    });
+    const brands = createChannelsBrandPresentationHost({
+      'example.channel.alpha': 'Alpha Channels',
+      'example.channel.beta': 'Beta Channels',
+    });
+    renderer = await renderChannelsSurface(
+      host.hostApi,
+      createChannelsSettingsSurfaceContextFixture({ targetedContributions }),
+      brands.presentationHost,
+    );
+
+    // "Connect an app": the app not connected yet, and one row for another connection to an app in use.
+    expect(findByTestId(renderer, 'channels-provider-setup-example.channel.alpha-provider')).toHaveLength(0);
+    expect(findPressableByTestId(renderer, 'channels-provider-setup-example.channel.beta-provider').props.accessibilityLabel)
+      .toBe('Connect Beta Channels');
+    expect(findPressableByTestId(renderer, 'channels-provider-setup-another')).toBeDefined();
+
+    // The Connections header's "+" opens the Connect sheet at its app step; Continue opens that app's setup.
+    const sheetOpen = () => findByTestId(renderer!, 'channels-connect-app-sheet').some((instance) => instance.props.open === true);
+    expect(sheetOpen()).toBe(false);
+    await act(async () => { await findPressableByTestId(renderer!, 'channels-connections-add').props.onPress(); });
+    await flushHookEffects();
+    expect(sheetOpen()).toBe(true);
+    await act(async () => {
+      await findPressableByTestId(renderer!, 'channels-connect-app-example.channel.beta-provider').props.onPress();
+    });
+    await act(async () => { await findPressableByTestId(renderer!, 'channels-connect-app-continue').props.onPress(); });
+    await flushHookEffects();
+
+    expect(host.selectActionInput).toHaveBeenCalledWith(
+      { operation: betaSetupOperation },
+      expect.objectContaining({ signal: expect.anything() }),
+    );
+    expect(sheetOpen()).toBe(false);
+  });
+
+  it('lists linked conversations by chat and connection, sending the rest to Channels', async () => {
+    const connections = [connectionFixture({ integrationPrincipalLabel: 'Acme workspace' })];
+    const bindings = Array.from({ length: 7 }, (_, index) => bindingFixture({
+      bindingId: `binding-${index}`,
+      endpoint: { label: `#channel-${index}` },
+    }));
+    const host = createChannelsHostApi({
+      readResource: async () => connectionResourceContent(connections),
+      readBindingsResource: async () => bindingResourceContent(bindings),
+    });
+    renderer = await renderChannelsSurface(host.hostApi);
+
+    await waitForChannelsSurface(host, () => {
+      expect(findByTestId(renderer!, 'channels-settings-conversation-binding-0').length).toBeGreaterThan(0);
+    });
+    const rows = bindings.filter((binding) => findByTestId(renderer!, `channels-settings-conversation-${binding.bindingId}`).length > 0);
+    expect(rows).toHaveLength(5);
+    const rendered = JSON.stringify(renderer.toJSON());
+    expect(rendered).toContain('#channel-0');
+    expect(rendered).toContain('Acme workspace');
+    expect(findByTestId(renderer, 'channels-settings-conversations-more').length).toBeGreaterThan(0);
+    expect(rendered).toContain('2 more in Channels');
+    expect(findByTestId(renderer, 'channels-settings-open-channels').length).toBeGreaterThan(0);
   });
 
   it('renders explicit empty and unavailable states instead of a blank settings page', async () => {

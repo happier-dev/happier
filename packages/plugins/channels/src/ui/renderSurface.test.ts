@@ -823,6 +823,19 @@ async function pressButtonWithAccessibleLabelFragment(fragment: string): Promise
   await act(async () => { element?.click(); });
 }
 
+/**
+ * Start the provider's setup the way a person does: its own Connect row while the app has no connection yet, else
+ * "Add…" and Continue in the Connect sheet (an app already in use is offered as another connection).
+ */
+async function startProviderSetup(fixture: PluginUiTestkit): Promise<void> {
+  if (document.querySelector('[role="button"][aria-label="Connect Integration provider"]') !== null) {
+    await fixture.press(await fixture.getByRole('button', { name: 'Connect Integration provider' }));
+    return;
+  }
+  await fixture.press(await fixture.getByRole('button', { name: 'Add…' }));
+  await fixture.press(await fixture.getByRole('button', { name: 'Continue' }));
+}
+
 /** Choose one option of a field Select through the shared menu it opens. */
 async function chooseFieldOption(fieldLabel: string, optionLabel: string): Promise<void> {
   const findOption = () => Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]'))
@@ -1304,8 +1317,8 @@ describe('Channels mounted provider setup recovery', () => {
         await pressButtonWithAccessibleLabelFragment('Example conversation');
         await fixture.press(await fixture.getByRole('button', { name: 'Transfer connection' }));
       }
-      await fixture.press(await fixture.getByRole('button', { name: journey === 'setup'
-        ? 'Set up Integration provider' : 'Transfer with Integration provider' }));
+      if (journey === 'setup') await startProviderSetup(fixture);
+      else await fixture.press(await fixture.getByRole('button', { name: 'Transfer with Integration provider' }));
       const selector = `[data-testid="channels-${journey === 'setup' ? 'provider-setup' : 'connection-transfer'}-selection-${state}"]`;
       await vi.waitFor(() => expect(document.querySelector(selector)).not.toBeNull());
       expect(document.querySelector(selector)?.textContent?.includes('no longer current')).toBe(state === 'stale' && journey === 'setup');
@@ -1395,7 +1408,7 @@ describe('Channels mounted provider setup recovery', () => {
     try {
       const picker = document.querySelector('[data-testid="channels-provider-setup-picker"]');
       expect(picker?.textContent).toContain('Comet Chat');
-      await expect(fixture.getByRole('button', { name: 'Set up Comet Chat' })).resolves.toBeDefined();
+      await expect(fixture.getByRole('button', { name: 'Add…' })).resolves.toBeDefined();
       await vi.waitFor(() => {
         const connection = document.querySelector('[data-testid="channels-connection-connection-1"]');
         expect(connection?.textContent).toContain('Comet Chat');
@@ -1517,7 +1530,7 @@ describe('Channels mounted provider setup recovery', () => {
     });
 
     try {
-      await fixture.press(await fixture.getByRole('button', { name: 'Set up Integration provider' }));
+      await startProviderSetup(fixture);
       await expect(fixture.getByRole('button', { name: 'Resolve provider setup' })).resolves.toBeDefined();
       await fixture.press(await fixture.getByRole('button', { name: 'Resolve provider setup' }));
 
@@ -1581,7 +1594,7 @@ describe('Channels mounted provider setup recovery', () => {
     });
 
     try {
-      await fixture.press(await fixture.getByRole('button', { name: 'Set up Integration provider' }));
+      await startProviderSetup(fixture);
       await fixture.press(await fixture.getByRole('button', { name: 'Resolve provider setup' }));
       await vi.waitFor(() => { expect(selectActionInput).toHaveBeenCalledTimes(2); });
       expect(executeAction).toHaveBeenCalledTimes(1);
@@ -1650,7 +1663,7 @@ describe('Channels mounted provider setup recovery', () => {
     });
 
     try {
-      await fixture.press(await fixture.getByRole('button', { name: 'Set up Integration provider' }));
+      await startProviderSetup(fixture);
       await fixture.press(await fixture.getByRole('button', { name: 'Resolve provider setup' }));
       await vi.waitFor(async () => {
         await expect(fixture.getByText('Could not confirm provider setup remediation')).resolves.toBeDefined();
@@ -1713,11 +1726,10 @@ describe('Channels mounted provider setup recovery', () => {
     });
 
     try {
-      const setup = await fixture.getByRole('button', { name: 'Set up Integration provider' });
-      await fixture.press(setup);
+      await startProviderSetup(fixture);
       await expect(fixture.getByText('Could not prepare the provider')).resolves.toBeDefined();
 
-      await fixture.press(await fixture.getByRole('button', { name: 'Set up Integration provider' }));
+      await startProviderSetup(fixture);
       await vi.waitFor(() => {
         expect(selectActionInput).toHaveBeenCalledTimes(2);
       });
@@ -1811,7 +1823,7 @@ describe('Channels mounted provider setup recovery', () => {
     });
 
     try {
-      await fixture.press(await fixture.getByRole('button', { name: 'Set up Integration provider' }));
+      await startProviderSetup(fixture);
       await expect(fixture.getByText('Work account')).resolves.toBeDefined();
       await expect(fixture.getByText('Development Mac')).resolves.toBeDefined();
       await expect(fixture.getByText('#engineering')).resolves.toBeDefined();
@@ -1923,7 +1935,7 @@ describe('Channels mounted provider setup recovery', () => {
     });
 
     try {
-      await fixture.press(await fixture.getByRole('button', { name: 'Set up Integration provider' }));
+      await startProviderSetup(fixture);
       await vi.waitFor(() => {
         expect(document.querySelector('[data-testid="channels-provider-setup-guidance"]')).not.toBeNull();
       });
@@ -2087,7 +2099,7 @@ describe('Channels mounted provider setup recovery', () => {
     });
 
     try {
-      await fixture.press(await fixture.getByRole('button', { name: 'Set up Integration provider' }));
+      await startProviderSetup(fixture);
       await expect(fixture.getByRole('button', { name: 'Create connection' })).resolves.toBeDefined();
       await fixture.press(await fixture.getByRole('button', { name: 'Create connection' }));
       await vi.waitFor(() => {
@@ -2241,7 +2253,7 @@ describe('Channels mounted provider setup recovery', () => {
     });
 
     try {
-      await fixture.press(await fixture.getByRole('button', { name: 'Set up Integration provider' }));
+      await startProviderSetup(fixture);
       await fixture.press(await fixture.getByRole('button', { name: 'Create connection' }));
       await vi.waitFor(() => {
         expect(document.querySelector('[data-testid="channels-provider-setup-endpoint-ensure-failed"]')?.textContent)
@@ -2337,14 +2349,15 @@ describe('Channels mounted provider setup recovery', () => {
     const mount = await mountThroughReactNativeWebAsync(cloneElement(entry, { dataClient: emptyDataClient }));
 
     try {
+      // The app is already in use, so its setup starts from "Add…" and the Connect sheet's Continue.
       await vi.waitFor(() => {
-        expect(Array.from(mount.container.querySelectorAll<HTMLElement>('[role="button"]')).some((element) => (
-          element.getAttribute('aria-label')?.includes('Set up Integration provider')
-        ))).toBe(true);
+        expect(mount.container.querySelector('[data-testid="channels-provider-setup-another"]')).not.toBeNull();
       });
-      const setup = Array.from(mount.container.querySelectorAll<HTMLElement>('[role="button"]')).find((element) => (
-        element.getAttribute('aria-label')?.includes('Set up Integration provider')
-      ));
+      await act(async () => { mount.container.querySelector<HTMLElement>('[data-testid="channels-provider-setup-another"]')?.click(); });
+      await vi.waitFor(() => {
+        expect(mount.container.querySelector('[data-testid="channels-connect-app-continue"]')).not.toBeNull();
+      });
+      const setup = mount.container.querySelector<HTMLElement>('[data-testid="channels-connect-app-continue"]');
       if (!setup) throw new Error('Expected the mounted provider setup button.');
       await act(async () => { setup.click(); });
       await vi.waitFor(() => {
@@ -2429,12 +2442,11 @@ describe('Channels mounted provider setup recovery', () => {
     });
 
     try {
-      await fixture.press(await fixture.getByRole('button', { name: 'Set up Integration provider' }));
+      await startProviderSetup(fixture);
       await expect(fixture.getByRole('button', { name: 'Create connection' })).resolves.toBeDefined();
 
-      const setup = document.querySelector<HTMLElement>(
-        '[data-testid="channels-provider-setup-com.example.conversation-provider-conversation-setup"]',
-      );
+      await fixture.press(await fixture.getByRole('button', { name: 'Add…' }));
+      const setup = document.querySelector<HTMLElement>('[data-testid="channels-connect-app-continue"]');
       const create = document.querySelector<HTMLElement>(
         '[data-testid="channels-provider-setup-create"]',
       );
@@ -2506,8 +2518,7 @@ describe('Channels mounted provider setup recovery', () => {
     });
 
     try {
-      const setup = await fixture.findByRole('button', { name: 'Set up Integration provider' });
-      await fixture.press(setup);
+      await startProviderSetup(fixture);
 
       await vi.waitFor(async () => {
         expect(selectActionInput).toHaveBeenCalledWith(expect.objectContaining({
@@ -2519,7 +2530,7 @@ describe('Channels mounted provider setup recovery', () => {
       });
       await expect(fixture.getByText('Could not confirm provider setup')).resolves.toBeDefined();
       await expect(fixture.findByRole('button', {
-        name: 'Set up Integration provider',
+        name: 'Add…',
         state: { disabled: true },
       })).resolves.toBeDefined();
 
@@ -2529,7 +2540,7 @@ describe('Channels mounted provider setup recovery', () => {
         expect(resolveConnectionRefresh).toBeTypeOf('function');
       });
       await expect(fixture.findByRole('button', {
-        name: 'Set up Integration provider',
+        name: 'Add…',
         state: { disabled: true },
       })).resolves.toBeDefined();
 
@@ -2537,7 +2548,7 @@ describe('Channels mounted provider setup recovery', () => {
         resolveConnectionRefresh?.(connectionsResource);
       });
       await vi.waitFor(async () => {
-        const recoveredSetup = await fixture.getByRole('button', { name: 'Set up Integration provider' });
+        const recoveredSetup = await fixture.getByRole('button', { name: 'Add…' });
         expect(recoveredSetup.state?.disabled).not.toBe(true);
       });
       await expect(fixture.queryByText('Could not confirm provider setup')).resolves.toBeUndefined();
@@ -11425,7 +11436,7 @@ describe('Channels first connection continuation', () => {
     });
 
     try {
-      await fixture.press(await fixture.getByRole('button', { name: 'Set up Integration provider' }));
+      await startProviderSetup(fixture);
       // Creation only becomes offerable once the canonical prepare settles.
       await vi.waitFor(async () => {
         await expect(fixture.getByRole('button', { name: 'Create connection' })).resolves.toBeDefined();
@@ -11729,11 +11740,12 @@ describe('Channels page (the one owner of linked conversations)', () => {
     });
     try {
       await vi.waitFor(async () => {
-        await fixture.getByText('Create an active conversation connection before adding a binding.');
+        await fixture.getByText('Once something is connected, link its chats and issues to a session in Channels.');
       });
       // A link cannot succeed without a connection, so no (disabled) link button is offered.
       expect(document.querySelector('[data-testid="channels-binding-create-open"]')).toBeNull();
-      const connections = document.querySelector('[data-testid="channels-connections-section"]');
+      // Nothing connected yet: the invitation and the apps lead the page.
+      const connections = document.querySelector('[data-testid="channels-connections-empty"]');
       const linked = document.querySelector('[data-testid="channels-settings-conversations"]');
       expect(connections).not.toBeNull();
       expect(linked).not.toBeNull();
@@ -11990,7 +12002,7 @@ describe('Channels page (the one owner of linked conversations)', () => {
       // No bot yet: the link journey itself connects one rather than ending on a sentence.
       await vi.waitFor(async () => { await fixture.getByText('Choose the chat that should talk to Chantier Morges.'); });
       await expect(fixture.queryByText('Create an active conversation connection before adding a binding.')).resolves.toBeUndefined();
-      await fixture.press(await fixture.getByRole('button', { name: 'Set up Integration provider' }));
+      await startProviderSetup(fixture);
       await fixture.press(await fixture.findByRole('button', { name: 'Create connection' }));
 
       // The new bot continues straight into choosing the chat, without a second press.

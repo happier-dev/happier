@@ -502,7 +502,7 @@ function createDiscordPlugin() {
     'happier.channels': {
       providers: {
         'discord-provider': discordProviderProtocol.contribute({
-          descriptor: { v: 1, displayName: 'Discord' },
+          descriptor: { v: 1, displayName: 'Discord', description: 'A bot in a server channel or DM. You need a Discord application.' },
           operations: {
             setup: discordProviderOperations.setup.bind(DISCORD_CHANNEL_ACTION_IDS.setup),
             notificationDestinationSetup: discordProviderOperations.notificationDestinationSetup.bind(DISCORD_CHANNEL_ACTION_IDS.notificationSetup),
