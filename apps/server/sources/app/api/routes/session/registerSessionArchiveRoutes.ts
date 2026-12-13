@@ -2,24 +2,17 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import { z } from "zod/mini";
 import { SessionArchiveHttpBodyV1Schema, SessionStopOutcomeSchema } from '@happier-dev/protocol/sessions/control/contract';
 
-import { classifyMachineAvailabilityState, readMachineOnlineAvailabilityDiagnostic } from "@/app/machines/machineStateGuards";
-import { resolveSessionAccessForOperation } from "@/app/session/access/sessionAccess";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { markSessionProjectionRecipientsChanged } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { prepareSessionAccountCursorLocks } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
-import { clearSessionRuntimeActivityProjectionInTx } from "@/app/session/sessionWriteService";
-import { readRetainedCommittedSessionInputMachineTarget } from "@/app/session/messages/sessionInputAdmission";
+import { archiveAdmittedSession, resolveSessionArchiveAccessRefusal } from "@/app/session/archive/archiveAdmittedSession";
 import { transitionSessionArchiveStateInTx } from "@/app/session/archive/transitionSessionArchiveStateInTx";
-import { prepareSessionLifecyclePoolSelections } from '@/app/automations/automationSessionLifecycleAdmission';
-import { isAutomationOriginRunPublisherTx } from "@/app/automations/automationTriggerCauseChain";
 import { PluginInstallationPublisherProofError, verifyPluginInstallationPublisherHeader } from "@/app/plugins/installations/publisherProof";
 import { inTx } from "@/storage/inTx";
-import { db } from "@/storage/db";
 import { didSessionActivityBadgeSignalChange } from "@/app/activity/accountActivityBadge";
 import { SESSION_TRANSCRIPT_PUBLICATION_SELECT } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { publishSessionArchiveTransition } from "@/app/session/archive/publishSessionArchiveTransition";
 import { resolveSessionAccountChangePublications } from "@/app/session/changeTracking/markAccountChangesForSessionAccounts";
-import { parseStoredPrimaryTurnStatus } from "@/app/session/readCursor/manualUnreadBoundary";
 import { log } from "@/utils/logging/log";
 import { type Fastify } from "../../types";
 
@@ -45,18 +38,12 @@ export function registerSessionArchiveRoutes(app: Fastify) {
         const userId = request.userId;
         const { sessionId } = request.params;
 
-        const authentication = readSessionAccessAuthenticationFromRequest(request);
-        const admission = await resolveSessionAccessForOperation(db, {
-            accountId: userId,
-            sessionId,
-            authentication,
-            capability: "archiveSession",
+        const refusal = await resolveSessionArchiveAccessRefusal({
+            accountId: userId, sessionId, authentication: readSessionAccessAuthenticationFromRequest(request),
         });
-        if (admission.status === "authentication_required") return reply.code(403).send({ error: "team_authentication_required" });
-        if (admission.status === "team_seat_required") return reply.code(403).send({ error: admission.status });
-        if (admission.status === "authentication_unavailable") return reply.code(503).send({ error: "team_authentication_unavailable" });
-        if (admission.status !== "allowed" || !admission.access.capabilities.archiveSession) {
-            return reply.code(403).send({ error: "Forbidden" });
+        if (refusal) {
+            return reply.code(refusal === "team_authentication_unavailable" ? 503 : 403)
+                .send({ error: refusal === "forbidden" ? "Forbidden" : refusal });
         }
 
         const originRunId = request.body?.originRunId;
@@ -74,115 +61,20 @@ export function registerSessionArchiveRoutes(app: Fastify) {
             if (!originPublisher) return reply.code(403).send({ error: "Forbidden" });
         }
 
-        const presetPoolSelections = await prepareSessionLifecyclePoolSelections({
-            sessionId, event: 'sessionArchived',
+        const res = await archiveAdmittedSession({
+            accountId: userId,
+            sessionId,
             transport: { io: app.machineDaemonPresence },
+            ...(originRunId !== undefined && originPublisher ? { origin: { runId: originRunId, machineId: originPublisher.machineId } } : {}),
         });
-        const res = await inTx(async (tx) => {
-            if (originRunId !== undefined && (!originPublisher || !await isAutomationOriginRunPublisherTx(tx, {
-                accountId: userId, machineId: originPublisher.machineId, runId: originRunId,
-            }))) return { ok: false as const, error: "unavailable" as const };
-            const session = await tx.session.findUnique({
-                where: { id: sessionId },
-                select: withSessionContentSelect({
-                    id: true,
-                    runtimeMachineTarget: true,
-                    ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
-                    pendingCount: true,
-                    pendingBlockedCount: true,
-                    pendingPermissionRequestCount: true,
-                    pendingUserActionRequestCount: true,
-                    active: true,
-                    archivedAt: true,
-                }),
-            }).then(decodeSessionStoredContent);
-            if (!session) {
-                return { ok: false as const, error: "not-found" as const };
-            }
-            // Presence can lag either way when the daemon goes offline. A committed Machine
-            // placement lets us record Archive while leaving physical Stop to re-adoption.
-            const target = readRetainedCommittedSessionInputMachineTarget(session);
-            const machine = target ? await tx.machine.findFirst({
-                where: { id: target.machineId, installationId: target.installationId },
-                select: { active: true, revokedAt: true, replacedByMachineId: true },
-            }) : null;
-            const stopOutcome = machine && classifyMachineAvailabilityState(machine) === "available"
-                && readMachineOnlineAvailabilityDiagnostic(machine, true)
-                ? { status: "physical_stop_unconfirmed", reason: "target_daemon_unavailable" } as const
-                : undefined;
-            if (session.active && !stopOutcome) {
-                return { ok: false as const, error: "session-active" as const };
-            }
-
-            const updated = await transitionSessionArchiveStateInTx({
-                tx,
-                sessionId,
-                wasArchived: session.archivedAt !== null,
-                archivedAt: new Date(),
-                presetPoolSelections,
-                ...(originRunId !== undefined ? { originRunId } : {}),
-            });
-            if (!updated.didWrite) {
-                return { ok: true as const, didWrite: false as const, archivedAt: updated.session.archivedAt!.getTime(), stopOutcome };
-            }
-            const runtimeActivityClear = await clearSessionRuntimeActivityProjectionInTx({ tx, sessionId });
-
-            const archivedAt = updated.session.archivedAt?.getTime();
-            if (!archivedAt) {
-                return { ok: false as const, error: "not-found" as const };
-            }
-            const recipientCursors = await markSessionProjectionRecipientsChanged({
-                tx,
-                sessionId,
-                hint: { archivedAt },
-            });
-            return {
-                ok: true as const,
-                didWrite: true as const,
-                archivedAt,
-                stopOutcome,
-                projection: {
-                    archivedAt,
-                    latestTurnId: updated.session.latestTurnId,
-                    latestTurnStatus: parseStoredPrimaryTurnStatus(updated.session.latestTurnStatus),
-                    latestTurnStatusObservedAt: updated.session.latestTurnStatusObservedAt === null
-                        ? null : Number(updated.session.latestTurnStatusObservedAt),
-                    ...(runtimeActivityClear.didWrite ? runtimeActivityClear.projection : {}),
-                },
-                recipientCursors,
-                badgeAttentionChanged: didSessionActivityBadgeSignalChange(session, {
-                    ...session,
-                    archivedAt: new Date(archivedAt),
-                }),
-            };
-        }, {
-            transactionClass: "session-archive",
-            prepare: () => prepareSessionAccountCursorLocks([sessionId], [userId], { includeLifecyclePublications: true }),
-        });
-
         if (!res.ok) {
             if (res.error === "unavailable") return reply.code(403).send({ error: "Forbidden" });
-            if (res.error === "not-found") return reply.code(404).send({ error: "Session not found" });
             if (res.error === "session-active") return reply.code(409).send({ error: "session-active" });
             return reply.code(404).send({ error: "Session not found" });
         }
-
-        // The durable mutation owns the receipt. Publication may perform slow
-        // reads after commit; it must neither hold nor contradict that receipt.
+        // The committed receipt does not wait for realtime delivery.
         reply.send({ success: true, archivedAt: res.archivedAt, ...(res.stopOutcome ? { stopOutcome: res.stopOutcome } : {}) });
-        if (!res.didWrite) return reply;
-        log({ module: "session-archive", sessionId, operation: "archive", phase: "committed" }, "Session archive transition committed");
-        log({ module: "session-archive", sessionId, operation: "archive", phase: "publication_started" }, "Publishing Session archive transition");
-        await publishSessionArchiveTransition({
-            sessionId,
-            projection: res.projection,
-            recipientCursors: resolveSessionAccountChangePublications(res.recipientCursors),
-            badgeAttentionChanged: res.badgeAttentionChanged,
-        }).then(() => {
-            log({ module: "session-archive", sessionId, operation: "archive", phase: "publication_completed" }, "Published Session archive transition");
-        }, () => {
-            log({ module: "session-archive", level: "warn", sessionId, operation: "archive", phase: "publication_failed" }, "Failed to publish committed Session archive transition");
-        });
+        await res.publication;
         return reply;
     });
 
@@ -205,18 +97,12 @@ export function registerSessionArchiveRoutes(app: Fastify) {
         const userId = request.userId;
         const { sessionId } = request.params;
 
-        const authentication = readSessionAccessAuthenticationFromRequest(request);
-        const admission = await resolveSessionAccessForOperation(db, {
-            accountId: userId,
-            sessionId,
-            authentication,
-            capability: "archiveSession",
+        const refusal = await resolveSessionArchiveAccessRefusal({
+            accountId: userId, sessionId, authentication: readSessionAccessAuthenticationFromRequest(request),
         });
-        if (admission.status === "authentication_required") return reply.code(403).send({ error: "team_authentication_required" });
-        if (admission.status === "team_seat_required") return reply.code(403).send({ error: admission.status });
-        if (admission.status === "authentication_unavailable") return reply.code(503).send({ error: "team_authentication_unavailable" });
-        if (admission.status !== "allowed" || !admission.access.capabilities.archiveSession) {
-            return reply.code(403).send({ error: "Forbidden" });
+        if (refusal) {
+            return reply.code(refusal === "team_authentication_unavailable" ? 503 : 403)
+                .send({ error: refusal === "forbidden" ? "Forbidden" : refusal });
         }
 
         const res = await inTx(async (tx) => {

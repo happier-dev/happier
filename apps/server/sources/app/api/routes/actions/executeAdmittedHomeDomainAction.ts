@@ -2,7 +2,7 @@ import { API_TOKEN_PRESENT_USER_REFUSAL } from "@happier-dev/protocol/auth/accou
 import type { FastifyRequest } from "fastify";
 import type { ActionId } from "@happier-dev/protocol/actions/actionIds";
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from "@happier-dev/protocol/actions/actionIdsReviewHumanV1";
-import { SessionArchiveActionResultV1Schema } from "@happier-dev/protocol/sessions/control/contract";
+import type { SessionArchiveActionResultV1 } from "@happier-dev/protocol/sessions/control/contract";
 import { isSessionSectionActionIdV1 } from "@happier-dev/protocol/actions/sessionFolders";
 import { getActionSpec } from "@happier-dev/protocol/actions/actionSpecs";
 import { ReviewHumanErrorCodeV1Schema, ReviewHumanStateV1Schema } from "@happier-dev/protocol/reviews/reviewHumanV1";
@@ -14,6 +14,8 @@ import {
 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
 
 import type { Fastify } from "@/app/api/types";
+import { archiveAdmittedSession, resolveSessionArchiveAccessRefusal } from "@/app/session/archive/archiveAdmittedSession";
+import { isApiTokenSessionRouteGranted } from "@/app/api/utils/apiTokenRouteAdmission";
 import { runWithAdmittedInternalMcpDispatch } from "@/app/api/utils/enableAuthentication";
 import { executeAdmittedSessionSectionAction } from "./executeAdmittedSessionSectionAction";
 
@@ -53,23 +55,36 @@ export async function executeAdmittedHomeDomainAction(
         }
         return executeAdmittedSessionSectionAction({
             request, actionId, input, signal: execution.signal,
-            archiveSession: async sessionId => {
-                const effect = await executeBoundHomeDomainAction(app, request, "session.archive", {
-                    method: "POST", path: `/v2/sessions/${encodeURIComponent(sessionId)}/archive`, body: {},
+            archiveSession: async (sessionId, authentication) => {
+                const principal = request.apiTokenPrincipal;
+                const grant = principal ? { principal, sessionId, actionId: "session.archive" as const } : null;
+                const hasMachineGrant = Boolean(grant?.principal.grant.targets?.machines.length);
+                const apiTokenAction = grant && !(hasMachineGrant && isApiTokenSessionRouteGranted(grant))
+                    ? { actionId: grant.actionId, targetMachineId: hasMachineGrant
+                        ? await app.resolveCurrentSessionMachine?.({ accountId: request.userId, sessionId })
+                        : undefined }
+                    : undefined;
+                // Folder admission cannot supply the grant for an individual Session archive.
+                const refusal = await resolveSessionArchiveAccessRefusal({
+                    accountId: request.userId,
+                    sessionId,
+                    authentication: principal ? { ...authentication, apiTokenGrant: principal.grant } : authentication,
+                    ...(apiTokenAction ? { apiTokenAction } : {}),
                 });
-                if (!effect) return { ok: false, errorCode: "unsupported_action", error: "unsupported_action" };
-                if (!effect.ok) {
-                    const code = effect.errorCode === "session-active" ? "session_active"
-                        : effect.errorCode === "Session not found" ? "session_not_found"
-                            : effect.errorCode === "Forbidden" ? "forbidden" : effect.errorCode;
-                    return { ...effect, errorCode: code, error: code };
+                if (refusal) return { ok: false, errorCode: refusal, error: refusal };
+
+                const archived = await archiveAdmittedSession({
+                    accountId: request.userId,
+                    sessionId,
+                    transport: { io: app.machineDaemonPresence },
+                });
+                if (!archived.ok) {
+                    const code = archived.error === "session-active" ? "session_active"
+                        : archived.error === "not-found" ? "session_not_found" : "forbidden";
+                    return { ok: false, errorCode: code, error: code };
                 }
-                const result = effect.result;
-                const receipt = SessionArchiveActionResultV1Schema.safeParse(
-                    result && typeof result === "object" ? { ...result, sessionId } : result,
-                );
-                return receipt.success ? { ok: true, result: receipt.data }
-                    : { ok: false, errorCode: "outcome_unknown", error: "outcome_unknown" };
+                return { ok: true, result: { success: true, sessionId, archivedAt: archived.archivedAt,
+                    ...(archived.stopOutcome ? { stopOutcome: archived.stopOutcome } : {}) } satisfies SessionArchiveActionResultV1 };
             },
         });
     }

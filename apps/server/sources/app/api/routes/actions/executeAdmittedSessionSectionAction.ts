@@ -19,7 +19,7 @@ import { isPresentUserAuthTokenKind } from "@/app/api/utils/requirePresentUser";
 import { readAccountStoredContentCompatibilityForHttpRequest } from "@/app/clientCompatibility/accountStoredContentCompatibility";
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
-import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
+import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import {
     applySessionOrganizationBatch, deleteSessionOrganizationFolder, upsertSessionOrganizationFolder,
 } from "@/app/session/organization/organizationMutations";
@@ -57,7 +57,7 @@ export async function executeAdmittedSessionSectionAction(params: Readonly<{
     actionId: SessionSectionActionIdV1;
     input: unknown;
     signal: AbortSignal;
-    archiveSession: (sessionId: string) => Promise<ActionExecuteResult>;
+    archiveSession: (sessionId: string, authentication: SessionAccessAuthentication) => Promise<ActionExecuteResult>;
 }>): Promise<ActionExecuteResult> {
     const { request, actionId, input, signal, archiveSession } = params;
     const accountId = request.userId;
@@ -70,7 +70,7 @@ export async function executeAdmittedSessionSectionAction(params: Readonly<{
         const result = await executeSessionSectionActionV1(actionId, input, {
             assertCurrent: () => signal.throwIfAborted(),
             allocateFolderId: () => `folder_${randomUUID().replaceAll("-", "")}`,
-            archiveSession,
+            archiveSession: sessionId => archiveSession(sessionId, authentication),
             readSnapshot: async requested => {
                 const snapshot = await fetchSessionOrganizationSnapshot({
                     accountId, authentication, request: SessionOrganizationSnapshotRequestSchema.parse(requested),

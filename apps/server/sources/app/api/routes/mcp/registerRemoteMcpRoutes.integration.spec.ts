@@ -45,6 +45,7 @@ import { buildRpcMethodRoom } from "@/app/api/socket/rpc/rpcMethodRoom";
 import { qualifyCurrentAccountStoredContentSocket } from "@/app/api/testkit/accountStoredContentCompatibility";
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
 import { createDiscussion } from "@/app/discussions/mutations";
+import { eventRouter } from "@/app/events/eventRouter";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -660,6 +661,9 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             data: { accountId: account.id, tag: crypto.randomUUID(), encryptionMode: "plain", active: false,
                 metadata: "{}", projectKey: "folder-project" },
         });
+        const activeSession = await db.session.create({
+            data: { accountId: account.id, tag: crypto.randomUUID(), encryptionMode: "plain", active: true, metadata: "{}" },
+        });
         const ids = [
             "session.folders.create", "session.folders.list", "session.folders.update", "session.folders.reorder",
             "session.folders.delete", "session.folders.archive", "session.folder.set", "session.archive",
@@ -673,9 +677,9 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         registerSessionOrganizationRoutes(app);
         registerSessionArchiveRoutes(app);
         registerExternalActionRoutes(app);
-        async function call(actionId: string, input: object) {
+        async function call(actionId: string, input: object, token = pat.token) {
             const response = await app.inject(remoteMcpTestRequest({
-                method: "POST", url: "/mcp", headers: { authorization: `Bearer ${pat.token}` },
+                method: "POST", url: "/mcp", headers: { authorization: `Bearer ${token}` },
                 payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: surface === "generic MCP"
                     ? { name: "action_execute", arguments: { actionId, input } }
                     : { name: findMcpToolNameForActionId(actionId), arguments: input } },
@@ -702,15 +706,56 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 .toMatchObject({ folder: { displayState: { status: "available", value: { name: "Renamed" } } } });
             const section = await call("session.folders.create", { name: "Section" });
             const sectionId = section.folder.folderId;
+            const nestedSection = await call("session.folders.create", { name: "Nested", parentId: sectionId });
+            const nestedId = nestedSection.folder.folderId;
             expect(await call("session.folder.set", { entityKind: "workflow", entityId: "other", folderId: sectionId }))
                 .toMatchObject({ errorCode: "present_user_required" });
             expect(await call("session.folder.set", { sessionIds: [session.id], folderId: sectionId }))
                 .toEqual({ results: [{ sessionId: session.id, ok: true, folderId: sectionId, previousFolderId: null }] });
+            expect(await call("session.folder.set", { sessionIds: [projectSession.id, activeSession.id], folderId: nestedId }))
+                .toMatchObject({ results: [
+                    { sessionId: projectSession.id, ok: true, folderId: nestedId },
+                    { sessionId: activeSession.id, ok: true, folderId: nestedId },
+                ] });
             expect(await call("session.folders.reorder", { folderId: childId, beforeFolderId: null }))
                 .toMatchObject({ folderId: childId, sortKey: expect.any(String) });
-            expect(await call("session.folders.archive", { folderId: sectionId }))
-                .toEqual({ archivedSessionIds: [session.id], failures: [], unknownSessionIds: [] });
-            expect((await db.session.findUniqueOrThrow({ where: { id: session.id } })).archivedAt).toBeInstanceOf(Date);
+            const folderOnlyPat = await auth.createApiToken({
+                accountId: account.id, tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(account.id, "Folder archive without Session archive"),
+                grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+                    actions: { families: [], ids: ["session.folders.archive"] } }),
+            });
+            const archiveInjections = vi.spyOn(app, "inject");
+            const publishUpdate = vi.spyOn(eventRouter, "emitUpdate");
+            try {
+                expect(await call("session.folders.archive", { folderId: sectionId }, folderOnlyPat.token))
+                    .toEqual({ archivedSessionIds: [], failures: expect.arrayContaining([session, projectSession, activeSession]
+                        .map(({ id }) => ({ sessionId: id, code: "forbidden" }))), unknownSessionIds: [] });
+                expect(await db.session.count({ where: { accountId: account.id, archivedAt: { not: null } } })).toBe(0);
+                const archive = await call("session.folders.archive", { folderId: sectionId });
+                expect(archive).toEqual({ archivedSessionIds: expect.arrayContaining([session.id, projectSession.id]),
+                    failures: [{ sessionId: activeSession.id, code: "session_active" }], unknownSessionIds: [] });
+                const archived = await db.session.findMany({
+                    where: { accountId: account.id, archivedAt: { not: null } },
+                    select: { id: true, archivedAt: true },
+                });
+                expect(archived.map(row => row.id).sort()).toEqual([session.id, projectSession.id].sort());
+                await vi.waitFor(() => {
+                    for (const { id, archivedAt } of archived) {
+                        expect(publishUpdate).toHaveBeenCalledWith(expect.objectContaining({ userId: account.id,
+                            recipientFilter: { type: "all-interested-in-session", sessionId: id },
+                            payload: expect.objectContaining({ body: expect.objectContaining({
+                                t: "update-session", id, archivedAt: archivedAt!.getTime(),
+                            }) }),
+                        }));
+                    }
+                });
+                expect(archiveInjections.mock.calls.filter(([options]) => options !== null && typeof options === "object"
+                    && options.method === "POST" && typeof options.url === "string" && options.url.endsWith("/archive"))).toHaveLength(0);
+            } finally {
+                archiveInjections.mockRestore();
+                publishUpdate.mockRestore();
+            }
             const list = await call("session.folders.list", {});
             expect(list).toMatchObject({ folders: expect.arrayContaining([expect.objectContaining({ folderId: childId, parentId, project })]) });
             const http = await app.inject({
