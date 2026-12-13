@@ -17,7 +17,7 @@ import {
 import { decodeDesignWorkContent } from '../actions/designActions.js';
 import { readOpenedDesignBreakpoints } from '../actions/designWorkBreakpoints.js';
 import { DESIGN_PACKAGE_MIME_V1 } from '../artifacts/designPackageV1.js';
-import { readProjectDesignSystem } from '../artifacts/projectDesignPrompt.js';
+import { openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
 
 type ReadOptions = Readonly<{ signal: AbortSignal }>;
 export type DesignArtifactExecute = (
@@ -148,16 +148,18 @@ export async function readDesignSystemDocument(
   scope: Readonly<{
     projectSourceId?: string;
     revision?: Readonly<Record<string, number>>;
+    includeAssets?: boolean;
   }>,
   options: ReadOptions,
 ) {
   const artifact = await openArtifact(execute, artifactId, scope, options);
   const bytes = await readDocumentBytes(artifact, binary, options);
-  const system =
-    artifact.header.kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1
-      ? readProjectDesignSystem(artifact.body, bytes)
-      : null;
-  if (!system) throw new Error('The design system could not be opened.');
+  if (artifact.header.kind !== DESIGN_SYSTEM_ARTIFACT_KIND_V1) {
+    throw new Error('The design system could not be opened.');
+  }
+  const { system, media } = openDesignSystemSnapshot(artifact.body, bytes, {
+    includeAssets: scope.includeAssets === true,
+  });
   const { title } = artifact.header;
   return {
     title: typeof title === 'string' ? title : 'Design system',
@@ -165,6 +167,7 @@ export async function readDesignSystemDocument(
     revision: artifact.revision,
     storeCopy: readStoreCopy(artifact),
     system,
+    ...(scope.includeAssets && media ? { media } : {}),
     updatedAt: artifact.updatedAt,
   };
 }

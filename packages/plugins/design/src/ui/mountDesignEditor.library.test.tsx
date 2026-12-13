@@ -592,6 +592,53 @@ describe('Studio component library', () => {
     expect(editCount).toBe(2);
   });
 
+  it('renders saved component artwork when the Swap picker opens', async () => {
+    const base = createPricingWork();
+    const nodeId = layerIdByName(base, frameId, 'Start a Team');
+    const work = placed(base, nodeId, 2);
+    const revision = { headerVersion: 1, bodyVersion: 4 };
+    const source = { id: 'cta', title: 'Call to action', revision: 2 };
+    const target = { id: 'cta-alt', title: 'Secondary CTA', revision: 1, category: 'Buttons' };
+    const layerTree = {
+      roots: ['label'],
+      nodes: { label: { kind: 'text', text: 'Start a free trial' } },
+    };
+    let systemReads = 0;
+    const { host } = await mount(work, async (id, value) => {
+      if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+      if (id === DESIGN_BLOCK_ACTION_IDS.list) return { revision, blocks: [source, target] };
+      if (id === 'artifact.get') {
+        expect(value).toEqual({ artifactId: 'acme' });
+        systemReads++;
+        return { artifact: {
+          artifactId: 'acme',
+          revision,
+          ownerAccountId: 'designer',
+          access: 'owner',
+          publicAudience: 'none',
+          seq: 1,
+          createdAt: 1,
+          updatedAt: 1,
+          header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Buttons' },
+          body: JSON.stringify({ v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '', tokenModes: [],
+            provenance: [], specimens: [], assets: [], blocks: [{ ...source, layerTree }, { ...target, layerTree }] }),
+        } };
+      }
+      throw new Error(id);
+    }, { editorOptions: { initialSelection: { frameId, layerId: nodeId } } });
+
+    expect(systemReads).toBe(0);
+    const swap = host.querySelector<HTMLButtonElement>('button[aria-label="Swap block"]')!;
+    await act(async () => swap.click());
+    const options = host.querySelectorAll<HTMLButtonElement>('[role=menu][aria-label="Swap block"] [role=menuitem]');
+    const option = [...options].find(row => row.textContent?.includes('Secondary CTA'));
+    expect(option).toBeDefined();
+    const artwork = (row: ParentNode | undefined) => Array.from(row?.querySelectorAll('div') ?? [])
+      .map(node => node.shadowRoot?.textContent ?? '').join('');
+    expect(artwork(option)).toContain('Start a free trial');
+    expect(systemReads).toBe(1);
+  });
+
   it('DESIGN-C7: exposes Reset overrides, Detach, and Swap block controls for a selected placed block with Undo support', async () => {
     const base = createPricingWork();
     const nodeId = layerIdByName(base, frameId, 'Start a Team');

@@ -64,6 +64,7 @@ export type DesignLibraryControls = Readonly<{
   ): Promise<void>;
   /** Available replacement blocks for a placed instance's system (from the already-loaded library snapshot). */
   swapTargets?(systemId: string): readonly DesignLibrarySwapTarget[];
+  readBlockPreviews?(systemId: string): Promise<readonly LibraryBlock[]>;
   save?: Readonly<{
     /** The Design systems the person can save a block to, read when the sheet opens. */
     destinations(
@@ -519,6 +520,7 @@ export function DesignLibraryBlockSection({
 }) {
   const [busy, setBusy] = useState<'update' | 'reset' | 'detach' | 'swap' | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [artwork, setArtwork] = useState<Readonly<{ systemId: string; blocks: ReadonlyMap<string, ReactNode> }>>();
   const targets = useMemo(
     () => (library.swapTargets?.(placement.systemId) ?? []).filter((candidate) => candidate.blockId !== placement.blockId),
     [library, placement.blockId, placement.systemId],
@@ -575,6 +577,14 @@ export function DesignLibraryBlockSection({
             label="Swap block"
             triggerLabel="Swap block"
             role="menu"
+            onOpen={() => {
+              const systemId = placement.systemId;
+              setArtwork(undefined);
+              void library.readBlockPreviews?.(systemId).then(
+                blocks => setArtwork({ systemId, blocks: new Map(blocks.map(row => [row.id, row.preview])) }),
+                () => undefined,
+              );
+            }}
             triggerClassName="dce-btn secondary"
             menuClassName="dce-libdest"
             trigger={
@@ -600,6 +610,9 @@ export function DesignLibraryBlockSection({
                     );
                   }}
                 >
+                  {artwork?.systemId === target.systemId && artwork.blocks.has(target.blockId) ? (
+                    <span className="dce-libswap-art" aria-hidden>{artwork.blocks.get(target.blockId)}</span>
+                  ) : null}
                   <span className="t">
                     {target.title}
                     {target.category ? <em> · {target.category}</em> : null}
@@ -658,6 +671,7 @@ export function DesignLibraryBlockParameters({ work, placement, resolveAsset, on
 
 /** Pill, popover and sheet geometry on the Studio's own control metrics (DESIGN.md flow sheet: 560 wide, question head). */
 export const DESIGN_LIBRARY_CSS = `
+.dce-libswap-art{display:block;flex:0 0 80px;overflow:hidden;pointer-events:none}
 .dce-libparams{display:flex;flex-direction:column;gap:12px}
 .dce-libparams > .dce-hint{margin:0}
 .dce-libpill{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:999px;background:var(--dce-row-sel);font-size:var(--dce-label-size);font-weight:var(--dce-medium);white-space:nowrap}

@@ -25,7 +25,8 @@ import type { DesignHistoryActions } from './editor/DesignWorkHistory.js';
 import { listDesignProjects, type DesignProjectChoice } from './designProjects.js';
 import { DESIGN_ACTION_IDS, DESIGN_BLOCK_ACTION_IDS } from '../actions/designActionIds.js';
 import { DesignPreviewListResultSchema } from '../actions/designPreviewContracts.js';
-import { listDesignArtifacts, type DesignStoreCopy } from './designArtifactReads.js';
+import { listDesignArtifacts, readDesignSystemDocument, type DesignStoreCopy } from './designArtifactReads.js';
+import { designLibraryPreviews } from './editor/designLibraryPreviews.js';
 import { DesignStoreUpdate } from './DesignStoreUpdate.js';
 import { readDesignCatalogPage, type DesignCatalogRow } from './native/designCatalog.js';
 import type { DesignLibraryDestination, DesignLibrarySaveRequest } from './editor/DesignLibrary.js';
@@ -141,7 +142,7 @@ export type DesignArtifactEditorOpened = Readonly<{
 }>;
 
 export type DesignEditorMountInput = Readonly<{
-  binary?: Pick<HostedWebArtifactBinaryClient, 'withStagedUpload'>;
+  binary?: Pick<HostedWebArtifactBinaryClient, 'withStagedUpload'> & Partial<Pick<HostedWebArtifactBinaryClient, 'read' | 'releaseRead'>>;
   element: HTMLElement;
   executeAction: ExecuteAction;
   hostApi?: Pick<PluginUiHostApi, 'openSideChat' | 'publishCurrentUiContext' | 'watchCurrentUiAction'>
@@ -1318,6 +1319,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     input.onStatus(`Saved ${request.title} to ${request.destination.title}.`);
   }
 
+  async function readBlockPreviews(systemId: string) {
+    const binary = input.binary?.read && input.binary.releaseRead
+      ? { read: input.binary.read, releaseRead: input.binary.releaseRead }
+      : undefined;
+    const opened = await readDesignSystemDocument(input.executeAction, binary, systemId, { includeAssets: true }, options);
+    return designLibraryPreviews(opened);
+  }
+
   const libraryInsert = {
     async destinations(signal: AbortSignal) {
       return (await libraryDestinations(signal)).filter(row => row.artifactId !== undefined);
@@ -1724,6 +1733,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
                 onSwap: (placement: DesignLibraryPlacement, target: Readonly<{ systemId: string; blockId: string }>) =>
                   refreshLibraryPlacement(placement, 'swap', target),
                 swapTargets: swapTargetsForSystem,
+                readBlockPreviews,
                 save: librarySave,
                 insert: libraryInsert,
               },
