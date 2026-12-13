@@ -1,5 +1,6 @@
 import { isSideQuestionAsker } from '@/agent/executionRuns/profiles/sideQuestion/SideQuestionProfile';
-import { isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
+import { ACTION_ID_FAMILIES_V1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecuteFailureError, parseActionExecuteFailure, readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
@@ -198,6 +199,7 @@ type ExecutionRunRpcActionContext = Pick<ExecutionRunRpcHandlerContext, 'machine
   peerMediationObservability?: DaemonPeerMediationObservabilityRuntimeActionContext | null;
   getServerFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined;
   resolveAccountSettings?: ExecutionRunRpcHandlerContext['resolveAccountSettings'];
+  readProtectedRunSettings?: ExecutionRunRpcHandlerContext['readProtectedRunSettings'];
   /** Session-owned Run listing dependency, injected by the runtime principal owner. */
   sessionList?: ActionExecutorDeps['sessionList'];
   /** Exact target-host role/context owner for a present-user start. */
@@ -1315,6 +1317,25 @@ export function createExecutionRunRpcActionExecutor(
   const deps = createExecutionRunRpcActionDeps(params);
   return {
     execute: async (actionId, input, callerContext) => {
+      const { readProtectedRunSettings, ...sessionContext } = params.context;
+      if (readProtectedRunSettings && (ACTION_ID_FAMILIES_V1.execution_run_control as readonly string[]).includes(actionId)) {
+        let settings: Awaited<ReturnType<typeof readProtectedRunSettings>>;
+        try {
+          settings = await readProtectedRunSettings(callerContext);
+        } catch (error) {
+          const failure = carryActionFailureDiagnostic(isPluginError(error)
+            ? { ok: false as const, error: error.message, errorCode: error.code }
+            : executionRunSetupFailure(error), error);
+          return isAgentStartActionV1(actionId)
+            ? { ...failure, details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') }
+            : failure;
+        }
+        // The Session's admitted policy serves both governance and launch for this invocation.
+        return await createExecutionRunRpcActionExecutor({ ...params,
+          context: { ...sessionContext, resolveAccountSettings: () => settings },
+          actionsSettingsProvider: { ...actionsSettingsProvider, getActionsSettings: () => settings.actionsSettingsV1 },
+        }).execute(actionId, input, callerContext);
+      }
       let context = withHostActionsSettings(actionsSettingsProvider, callerContext ?? {});
       const executor = createActionExecutor({ ...deps,
         ...(context.actionAutomationPort ? { actionAutomations: context.actionAutomationPort } : {}),

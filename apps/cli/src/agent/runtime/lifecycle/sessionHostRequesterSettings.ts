@@ -19,6 +19,28 @@ export const ProtectedSessionLiveSettingsSchema = lazyZodSchema(() => z.strictOb
 
 export type ProtectedSessionLiveSettings = z.infer<typeof ProtectedSessionLiveSettingsSchema>;
 
+export const ProtectedSessionRunSettingsSchema = lazyZodSchema(() => {
+  const fields = ACCOUNT_SETTING_ARTIFACTS.shape;
+  return z.strictObject({
+    actionsSettingsV1: fields.actionsSettingsV1,
+    codingPromptBehaviorV1: fields.codingPromptBehaviorV1,
+    executionRunsNotifyParentOnCompletionDefault: fields.executionRunsNotifyParentOnCompletionDefault,
+    providerDefaultModelSelectionsByAgentTargetKeyV1: fields.providerDefaultModelSelectionsByAgentTargetKeyV1,
+  });
+});
+
+export type ProtectedSessionRunSettings = z.infer<typeof ProtectedSessionRunSettingsSchema>;
+
+export function projectProtectedSessionRunSettings({ settings }: Pick<ActiveAccountSettingsSnapshot,
+  'settings'>): ProtectedSessionRunSettings {
+  return {
+    actionsSettingsV1: settings.actionsSettingsV1,
+    codingPromptBehaviorV1: settings.codingPromptBehaviorV1,
+    executionRunsNotifyParentOnCompletionDefault: settings.executionRunsNotifyParentOnCompletionDefault,
+    providerDefaultModelSelectionsByAgentTargetKeyV1: settings.providerDefaultModelSelectionsByAgentTargetKeyV1,
+  };
+}
+
 export function projectProtectedSessionLiveSettings(snapshot: Pick<ActiveAccountSettingsSnapshot,
   'settingsVersion' | 'settings'>): ProtectedSessionLiveSettings {
   return {

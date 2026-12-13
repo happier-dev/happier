@@ -7,6 +7,21 @@ import { AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/sessi
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { decodeRunnerDaemonPluginServiceWireValueV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 
+it('projects Run settings from the bound requester when the installed Account differs', async () => {
+  const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, requesterAccountId: 'guest',
+    requesterSettings: { executionRunsNotifyParentOnCompletionDefault: true } });
+  try {
+    expect(fixture.snapshot.settings.executionRunsNotifyParentOnCompletionDefault).toBe(false);
+    expect(fixture.requester?.bootstrap.attribution.accountId).toBe('guest');
+    const reply = AgentRuntimeDaemonServiceResponseV1Schema.parse(await fixture.dispatch({
+      kind: 'admitted_facts.read', demand: { kind: 'execution_run_settings' },
+    }));
+    expect(reply).toMatchObject({ ok: true, result: { kind: 'admitted_facts', facts: {
+      kind: 'execution_run_settings', settings: { executionRunsNotifyParentOnCompletionDefault: true },
+    } } });
+  } finally { await fixture.cleanup(); }
+});
+
 it.each(['account', 'guest'])('admits a cold captured Account (%s) through the Run snapshot preparer and never falls back', async (requesterAccountId) => {
   const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, requesterAccountId, coldProviderCatalog: true,
     browserStartup: { resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({

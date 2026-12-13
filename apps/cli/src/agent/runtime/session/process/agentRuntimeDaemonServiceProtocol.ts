@@ -60,7 +60,7 @@ import {
   AgentRuntimeDaemonServiceTurnWitnessV1Schema,
   NativeRealtimeInputAdmissionV1Schema,
 } from './agentRuntimeDaemonServiceTurnWitness';
-import { ProtectedSessionLiveSettingsSchema } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
+import { ProtectedSessionLiveSettingsSchema, ProtectedSessionRunSettingsSchema } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 
 export {
   RunnerDaemonPluginServicesPreparationCauseV1Schema,
@@ -186,6 +186,7 @@ const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('session_project_prompt') }),
   z.strictObject({ kind: z.literal('workspace_worker_preferences') }),
   z.strictObject({ kind: z.literal('session_settings'), minimumVersion: z.nullable(z.int().check(z.gte(0))) }),
+  z.strictObject({ kind: z.literal('execution_run_settings') }),
 ]);
 const AdmittedFactsSchema = z.discriminatedUnion('kind', [
   SelectedMcpFactsSchema,
@@ -195,6 +196,7 @@ const AdmittedFactsSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('workspace_worker_preferences'), enabled: z.boolean(), allowAdHoc: z.boolean(),
     destinationLabel: z.optional(z.string().check(z.minLength(1))) }),
   z.strictObject({ kind: z.literal('session_settings'), settings: ProtectedSessionLiveSettingsSchema }),
+  z.strictObject({ kind: z.literal('execution_run_settings'), settings: ProtectedSessionRunSettingsSchema }),
 ]);
 export type RunnerAdmittedFactsDemand = z.infer<typeof AdmittedFactsDemandSchema>;
 export type RunnerAdmittedFacts = z.infer<typeof AdmittedFactsSchema>;

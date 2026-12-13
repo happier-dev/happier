@@ -161,6 +161,7 @@ export type ExecutionRunRpcHandlerContext = Readonly<{
   onExecutionRunPublicStateUpdated?: (run: ExecutionRunPublicState) => void;
   onExecutionRunVoiceAgentWelcomed?: (run: ExecutionRunPublicState, welcomedEpoch: number) => void | Promise<void>;
   resolveAccountSettings?: (actionId?: ActionId) => Promise<Record<string, unknown> | null> | Record<string, unknown> | null;
+  readProtectedRunSettings?: (context?: RpcActionExecutorContext) => Promise<import('@/agent/runtime/lifecycle/sessionHostRequesterSettings').ProtectedSessionRunSettings>;
   /** Settings snapshot bound to the runtime owner's Account/Home, never ambient active state. */
   resolveAccountSettingsSnapshot?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['resolveAccountSettingsSnapshot'];
   resolveManagedPurposeBindingIntent?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['resolveManagedPurposeBindingIntent'];

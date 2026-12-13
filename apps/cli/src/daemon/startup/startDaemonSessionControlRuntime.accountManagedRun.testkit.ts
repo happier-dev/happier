@@ -121,6 +121,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
   materializationFiles?: NonNullable<Parameters<typeof createManagedRunLaunchFixture>[0]>['materializationFiles'];
   resolveRunAuthority?(request: SessionExecutionRunBrokerAuthorityRequestV1, signal?: AbortSignal): SessionExecutionRunBrokerAuthorityResponseV1 | Promise<SessionExecutionRunBrokerAuthorityResponseV1>;
   requesterAccountId?: string;
+  requesterSettings?: Partial<ActiveAccountSettingsSnapshot['settings']>;
   providerConnectionsCatalog?: (fixture: ManagedRunLaunchFixture) => NonNullable<ActiveAccountSettingsSnapshot['providerConnectionsCatalog']>;
   requesterInstallationId?: () => Promise<string>;
   browserStartup?: Pick<Parameters<typeof startDaemonSessionControlRuntime>[0],
@@ -275,7 +276,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
           metadata: { scopes: [] }, content: { t: 'plain', v: { v: 1, values: { token: 'requester-upstream-fixture' } } },
         } };
         if (path === '/v4/connect/qualified/configuration') return { status: 404, data: null };
-        return { status: 200, data: { content: { t: 'plain', v: fixture.snapshot.settings }, version: 1 } };
+        return { status: 200, data: { content: { t: 'plain', v: { ...fixture.snapshot.settings, ...input.requesterSettings } }, version: 1 } };
       });
       restoreHome = () => { home.mockRestore(); restoreAxiosRequest(); };
       requesterChannel = await createRequesterCurrentnessSocketHarness();

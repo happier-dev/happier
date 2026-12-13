@@ -13679,15 +13679,18 @@ export async function startDaemonSessionControlRuntime(
                 kind: 'session_home' as const, homeServerIdentityId: bootstrap.homeServerIdentityId, serverHttpBaseUrl,
               } } };
             }
-            if (demand.kind === 'session_settings') {
-              if (!requester || !await bootstrap.refreshAccountSettings(demand.minimumVersion ?? undefined, context.signal)
+            if (demand.kind === 'session_settings' || demand.kind === 'execution_run_settings') {
+              const minimumVersion = demand.kind === 'session_settings' ? demand.minimumVersion ?? undefined : undefined;
+              if (!requester || !await bootstrap.refreshAccountSettings(minimumVersion, context.signal)
                 || !await isCurrent()) return unavailable;
               const settings = requester.readAccountSettingsSnapshot();
-              if (settings.source !== 'network' || settings.settingsVersion < (demand.minimumVersion ?? 0)) return unavailable;
-              const { projectProtectedSessionLiveSettings } = await import('@/agent/runtime/lifecycle/sessionHostRequesterSettings');
+              if (settings.source !== 'network' || settings.settingsVersion < (minimumVersion ?? 0)) return unavailable;
+              const { projectProtectedSessionLiveSettings, projectProtectedSessionRunSettings } = await import('@/agent/runtime/lifecycle/sessionHostRequesterSettings');
               if (!await bootstrap.isCurrent(context.signal) || !await isCurrent()) return unavailable;
               return { ok: true as const, result: { kind: 'admitted_facts' as const, facts: {
-                kind: 'session_settings' as const, settings: projectProtectedSessionLiveSettings(settings),
+                ...(demand.kind === 'session_settings'
+                  ? { kind: 'session_settings' as const, settings: projectProtectedSessionLiveSettings(settings) }
+                  : { kind: 'execution_run_settings' as const, settings: projectProtectedSessionRunSettings(settings) }),
               } } };
             }
             if (demand.kind === 'session_project_prompt') {

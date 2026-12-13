@@ -1,5 +1,5 @@
 import { actionStartTargetUnavailableV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
-import { sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { readHostedSessionScope, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { mapSessionUpdatePostRpcRequest } from '@/session/services/cliMetadataActionDeps';
 import { registerDiscussionAgentPublisher } from '@/discussions/discussionAgentPublisher';
 import { registerSessionMessageReplyObservation } from '@/rpc/handlers/sessionMessageReply';
@@ -23,6 +23,7 @@ import { readLatestUsageLimitFailureIssue } from '@/session/usageLimitRecoveryCo
 import { projectUsageLimitRecoveryMachineFailure } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult';
 import { createExecutionBudgetRegistry } from '@/daemon/executionBudget/createExecutionBudgetRegistry';
 import type { StoredCredentials } from '@/persistence';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import {
     createActionSettingsProvider,
     type RuntimeActionSettingsProvider,
@@ -49,6 +50,7 @@ import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime
 import { applyRunnerMcpSessionContext, type RunnerMcpSessionWithContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
 import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
 import type { NativeAgentSessionRunToolBindingRequest } from '@/agent/runtime/registry/engineRegistryTypes';
+import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 
 import { registerSessionHandlers } from '@/rpc/handlers/registerSessionHandlers';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
@@ -115,7 +117,9 @@ import { resolveExecutionRunPublicBackendId } from '@/agent/runtime/bridges/exec
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { ExecutionRunHostBridgeContract } from '@/agent/runtime/bridges/executionRun/executionRunBridgeContract';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { RequesterWorkAttributionV1Schema } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { readAdmittedActionRequesterAccountId, RequesterWorkAttributionV1Schema } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { projectProtectedSessionRunSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import { findSessionMarkerTrackingKey, hashProcessCommand, readSessionMarker } from '@/daemon/sessionRegistry';
 import { processGenerationMatches, readProcessIdentityByPid } from '@/daemon/processIdentity';
 import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -390,14 +394,16 @@ export function registerSessionClientRuntimeHandlers(
             refuseMcpExecutionSource('requester_authority_unavailable');
         }
     };
-    const resolveRunAccountSettingsSnapshot: AccountSettingsSnapshotResolver = Object.assign(async (
+    // The Session publishes its runtime controls after this registrar opens.
+    // Keep the accessors live across that publication and its later withdrawal.
+    const resolveRunAccountSettingsSnapshot: AccountSettingsSnapshotResolver = Object.defineProperties(async (
         demand?: Parameters<AccountSettingsSnapshotResolver>[0],
     ) => {
         const resolver = await readRunAccountResolver(demand?.signal);
         const snapshot = await resolver(demand);
         assertRunAccountResolverCurrent(resolver, demand?.signal);
         return snapshot;
-    }, {
+    }, Object.getOwnPropertyDescriptors({
         readOperationContext: () => disposed ? null
             : params.sessionRuntimeControls?.resolveAccountSettingsSnapshot?.readOperationContext?.() ?? null,
         get readAdmittedFacts() {
@@ -406,7 +412,10 @@ export function registerSessionClientRuntimeHandlers(
             return async (demand, signal) => {
                 const resolver = await readRunAccountResolver(signal);
                 const currentRead = resolver.readAdmittedFacts;
-                if (!currentRead) throw new Error('requester_admitted_facts_unavailable');
+                if (!currentRead) {
+                    throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
+                        message: 'Requester Session facts are unavailable' });
+                }
                 const facts = await currentRead(demand, signal);
                 assertRunAccountResolverCurrent(resolver, signal);
                 return facts;
@@ -419,10 +428,36 @@ export function registerSessionClientRuntimeHandlers(
             if (!context) return refuseMcpExecutionSource('requester_authority_unavailable');
             return context;
         },
-    });
+    } satisfies Pick<AccountSettingsSnapshotResolver,
+        'readOperationContext' | 'readAdmittedFacts' | 'readAgentExecutionContext'>));
     const resolveOwnerAccountSettings = async (): Promise<AccountSettings | null> => {
         return (await resolveOwnerAccountSettingsSnapshot())?.settings ?? null;
     };
+    const protectedRequesterLaunch = readHostedSessionScope()?.protectedRequesterLaunch;
+    const readProtectedRunSettings: Parameters<typeof registerExecutionRunRpcHandlers>[1]['readProtectedRunSettings'] =
+        protectedRequesterLaunch?.projection.sessionId === params.sessionId ? async (context) => {
+            const signal = context?.signal;
+            const requesterAccountId = readAdmittedActionRequesterAccountId(context);
+            if (requesterAccountId && requesterAccountId !== protectedRequesterLaunch.projection.accountId) {
+                const authorization = context?.externalActionExecutionAuthorization ?? context?.callerInputAuthorization;
+                const requester = readRequesterAccountActionContext(authorization);
+                const snapshot = requester?.savedSecretOperationContext.readSnapshot();
+                if (!requester || requester.authorization.binding.accountId !== requesterAccountId
+                    || !snapshot || !await requester.savedSecretOperationContext.isCurrent(signal)) {
+                    throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
+                        message: 'Requester Run settings are unavailable' });
+                }
+                return projectProtectedSessionRunSettings(snapshot);
+            }
+            const resolver = await readRunAccountResolver(signal);
+            const facts = await resolver.readAdmittedFacts?.({ kind: 'execution_run_settings' }, signal);
+            assertRunAccountResolverCurrent(resolver, signal);
+            if (facts?.kind !== 'execution_run_settings') {
+                throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
+                    message: 'Requester Run settings are unavailable' });
+            }
+            return facts.settings;
+        } : undefined;
     const readManagedRunServices = () => disposed ? undefined : params.sessionRuntimeControls?.managedProviderRunServices;
     const resolveManagedPurposeBindingIntent: ResolveManagedProviderPurposeBindingIntent = async input => {
         const managedRunServices = readManagedRunServices();
@@ -1395,6 +1430,7 @@ export function registerSessionClientRuntimeHandlers(
             return await resolveOwnerAccountSettings();
         },
         resolveAccountSettingsSnapshot: resolveRunAccountSettingsSnapshot,
+        ...(readProtectedRunSettings ? { readProtectedRunSettings } : {}),
         get savedSecretOperationContext() { return ownerAccountOperationContext; },
         actionsSettingsProvider,
         actionApprovalDeps: createExecutionRunRpcApprovalDeps({

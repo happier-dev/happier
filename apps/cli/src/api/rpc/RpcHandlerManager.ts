@@ -71,7 +71,7 @@ import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { resolveExternalActionRootInvocationAuthority, isReviewedMachineRpcChild, readReviewedExternalActionInput, requiresDeploymentChildSourceProof } from '@/api/externalActionExecutionAuthorization';
 import { doesWorkspaceSyncCopyRetirementRootMatchV1, WorkspaceSyncCommittedCopyTargetV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
-import { openRetainedCheckoutTeardownV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openExternalActionRequesterAccountContextV1, openRetainedCheckoutTeardownV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { deploymentOperationForRootActionV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentReferenceServiceListEnvironmentIdV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { readDeploymentChildRpcV1, doesDeploymentChildInputMatchRootV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
@@ -264,6 +264,7 @@ export class RpcHandlerManager {
     private readonly resolveSessionDecisionContext: RpcHandlerConfig['resolveSessionDecisionContext'];
     private readonly resolveSessionBrowserContent: RpcHandlerConfig['resolveSessionBrowserContent'];
     private readonly prepareRequesterAccountContext: RpcHandlerConfig['prepareRequesterAccountContext'];
+    private readonly protectedSessionRunRequester: RpcHandlerConfig['protectedSessionRunRequester'];
     private readonly resolveExternalActionEncryption: RpcHandlerConfig['resolveExternalActionEncryption'];
     private readonly projectTransportAcknowledgement:
         RpcHandlerConfig['projectTransportAcknowledgement'];
@@ -319,6 +320,7 @@ export class RpcHandlerManager {
         this.resolveSessionDecisionContext = config.resolveSessionDecisionContext;
         this.resolveSessionBrowserContent = config.resolveSessionBrowserContent;
         this.prepareRequesterAccountContext = config.prepareRequesterAccountContext;
+        this.protectedSessionRunRequester = config.protectedSessionRunRequester;
         this.resolveExternalActionEncryption = config.resolveExternalActionEncryption;
         this.projectTransportAcknowledgement =
             config.projectTransportAcknowledgement;
@@ -1311,12 +1313,32 @@ export class RpcHandlerManager {
                 const installation = finitePreparation || serviceMoveChild ? readInstallationIdentityIfExistsSync() : null;
                 const preparationRequest = finitePreparation ? WorkspaceSyncPrepareBetweenRequestV1Schema.safeParse(decryptedParams) : null;
                 if (finitePreparation && (!installation || !preparationRequest?.success)) return await deny('requester_account_admission');
+                const retainSessionRunRequester = source === 'authenticated_home_socket' && sessionInputAuthorizationMatchesRequest
+                    && (targetMethod === SESSION_RPC_METHODS.EXECUTION_RUN_START || targetMethod === SESSION_RPC_METHODS.SIDE_QUESTION_START_V1);
+                const { accountId, serverIdentityId } = callerInputAuthorization.binding;
+                const protectedRequester = retainSessionRunRequester && this.protectedSessionRunRequester?.accountId === accountId
+                    && this.protectedSessionRunRequester.homeServerIdentityId === serverIdentityId;
+                const method = this.readUnprefixedMethod(request.method);
+                const openProtectedInvocation = () => {
+                    const hostInstallation = readInstallationIdentityIfExistsSync();
+                    if (!hostInstallation || !this.localMachineId || !callerInputAuthorization) return null;
+                    const opened = openExternalActionRequesterAccountContextV1({ authorization: callerInputAuthorization,
+                        machineId: this.localMachineId, installationId: hostInstallation.installationId, serverIdentityId,
+                        installationPrivateKey: decodeBase64(hostInstallation.privateKey, 'base64url'),
+                        purpose: { kind: 'machine_rpc', method, params: decryptedParams }, includeInvocation: true });
+                    if (!opened) return null;
+                    // This Session's authenticated daemon supplies its admitted Account facts.
+                    // Keep the bound invocation and discard the credential carrier at this hop.
+                    const { requesterAccountContext: _privateBox, ...authorization } = callerInputAuthorization;
+                    return { authorization, invocation: opened.invocation };
+                };
                 nextPhase('requester_preparation');
-                const prepared = await timeWebLatencyPhase('machineRpc.requesterPreparation', () => this.prepareRequesterAccountContext!({ authorization: callerInputAuthorization!,
+                const prepared = await timeWebLatencyPhase('machineRpc.requesterPreparation', () => protectedRequester
+                    ? openProtectedInvocation() : this.prepareRequesterAccountContext!({ authorization: callerInputAuthorization!,
                     purpose: finitePreparation && installation && preparationRequest?.success
                         ? { kind: 'workspace_sync_prepare', controller: { machineId: this.scopePrefix, installationId: installation.installationId },
                             request: preparationRequest.data }
-                        : { kind: 'machine_rpc', method: this.readUnprefixedMethod(request.method), params: decryptedParams,
+                        : { kind: 'machine_rpc', method, params: decryptedParams,
                             ...(serviceMoveChild && workspaceSyncSourceExecution?.success
                                 ? { reviewedChild: workspaceSyncSourceExecution.data.externalActionExecution.reviewedChild } : {}),
                             ...(serviceMoveChild && !sessionAgentReadinessChild && installation ? { recipient: { machineId: this.scopePrefix, installationId: installation.installationId } } : {}) },
@@ -1333,15 +1355,14 @@ export class RpcHandlerManager {
                 if (!prepared) {
                     return await deny('requester_account_preparation');
                 }
-                disposeRequesterAccountContext = prepared.dispose;
+                disposeRequesterAccountContext = 'dispose' in prepared ? prepared.dispose : undefined;
                 if (controller.signal.aborted || prepared.authorization.token !== callerInputAuthorization.token
                     || !isDeepStrictEqual(prepared.authorization.binding, callerInputAuthorization.binding)) {
                     return await deny('requester_account_binding');
                 }
                 // The authenticated Home admitted the exact signed Run input.
                 // Preserve that root for the Agent launch after opening its Account ports.
-                callerInputAuthorization = source === 'authenticated_home_socket' && sessionInputAuthorizationMatchesRequest
-                    && (targetMethod === SESSION_RPC_METHODS.EXECUTION_RUN_START || targetMethod === SESSION_RPC_METHODS.SIDE_QUESTION_START_V1)
+                callerInputAuthorization = retainSessionRunRequester
                     ? retainVerifiedExternalActionRequester({ authorization: prepared.authorization, isCurrent: async () => !controller.signal.aborted })
                     : prepared.authorization;
                 requesterInvocation = prepared.invocation;
