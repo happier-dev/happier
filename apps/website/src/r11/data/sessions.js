@@ -1908,7 +1908,7 @@ export default {
         ],
         [
           'Can I hide noisy tool calls?',
-          'Yes. Pick Title, Summary or Full detail under Settings → Session → Tool Rendering, and override it for specific tools. Every agent’s tools are shown with the same names, such as Read, Edit, Bash and Diff.',
+          'Yes. In 0.3 development, open the session menu and set Tool calls to Hidden. Use Show steps on a message to inspect the turn. Approvals and questions stay visible.',
         ],
         [
           'Can a session show diagrams and charts?',

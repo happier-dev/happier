@@ -139,10 +139,11 @@ distinction between an exact session target and global mode.
 
 ## Per-session tool-call visibility (development)
 
-Development source supports a tool-call visibility preference for
-one Session. Show or hide tool calls for that Session, or reset the preference
-to follow its default. This changes transcript presentation, not which tools
-the Agent can use.
+In 0.3 development, open the Session menu and choose **Tool calls**. Pick
+**Shown**, **Grouped**, **Hidden**, or **Use default**. With **Hidden**, open a
+message's menu and choose **Show steps** to inspect that turn. Approvals,
+questions, and credential requests stay visible. This setting changes the
+transcript view. The Agent's tool permissions still apply.
 
 Agent and MCP changes ask first by default. You can disable that confirmation
 for Agent or MCP calls in approval settings. The Session preference is
