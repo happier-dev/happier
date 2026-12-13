@@ -11,6 +11,7 @@ import { readAcceptedLaunchCollectorInTx, type DeploymentChildAdmission } from '
 import { isDeploymentEnvironmentRemoval } from '@/app/deployments/deploymentLiveReferences';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
+import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { DirectRouteGrantRequestV2Schema } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 import type { Tx } from '@/storage/inTx';
@@ -53,6 +54,11 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
     | Readonly<{ metadataRead: Readonly<{ environmentId: string; deploymentId?: string; contentCustody: true; liveReferences?: true }> }>> {
     const method = proof.method.toUpperCase();
     const readScope = getActionSpec(routing.actionId).deploymentReadScope;
+    const matchesDeclaredRead = (actionId: Parameters<typeof getActionSpec>[0], input: unknown): boolean => {
+        const { serverTransport, inputSchema } = getActionSpec(actionId);
+        if (serverTransport?.method !== 'GET') return false;
+        return bindHomeDomainHttpRequestV1({ transport: serverTransport, inputSchema, input }).path === proof.path;
+    };
     if (routing.kind === 'snapshot') {
         const input = { homeId: routing.input.serverId, managedId: routing.managedId };
         return method === 'POST' && !proof.nativeIncumbentSource
@@ -74,11 +80,8 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
             actionId, value: { serverId: routing.input.serverId, environmentId: routing.input.environmentId,
                 ...(operand === 'receipt' ? { deploymentId: routing.deploymentId } : {}) },
         }));
-        const selected = metadata.find(({ actionId, value }) => {
-            const spec = getActionSpec(actionId);
-            return spec.serverTransport !== undefined && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, value))
-                && bindHomeDomainHttpRequestV1({ transport: spec.serverTransport, inputSchema: spec.inputSchema, input: value }).path === proof.path;
-        });
+        const selected = metadata.find(({ actionId, value }) =>
+            (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, value)) && matchesDeclaredRead(actionId, value));
         return selected ? { metadataRead: { environmentId: routing.input.environmentId,
             ...('deploymentId' in selected.value ? { deploymentId: routing.deploymentId } : {}),
             contentCustody: true } } : false;
@@ -124,14 +127,12 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
         const environment = await tx.deploymentEnvironment.findUnique({ where: { id: input.environmentId },
             select: { projectSourceId: true, contentArtifactId: true } });
         if (!environment) return false;
-        if (proof.path === `/v1/projects/sources/${encodeURIComponent(environment.projectSourceId)}?serverId=${encodeURIComponent(input.serverId)}`) return true;
+        if (matchesDeclaredRead(PROJECT_SOURCE_READ_ACTION_ID_V1, { serverId: input.serverId, sourceId: environment.projectSourceId })) return true;
         const metadata = (readScope?.childMetadataReads[routing.kind] ?? []).map(({ actionId, operand }) => ({
             actionId, value: operand === 'domain' ? input : { serverId: input.serverId, environmentId: input.environmentId },
         }));
         for (const { actionId, value } of metadata) {
-            const spec = getActionSpec(actionId);
-            if (spec.serverTransport && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, value))
-                && bindHomeDomainHttpRequestV1({ transport: spec.serverTransport, inputSchema: spec.inputSchema, input: value }).path === proof.path)
+            if ((proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, value)) && matchesDeclaredRead(actionId, value))
                 return { metadataRead: { environmentId: input.environmentId, contentCustody: true } };
         }
         if (!artifactId) return false;
@@ -181,10 +182,8 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
     // the captures placed on this child's Machine or on the Environment's selected collector.
     if (!native && (routing.kind === 'member' || routing.kind === 'build')) {
         const list = DeploymentDomainListInputV1Schema.safeParse(proof.routeInput);
-        const spec = getActionSpec(deploymentActionIds.DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1);
         if (list.success && list.data.serverId === input.serverId && list.data.environmentId === input.environmentId
-            && spec.serverTransport && bindHomeDomainHttpRequestV1({ transport: spec.serverTransport,
-                inputSchema: spec.inputSchema, input: list.data }).path === proof.path) return true;
+            && matchesDeclaredRead(deploymentActionIds.DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1, list.data)) return true;
         const artifactId = readArtifactId(proof.path);
         if (artifactId && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, { id: artifactId }))) {
             const read = (placement: Readonly<{ machineId: string; installationId: string }>) => readMemberDeploymentDomainContentInTx(tx, {
@@ -204,16 +203,13 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
             || (preparesCandidate ? isAccountEncryptionCurrentnessHttpRead(proof) : proof.path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1)) return true;
     }
     const environmentRead = DeploymentEnvironmentGetInputV1Schema.safeParse(proof.routeInput);
-    if (!native && environmentRead.success && environmentRead.data.serverId === input.serverId && environmentRead.data.environmentId === input.environmentId) {
-        const spec = getActionSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1);
-        const transport = spec.serverTransport;
-        if (transport && bindHomeDomainHttpRequestV1({ transport, inputSchema: spec.inputSchema, input: environmentRead.data }).path === proof.path)
-            return { metadataRead: { environmentId: input.environmentId, contentCustody: true } };
-    }
+    if (!native && environmentRead.success && environmentRead.data.serverId === input.serverId && environmentRead.data.environmentId === input.environmentId
+        && matchesDeclaredRead(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, environmentRead.data))
+        return { metadataRead: { environmentId: input.environmentId, contentCustody: true } };
     const environment = await tx.deploymentEnvironment.findUnique({ where: { id: input.environmentId },
         select: { projectSourceId: true, contentArtifactId: true, controllerMachineId: true, buildMachineId: true } });
     if (!environment) return false;
-    if (!native && proof.path === `/v1/projects/sources/${encodeURIComponent(environment.projectSourceId)}?serverId=${encodeURIComponent(input.serverId)}`) return true;
+    if (!native && matchesDeclaredRead(PROJECT_SOURCE_READ_ACTION_ID_V1, { serverId: input.serverId, sourceId: environment.projectSourceId })) return true;
     if (!native && [routing.machineId, environment.controllerMachineId, environment.buildMachineId].some(id => id
         && proof.path === `/v1/machines/${encodeURIComponent(id)}`)) return true;
     const readLineage = async () => {
@@ -229,11 +225,9 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
     if (native) {
         const deploymentId = native.restorationForDeploymentId ?? native.sourceDeploymentId;
         const receiptInput = DeploymentReceiptGetInputV1Schema.safeParse(proof.routeInput);
-        const spec = getActionSpec(deploymentActionIds.DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1);
         const metadata = receiptInput.success && receiptInput.data.serverId === input.serverId
             && receiptInput.data.environmentId === input.environmentId && receiptInput.data.deploymentId === deploymentId
-            && spec.serverTransport !== undefined && bindHomeDomainHttpRequestV1({ transport: spec.serverTransport,
-                inputSchema: spec.inputSchema, input: receiptInput.data }).path === proof.path;
+            && matchesDeclaredRead(deploymentActionIds.DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, receiptInput.data);
         const artifactId = readArtifactId(proof.path);
         if (!metadata && !artifactId) return false;
         let receipt: { contentArtifactId: string | null } | null = null;
@@ -259,12 +253,9 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
     // Promote reopens its selected source metadata during finite child work.
     // Accepted work derives that source from the stored parent, never another request tuple.
     if (promotionReceipt && environmentRead.success && environmentRead.data.serverId === input.serverId
-        && environmentRead.data.environmentId === promotionReceipt.environmentId) {
-        const spec = getActionSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1);
-        if (spec.serverTransport && bindHomeDomainHttpRequestV1({ transport: spec.serverTransport,
-            inputSchema: spec.inputSchema, input: environmentRead.data }).path === proof.path)
-            return { metadataRead: { environmentId: promotionReceipt.environmentId, contentCustody: true } };
-    }
+        && environmentRead.data.environmentId === promotionReceipt.environmentId
+        && matchesDeclaredRead(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, environmentRead.data))
+        return { metadataRead: { environmentId: promotionReceipt.environmentId, contentCustody: true } };
     // Preparation reconstructs member versions from the same runtime history
     // that execution and retention consume. Passive review needs only the selected
     // rollback and currently serving release.
@@ -272,15 +263,13 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
         || routing.kind === 'build' || routing.kind === 'teardown';
     if (sourceCustodyRead) {
         const list = DeploymentReceiptListInputV1Schema.safeParse(proof.routeInput);
-        if (list.success && list.data.serverId === input.serverId && list.data.environmentId === input.environmentId) {
-            const spec = getActionSpec(deploymentActionIds.DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1);
+        if (list.success && list.data.serverId === input.serverId && list.data.environmentId === input.environmentId
+            && matchesDeclaredRead(deploymentActionIds.DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1, list.data)) {
             // Archive retirement reads live references: retention, and a member's Environment Delete step.
             const liveReferences = routing.kind === 'retention' || routing.kind === 'teardown'
                 && admittedChild?.acceptedReceipt !== undefined && isDeploymentEnvironmentRemoval(admittedChild.acceptedReceipt);
-            if (spec.serverTransport && bindHomeDomainHttpRequestV1({ transport: spec.serverTransport, inputSchema: spec.inputSchema,
-                input: list.data }).path === proof.path)
-                return { metadataRead: { environmentId: input.environmentId, contentCustody: true,
-                    ...(liveReferences ? { liveReferences: true as const } : {}) } };
+            return { metadataRead: { environmentId: input.environmentId, contentCustody: true,
+                ...(liveReferences ? { liveReferences: true as const } : {}) } };
         }
     }
     const reviewScope = routing.kind === 'review' ? await getLineage() : null;
@@ -313,14 +302,10 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
             || receiptRead.data.environmentId === input.environmentId && await hasDeploymentInLineage(
                 [...reviewScope.lineage],
                 { id: receiptRead.data.deploymentId, environmentId: input.environmentId, state: { in: ['succeeded', 'running_unverified'] } },
-            )))) {
-        const spec = getActionSpec(deploymentActionIds.DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1);
-        const transport = spec.serverTransport;
-        if (transport && bindHomeDomainHttpRequestV1({ transport, inputSchema: spec.inputSchema, input: receiptRead.data }).path === proof.path)
-            return { metadataRead: { environmentId: promotionReceipt?.id === receiptRead.data.deploymentId
-                ? promotionReceipt.environmentId : input.environmentId,
-                deploymentId: receiptRead.data.deploymentId, contentCustody: true } };
-    }
+            ))) && matchesDeclaredRead(deploymentActionIds.DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, receiptRead.data))
+        return { metadataRead: { environmentId: promotionReceipt?.id === receiptRead.data.deploymentId
+            ? promotionReceipt.environmentId : input.environmentId,
+            deploymentId: receiptRead.data.deploymentId, contentCustody: true } };
     const artifactId = readArtifactId(proof.path);
     if (!artifactId) return false;
     // Review reopens the exact replacement Environment content captured in the
