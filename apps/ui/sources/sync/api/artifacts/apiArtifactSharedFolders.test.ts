@@ -9,16 +9,17 @@ import {
   sealEncryptedDataKeyEnvelopeV1,
 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 
+import { standardCleanup } from '@/dev/testkit';
 import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
-import {
+const {
   createArtifactSharedFolder,
   listArtifactSharedFolders,
   placeArtifactInSharedFolder,
   previewArtifactSharedFolderPlacement,
   reparentArtifactSharedFolder,
   setArtifactSharedFolderGrant,
-} from './apiArtifactSharedFolders';
+} = await import('./apiArtifactSharedFolders');
 
 const ownerAccountId = 'account-owner';
 let served: Awaited<ReturnType<typeof serveActionHomes>> | null = null;
@@ -26,6 +27,7 @@ let served: Awaited<ReturnType<typeof serveActionHomes>> | null = null;
 afterEach(async () => {
   await served?.dispose();
   served = null;
+  standardCleanup();
 });
 
 describe('apiArtifactSharedFolders', () => {
@@ -298,6 +300,7 @@ describe('apiArtifactSharedFolders', () => {
           preparedPairs: 0,
           skippedPlain: 0,
           failedArtifactIds: ['art-e2ee'],
+          retry: expect.any(Function),
         },
       },
     });
@@ -325,6 +328,7 @@ describe('apiArtifactSharedFolders', () => {
       preparedPairs: 0,
       skippedPlain: 0,
       failedArtifactIds: ['art-e2ee'],
+      retry: expect.any(Function),
     });
   });
 

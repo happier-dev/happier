@@ -8,6 +8,7 @@ import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/prot
 import { makeClassicalAccountResourceRecipient, makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
@@ -38,6 +39,7 @@ vi.mock('@legendapp/list/react-native', async () => {
 });
 
 const { useDocumentSharedFolderSections } = await import('./DocumentSharedFolderSection');
+const { useSharedFolderShareController } = await import('../folders/useSharedFolderShareController');
 const { SelectionList } = await import('@/components/ui/selectionList');
 const { ModalProvider } = await import('@/modal');
 
@@ -211,7 +213,12 @@ describe('DocumentSharedFolderSection', () => {
     const bobBinding = makeClassicalAccountResourceRecipient(bobKeys.publicKey);
 
     let failKeyCommit = false;
+    let grantWrites = 0;
+    const recipientReads: Record<string, number> = {};
     const committed: ServedHomeRequest[] = [];
+    const recipient = { kind: 'account', accountId: 'acct-bob' } as const;
+    const grant = { principal: recipient, accessLevel: 'view', createdByAccountId: accountId, createdAt: 1,
+      display: { name: 'Bob', username: null } };
     const folder2 = {
       id: 'folder-2',
       name: 'Shared Designs',
@@ -262,9 +269,22 @@ describe('DocumentSharedFolderSection', () => {
             prepare: [{ artifactId: 'art-1', recipientAccountIds: ['acct-bob'] }],
           });
         }
-        if (request.path === '/v1/artifacts/art-1/access/recipients' && request.method === 'GET') {
+        if (request.path === '/v1/artifact-folders/folder-2/access/grants') {
+          if (request.method === 'GET') return Response.json({ folder: folder2, grants: grantWrites ? [grant] : [] });
+          if (request.method === 'PUT') {
+            grantWrites += 1;
+            return Response.json({ folder: folder2, grants: [grant],
+              prepare: grantWrites === 1 ? [
+                { artifactId: 'art-granted-ready', recipientAccountIds: ['acct-bob'] },
+                { artifactId: 'art-granted', recipientAccountIds: ['acct-bob'] },
+              ] : [] });
+          }
+        }
+        const censusArtifactId = /^\/v1\/artifacts\/(art-1|art-granted|art-granted-ready)\/access\/recipients$/u.exec(request.path)?.[1];
+        if (censusArtifactId && request.method === 'GET') {
+          recipientReads[censusArtifactId] = (recipientReads[censusArtifactId] ?? 0) + 1;
           return Response.json({
-            artifactId: 'art-1',
+            artifactId: censusArtifactId,
             ownerAccountId: accountId,
             encryptionMode: 'e2ee',
             access: 'owner',
@@ -286,8 +306,8 @@ describe('DocumentSharedFolderSection', () => {
             }],
           });
         }
-        if (request.path === '/v1/artifacts/art-1/access/key-envelopes' && request.method === 'POST') {
-          if (failKeyCommit) return Response.json({ error: 'artifact_access_forbidden' }, { status: 403 });
+        if (request.method === 'POST' && /^\/v1\/artifacts\/(art-1|art-granted|art-granted-ready)\/access\/key-envelopes$/u.test(request.path)) {
+          if (failKeyCommit && !request.path.includes('/art-granted-ready/')) return Response.json({ error: 'artifact_access_forbidden' }, { status: 403 });
           committed.push(request);
           return Response.json({ appliedRecipientAccountIds: ['acct-bob'], skippedRecipientAccountIds: [] });
         }
@@ -330,6 +350,34 @@ describe('DocumentSharedFolderSection', () => {
       await vi.waitFor(() =>
         expect(screen.findByTestId('document-shared-folder.error')).not.toBeNull(),
       );
+
+      const share = await renderHook(() => useSharedFolderShareController({ scope, folderId: 'folder-2' }));
+      try {
+        await vi.waitFor(() => expect(share.getCurrent().model.editable).toBe(true));
+        await act(async () => share.getCurrent().actions.addPrincipal(recipient));
+        await vi.waitFor(() => expect(share.getCurrent().notice?.code).toBe('artifact_folder_keys_pending'));
+        expect(share.getCurrent().model.grants[0]?.grant).toEqual(recipient);
+        expect(committed).toHaveLength(2);
+
+        failKeyCommit = false;
+        await act(async () => share.getCurrent().notice?.action?.onPress());
+        // Either the expected retry writes the envelope, or the regression replays the grant.
+        await vi.waitFor(() => expect(grantWrites + committed.length).toBe(4), { timeout: 5000 });
+        expect(grantWrites).toBe(1);
+        expect(committed).toHaveLength(3);
+        expect(recipientReads['art-granted-ready']).toBe(1);
+        expect(recipientReads['art-granted']).toBe(2);
+        await vi.waitFor(() => expect(share.getCurrent().notice).toBeUndefined(), { timeout: 5000 });
+        const retried = committed[2]!.body as typeof body;
+        expect(retried.artifactId).toBe('art-granted');
+        expect(retried.recipientKeyEnvelopes.map(row => row.recipientAccountId)).toEqual(['acct-bob']);
+        const sealed = decodeBase64(retried.recipientKeyEnvelopes[0]!.encryptedDataKey, 'base64');
+        expect(bob ? openEncryptedDataKeyEnvelopeV1({ envelope: sealed, purpose: 'artifact',
+          recipient: await createXWingDraft11Recipient(bob.xWingSeed), kem: await loadXWingDraft11(),
+        }) : openEncryptedDataKeyEnvelopeV1({ envelope: sealed, recipientSecretKeyOrSeed: bobKeys.secretKey })).toEqual(dataKey);
+      } finally {
+        await share.unmount();
+      }
     } finally {
       await screen.unmount();
     }

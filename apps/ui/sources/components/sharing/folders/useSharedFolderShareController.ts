@@ -10,6 +10,7 @@ import {
   removeArtifactSharedFolderGrant,
   setArtifactSharedFolderGrant,
   type ArtifactSharedFolderFailureCode,
+  type SharedFolderKeyPreparationOutcome,
   type SharedFolderKeyPreparationProgress,
 } from '@/sync/api/artifacts/apiArtifactSharedFolders';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -145,6 +146,34 @@ export function useSharedFolderShareController(
     enabled: editable,
   });
 
+  const clearKeyProgress = React.useCallback((key: string) => {
+    setKeyProgress((previous) => {
+      if (!previous[key]) return previous;
+      const { [key]: _done, ...next } = previous;
+      return next;
+    });
+  }, []);
+  const showKeyPreparation = React.useCallback(function showKeyPreparation(
+    outcome: SharedFolderKeyPreparationOutcome,
+    key: string,
+  ) {
+    const retry = outcome.retry;
+    setNotice(retry ? {
+      code: 'artifact_folder_keys_pending',
+      message: t('shareSheet.folders.errors.keysPending'),
+      action: {
+        label: t('common.retry'),
+        onPress: async () => {
+          setNotice(undefined);
+          const next = await retry();
+          if (!mounted.current) return;
+          clearKeyProgress(key);
+          showKeyPreparation(next, key);
+        },
+      },
+    } : undefined);
+  }, [clearKeyProgress]);
+
   const mutate = React.useCallback(
     async (intent: Intent) => {
       const key = sessionAccessSubjectKey(intent.principal);
@@ -166,11 +195,7 @@ export function useSharedFolderShareController(
             principal: intent.principal,
           });
       if (!mounted.current) return;
-      setKeyProgress((previous) => {
-        if (!previous[key]) return previous;
-        const { [key]: _done, ...next } = previous;
-        return next;
-      });
+      clearKeyProgress(key);
       if (!result.ok) {
         setOperations((previous) => ({
           ...previous,
@@ -191,21 +216,9 @@ export function useSharedFolderShareController(
         value: { folder: result.value.folder, grants: result.value.grants },
       });
       // Access is granted; a key the device could not seal yet stays visible with its retry.
-      if (result.value.keyPreparation.failedArtifactIds.length > 0) {
-        setNotice({
-          code: 'artifact_folder_keys_pending',
-          message: t('shareSheet.folders.errors.keysPending'),
-          action: {
-            label: t('common.retry'),
-            onPress: () => {
-              setNotice(undefined);
-              void mutate(intent);
-            },
-          },
-        });
-      }
+      showKeyPreparation(result.value.keyPreparation, key);
     },
-    [folderId, scope],
+    [clearKeyProgress, folderId, scope, showKeyPreparation],
   );
 
   const grants = React.useMemo<readonly ShareGrantRowModel[]>(() => {

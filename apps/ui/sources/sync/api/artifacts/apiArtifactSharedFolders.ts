@@ -64,6 +64,8 @@ export type SharedFolderKeyPreparationOutcome = Readonly<{
   preparedPairs: number;
   skippedPlain: number;
   failedArtifactIds: readonly string[];
+  /** Reuses only the failed pairs supplied by the committed folder mutation. */
+  retry?: () => Promise<SharedFolderKeyPreparationOutcome>;
 }>;
 
 export type SharedFolderKeyPreparationProgress = Readonly<{ completed: number; total: number }>;
@@ -186,7 +188,7 @@ export async function prepareSharedFolderArtifactKeys(
   const artifactDataKeys: ArtifactDataKeyCache = new Map();
   let preparedPairs = 0;
   let skippedPlain = 0;
-  const failedArtifactIds: string[] = [];
+  let failedArtifactIds: string[] = [];
   let completed = 0;
   try {
     options.onProgress?.({ completed, total: byArtifact.size });
@@ -271,12 +273,20 @@ export async function prepareSharedFolderArtifactKeys(
       }
     }));
   } catch {
-    return { preparedPairs, skippedPlain, failedArtifactIds: [...byArtifact.keys()] };
+    failedArtifactIds = [...byArtifact.keys()];
   } finally {
     accountContext?.dispose();
     transport?.dispose();
   }
-  return { preparedPairs, skippedPlain, failedArtifactIds };
+  if (failedArtifactIds.length === 0) return { preparedPairs, skippedPlain, failedArtifactIds };
+  const failed = new Set(failedArtifactIds);
+  const pending = prepare.filter((entry) => failed.has(entry.artifactId));
+  return {
+    preparedPairs,
+    skippedPlain,
+    failedArtifactIds,
+    retry: () => prepareSharedFolderArtifactKeys(scope, pending, options),
+  };
 }
 
 export async function listArtifactSharedFolders(
