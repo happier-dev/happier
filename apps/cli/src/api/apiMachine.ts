@@ -2317,6 +2317,10 @@ export class ApiMachineClient {
             daemonContributionRegistryProjection: {
                 readMachineMetadataSnapshot: machineId => machineId === this.machine.id
                     ? this.getMachineMetadataSnapshot() : undefined,
+                ...(this.lifecycleDependencies.withSessionAccountContext ? { sessionAccountContext: {
+                    serverId: this.lifecycleDependencies.requesterSessionRuntime?.serverId ?? this.machineRuntimeServerId,
+                    withSessionAccountContext: this.lifecycleDependencies.withSessionAccountContext,
+                } } : {}),
                 resolveHostActionExecutor: request => this.hostResourceRoutes?.resolveLauncherActionExecutor?.(request)
                     ?? { execute: async () => ({ ok: false as const, errorCode: 'service_admission_unavailable', error: 'service_admission_unavailable' }) },
                 readHostResourceAccountId: () => this.hostResourceRoutes?.accountId ?? null,

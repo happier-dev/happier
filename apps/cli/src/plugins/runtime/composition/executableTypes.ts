@@ -671,7 +671,11 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
         digest: string;
         bytes: Uint8Array;
     }>>;
-    readUiStoredImage?(params: DaemonPluginStoredImageReadRequest & Readonly<{ signal?: AbortSignal }>): Promise<PluginUiReadStoredImageResultV1>;
+    readUiStoredImage?(params: DaemonPluginStoredImageReadRequest & Readonly<{
+        requester?: Pick<import('@/daemon/sessionEncryption/requesterSessionCredentials').AdmittedRequesterSessionBootstrap,
+            'credentials' | 'serverHttpBaseUrl'>;
+        signal?: AbortSignal;
+    }>): Promise<PluginUiReadStoredImageResultV1>;
     /**
      * EU-4b: establish, poll and retire one live resource subscription for a
      * mounted plugin UI surface. Caller-scoped exactly like `readUiResource`,

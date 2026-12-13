@@ -133,6 +133,8 @@ import { PluginContextServiceError } from '@/plugins/runtime/context/errors';
 import type { DeclaredDaemonPluginSecretAdministrationPort } from '@/plugins/runtime/context/secrets';
 import { createPluginInvocationLifetime } from '@/plugins/runtime/invocation/lifetime';
 import { projectPluginResourceRequesterContext } from '@/plugins/runtime/invocation/services/resourceRequesterContext';
+import { isCustodianMachineAdmission, projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
+import type { RequesterSessionAccountContextCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { admitMountedSelectedActionInput, deriveMountedPluginInvocationCaller, type MountedAccountPluginExecutionSelectionResolver } from '@/plugins/runtime/invocation/mountedPluginInvocationCaller';
 import {
     assertLocalSettingsDeclarationsAccessible,
@@ -158,6 +160,10 @@ export type DaemonContributionRegistryProjectionRegistrationOptions = Readonly<{
     /** Same receiving Machine Action resolver used by the native service front door. */
     resolveHostActionExecutor?: Parameters<typeof createDaemonHostResourceRead>[0]['resolveActionExecutor'];
     readHostResourceAccountId?: () => string | null;
+    sessionAccountContext?: Readonly<{
+        serverId: string;
+        withSessionAccountContext: RequesterSessionAccountContextCustody['withSessionAccountContext'];
+    }>;
     /** Account caller provenance is read from the captured authenticated Home, never a Machine occurrence. */
     resolveAccountPluginExecutionSelection?: MountedAccountPluginExecutionSelectionResolver;
     /** The connected machine binds approval requests to its current Account custody. */
@@ -2768,8 +2774,21 @@ export function registerDaemonContributionRegistryProjectionHandler(
             if (!isExpectedPluginOccurrenceCurrent(lease.registry, request.data.callerPluginId, request.data.expectedCallerOccurrenceId)) {
                 return { ok: false, code: 'plugin_generation_stale' };
             }
-            if (!lease.registry.readUiStoredImage) return { ok: false, code: 'plugin_session_media_unavailable' };
-            const image = await lease.registry.readUiStoredImage({ ...request.data, ...(context?.signal ? { signal: context.signal } : {}) });
+            const readImage = lease.registry.readUiStoredImage;
+            if (!readImage) return { ok: false, code: 'plugin_session_media_unavailable' };
+            const input = { ...request.data, ...(context?.signal ? { signal: context.signal } : {}) };
+            const admission = context?.machineAdmission;
+            const readForRequester = async () => {
+                if (!admission || isCustodianMachineAdmission(admission)) return await readImage(input);
+                const custody = opts?.sessionAccountContext;
+                const attribution = custody && projectRpcRequesterWorkAttribution(context, custody.serverId);
+                if (!custody || !attribution) return null;
+                return await custody.withSessionAccountContext(input.media.file.sessionId, async requester =>
+                    requester ? await readImage({ ...input, requester: requester.bootstrap }) : null,
+                    attribution, context?.signal);
+            };
+            const image = await readForRequester();
+            if (!image) return { ok: false, code: 'plugin_session_scope_unavailable' };
             if (!isExpectedPluginOccurrenceCurrent(lease.registry, request.data.callerPluginId, request.data.expectedCallerOccurrenceId)) {
                 return { ok: false, code: 'plugin_generation_stale' };
             }

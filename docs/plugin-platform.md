@@ -13530,9 +13530,10 @@ For stored images, public `StoredImageRefV1` carries the canonical native
 Session-image reference, including required file facts. References may survive
 surface remounts or be handed to another plugin; Action-result delivery and
 mount-local membership do not grant or restrict image access. The daemon
-rechecks the current caller plugin occurrence and the host's actual Account and
-Session authority, without a manifest `sessions` scope veto. The Account mode must agree with the
-media representation before bytes are disclosed. The existing linked-Session
+checks the current caller plugin occurrence and its declared Session read scope.
+A guest reads through the Account custody retained for their Session. The
+Account mode must agree with the media representation before bytes are
+disclosed. The existing linked-Session
 UI scope is intentionally not an image-read authority. Thumbnail ingress
 accepts strict file-backed native image artifact references,
 including those in Session-event and contributed Action results. The mounted

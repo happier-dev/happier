@@ -8931,12 +8931,12 @@ export async function resolveExecutablePluginRuntimeRegistry(
             if (!sessionScopes?.length) {
                 throw new PluginError({ code: 'plugin_session_scope_unavailable', message: 'Plugin Session read scope is unavailable' });
             }
-            const credentials = await readSessionCredentials();
+            const credentials = imageParams.requester?.credentials ?? await readSessionCredentials();
             if (!credentials) throw new PluginError({ code: 'plugin_sessions_not_authenticated', message: 'Session image read requires an Account' });
-            const [raw, account] = await Promise.all([
-                fetchSessionById({ reason: 'session-content', token: credentials.token, sessionId: imageParams.media.file.sessionId }),
+            const [raw, account] = await runWithServerHttpBaseUrl(imageParams.requester?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(), () => Promise.all([
+                fetchSessionById({ reason: 'session-content', token: credentials.token, sessionId: imageParams.media.file.sessionId, signal: imageParams.signal }),
                 readAccountEncryptionCurrentnessForRead({ credentials, token: credentials.token, signal: imageParams.signal }),
-            ]);
+            ]));
             assertCurrent();
             if (!raw || (raw.encryptionMode !== 'plain' && raw.encryptionMode !== 'e2ee') || raw.encryptionMode !== account.mode) {
                 throw new PluginError({ code: 'plugin_session_media_encryption_mismatch', message: 'Session image encryption mode is unavailable or inconsistent' });
