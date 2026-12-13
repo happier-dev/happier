@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createElement, StrictMode, useEffect, useLayoutEffect } from 'react';
 import { SessionMessageAccountActorV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
+import { DiscussionListResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { encodeBase64 } from '@/encryption/base64';
@@ -221,6 +222,46 @@ describe('shared Discussion repository Account custody', () => {
         await act(async () => { await repository.refreshList('active'); });
         expect(search.getCurrent().items).toEqual([]);
         expect(search.getCurrent()).toMatchObject({ status: 'ready', incomplete: false, sourceLabelsUnavailable: true });
+    });
+
+    it('reads searched Doc titles only when a Doc header changes, not on unrelated store writes', async () => {
+        const serverId = await homes.addHome({ name: 'Search Doc reads', serverUrl: 'https://search-doc-reads.test', accountId: 'alice', currentAccount: true });
+        const scope = { serverId, accountId: 'alice' };
+        const client = createDiscussionClient({ scope, availability: 'available' });
+        const anchored = DiscussionListResponseV1Schema.parse({ discussions: [{
+            id: 'doc-thread', ownerAccountId: 'alice', encryptionMode: 'plain', access: 'owner',
+            anchor: { kind: 'doc', doc: { ref: { kind: 'doc', artifactId: 'read-doc', serverId }, revision: { headerVersion: 1, bodyVersion: 1 } } },
+            keyReadiness: true, dataEncryptionKey: null, creationLocalId: null,
+            titleContent: { t: 'plain', v: { v: 1, title: 'Discussion' } },
+            latestMessage: { id: 'root', localId: 'doc-reads-root', seq: 1, authorAccountId: 'alice',
+                accountActor: { v: 1, accountId: 'alice', profile: null }, producerV1: null, createdAt: 1 },
+            messageSeq: 1, lastReadSeq: 1, unreadCount: 0, unreadMentionCount: 0,
+            openCommentCount: null, recentAuthorAccountIds: ['alice'], archivedAt: null,
+            capabilities: { postMessages: true, rename: true, archive: true, restore: false,
+                askAgent: false, sendToSession: false, manageAccess: true, leave: false },
+        }], nextCursor: null }).discussions[0]!;
+        homes.answer(serverId, 'GET /v1/discussions', { select: (_input, request) => ({ body: {
+            discussions: new URL(request.url).searchParams.get('state') === 'archived' ? [] : [anchored], nextCursor: null,
+        } }) });
+        const doc = createUsageNoticeArtifactFixture({ id: 'read-doc', title: 'Quarterly planning', header: { kind: 'doc', title: 'Quarterly planning' } });
+        let titleReads = 0;
+        const countedDoc = Object.defineProperty({ ...doc }, 'title', { enumerable: true, get: () => { titleReads += 1; return doc.title; } });
+        getStorage().setState({ profileScope: scope, artifacts: { 'read-doc': countedDoc } });
+        const bindingHook = await renderHook(() => useServerCredentialAccountScopeBindings([serverId]));
+        const accountLifetime = bindingHook.getCurrent().get(serverId)!;
+        const repository = getDiscussionRepository({ scope, address: { serverId }, client, accountLifetime });
+        await repository.refreshList('active');
+        const search = await renderHook(() => useDiscussionListSearch({ repository, scope, accountLifetime, query: 'Quarterly', state: 'active' }));
+        expect(search.getCurrent().items.map(row => row.id)).toEqual(['doc-thread']);
+
+        const before = titleReads;
+        for (let i = 0; i < 5; i += 1) {
+            await act(async () => { getStorage().setState({ machines: { ...getStorage().getState().machines } }); });
+        }
+        expect(titleReads - before).toBe(0);
+
+        await act(async () => { getStorage().setState({ artifacts: { 'read-doc': { ...doc, title: 'Renamed notes' } } }); });
+        expect(search.getCurrent().items).toEqual([]);
     });
 
     it('finishes opening the selected thread when an earlier surface unmounts during its remount read', async () => {

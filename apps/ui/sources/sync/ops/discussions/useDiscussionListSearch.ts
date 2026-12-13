@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { getStorage, useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
+import { useSessionDisplayNameProjections, useStorage } from '@/sync/domains/state/storage';
+import type { StorageState } from '@/sync/store/types';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readableSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
@@ -65,17 +66,15 @@ export function useDiscussionListSearch(input: Readonly<{
         row.anchor?.kind === 'doc' && areServerProfileIdentifiersEquivalent(row.anchor.doc.ref.serverId, scope.serverId)
             ? [row.anchor.doc.ref.artifactId] : []))] : [], [searching, visible.items, scope.serverId]);
     // Artifact headers already opened for this exact Account/Home are sufficient. No source body read.
-    const storage = getStorage();
-    const selectDocTitles = useShallow((storeState: ReturnType<typeof storage.getState>) => {
+    const docTitlesScope = React.useMemo(() => docIds.length ? { profileScope: true, artifacts: docIds } as const : undefined, [docIds]);
+    const docTitles = useStorage(useShallow((storeState: StorageState) => {
         if (docIds.length === 0) return EMPTY_DOC_TITLES;
         const inScope = areServerAccountScopesEqual(storeState.profileScope, scope);
         return docIds.map(id => {
             const artifact = inScope ? storeState.artifacts[id] : undefined;
             return artifact?.isDecrypted === true && !artifact.draft ? artifact.title : null;
         });
-    });
-    const readDocTitles = React.useCallback(() => selectDocTitles(storage.getState()), [selectDocTitles, storage]);
-    const docTitles = React.useSyncExternalStore(docIds.length ? storage.subscribe : noSearchSubscription, readDocTitles, readDocTitles);
+    }), docTitlesScope);
     // The native Task owner reads the authorized Task list once for all requested ids.
     const taskEntries = React.useMemo(() => searching ? visible.items.flatMap(row =>
         row.anchor?.kind === 'task' ? [row.anchor.entry] : [])
