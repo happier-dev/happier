@@ -683,15 +683,17 @@ describe('daemon managed Machine Action factory', () => {
         { nativeSandbox: 'failed', overrideProjectFiles: false, authoredPreset: true },
         { nativeSandbox: 'remote', overrideProjectFiles: false, authoredPreset: true },
         { nativeSandbox: 'remote-observe', overrideProjectFiles: false, authoredPreset: true },
+        { nativeSandbox: 'controller-local-observe', overrideProjectFiles: false, authoredPreset: true },
         { nativeSandbox: 'cloud-remote', overrideProjectFiles: false, authoredPreset: true },
         { nativeSandbox: 'cloud-sandbox', overrideProjectFiles: false, authoredPreset: false },
     ] as const)(
       'runs a reviewed Session preset through native qualification ($nativeSandbox, override=$overrideProjectFiles, authored=$authoredPreset)', async ({ nativeSandbox, overrideProjectFiles, authoredPreset }) => {
         const cloud = nativeSandbox === 'cloud-remote' || nativeSandbox === 'cloud-sandbox';
-        const observeCommit = nativeSandbox === 'remote-observe';
-        const remote = nativeSandbox === 'remote' || nativeSandbox === 'cloud-remote' || observeCommit;
-        if (remote) await storeHome('srv_home');
-        if (cloud && !remote) {
+        const localObserve = nativeSandbox === 'controller-local-observe';
+        const observeCommit = nativeSandbox === 'remote-observe' || localObserve;
+        const remote = nativeSandbox === 'remote' || nativeSandbox === 'cloud-remote' || nativeSandbox === 'remote-observe';
+        if (remote || localObserve) await storeHome('srv_home');
+        if ((cloud && !remote) || localObserve) {
             const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
                 runtimeOptions: { pluginIds: ['happier.agent.codex'], accountStorageDependencies: { readCredentials: async () => null } } });
             onTestFinished(() => runtime.dispose());
@@ -727,6 +729,7 @@ describe('daemon managed Machine Action factory', () => {
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
         const roles: string[] = [];
         const nativeInputs: unknown[] = [];
+        let committedCorrespondence: unknown;
         let releaseAcquire!: () => void;
         const acquireReleased = new Promise<void>(resolve => { releaseAcquire = resolve; });
         let notifyAcquireStarted!: () => void;
@@ -764,6 +767,10 @@ describe('daemon managed Machine Action factory', () => {
             throw new Error(`Unexpected isolation Home request ${String(request.url)}`);
         });
         vi.spyOn(axios, 'get').mockImplementation(async url => {
+            if (localObserve && new URL(String(url)).pathname === '/v2/sessions/created') return { status: 200,
+                data: { session: createSessionRecordFixture({ id: 'created', active: true, encryptionMode: 'plain',
+                    share: null, metadata: JSON.stringify({ machineId: 'controller', path: '/tmp',
+                        sessionCreationCorrespondenceV1: committedCorrespondence }) }) } };
             if (new URL(String(url)).pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return { status: 200,
                 data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
             if (new URL(String(url)).pathname.endsWith('/connected-accounts/purposes')) return { status: 200,
@@ -788,11 +795,15 @@ describe('daemon managed Machine Action factory', () => {
                 accountEncryptionMode: 'plain', serverIdentityId: 'srv_home', ...controller, actionId: 'session.spawn_new',
                 requestId: envelope.requestId, target: { kind: 'machine', machineId: 'controller' },
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-                ...(remote ? { sessionPresetAcquisition: { ...acquisition,
+                ...(remote || localObserve ? { sessionPresetAcquisition: { ...acquisition,
                     admission: { preset: presetMetadata, presetContent: content, delegated: false } } } : {}),
             } });
         vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             const path = new URL(String(url)).pathname;
+            if (localObserve && path === '/v2/sessions/created/pending') {
+                firstInputs.push(body);
+                return { status: 200, data: { didWrite: true } };
+            }
             if (path.endsWith('/execution-authorization')) {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                 return { status: 200, data: projectHomeAuthorization(request.envelope) };
@@ -833,6 +844,7 @@ describe('daemon managed Machine Action factory', () => {
         vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(request => nativeRpc(request.method));
         vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(request => nativeRpc(request.method));
         const launched: unknown[] = [];
+        const firstInputs: unknown[] = [];
         const guestStarts: unknown[] = [];
         const guestExecutor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
             resolveServerProfileScopeId: id => id === configuration.activeServerId ? preset.homeId : null,
@@ -867,7 +879,10 @@ describe('daemon managed Machine Action factory', () => {
             serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverHttpBaseUrl: serverUrl,
             externalActionMachineRequestPrivateKey: signing.secretKey, externalActionMachineInstallationId: 'installation',
             actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings }),
-            machineAdmissionTransport: async request => ({ status: 'accepted', localId: request.localId }),
+            machineAdmissionTransport: async request => {
+                firstInputs.push(request);
+                return { status: 'accepted', localId: request.localId };
+            },
             savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials: accountCredentials,
                 serverHttpBaseUrl: serverUrl, isCurrent: async () => true, snapshot: { settings, settingsVersion: 1,
                     loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network', scopeKey: resolveAccountSettingsScopeKey(accountCredentials),
@@ -917,6 +932,7 @@ describe('daemon managed Machine Action factory', () => {
                 spawnedSession: { spawn: async request => { launched.push(request);
                     // The real Home refuses Session birth until its managed resource is bound.
                     if (machine.allocation !== 'bound') return { type: 'error', errorMessage: 'session-origin-forbidden' };
+                    committedCorrespondence = request.sessionCreationCorrespondence;
                     return { type: 'success', sessionId: 'created',
                     sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } }; },
                     resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) } },
@@ -926,10 +942,10 @@ describe('daemon managed Machine Action factory', () => {
             runActionOperation: operations.runActionOperation });
         const input = SessionSpawnNewInputV2Schema.parse({ creationKey: 'isolation-spawn',
             ...(observeCommit ? { observeSessionCommit: true as const } : {}),
-            executionTarget: { serverId: remote ? preset.homeId : configuration.activeServerId, machineId: 'controller' },
+            executionTarget: { serverId: remote || localObserve ? preset.homeId : configuration.activeServerId, machineId: 'controller' },
             directory: cloud ? { kind: 'managed' } : { kind: 'path', path: '/tmp' },
-            ...(cloud ? { initialInput: { text: 'Start in the saved Cloud environment.' } } : {}),
-            ...(remote ? { sessionPlacement: { kind: 'preset', homeId: preset.homeId, presetId: preset.id,
+            ...(cloud || localObserve ? { initialInput: { text: 'Start in the saved Cloud environment.' } } : {}),
+            ...(remote || localObserve ? { sessionPlacement: { kind: 'preset', homeId: preset.homeId, presetId: preset.id,
                 ...(cloud ? { projectFiles: { kind: 'none' } } : {}) } } : {}),
             ...(!remote && (cloud || overrideProjectFiles) ? { sessionPlacement: { kind: 'machine',
                 target: { serverId: configuration.activeServerId, machineId: 'controller' },
@@ -941,8 +957,8 @@ describe('daemon managed Machine Action factory', () => {
                 ...(cloud ? { providerEnvironment: { selection: { savedEnvironmentId: 'fixture-environment' } } } : {}) } });
         const target = { kind: 'machine' as const, machineId: 'controller' };
         const envelope = { v: 1 as const, requestId: 'isolation-spawn', target, input,
-            ...(remote ? { sessionSpawnAdmission: projectApiTokenSessionSpawnAdmissionV1(input, { managedPresetAcquisition: acquisition }) } : {}) };
-        const authorization = remote ? await projectExternalActionRequesterHttpAuthorization({
+            ...(remote || localObserve ? { sessionSpawnAdmission: projectApiTokenSessionSpawnAdmissionV1(input, { managedPresetAcquisition: acquisition }) } : {}) };
+        const authorization = remote || localObserve ? await projectExternalActionRequesterHttpAuthorization({
             authorization: projectHomeAuthorization(envelope), target, rootAdmitted: true,
             serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverHttpBaseUrl: serverUrl,
             installationId: 'installation', privateKey: signing.secretKey, isCurrent: async () => true,
@@ -961,7 +977,7 @@ describe('daemon managed Machine Action factory', () => {
             actionsSettings: normalizeActionsSettingsV1(settings.actionsSettingsV1), runtimeAccountId: 'account', actionRequestId: 'isolation-spawn',
             serverId: configuration.activeServerId, serverIdentityId: preset.homeId,
             externalActionExecutionAuthorization: requester.authorization, externalActionTarget: authorization.binding.target,
-            ...(remote ? { sessionCreationDefaults: { context: {}, authoredChoices: {}, managedPresetAcquisition: acquisition } } : {}),
+            ...(remote || localObserve ? { sessionCreationDefaults: { context: {}, authoredChoices: {}, managedPresetAcquisition: acquisition } } : {}),
             originalActionEnvelope: envelope };
         const pendingResult = operations.observeExecution({ actionId: 'session.spawn_new', input, actionRequestId: 'isolation-spawn',
             actionContext: rootContext,
@@ -975,7 +991,7 @@ describe('daemon managed Machine Action factory', () => {
             expect(await operations.handlers.getV2({ operationId: 'isolation-operation-1' }))
                 .toMatchObject({ kind: 'found', operation: { state: 'running' } });
             launchedWhileAcquiring = [...launched];
-            releaseAcquire();
+            if (!observeCommit) releaseAcquire();
         }
         if (observeCommit) {
             const acceptedReceipt = await Promise.race([
@@ -985,12 +1001,26 @@ describe('daemon managed Machine Action factory', () => {
             expect(acceptedReceipt, JSON.stringify({ acceptedReceipt, isolationFailure, isolationChildResults }))
                 .toMatchObject({ ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted',
                     operation: { serverId: configuration.activeServerId, machineId: 'controller', operationId: 'isolation-operation-0' } } });
+            expect(acceptedReceipt).not.toHaveProperty('result.sessionId');
             await acquireStarted;
             expect(guestStarts).toEqual([]);
+            expect(launched).toEqual([]);
+            expect(firstInputs).toEqual([]);
             expect(await operations.handlers.getV2({ operationId: 'isolation-operation-0' }))
                 .toMatchObject({ kind: 'found', operation: { state: 'running' } });
             releaseAcquire();
             const settled = await operations.handlers.getV2({ operationId: 'isolation-operation-0', waitForTerminal: true });
+            if (localObserve) {
+                expect(settled, JSON.stringify({ settled, isolationFailure, launched, firstInputs })).toMatchObject({
+                    kind: 'found', operation: { state: 'succeeded', result: { type: 'success',
+                        disposition: 'created', sessionId: 'created', executionTarget: { machineId: 'controller' },
+                        initialInput: { status: 'accepted' } } },
+                });
+                expect(launched).toHaveLength(1);
+                expect(firstInputs).toHaveLength(1);
+                expect(isolationAdmissions).toEqual([expect.objectContaining({ acquisitionMode: 'resource-bound' })]);
+                return;
+            }
             expect(settled, JSON.stringify({ settled, isolationFailure, guestStarts })).toMatchObject({
                 kind: 'found', operation: { state: 'succeeded', result: { type: 'success',
                     disposition: 'created', sessionId: 'guest-session', executionTarget: { machineId: 'actual-guest' },
@@ -1873,7 +1903,8 @@ describe('daemon managed Machine Action factory', () => {
         // HTTP is the only identity boundary substituted; profile resolution,
         // current-origin resolution and the acquisition driver remain real.
         vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(FeaturesResponseSchema.parse({
-            features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } },
+            features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home' },
+                guestCli: { source: 'public-release', line: '0.3', channel: 'publicdev' } },
         })), { status: 200, headers: { 'Content-Type': 'application/json' } }));
     });
     afterEach(async () => {
@@ -2215,6 +2246,8 @@ describe('daemon managed Machine Action factory', () => {
         // Action policy, operation acceptance and managed reconciliation stay real.
         vi.spyOn(axios, 'get').mockImplementation(async url => {
             const path = new URL(String(url)).pathname;
+            if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return { status: 200,
+                data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
             if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
             if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
             if (path.startsWith('/v1/artifacts/')) {

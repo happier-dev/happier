@@ -42,7 +42,7 @@ import type { RuntimeProviderModelManagementServices } from '@/providers/modelMa
 import type { ManagedGuestLocalStop } from '@/machines/managed/managedRetentionPolicy';
 import type { AcquireSessionIsolationSandbox } from '@/session/actions/cliActionDeps/types';
 import { ManagedAcceptedV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_HTTP_EFFECT_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
 import { invokeHostReviewedChildV1, isHostAdmittedReviewedChildPolicyV1, readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -322,7 +322,7 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
         return result;
     };
     const executeNativeAction: NonNullable<ActionExecutorDeps['managedMachineAction']> = async request => {
-        if (request.actionId !== 'machines.managed.credentials.install') return executeNativeActionNow(request);
+        if (request.actionId !== MANAGED_HTTP_EFFECT_ACTION_IDS_V1.credentialInstall[0]) return executeNativeActionNow(request);
         const input = ManagedCredentialInstallInputV1Schema.parse(request.input);
         return serializeNativeCredentialWrite(input.homeId, input.managedId, request.signal,
             () => executeNativeActionNow(request));
@@ -468,7 +468,7 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                 // Admitting the cold acquisition operation lets opted-in Session
                 // callers receive the pending operation receipt without holding
                 // the HTTP invocation open across guest boot and continuation.
-                if (enrolledSession && operation?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
+                if (operation?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
                     operation.accept({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' });
                 }
                 const completed = await waitForCompletion({ accountId, machineId: params.machineId }, accepted.operation.operationId,
