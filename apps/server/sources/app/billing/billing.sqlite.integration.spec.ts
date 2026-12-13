@@ -266,6 +266,60 @@ describe("Polar billing end to end on a real database", () => {
         }
     });
 
+    it("settles the signed Supporter checkout when Polar reuses a customer with another external ID", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const other = await db.account.create({ data: { publicKey: randomUUID() } });
+        const fake = createFakePolar();
+        const checkoutId = randomUUID();
+        const productId = randomUUID();
+        const customerId = randomUUID();
+        const env = { ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: JSON.stringify({
+            v: 1, graceDays: 90, plans: [ENTRY, PLUS], teams: null,
+            supporter: { suggestedMonthlyMinor: 500, minimumMinor: 300, currency: "usd",
+                presets: { monthly: [500], once: [1000] }, polarProductIds: { once: productId } },
+        }) };
+        let openedCheckout: { products: string[]; external_customer_id: string; metadata: FakeItem["metadata"] } | undefined;
+        const app = await buildApp(env, async (input, init) => {
+            const { pathname } = new URL(String(input));
+            if (pathname === "/v1/checkouts/" && init?.method === "POST") {
+                openedCheckout = JSON.parse(String(init.body));
+                return Response.json({ id: checkoutId, url: "https://buy.polar.sh/session" });
+            }
+            if (pathname === `/v1/checkouts/${checkoutId}` && openedCheckout) {
+                return Response.json({ status: "succeeded", product_id: openedCheckout.products[0],
+                    external_customer_id: openedCheckout.external_customer_id, customer_id: customerId });
+            }
+            return fake.fetchImpl(input, init);
+        });
+        const check = (reader = account.id) => app.inject({ method: "POST", url: "/v1/billing/refresh",
+            headers: { "x-test-user-id": reader }, payload: { checkoutId } });
+        try {
+            const opened = await app.inject({ method: "POST", url: "/v1/billing/checkout",
+                headers: { "x-test-user-id": account.id },
+                payload: { product: "supporter:once", amountCents: 1000, returnUrl: "https://app.happier.dev/settings/plan" } });
+            expect(opened.statusCode, opened.body).toBe(200);
+            expect(opened.json()).toMatchObject({ checkoutId });
+            expect(openedCheckout).toMatchObject({ products: [productId], external_customer_id: account.id,
+                metadata: { reference_id: account.id } });
+            if (!openedCheckout) throw new Error("Polar did not receive the signed checkout");
+            const paid = { ...order(account.id, "supporter_once", "paid"), product_id: openedCheckout.products[0],
+                checkout_id: checkoutId, customer_id: customerId, customer: { external_id: other.id },
+                metadata: openedCheckout.metadata };
+            fake.state.orders.push(paid);
+            const sameCustomer = await check();
+            expect(sameCustomer.statusCode, sameCustomer.body).toBe(200);
+            expect(sameCustomer.json()).toMatchObject({ checkoutReceipt: { status: "settled" } });
+            paid.customer_id = randomUUID();
+            paid.customer.external_id = account.id;
+            const differentCustomer = await check();
+            expect(differentCustomer.statusCode, differentCustomer.body).toBe(200);
+            expect(differentCustomer.json()).toMatchObject({ checkoutReceipt: { status: "pending" } });
+            expect((await check(other.id)).json()).toMatchObject({ checkoutReceipt: { status: "refused", reason: "checkout_unavailable" } });
+        } finally {
+            await app.close();
+        }
+    });
+
     it("reports only the Voice Pack settled for the checkout being checked", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const other = await db.account.create({ data: { encryptionMode: "plain" } });

@@ -7,6 +7,7 @@ export type PaidPolarCheckout = Readonly<{
     status: "paid";
     checkoutId: string;
     productId: string;
+    customerId: string | null;
     email: string | null;
 }>;
 
@@ -29,7 +30,8 @@ export async function readPolarCheckoutForCustomer(
                 return { status: "refused", reason: "checkout_failed" };
             case "succeeded":
                 return session.product_id ? {
-                    status: "paid", checkoutId, productId: session.product_id, email: session.customer_email ?? null,
+                    status: "paid", checkoutId, productId: session.product_id,
+                    customerId: session.customer_id ?? null, email: session.customer_email ?? null,
                 } : polarCheckoutUnavailable;
             default:
                 return polarCheckoutUnavailable;
@@ -41,8 +43,12 @@ export async function readPolarCheckoutForCustomer(
 }
 
 export function findAccountPolarCheckoutOrder(checkout: PaidPolarCheckout, accountId: string, orders: readonly PolarOrder[]) {
+    // The signed session already binds the Account. A reused Polar customer can retain an older external ID.
     return orders.find(order => order.checkout_id === checkout.checkoutId && order.product_id === checkout.productId
-        && order.customer?.external_id === accountId && order.metadata?.reference_id === accountId
+        && order.metadata?.reference_id === accountId
+        && (checkout.customerId !== null && order.customer_id != null
+            ? checkout.customerId === order.customer_id
+            : order.customer?.external_id === accountId)
         && isPolarSettledOrderStatus(order.status));
 }
 

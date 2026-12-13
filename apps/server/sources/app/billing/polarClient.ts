@@ -96,6 +96,7 @@ const PolarCheckoutReceiptSchema = z.object({
     status: z.string(),
     product_id: z.nullish(z.string()),
     external_customer_id: z.nullish(z.string()),
+    customer_id: z.nullish(z.string()),
     customer_email: z.nullish(z.string()),
 });
 const PolarPortalSchema = z.object({ customer_portal_url: z.url({ protocol: /^https$/ }) });
@@ -121,6 +122,7 @@ const PolarOrderSchema = z.object({
     applied_balance_amount: z.optional(z.int()),
     refunded_amount: z.optional(z.int().check(z.minimum(0))),
     currency: z.optional(z.string()),
+    customer_id: z.nullish(z.string()),
     customer: z.optional(z.object({ external_id: z.nullish(z.string()) })),
     created_at: z.string(),
     checkout_id: z.nullish(z.string()),
