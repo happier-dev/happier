@@ -576,6 +576,26 @@ describe('runner Agent session runtime source', () => {
         }
     });
 
+    it('keeps a mismatched successful admitted-facts response typed', async () => {
+        const source = await createRunnerAgentSessionRuntimeSource({
+            happyHomeDir: '/tmp/happier-runner-source',
+            publicReleaseRing: 'stable',
+            authorityFilePath: '/tmp/happier-runner-source/authority.json',
+        });
+        mocks.dispatch.mockResolvedValueOnce({ ok: true, result: {
+            kind: 'admitted_facts',
+            facts: { kind: 'session_home', homeServerIdentityId: 'home', serverHttpBaseUrl: 'https://home.test' },
+        } });
+
+        try {
+            await expect(
+                source!.daemonTurnContributionsBridge!.readAdmittedFacts!({ kind: 'session_project_prompt' }),
+            ).rejects.toMatchObject({ name: 'PluginError', code: 'requester_admitted_facts_unavailable' });
+        } finally {
+            await source!.retire?.();
+        }
+    });
+
     it('keeps an interrupted admitted Project read retryable', async () => {
         const source = await createRunnerAgentSessionRuntimeSource({
             happyHomeDir: '/tmp/happier-runner-source',

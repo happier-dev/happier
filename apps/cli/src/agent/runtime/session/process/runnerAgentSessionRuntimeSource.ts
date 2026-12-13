@@ -35,7 +35,7 @@ import {
     AgentRuntimeDaemonTurnPayloadV1Schema,
     ComposerStagedMediaAdmissionSettlementV1Schema,
 } from './agentRuntimeRunnerProtocol';
-import { TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT } from './agentRuntimeDaemonServiceProtocol';
+import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE, TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT } from './agentRuntimeDaemonServiceProtocol';
 import type {
     SessionModelTransitionProviderTargetAuthorizer,
 } from '@/providers/sessions/authorizeSessionModelTransitionTarget';
@@ -256,7 +256,8 @@ export async function createRunnerAgentSessionRuntimeBootstrap(input: Readonly<{
             },
             async readAdmittedFacts(demand, signal) {
                 const bridge = requireClaimed().daemonTurnContributionsBridge;
-                if (!bridge?.readAdmittedFacts) throw new Error('requester_admitted_facts_unavailable');
+                if (!bridge?.readAdmittedFacts) throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
+                    message: 'Requester Session facts are unavailable' });
                 return await bridge.readAdmittedFacts(demand, signal);
             },
             async readTeamCredentialFailureEvidence(params) {
@@ -1262,7 +1263,8 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                         throw new PluginError({ code, message, retryable, ...(failureCause ? { failureCause } : {}) });
                     }
                     if (response.result.kind !== 'admitted_facts' || response.result.facts.kind !== demand.kind) {
-                        throw new Error('requester_admitted_facts_unavailable');
+                        throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
+                            message: 'Requester Session facts are unavailable' });
                     }
                     return response.result.facts;
                 },
