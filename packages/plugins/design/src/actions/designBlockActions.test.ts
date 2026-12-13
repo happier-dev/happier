@@ -36,7 +36,7 @@ const makeWork = (html: string, assetId?: string) => {
 function setup() {
     type Row = { header: { kind: string }; revision: typeof revision; body: string | { mime: string }; bytes?: Uint8Array };
     const rows = new Map<string, Row>();
-    function seed(id: string, snapshot: typeof system | ReturnType<typeof makeWork>, bytes?: Uint8Array) {
+    function seed<Snapshot extends { kind: string }>(id: string, snapshot: Snapshot, bytes?: Uint8Array) {
         rows.set(id, { header: { kind: snapshot.kind }, revision, body: bytes ? blob(bytes) : JSON.stringify(snapshot), bytes });
     }
     seed('system', system);
@@ -52,16 +52,27 @@ function setup() {
                 if (row?.bytes) options?.artifactBinaryTransfer?.opened?.(artifactId, row.bytes);
                 return { artifact: row ? { artifactId, ...row } : null };
             }
+            if (id === 'artifact.create') {
+                const create = ArtifactActionInputSchemasV1['artifact.create'].parse(value);
+                const artifactId = create.artifactId ?? 'created-system';
+                const bytes = 'uploadHandle' in create
+                    ? options?.artifactBinaryTransfer?.consume?.(create)?.bytes
+                    : undefined;
+                const body = bytes ? blob(bytes) : 'body' in create ? create.body : undefined;
+                if (body === undefined) throw new Error('Artifact create lost its content');
+                rows.set(artifactId, { header: { kind: String(create.header.kind) }, revision, body, ...(bytes ? { bytes } : {}) });
+                return { artifactId, revision };
+            }
             if (id !== 'artifact.update') throw new Error(`Unexpected Artifact Action ${id}`);
             const update = ArtifactActionInputSchemasV1['artifact.update'].parse(value);
             const row = rows.get(update.artifactId)!;
             expect(update.expectedRevision).toEqual(row.revision);
-            if (update.uploadHandle) {
-                row.bytes = options?.artifactBinaryTransfer?.consume?.({ ...update, uploadHandle: update.uploadHandle })?.bytes;
+            if ('uploadHandle' in update) {
+                row.bytes = options?.artifactBinaryTransfer?.consume?.(update)?.bytes;
                 if (!row.bytes) throw new Error('Artifact update lost its binary bytes');
                 row.body = blob(row.bytes);
             } else {
-                if (typeof update.body !== 'string') throw new Error('Expected inline body');
+                if (!('body' in update)) throw new Error('Expected inline body');
                 row.body = update.body;
             }
             row.revision = { ...row.revision, bodyVersion: row.revision.bodyVersion + 1 };
@@ -119,6 +130,32 @@ it('copies a Work subtree and its media into a System, then inserts remapped lay
     await expect(invoke(ids.insert, { ref: ref('target'), expectedRevision: revision, frameId: 'frame',
         systemRef: ref('system'), blockId: 'header' })).rejects.toMatchObject({ code: 'version_mismatch' });
     expect(readWork('target')).toEqual(inserted);
+});
+
+it('forks a readable System and saves the selected Work layer in the private copy', async () => {
+    const { rows, seed, invoke } = setup();
+    const library = {
+        ...system, assets: [image.assetId],
+        blocks: [{ id: 'existing', title: 'Logo', revision: 3, layerTree: makeWork('<img alt="Logo">', image.assetId).frames.frame!.layerTree }],
+    };
+    seed('system', library, encodeDesignPackageV1({ snapshot: JSON.stringify(library), assets: [image] }));
+    const work = makeWork('<p>Sales pitch</p>');
+    seed('source', work);
+    const original = rows.get('system')!;
+    const originalBytes = original.bytes!.slice();
+    const saved = await invoke(ids.put, {
+        createSystem: { title: 'A new library', forkFrom: ref('system') },
+        blockId: 'message', title: 'Sales pitch',
+        fromWork: { ref: ref('source'), frameId: 'frame', nodeId: work.frames.frame!.layerTree.roots[0]! },
+    }) as { artifactId: string };
+
+    expect(saved.artifactId).not.toBe('system');
+    const copy = rows.get(saved.artifactId)!;
+    expect(decodeDesignSystemContent(copy.body, copy.bytes).blocks?.map(({ id, revision }) => [id, revision]))
+        .toEqual([['existing', 3], ['message', 1]]);
+    expect(decodeDesignPackageV1(copy.bytes!).assets.get(image.assetId)?.bytes).toEqual(image.bytes);
+    expect(rows.get('system')!.bytes).toEqual(originalBytes);
+    expect(rows.get('system')!.revision).toEqual(revision);
 });
 
 it('saves and inserts the block’s used font faces and preserves the existing package fonts', async () => {
