@@ -295,7 +295,6 @@ export class DaemonVoiceInferenceClient {
                 machineId,
                 method: RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS,
                 signal,
-                ...(waitForInstallChange ? { timeoutMs: null } : {}),
                 payload: waitForInstallChange ? { waitForInstallChange }
                     : packIds && packIds.length > 0 ? { packIds } : {},
             }),
@@ -313,7 +312,7 @@ export class DaemonVoiceInferenceClient {
         const response = parseSchema(DaemonVoiceInferenceModelsStatusResponseSchema,
             await this.deps.machineRpcWithServerScope({
                 machineId, method: RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS, signal,
-                payload: {}, timeoutMs: null, preferScoped: true,
+                payload: {}, preferScoped: true,
                 onContinuation: async value => {
                     receive(parseSchema(DaemonInferenceModelInventoryUpdateSchema, value));
                     return null;
