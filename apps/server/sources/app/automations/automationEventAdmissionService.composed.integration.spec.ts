@@ -2678,7 +2678,15 @@ describe("Automation Event admission", () => {
         expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(1);
     });
 
-    it.each(["default", "allow_concurrent", "retained preview"] as const)("uses %s overlap admission for the same E2EE Event subject", async (policy) => {
+    it.each([
+        { policy: "default", withSubject: true },
+        { policy: "allow_concurrent", withSubject: true },
+        { policy: "retained preview", withSubject: true },
+        { policy: "skip_duplicate", withSubject: false },
+        { policy: "keep_latest", withSubject: false },
+        { policy: "queue_all", withSubject: false },
+        { policy: "allow_concurrent", withSubject: false },
+    ] as const)("uses $policy overlap admission for an E2EE Event (subject = $withSubject)", async ({ policy, withSubject }) => {
         await seed();
         const { e2ee } = await configureE2eeEventAutomation();
         const fixture = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Handle encrypted Event" });
@@ -2727,8 +2735,8 @@ describe("Automation Event admission", () => {
                     ...hostEvidence,
                     definitions: hostEvidence.definitions.map(definition => ({
                         ...definition,
-                        workflowSubject: { subjectKind: "plugin", subjectKey: "A".repeat(43) },
-                        ...(policy === "allow_concurrent" ? { overlapPolicy: policy } : {}),
+                        ...(withSubject ? { workflowSubject: { subjectKind: "plugin" as const, subjectKey: "A".repeat(43) } } : {}),
+                        ...(policy === "default" || policy === "retained preview" ? {} : { overlapPolicy: policy }),
                     })),
                 },
             });
@@ -2737,7 +2745,7 @@ describe("Automation Event admission", () => {
         expect(first).toMatchObject({ kind: "admitted" });
         if (first?.kind !== "admitted") throw new Error("Expected an encrypted Event Run");
         const second = (await admit("another-encrypted-event")).results[0];
-        expect(second).toMatchObject(policy === "default"
+        expect(second).toMatchObject(policy === "default" || policy === "skip_duplicate" || policy === "keep_latest"
             ? { kind: "skipped", reason: "overlap_coalesced" }
             : { kind: "admitted" });
         if (second?.kind === "admitted") {

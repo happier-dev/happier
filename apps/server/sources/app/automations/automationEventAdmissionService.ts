@@ -979,13 +979,12 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
 
         const overlapTriggerIds = [...new Set(
             candidates
-                .filter((candidate) => candidate.workflowSubject?.subjectKey && candidate.overlapPolicy !== "allow_concurrent")
+                .filter((candidate) => candidate.overlapPolicy !== "allow_concurrent")
                 .map((candidate) => candidate.triggerId),
         )];
         const activeRunsByTriggerId = await readActiveAutomationRunsByTriggerId(tx, overlapTriggerIds);
         const settledCandidates: EncryptedCandidate[] = candidates.map((candidate) => {
             const subjectKey = candidate.workflowSubject?.subjectKey ?? null;
-            if (!subjectKey) return candidate;
             const overlap = resolveWorkflowOverlapAdmissionV1({
                 triggerKind: "pluginEvent",
                 overlapPolicy: candidate.overlapPolicy,
