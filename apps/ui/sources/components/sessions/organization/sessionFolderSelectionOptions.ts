@@ -34,11 +34,12 @@ type ProjectDisplay = ReturnType<typeof buildSessionFolderProjectDisplay>;
 
 /** Project titles come from the opened Account's existing projection. */
 export function useSessionFolderProjectDisplay(serverId: string | null, enabled: boolean): ProjectDisplay | undefined {
-    const rows = useProjectAccountRows(rows => rows && areServerProfileIdentifiersEquivalent(rows.scope.serverId, serverId)
-        && readProjectAccountWorkspaceRefs({ projectAccountRows: rows }) ? rows : null, enabled);
-    const workspaceRefs = rows?.workspaceRefs;
-    const organizations = rows?.organizations;
-    const sessionProjectKeyResolver = rows?.sessionProjectKeyResolver;
+    const readHomeRows = (rows: ProjectAccountRowsSnapshot | null) =>
+        rows && areServerProfileIdentifiersEquivalent(rows.scope.serverId, serverId)
+            && readProjectAccountWorkspaceRefs({ projectAccountRows: rows }) ? rows : null;
+    const workspaceRefs = useProjectAccountRows(rows => readHomeRows(rows)?.workspaceRefs, enabled);
+    const organizations = useProjectAccountRows(rows => readHomeRows(rows)?.organizations, enabled);
+    const sessionProjectKeyResolver = useProjectAccountRows(rows => readHomeRows(rows)?.sessionProjectKeyResolver, enabled);
     return React.useMemo(() => workspaceRefs && organizations
         ? buildSessionFolderProjectDisplay({ workspaceRefs, organizations, sessionProjectKeyResolver })
         : undefined, [workspaceRefs, organizations, sessionProjectKeyResolver]);

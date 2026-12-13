@@ -3,6 +3,10 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import { Modal, ModalProvider } from '@/modal';
+import { storage } from '@/sync/domains/state/storageStore';
+import type { ProjectAccountRowsSnapshot } from '@/sync/domains/workspaces/projectAccountRows';
+import { buildProjectAccountRowPhysicalKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { SectionAddress, SessionSection } from '@/sync/domains/session/organization/sections';
 import { openSessionFolderSelection } from './SessionFolderSelection';
 import { buildSessionSectionMoveMenuItems } from './sessionSectionMoveMenu';
@@ -70,6 +74,64 @@ describe('qualified Session Section selection', () => {
         await screen.pressByTestIdAsync('session-folder-selection:root:option:session.section.move:section:relay');
         await expect(selection).resolves.toEqual(relay.address);
         await screen.unmount();
+    });
+
+    it('does not render a mounted Workflow filing chooser when a Project relationship changes', async () => {
+        const previous = storage.getState();
+        const scope = { serverId: 'home', accountId: 'filing-account' };
+        const checkout = { id: 'customer-portal', serverId: scope.serverId, machineId: 'machine', rootPath: '/work/portal',
+            projectKey: 'portal', createdAtMs: 1 };
+        const base: ProjectAccountRowsSnapshot = {
+            scope, status: 'ready', coverage: 'complete',
+            workspaceRefs: [checkout, { ...checkout, id: 'worker-portal', machineId: 'worker' }],
+            organizations: [{ key: { kind: 'project-organization', serverId: scope.serverId, projectKey: 'portal' },
+                revision: 1, value: { label: 'Customer Portal' } }],
+            relationships: [], revisionsByPhysicalKey: {},
+        };
+        const folder: SessionSection = { address: { serverId: scope.serverId, sectionId: 'release' },
+            project: { t: 'workspaceRef', serverId: scope.serverId, workspaceRefId: checkout.id },
+            sortKey: null, display: { status: 'available', value: { name: 'Release', icon: null } } };
+        const commits = vi.fn();
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            storage.setState({ profileScope: scope, projectAccountRows: null });
+            storage.getState().activateProjectAccountRowsScope(scope);
+            storage.getState().applyProjectAccountRowsForScope(scope, base);
+            screen = await renderScreen(<React.Profiler id="workflow-filing" onRender={commits}>
+                <ModalProvider children={null} />
+            </React.Profiler>);
+            let selection!: Promise<SectionAddress | null | undefined>;
+            await act(async () => { selection = openSessionFolderSelection({
+                sourceLabel: 'Workflow', serverId: scope.serverId, sections: [folder], value: null, entityKind: 'workflow',
+            }); });
+            expect(screen.getTextContent()).toContain('Customer Portal');
+
+            const before = storage.getState().projectAccountRows!;
+            const policy = { v: 1 as const, selection: 'git_worktree' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+            commits.mockClear();
+            await act(async () => { storage.getState().applyProjectAccountRowsForScope(scope, {
+                ...base, relationships: [{ v: 1, relationshipId: 'portal-sync', controllerMachineId: checkout.machineId,
+                    alphaWorkspaceRefId: checkout.id, betaWorkspaceRefId: 'worker-portal', mode: 'keep_synced', enabled: true,
+                    contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) }, createdAtMs: 1, updatedAtMs: 1 }],
+                revisionsByPhysicalKey: { [buildProjectAccountRowPhysicalKeyV1({ kind: 'relationship-graph' })]: 1 },
+            }, 'projection'); });
+            expect(storage.getState().projectAccountRows?.relationships).toHaveLength(1);
+            expect(storage.getState().projectAccountRows?.workspaceRefs).toBe(before.workspaceRefs);
+            expect(storage.getState().projectAccountRows?.organizations).toBe(before.organizations);
+            expect(commits).toHaveBeenCalledTimes(0);
+
+            await act(async () => { storage.getState().applyProjectAccountRowsForScope(scope, {
+                ...storage.getState().projectAccountRows!,
+                organizations: [{ ...base.organizations[0]!, revision: 2, value: { label: 'Client Portal' } }],
+            }, 'projection'); });
+            expect(screen.getTextContent()).toContain('Client Portal');
+            expect(commits).toHaveBeenCalled();
+            await screen.pressByTestIdAsync('session-folder-selection:root:option:session.section.move:section:release');
+            await expect(selection).resolves.toEqual(folder.address);
+        } finally {
+            await screen?.unmount();
+            storage.setState(previous, true);
+        }
     });
 
     it.each(['project', 'section:id:with:separators'])('returns the canonical %s target through the mounted shared list', async (choice) => {
