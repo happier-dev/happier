@@ -75,4 +75,43 @@ describe('sessionScanner onMessage errors', () => {
     await waitFor(() => didThrow)
     await waitFor(() => debugSpy.mock.calls.some((c) => String(c[0]).includes('[SESSION_SCANNER] onMessage callback threw')))
   })
+
+  it('logs scanner sync failures to the default session log file when historical replay throws', async () => {
+    const warnFileSpy = vi.spyOn(logger, 'warnFile')
+    const sessionId = '93a9705e-bc6a-406d-8dce-8acc014dedbe'
+    const sessionFile = join(projectDir, `${sessionId}.jsonl`)
+    await writeFile(
+      sessionFile,
+      `${JSON.stringify({
+        type: 'user',
+        uuid: 'replay-fail-1',
+        sessionId,
+        timestamp: '2026-12-13T10:00:00.000Z',
+        message: { role: 'user', content: 'historical prompt' },
+      })}\n`,
+    )
+
+    let attempts = 0
+    scanner = await createSessionScanner({
+      sessionId,
+      transcriptPath: sessionFile,
+      workingDirectory: testDir,
+      replayInitialMessages: true,
+      transcriptMissingWarningMs: 0,
+      onMessage: (_message, observation) => {
+        if (observation?.historicalReplay && attempts === 0) {
+          attempts += 1
+          throw new Error('committed transport unavailable')
+        }
+      },
+    })
+
+    expect(attempts).toBe(1)
+    expect(warnFileSpy).toHaveBeenCalledWith(
+      expect.stringContaining('[SESSION_SCANNER]'),
+      expect.objectContaining({
+        error: expect.objectContaining({ message: 'committed transport unavailable' }),
+      }),
+    )
+  })
 })

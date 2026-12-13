@@ -78,6 +78,97 @@ describe('DeferredApiSessionClient', () => {
     );
   });
 
+  it('buffers and delegates committed Claude transcript observations and fails closed on drop or missing target support', async () => {
+    const deferred = new DeferredApiSessionClient({
+      placeholderSessionId: 'PID-claude-committed',
+      limits: { maxEntries: 10, maxBytes: 10_000 },
+    });
+    const order: string[] = [];
+    const commitHistorical = vi.fn(async (message: { uuid?: string }) => {
+      order.push(`committed:${message.uuid}`);
+      return { persisted: true, delivered: true } as const;
+    });
+    const commitLive = vi.fn(async (message: { uuid?: string }) => {
+      order.push(`exact:${message.uuid}`);
+    });
+    const historyRow = {
+      type: 'user',
+      uuid: 'pre-happier-user',
+      timestamp: '2026-12-13T10:00:00.000Z',
+      message: { role: 'user', content: 'before happier' },
+    } as const;
+    const historyOpts = {
+      createdAt: Date.parse('2026-12-13T10:00:00.000Z'),
+      updatedAt: Date.parse('2026-12-13T10:00:00.000Z'),
+      provenance: { kind: 'non_dependent', source: 'history' },
+    } as const;
+
+    let settled = false;
+    const bufferedPromise = deferred.sendClaudeSessionMessageCommitted(historyRow, historyOpts).then((result) => {
+      settled = true;
+      return result;
+    });
+    const livePromise = deferred.sendClaudeSessionMessageCommittedExact({ type: 'user', uuid: 'live-after-history' });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    await deferred.attach({
+      sessionId: 'session-claude-committed',
+      rpcHandlerManager: { registerHandler: vi.fn(), invokeLocal: vi.fn(async () => ({})) },
+      sendClaudeSessionMessageCommitted: commitHistorical,
+      sendClaudeSessionMessageCommittedExact: commitLive,
+    } as unknown as DeferredApiSessionTarget);
+
+    await expect(bufferedPromise).resolves.toEqual({ persisted: true, delivered: true });
+    await livePromise;
+    expect(order).toEqual(['committed:pre-happier-user', 'exact:live-after-history']);
+    expect(commitHistorical).toHaveBeenCalledExactlyOnceWith(historyRow, historyOpts);
+
+    // Direct delegation after attach preserves the attached client's return value.
+    const postAttachRow = { ...historyRow, uuid: 'post-attach-history' };
+    await expect(deferred.sendClaudeSessionMessageCommitted(postAttachRow, historyOpts)).resolves.toEqual({
+      persisted: true,
+      delivered: true,
+    });
+    expect(commitHistorical).toHaveBeenCalledTimes(2);
+    expect(commitHistorical).toHaveBeenLastCalledWith(postAttachRow, historyOpts);
+
+    // Cancellation before attach resolves typed non-persisted outcome rather than undefined.
+    const cancelled = new DeferredApiSessionClient({
+      placeholderSessionId: 'PID-claude-committed-cancel',
+      limits: { maxEntries: 10, maxBytes: 10_000 },
+    });
+    const cancelledPending = cancelled.sendClaudeSessionMessageCommitted(historyRow, historyOpts);
+    cancelled.cancel();
+    await expect(cancelledPending).resolves.toEqual({ persisted: false, delivered: false });
+    await expect(cancelled.sendClaudeSessionMessageCommitted(historyRow, historyOpts)).resolves.toEqual({
+      persisted: false,
+      delivered: false,
+    });
+
+    // Overflow drop before attach also resolves typed non-persisted outcome.
+    const overflowed = new DeferredApiSessionClient({
+      placeholderSessionId: 'PID-claude-committed-overflow',
+      limits: { maxEntries: 1, maxBytes: 10_000 },
+    });
+    const droppedPending = overflowed.sendClaudeSessionMessageCommitted(historyRow, historyOpts);
+    overflowed.sendSessionEvent({ type: 'evict-oldest' });
+    await expect(droppedPending).resolves.toEqual({ persisted: false, delivered: false });
+
+    // Attached target without committed observation support rejects cleanly.
+    const unsupported = new DeferredApiSessionClient({
+      placeholderSessionId: 'PID-claude-committed-unsupported',
+      limits: { maxEntries: 10, maxBytes: 10_000 },
+    });
+    await unsupported.attach({
+      sessionId: 'session-unsupported',
+      rpcHandlerManager: { registerHandler: vi.fn(), invokeLocal: vi.fn(async () => ({})) },
+    } as unknown as DeferredApiSessionTarget);
+    await expect(unsupported.sendClaudeSessionMessageCommitted(historyRow, historyOpts)).rejects.toThrow(
+      /committed Claude transcript/i,
+    );
+  });
+
   it('returns and exactly replays a typed non-success when a pre-attach Claude enqueue overflows', async () => {
     const deferred = new DeferredApiSessionClient({
       placeholderSessionId: 'PID-overflow-enqueue',

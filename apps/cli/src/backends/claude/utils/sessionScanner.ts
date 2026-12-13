@@ -739,6 +739,14 @@ export async function createSessionScanner(opts: {
                 finishedSessions.add(p);
             }
         }
+    }, {
+        onError: (error, failuresCount) => {
+            if (failuresCount === 1) {
+                logger.warnFile?.('[SESSION_SCANNER] Sync failed:', { error });
+            } else {
+                logger.debug('[SESSION_SCANNER] Sync retry failed:', { failuresCount, error });
+            }
+        },
     });
     invalidate = () => sync.invalidate();
     await sync.invalidateAndAwait();

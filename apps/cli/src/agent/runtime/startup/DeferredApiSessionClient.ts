@@ -35,6 +35,7 @@ export type DeferredApiSessionTarget = Readonly<{
   sendSessionEvent: (event: unknown, id?: string) => void;
   sendClaudeSessionMessage: (message: unknown, meta?: unknown) => void;
   sendClaudeSessionMessageCommittedExact?: (message: unknown, meta?: Record<string, unknown>) => Promise<void>;
+  sendClaudeSessionMessageCommitted?: SessionClientPort['sendClaudeSessionMessageCommitted'];
   recordClaudeJsonlMessageConsumed?: (message: unknown, meta?: unknown) => void;
   setProviderOwnedUserMessageEchoClassifier?: (classifier: ProviderOwnedUserMessageEchoClassifier | null) => void;
   fetchCommittedClaudeJsonlMessageBaseline?: (opts?: { take?: number }) => Promise<import('@/backends/claude/utils/claudeJsonlMessageKey').CommittedClaudeJsonlMessageBaseline>;
@@ -231,6 +232,19 @@ export class DeferredApiSessionClient {
       }
       await commit.call(target, _message, _meta);
     }, 'sendClaudeSessionMessageCommittedExact');
+  }
+
+  sendClaudeSessionMessageCommitted(
+    message: Parameters<NonNullable<SessionClientPort['sendClaudeSessionMessageCommitted']>>[0],
+    opts: Parameters<NonNullable<SessionClientPort['sendClaudeSessionMessageCommitted']>>[1],
+  ): ReturnType<NonNullable<SessionClientPort['sendClaudeSessionMessageCommitted']>> {
+    return this.forwardCommittedCall(async (target) => {
+      const commit = target.sendClaudeSessionMessageCommitted;
+      if (!commit) {
+        throw new Error('Attached session client does not support committed Claude transcript observations');
+      }
+      return await commit.call(target, message, opts);
+    }, 'sendClaudeSessionMessageCommitted', { persisted: false, delivered: false });
   }
 
   bindProviderInputOutcomeProducer(producer: SessionProviderInputOutcomeProducer): SessionProviderInputOutcomeObserver {
@@ -856,6 +870,7 @@ export class DeferredApiSessionClient {
   private forwardCommittedCall<TResult>(
     call: (target: DeferredApiSessionTarget) => Promise<TResult>,
     hint: string,
+    droppedResult: TResult = undefined as TResult,
   ): Promise<TResult> {
     const target = this.target;
     if (target && !this.flushInFlight) {
@@ -864,7 +879,7 @@ export class DeferredApiSessionClient {
 
     const deferred = createDeferredPromise<TResult>();
     if (this.cancelled) {
-      deferred.resolve(undefined as TResult);
+      deferred.resolve(droppedResult);
       return deferred.promise;
     }
 
@@ -874,7 +889,7 @@ export class DeferredApiSessionClient {
       },
       { hint },
       {
-        onDrop: () => deferred.resolve(undefined as TResult),
+        onDrop: () => deferred.resolve(droppedResult),
         onError: (error) => deferred.reject(error),
       },
     );
