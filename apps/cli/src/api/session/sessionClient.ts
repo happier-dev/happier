@@ -6322,8 +6322,7 @@ export class ApiSessionClient extends EventEmitter {
 
     private pendingProviderInputRuntimeIssue(outcome: SessionProviderInputOutcome): SessionRuntimeIssueV1 | undefined {
         const diagnostic = outcome.kind === 'rejected_before_effect' ? outcome.diagnostic : undefined;
-        const details = diagnostic?.details && typeof diagnostic.details === 'object' && !Array.isArray(diagnostic.details)
-            ? diagnostic.details : undefined;
+        const details = isRecord(diagnostic?.details) ? diagnostic.details : undefined;
         const failureCause = details?.failureCause ?? (diagnostic && outcome.kind === 'rejected_before_effect'
             && outcome.reason === 'attachment_unavailable' ? {
                 phase: 'turn_start', failureReason: 'unknown', providerErrorCode: diagnostic.code, retryable: outcome.retryable,
