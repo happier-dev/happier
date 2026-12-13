@@ -1,5 +1,6 @@
-import type { DeploymentReceiptDetailV1, DeploymentReceiptFailureV1, DeploymentStepV1, DeploymentReceiptHeaderV1, DeploymentTargetLinkHeaderV1, DeploymentReceiptHistoryV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentImageV1, DeploymentReceiptDetailV1, DeploymentReceiptFailureV1, DeploymentStepV1, DeploymentReceiptHeaderV1, DeploymentTargetLinkHeaderV1, DeploymentReceiptHistoryV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
+import type { ActionActorV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { DeploymentLogsReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadsV1';
 import { hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { deploymentRevisionShortLabelV1, readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol/v1';
@@ -38,6 +39,17 @@ export function selectDeploymentReceiptRetainedHistoryV1(input: DeploymentReceip
     return projectDeploymentReceiptRetainedHistoryV1(input).facts;
 }
 
+function areDeploymentImageSetsDistinctV1(
+    left: readonly DeploymentImageV1[] | undefined,
+    right: readonly DeploymentImageV1[] | undefined,
+): boolean {
+    if (!left?.length || !right?.length) return false;
+    if (left.length !== right.length) return true;
+    const key = (image: DeploymentImageV1) => JSON.stringify([image.service, image.platform, image.configDigest, image.manifestDigest]);
+    const rightKeys = new Set(right.map(key));
+    return left.some(image => !rightKeys.has(key(image)));
+}
+
 export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentReceiptRetainedHistoryV1):
     Readonly<{ facts: RetainedHistoryFacts; needsOlderPages: boolean }> {
     const lineage = getDeploymentTargetLinkLineageV1(input.runtime, input.targetLinks);
@@ -61,8 +73,12 @@ export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentRecei
     const candidate = usesPrevious ? previous : retained.find(row => row.id === input.receipt.id);
     const source = candidate?.source;
     const servingSource = active?.source;
+    const sourceDistinct = areDeploymentSourceLabelsEqualV1(source, servingSource) === false;
+    const imagesDistinct = candidate && active
+        ? areDeploymentImageSetsDistinctV1(openedHistoryReceipts.get(candidate)?.content.images, openedHistoryReceipts.get(active)?.content.images)
+        : false;
     const distinct = candidate && active && candidate.id !== active.id && source
-        && areDeploymentSourceLabelsEqualV1(source, servingSource) === false ? { candidate, source } : null;
+        && (sourceDistinct || imagesDistinct) ? { candidate, source } : null;
     const available = distinct && hasDeploymentReceiptContentV1(distinct.candidate);
     const needsOlderPages = !input.complete && (
         (input.runtime.activeDeploymentId !== undefined && !active)
@@ -91,6 +107,7 @@ export type DeploymentReceiptFactsV1 = Readonly<{
      * that keeps its own releases. Machine wording ("Ran on", "Kept for rollback", "cleaned up") is for Machines only.
      */
     placement: 'machine' | 'platform';
+    actor: ActionActorV1 | null;
     failure: DeploymentReceiptFailureV1 | null;
     /** Historical restoration evidence, including whether health was verified. */
     restoration: Readonly<{ kind: 'not_attempted' | 'failed' | 'outcome_unknown' }>
@@ -124,16 +141,16 @@ export type DeploymentReceiptFactsV1 = Readonly<{
 /** The small history projection avoids preparing unconsumed step/log trees for every visible attempt.
  * The title names what was deployed; the recorded failure stays a typed fact for the client's own words. */
 export function projectDeploymentReceiptHistoryEntryV1({ content, deployment }: DeploymentReceiptDetailV1):
-    Readonly<{ source: DeploymentReceiptFactsV1['source']; historyTitle: string | null; failure: DeploymentReceiptFailureV1 | null;
+    Readonly<{ actor: ActionActorV1 | null; source: DeploymentReceiptFactsV1['source']; historyTitle: string | null; failure: DeploymentReceiptFailureV1 | null;
         machineIds: readonly string[]; steps: readonly (DeploymentStepV1 & Readonly<{ machineId?: string }>)[] }> {
-    const { source, commitSubject } = projectDeploymentReceiptSourceFactsV1(content);
+    const { actor, source, commitSubject } = projectDeploymentReceiptSourceFactsV1(content);
     const historyTitle = [source ? deploymentRevisionLabelV1(source) : null, commitSubject]
         .filter(Boolean).join(' · ') || null;
     const execution = deployment.acceptedExecution;
     const machineIds = [...new Set([...content.machines,
         ...(content.buildMachineId ? [content.buildMachineId] : []),
         ...(execution ? [execution.controller.machineId, ...(execution.builder ? [execution.builder.machineId] : [])] : [])])];
-    return { source, historyTitle, failure: content.failure ?? null, machineIds,
+    return { actor, source, historyTitle, failure: content.failure ?? null, machineIds,
         steps: [...content.steps, ...content.machineResults.flatMap(member =>
             member.steps.map(step => ({ ...step, machineId: member.machineId })))] };
 }
@@ -195,11 +212,11 @@ export function projectDeploymentReceiptHistoryPageV1(
 
 /** Private source presentation from the opened receipt, without execution step/log trees. */
 export function projectDeploymentReceiptSourceFactsV1(content: DeploymentReceiptDetailV1['content']):
-    Pick<DeploymentReceiptFactsV1, 'commitSubject' | 'source'> {
+    Pick<DeploymentReceiptFactsV1, 'actor' | 'commitSubject' | 'source'> {
     const source = projectDeploymentReviewRevisionV1(content);
     const commitSubject = content.sourceIntent?.kind === 'repository'
         ? (source?.kind === 'repository' ? source.subject : undefined) : content.commitSubject;
-    return { commitSubject: commitSubject ?? null, source };
+    return { actor: content.actor ?? null, commitSubject: commitSubject ?? null, source };
 }
 
 /** Observed address facts without preparing unconsumed execution step/log trees. */

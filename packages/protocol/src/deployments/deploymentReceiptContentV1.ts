@@ -41,6 +41,7 @@ export type DeploymentCorrelationV1 = z.infer<typeof DeploymentCorrelationV1Sche
 export const DeploymentImageV1Schema = z.strictObject({
     service: text, platform: text, configDigest: DeploymentDigestV1Schema, manifestDigest: DeploymentDigestV1Schema,
     indexDigest: z.optional(DeploymentDigestV1Schema), registryReference: z.optional(text),
+    requestedReference: z.optional(text),
 });
 export type DeploymentImageV1 = z.infer<typeof DeploymentImageV1Schema>;
 /** Private receipt provenance. Archive SHA-256 identifies transport bytes, not CONFIG. */

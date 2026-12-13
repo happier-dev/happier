@@ -1,9 +1,11 @@
+import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { DeploymentSourceMaterializationV1 } from '@happier-dev/plugin-sdk';
 import { createNativeComposeImagePreparation } from './nativeComposeImagePreparation';
+import { nativeRegistryPause310 as pauseFixture } from './nativeComposeImageRegistry.testkit';
 
 function record(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -234,5 +236,83 @@ describe('nativeComposeImagePreparation build.secrets projection', () => {
         expect(description.buildSecretVariables).toEqual([
             { service: 'web', names: ['BUILD_SENTINEL_ENV', 'FOO_ENV', 'PATH_SECRET_ENV'] },
         ]);
+    });
+});
+
+describe('nativeComposeImagePreparation requestedReference capture', () => {
+    it('captures requestedReference for mutable prebuilt tags, preserves it across index-resolved build platforms, and strips secret-derived references', async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'happier-compose-requested-ref-'));
+        try {
+            const source: DeploymentSourceMaterializationV1 = {
+                environmentId: 'env-1',
+                environmentInstanceId: 'inst-1',
+                deploymentId: 'dep-1',
+                machineId: 'machine-1',
+                installationId: 'install-1',
+                rootPath: dir,
+                commitSha: '0123456789abcdef0123456789abcdef01234567',
+                manifestFingerprint: 'sha256:0000000000000000000000000000000000000000000000000000000000000000',
+                async assertCurrent() {},
+                async commit() {},
+                async abort() {},
+            } as unknown as DeploymentSourceMaterializationV1;
+            const variants = pauseFixture.variants.map(variant => ({
+                ...variant,
+                digest: `sha256:${createHash('sha256').update(variant.manifest).digest('hex')}`,
+            }));
+            const makePreparation = (imageRef: string, redact: (value: string) => string) => createNativeComposeImagePreparation({
+                source,
+                images: [],
+                phase: 'build',
+                services: ['app'],
+                projectName: 'test-project',
+                composeArgs: ['compose'],
+                async normalize() {
+                    return {
+                        model: { services: { app: { image: imageRef } } },
+                        configInputDigests: [{ path: 'compose.yaml', digest: 'sha256:1111' }],
+                        toolVersion: '2.39.4',
+                    };
+                },
+                parseComposeModel: stdout => JSON.parse(stdout) as Record<string, unknown>,
+                async directory() { return dir; },
+                async assertCurrent() {},
+                async run(args) {
+                    if (args[0] === 'image' && args[1] === 'inspect') return { stdout: '', exitCode: 1 };
+                    const ref = args.at(-1);
+                    if (args.includes('--raw') && (ref === imageRef || ref === `${imageRef}@${pauseFixture.indexDigest}`)) {
+                        return { stdout: pauseFixture.index, exitCode: 0 };
+                    }
+                    const variant = variants.find(item => ref === `${imageRef}@${item.digest}`);
+                    if (!variant) throw new Error(`Unexpected docker command: ${args.join(' ')}`);
+                    return { stdout: args.includes('--raw') ? variant.manifest : variant.config, exitCode: 0 };
+                },
+                async withOutput(args, _signal, visit) {
+                    const fileIndex = args.indexOf('--file');
+                    const content = await readFile(args[fileIndex + 1]!, 'utf8');
+                    return visit(content, redact);
+                },
+            });
+
+            // Mutable tag records requestedReference beside resolved registryReference.
+            const publicPrep = makePreparation(pauseFixture.reference, value => value);
+            const planned = await publicPrep.prepareImages({ planOnly: true });
+            expect(planned.images).toHaveLength(1);
+            expect(planned.images[0]).toMatchObject({
+                service: 'app',
+                platform: 'linux/amd64',
+                registryReference: `${pauseFixture.reference}@${variants[0]!.digest}`,
+                requestedReference: pauseFixture.reference,
+            });
+
+            // Secret-derived reference must never persist requestedReference or registryReference.
+            const secretPrep = makePreparation(pauseFixture.reference, value => value.replace('pause', '[REDACTED]'));
+            const redacted = await secretPrep.prepareImages({ planOnly: true });
+            expect(redacted.images).toHaveLength(1);
+            expect(redacted.images[0]).not.toHaveProperty('registryReference');
+            expect(redacted.images[0]).not.toHaveProperty('requestedReference');
+        } finally {
+            await rm(dir, { recursive: true, force: true });
+        }
     });
 });

@@ -108,3 +108,57 @@ it('preserves readEnvironment and missing runtimeTargetLinkId error precedence o
         code: 'deployment_unavailable',
     });
 });
+
+it('prepares deployments.rollback for a currently active retained stored image release without requiring a repository SHA', async () => {
+    const baseEnvironment = createDeploymentEnvironmentDetailV1();
+    const stored = {
+        kind: 'stored' as const,
+        document: 'services:\n  app:\n    image: ghcr.io/acme/app:latest\n',
+        contentRevision: 1,
+        composeDigest: `sha256:${'a'.repeat(64)}`,
+        profiles: [],
+        services: ['app'],
+    };
+    const image = {
+        service: 'app',
+        platform: 'linux/amd64',
+        configDigest: `sha256:${'b'.repeat(64)}`,
+        manifestDigest: `sha256:${'c'.repeat(64)}`,
+        registryReference: `ghcr.io/acme/app@sha256:${'c'.repeat(64)}`,
+        requestedReference: 'ghcr.io/acme/app:latest',
+    };
+    const baseRetained = createDeploymentReceiptDetailV1();
+    const retained = createDeploymentReceiptDetailV1({
+        deployment: { ...baseRetained.deployment, id: 'active-image-release' },
+        content: { ...baseRetained.content, sourceIntent: stored, images: [image] },
+    });
+    const environment = createDeploymentEnvironmentDetailV1({
+        targetLinks: baseEnvironment.targetLinks.map(entry => entry.targetLink.id === baseEnvironment.environment.runtimeTargetLinkId
+            ? { ...entry, targetLink: { ...entry.targetLink, activeDeploymentId: retained.deployment.id } }
+            : entry),
+    });
+    const createCandidate = vi.fn(async (_env, _content) => ({
+        contentArtifactId: 'candidate-artifact',
+        contentHeaderVersion: 1,
+        contentBodyVersion: 1,
+    }));
+
+    const result = await prepareRollbackForHost({
+        input: {
+            serverId: environment.environment.serverId,
+            environmentId: environment.environment.id,
+            deploymentId: retained.deployment.id,
+        },
+        context: {},
+    }, {
+        async readEnvironment() { return environment; },
+        async readReceipt() { return retained; },
+        createCandidate,
+    });
+
+    expect(result.input.deploymentId).toBe(retained.deployment.id);
+    expect(createCandidate).toHaveBeenCalledTimes(1);
+    const candidateContent = createCandidate.mock.calls[0]![1];
+    expect(candidateContent.sourceIntent).toEqual(stored);
+    expect(candidateContent.images).toEqual([image]);
+});

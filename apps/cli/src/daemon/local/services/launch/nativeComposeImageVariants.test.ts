@@ -132,9 +132,9 @@ describe('preapproval native immutable index and variant discovery', () => {
                 throw new Error('Unexpected native image effect');
             } });
             expect(await identity.resolveVariants({ service: 'app', reference: 'private:local', platforms: ['linux/amd64'] }))
-                .toEqual([{ service: 'app', platform: 'linux/amd64', configDigest, manifestDigest }]);
+                .toEqual([{ service: 'app', platform: 'linux/amd64', configDigest, manifestDigest, requestedReference: 'private:local' }]);
             expect(await identity.resolveVariants({ service: 'app', reference: 'private:local' }))
-                .toEqual([{ service: 'app', platform: 'linux/amd64', configDigest, manifestDigest }]);
+                .toEqual([{ service: 'app', platform: 'linux/amd64', configDigest, manifestDigest, requestedReference: 'private:local' }]);
             await expect(identity.resolveVariants({ service: 'app', reference: 'private:local', platforms: ['linux/amd64', 'linux/arm64'] }))
                 .rejects.toMatchObject({ code: 'deployment_image_unavailable' });
         } finally { await rm(root, { recursive: true, force: true }); }
@@ -170,7 +170,8 @@ describe('preapproval native immutable index and variant discovery', () => {
             } });
             const expected = [{ service: 'app', platform: 'linux/amd64',
                 manifestDigest: captured.platformInspect[0].Descriptor.digest,
-                configDigest: JSON.parse(captured.entries['manifest.json'])[0].Config.replace('blobs/sha256/', 'sha256:') }];
+                configDigest: JSON.parse(captured.entries['manifest.json'])[0].Config.replace('blobs/sha256/', 'sha256:'),
+                requestedReference: reference }];
             expect(await identity.resolveVariants({ service: 'app', reference, platforms: ['linux/amd64'] })).toEqual(expected);
             expect(await identity.resolveVariants({ service: 'app', reference })).toEqual(expected);
             if (!reportsOrigin) {
@@ -191,7 +192,7 @@ describe('preapproval native immutable index and variant discovery', () => {
         const amd64 = review.variants.find(item => item.platform === 'linux/amd64')!;
         expect(approved).toEqual([{ service: 'app', platform: 'linux/amd64', indexDigest: fixture.indexDigest,
             manifestDigest: amd64.digest, configDigest: JSON.parse(amd64.manifest).config.digest,
-            registryReference: `${fixture.reference}@${amd64.digest}` }]);
+            registryReference: `${fixture.reference}@${amd64.digest}`, requestedReference: fixture.reference }]);
         expect(review.requests.some(args => args.at(-1) === `${fixture.reference}@${review.variants[1]!.digest}`)).toBe(false);
         const queued = boundary();
         const arm64 = queued.variants.find(item => item.platform === 'linux/arm64')!;

@@ -2,9 +2,28 @@ import { describe, expect, it } from 'vitest';
 import { createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DeploymentDataTeardownContentV1Schema, readDeploymentReceiptActionFactsV1 } from '@happier-dev/deployments/contracts/v1';
-import { projectDeploymentReceiptFactsV1, projectDeploymentReceiptHistoryEntryV1, selectDeploymentReceiptRetainedHistoryV1 } from './deploymentReceiptFacts';
+import { projectDeploymentReceiptFactsV1, projectDeploymentReceiptHistoryEntryV1, projectDeploymentReceiptSourceFactsV1, projectOpenedDeploymentHistoryEntryV1, selectDeploymentReceiptRetainedHistoryV1 } from './deploymentReceiptFacts';
 
 describe('receipt facts', () => {
+    it.each([
+        { actorKind: 'person', accountId: 'ana' },
+        { actorKind: 'agent', sessionId: 'claude-session', onBehalfOf: { serverId: 'home', accountId: 'ana' } },
+        { actorKind: 'workflow', runId: 'release-run', onBehalfOf: { serverId: 'home', accountId: 'ana' } },
+    ] as const)('carries captured $actorKind attribution through private receipt and latest-deploy reads', async actor => {
+        const { DeploymentContentV1Schema, DeploymentReceiptHistoryV1Schema } = await import('@happier-dev/deployments/contracts/v1');
+        const receipt = createDeploymentReceiptDetailV1();
+        receipt.content = DeploymentContentV1Schema.parse({ ...receipt.content, actor });
+        const facts = projectDeploymentReceiptHistoryEntryV1(receipt);
+        const history = DeploymentReceiptHistoryV1Schema.parse({ ok: true, nextCursor: null,
+            items: [{ ...receipt.deployment, actor: 'actor' in facts ? facts.actor : undefined }] });
+        expect(history.items[0]).toHaveProperty('actor', actor);
+        expect(projectDeploymentReceiptSourceFactsV1(receipt.content)).toHaveProperty('actor', actor);
+        expect(projectDeploymentReceiptFactsV1(receipt)).toHaveProperty('actor', actor);
+    });
+    it('keeps historical actor kind unknown instead of inferring it from the requesting Account', () => {
+        const receipt = createDeploymentReceiptDetailV1();
+        expect(projectDeploymentReceiptSourceFactsV1(receipt.content)).toHaveProperty('actor', null);
+    });
     it.each(['running', 'failed'] as const)('carries controller and %s member step timing through the parsed history read', async state => {
         const { DeploymentReceiptHistoryV1Schema } = await import('@happier-dev/deployments/contracts/v1');
         const receipt = createDeploymentReceiptDetailV1();
@@ -329,5 +348,76 @@ describe('receipt facts', () => {
                     deleteAction: { pluginId: 'acme.alpha', localId: 'delete' }, operands: { branchId: 'A' } } } });
         expect(projectDeploymentReceiptFactsV1({ ...receipt, content })).toMatchObject({ source: null,
             steps: [{ id: 'delete', state: 'failed' }] });
+    });
+    it('treats a retained stored image release with different captured image digests as an eligible rollback target even when the Compose digest matches', () => {
+        const composeDigest = `sha256:${'a'.repeat(64)}`;
+        const stored = {
+            kind: 'stored' as const,
+            document: 'services:\n  app:\n    image: ghcr.io/acme/app:latest\n',
+            contentRevision: 1,
+            composeDigest,
+            profiles: [],
+            services: ['app'],
+        };
+        const imageB = {
+            service: 'app',
+            platform: 'linux/amd64',
+            configDigest: `sha256:${'b'.repeat(64)}`,
+            manifestDigest: `sha256:${'1'.repeat(64)}`,
+            registryReference: `ghcr.io/acme/app@sha256:${'1'.repeat(64)}`,
+        };
+        const imageD = {
+            service: 'app',
+            platform: 'linux/amd64',
+            configDigest: `sha256:${'d'.repeat(64)}`,
+            manifestDigest: `sha256:${'2'.repeat(64)}`,
+            registryReference: `ghcr.io/acme/app@sha256:${'2'.repeat(64)}`,
+        };
+        const base = createDeploymentReceiptDetailV1();
+        const releaseB = createDeploymentReceiptDetailV1({
+            deployment: createDeploymentReceiptHeaderV1({ id: 'release-b', requestedAtMs: 1000, startedAtMs: 1001, settledAtMs: 1002 }),
+            content: { ...base.content, sourceIntent: stored, images: [imageB] },
+        });
+        const releaseD = createDeploymentReceiptDetailV1({
+            deployment: createDeploymentReceiptHeaderV1({ id: 'release-d', requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002 }),
+            content: { ...base.content, sourceIntent: stored, images: [imageD] },
+        });
+        const runtime = createDeploymentTargetLinkHeaderV1({ activeDeploymentId: releaseD.deployment.id });
+        const rowB = projectOpenedDeploymentHistoryEntryV1(releaseB, 'Release B');
+        const rowD = projectOpenedDeploymentHistoryEntryV1(releaseD, 'Release D');
+        const expectedRevision = { kind: 'stored' as const, contentRevision: 1, composeDigest };
+        // Viewing retained release B while release D serves: same Compose digest, distinct image digests -> eligible.
+        expect(projectDeploymentReceiptFactsV1(releaseB, {
+            receipt: releaseB.deployment, items: [rowD, rowB], complete: true,
+            runtime, targetLinks: [runtime], retainPreviousDeployments: 1,
+        })).toMatchObject({
+            retainedRollbackTarget: { deploymentId: releaseB.deployment.id, revision: expectedRevision },
+        });
+        // Viewing currently serving release D: previous retained release B is also eligible for rollback.
+        expect(projectDeploymentReceiptFactsV1(releaseD, {
+            receipt: releaseD.deployment, items: [rowD, rowB], complete: true,
+            runtime, targetLinks: [runtime], retainPreviousDeployments: 1,
+        })).toMatchObject({
+            retainedRollbackTarget: { deploymentId: releaseB.deployment.id, revision: expectedRevision },
+        });
+        // Pruned release B must NOT promise its image is still available.
+        expect(projectDeploymentReceiptFactsV1(releaseB, {
+            receipt: releaseB.deployment, items: [rowD, rowB], complete: true,
+            runtime, targetLinks: [runtime], retainPreviousDeployments: 0,
+        })).toMatchObject({
+            retainedRollbackTarget: null,
+        });
+        // Same Compose digest AND identical captured image digests -> not distinct.
+        const sameImageAsD = createDeploymentReceiptDetailV1({
+            deployment: releaseB.deployment,
+            content: { ...base.content, sourceIntent: stored, images: [imageD] },
+        });
+        const rowSame = projectOpenedDeploymentHistoryEntryV1(sameImageAsD, 'Same image');
+        expect(projectDeploymentReceiptFactsV1(sameImageAsD, {
+            receipt: sameImageAsD.deployment, items: [rowD, rowSame], complete: true,
+            runtime, targetLinks: [runtime], retainPreviousDeployments: 1,
+        })).toMatchObject({
+            retainedRollbackTarget: null,
+        });
     });
 });

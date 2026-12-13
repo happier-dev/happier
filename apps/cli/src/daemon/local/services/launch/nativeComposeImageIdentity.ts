@@ -464,8 +464,10 @@ export function createNativeComposeImageIdentity(input: Readonly<{
             // field; an index digest must never masquerade as a variant.
             if (!saved.manifestMatches && manifestType !== 'application/vnd.oci.image.manifest.v1+json'
                 && manifestType !== 'application/vnd.docker.distribution.manifest.v2+json') return refuse('deployment_image_manifest_mismatch');
+            const requestedReference = !selection.reference.includes('@') ? selection.reference : undefined;
             const image: DeploymentImageV1 = { service: selection.service, platform: selection.platform, configDigest: saved.configDigest, manifestDigest,
-                ...(reference ? { registryReference: reference } : {}) };
+                ...(reference ? { registryReference: reference } : {}),
+                ...(requestedReference ? { requestedReference } : {}) };
             preparedArchives.set(imageKey(image), { path: file, reference: saveReference });
             const observedIdentity = projectNativeComposeStoredImageIdentity(native, image);
             if (observedIdentity && (saveReference === observedIdentity.nativeId || saveReference === reference)) {
@@ -656,8 +658,10 @@ export function createNativeComposeImageIdentity(input: Readonly<{
                     if (!index) return unavailable();
                     return refuse('deployment_image_platform_mismatch');
                 }
+                const requestedReference = expected === undefined ? selection.reference : undefined;
                 images.push({ service: selection.service, platform, manifestDigest: manifest.digest, configDigest: manifest.value.config.digest,
-                    ...(index ? { indexDigest: root.digest } : {}), registryReference: reference });
+                    ...(index ? { indexDigest: root.digest } : {}), registryReference: reference,
+                    ...(requestedReference ? { requestedReference } : {}) });
             }
             return images;
         },

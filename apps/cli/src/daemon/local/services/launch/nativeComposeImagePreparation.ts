@@ -4,7 +4,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { readPluginActionError, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { DeploymentImageResolutionFailureV1Schema, type DeploymentNativeComposeFailureV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
-import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentImageV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentBuildSupportV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import type { DeploymentRailpackBuildV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
@@ -89,7 +89,7 @@ function refuse(reason: string): never {
 function secretArgument(): never {
     throw new PluginError({ code: 'invalid_request', message: 'Build arguments must use non-secret values; use a BuildKit secret instead',
         details: { reason: 'secret_build_argument' },
-        failureCause: projectActionFailureCauseV1({ code: 'invalid_request' }, 'deployment.build.secret_build_argument') });
+        failureCause: readActionFailureCauseV1({ phase: 'deployment.build.secret_build_argument', errorClass: 'UnknownThrownValue', errorCode: 'invalid_request', httpStatus: null }) });
 }
 
 
@@ -396,7 +396,9 @@ export function createNativeComposeImagePreparation(input: Readonly<{
                             if (selected.some(image => !image.indexDigest || !indexReferences[0].endsWith(`@${image.indexDigest}`))) {
                                 return refuse('deployment_image_manifest_mismatch');
                             }
-                            variants.push(...selected);
+                            const approvedRequestedReference = approved.find(image => image.requestedReference)?.requestedReference;
+                            variants.push(...(approvedRequestedReference
+                                ? selected.map(image => ({ ...image, requestedReference: approvedRequestedReference })) : selected));
                         }
                         return mapWithConcurrency(requiredPlatforms, 4, async platform => {
                             const pins = variants.filter(image => normalizeNativeComposePlatform(image.platform) === platform);
@@ -412,11 +414,15 @@ export function createNativeComposeImagePreparation(input: Readonly<{
                                 acquisition: input.imageAcquisition,
                                 async pull(registry, reference) { await input.run(['image', 'pull', '--platform', platform, reference], signal, true, registry, options.authority); },
                             });
-                            const { registryReference, ...portable } = image;
+                            const { registryReference, requestedReference, ...portable } = image;
                             return {
                                 key: imageKey(image),
                                 reference: located.reference,
-                                image: registryReference && (!redact || redact(registryReference) === registryReference) ? image : portable,
+                                image: {
+                                    ...portable,
+                                    ...(registryReference && (!redact || redact(registryReference) === registryReference) ? { registryReference } : {}),
+                                    ...(requestedReference && (!redact || redact(requestedReference) === requestedReference) ? { requestedReference } : {}),
+                                },
                             };
                         });
                     });
@@ -472,8 +478,12 @@ export function createNativeComposeImagePreparation(input: Readonly<{
                         return resolved
                             .filter(image => options?.planOnly || needsPlatform(service, image.platform, options?.servicePlatforms))
                             .map(image => {
-                                const { registryReference, ...portable } = image;
-                                return registryReference && redact(registryReference) === registryReference ? image : portable;
+                                const { registryReference, requestedReference, ...portable } = image;
+                                return {
+                                    ...portable,
+                                    ...(registryReference && redact(registryReference) === registryReference ? { registryReference } : {}),
+                                    ...(requestedReference && redact(requestedReference) === requestedReference ? { requestedReference } : {}),
+                                };
                             });
                     });
                     for (const batch of batches) images.push(...batch);
