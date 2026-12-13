@@ -36,8 +36,8 @@ function hasPartialCosts(subject: Subject): boolean {
     return !subject.cost || !hasCompleteCostMeasurement(subject.cost.measuredMask);
 }
 
-function compareCostsToRevenue(subjects: ReadonlyMap<string | null, Subject>) {
-    const accounts: RankedAccount[] = [];
+function compareCostsToRevenue(subjects: ReadonlyMap<string | null, Subject>, rankedAccounts?: RankedAccount[]) {
+    let accountsAboveRevenue = 0;
     let payingAccountsAboveRevenue = 0;
     let incomparableAccounts = 0;
     let accountsWithPartialCosts = 0;
@@ -54,12 +54,14 @@ function compareCostsToRevenue(subjects: ReadonlyMap<string | null, Subject>) {
         const netRevenue = revenue[0];
         const netRevenueCents = netRevenue?.netCents ?? 0;
         const lossCents = cost.totalCents - netRevenueCents;
-        if (lossCents <= 0) continue;
-        if (hasPositiveRevenue(subject)) payingAccountsAboveRevenue += 1;
-        accounts.push({ accountId, costCents: cost.totalCents, netRevenueCents, lossCents,
+        if (lossCents > 0) {
+            accountsAboveRevenue += 1;
+            if (hasPositiveRevenue(subject)) payingAccountsAboveRevenue += 1;
+        }
+        rankedAccounts?.push({ accountId, costCents: cost.totalCents, netRevenueCents, lossCents,
             feeEstimated: netRevenue?.feeEstimated ?? false, measuredMask: cost.measuredMask });
     }
-    return { accounts, payingAccountsAboveRevenue, incomparableAccounts, accountsWithPartialCosts, feesEstimated };
+    return { accountsAboveRevenue, payingAccountsAboveRevenue, incomparableAccounts, accountsWithPartialCosts, feesEstimated };
 }
 
 async function groupByAccountFact(
@@ -117,14 +119,13 @@ export async function readOperatorEconomicsAnalysis(input: HomeEconomicsAnalysis
             case 'cohorts':
                 return { view, groups: await groupByAccountFact(tx, subjects, view) };
             case 'accounts': {
-                const { accounts, incomparableAccounts } = compareCostsToRevenue(subjects);
+                const accounts: RankedAccount[] = [];
+                const { incomparableAccounts } = compareCostsToRevenue(subjects, accounts);
                 accounts.sort((a, b) => b.lossCents - a.lossCents || a.accountId.localeCompare(b.accountId));
                 return { view, accounts, incomparableAccounts };
             }
-            case 'alerts': {
-                const { accounts, ...summary } = compareCostsToRevenue(subjects);
-                return { view, accountsAboveRevenue: accounts.length, ...summary };
-            }
+            case 'alerts':
+                return { view, ...compareCostsToRevenue(subjects) };
         }
     });
 }

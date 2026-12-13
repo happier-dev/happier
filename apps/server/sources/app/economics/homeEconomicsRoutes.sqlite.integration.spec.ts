@@ -217,14 +217,71 @@ describe('owner Economics period read on SQLite', () => {
         } finally { await app.close(); }
     });
 
+    it('ranks profitable and break-even Accounts while Alerts count only losses', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), homeRole: 'owner' } });
+        const day = '2027-03-07';
+        const ranked = [
+            { costCents: 1_000, netRevenueCents: 750, currency: 'usd' },
+            { costCents: 3_000, netRevenueCents: 3_000, currency: 'usd' },
+            { costCents: 5_000, netRevenueCents: 6_000, currency: 'usd' },
+            { costCents: 9_000, netRevenueCents: 10_000, currency: 'chf' },
+        ];
+        const accountIds: string[] = [];
+        for (const { costCents, netRevenueCents, currency } of ranked) {
+            const account = await db.account.create({ data: { publicKey: randomUUID() } });
+            accountIds.push(account.id);
+            await db.billingRevenueEntry.create({ data: {
+                id: `ranking:${account.id}`, accountId: account.id, provider: 'polar', kind: 'order', externalId: account.id,
+                grossCents: netRevenueCents + 100, feeCents: 100, feeEstimated: false, netCents: netRevenueCents, currency,
+                occurredAt: new Date(`${day}T12:00:00Z`),
+            } });
+            await db.accountDailyCostRollup.create({ data: {
+                accountId: account.id, dayKey: day, storageCents: costCents, totalCents: costCents,
+                measuredMask: measuredVoice | measuredStorageCost,
+            } });
+        }
+        const app = createAuthenticatedTestApp();
+        registerHomeEconomicsRoutes(app, { HAPPIER_PLANS__CONFIG: 'cloud' });
+        const analyze = async (view: 'accounts' | 'alerts') => {
+            const response = await app.inject({
+                method: 'POST', url: '/v1/home/economics/analysis',
+                headers: { 'x-test-user-id': owner.id }, payload: { fromDay: day, toDay: '2027-03-08', view },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            return HomeEconomicsAnalysisV1Schema.parse(response.json());
+        };
+        try {
+            expect(await analyze('accounts')).toMatchObject({
+                view: 'accounts', incomparableAccounts: 1,
+                accounts: [
+                    { accountId: accountIds[0], costCents: 1_000, netRevenueCents: 750, lossCents: 250 },
+                    { accountId: accountIds[1], costCents: 3_000, netRevenueCents: 3_000, lossCents: 0 },
+                    { accountId: accountIds[2], costCents: 5_000, netRevenueCents: 6_000, lossCents: -1_000 },
+                ],
+            });
+            expect(await analyze('alerts')).toMatchObject({
+                view: 'alerts', accountsAboveRevenue: 1, payingAccountsAboveRevenue: 1, incomparableAccounts: 1,
+            });
+        } finally { await app.close(); }
+    });
+
     it('exports measured zero separately from missing and partially measured costs', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), homeRole: 'owner' } });
         const partial = await db.account.create({ data: { publicKey: randomUUID() } });
+        const storageOnly = await db.account.create({ data: { publicKey: randomUUID() } });
+        const complete = await db.account.create({ data: { publicKey: randomUUID() } });
         const day = '2027-03-05';
-        await db.accountDailyCostRollup.create({ data: {
-            accountId: partial.id, dayKey: day, voiceCents: 0, storageCents: 3, totalCents: 3, measuredMask: 1,
-        } });
-        for (const accountId of [owner.id, partial.id]) {
+        const cases = [
+            { accountId: partial.id, storageCents: 3, measuredMask: measuredVoice },
+            { accountId: storageOnly.id, storageCents: 0, measuredMask: measuredStorageCost },
+            { accountId: complete.id, storageCents: 0, measuredMask: measuredVoice | measuredStorageCost },
+        ];
+        for (const cost of cases) {
+            await db.accountDailyCostRollup.create({ data: {
+                ...cost, dayKey: day, voiceCents: 0, totalCents: cost.storageCents,
+            } });
+        }
+        for (const accountId of [owner.id, ...cases.map(cost => cost.accountId)]) {
             await db.billingRevenueEntry.create({ data: {
                 id: `cost-availability:${accountId}`, accountId, provider: 'polar', kind: 'order', externalId: accountId,
                 grossCents: 500, feeCents: 50, feeEstimated: false, netCents: 450, currency: 'usd',
@@ -233,16 +290,27 @@ describe('owner Economics period read on SQLite', () => {
         }
         const app = createAuthenticatedTestApp();
         registerHomeEconomicsRoutes(app, { HAPPIER_PLANS__CONFIG: 'cloud' });
+        const request = (operation: 'csv' | 'period', accountId?: string) => app.inject({
+            method: 'POST', url: `/v1/home/economics/${operation}`,
+            headers: { 'x-test-user-id': owner.id }, payload: { fromDay: day, toDay: '2027-03-06', accountId },
+        });
         try {
-            const response = await app.inject({
-                method: 'POST', url: '/v1/home/economics/csv',
-                headers: { 'x-test-user-id': owner.id }, payload: { fromDay: day, toDay: '2027-03-06' },
-            });
+            const response = await request('csv');
             expect(response.statusCode, response.body).toBe(200);
-            const cells = (accountId: string) => response.json().csv.split('\n')
-                .find((line: string) => line.startsWith(`${accountId},`))?.split(',').slice(6, 16);
+            const { csv } = HomeEconomicsCsvV1Schema.parse(response.json());
+            const cells = (accountId: string) => csv.split('\n')
+                .find(line => line.startsWith(`${accountId},`))?.split(',').slice(6, 16);
             expect(cells(owner.id)).toEqual(['', '', '', '', '', '', '', '', '', '']);
             expect(cells(partial.id)).toEqual(['0', '', '', '', '', '3', '', '', '3', '1']);
+            expect(cells(complete.id)).toEqual(['0', '', '', '', '', '0', '', '', '0', '9']);
+            for (const cost of cases) {
+                const detail = await request('period', cost.accountId);
+                expect(detail.statusCode, detail.body).toBe(200);
+                expect(HomeEconomicsPeriodV1Schema.parse(detail.json()).costs).toMatchObject([
+                    { ...cost, voiceCents: 0, totalCents: cost.storageCents },
+                ]);
+            }
+            expect(cells(storageOnly.id)).toEqual(['', '', '', '', '', '0', '', '', '', '8']);
         } finally { await app.close(); }
     });
 

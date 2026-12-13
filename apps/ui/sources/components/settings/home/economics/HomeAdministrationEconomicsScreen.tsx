@@ -330,6 +330,14 @@ const EconomicsBody = React.memo(function EconomicsBody(
   if (accountId) {
     return <HomeEconomicsAccountPeriod key={`${accountId}:${month.key}`} context={context} month={month} accountId={accountId} renderPeriod={renderAccountPeriod} />;
   }
+  const costCoverageNotice = statement.incomplete ? (
+    <AttentionBanner
+      testID="home-economics-incomplete"
+      tone="neutral"
+      title={t('homeGovernance.economics.incompleteTitle')}
+      description={t(month.current ? 'homeGovernance.economics.incompleteBodyCurrent' : 'homeGovernance.economics.incompleteBody')}
+    />
+  ) : null;
   const openFixedCosts = () => navigate({ tab: 'costs', costs: 'fixed' });
   return (
     <>
@@ -344,7 +352,7 @@ const EconomicsBody = React.memo(function EconomicsBody(
         />
       </ItemGroup>
       {place.tab === 'overview' ? (
-        <EconomicsStatement month={month} statement={statement}
+        <EconomicsStatement month={month} statement={statement} costCoverageNotice={costCoverageNotice}
           onReviewPlans={() => router.push(homeAdministrationPlansPath(context.scope.serverId) as never)}
           onAddFixedCosts={openFixedCosts} />
       ) : null}
@@ -375,7 +383,7 @@ const EconomicsBody = React.memo(function EconomicsBody(
           ) : null}
         </>
       ) : null}
-      {place.tab === 'alerts' ? <HomeEconomicsAlerts month={month} analysis={alerts}
+      {place.tab === 'alerts' ? <HomeEconomicsAlerts month={month} analysis={alerts} costCoverageNotice={costCoverageNotice}
         onOpenAccounts={() => navigate({ tab: 'accounts', accountId: null })} /> : null}
     </>
   );
@@ -498,6 +506,7 @@ function EconomicsStatement(
   props: Readonly<{
     month: HomeEconomicsMonth;
     statement: ReturnType<typeof buildHomeEconomicsStatement>;
+    costCoverageNotice: React.ReactNode;
     onReviewPlans: () => void;
     onAddFixedCosts: () => void;
   }>,
@@ -521,18 +530,7 @@ function EconomicsStatement(
   }
   return (
     <View testID="home-economics-statement">
-      {statement.incomplete ? (
-        <AttentionBanner
-          testID="home-economics-incomplete"
-          tone="neutral"
-          title={t('homeGovernance.economics.incompleteTitle')}
-          description={t(
-            month.current
-              ? 'homeGovernance.economics.incompleteBodyCurrent'
-              : 'homeGovernance.economics.incompleteBody',
-          )}
-        />
-      ) : null}
+      {props.costCoverageNotice}
       <EconomicsFacts facts={statement.facts} />
       <StatementGroup month={month} lines={statement.lines} />
     </View>

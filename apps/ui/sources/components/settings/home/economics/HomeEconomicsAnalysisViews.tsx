@@ -275,10 +275,11 @@ export function HomeEconomicsAlerts(
   props: Readonly<{
     month: HomeEconomicsMonth;
     analysis: HomeEconomicsAnalysisRead<'alerts'>;
+    costCoverageNotice: React.ReactNode;
     onOpenAccounts: () => void;
   }>,
 ) {
-  const { analysis, month, onOpenAccounts } = props;
+  const { analysis, costCoverageNotice, month, onOpenAccounts } = props;
   const { theme } = useUnistyles();
   const header = {
     title: t('homeGovernance.economics.alertsTitle', { month: month.label }),
@@ -301,19 +302,19 @@ export function HomeEconomicsAlerts(
   if (rows.length === 0) {
     return (
       <ItemGroup testID="home-economics-alerts">
-        <SurfaceStateCard kind="empty"
+        {costCoverageNotice ?? <SurfaceStateCard kind="empty"
           iconName="check-circle"
           testID="home-economics-alerts-clear"
           title={t('homeGovernance.economics.alertsClearTitle', {
             month: month.label,
           })}
-          reason={t('homeGovernance.economics.alertsClearBody')}
-        />
+        />}
       </ItemGroup>
     );
   }
   return (
     <ItemGroup testID="home-economics-alerts" {...header}>
+      {costCoverageNotice}
       {rows.map((row) => (
         <Item
           key={row.id}

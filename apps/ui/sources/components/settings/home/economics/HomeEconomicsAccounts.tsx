@@ -49,7 +49,7 @@ function accountName(viewerAccountId: string, accountId: string, profile: Accoun
 }
 
 /**
- * Economics › Accounts (lab `aeEcon-A`): the month's Accounts ranked by what they lost, from the Home's complete
+ * Economics › Accounts (lab `aeEcon-A`): the month's comparable Accounts ranked by signed loss, from the Home's complete
  * period ranking (unopened Accounts included). Two tables: the Accounts that cost more than they brought in, and the
  * ones that cost the most to run. A row opens the Account's month.
  */
@@ -65,15 +65,19 @@ export function HomeEconomicsAccounts(props: Readonly<{
     const [filter, setFilter] = React.useState<AccountFilter>('all');
     const [showAll, setShowAll] = React.useState(false);
     const ranked = analysis.read?.kind === 'ready' ? analysis.read.period.accounts : NO_ACCOUNTS;
-    const rankedIds = React.useMemo(() => ranked.map(row => row.accountId), [ranked]);
-    const { byAccountId } = useHomeBillingPlanFacts(context.scope, rankedIds, context.projection.capabilities.manageHomeSettings);
-    const viewerAccountId = context.scope.accountId;
-    const names = React.useCallback((id: string) => accountName(viewerAccountId, id, byAccountId.get(id)?.profile),
-        [byAccountId, viewerAccountId]);
     const shown = React.useMemo(() => ranked.filter((row) => filter === 'all'
         || (filter === 'paying' ? row.netRevenueCents > 0 : row.netRevenueCents <= 0)), [filter, ranked]);
     const aboveRevenue = React.useMemo(() => shown.filter((row) => row.lossCents > 0), [shown]);
     const highestCost = React.useMemo(() => [...shown].sort((a, b) => b.costCents - a.costCents), [shown]);
+    const displayedHighestCost = React.useMemo(() => showAll ? highestCost : highestCost.slice(0, HIGHEST_COST_SHOWN), [highestCost, showAll]);
+    const displayedIds = React.useMemo(() => Array.from(new Set([
+        ...aboveRevenue.map(row => row.accountId),
+        ...displayedHighestCost.map(row => row.accountId),
+    ])), [aboveRevenue, displayedHighestCost]);
+    const { byAccountId } = useHomeBillingPlanFacts(context.scope, displayedIds, context.projection.capabilities.manageHomeSettings);
+    const viewerAccountId = context.scope.accountId;
+    const names = React.useCallback((id: string) => accountName(viewerAccountId, id, byAccountId.get(id)?.profile),
+        [byAccountId, viewerAccountId]);
     const facts = React.useMemo<FactStripFact[]>(() => {
         const paying = ranked.filter((row) => row.netRevenueCents > 0);
         const above = ranked.filter((row) => row.lossCents > 0);
@@ -160,7 +164,7 @@ export function HomeEconomicsAccounts(props: Readonly<{
                     <SurfaceStateCard kind="empty" size="line" title={t('homeGovernance.economics.filterNone')} />
                 ) : (
                     <AccountTable testID="home-economics-highest-cost-table" names={names}
-                        rows={showAll ? highestCost : highestCost.slice(0, HIGHEST_COST_SHOWN)}
+                        rows={displayedHighestCost}
                         label={t('homeGovernance.economics.highestCostTitle')} onOpen={onOpenAccount} />
                 )}
             </ItemGroup>

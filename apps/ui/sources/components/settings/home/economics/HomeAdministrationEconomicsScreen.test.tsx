@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { measuredStorageCost, measuredVoice } from '@happier-dev/protocol/home/economics';
 
 /** Own testkit modules, not the barrel: the barrel binds the real transports before the Home boundaries exist. */
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -79,11 +80,16 @@ const JUNE = {
   ],
 };
 
-/** A paying Account that cost more than it brought in, one that kept a profit and one on Free. */
+/** Signed loss order from the server. Highest cost and payer averages use the complete population. */
 const RANKED = [
   { accountId: 'account-loss', costCents: 3_000, netRevenueCents: 700, lossCents: 2_300, feeEstimated: false, measuredMask: 0 },
-  { accountId: 'account-profit', costCents: 200, netRevenueCents: 1_500, lossCents: 0, feeEstimated: false, measuredMask: 0 },
   { accountId: 'account-free', costCents: 400, netRevenueCents: 0, lossCents: 400, feeEstimated: false, measuredMask: 0 },
+  { accountId: 'account-even', costCents: 3_500, netRevenueCents: 3_500, lossCents: 0, feeEstimated: false, measuredMask: 0 },
+  { accountId: 'account-profit', costCents: 5_000, netRevenueCents: 6_000, lossCents: -1_000, feeEstimated: false, measuredMask: 0 },
+  ...Array.from({ length: 5 }, (_, index) => ({
+    accountId: `account-small-${index}`, costCents: 200, netRevenueCents: 1_500, lossCents: -1_300,
+    feeEstimated: false, measuredMask: 0,
+  })),
 ];
 const ANALYSIS: Readonly<Record<string, unknown>> = {
   byPlan: { view: 'byPlan', groups: [{
@@ -332,9 +338,28 @@ describe('HomeAdministrationEconomicsScreen', () => {
     await waitForHomeGovernance(() => { expect(ids(screen)).toContain('home-economics-alert:above-revenue'); });
     await press(screen, 'home-economics-alert:paying-above-revenue');
     await waitForHomeGovernance(() => { expect(ids(screen)).toContain('home-economics-above-revenue-table'); });
-    expect(textUnder(screen.findByTestId('home-economics-above-revenue-table'))).toContain('−$23.00');
+    const losses = textUnder(screen.findByTestId('home-economics-above-revenue-table'));
+    expect(losses).toContain('−$23.00');
+    expect(losses).not.toContain('account-profit');
+    expect(losses).not.toContain('account-even');
+    const highest = textUnder(screen.findByTestId('home-economics-highest-cost-table'));
+    expect(highest).toContain('account-even');
+    expect(highest).toContain('account-profit');
+    expect(highest.indexOf('account-profit')).toBeLessThan(highest.indexOf('account-loss'));
+    expect(textUnder(screen.findByTestId('home-economics-accounts-facts'))).toContain('$15.63');
     expect(harness.requestsFor(ANALYSIS_PATH).map((request) => (request.input as { view: string }).view))
       .toEqual(['byPlan', 'cohorts', 'alerts', 'accounts']);
+
+    expect(harness.requestsFor(namesPath).map(request => request.input)).toEqual([
+      { filter: { accountIds: expect.arrayContaining(['account-loss', 'account-free', 'account-even',
+        'account-profit', 'account-small-0', 'account-small-1']) }, limit: 6 },
+    ]);
+    await press(screen, 'home-economics-highest-cost-all');
+    await waitForHomeGovernance(() => {
+      expect(harness.requestsFor(namesPath)[1]?.input).toEqual({
+        filter: { accountIds: ['account-small-2', 'account-small-3', 'account-small-4'] }, limit: 3,
+      });
+    });
 
     // The Account's month is read only when it is opened, and the page's header leads back.
     expect(harness.requestsFor(detailPath)).toHaveLength(0);
@@ -347,10 +372,7 @@ describe('HomeAdministrationEconomicsScreen', () => {
     await waitForHomeGovernance(() => {
       expect(textUnder(screen.findByTestId('home-economics-account-header'))).toContain('account-loss');
     });
-    expect(harness.requestsFor(namesPath).map(request => request.input)).toEqual([
-      { filter: { accountIds: RANKED.map(row => row.accountId) }, limit: RANKED.length },
-      { filter: { accountIds: ['account-loss'] }, limit: 1 },
-    ]);
+    expect(harness.requestsFor(namesPath)[2]?.input).toEqual({ filter: { accountIds: ['account-loss'] }, limit: 1 });
     await press(screen, 'home-economics-back-to-accounts');
     await waitForHomeGovernance(() => { expect(ids(screen)).toContain('home-economics-highest-cost-table'); });
   });
@@ -409,6 +431,30 @@ describe('HomeAdministrationEconomicsScreen', () => {
       expect(ids(screen)).toContain('home-economics-forbidden');
     });
     expect(harness.requestsFor(PERIOD_PATH)).toHaveLength(0);
+  });
+
+  it.each([
+    { measuredMask: measuredStorageCost, complete: false },
+    { measuredMask: measuredStorageCost | measuredVoice, complete: true },
+  ])('uses the same cost coverage in Overview and Alerts with no account alerts ($complete)', async ({ measuredMask, complete }) => {
+    const home = await addHome();
+    harness.answer(home, PERIOD_PATH, { body: { ...JUNE, costs: { ...JUNE.costs, measuredMask } } });
+    harness.answer(home, ANALYSIS_PATH, { body: {
+      view: 'alerts', accountsAboveRevenue: 0, payingAccountsAboveRevenue: 0,
+      accountsWithPartialCosts: 0, incomparableAccounts: 0, feesEstimated: false,
+    } });
+    const screen = await renderEconomics(home);
+    await waitForHomeGovernance(() => {
+      expect(ids(screen)).toContain('home-economics-statement');
+    });
+    expect(ids(screen).includes('home-economics-incomplete')).toBe(!complete);
+
+    await press(screen, 'home-economics-tab:alerts');
+    await waitForHomeGovernance(() => {
+      expect(ids(screen)).toContain(complete ? 'home-economics-alerts-clear' : 'home-economics-incomplete');
+    });
+    expect(ids(screen).includes('home-economics-alerts-clear')).toBe(complete);
+    expect(harness.requestsFor(PERIOD_PATH)).toHaveLength(1);
   });
 
   it('says a Home that sells no plans has no economics', async () => {

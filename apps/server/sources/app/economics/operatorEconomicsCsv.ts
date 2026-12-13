@@ -1,6 +1,6 @@
 import { buildUsageCsvDocument } from '@happier-dev/protocol/usage/usageExport';
 
-import { measuredStorageCost, measuredVoice } from './operatorCosts';
+import { hasCompleteCostMeasurement, measuredStorageCost, measuredVoice } from '@happier-dev/protocol/home/economics';
 import type { OperatorEconomicsPeriod } from './operatorEconomicsRead';
 
 /** Record each service cost once, on its USD row, even when revenue spans several currencies. */
@@ -25,7 +25,7 @@ export function buildOperatorEconomicsCsv(period: OperatorEconomicsPeriod): stri
             revenue ? String(revenue.feeEstimated) : '', costCell(cost?.voiceCents, Boolean(mask & measuredVoice)),
             costCell(cost?.analyticsCents), costCell(cost?.growthCents), costCell(cost?.alwaysOnCents),
             costCell(cost?.sandboxCents), costCell(cost?.storageCents, storageMeasured),
-            costCell(cost?.relayCents), costCell(cost?.resetsEstimatedCents), costCell(cost?.totalCents, storageMeasured),
+            costCell(cost?.relayCents), costCell(cost?.resetsEstimatedCents), costCell(cost?.totalCents, hasCompleteCostMeasurement(mask)),
             cost?.measuredMask ?? '',
             '', '', '',
         ]);

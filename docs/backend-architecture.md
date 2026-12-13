@@ -620,6 +620,17 @@ incomplete. Account erasure flushes saved Voice usage before the source rows
 cascade, removes the personal rollup key and retains amounts in period totals
 and exports. Economics reads and rate edits require an active Home owner.
 
+The operator analysis Action projects those same facts for an explicit UTC
+period. It groups observed activity by the Account's recorded plan or signup
+month. Accounts with comparable USD figures are ranked by recorded cost less
+net revenue, including profitable and break-even Accounts. Alerts count only
+Accounts whose cost exceeds net revenue. Revenue stays grouped by currency, and
+Accounts with other revenue currencies are counted separately from the ranking.
+Overview and Alerts show the same monthly cost coverage. CSV includes the cost
+coverage mask and reports a zero total only when cost measurement is complete.
+Home Economics admission requires an active Home owner and the server's
+paid-plans decision.
+
 ### Transactions and retries
 
 ```mermaid
