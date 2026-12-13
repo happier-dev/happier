@@ -17,6 +17,7 @@ import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { StatusPill } from '@/components/ui/status/StatusPill';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { formatMachineDuration } from '@/components/machines/durationWords';
@@ -399,15 +400,6 @@ function ServiceRowFacts(props: Readonly<{
                     {facts.reason.body}
                 </Text>
             ) : null}
-            {row.status === 'running' && row.target.diagnostics?.map((diagnostic, index) => {
-                if (diagnostic.severity !== 'warning') return null;
-                const message = formatLocalServiceDiagnostic(diagnostic);
-                return message ? (
-                    <Text key={`${diagnostic.code}:${index}`} style={styles.reasonText} numberOfLines={2}>
-                        {message}
-                    </Text>
-                ) : null;
-            })}
         </View>
     );
 }
@@ -563,9 +555,10 @@ export function ServiceRowView(props: Readonly<{
     const startPendingId = `${row.id}:start`;
     // Local pending belongs to the pressed button; the daemon feed owns row lifecycle.
     const startInFlight = runner.pendingId === startPendingId && row.status !== 'running';
-    const outputData = operationActive || row.status === 'starting' ? null : resolveLocalServiceOutput(row.target);
-    // Beside the Item, never inside its press: the link is its own button on every platform.
-    const output = outputData ? <ServiceOutputDisclosure output={outputData} testID={props.testID} /> : null;
+    // A running service's warnings (capture could not be set up) read as their own notice, never again as its output.
+    const running = row.status === 'running';
+    const outputData = operationActive || row.status === 'starting' ? null : resolveLocalServiceOutput(running
+        ? { diagnostics: row.target.diagnostics?.filter(diagnostic => diagnostic.severity !== 'warning') } : row.target);
 
     /**
      * Two pending ids for one row, because feedback belongs where the user acted.
@@ -833,6 +826,31 @@ export function ServiceRowView(props: Readonly<{
             animationEnabled={props.animationEnabled}
             onPress={canStart ? handleStart : handleRestart}
         />
+    ) : null;
+    // Capture (or another launch contributor) could not be set up for this running service: the shared unavailable
+    // line with its typed code under Details, and a restart (which prepares the launch again) as the one next step.
+    const launchWarnings = !operationActive && running ? row.target.diagnostics?.flatMap((diagnostic, index) => {
+        const message = diagnostic.severity === 'warning' ? formatLocalServiceDiagnostic(diagnostic) : undefined;
+        return message ? [(
+            <SurfaceStateCard
+                key={`${diagnostic.code}:${index}`}
+                testID={`${props.testID}-capture-unavailable`}
+                kind="unavailable"
+                size="line"
+                title={message}
+                diagnosticCode={diagnostic.code}
+                animationEnabled={props.animationEnabled}
+                {...(canRestart ? { action: { label: restartLabel, onPress: handleRestart,
+                    testID: `${props.testID}-capture-unavailable-action` } } : {})}
+            />
+        )] : [];
+    }) : undefined;
+    // Beside the Item, never inside its press: the link is its own button on every platform.
+    const output = outputData || launchWarnings?.length ? (
+        <>
+            {outputData ? <ServiceOutputDisclosure output={outputData} testID={props.testID} /> : null}
+            {launchWarnings}
+        </>
     ) : null;
 
     const overflowControl = overflowActions.length > 0 ? (

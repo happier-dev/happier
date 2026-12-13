@@ -971,6 +971,18 @@ describe('ServiceRowView', () => {
         expect(onRestart).toHaveBeenCalledExactlyOnceWith(target);
     });
 
+    it('turns the running row\'s capture warning into an unavailable notice with its typed cause and Restart as the one next step', async () => {
+        const target = projectTarget({ state: 'available', serviceState: 'running', actions: ['manage'],
+            diagnostics: [{ severity: 'warning', code: 'telemetry_capture_unavailable', message: "Capture isn't available: capture setup could not be completed." }] });
+        const onRestart = vi.fn(async () => ({ status: 'succeeded' }));
+        const screen = await renderScreen(<ServiceRowView row={projectRow(target)} machineName="devbox" onRestartManagedService={onRestart} testID="row" />);
+        expect(screen.findByTestId('row-capture-unavailable')).not.toBeNull();
+        expect(screen.getTextContent()).toContain("Capture isn't available: capture setup could not be completed.");
+        expect(screen.findByTestId('row-capture-unavailable-details-toggle')).not.toBeNull();
+        await screen.pressByTestIdAsync('row-capture-unavailable-action');
+        expect(onRestart).toHaveBeenCalledExactlyOnceWith(target);
+    });
+
     it('says a live service with no endpoint has no address and keeps Restart, Stop and Hide on the row', async () => {
         const target = projectTarget({ state: 'available', serviceState: 'running', actions: ['manage'] });
         const row = projectRow(target);
