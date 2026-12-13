@@ -1,5 +1,6 @@
 import Fastify from "fastify";
 import { once } from "node:events";
+import { createHash } from "node:crypto";
 import { Server } from "socket.io";
 import { io as connectSocket } from "socket.io-client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -238,7 +239,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             });
         });
 
-        it("applies the Account's MCP approval policy before Machine dispatch", async () => {
+        it("leaves Machine approval policy to the receiver when the target is unavailable", async () => {
             await db.account.update({
                 where: { id: accountId },
                 data: { settings: JSON.stringify({ t: "plain", v: { actionsSettingsV1: {
@@ -247,7 +248,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             });
             expect(await call("session.open", { sessionId: crypto.randomUUID() })).toMatchObject({
                 isError: true,
-                value: { errorCode: "approval_required" },
+                value: { errorCode: "target_unavailable" },
             });
         });
 
@@ -446,7 +447,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         }
     });
 
-    it("executes a real Action through ExternalActionDaemonDispatcher, enforces token scopes, and preserves typed approval_required", async () => {
+    it("projects dispatcher responses and enforces Home token scopes", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const fullPat = await auth.createApiToken({
             accountId: account.id,
@@ -538,32 +539,6 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 accountId: account.id,
             });
 
-            // Scoped token calling an ungranted Action fails closed before dispatch.
-            const scopeDenied = await app.inject(remoteMcpTestRequest({
-                method: "POST",
-                url: "/mcp",
-                headers: {
-                    authorization: `Bearer ${scopedPat.token}`,
-                    "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
-                },
-                payload: {
-                    jsonrpc: "2.0",
-                    id: 21,
-                    method: "tools/call",
-                    params: {
-                        name: sessionOpenTool,
-                        arguments: { sessionId: "sess-1" },
-                    },
-                },
-            }));
-            expect(scopeDenied.statusCode).toBe(200);
-            const scopeDeniedBody = scopeDenied.json();
-            expect(scopeDeniedBody.result.isError).toBe(true);
-            expect(JSON.parse(scopeDeniedBody.result.content[0].text)).toMatchObject({
-                errorCode: "credential_scope_denied",
-            });
-            expect(dispatchedCalls).toHaveLength(1);
-
             // Typed approval_required refusal passes through unchanged.
             const approvalCall = await app.inject(remoteMcpTestRequest({
                 method: "POST",
@@ -617,7 +592,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         }
     });
 
-    it("serves Home catalog reads for E2EE Accounts and refuses protected reads and Session effects", async () => {
+    it("serves Home catalog reads for E2EE Accounts and refuses protected Home reads and offline Session effects", async () => {
         const { accountId } = await createRotatedE2eeAccount({ seed: 36 });
         const tokenId = crypto.randomUUID();
         const pat = await auth.createApiToken({
@@ -625,8 +600,9 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             tokenId,
             label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, "E2EE PAT"),
         });
-        const dispatchSpy = vi.fn<ExternalActionDaemonDispatcher>();
-        const app = createTestApp(dispatchSpy);
+        const io = new Server({ transports: ["websocket"] });
+        const app = createTestApp(createExternalActionDaemonDispatcher({ io }));
+        io.attach(app.server);
         await app.ready();
         try {
             const call = async (actionId: string, input: Record<string, unknown>) => {
@@ -665,14 +641,11 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                     isError: true,
                     value: {
                         errorCode: "e2ee_machine_required",
-                        message: expect.stringMatching(actionId === "session.list"
-                            ? /API token can’t read encrypted content.*signed-in Happier app/u
-                            : /API token can’t complete this request.*signed-in Happier app/u),
                     },
                 });
             }
-            expect(dispatchSpy).not.toHaveBeenCalled();
         } finally {
+            await new Promise<void>(resolve => io.close(() => resolve()));
             await app.close();
         }
     });
@@ -787,6 +760,148 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         }
     });
 
+    it("dispatches E2EE OAuth MCP calls to the online Machine, refuses another person, and reports offline placement", async () => {
+        // MCP-E2EE-DISPATCH-1213: ORCH replaces the unconditional online E2EE refusal.
+        const io = new Server({ transports: ["websocket"] });
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
+        enableAuthentication(typed);
+        const dispatch = createExternalActionDaemonDispatcher({ io });
+        const clientId = "https://claude.ai/oauth/mcp/client-metadata.json";
+        const redirectUri = "https://claude.ai/api/mcp/auth_callback";
+        harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: "https://home.happier.example" });
+        registerRemoteMcpRoutes(typed, { dispatch, oauth: { fetchClientMetadata: async () => ({
+            client_id: clientId, client_name: "Claude.ai", redirect_uris: [redirectUri],
+            grant_types: ["authorization_code"], response_types: ["code"], token_endpoint_auth_method: "none",
+        }) } });
+        registerExternalActionRoutes(typed, { dispatch });
+        io.attach(app.server);
+        let daemon: ReturnType<typeof connectSocket> | undefined;
+        try {
+            const { accountId } = await createRotatedE2eeAccount({ seed: 41 });
+            const installationId = crypto.randomUUID();
+            const machine = await db.machine.create({ data: {
+                id: crypto.randomUUID(), accountId, installationId, metadata: "opaque-machine-content",
+                active: true, operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
+            } });
+            const joined = new Promise<void>((resolve, reject) => io.once("connection", socket => {
+                socket.data.clientType = "machine-scoped";
+                socket.data.userId = accountId;
+                socket.data.machineId = machine.id;
+                socket.data.verifiedMachineInstallationId = installationId;
+                qualifyCurrentAccountStoredContentSocket(socket);
+                Promise.resolve(socket.join(buildRpcMethodRoom({ userId: accountId,
+                    method: `${machine.id}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}` }))).then(resolve, reject);
+            }));
+            const disconnected = new Promise<void>(resolve => io.once("connection", socket => {
+                socket.once("disconnect", () => resolve());
+            }));
+            const address = await app.listen({ port: 0, host: "127.0.0.1" });
+            const received: Array<ReturnType<typeof ExternalActionDaemonDispatchRequestSchema.parse>> = [];
+            daemon = connectSocket(address, { transports: ["websocket"], reconnection: false, autoConnect: false });
+            // Substitute only the remote daemon process; Home placement and authorization stay real.
+            daemon.on(SOCKET_RPC_EVENTS.REQUEST, (packet: SocketRpcRequestPayload, acknowledge: (response: unknown) => void) => {
+                const request = ExternalActionDaemonDispatchRequestSchema.parse(packet.params);
+                received.push(request);
+                acknowledge({ kind: "response", body: new TextEncoder().encode(prepareExternalActionResponseEnvelopeV1({
+                    v: 1, actionId: request.actionId, requestId: request.envelope.requestId,
+                    execution: request.actionId === "machines.setup.remove"
+                        ? { ok: false, errorCode: "approval_required", error: "approval_required",
+                            details: { approvalRequestId: "machine-approval" } }
+                        : { ok: true, result: { admittedTargetConfirmed: true } },
+                }).body) });
+            });
+            const connected = once(daemon, "connect");
+            daemon.connect();
+            await Promise.all([connected, joined]);
+            const oauthToken = async (personId: string,
+                grant: ReturnType<typeof ApiTokenGrantV1Schema.parse> = API_TOKEN_FULL_GRANT_V1) => {
+                const bearer = await auth.createToken(personId, undefined, { kind: "account", authority: "present_user", signIn: "new" });
+                const verifier = "mcp-e2ee-dispatch-pkce-verifier-1213-abcdefghijklmnopqrstuvwxyz";
+                const authorization = await app.inject({ method: "POST", url: "/oauth/mcp/authorize",
+                    headers: { authorization: `Bearer ${bearer}` }, payload: {
+                        decision: "approve", response_type: "code", client_id: clientId, redirect_uri: redirectUri,
+                        code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256",
+                        scope: "mcp:tools", resource: "https://home.happier.example/mcp", grant,
+                    } });
+                expect(authorization.statusCode, authorization.body).toBe(200);
+                const token = await app.inject({ method: "POST", url: "/oauth/mcp/token",
+                    headers: { "content-type": "application/x-www-form-urlencoded" }, payload: new URLSearchParams({
+                        grant_type: "authorization_code", code: authorization.json().code, redirect_uri: redirectUri,
+                        client_id: clientId, code_verifier: verifier, resource: "https://home.happier.example/mcp",
+                    }).toString() });
+                expect(token.statusCode).toBe(200);
+                return token.json().access_token as string;
+            };
+            const token = await oauthToken(accountId, { ...API_TOKEN_FULL_GRANT_V1,
+                targets: { machines: [machine.id], sessions: [] } });
+            const actionId = "machines.provisioners.check";
+            const input = { homeId: "srv_mcp_test", controller: { machineId: machine.id, installationId },
+                contribution: { pluginId: "acme.compute", localId: "cloud" } };
+            const call = async (bearer: string, generic = false, action: {
+                actionId: Parameters<typeof getActionSpec>[0]; input: unknown;
+            } = { actionId, input }) => {
+                const response = await app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp",
+                    headers: { authorization: `Bearer ${bearer}` }, payload: { jsonrpc: "2.0", id: 1, method: "tools/call",
+                        params: generic ? { name: "action_execute", arguments: { ...action, machineId: machine.id } }
+                            : { name: findMcpToolNameForActionId(action.actionId), arguments: action.input } } }));
+                expect(response.statusCode).toBe(200);
+                const { result } = response.json();
+                return { isError: result.isError, payload: JSON.parse(result.content[0].text) };
+            };
+            // Same E2EE Account, Machine and input work through the existing HTTP ingress first.
+            const patId = crypto.randomUUID();
+            const pat = await auth.createApiToken({ accountId, tokenId: patId,
+                label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, patId, "HTTP dispatch control") });
+            const control = await app.inject({ method: "POST", url: `/v1/actions/${actionId}`,
+                headers: { authorization: `Bearer ${pat.token}` }, payload: {
+                    v: 1, requestId: crypto.randomUUID(), target: { kind: "machine", machineId: machine.id }, input,
+                } });
+            expect(control.json()).toMatchObject({ execution: { ok: true, result: { admittedTargetConfirmed: true } } });
+            for (const generic of [false, true]) {
+                expect(await call(token, generic)).toEqual({ isError: undefined, payload: { admittedTargetConfirmed: true } });
+                expect(received.at(-1)).toMatchObject({ executionAuthorization: { binding: {
+                    accountId, machineId: machine.id, homeMcp: true,
+                } } });
+            }
+            // Ask belongs to the receiving Machine, which can read the person's E2EE policy.
+            for (const generic of [false, true]) {
+                expect(await call(token, generic, { actionId: "machines.setup.remove", input: {
+                    homeId: "srv_mcp_test", machineId: machine.id, sources: [{ kind: "direct", setup: {} }],
+                    desiredRevision: 2, removeItemKeys: ["owned-item"], removalPlans: [],
+                } })).toMatchObject({ isError: true, payload: { errorCode: "approval_required",
+                    details: { approvalRequestId: "machine-approval" } } });
+            }
+            const foreign = await db.account.create({ data: { encryptionMode: "plain" } });
+            expect(await call(await oauthToken(foreign.id))).toMatchObject({ isError: true,
+                payload: { errorCode: "target_not_local" } });
+            // Exercise grant admission at the real shared dispatcher, including named tools.
+            for (const grant of [
+                { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ["projects.list"] } },
+                { ...API_TOKEN_FULL_GRANT_V1, targets: { machines: [crypto.randomUUID()], sessions: [] } },
+            ]) {
+                const denied = await oauthToken(accountId, ApiTokenGrantV1Schema.parse(grant));
+                for (const generic of [false, true]) {
+                    expect(await call(denied, generic)).toMatchObject({ isError: true,
+                        payload: { errorCode: "credential_scope_denied" } });
+                }
+            }
+            expect(received).toHaveLength(5);
+            daemon.disconnect();
+            await disconnected;
+            await db.machine.update({ where: { id: machine.id }, data: { active: false } });
+            expect(await call(token)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
+            expect(received).toHaveLength(5);
+        } finally {
+            daemon?.disconnect();
+            await new Promise<void>(resolve => io.close(() => resolve()));
+            await app.close();
+        }
+    });
+
     it("dispatches admitted targets and keeps generic Workflow Machine selection in parity with HTTP", async () => {
         const io = new Server({ transports: ["websocket"] });
         const dispatch = createExternalActionDaemonDispatcher({ io });
@@ -877,7 +992,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             }]);
 
             expect(await call(e2eePat.token)).toMatchObject({
-                isError: true, payload: { errorCode: "e2ee_machine_required" },
+                isError: true, payload: { errorCode: "target_not_local" },
             });
             expect(received).toHaveLength(1);
 
@@ -903,7 +1018,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 isError: true, payload: { errorCode: "credential_scope_denied" },
             });
             expect(await call(e2eePat.token, "action_execute", contributed)).toMatchObject({
-                isError: true, payload: { errorCode: "e2ee_machine_required" },
+                isError: true, payload: { errorCode: "target_not_local" },
             });
             const foreign = await db.account.create({ data: { encryptionMode: "plain" } });
             const foreignPat = await auth.createApiToken({
@@ -1086,7 +1201,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         }
     });
 
-    it("resolves nested Machine controller targets for O-MACH actions and enforces machine-scoped PAT grants", async () => {
+    it("resolves nested Machine controller targets for O-MACH reads", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const machineScopedPat = await auth.createApiToken({
             accountId: account.id,
@@ -1132,7 +1247,6 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         await app.ready();
         try {
             const provisionersCheckTool = findMcpToolNameForActionId("machines.provisioners.check");
-            const managedAcquireTool = findMcpToolNameForActionId("machines.managed.acquire");
 
             const allowedCheck = await app.inject(remoteMcpTestRequest({
                 method: "POST",
@@ -1171,106 +1285,6 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 },
             ]);
 
-            const deniedCheck = await app.inject(remoteMcpTestRequest({
-                method: "POST",
-                url: "/mcp",
-                headers: {
-                    authorization: `Bearer ${machineScopedPat.token}`,
-                    "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
-                },
-                payload: {
-                    jsonrpc: "2.0",
-                    id: 61,
-                    method: "tools/call",
-                    params: {
-                        name: provisionersCheckTool,
-                        arguments: {
-                            homeId: "home-1",
-                            controller: {
-                                machineId: "ctrl-denied",
-                                installationId: "inst-denied",
-                            },
-                            contribution: {
-                                pluginId: "acme.compute",
-                                localId: "cloud",
-                            },
-                        },
-                    },
-                },
-            }));
-            expect(deniedCheck.statusCode).toBe(200);
-            const deniedCheckBody = deniedCheck.json();
-            expect(deniedCheckBody.result.isError).toBe(true);
-            expect(JSON.parse(deniedCheckBody.result.content[0].text)).toMatchObject({
-                errorCode: "credential_scope_denied",
-            });
-            expect(dispatchedCalls).toHaveLength(1);
-
-            const allowedAcquire = await app.inject(remoteMcpTestRequest({
-                method: "POST",
-                url: "/mcp",
-                headers: {
-                    authorization: `Bearer ${machineScopedPat.token}`,
-                    "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
-                },
-                payload: {
-                    jsonrpc: "2.0",
-                    id: 62,
-                    method: "tools/call",
-                    params: {
-                        name: managedAcquireTool,
-                        arguments: {
-                            selection: { kind: "preset", homeId: "home-1", id: "preset-1", revision: 1 },
-                            controller: {
-                                machineId: "ctrl-allowed",
-                                installationId: "inst-allowed",
-                            },
-                        },
-                    },
-                },
-            }));
-            expect(allowedAcquire.statusCode).toBe(200);
-            const allowedAcquireBody = allowedAcquire.json();
-            expect(allowedAcquireBody.result.isError).toBe(true);
-            const approvalPayload = JSON.parse(allowedAcquireBody.result.content[0].text) as {
-                errorCode: string;
-                details?: { artifactId?: string; approvalRequestId?: string };
-            };
-            expect(approvalPayload).toMatchObject({
-                errorCode: "approval_required",
-            });
-            const artifactId = approvalPayload.details?.artifactId;
-            expect(typeof artifactId).toBe("string");
-            const artifactRow = await db.artifact.findUniqueOrThrow({
-                where: { id: artifactId! },
-                select: { body: true, dataEncryptionKey: true },
-            });
-            const { ApprovalRequestV2Schema } = await import("@happier-dev/protocol/approvals/approvalRequestV1");
-            const { resolveApprovalExecutor } = await import("@happier-dev/protocol/approvals/resolveApprovalExecutor");
-            const { decodePlainArtifactStoredContent } = await import("@happier-dev/protocol");
-            const { openArtifactStoredContentBytes } = await import("@/app/artifacts/artifactStoredContent");
-            const openedBody = openArtifactStoredContentBytes({
-                accountId: account.id,
-                artifactId: artifactId!,
-                mode: "plain",
-                field: "body",
-                dataEncryptionKey: artifactRow.dataEncryptionKey,
-                content: artifactRow.body,
-            });
-            expect(openedBody).not.toBeNull();
-            const storedApproval = ApprovalRequestV2Schema.parse(
-                decodePlainArtifactStoredContent(openedBody!),
-            );
-            expect(storedApproval.v).toBe(2);
-            expect(storedApproval.executionOriginV1).toMatchObject({
-                surface: "mcp",
-                accountId: account.id,
-                principalId: account.id,
-                credentialId: machineScopedPat.tokenId,
-            });
-            const executor = resolveApprovalExecutor(storedApproval);
-            expect(executor).not.toEqual({ kind: "unavailable", reason: "legacy_request" });
-            expect(dispatchedCalls).toHaveLength(1);
         } finally {
             await app.close();
         }

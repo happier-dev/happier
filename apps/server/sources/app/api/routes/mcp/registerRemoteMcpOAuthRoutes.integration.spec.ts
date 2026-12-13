@@ -314,7 +314,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
 
             // 4. Issued scoped token works on POST /mcp for granted action
             const projectsListTool = findMcpToolNameForActionId("projects.list");
-            const sessionOpenTool = findMcpToolNameForActionId("session.open");
+            const sessionListTool = findMcpToolNameForActionId("session.list");
 
             const mcpOk = await app.inject(remoteMcpTestRequest({
                 method: "POST",
@@ -350,7 +350,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                     jsonrpc: "2.0",
                     id: 101,
                     method: "tools/call",
-                    params: { name: sessionOpenTool, arguments: { sessionId: "sess-1" } },
+                    params: { name: sessionListTool, arguments: {} },
                 },
             }));
             expect(mcpDenied.statusCode).toBe(200);

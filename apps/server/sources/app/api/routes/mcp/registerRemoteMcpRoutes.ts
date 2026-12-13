@@ -354,8 +354,9 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     const homeDomain = tryHome && !homeAccountRead && spec.serverTransport !== undefined && isHomeDomainActionIdV1(actionId);
     const target = machineId !== undefined ? { kind: "machine" as const, machineId }
         : homeAccountRead ? undefined : await resolveRemoteMcpActionTarget(actionId, parsedInput.data, principal.accountId);
-    // Generic calls without a Home port use the same dispatcher admission as exact HTTP.
-    const receiverOwned = actionId === ACTION_INVOKE_ACTION_ID_V1 || (generic && !homeAccountRead && !homeDomain);
+    // Machine calls share HTTP dispatcher admission; the receiver opens MCP policy.
+    const receiverOwned = actionId === ACTION_INVOKE_ACTION_ID_V1 || !tryHome
+        || (generic && !homeAccountRead && !homeDomain);
     if (request.apiTokenPrincipal && !receiverOwned) {
         const grantCheck = evaluateApiTokenGrantV1({
             grant: request.apiTokenPrincipal.grant,
@@ -457,15 +458,16 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         const result = await executeHomeAccountRead(homeAccountRead, admittedInput, request, admission, signal, app);
         return result.ok ? formatMcpToolSuccess(result.result) : formatMcpActionFailure(result);
     }
-    if (!isExternalActionRequestVersionAllowedForAccountModeV1({
+    // OAuth/API tokens use the same Home-readable request transport as HTTP
+    // Actions. Private Account origination still requires a sealed envelope.
+    if (!request.apiTokenPrincipal && !isExternalActionRequestVersionAllowedForAccountModeV1({
         accountEncryptionMode: admission.encryptionMode,
         envelopeVersion: 1,
     })) {
-        return formatMcpToolError("e2ee_machine_required",
-            request.apiTokenPrincipal ? { message: API_TOKEN_PRESENT_USER_REFUSAL } : undefined);
+        return formatMcpToolError("e2ee_machine_required");
     }
     if (!dispatch) {
-        return formatMcpToolError("target_unavailable");
+        return formatMcpToolError(admission.encryptionMode === "e2ee" ? "e2ee_machine_required" : "target_unavailable");
     }
 
     const envelope: ExternalActionRequestEnvelope = {
@@ -480,7 +482,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
             actionId,
             envelope,
             principal,
-            ...(receiverOwned ? { homeMcp: true } : {}),
+            homeMcp: true,
         },
         { signal },
     );
@@ -492,7 +494,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     }
     if (result.kind === "placement_error") {
         const mappedCode =
-            result.code === "encrypted_action_unsupported"
+            result.code === "target_unavailable" && admission.encryptionMode === "e2ee"
                 ? "e2ee_machine_required"
                 : result.code;
         return formatMcpToolError(mappedCode, {

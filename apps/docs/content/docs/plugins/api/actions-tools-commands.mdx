@@ -691,8 +691,9 @@ connected to Home `/mcp` can call `action_execute` with `actionId`, `input`,
 and `machineId`. Use `action.spec.search` or `action.spec.get` as the `actionId`
 to inspect that Machine's installed Actions. To run one, use the qualified id
 returned by the catalog and the same Machine id. The connection's credential
-scope and MCP approval policy apply. Home returns `e2ee_machine_required`
-when protected input requires an encrypted Machine request.
+scope and MCP approval policy apply. OAuth and API-token calls on E2EE Accounts
+use the same Machine dispatch path as HTTP Actions; an unavailable E2EE target
+returns `e2ee_machine_required`. Home does not decrypt protected Account content.
 
 The **External API & SDK** surface is host-owned rather than author-declared.
 Every installed daemon Action participates in API discovery and dynamic

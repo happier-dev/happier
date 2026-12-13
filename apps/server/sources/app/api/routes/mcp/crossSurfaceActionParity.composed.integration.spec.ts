@@ -683,26 +683,6 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                     input: args,
                 });
             }
-            const refused = await mcp("tools/call", { name: "sessions_subagents_get", arguments: {
-                sessionId: crypto.randomUUID(), entryId: "subagent_sidechain:child", toolId: "child",
-            } });
-            expect(refused.statusCode).toBe(200);
-            expect(refused.json().result.isError).toBe(true);
-            expect(JSON.parse(refused.json().result.content[0].text)).toEqual(expect.objectContaining({ errorCode: "credential_scope_denied" }));
-
-            const { accountId: encryptedAccountId } = await createRotatedE2eeAccount({ seed: 56 });
-            const encryptedTokenId = crypto.randomUUID();
-            const encryptedPat = await auth.createApiToken({
-                accountId: encryptedAccountId,
-                tokenId: encryptedTokenId,
-                label: await prepareCurrentE2eeAccountApiTokenLabel(encryptedAccountId, encryptedTokenId, "Child read parity"),
-            });
-            const protectedRead = await mcp("tools/call", { name: "sessions_subagents_get", arguments: {
-                sessionId, entryId: "subagent_sidechain:child", toolId: "child",
-            } }, encryptedPat.token);
-            expect(protectedRead.statusCode).toBe(200);
-            expect(protectedRead.json().result.isError).toBe(true);
-            expect(JSON.parse(protectedRead.json().result.content[0].text)).toEqual(expect.objectContaining({ errorCode: "e2ee_machine_required" }));
         } finally {
             await app.close();
         }
@@ -837,7 +817,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
         }
     });
 
-    it("executes Workflows v2, Folders, Side Chat, and Policy actions end-to-end across External Remote MCP and HTTP API, and enforces E2EE + present_user boundaries", async () => {
+    it("executes Workflows v2, Folders, Side Chat, and Policy actions across External Remote MCP and HTTP API, and enforces present_user boundaries", async () => {
         const plainAccount = await db.account.create({ data: { encryptionMode: "plain" } });
         const plainPat = await auth.createApiToken({
             accountId: plainAccount.id,
@@ -848,14 +828,6 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             kind: "account",
             authority: "present_user",
             signIn: "new",
-        });
-
-        const { accountId: e2eeAccountId } = await createRotatedE2eeAccount({ seed: 57 });
-        const e2eeTokenId = crypto.randomUUID();
-        const e2eePat = await auth.createApiToken({
-            accountId: e2eeAccountId,
-            tokenId: e2eeTokenId,
-            label: await prepareCurrentE2eeAccountApiTokenLabel(e2eeAccountId, e2eeTokenId, "E2EE Parity"),
         });
 
         const dispatchedCalls: Array<{ actionId: string; input: unknown; target?: unknown }> = [];
@@ -991,28 +963,8 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                 code: -32602,
             });
 
-            // 3. E2EE account calling daemon-dispatched tools via External Remote MCP returns e2ee_machine_required
-            for (const { toolName, args } of cases.filter(testCase => testCase.toolName !== "actions_policy_get")) {
-                const e2eeResponse = await app.inject(remoteMcpTestRequest({
-                    method: "POST",
-                    url: "/mcp",
-                    headers: {
-                        authorization: `Bearer ${e2eePat.token}`,
-                        "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
-                    },
-                    payload: {
-                        jsonrpc: "2.0",
-                        id: `e2ee-${toolName}`,
-                        method: "tools/call",
-                        params: { name: toolName, arguments: args },
-                    },
-                }));
-                expect(e2eeResponse.statusCode).toBe(200);
-                expect(e2eeResponse.json().result.isError).toBe(true);
-                expect(JSON.parse(e2eeResponse.json().result.content[0].text)).toMatchObject({
-                    errorCode: "e2ee_machine_required",
-                });
-            }
+            // E2EE online/offline and cross-person placement use the real dispatcher
+            // in registerRemoteMcpRoutes.integration.spec.ts, rather than this stub.
 
             // 4. HTTP API: POST /v1/actions/:actionId for workflow.run.start, artifact.folders.list, ui.side_chat.list, actions.policy.get
             for (const [actionId, input] of [

@@ -5537,8 +5537,11 @@ For a generic call with `machineId`, Home resolves the selected Machine and
 checks the API token grant through the same admission path as an exact HTTP
 Action request. This path requires matching 0.3 Home and daemon builds. The
 daemon uses the connection's authenticated requester, token scope, and MCP
-Action policy for the selected contribution. Protected plaintext requests from E2EE Accounts
-return `e2ee_machine_required` through this transport.
+Action policy for the selected contribution. OAuth/API-token Machine requests
+use the same dispatcher on Plain and E2EE Accounts. An unavailable E2EE target
+returns `e2ee_machine_required`; other typed refusals retain their causes.
+Protected Account reads on Home still require Machine execution: supply
+`machineId` through `action_execute` rather than asking Home to decrypt content.
 
 Standalone MCP admits External Session Actions through the shared CLI executor before
 calling the addressed Machine's existing ActionSpec RPC method. Discovery, deletion and
