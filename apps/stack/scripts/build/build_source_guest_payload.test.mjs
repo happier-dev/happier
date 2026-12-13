@@ -474,9 +474,13 @@ test('tree reload publishes a native guest payload from the selected revision in
   const revision = await resolveSourceTreeRevision({ repoDir, treesRoot: fixture.path('trees'),
     outputDir: fixture.path('descriptors') });
   await writeFile(join(cliDir, 'src/index.ts'), 'export const snapshot = "foreign dirty edit";');
+  const initialDiagnostics = [];
   const { daemon } = await prepareTree({ repoDir, stackBaseDir: fixture.path('stacks/tree-guest'),
-    descriptorPath: revision.descriptorPath, components: [{ component: 'daemon' }], env, logger: { error() {} } });
+    descriptorPath: revision.descriptorPath, components: [{ component: 'daemon' }], env,
+    logger: { error(message) { initialDiagnostics.push(message); } } });
   assert.ok(daemon.guestPayload, 'tree reload must produce a payload without an operator root');
+  assert.equal(initialDiagnostics.filter(message => message.includes('phase=guest-input-capture')).length, 0,
+    'the selected tree is the compiler workspace, with zero second captures');
   const record = await readSourceRuntimeBundleRecord(daemon.entrypoint);
   assert.deepEqual(record.guestPayload, daemon.guestPayload);
   const launch = await resolveCliRuntimeLaunchSpec({ sourceRuntimeLaunch: record });

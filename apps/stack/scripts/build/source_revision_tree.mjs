@@ -5,13 +5,13 @@ import { chmod, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, sym
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { captureBuildInputFiles, readBuildInputDependencies } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
+import { captureBuildInputFiles, readBuildInputDependencies, readBuildInputIdentity } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { readSourceComponentBuildInputs, readSourceUiVendoredPublicInputs } from '../utils/fs/workspaceBuildInputs.mjs';
 import { readCliPrivateSourceEntries, readWorkspacePackages } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { isPidAlive } from '../utils/proc/pids.mjs';
 import { isJsonOwnerFileLockActive, JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE, withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
-import { captureSourceWebBuildInputs, readSourceRuntimeProcessCommands, setBundleReadOnly } from './build_source_runtime.mjs';
+import { readSourceRuntimeProcessCommands, setBundleReadOnly } from './build_source_runtime.mjs';
 import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
 import { readSourceGuestPayloadTargets, sourceGuestPayloadEnvironment, sourceGuestPayloadRetainedRoot } from './source_guest_payload.mjs';
 import { run, runCapture } from '../utils/proc/proc.mjs';
@@ -23,7 +23,7 @@ import { readSourceSelectionPaths, readSourceSelectionRollbackPaths } from '../r
 import { pendingSourceSelectionAwaitsActivation } from '../runtime/shared/pending_source_start.mjs';
 import { isManagedQaSourceStack, readRetainedNamedQaCuts } from '../stack/qa_green.mjs';
 import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
-import { deriveRevisionGeneratedInputs, isRevisionGeneratorInput, isRevisionKeptUntrackedPath, readDeclaredShippedPaths, readSourceRevisionDescriptor, readSourceRevisionOverlayBytes, resolveSourceRevisionIdentity, sourceRevisionKey, writeSourceRevisionDescriptor } from './source_revision.mjs';
+import { deriveRevisionGeneratedInputs, isRevisionGeneratorInput, isRevisionKeptUntrackedPath, readDeclaredShippedPaths, readSourceCaptureBuildInputs, readSourceRevisionDescriptor, readSourceRevisionOverlayBytes, resolveSourceRevisionIdentity, sourceRevisionKey, writeSourceRevisionDescriptor } from './source_revision.mjs';
 
 /**
  * Stacks that opt into authored execution use a shared revision tree and apply
@@ -35,8 +35,8 @@ import { deriveRevisionGeneratedInputs, isRevisionGeneratorInput, isRevisionKept
  *   resolve inside the tree (prepareRevisionInstall). It is
  *   built once under a lock, published by rename and kept read-only.
  * - Each Stack runs a hardlink clone of it with only its declared overlay files
- *   replaced by the selected bytes carried in their revision description. The daemon guest payload uses
- *   the same captured-input and payload owners as a bundle reload.
+ *   replaced by the selected bytes carried in their revision description. The native guest
+ *   compiler reads those authored inputs directly from the selected tree.
  *   Daemon Plugin UI graphs use the canonical source compiler once per base or
  *   changed input.
  * - A reload at commit X runs the newest base B on the same history, plus the
@@ -783,43 +783,32 @@ export async function prepareSourceTreeRuntimeComponents({ repoDir, stackBaseDir
     // The shared capture record shape: 64-hex input identity, full overlay digest.
     const sourceCapture = { revision: tree.revision, ...(tree.overlayDigest ? { overlayDigest: tree.overlayDigest } : {}),
       base: tree.base, capturedAt: new Date().toISOString(), inputIdentity: createHash('sha256').update(tree.key).digest('hex') };
-    // Role launchers contain each Stack's paths. Capture the guest compiler's
-    // real source inputs while the two roles still select the same bytes.
     const targets = component === 'daemon' || env.HAPPIER_DEV_GUEST_CLI_EXPORT === '1' ? readSourceGuestPayloadTargets(env) : null;
     let guestPayload;
     if (targets) {
-      // Payload staging rewrites copied scripts. Capture writable inputs through
-      // the bundle owner instead of carrying the base's read-only hardlinks.
-      const workspace = join(t, 'guest-workspace');
-      try {
-        const captured = await captureSourceWebBuildInputs({ repoDir: t, component: 'daemon', outputDir: workspace, signal });
-        finishPhase('guest-input-capture');
-        await setBundleReadOnly(workspace, false);
-        finishPhase('guest-input-permissions');
-        // As in bundle preparation, the finite compiler owns its process env
-        // and loader; tool subprocesses must inherit this host's build inputs.
-        const code = `const { buildSourceGuestPayload } = await import(${JSON.stringify(new URL('./source_guest_payload.mjs', import.meta.url).href)});
+      // The selected clone already owns these authored bytes and its pinned install.
+      // Keep mutable build outputs in the payload and Rust intermediates in the host store.
+      const selectedRepoDir = await realpath(t);
+      const { files } = await readSourceCaptureBuildInputs({ repoDir: selectedRepoDir, component: 'daemon' });
+      const inputIdentity = await readBuildInputIdentity({ sourceDir: selectedRepoDir, files });
+      finishPhase('guest-input-identity');
+      const code = `const { buildSourceGuestPayload } = await import(${JSON.stringify(new URL('./source_guest_payload.mjs', import.meta.url).href)});
 const timings = [];
 const payload = await buildSourceGuestPayload({ ...JSON.parse(process.argv[1]), env: process.env, onTiming: timing => timings.push(timing) });
 console.log('HSTACK_GUEST_PAYLOAD ' + JSON.stringify({ payload, timings }));`;
-        const output = await runCapture(process.execPath, sourceBuildNodeArgs({ repoDir: t, scriptPath: '--input-type=module',
-          args: ['-e', code, JSON.stringify({ repoDir: captured.repoDir, sourceRepoDir: repoDir,
-            dependencyRootDir: dependencyInstallDir, outputDir: t, targets, sourceCapture,
-            retention: { baseDir: tree.baseDir, inputIdentity: captured.inputIdentity,
-              installIdentity: tree.installIdentity, supportFingerprint: tree.supportFingerprint } })] }),
-        { cwd: t, env, signal });
-        const line = String(output).split(/\r?\n/u).find(line => line.startsWith('HSTACK_GUEST_PAYLOAD '));
-        if (!line) throw new Error('[source-tree] guest payload preparation returned no artifact');
-        const { payload, timings } = JSON.parse(line.slice('HSTACK_GUEST_PAYLOAD '.length));
-        guestPayload = payload;
-        finishPhase('guest-payload-worker');
-        for (const { phase, target, elapsedMs } of timings) {
-          logger.error(`[source-tree] phase=${phase} component=${component} target=${target} elapsedMs=${elapsedMs}`);
-        }
-      } finally {
-        phaseStarted = performance.now();
-        await rm(workspace, { recursive: true, force: true });
-        finishPhase('guest-input-cleanup');
+      const output = await runCapture(process.execPath, sourceBuildNodeArgs({ repoDir: selectedRepoDir, scriptPath: '--input-type=module',
+        args: ['-e', code, JSON.stringify({ repoDir: selectedRepoDir, sourceRepoDir: repoDir,
+          dependencyRootDir: dependencyInstallDir, outputDir: t, targets, sourceCapture,
+          retention: { baseDir: tree.baseDir, inputIdentity, installIdentity: tree.installIdentity,
+            supportFingerprint: tree.supportFingerprint } })] }),
+      { cwd: selectedRepoDir, env: { ...env, CARGO_TARGET_DIR: join(supportStoreDir(treesRoot), 'cargo-target') }, signal });
+      const line = String(output).split(/\r?\n/u).find(line => line.startsWith('HSTACK_GUEST_PAYLOAD '));
+      if (!line) throw new Error('[source-tree] guest payload preparation returned no artifact');
+      const { payload, timings } = JSON.parse(line.slice('HSTACK_GUEST_PAYLOAD '.length));
+      guestPayload = payload;
+      finishPhase('guest-payload-worker');
+      for (const { phase, target, elapsedMs } of timings) {
+        logger.error(`[source-tree] phase=${phase} component=${component} target=${target} elapsedMs=${elapsedMs}`);
       }
     }
     let record;

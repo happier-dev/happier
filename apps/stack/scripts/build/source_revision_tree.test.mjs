@@ -16,6 +16,7 @@ import { inspectDependencyRefresh } from '../utils/proc/dependency_refresh.mjs';
 import { generateServerClients, installServerGeneratorFixture, readGeneratedClientFields, writeServerSchemas, FIXTURE_MACHINE_SCHEMA } from '../testkit/core/server_generator_fixture.mjs';
 import { resolveSourceRevision, resolveSourceRevisionIdentity, writeSourceRevisionDescriptor } from './source_revision.mjs';
 import { beginPendingSourceStart } from '../runtime/shared/pending_source_start.mjs';
+import { emitSourceRuntimeSourceTimes, parseSourceRuntimeSourceCapturesLine } from '../runtime/shared/source_bundle_record.mjs';
 import { prepareSourceTreeRuntimeComponents, prepareStackSourceRevisionTree, releaseStackSourceRevisionTree, releaseStackSourceTrees,
   recordSourceTreeBases, resolveSourceTreeRevision, selectsSourceTreeReload, setSourceRevisionTreeWritable, sourceRevisionTreesRoot, sweepSourceRevisionBases,
   writeSourceRevisionArchive } from './source_revision_tree.mjs';
@@ -524,15 +525,29 @@ test('reloads at later commits run the existing base plus the commit diff; a dep
   await gitIn('checkout', '--quiet', '--', '.');
   await gitIn('clean', '-fdq');
   const treesRoot = fixture.path('trees');
+  const controllerTreesRoot = fixture.path('controller-trees');
   let reloads = 0;
   const reload = async () => {
     const stack = `s${reloads += 1}`;
-    const revision = await resolveSourceTreeRevision({ repoDir, treesRoot, rev: 'HEAD', overlay: [],
+    const revision = await resolveSourceTreeRevision({ repoDir, treesRoot: controllerTreesRoot, rev: 'HEAD', overlay: [],
       outputDir: fixture.path(`descriptors-${stack}`) });
     return await prepareStackSourceRevisionTree({ repoDir, treesRoot, treeDir: fixture.path(`stacks/${stack}/tree`),
       descriptorPath: revision.descriptorPath });
   };
   const first = await reload();
+  const capturedAt = new Date().toISOString();
+  let prepareMessage = '';
+  const workerStdout = t.mock.method(process.stdout, 'write', chunk => {
+    prepareMessage += chunk;
+    return true;
+  });
+  try {
+    emitSourceRuntimeSourceTimes({ daemon: capturedAt }, {
+      daemon: { revision: first.revision, base: first.base, inputIdentity: 'a'.repeat(64), capturedAt },
+    });
+  } finally { workerStdout.mock.restore(); }
+  const captures = parseSourceRuntimeSourceCapturesLine(prepareMessage);
+  await recordSourceTreeBases({ treesRoot: controllerTreesRoot, bases: [captures.daemon.base] });
   const commitEdit = async (path, text) => {
     await writeFile(join(repoDir, path), text);
     await gitIn('commit', '--quiet', '-am', path);

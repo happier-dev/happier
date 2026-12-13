@@ -68,8 +68,9 @@ function normalizeSourceCapture(value) {
   const revision = typeof value.revision === 'string' && /^[a-f0-9]{40,64}$/.test(value.revision) ? value.revision : null;
   const overlayDigest = revision && typeof value.overlayDigest === 'string' && /^[a-f0-9]{64}$/.test(value.overlayDigest)
     ? value.overlayDigest : null;
+  const base = revision && typeof value.base === 'string' && /^[a-f0-9]{40,64}$/.test(value.base) ? value.base : null;
   return { inputIdentity: value.inputIdentity, capturedAt: new Date(value.capturedAt).toISOString(),
-    ...(revision ? { revision, overlayDigest } : {}) };
+    ...(revision ? { revision, overlayDigest } : {}), ...(base ? { base } : {}) };
 }
 
 /** `rev=<sha>` or `rev=<sha>+overlay:<digest prefix>`; captures of a dirty checkout have no revision. */
