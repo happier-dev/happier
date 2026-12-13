@@ -147,12 +147,10 @@ export async function listDiscussionGrantsInTx(tx: Tx, input: DiscussionActorInp
     const context = await resolveDiscussionContextInTx(tx, { discussionId: input.discussionId, accountId: input.actorAccountId,
         authentication: input.authentication, includeActorAudience: true });
     if (!context) return discussionFailure("discussion_not_found");
-    const [grantRows, knownActors] = await Promise.all([
-        tx.discussionGrant.findMany({ where: { discussionId: input.discussionId }, include: {
-            team: { select: { name: true } }, teamGroup: { select: { name: true, teamId: true } },
-        } }),
-        loadDiscussionKnownAccountActorFactsInTx(tx, [input.discussionId]),
-    ]);
+    const grantRows = await tx.discussionGrant.findMany({ where: { discussionId: input.discussionId }, include: {
+        team: { select: { name: true } }, teamGroup: { select: { name: true, teamId: true } },
+    } });
+    const knownActors = await loadDiscussionKnownAccountActorFactsInTx(tx, [input.discussionId]);
     const { accountGrants: accounts, teamGrants: teams, groupGrants: groups } = projectResourceGrantRows(grantRows);
     const subjects: DiscussionAccountActorSubject[] = [
         { discussionId: input.discussionId, accountId: context.ownerAccountId },
@@ -621,12 +619,10 @@ export async function readDiscussionRecipientCensusInTx(tx: Tx, input: Discussio
     if (taskRowIdForDiscussion(input.discussionId) !== null) return discussionFailure('data_key_not_required');
     if (!context.keyReadiness) return discussionFailure("recipient_key_unavailable");
     const audience = await resolveDiscussionAudienceInTx(tx, input.discussionId);
-    const [row, accounts, envelopes, current] = await Promise.all([
-        tx.discussion.findUniqueOrThrow({ where: { id: input.discussionId }, select: { dataEncryptionKey: true } }),
-        tx.account.findMany({ where: { id: { in: audience } }, select: RECIPIENT_READINESS_SELECT, orderBy: { id: "asc" } }),
-        tx.discussionKeyEnvelope.findMany({ where: { discussionId: input.discussionId } }),
-        context.storageMode === "e2ee" ? readCurrentAccountResourceRecipientsInTx(tx, audience) : undefined,
-    ]);
+    const row = await tx.discussion.findUniqueOrThrow({ where: { id: input.discussionId }, select: { dataEncryptionKey: true } });
+    const accounts = await tx.account.findMany({ where: { id: { in: audience } }, select: RECIPIENT_READINESS_SELECT, orderBy: { id: "asc" } });
+    const envelopes = await tx.discussionKeyEnvelope.findMany({ where: { discussionId: input.discussionId } });
+    const current = context.storageMode === "e2ee" ? await readCurrentAccountResourceRecipientsInTx(tx, audience) : undefined;
     const census = projectResourceRecipientCensus({ access: context.access, ownerDataEncryptionKey: row.dataEncryptionKey,
         callerDataEncryptionKey: context.dataEncryptionKey ? privacyKit.decodeBase64(context.dataEncryptionKey) : null,
         accounts: accounts.map(account => ({ account, readiness: deriveAccountRecipientEnvelopeReadinessFromRow(account),
@@ -652,10 +648,8 @@ export async function commitDiscussionRecipientKeyEnvelopesInTx(tx: Tx, input: D
 
 async function readDiscussionGrantAudienceRowsForTeamsInTx(tx: Tx, teamIds: readonly string[]) {
     if (teamIds.length === 0) return [];
-    const [teamGrants, groups] = await Promise.all([
-        tx.discussionGrant.findMany({ where: { principalKind: 'team', teamId: { in: [...teamIds] } }, select: { discussionId: true } }),
-        tx.teamGroup.findMany({ where: { teamId: { in: [...teamIds] } }, select: { id: true } }),
-    ]);
+    const teamGrants = await tx.discussionGrant.findMany({ where: { principalKind: 'team', teamId: { in: [...teamIds] } }, select: { discussionId: true } });
+    const groups = await tx.teamGroup.findMany({ where: { teamId: { in: [...teamIds] } }, select: { id: true } });
     const discussionIds = new Set(teamGrants.map(grant => grant.discussionId));
     for (const ids of portableQueryChunks({ values: groups.map(group => group.id), bindingsPerValue: 1 })) {
         const grants = await tx.discussionGrant.findMany({ where: { principalKind: 'group', teamGroupId: { in: [...ids] } }, select: { discussionId: true } });

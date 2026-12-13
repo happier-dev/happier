@@ -42,7 +42,7 @@ function sendReadError(reply: ReadErrorReply, error: unknown) {
     throw error;
 }
 
-/** Composed detail + human read: runs counts, reviewer requests, and verdicts in one parallel wave after admission. */
+/** Composed detail + human read: runs counts, reviewer requests, and verdicts serially in the admitted transaction. */
 export async function readAdmittedReviewGetInTx(tx: Tx, input: Readonly<{
     actorAccountId: string;
     reviewId: string;
@@ -51,15 +51,12 @@ export async function readAdmittedReviewGetInTx(tx: Tx, input: Readonly<{
     const access = await resolveReviewAccessInTx(tx, { actorAccountId: input.actorAccountId, reviewId: input.reviewId,
         includeDetail: true, includeContentArtifact: input.includeContentArtifact });
     if (!access) throw Object.assign(new Error('review_not_found'), { code: 'review_not_found' });
-    const countsPromise = readAdmittedReviewCountsInTx(tx, [access.reviewId]);
-    const [countsById, human] = await Promise.all([
-        countsPromise,
-        readAdmittedReviewHumanStateInTx(tx, { actorAccountId: input.actorAccountId, access,
-            facts: {
-                currentRoundOrdinal: access.detail.metadata.currentRoundOrdinal,
-                pendingDecisionCount: countsPromise.then(map => map.get(access.reviewId)?.needsDecision ?? 0),
-            } }),
-    ]);
+    const countsById = await readAdmittedReviewCountsInTx(tx, [access.reviewId]);
+    const human = await readAdmittedReviewHumanStateInTx(tx, { actorAccountId: input.actorAccountId, access,
+        facts: {
+            currentRoundOrdinal: access.detail.metadata.currentRoundOrdinal,
+            pendingDecisionCount: countsById.get(access.reviewId)?.needsDecision ?? 0,
+        } });
     const review = projectAdmittedReviewDetail(access, countsById.get(access.reviewId) ?? { total: 0, needsDecision: 0 });
     const content = access.content;
     return { review, human, ...(content?.ok ? { contentArtifact: projectArtifactHttpRead(content.artifact) } : {}) };

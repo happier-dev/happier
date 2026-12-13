@@ -2010,14 +2010,12 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
             && ref.invocationRecordIds.length > 0) ?? [];
         const activeRunIds = params.includeActiveWaits
             ? candidateRows.filter(row => !AUTOMATION_RUN_TERMINAL_STATES.some(state => state === row.state)).map(row => row.id) : [];
-        const [progress, selectedInvocations, continuation, pageKeys] = await Promise.all([
-            readWorkflowRunProjectionProgressInTx(tx, candidateRows,
-                publicSelection ? "membership" : includeHeld ? "held" : "root"),
-            readSelectedWorkflowRunInvocationsInTx(tx, selectedReferences, activeRunIds),
-            readWorkflowRunFrontierContinuationsInTx(tx, candidateRows),
-            readPageKeys && privateRows.length > 0
-                ? withWorkflowRunAccess(() => readPageKeys(tx, privateRows)) : Promise.resolve(null),
-        ]);
+        const progress = await readWorkflowRunProjectionProgressInTx(tx, candidateRows,
+            publicSelection ? "membership" : includeHeld ? "held" : "root");
+        const selectedInvocations = await readSelectedWorkflowRunInvocationsInTx(tx, selectedReferences, activeRunIds);
+        const continuation = await readWorkflowRunFrontierContinuationsInTx(tx, candidateRows);
+        const pageKeys = readPageKeys && privateRows.length > 0
+            ? await withWorkflowRunAccess(() => readPageKeys(tx, privateRows)) : null;
         return { candidateRows, ...progress, selectedInvocations, continuation, pageKeys, batchHasMore: rows.length > batchSize };
     };
     // Exact page bytes depend on validation. Capture request visibility once,
@@ -2037,13 +2035,11 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
             const callerScope = visibility.length === 0 ? { accountId } : workflowRunVisibilityWhere(accountId, visibility);
             const visibleTriggerAutomationId = triggerAudience && visibility.some(scope => scope.sourceArtifactId === triggerAudience.sourceArtifactId
                 && scope.visibleTeamIds.includes(triggerAudience.visibleTeamId)) ? triggerAudience.automationId : undefined;
-            const [batch, triggerDispositions] = await Promise.all([
-                captureBatch(tx, callerScope, readPageKeys, afterDate, afterId, wanted),
-                dispositionTriggerId !== undefined
-                    ? listAutomationTriggerDispositionsInSnapshot(tx, { accountId, triggerId: dispositionTriggerId,
-                        automationId: params.automationId, visibleTriggerAutomationId, visibleRunScope: workflowSummaryVisibilitySql(accountId, visibility) })
-                    : undefined,
-            ]);
+            const batch = await captureBatch(tx, callerScope, readPageKeys, afterDate, afterId, wanted);
+            const triggerDispositions = dispositionTriggerId !== undefined
+                ? await listAutomationTriggerDispositionsInSnapshot(tx, { accountId, triggerId: dispositionTriggerId,
+                    automationId: params.automationId, visibleTriggerAutomationId, visibleRunScope: workflowSummaryVisibilitySql(accountId, visibility) })
+                : undefined;
             return { callerScope, readPageKeys, batch, triggerDispositions };
         },
         materialize: async ({ callerScope, readPageKeys, batch: firstBatch, triggerDispositions }) => {

@@ -13,7 +13,7 @@ describe('composed admitted Review read', () => {
         let metadataQueries = 0;
         let artifactQueries = 0;
         const artifact = {
-            id: 'review', kind: null, accountId: 'owner', account: { encryptionMode: 'plain' },
+            id: 'review', kind: null, accountId: 'owner', sharedFolderId: null, account: { encryptionMode: 'plain' },
             createdAt: new Date(1), updatedAt: new Date(2),
             grants: [{ id: 'grant', principalKind: 'account', accountId: 'person', teamId: null, teamGroupId: null,
                 accessLevel: 'edit', account: { status: 'active' }, team: null, teamGroup: null }],
@@ -55,9 +55,9 @@ describe('composed admitted Review read', () => {
         expect({ artifactQueries, metadataQueries, groupedQueries }).toEqual({ artifactQueries: 1, metadataQueries: 1, groupedQueries: 1 });
     });
 
-    it('overlaps counts, requested reviewers, and verdicts in one post-access wave on review.get without redundant Zod parses', async () => {
+    it('executes counts, requested reviewers, and verdicts serially in tx on review.get without redundant Zod parses', async () => {
         const artifact = {
-            id: 'review', kind: null, accountId: 'owner', account: { encryptionMode: 'plain' },
+            id: 'review', kind: null, accountId: 'owner', sharedFolderId: null, account: { encryptionMode: 'plain' },
             createdAt: new Date(1), updatedAt: new Date(2),
             grants: [{ id: 'grant', principalKind: 'account', accountId: 'person', teamId: null, teamGroupId: null,
                 accessLevel: 'edit', account: { status: 'active' }, team: null, teamGroup: null }],
@@ -66,29 +66,33 @@ describe('composed admitted Review read', () => {
             state: 'completed', currentRoundOrdinal: 2, projectSourceId: null, workflowId: null,
             workflowRunId: null, sourceSessionId: null, sourceSessionSeq: null,
             startedAt: new Date(1), finishedAt: new Date(2) };
-        const postAccessStarted: string[] = [];
+        const postAccessReads: string[] = [];
         let audienceReads = 0;
-        let finishCounts!: () => void;
-        const countsReady = new Promise<void>(resolve => { finishCounts = resolve; });
+        let inFlight = 0;
+        let maxConcurrent = 0;
+        const track = async <T>(label: string | null, fn: () => T): Promise<T> => {
+            inFlight += 1;
+            if (inFlight > maxConcurrent) maxConcurrent = inFlight;
+            if (label) postAccessReads.push(label);
+            await Promise.resolve();
+            try { return fn(); } finally { inFlight -= 1; }
+        };
         const tx = {
             artifact: {
-                findMany: async () => { audienceReads++; return [artifact]; },
-                findUnique: async () => artifact,
+                findMany: () => { audienceReads++; return track(null, () => [artifact]); },
+                findUnique: () => track(null, () => artifact),
             },
-            reviewMetadata: { findUnique: async () => metadata },
-            reviewRequestedReviewer: { findMany: async () => { postAccessStarted.push('requests'); return []; } },
-            reviewVerdict: { findMany: async () => { postAccessStarted.push('verdicts'); return []; } },
-            $queryRaw: async () => { postAccessStarted.push('counts'); await countsReady; return [{ reviewId: 'review', total: 5, needsDecision: 2 }]; },
+            reviewMetadata: { findUnique: () => track(null, () => metadata) },
+            reviewRequestedReviewer: { findMany: () => track('requests', () => []) },
+            reviewVerdict: { findMany: () => track('verdicts', () => []) },
+            $queryRaw: () => track('counts', () => [{ reviewId: 'review', total: 5, needsDecision: 2 }]),
         } as unknown as Tx;
         const itemParse = vi.spyOn(ReviewListItemV1Schema, 'parse');
         const humanParse = vi.spyOn(ReviewHumanStateV1Schema, 'parse');
         try {
-            const pending = readAdmittedReviewGetInTx(tx, { actorAccountId: 'person', reviewId: 'review', includeContentArtifact: false });
-            await vi.waitFor(() => {
-                expect(postAccessStarted.slice().sort()).toEqual(['counts', 'requests', 'verdicts']);
-            }, { timeout: 200 });
-            finishCounts();
-            const result = await pending;
+            const result = await readAdmittedReviewGetInTx(tx, { actorAccountId: 'person', reviewId: 'review', includeContentArtifact: false });
+            expect(maxConcurrent).toBe(1);
+            expect(postAccessReads).toEqual(['counts', 'requests', 'verdicts']);
             expect(audienceReads).toBe(0);
             expect(itemParse).toHaveBeenCalledTimes(0);
             expect(humanParse).toHaveBeenCalledTimes(0);

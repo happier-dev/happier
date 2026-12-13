@@ -1236,11 +1236,11 @@ export function discussionReadCostContracts() {
         });
 
         console.info('DISCUSSION_R4_WAVE_COUNTS', JSON.stringify({ viewerFactsWaveStats, quoteAncestryWaveStats }));
-        // Round 1: [grants, participants, knownActors (2), missing latest, cursors] -> Round 2: unread aggregate.
-        expect(viewerFactsWaveStats.waves).toBeLessThanOrEqual(2);
-        expect(viewerFactsWaveStats.maxInFlight).toBeGreaterThanOrEqual(4);
-        // All 3 per-discussion recursive-CTE ancestor lookups launch in 1 concurrent wave.
+        // Interactive transactions share one DB connection, so queries run serially (maxInFlight === 1).
+        expect(viewerFactsWaveStats.maxInFlight).toBe(1);
+        expect(viewerFactsWaveStats.waves).toBeGreaterThanOrEqual(5);
+        // All 3 per-discussion recursive-CTE ancestor lookups are batched into one serial query.
         expect(quoteAncestryWaveStats.waves).toBe(1);
-        expect(quoteAncestryWaveStats.maxInFlight).toBe(3);
+        expect(quoteAncestryWaveStats.maxInFlight).toBe(1);
     });
 }

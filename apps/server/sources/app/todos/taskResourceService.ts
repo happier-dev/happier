@@ -134,9 +134,14 @@ export async function listTaskResourcesInTx(tx: Tx, actorAccountId: string, sele
     const arms: Prisma.UserKVStoreWhereInput[][] = selection === undefined ? [[access.owned], ...access.received.map(arm => [arm])]
         : [[{ OR: [access.owned, ...access.received] },
             { OR: [...byOwner].map(([accountId, keys]) => ({ accountId, key: { in: keys } })) }]];
-    const rows = mergeResourceGrantArmPages(await Promise.all(arms.map(conditions => tx.userKVStore.findMany({
-        where: { ...taskRowsWhere, AND: conditions },
-        select: { ...taskReadSelect(actorAccountId), updatedAt: true }, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }] }))),
+    const armPages = [];
+    for (const conditions of arms) {
+        armPages.push(await tx.userKVStore.findMany({
+            where: { ...taskRowsWhere, AND: conditions },
+            select: { ...taskReadSelect(actorAccountId), updatedAt: true }, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
+        }));
+    }
+    const rows = mergeResourceGrantArmPages(armPages,
         (left, right) => right.updatedAt.getTime() - left.updatedAt.getTime() || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
     const admissions = await resolveTaskGrantAdmissionsForRowsInTx(tx, rows, { actorAccountId, authentication });
     const actor = rows.some(row => row.account.encryptionMode === 'e2ee' && admissions.get(row.id)?.ok)
@@ -277,10 +282,8 @@ export async function deleteTaskResource(input: TaskActorInput): Promise<TaskRes
             ownerAccountId: context.row.accountId,
             audienceAccountIds: audience,
         });
-        await Promise.all([
-            tx.taskGrant.deleteMany({ where: { taskId: context.row.id } }),
-            tx.taskKeyEnvelope.deleteMany({ where: { taskId: context.row.id } }),
-        ]);
+        await tx.taskGrant.deleteMany({ where: { taskId: context.row.id } });
+        await tx.taskKeyEnvelope.deleteMany({ where: { taskId: context.row.id } });
         return { ok: true, value: { deleted: true } };
     });
 }

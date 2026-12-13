@@ -29,24 +29,24 @@ export async function admitReviewRequestedReviewersInTx(tx: Tx, input: Readonly<
     const groupIds = [...new Set(input.reviewers.flatMap(({ principal }) => principal.kind === 'group' ? [principal.groupId] : []))];
     const membership = { status: 'active', account: { status: 'active' }, team: { archivedAt: null },
         role: { in: ['owner', 'admin', 'member'] } } satisfies Prisma.TeamMembershipWhereInput;
-    const [teamRows, groupRows] = await Promise.all([
-        Promise.all(portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 7 }).map(ids =>
-            tx.teamMembership.findMany({ where: { teamId: { in: [...ids] }, ...membership }, select: { teamId: true, accountId: true } }))),
-        Promise.all(portableQueryChunks({ values: groupIds, bindingsPerValue: 1, fixedBindings: 7 }).map(ids =>
-            tx.teamGroupMembership.findMany({ where: { teamGroupId: { in: [...ids] }, teamMembership: membership },
-                select: { teamGroupId: true, teamMembership: { select: { accountId: true } } } }))),
-    ]);
     const teamAccounts = new Map<string, string[]>();
-    for (const row of teamRows.flat()) {
-        const accounts = teamAccounts.get(row.teamId) ?? [];
-        accounts.push(row.accountId);
-        teamAccounts.set(row.teamId, accounts);
+    for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 7 })) {
+        const rows = await tx.teamMembership.findMany({ where: { teamId: { in: [...ids] }, ...membership }, select: { teamId: true, accountId: true } });
+        for (const row of rows) {
+            const accounts = teamAccounts.get(row.teamId) ?? [];
+            accounts.push(row.accountId);
+            teamAccounts.set(row.teamId, accounts);
+        }
     }
     const groupAccounts = new Map<string, string[]>();
-    for (const row of groupRows.flat()) {
-        const accounts = groupAccounts.get(row.teamGroupId) ?? [];
-        accounts.push(row.teamMembership.accountId);
-        groupAccounts.set(row.teamGroupId, accounts);
+    for (const ids of portableQueryChunks({ values: groupIds, bindingsPerValue: 1, fixedBindings: 7 })) {
+        const rows = await tx.teamGroupMembership.findMany({ where: { teamGroupId: { in: [...ids] }, teamMembership: membership },
+            select: { teamGroupId: true, teamMembership: { select: { accountId: true } } } });
+        for (const row of rows) {
+            const accounts = groupAccounts.get(row.teamGroupId) ?? [];
+            accounts.push(row.teamMembership.accountId);
+            groupAccounts.set(row.teamGroupId, accounts);
+        }
     }
     const requests = input.reviewers.map(reviewer => ({ id: randomUUID(), reviewId: input.reviewId, roundOrdinal: input.roundOrdinal,
         principalKey: reviewReviewerPrincipalKey(reviewer.principal), principal: reviewer.principal, required: reviewer.required }));

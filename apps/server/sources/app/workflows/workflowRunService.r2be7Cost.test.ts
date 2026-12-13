@@ -237,7 +237,7 @@ it('R2-BE-7a: admitWorkflowRun acquires publication locks 1x and avoids redundan
     expect(invocationAttentionQueries).toBe(0);
 });
 
-it('R2-BE-7b: listWorkflowRuns parallelizes progress, selected invocations, frontier continuations, and page keys', async () => {
+it('R2-BE-7b: listWorkflowRuns executes progress, selected invocations, frontier continuations, and page keys serially in tx', async () => {
     vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
     vi.stubEnv('HAPPY_DB_PROVIDER', 'postgres');
 
@@ -287,53 +287,58 @@ it('R2-BE-7b: listWorkflowRuns parallelizes progress, selected invocations, fron
         _count: { workflowInvocations: 1 },
     };
 
-    let progressStarted = false;
-    let releaseProgress: (() => void) | null = null;
-    const progressBarrier = new Promise<void>(resolve => { releaseProgress = resolve; });
+    let inFlight = 0;
+    let maxConcurrent = 0;
+    let progressPending = false;
     let keysStartedWhileProgressPending = false;
+    const track = async <T>(fn: () => Promise<T>): Promise<T> => {
+        inFlight += 1;
+        if (inFlight > maxConcurrent) maxConcurrent = inFlight;
+        try { return await fn(); } finally { inFlight -= 1; }
+    };
 
     boundary.tx = {
         account: {
-            findMany: async () => [{
+            findMany: () => track(async () => [{
                 id: accountId,
                 seq: 1,
                 publicKey: 'ab'.repeat(32),
                 encryptionMode: 'plain',
                 contentPublicKey: null,
                 contentPublicKeySig: null,
-            }],
+            }]),
         },
-        teamMembership: { findMany: async () => [] },
-        artifactGrant: { findMany: async () => [] },
+        teamMembership: { findMany: () => track(async () => []) },
+        artifactGrant: { findMany: () => track(async () => []) },
+        simpleCache: { findUnique: () => track(async () => null) },
         automationRun: {
-            findMany: async (args: { select?: Record<string, unknown> }) => {
+            groupBy: () => track(async () => []),
+            findMany: (args: { select?: Record<string, unknown> }) => track(async () => {
                 if (args?.select && Object.keys(args.select).length === 2 && 'workflowAcceptedSnapshotEnvelope' in args.select) {
                     return [{ id: runId, workflowAcceptedSnapshotEnvelope: '{}' }];
                 }
                 return [{ ...row, workflowAcceptedSnapshotEnvelope: '{}' }];
-            },
+            }),
         },
         workflowRunInvocation: {
-            groupBy: async () => {
-                if (!progressStarted) {
-                    progressStarted = true;
-                    await Promise.race([
-                        progressBarrier,
-                        new Promise<void>(resolve => setTimeout(resolve, 100)),
-                    ]);
+            groupBy: () => track(async () => {
+                progressPending = true;
+                try {
+                    await new Promise<void>(resolve => setTimeout(resolve, 20));
+                    return [];
+                } finally {
+                    progressPending = false;
                 }
-                return [];
-            },
-            findMany: async () => [],
+            }),
+            findMany: () => track(async () => []),
         },
         workflowRunDataKeyEnvelope: {
-            findMany: async () => {
-                if (progressStarted) {
+            findMany: () => track(async () => {
+                if (progressPending) {
                     keysStartedWhileProgressPending = true;
-                    releaseProgress?.();
                 }
                 return [];
-            },
+            }),
         },
     };
 
@@ -344,7 +349,8 @@ it('R2-BE-7b: listWorkflowRuns parallelizes progress, selected invocations, fron
     });
 
     expect(result.runs).toHaveLength(1);
-    expect(keysStartedWhileProgressPending).toBe(true);
+    expect(keysStartedWhileProgressPending).toBe(false);
+    expect(maxConcurrent).toBe(1);
 });
 
 it('R2-BE-7c: summarizeCombinedWorkflowRuns uses O(n) incremental byte accounting instead of O(n^2) envelope re-serialization', async () => {

@@ -195,20 +195,18 @@ export async function loadDiscussionKnownAccountActorFactsInTx(tx: Tx, discussio
     const recentAuthors = new Map(discussionIds.map(discussionId => [discussionId, new Map<string, number>()]));
     if (discussionIds.length === 0) return { subjectsByDiscussion: new Map(), recentAuthorAccountIdsByDiscussion: new Map() };
     const producer = sql.sql`m.${name('producerV1')}`;
-    const [authorGroups, producerRows] = await Promise.all([
-        tx.discussionMessage.groupBy({
-            by: ['discussionId', 'authorAccountId'],
-            where: { discussionId: { in: [...discussionIds] }, NOT: { authorAccountId: null } },
-            _max: { seq: true },
-        }),
-        // This path is only a candidate filter. Stored producer admission still owns attribution validity.
-        tx.$queryRaw<Pick<DiscussionMessageRow, 'id' | 'discussionId' | 'producerV1'>[]>(sql.sql`
-            SELECT m.${name('id')}, m.${name('discussionId')}, ${producer}
-            FROM ${name('DiscussionMessage')} m
-            WHERE m.${name('discussionId')} IN (${sql.join(discussionIds)})
-                AND ${discussionJsonText(producer, ['kind'])} = 'agent'
-                AND ${discussionJsonText(producer, ['actionRequestAttributionV1', 'requester', 'accountId'])} IS NOT NULL`),
-    ]);
+    const authorGroups = await tx.discussionMessage.groupBy({
+        by: ['discussionId', 'authorAccountId'],
+        where: { discussionId: { in: [...discussionIds] }, NOT: { authorAccountId: null } },
+        _max: { seq: true },
+    });
+    // This path is only a candidate filter. Stored producer admission still owns attribution validity.
+    const producerRows = await tx.$queryRaw<Pick<DiscussionMessageRow, 'id' | 'discussionId' | 'producerV1'>[]>(sql.sql`
+        SELECT m.${name('id')}, m.${name('discussionId')}, ${producer}
+        FROM ${name('DiscussionMessage')} m
+        WHERE m.${name('discussionId')} IN (${sql.join(discussionIds)})
+            AND ${discussionJsonText(producer, ['kind'])} = 'agent'
+            AND ${discussionJsonText(producer, ['actionRequestAttributionV1', 'requester', 'accountId'])} IS NOT NULL`);
     for (const group of authorGroups) {
         if (group.authorAccountId === null) continue;
         const subjects = subjectBuckets.get(group.discussionId);
@@ -336,23 +334,20 @@ export async function loadDiscussionViewerFactsInTx(tx: Tx, params: Readonly<{
 
     // Match the explicit roster's disclosure boundary. Collective grants do not
     // disclose membership; only Accounts already disclosed by content join the roster.
-    // The remaining reads depend only on params.discussions and run in one DB wave.
-    const [accountGrants, participants, knownActors, missingMessages, cursors] = await Promise.all([
-        tx.discussionGrant.findMany({ where: { principalKind: 'account', discussionId: { in: discussionIds } },
-            select: { discussionId: true, accountId: true }, orderBy: { accountId: 'asc' } }),
-        tx.discussionParticipant.findMany({ where: { discussionId: { in: discussionIds }, removedAt: null, sessionId: { not: null } },
-            select: { discussionId: true, sessionId: true }, orderBy: { participantSlotId: 'asc' } }),
-        loadDiscussionKnownAccountActorFactsInTx(tx, discussionIds, params.messageAdmissions),
-        missing.length
-            ? tx.discussionMessage.findMany({ where: { OR: missing }, select: DISCUSSION_MESSAGE_SELECT })
-            : Promise.resolve([] as DiscussionMessageRow[]),
-        params.tracked
-            ? params.readCursors ?? tx.discussionReadState.findMany({
-                where: { accountId: params.viewerAccountId, discussionId: { in: discussionIds } },
-                select: { discussionId: true, lastReadSeq: true },
-            })
-            : Promise.resolve([] as DiscussionCursorRow[]),
-    ]);
+    const accountGrants = await tx.discussionGrant.findMany({ where: { principalKind: 'account', discussionId: { in: discussionIds } },
+        select: { discussionId: true, accountId: true }, orderBy: { accountId: 'asc' } });
+    const participants = await tx.discussionParticipant.findMany({ where: { discussionId: { in: discussionIds }, removedAt: null, sessionId: { not: null } },
+        select: { discussionId: true, sessionId: true }, orderBy: { participantSlotId: 'asc' } });
+    const knownActors = await loadDiscussionKnownAccountActorFactsInTx(tx, discussionIds, params.messageAdmissions);
+    const missingMessages: DiscussionMessageRow[] = missing.length
+        ? await tx.discussionMessage.findMany({ where: { OR: missing }, select: DISCUSSION_MESSAGE_SELECT })
+        : [];
+    const cursors: readonly DiscussionCursorRow[] = params.tracked
+        ? params.readCursors ?? await tx.discussionReadState.findMany({
+            where: { accountId: params.viewerAccountId, discussionId: { in: discussionIds } },
+            select: { discussionId: true, lastReadSeq: true },
+        })
+        : [];
     summaryMessages.push(...missingMessages);
     const accountSubjectsByDiscussion = new Map(params.discussions.map(discussion => {
         const subjects = new Map<string, DiscussionAccountActorSubject>();

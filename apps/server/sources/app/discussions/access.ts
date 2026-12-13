@@ -47,12 +47,10 @@ type DiscussionMutationAudienceInput = Readonly<{
 
 async function readDiscussionParticipantSessionIdsInTx(tx: Tx, input: DiscussionMutationAudienceInput) {
     if (!input.includeParticipantSessions) return [];
-    const [participants, edges] = await Promise.all([
-        tx.discussionParticipant.findMany({ where: { discussionId: input.discussionId, removedAt: null },
-            select: { sessionId: true } }),
-        tx.sessionFollowEdge.findMany({ where: { sourceDiscussionId: input.discussionId },
-            select: { destinationSessionId: true } }),
-    ]);
+    const participants = await tx.discussionParticipant.findMany({ where: { discussionId: input.discussionId, removedAt: null },
+        select: { sessionId: true } });
+    const edges = await tx.sessionFollowEdge.findMany({ where: { sourceDiscussionId: input.discussionId },
+        select: { destinationSessionId: true } });
     return [...participants.flatMap(participant => participant.sessionId ? [participant.sessionId] : []),
         ...edges.map(edge => edge.destinationSessionId)];
 }
@@ -495,13 +493,11 @@ export async function readDiscussionTeamScopedIdsInTx(tx: Tx, input: Readonly<{
     if (!qualification.ok) return qualification;
     const arms = resourceGrantArmWheres(input.actorAccountId, input.sharedWithTeamId);
     const independent = { OR: [{ ownerAccountId: input.actorAccountId }, { grants: { some: arms.account } }] };
-    const [teams, groups] = await Promise.all([
-        tx.discussionGrant.findMany({ where: { principalKind: 'team', teamId: input.sharedWithTeamId,
-            OR: [arms.team, { discussion: independent }] }, select: { discussionId: true } }),
-        tx.discussionGrant.findMany({ where: { principalKind: 'group', teamGroup: {
-            teamId: input.sharedWithTeamId, archivedAt: null, team: { archivedAt: null },
-        }, OR: [arms.group, { discussion: independent }] }, select: { discussionId: true } }),
-    ]);
+    const teams = await tx.discussionGrant.findMany({ where: { principalKind: 'team', teamId: input.sharedWithTeamId,
+        OR: [arms.team, { discussion: independent }] }, select: { discussionId: true } });
+    const groups = await tx.discussionGrant.findMany({ where: { principalKind: 'group', teamGroup: {
+        teamId: input.sharedWithTeamId, archivedAt: null, team: { archivedAt: null },
+    }, OR: [arms.group, { discussion: independent }] }, select: { discussionId: true } });
     const teamIds = new Set(teams.map(row => row.discussionId)), groupIds = new Set(groups.map(row => row.discussionId));
     const resourceIds = [...new Set([...teamIds, ...groupIds])];
     const shareScopes = new Map(resourceIds.map(id => [id,
@@ -675,14 +671,12 @@ export async function isDiscussionRecipientKeyPreparationRequiredInTx(tx: Tx, in
     const audience = input.context.audienceAccountIds ?? await resolveDiscussionAudienceInTx(tx, input.discussionId);
     const recipientIds = audience.filter(accountId => accountId !== input.context.ownerAccountId);
     if (recipientIds.length === 0) return false;
-    const [accounts, envelopes, current] = await Promise.all([
-        tx.account.findMany({ where: { id: { in: recipientIds } }, select: RECIPIENT_READINESS_SELECT }),
-        tx.discussionKeyEnvelope.findMany({ where: { discussionId: input.discussionId,
-            recipientAccountId: { in: recipientIds } }, select: {
-                recipientAccountId: true, encryptedDataKey: true, recipientContentPublicKeyFingerprint: true,
-            } }),
-        readCurrentAccountResourceRecipientsInTx(tx, recipientIds),
-    ]);
+    const accounts = await tx.account.findMany({ where: { id: { in: recipientIds } }, select: RECIPIENT_READINESS_SELECT });
+    const envelopes = await tx.discussionKeyEnvelope.findMany({ where: { discussionId: input.discussionId,
+        recipientAccountId: { in: recipientIds } }, select: {
+            recipientAccountId: true, encryptedDataKey: true, recipientContentPublicKeyFingerprint: true,
+        } });
+    const current = await readCurrentAccountResourceRecipientsInTx(tx, recipientIds);
     const envelopesByAccountId = new Map(envelopes.map(envelope => [envelope.recipientAccountId, envelope]));
     return accounts.some(account => {
         const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
@@ -706,14 +700,12 @@ export async function filterDiscussionsWithCurrentReadAccessInTx(tx: Tx, params:
     const principal = authentication.sessionRuntimePrincipal;
     if (principal && (accountIds.length !== 1 || accountIds[0] !== principal.accountId
         || !await verifyCurrentMaterializedRunnerPrincipalInTx(tx, principal))) return result;
-    const [rows, accounts] = await Promise.all([
-        tx.discussion.findMany({ where: { id: { in: [...params.discussionIds] } }, select: {
-            ...discussionAccessFactsSelect(),
-            ...(principal ? { participants: { where: { sessionId: principal.sessionId, removedAt: null }, select: { sessionId: true } } } : {}),
-        } }).then(rows => rows.map(row => ({ ...row, ...projectResourceGrantRows(row.grants) }))),
-        tx.account.findMany({ where: { id: { in: accountIds }, status: "active",
-            ...(authentication.tokenEpoch === undefined ? {} : { tokenEpoch: authentication.tokenEpoch }) }, select: { id: true } }),
-    ]);
+    const rows = (await tx.discussion.findMany({ where: { id: { in: [...params.discussionIds] } }, select: {
+        ...discussionAccessFactsSelect(),
+        ...(principal ? { participants: { where: { sessionId: principal.sessionId, removedAt: null }, select: { sessionId: true } } } : {}),
+    } })).map(row => ({ ...row, ...projectResourceGrantRows(row.grants) }));
+    const accounts = await tx.account.findMany({ where: { id: { in: accountIds }, status: "active",
+        ...(authentication.tokenEpoch === undefined ? {} : { tokenEpoch: authentication.tokenEpoch }) }, select: { id: true } });
     const qualified = await resolveQualifiedSessionTeamIdsInTx(tx, { accountIds, teams: teamsFromFacts(rows), authentication });
     const taskRowIds = rows.flatMap(row => taskRowIdForDiscussion(row.id) ?? []);
     const taskAccess = taskRowIds.length ? await resolveTaskGrantAccessForAccountsInTx(tx, {

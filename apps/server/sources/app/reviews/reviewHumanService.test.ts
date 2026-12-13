@@ -3,10 +3,17 @@ import type { Tx } from '@/storage/inTx';
 import { readAdmittedReviewHumanStateInTx, readAdmittedReviewNeedsYouInTx, submitAdmittedReviewVerdictInTx } from './reviewHumanService';
 
 describe('admitted Review attention inventory', () => {
-    it('starts independent verdict admission reads together and reuses the admitted round on replay', async () => {
+    it('executes verdict admission reads serially in tx and reuses the admitted round on replay', async () => {
         const reads: string[] = [];
-        let finishMetadata!: () => void;
-        const metadataReady = new Promise<void>(resolve => { finishMetadata = resolve; });
+        let inFlight = 0;
+        let maxConcurrent = 0;
+        const track = async <T>(label: string, fn: () => T): Promise<T> => {
+            inFlight += 1;
+            if (inFlight > maxConcurrent) maxConcurrent = inFlight;
+            reads.push(label);
+            await Promise.resolve();
+            try { return fn(); } finally { inFlight -= 1; }
+        };
         const request = { reviewId: 'review', id: 'requested', roundOrdinal: 2,
             principal: { kind: 'account', accountId: 'person' }, required: true, eligibleAccounts: [{ accountId: 'person' }] };
         const verdict = { reviewId: 'review', accountId: 'person', roundOrdinal: 2, verdict: 'approve',
@@ -14,30 +21,27 @@ describe('admitted Review attention inventory', () => {
         // Only persistent IO is replaced: the admission, replay and human projection stay real.
         const tx = {
             reviewMetadata: {
-                findUnique: async () => { reads.push('round'); await metadataReady; return { currentRoundOrdinal: 2 }; },
-                findMany: async () => { reads.push('round'); return [{ artifactId: 'review', currentRoundOrdinal: 2 }]; },
+                findUnique: () => track('round', () => ({ currentRoundOrdinal: 2 })),
+                findMany: () => track('round', () => [{ artifactId: 'review', currentRoundOrdinal: 2 }]),
             },
             reviewRequestedReviewer: {
-                findFirst: async () => { reads.push('eligibility'); return { id: request.id }; },
-                findMany: async () => { reads.push('eligibility'); return [request]; },
+                findFirst: () => track('eligibility', () => ({ id: request.id })),
+                findMany: () => track('eligibility', () => [request]),
             },
             reviewVerdict: {
-                findUnique: async () => { reads.push('previous'); return verdict; },
-                findMany: async () => { reads.push('previous'); return [verdict]; },
+                findUnique: () => track('previous', () => verdict),
+                findMany: () => track('previous', () => [verdict]),
             },
-            artifact: { findMany: async () => [{ id: 'review', kind: 'v1:other:review.v1', accountId: 'person',
-                account: { encryptionMode: 'plain' }, grants: [] }] },
-            $queryRaw: async () => [],
+            artifact: { findMany: () => track('audiences', () => [{ id: 'review', kind: 'v1:other:review.v1', accountId: 'person',
+                sharedFolderId: null, account: { encryptionMode: 'plain' }, grants: [] }]) },
+            $queryRaw: () => track('counts', () => []),
         } as unknown as Tx;
-        const pending = submitAdmittedReviewVerdictInTx(tx, { actorAccountId: 'person',
+        const result = await submitAdmittedReviewVerdictInTx(tx, { actorAccountId: 'person',
             access: { reviewId: 'review', ownerAccountId: 'person', level: 'owner', encryptionMode: 'plain' },
             request: { reviewId: 'review', roundOrdinal: 2, verdict: 'approve' } });
-        await Promise.resolve();
-        const started = [...reads];
-        finishMetadata();
-        const result = await pending;
         expect(result).toMatchObject({ reviewId: 'review', roundOrdinal: 2, verdicts: [{ revision: 1, verdict: 'approve' }] });
-        expect(started.sort()).toEqual(['eligibility', 'previous', 'round']);
+        expect(maxConcurrent).toBe(1);
+        expect(reads).toEqual(['round', 'eligibility', 'previous', 'counts', 'audiences']);
         expect(reads.filter(read => read === 'round')).toHaveLength(1);
     });
     it('reads human facts as a batch and keeps renewed, submitted and unrequested Reviews separate', async () => {
@@ -89,27 +93,31 @@ describe('admitted Review attention inventory', () => {
         expect(reads.sort()).toEqual(['counts', 'metadata', 'requests', 'verdicts']);
     });
 
-    it('starts counts in parallel with human row reads and skips audience lookup when no reviewers are requested', async () => {
-        const started: string[] = [];
+    it('runs counts and human row reads serially in tx and skips audience lookup when no reviewers are requested', async () => {
+        const reads: string[] = [];
         let audienceReads = 0;
-        let finishCounts!: () => void;
-        const countsReady = new Promise<void>(resolve => { finishCounts = resolve; });
+        let inFlight = 0;
+        let maxConcurrent = 0;
+        const track = async <T>(label: string, fn: () => T): Promise<T> => {
+            inFlight += 1;
+            if (inFlight > maxConcurrent) maxConcurrent = inFlight;
+            reads.push(label);
+            await Promise.resolve();
+            try { return fn(); } finally { inFlight -= 1; }
+        };
         const tx = {
-            artifact: { findMany: async () => { audienceReads++; return []; } },
-            reviewMetadata: { findMany: async () => { started.push('metadata'); return [{ artifactId: 'review', currentRoundOrdinal: 2 }]; } },
-            reviewRequestedReviewer: { findMany: async () => { started.push('requests'); return []; } },
-            reviewVerdict: { findMany: async () => { started.push('verdicts'); return []; } },
-            $queryRaw: async () => { started.push('counts'); await countsReady; return [{ reviewId: 'review', total: 3, needsDecision: 1 }]; },
+            artifact: { findMany: () => { audienceReads++; return track('audiences', () => []); } },
+            reviewMetadata: { findMany: () => track('metadata', () => [{ artifactId: 'review', currentRoundOrdinal: 2 }]) },
+            reviewRequestedReviewer: { findMany: () => track('requests', () => []) },
+            reviewVerdict: { findMany: () => track('verdicts', () => []) },
+            $queryRaw: () => track('counts', () => [{ reviewId: 'review', total: 3, needsDecision: 1 }]),
         } as unknown as Tx;
-        const pending = readAdmittedReviewHumanStateInTx(tx, {
+        const state = await readAdmittedReviewHumanStateInTx(tx, {
             actorAccountId: 'person',
             access: { reviewId: 'review', ownerAccountId: 'owner', level: 'edit', encryptionMode: 'plain' },
         });
-        await Promise.resolve();
-        const wave1 = [...started];
-        finishCounts();
-        const state = await pending;
-        expect(wave1.sort()).toEqual(['counts', 'metadata', 'requests', 'verdicts']);
+        expect(maxConcurrent).toBe(1);
+        expect(reads).toEqual(['counts', 'metadata', 'requests', 'verdicts']);
         expect(audienceReads).toBe(0);
         expect(state.needsYou).toMatchObject({ reviewId: 'review', roundOrdinal: 2, pendingDecisions: true, needsYou: true });
     });
