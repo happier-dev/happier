@@ -29,6 +29,7 @@ const machineDirectSessionTranscriptReadAfterMock = vi.hoisted(() => vi.fn());
 const resolvePreferredServerIdForSessionIdMock = vi.hoisted(() => vi.fn());
 const sessionRpcWithPreferredSessionScopeMock = vi.hoisted(() => vi.fn());
 const emitSessionMetadataUpdateWithServerScopeMock = vi.hoisted(() => vi.fn());
+const createEphemeralMetadataSocketMock = vi.hoisted(() => vi.fn());
 const notifyActivityReadyMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/sync/ops/machineDirectSessions', () => ({
@@ -67,6 +68,9 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/sessionRpcWithPreferredSes
 }));
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/emitSessionMetadataUpdateWithServerScope', () => ({
     emitSessionMetadataUpdateWithServerScope: (params: unknown) => emitSessionMetadataUpdateWithServerScopeMock(params),
+}));
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocketClient', () => ({
+    createEphemeralServerSocketClient: createEphemeralMetadataSocketMock,
 }));
 vi.mock('@/activity/notifications/runtime/activityLocalNotificationBus', () => ({
     notifyActivityReady: (...args: unknown[]) => notifyActivityReadyMock(...args),
@@ -1098,6 +1102,52 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             expectedVersion: 6, metadata: JSON.stringify({ ...metadata, summary }),
         }));
         expect(storage.getState().sessions[sessionId]?.metadata).toEqual({ ...metadata, summary });
+    });
+
+    it('retries a metadata version conflict on the initiating explicit Home after a switch', async () => {
+        const sessionId = 'switched-title';
+        const origin = upsertServerProfile({ serverUrl: 'https://origin-title.example', name: 'Origin' });
+        const other = upsertServerProfile({ serverUrl: 'https://other-title.example', name: 'Other' });
+        setActiveServerId(origin.id, { scope: 'device' });
+        storage.setState({ profileScope: { serverId: origin.id, accountId: 'origin-account' } });
+        const metadata = { path: '/origin', host: 'origin' };
+        storage.getState().applySessions([{
+            ...createSession(sessionId), serverId: origin.id, encryptionMode: 'plain', metadataVersion: 2, metadata,
+        }]);
+        const concurrent = { ...metadata, host: 'updated' };
+        const summary = { text: 'Renamed', updatedAt: 123 };
+        const otherRow = {
+            ...createSession(sessionId), serverId: other.id, encryptionMode: 'plain' as const, metadataVersion: 8,
+            metadata: { path: '/other', host: 'other' },
+        };
+        getCredentialsForServerUrlMock.mockResolvedValue({ token: buildTokenWithSub('origin-account'), secret: 'origin' });
+        createEncryptionFromAuthCredentialsMock.mockResolvedValue(Encryption.createWithoutKeyMaterial());
+        const send = vi.fn(async (_event: string, payload: { expectedVersion: number; metadata: string }) => (
+            payload.expectedVersion === 2
+                ? { result: 'version-mismatch', version: 3, metadata: JSON.stringify(concurrent) }
+                : { result: 'success', version: 4, metadata: payload.metadata }
+        ));
+        createEphemeralMetadataSocketMock.mockResolvedValue({ timeout: () => ({ emitWithAck: send }), disconnect: vi.fn() });
+        const emitter = await vi.importActual<typeof import('@/sync/runtime/orchestration/serverScopedRpc/emitSessionMetadataUpdateWithServerScope')>(
+            '@/sync/runtime/orchestration/serverScopedRpc/emitSessionMetadataUpdateWithServerScope',
+        );
+        emitSessionMetadataUpdateWithServerScopeMock.mockImplementation(emitter.emitSessionMetadataUpdateWithServerScope);
+
+        const { sync } = await import('./sync');
+        const update = vi.fn((current: NonNullable<Session['metadata']>) => {
+            if (current.host === 'origin') {
+                setActiveServerId(other.id, { scope: 'device' });
+                storage.setState({ profileScope: { serverId: other.id, accountId: 'other-account' } });
+                storage.getState().applySessions([otherRow]);
+            }
+            return { ...current, summary };
+        });
+        await sync.patchSessionMetadataWithRetry(sessionId, update, { serverId: origin.id });
+
+        expect(send).toHaveBeenLastCalledWith('update-metadata', {
+            sid: sessionId, expectedVersion: 3, metadata: JSON.stringify({ ...concurrent, summary }),
+        });
+        expect(storage.getState().sessions[sessionId]?.metadata).toEqual(otherRow.metadata);
     });
 
     it('opens and updates an encrypted Session on its own Home', async () => {

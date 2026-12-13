@@ -574,7 +574,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     } else {
         await applyStartupMetadataUpdateToSession({
             session,
-            next: baseMetadata,
+            next: { ...baseMetadata, sessionRepositoryV1: metadata.sessionRepositoryV1 },
             nowMs: Date.now(),
             permissionModeOverride: buildPermissionModeOverride({
                 permissionMode: explicitPermissionMode,

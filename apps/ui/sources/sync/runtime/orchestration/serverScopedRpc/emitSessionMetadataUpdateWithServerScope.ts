@@ -14,6 +14,7 @@ export async function emitSessionMetadataUpdateWithServerScope(params: Readonly<
     serverId?: string | null;
     timeoutMs?: number;
     context?: ResolvedServerSessionRpcContext;
+    onScopedFallback?: (context: Extract<ResolvedServerSessionRpcContext, { scope: 'scoped' }>) => void;
 }>): Promise<UpdateMetadataAck> {
     let context = params.context ?? await resolveServerScopedSessionContext({
         serverId: typeof params.serverId === 'string' && params.serverId.trim().length > 0
@@ -42,6 +43,7 @@ export async function emitSessionMetadataUpdateWithServerScope(params: Readonly<
         if (context.scope !== 'scoped' || context.targetAccountId !== initiatingScope.accountId) {
             throw new StaleServerGenerationError();
         }
+        params.onScopedFallback?.(context);
     }
 
     const socket = await createEphemeralServerSocketClient({

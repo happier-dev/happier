@@ -6,6 +6,7 @@ import { reloadConfiguration } from '@/configuration';
 import axios from 'axios';
 
 import type { Credentials } from '@/persistence';
+import type { Metadata } from '@/api/types';
 import type { initializeRuntimeOverridesSynchronizer as initializeRuntimeOverridesSynchronizerFn } from '@/agent/runtime/runtimeOverridesSynchronizer';
 import { reportSessionToDaemonIfRunning } from '@/agent/runtime/startupSideEffects';
 import { partitionClaudeSessionArgs } from './cli/partitionClaudeSessionArgs';
@@ -54,7 +55,7 @@ const testCredentials: Credentials = {
 
 let metadataUpdateDeferred: Deferred<void>;
 let currentMetadataVersion = 1;
-const getOrCreateSessionMock = vi.fn<(opts: { tag: string }) => Promise<StartupSessionResponse>>(async () => ({
+const getOrCreateSessionMock = vi.fn<(opts: { tag: string; metadata: Metadata }) => Promise<StartupSessionResponse>>(async () => ({
     id: 'session-start',
     metadataVersion: currentMetadataVersion,
 }));
@@ -684,6 +685,11 @@ describe('runClaude startup metadata ordering', () => {
     });
 
     it('reports the daemon session and exposes Stop before admitting its first input', async () => {
+        const repository = { v: 1 as const, machineId: 'machine-1', rootPath: '/repo', worktreePath: '/repo' };
+        getOrCreateSessionMock.mockImplementationOnce(async ({ metadata }) => {
+            metadata.sessionRepositoryV1 = repository;
+            return { id: 'session-start', metadataVersion: currentMetadataVersion };
+        });
         vi.stubEnv('HAPPIER_DAEMON_PENDING_FIRST_INPUT', JSON.stringify({
             text: 'TITLE: Claude startup\nCommit this first turn before launch.',
             localId: 'spawn-first:claude-direct',
@@ -735,6 +741,9 @@ describe('runClaude startup metadata ordering', () => {
 
             expect(getOrCreateSessionMock).toHaveBeenCalledWith(expect.objectContaining({
                 metadata: expect.objectContaining({ summary: expect.objectContaining({ text: 'Claude startup' }) }),
+            }));
+            expect(applyStartupMetadataUpdateToSessionMock).toHaveBeenCalledWith(expect.objectContaining({
+                next: expect.objectContaining({ sessionRepositoryV1: repository }),
             }));
             expect(applyStartupMetadataUpdateToSessionMock).toHaveBeenCalledWith(expect.objectContaining({
                 next: expect.not.objectContaining({ summary: expect.anything() }),
