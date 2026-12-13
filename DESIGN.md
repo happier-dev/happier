@@ -338,8 +338,8 @@ Art-directed imagery and narrative surfaces may need locally owned visual tokens
   same grid. Dense desktop rows are compact; a row's hit area is the whole row, and its drawn height follows
   the design, not a touch-target number. Row heights sit on the 4 px grid (owner, 2026-12-01): a one-line
   work row is 32 and each detail line adds 20 (52, 72), the same pitch for every work row; a sidebar's own
-  rows (destinations, Sessions, Runs, their folder trees) are the control height, 32, with the same pitch
-  (52, 72), as Linear's and Capy's sidebars breathe (owner, 2026-12-02); a navigation row is 32; a
+  rows (destinations, Sessions, Runs, their folder trees) are 30, each detail line adding 20 (owner,
+  2026-12-10: 32 read too loose, 28 cramped; supersedes the 12-02 control-height rule); a navigation row is 32; a
   described column row is 48; a catalog row 60. A column groups by
   proximity, never by rules: a section label stands 16 above its rows and 4 over its first row; a folder's
   label is one block with its rows (nothing between), 12 after another folder's rows and flush under its
@@ -869,7 +869,7 @@ live in the page-presentation owners in code.
   - **The sidebar column, as Linear's (owner, 2026-12-10).** A 1 px border-role line on the rail's trailing
     edge parts the rail from the column, faded over 48 px at both ends. Every row, header and notice
     stands on one grid: one 14 px glyph in a 14 px glyph box, 8 px to the text (a Project with its Agent
-    draws the Project alone at 14 px; the badge stays on larger marks). Rows stay 32 px and part by space
+    draws the Project alone at 14 px; the badge stays on larger marks). Rows are 30 px and part by space
     alone, never a hairline. A section label is the meta role in muted ink, about 28 px tall, 12 px after
     the section above; its count and chevron show on hover or keyboard focus only. Unread titles are
     semibold in primary ink; read titles are regular in a softened ink that returns to full on hover; a
