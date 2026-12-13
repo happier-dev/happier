@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createCompactSessionListFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { registerVoiceAgentRequestHook } from '@/voice/context/voiceHooksRegistry';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { createSessionDataKeyFixture } from '@/dev/testkit';
 import { encodeBase64 } from '@/encryption/base64';
@@ -122,11 +123,8 @@ const onAgentRequest = vi.fn();
 const OWNER_METADATA_CIPHERTEXT =
     'oRoBAgMEBQYHCAkKCwwNDg8QERITFBUWFxh8aC0+8+YDECLScN6uQTItPyWVR7XbQA==';
 
-vi.mock('@/voice/context/voiceHooks', () => ({
-    voiceHooks: {
-        onAgentRequest: (...args: Parameters<typeof onAgentRequest>) => onAgentRequest(...args),
-    },
-}));
+// Voice registers its request hook when its runtime loads; the sync owner reads it from the registry.
+registerVoiceAgentRequestHook((...args) => onAgentRequest(...args));
 
 vi.mock('@/sync/domains/server/serverRuntime', () => ({
     getActiveServerSnapshot: () => ({
@@ -4959,12 +4957,13 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
             expect.objectContaining({ shouldContinue: expect.any(Function) }),
         );
         expect(removeSessionEncryption).toHaveBeenCalledWith('s_unopenable_key');
-        expect(applySessionListRenderablePatches).toHaveBeenCalledWith([
+        // The unavailable fact is its own patch; it may share a batch with the row's other patches.
+        expect(applySessionListRenderablePatches.mock.calls.flatMap(([patches]) => patches)).toContainEqual(
             expect.objectContaining({
                 sessionId: 's_unopenable_key',
                 patch: expect.objectContaining({ metadataUnavailable: true }),
             }),
-        ]);
+        );
         expect(currentRenderables.s_unopenable_key?.metadataUnavailable).toBe(true);
     });
 
@@ -5036,12 +5035,13 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
             consoleError.mockRestore();
         }
 
-        expect(applySessionListRenderablePatches).toHaveBeenCalledWith([
+        // The unavailable fact is its own patch; it may share a batch with the row's other patches.
+        expect(applySessionListRenderablePatches.mock.calls.flatMap(([patches]) => patches)).toContainEqual(
             expect.objectContaining({
                 sessionId: 's_empty_cached_identity',
                 patch: expect.objectContaining({ metadataUnavailable: true }),
             }),
-        ]);
+        );
         expect(currentRenderables.s_empty_cached_identity?.metadata).toBeNull();
         expect(currentRenderables.s_empty_cached_identity?.metadataUnavailable).toBe(true);
     });
