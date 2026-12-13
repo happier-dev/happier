@@ -95,6 +95,22 @@ it('says Beta full for a capped plan when an uncapped sibling carries no full fa
   expect(capacityNote()).toBeNull();
 });
 
+it('keeps keyboard focus at the Plus status when the focused purchase link becomes unavailable', async () => {
+  let resolveAvailability!: (response: Response) => void;
+  const availability = new Promise<Response>(resolve => { resolveAvailability = resolve; });
+  await openPlansPage(() => availability);
+
+  const purchaseLink = cta('plus').querySelector('a')!;
+  purchaseLink.focus();
+  expect(document.activeElement).toBe(purchaseLink);
+  resolveAvailability(Response.json({ plans: [{ id: 'plus', full: true }] }));
+
+  await vi.waitFor(() => expect(cta('plus').querySelector('a')).toBeNull());
+  expect(document.activeElement).toBe(cta('plus').querySelector('p'));
+  expect(document.activeElement?.textContent).toContain('Beta full');
+  expect(cta('pro').querySelector('a')).not.toBeNull();
+});
+
 it('keeps every plan offered and the static capacity note when the live read fails', async () => {
   await openPlansPage(async () => new Response('unavailable', { status: 503 }));
 

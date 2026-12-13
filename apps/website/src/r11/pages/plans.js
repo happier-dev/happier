@@ -120,8 +120,13 @@ function paintCapacity(body) {
   for (const plan of plans) {
     if (plan.full !== true) continue;
     const cell = cta(plan.id); if (!cell) continue;
+    const hadFocus = cell.contains(document.activeElement);
     const full = document.createElement('p'); full.className = 'cc__full'; full.textContent = copy.betaFull;
     cell.replaceChildren(full);
+    if (hadFocus) {
+      full.tabIndex = -1;
+      full.focus({ preventScroll: true });
+    }
   }
   const team = cta('team');
   if (body.teams?.full === true && team) {
