@@ -825,29 +825,33 @@ export async function upsertSessionOrganizationFolderInTx(tx: SessionOrganizatio
     if (parent && "error" in parent) {
         return parent;
     }
-    const validParentChange = await validateSessionOrganizationFolderParentChange({
-        tx,
-        accountId: params.accountId,
-        folderKey: params.request.folderKey,
-        parentFolderKey: params.request.parentFolderKey,
-    });
-    if (!validParentChange) {
-        return { error: "invalid-parent-folder" };
-    }
 
     const folderHash = hashSessionOrganizationKey(params.request.folderKey);
-    const parentHash = params.request.parentFolderKey
-        ? hashSessionOrganizationKey(params.request.parentFolderKey)
-        : null;
     const existingRows = await tx.sessionOrganizationFolder.findMany({
         where: { accountId: params.accountId, folderHash },
-        select: { id: true, folderKey: true, archivedAt: true },
+        select: { id: true, folderKey: true, parentKey: true, archivedAt: true },
     });
     for (const row of existingRows) {
         if (row.folderKey !== params.request.folderKey) {
             throw new Error("session organization folder hash collision");
         }
     }
+    const existingFolder = existingRows.find((row) => row.archivedAt === null) ?? null;
+    const validParentChange = await validateSessionOrganizationFolderParentChange({
+        tx,
+        accountId: params.accountId,
+        folderKey: params.request.folderKey,
+        parentFolderKey: params.request.parentFolderKey,
+        existingFolder,
+        parentFolder: parent,
+    });
+    if (!validParentChange) {
+        return { error: "invalid-parent-folder" };
+    }
+
+    const parentHash = params.request.parentFolderKey
+        ? hashSessionOrganizationKey(params.request.parentFolderKey)
+        : null;
     if (!existingRows.some((row) => row.archivedAt === null)) {
         const activeFolderCount = await tx.sessionOrganizationFolder.count({
             where: { accountId: params.accountId, archivedAt: null },

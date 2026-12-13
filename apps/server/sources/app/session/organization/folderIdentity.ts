@@ -2,10 +2,12 @@ import { SESSION_FOLDER_MAX_DEPTH } from '@happier-dev/protocol/sessions/folders
 
 import type { SessionOrganizationTx } from "./types";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { hashSessionOrganizationKey } from "./hashKeys";
 
 export interface ActiveSessionOrganizationFolderRef {
     readonly id: string;
     readonly folderKey: string;
+    readonly parentKey: string | null;
 }
 
 interface ActiveSessionOrganizationFolderTreeRow {
@@ -32,6 +34,7 @@ export async function findActiveSessionOrganizationFoldersById(params: Readonly<
             select: {
                 id: true,
                 folderKey: true,
+                parentKey: true,
             },
         });
         results.push(...rows);
@@ -81,31 +84,49 @@ export async function validateSessionOrganizationFolderParentChange(params: Read
     accountId: string;
     folderKey: string;
     parentFolderKey: string | null;
+    /** The mutation owner already read this exact key for collision and limit handling. */
+    existingFolder?: ActiveSessionOrganizationFolderTreeRow | null;
+    /** The mutation owner already resolved the requested direct parent by id and key. */
+    parentFolder?: ActiveSessionOrganizationFolderTreeRow | null;
 }>): Promise<boolean> {
     if (params.parentFolderKey === null) return true;
     if (params.parentFolderKey === params.folderKey) return false;
 
-    const folders = await params.tx.sessionOrganizationFolder.findMany({
-        where: { accountId: params.accountId, archivedAt: null },
-        select: { folderKey: true, parentKey: true },
-    }) as ActiveSessionOrganizationFolderTreeRow[];
-    const foldersByKey = new Map(folders.map((folder) => [folder.folderKey, folder]));
-    const existingFolder = foldersByKey.get(params.folderKey);
+    const findActiveByKey = async (folderKey: string): Promise<ActiveSessionOrganizationFolderTreeRow | null> => {
+        const folders = await params.tx.sessionOrganizationFolder.findMany({
+            where: {
+                accountId: params.accountId,
+                folderHash: hashSessionOrganizationKey(folderKey),
+                archivedAt: null,
+            },
+            select: { folderKey: true, parentKey: true },
+        }) as ActiveSessionOrganizationFolderTreeRow[];
+        return folders.find((folder) => folder.folderKey === folderKey) ?? null;
+    };
+    const existingFolder = params.existingFolder === undefined
+        ? await findActiveByKey(params.folderKey)
+        : params.existingFolder;
 
+    let ancestor = params.parentFolder ?? null;
     let ancestorKey: string | null = params.parentFolderKey;
     const seenAncestors = new Set<string>();
     while (ancestorKey !== null) {
         if (ancestorKey === params.folderKey) return false;
         if (seenAncestors.has(ancestorKey)) return false;
         seenAncestors.add(ancestorKey);
-        const ancestor = foldersByKey.get(ancestorKey);
+        if (seenAncestors.size >= SESSION_FOLDER_MAX_DEPTH) return false;
+        if (!ancestor || ancestor.folderKey !== ancestorKey) ancestor = await findActiveByKey(ancestorKey);
         if (!ancestor) return false;
         ancestorKey = ancestor.parentKey;
     }
 
     const branchRootDepth = seenAncestors.size + 1;
-    if (branchRootDepth > SESSION_FOLDER_MAX_DEPTH) return false;
     if (!existingFolder || existingFolder.parentKey === params.parentFolderKey) return true;
+
+    const folders = await params.tx.sessionOrganizationFolder.findMany({
+        where: { accountId: params.accountId, archivedAt: null },
+        select: { folderKey: true, parentKey: true },
+    }) as ActiveSessionOrganizationFolderTreeRow[];
 
     const childrenByParentKey = new Map<string, string[]>();
     for (const folder of folders) {
