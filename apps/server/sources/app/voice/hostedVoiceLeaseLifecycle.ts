@@ -5,8 +5,12 @@ import { emptyHostedVoiceProviderUsage, hostedVoiceProviderUsageSchema, voiceHea
 export const voiceReconnectWindowMs = 2 * voiceHeartbeatIntervalMs;
 
 /** A delayed heartbeat must not revive a claim whose bridge has already lost its grace. */
+export function hostedVoiceHeartbeatCutoff(now: Date): Date {
+    return new Date(now.getTime() - voiceHeartbeatGraceMs);
+}
+
 export function hostedVoiceLeaseHeartbeatWhere(now: Date, state: "live" | "stale") {
-    const cutoff = new Date(now.getTime() - voiceHeartbeatGraceMs);
+    const cutoff = hostedVoiceHeartbeatCutoff(now);
     const boundary = state === "live" ? { gt: cutoff } : { lte: cutoff };
     return { OR: [
         { lastHeartbeatAt: boundary },

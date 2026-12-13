@@ -5,13 +5,7 @@ import { applyEnvValues, restoreEnv, snapshotEnv } from "@/testkit/env";
 
 type BoundaryTx = typeof inTxPostgresControlStatementMock;
 const transaction = vi.fn(async (write: (tx: BoundaryTx) => Promise<unknown>) =>
-    write({
-        ...inTxPostgresControlStatementMock,
-        async $queryRaw(query, ...values) {
-            if (query.join("?").endsWith("FOR NO KEY UPDATE")) return [];
-            return inTxPostgresControlStatementMock.$queryRaw(query, ...values);
-        },
-    }));
+    write(inTxPostgresControlStatementMock));
 installDbModuleMock({ db: { $transaction: transaction } });
 
 const { inHostedVoiceWrite } = await import("./inHostedVoiceWrite");
@@ -65,7 +59,7 @@ it("admits an Account's lease writes while its capped mint waits for another Acc
     await firstStarted.promise;
     transaction.mockClear();
     const second = inHostedVoiceWrite(async () => "second mint", accountB);
-    const lease = { accountId: accountB.accountId, leaseId: "lease-b" };
+    const lease = { accountId: accountB.accountId, locksLease: true };
     const heartbeat = inHostedVoiceWrite(async () => "heartbeat", lease);
     const settlement = inHostedVoiceWrite(async () => "settlement", lease);
     try {
@@ -90,7 +84,7 @@ it("admits another Account's capped mint while a lease write holds the first Acc
         firstStarted.resolve();
         await releaseFirst.promise;
         return "settlement";
-    }, { accountId: accountA.accountId, leaseId: "lease-a" });
+    }, { accountId: accountA.accountId, locksLease: true });
     await firstStarted.promise;
     transaction.mockClear();
     const sameAccount = inHostedVoiceWrite(async () => "same mint", accountA);
@@ -116,14 +110,14 @@ it("admits a waiting capped mint on its Account turn ahead of later lease writes
     const first = inHostedVoiceWrite(async () => {
         firstStarted.resolve();
         await releaseFirst.promise;
-    }, { accountId, leaseId: "first-lease" });
+    }, { accountId, locksLease: true });
     await firstStarted.promise;
 
     const order: string[] = [];
     const mint = inHostedVoiceWrite(async () => { order.push("mint"); }, { accountId, globalMintCap: true });
     await new Promise<void>(resolve => setImmediate(resolve));
     const queuedLeases = ["lease-1", "lease-2", "lease-3", "lease-4"].map(leaseId =>
-        inHostedVoiceWrite(async () => { order.push(leaseId); }, { accountId, leaseId }));
+        inHostedVoiceWrite(async () => { order.push(leaseId); }, { accountId, locksLease: true }));
 
     releaseFirst.resolve();
     await Promise.all([first, mint, ...queuedLeases]);
@@ -148,10 +142,10 @@ it("keeps a capped mint ahead of later Account writes when the global cap frees 
     const lease = inHostedVoiceWrite(async () => {
         leaseStarted.resolve();
         await releaseLease.promise;
-    }, { accountId, leaseId: "lease-b" });
+    }, { accountId, locksLease: true });
     await leaseStarted.promise;
     const laterWrites = ["heartbeat", "settlement"].map(leaseId =>
-        inHostedVoiceWrite(async () => { order.push(leaseId); }, { accountId, leaseId }));
+        inHostedVoiceWrite(async () => { order.push(leaseId); }, { accountId, locksLease: true }));
 
     releaseGlobal.resolve();
     await globalMint;

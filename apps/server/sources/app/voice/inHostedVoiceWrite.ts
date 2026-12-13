@@ -58,21 +58,14 @@ async function runAccountWrite<T>(account: AccountWrites, capped: boolean, write
  */
 export async function inHostedVoiceWrite<T>(
     write: (tx: Tx) => Promise<T>,
-    { accountId, globalMintCap = false, leaseId }: {
+    { accountId, globalMintCap = false, locksLease = false }: {
         accountId: string | null;
         globalMintCap?: boolean;
-        leaseId?: string;
+        locksLease?: boolean;
     },
 ): Promise<ResolvedTransactionResult<T>> {
     const postgres = getDbProviderFromEnv(process.env, "postgres") === "postgres";
-    const transact = () => postgres && leaseId !== undefined
-        ? inTx<T>(async tx => {
-            // These writes read and mutate one lease. Lock it before the reads so
-            // overlapping reports across replicas cannot overwrite newer usage.
-            await tx.$queryRaw`SELECT "id" FROM "VoiceSessionLease" WHERE "id" = ${leaseId} FOR NO KEY UPDATE`;
-            return write(tx);
-        }, { isolationLevel: "ReadCommitted" })
-        : inTx(write, { isolationLevel: "Serializable" });
+    const transact = () => inTx(write, { isolationLevel: postgres && locksLease ? "ReadCommitted" : "Serializable" });
     if (accountId === null || !postgres) return transact();
 
     const existing = accountWrites.get(accountId);
@@ -94,15 +87,46 @@ export async function inHostedVoiceWrite<T>(
     });
 }
 
+function readLeaseForWrite(tx: Tx, leaseId: string, heartbeat: boolean) {
+    return tx.voiceSessionLease.findFirst({
+        where: { id: leaseId, ...(heartbeat ? { conversation: null } : {}) },
+        select: {
+            providerId: true, providerConversationId: true, claimedAt: true, endedAt: true, expiresAt: true,
+            lastHeartbeatAt: true, reservedSeconds: true, attestedDurationSeconds: true, providerUsage: true,
+        },
+    });
+}
+
+type LeaseWriteRow = NonNullable<Awaited<ReturnType<typeof readLeaseForWrite>>>;
+
 /** Callbacks carry a lease ID. Resolve its immutable Account before opening the write transaction. */
 export async function inHostedVoiceLeaseWrite(
     leaseId: string,
-    write: (tx: Tx) => Promise<boolean>,
+    callback: "heartbeat" | "close",
+    write: (tx: Tx, lease: LeaseWriteRow) => Promise<boolean>,
 ): Promise<boolean> {
+    // Close also accepts a recorded report to make duplicate delivery idempotent.
+    const heartbeat = callback === "heartbeat";
     if (getDbProviderFromEnv(process.env, "postgres") !== "postgres") {
-        return inHostedVoiceWrite(write, { accountId: null });
+        return inHostedVoiceWrite(async tx => {
+            const lease = await readLeaseForWrite(tx, leaseId, heartbeat);
+            return lease ? write(tx, lease) : false;
+        }, { accountId: null });
     }
     const lease = await db.voiceSessionLease.findUnique({ where: { id: leaseId }, select: { accountId: true } });
     if (!lease) return false;
-    return inHostedVoiceWrite(write, { accountId: lease.accountId, leaseId });
+    return inHostedVoiceWrite(async tx => {
+        // The locking read supplies the usage snapshot for reports across replicas.
+        const [locked] = await tx.$queryRaw<LeaseWriteRow[]>`
+            SELECT lease."providerId", lease."providerConversationId", lease."claimedAt", lease."endedAt",
+                lease."expiresAt", lease."lastHeartbeatAt", lease."reservedSeconds",
+                lease."attestedDurationSeconds", lease."providerUsage"
+            FROM "VoiceSessionLease" AS lease WHERE lease."id" = ${leaseId}
+                AND (NOT ${heartbeat} OR NOT EXISTS (
+                    SELECT 1 FROM "VoiceConversation" AS conversation WHERE conversation."leaseId" = lease."id"
+                ))
+            FOR NO KEY UPDATE OF lease
+        `;
+        return locked ? write(tx, locked) : false;
+    }, { accountId: lease.accountId, locksLease: true });
 }

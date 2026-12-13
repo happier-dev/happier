@@ -3,7 +3,7 @@ import { z } from "zod/mini";
 import { emptyHostedVoiceProviderUsage, hostedVoiceProviderUsageSchema } from "@happier-dev/protocol/voice/hostedVoice";
 import { afterTx, inTx } from "@/storage/inTx";
 import { inHostedVoiceLeaseWrite } from "@/app/voice/inHostedVoiceWrite";
-import { hostedVoiceLeaseHeartbeatWhere, mergeHostedVoiceProviderUsage, voiceReconnectWindowMs } from "@/app/voice/hostedVoiceLeaseLifecycle";
+import { hostedVoiceHeartbeatCutoff, mergeHostedVoiceProviderUsage, voiceReconnectWindowMs } from "@/app/voice/hostedVoiceLeaseLifecycle";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { Fastify } from "../../types";
@@ -34,6 +34,8 @@ export function registerVoiceBridgeLeaseRoutes(app: Fastify, onLeaseCommitted?: 
     const admitted = (id: string, sessionId: string) => ({
         ...forProvider(id), providerConversationId: sessionId, endedAt: null, conversation: null,
     });
+    const matchesSocket = (lease: { providerId: string | null; providerConversationId: string | null }, sessionId: string) =>
+        lease.providerId === hostedRealtimeBridgeProviderId && lease.providerConversationId === sessionId;
 
     app.post(`${path}/claim`, {
         onRequest: authorize,
@@ -93,15 +95,14 @@ export function registerVoiceBridgeLeaseRoutes(app: Fastify, onLeaseCommitted?: 
     }, async (request, reply) => {
         const { leaseId } = request.params;
         const { sessionId, durationSeconds, providerUsage } = request.body;
-        const found = await inHostedVoiceLeaseWrite(leaseId, async tx => {
+        const found = await inHostedVoiceLeaseWrite(leaseId, "heartbeat", async (tx, lease) => {
             const now = new Date();
-            const where = { ...admitted(leaseId, sessionId), ...hostedVoiceLeaseHeartbeatWhere(now, "live"), expiresAt: { gt: now } };
-            const lease = await tx.voiceSessionLease.findFirst({ where,
-                select: { reservedSeconds: true, attestedDurationSeconds: true, providerUsage: true } });
-            if (!lease) return false;
+            const lastContact = lease.lastHeartbeatAt ?? lease.claimedAt;
+            if (!matchesSocket(lease, sessionId) || lease.endedAt || lease.expiresAt <= now
+                || !lastContact || lastContact <= hostedVoiceHeartbeatCutoff(now)) return false;
             if (durationSeconds > lease.reservedSeconds) return true;
             await tx.voiceSessionLease.updateMany({
-                where,
+                where: admitted(leaseId, sessionId),
                 data: { attestedDurationSeconds: Math.max(lease.attestedDurationSeconds ?? 0, durationSeconds),
                     lastHeartbeatAt: now, providerUsage: mergeHostedVoiceProviderUsage(lease.providerUsage, providerUsage) },
             });
@@ -122,12 +123,8 @@ export function registerVoiceBridgeLeaseRoutes(app: Fastify, onLeaseCommitted?: 
         const { leaseId } = request.params;
         const { sessionId, durationSeconds, startedAtMs, endedAtMs, providerUsage } = request.body;
         if (endedAtMs < startedAtMs) return reply.code(404).send(notFound);
-        const found = await inHostedVoiceLeaseWrite(leaseId, async tx => {
-            const lease = await tx.voiceSessionLease.findFirst({
-                where: { ...forProvider(leaseId), providerConversationId: sessionId },
-                select: { claimedAt: true, endedAt: true, expiresAt: true, reservedSeconds: true, attestedDurationSeconds: true, providerUsage: true },
-            });
-            if (!lease?.claimedAt) return false;
+        const found = await inHostedVoiceLeaseWrite(leaseId, "close", async (tx, lease) => {
+            if (!matchesSocket(lease, sessionId) || !lease.claimedAt) return false;
             if (lease.endedAt) return true;
             const close = await tx.voiceSessionLease.updateMany({
                 where: admitted(leaseId, sessionId),

@@ -2,9 +2,11 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
+import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { pruneExpiredVoiceSessionLeases } from "@/app/voice/pruneExpiredVoiceSessionLeases";
 import { registerVoiceMintRoute } from "./registerVoiceMintRoute";
+import { registerVoiceBridgeLeaseRoutes } from "./registerVoiceBridgeLeaseRoutes";
 import { registerVoiceSessionReleaseRoute } from "./registerVoiceSessionReleaseRoute";
 import { hostedVoiceBridgeTestEnv } from "./hostedVoiceBridge.testkit";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
@@ -49,6 +51,50 @@ describe("Voice database cost contracts", () => {
     }, 120_000);
     afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); harness.resetEnv(); });
     afterAll(async () => { await harness?.close(); });
+
+    it("reads a Postgres lease once under lock for each attested callback", async () => {
+        if (process.env.HAPPIER_DB_PROVIDER !== "postgres") return;
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const now = new Date();
+        const lease = await db.voiceSessionLease.create({ data: {
+            accountId: account.id, periodKey: "2026-12", grantedBy: "free",
+            providerId: hostedRealtimeBridgeProviderId, providerConversationId: "active-socket",
+            claimedAt: now, lastHeartbeatAt: now, reservedSeconds: 60,
+            expiresAt: new Date(now.getTime() + 60_000),
+        } });
+        const app = createAuthenticatedTestApp();
+        registerVoiceBridgeLeaseRoutes(app);
+        const transactionReads: string[] = [];
+        const stop = observePrismaRequests(db, { before: (request) => {
+            if (!request.transactionId) return;
+            if (request.rawSql?.includes('FROM "VoiceSessionLease"')) transactionReads.push("lock");
+            else if (request.model === "VoiceSessionLease" && request.action.startsWith("find")) {
+                transactionReads.push(request.action);
+            }
+        } });
+        try {
+            for (const [action, payload] of [
+                ["heartbeat", { durationSeconds: 8 }],
+                ["close", { durationSeconds: 4, startedAtMs: now.getTime(), endedAtMs: Date.now() }],
+            ] as const) {
+                const response = await app.inject({
+                    method: "POST",
+                    url: `/internal/voice/leases/${lease.id}/${action}`,
+                    headers: { authorization: `Bearer ${hostedVoiceBridgeTestEnv.VOICE_BRIDGE_INTERNAL_SECRET}` },
+                    payload: { sessionId: "active-socket", ...payload },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+            }
+        } finally {
+            stop();
+            await app.close();
+        }
+        expect(await db.voiceSessionLease.findUnique({ where: { id: lease.id } })).toMatchObject({
+            attestedDurationSeconds: 8,
+            endedAt: expect.any(Date),
+        });
+        expect(transactionReads).toEqual(["lock", "lock"]);
+    });
 
     it("mints without scanning or deleting expired lease history", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
