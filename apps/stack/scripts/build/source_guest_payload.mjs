@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
-import { chmod, copyFile, mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CLI_BINARY_TARGETS, resolveCliToolsPlatformDir, resolveCurrentBinaryTarget, resolveExecutableName } from '../../../../packages/cli-common/src/componentArtifacts/targets.ts';
 import { readBuildInputIdentity } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { run } from '../utils/proc/proc.mjs';
 import { removeOwnedDirectorySync, setBundleReadOnly } from '../utils/fs/fs.mjs';
-import { withBaseLock } from './source_revision_install.mjs';
+import { cloneTree, withBaseLock } from './source_revision_install.mjs';
 
 // Preserve the installer's existing flat or target-directory layout. The tools
 // producer's platform metadata identifies a native flat payload without parsing
@@ -90,8 +90,37 @@ export function sourceGuestPayloadRetainedRoot(baseDir) {
   return baseDir + '.guest-payload';
 }
 
-async function retainLocalGuestPayload({ retention, outputDir, targets, exportArchives, sourceCapture, buildTarget, archiveTarget, reportTiming, signal }) {
-  if (!retention || sourceCapture.overlayDigest || targets.length !== 1) {
+const guestPayloadRecordPath = path => join(path, 'payload.json');
+
+function readGuestPayloadRecord(path) {
+  return readFile(path, 'utf8').then(JSON.parse).catch(error =>
+    error.code === 'ENOENT' ? null : Promise.reject(error));
+}
+
+async function reuseNativeGuestPayload({ baseDir, fingerprint, directory, staging, signal }) {
+  const treesRoot = dirname(baseDir);
+  const entries = await readdir(treesRoot, { withFileTypes: true });
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !/^[a-f0-9]{40,64}\.guest-payload$/u.test(entry.name)) continue;
+    const sourceBase = join(treesRoot, entry.name.slice(0, -'.guest-payload'.length));
+    if (sourceBase === baseDir) continue;
+    const source = join(sourceGuestPayloadRetainedRoot(sourceBase), fingerprint);
+    if (!existsSync(guestPayloadRecordPath(source))) continue;
+    // The base sweeper can retire a donor during discovery. Copy the complete
+    // product under that base's existing lock, then retain it with our base.
+    const record = await withBaseLock(sourceBase, signal, async () => {
+      const available = await readGuestPayloadRecord(guestPayloadRecordPath(source));
+      if (available?.fingerprint !== fingerprint) return null;
+      await cloneTree(source, staging, { base: source, clone: directory, signal });
+      return available;
+    });
+    if (record) return record.identity;
+  }
+  return null;
+}
+
+async function retainLocalGuestPayload({ retention, outputDir, targets, exportArchives, buildTarget, archiveTarget, reportTiming, signal }) {
+  if (!retention || targets.length !== 1) {
     const targetIdentities = {};
     const archives = [];
     for (const entry of targets) {
@@ -109,29 +138,32 @@ async function retainLocalGuestPayload({ retention, outputDir, targets, exportAr
     options: [retention.inputIdentity, retention.installIdentity, retention.supportFingerprint,
       process.version, target.os, target.arch, relativeDir],
   });
-  const directory = join(sourceGuestPayloadRetainedRoot(retention.baseDir), sourceCapture.revision, fingerprint);
+  const { baseDir } = retention;
+  const directory = join(sourceGuestPayloadRetainedRoot(baseDir), fingerprint);
   const root = join(directory, 'guest-payload');
-  // A prepared tree pins its revision base. Serialize only consumers of
-  // this artifact so another revision can prepare while its compiler runs.
+  // A selecting Stack tree pins this base. Coalesce identical input builds
+  // across bases while leaving different payload inputs independent.
   const started = performance.now();
+  const lockDir = join(dirname(baseDir), 'guest-payload-input-locks');
+  await mkdir(lockDir, { recursive: true });
   await mkdir(dirname(directory), { recursive: true });
-  return await withBaseLock(directory, signal, async () => {
-    const readRecord = path => readFile(path, 'utf8').then(JSON.parse).catch(error =>
-      error.code === 'ENOENT' ? null : Promise.reject(error));
-    const recordPath = path => join(path, 'payload.json');
-    const current = await readRecord(recordPath(directory));
-    const hit = current?.fingerprint === fingerprint;
+  return await withBaseLock(join(lockDir, fingerprint), signal, async () => {
+    const current = await readGuestPayloadRecord(guestPayloadRecordPath(directory));
+    let reused = current?.fingerprint === fingerprint;
     let identity = current?.identity;
-    if (!hit) {
+    if (!reused) {
       const staging = directory + '.building';
       removeOwnedDirectorySync(staging);
       try {
         if (current) throw new Error('[source-bundle] retained guest payload identity mismatch');
-        identity = await buildTarget(staging, entry);
-        // This product has its own inodes. Seal them before its name is visible.
+        identity = await reuseNativeGuestPayload({ baseDir, fingerprint, directory, staging, signal });
+        reused = identity !== null;
+        if (!reused) {
+          identity = await buildTarget(staging, entry);
+          await writeFile(guestPayloadRecordPath(staging), JSON.stringify({ fingerprint, identity }));
+        }
         await setBundleReadOnly(join(staging, 'guest-payload'), true);
         signal?.throwIfAborted();
-        await writeFile(recordPath(staging), JSON.stringify({ fingerprint, identity }));
         await rename(staging, directory);
       } finally {
         removeOwnedDirectorySync(staging);
@@ -141,7 +173,7 @@ async function retainLocalGuestPayload({ retention, outputDir, targets, exportAr
     if (exportArchives) {
       const archiveRecordPath = join(directory, 'archive.json');
       const archivePath = guestArchivePath(directory, target);
-      const sha256 = await readRecord(archiveRecordPath);
+      const sha256 = await readGuestPayloadRecord(archiveRecordPath);
       if (sha256) {
         archives.push(await retainGuestArchive({ target, sha256, archivePath }, null, signal));
       } else {
@@ -155,7 +187,7 @@ async function retainLocalGuestPayload({ retention, outputDir, targets, exportAr
         archives.push(archive);
       }
     }
-    if (hit) reportTiming('guest-payload-adoption', target, started);
+    if (reused) reportTiming('guest-payload-adoption', target, started);
     return { root, targetIdentities: { [`${target.os}-${target.arch}`]: identity }, archives };
   });
 }
@@ -212,7 +244,7 @@ export async function buildSourceGuestPayload({ repoDir, sourceRepoDir, dependen
       } finally { await archive.cleanup(); }
     };
     const { root, targetIdentities, archives: exportedArchives } = await retainLocalGuestPayload({
-      retention, outputDir, targets, exportArchives, sourceCapture, buildTarget, archiveTarget, reportTiming, signal,
+      retention, outputDir, targets, exportArchives, buildTarget, archiveTarget, reportTiming, signal,
     });
     for (const archive of importedArchives) {
       signal?.throwIfAborted();

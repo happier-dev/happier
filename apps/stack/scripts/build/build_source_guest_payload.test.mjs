@@ -8,7 +8,7 @@ import { prepareSourceTreeRuntimeComponents, resolveSourceTreeRevision } from '.
 import { resolveCliRuntimeLaunchSpec } from '../runtime/launch/resolveCliRuntimeLaunchSpec.mjs';
 import { resolveServerRuntimeLaunchSpec } from '../runtime/launch/resolveServerRuntimeLaunchSpec.mjs';
 import { readSourceRuntimeBundleRecord, projectRemoteGuestCliPayloadEnvironment } from '../runtime/shared/source_bundle_record.mjs';
-import { chmod, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, relative } from 'node:path';
@@ -80,6 +80,9 @@ async function createGuestPayloadFixture(t) {
   await writeFile(join(cliDir, 'tsconfig.runtime.json'), '{}');
   await writeFile(join(cliDir, 'src/index.ts'), 'export const snapshot = "captured";');
   await writeFile(join(cliDir, 'src/guest-only.ts'), 'export const guest = "one";');
+  const declarationAsset = 'src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
+  await mkdir(dirname(join(cliDir, declarationAsset)), { recursive: true });
+  await copyFile(new URL(`../../../cli/${declarationAsset}`, import.meta.url), join(cliDir, declarationAsset));
   await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(cliDir, 'node_modules/esbuild'),
     process.platform === 'win32' ? 'junction' : 'dir');
   await captureBuildInputFiles({ sourceDir: sourceCommon, captureDir: common,
@@ -446,7 +449,15 @@ test('tree reload publishes a native guest payload from the selected revision in
     export const BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES = ['@happier-dev/plugins-cliproxyapi'];
     export const BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS = [];
   `);
-  // Use physical module directories, as a real checkout does, before snapshotting.
+  // A published fixture install owns its scope directories, as in a checkout.
+  const rootModules = join(repoDir, 'node_modules');
+  for (const entry of await readdir(rootModules, { withFileTypes: true })) {
+    if (!entry.name.startsWith('@') || !entry.isSymbolicLink()) continue;
+    const scope = join(rootModules, entry.name);
+    const installedScope = await realpath(scope);
+    await rm(scope);
+    await mountInstalledNodeModules({ sourceModules: installedScope, targetModules: scope });
+  }
   const commonModules = join(repoDir, 'packages/cli-common/node_modules');
   await rm(commonModules);
   await mountInstalledNodeModules({ sourceModules: new URL('../../../../packages/cli-common/node_modules', import.meta.url).pathname, targetModules: commonModules });
@@ -491,6 +502,23 @@ test('tree reload publishes a native guest payload from the selected revision in
   assert.equal(repeated.guestPayload.root, daemon.guestPayload.root, 'both Stacks read one completed payload tree');
   assert.deepEqual(repeated.guestPayload.sourceCapture, repeated.sourceCapture);
   assert.equal((await import(pathToFileURL(join(repeated.guestPayload.root, 'package-dist/index.mjs')))).snapshot, 'captured');
+
+  await writeFile(join(repoDir, 'README.md'), '# A change outside the guest payload');
+  await git('add', 'README.md');
+  await git('commit', '--quiet', '-m', 'change documentation outside runtime inputs');
+  const nextRevision = await resolveSourceTreeRevision({ repoDir, treesRoot: fixture.path('trees'),
+    outputDir: fixture.path('changed-descriptors') });
+  assert.notEqual(nextRevision.base, revision.base, 'this commit starts from a separate revision base');
+  const nextDiagnostics = [];
+  const { daemon: next } = await prepareTree({ repoDir, stackBaseDir: fixture.path('stacks/tree-guest-next'),
+    descriptorPath: nextRevision.descriptorPath, components: [{ component: 'daemon' }], env,
+    logger: { error(message) { nextDiagnostics.push(message); } } });
+  assert.equal(next.sourceCapture.revision, nextRevision.revision);
+  assert.deepEqual(next.guestPayload.sourceCapture, next.sourceCapture);
+  assert.equal(nextDiagnostics.filter(message => message.includes('phase=guest-native-payload')).length, 0,
+    'unchanged guest inputs reuse the native payload across revision bases');
+  assert.equal(next.guestPayload.identity, daemon.guestPayload.identity);
+
   const exportDiagnostics = [];
   const { daemon: exportingDaemon, server } = await prepareTree({
     repoDir, stackBaseDir: fixture.path('stacks/tree-home'), descriptorPath: revision.descriptorPath,
