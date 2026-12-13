@@ -3442,6 +3442,11 @@ export const de: TranslationStructure = {
 	        actions: 'Aktionen',
 	        moreActions: 'Weitere Aktionen',
 	        moreActionsHint: 'Öffnet ein Menü mit weiteren Aktionen',
+	        primaryModifierBypassWarning: {
+	          title: 'Warnung',
+	          body: ({ modifier }: { modifier: string }) => `Halte beim Klicken ${modifier} gedrückt, um die Bestätigung zu überspringen. Du musst diesen Hinweis auf diesem Gerät nur einmal bestätigen.`,
+	          acknowledge: 'Verstanden',
+	        },
 	        moreActionsFor: ({ title }: { title: string }) => `Weitere Aktionen für ${title}`,
         destructiveActionHint: 'Diese Aktion ist destruktiv und lässt sich nicht rückgängig machen.',
 	        cancel: 'Abbrechen',

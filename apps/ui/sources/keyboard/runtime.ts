@@ -4,7 +4,7 @@ import { resolveHappierPointerPlatform } from '@happier-dev/plugin-ui/presentati
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 
 import { getKeyboardCommand, resolveKeyboardCommands } from './commands';
-import { formatKeybindingLabel, getKeybindingMatchFailure, parseKeybindingRule } from './bindings';
+import { formatKeybindingLabel, getKeybindingMatchFailure, isPrimaryModifierMouseEvent, parseKeybindingRule } from './bindings';
 import type { ParsedKeybindingRule } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
 import type {
     KeyboardCommand,
@@ -433,6 +433,10 @@ export function normalizeKeyboardEvent(event: KeyboardEvent): NormalizedKeyboard
         repeat: event.repeat,
         isComposing: event.isComposing === true,
     };
+}
+
+export function isPrimaryModifierWebMouseEvent(event: unknown, phase?: 'click' | 'mousedown'): boolean {
+    return Platform.OS === 'web' && isPrimaryModifierMouseEvent(event, resolveKeyboardPlatform(), phase);
 }
 
 export function resolveKeyboardPlatform(): KeyboardPlatform {

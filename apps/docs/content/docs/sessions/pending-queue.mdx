@@ -75,6 +75,8 @@ Unattended offline activation also requires matching server and target-machine d
   The behaviors in this section are in the unreleased 0.3 development checkout and are not yet released contracts.
 </Callout>
 
+On desktop web, hold **Ctrl** or **Cmd** on macOS while clicking **Remove** on a pending or discarded message, or **Send now** on a pending message, to skip its confirmation. Happier asks you to acknowledge the shortcut once on each device.
+
 ### Offline composer activation and Follow notices
 
 For a resumable inactive Happier session, the composer stays available even while its machine or daemon is offline. The session still shows **offline**, and sending saves the message in Pending. A banner above the composer distinguishes four states—waiting for the offline machine/daemon to return, waiting for a reachable daemon to start the session, kept queued without a start request, or a terminal start failure needing an explicit retry—and offers **Retry**, **Resume**, or **Process when online**, plus **Keep queued** and **Auto-resume options**. A terminal failure is not retried automatically on reconnect.

@@ -3204,6 +3204,11 @@ const enCommon = {
   actions: 'Actions',
   moreActions: 'More actions',
   moreActionsHint: 'Opens a menu with more actions',
+  primaryModifierBypassWarning: {
+    title: 'Warning',
+    body: ({ modifier }: { modifier: string }) => `Hold ${modifier} while clicking to skip confirmation. You only need to acknowledge this once on this device.`,
+    acknowledge: 'Acknowledge',
+  },
   moreActionsFor: ({ title }: { title: string }) => `More actions for ${title}`,
   destructiveActionHint: 'This action is destructive and cannot be undone.',
   cancel: 'Cancel',

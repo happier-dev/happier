@@ -3599,6 +3599,11 @@ export const ca: TranslationStructure = {
           actions: 'Accions',
           moreActions: 'Més accions',
           moreActionsHint: 'Obre un menú amb més accions',
+          primaryModifierBypassWarning: {
+            title: 'Avís',
+            body: ({ modifier }: { modifier: string }) => `Mantén premut ${modifier} mentre fas clic per ometre la confirmació. Només cal acceptar aquest avís una vegada en aquest dispositiu.`,
+            acknowledge: 'Ho entenc',
+          },
           moreActionsFor: ({ title }: { title: string }) => `Més accions per a ${title}`,
           destructiveActionHint: 'Aquesta acció és destructiva i no es pot desfer.',
           cancel: 'Cancel·la',

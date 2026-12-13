@@ -4053,6 +4053,11 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
           authenticate: '驗證',
           moreActions: '更多操作',
           moreActionsHint: '打開包含更多操作的選單',
+          primaryModifierBypassWarning: {
+            title: '警告',
+            body: ({ modifier }: { modifier: string }) => `按住 ${modifier} 點擊可略過確認。此裝置只需確認此提示一次。`,
+            acknowledge: '知道了',
+          },
           moreActionsFor: ({ title }: { title: string }) => `${title} 的更多操作`,
           dismissKeyboard: '收起鍵盤',
           destructiveActionHint: '此操作具有破壞性且無法復原。',

@@ -104,7 +104,7 @@ export type DropdownMenuItem = Readonly<{
     loading?: boolean;
 }>;
 
-export type DropdownMenuSelection = Readonly<{ anchor: PopoverAnchor }>;
+export type DropdownMenuSelection = Readonly<{ anchor: PopoverAnchor; primaryModifier?: true }>;
 
 export type DropdownMenuFooterNote = Readonly<{ icon: React.ComponentProps<typeof Icon>['name']; text: string; testID?: string }>;
 
@@ -866,15 +866,16 @@ function DropdownMenuOpenPopover(hostProps: Readonly<{
         requestPopoverCloseRef.current('selection');
         schedule(() => props.onCreateItem?.(query), DROPDOWN_ACTION_FRAME_FALLBACK_MS);
     }, [props, schedule, searchQuery]);
-    const commitSelection = React.useCallback((itemId: string) => {
+    const commitSelection = React.useCallback((itemId: string, primaryModifier?: true) => {
+        const source = primaryModifier ? { ...selection, primaryModifier } : selection;
         if (!closeOnSelect || findMenuItem(itemId)?.keepMenuOpen) {
-            props.onSelect(itemId, selection);
+            props.onSelect(itemId, source);
             return;
         }
         // Restore through the same owner as Escape, before the item's deferred action
         // can deliberately move focus into its own dialog or pane.
         requestPopoverCloseRef.current('selection');
-        schedule(() => props.onSelect(itemId, selection), DROPDOWN_ACTION_FRAME_FALLBACK_MS);
+        schedule(() => props.onSelect(itemId, source), DROPDOWN_ACTION_FRAME_FALLBACK_MS);
     }, [closeOnSelect, findMenuItem, props, schedule, selection]);
 
     // Assigned once handleOpenSubmenu exists below; keyboard opening uses the pointer's own anchor.
@@ -962,7 +963,7 @@ function DropdownMenuOpenPopover(hostProps: Readonly<{
     }, [handleOpenSubmenu, submenuHover]);
     const handleSubmenuSurfacePointerChange = submenuHover.surfacePointerChange;
 
-    const handlePressMenuItem = React.useCallback((item: SelectableMenuItem) => {
+    const handlePressMenuItem = React.useCallback((item: SelectableMenuItem, primaryModifier?: true) => {
         if (item.id === CREATE_ITEM_ID) {
             handleCreate();
             return;
@@ -973,15 +974,15 @@ function DropdownMenuOpenPopover(hostProps: Readonly<{
             props.onSelect(item.id, selection);
             return;
         }
-        commitSelection(item.id);
+        commitSelection(item.id, primaryModifier);
     }, [commitSelection, handleCreate, props, selection]);
-    const handleSubmenuSelect = React.useCallback((itemId: string) => {
+    const handleSubmenuSelect = React.useCallback((itemId: string, childSelection?: DropdownMenuSelection) => {
         if (activeSubmenuItems?.some((item) => item.id === itemId && item.keepMenuOpen)) {
-            props.onSelect(itemId, selection);
+            props.onSelect(itemId, childSelection?.primaryModifier ? { ...selection, primaryModifier: true } : selection);
             return;
         }
         setActiveSubmenu(null);
-        commitSelection(itemId);
+        commitSelection(itemId, childSelection?.primaryModifier);
     }, [activeSubmenuItems, commitSelection, props, selection]);
 
     const overlayArrowCfg = React.useMemo((): Omit<Exclude<FloatingOverlayArrow, boolean>, 'placement'> | null => {
@@ -1109,9 +1110,7 @@ function DropdownMenuOpenPopover(hostProps: Readonly<{
                             selectedIndex={selectedIndex}
                             onSelectionChange={handleResultsSelectionChange}
                             highlightVisible={highlightVisible}
-                            onPressItem={(item) => {
-                                handlePressMenuItem(item);
-                            }}
+                            onPressItem={handlePressMenuItem}
                             onOpenSubmenu={handleOpenSubmenu}
                             onHoverItem={hoverIntent ? handleHoverItem : IGNORE_SHEET_HOVER}
                             rowVariant={rowVariant}

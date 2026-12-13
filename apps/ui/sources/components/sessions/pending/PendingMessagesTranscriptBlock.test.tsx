@@ -678,6 +678,38 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(pendingWrites.filter(request => request.method === 'POST' && request.path.endsWith('/pending'))).toEqual([]);
     });
 
+    it('warns once before modified Remove or Send Now and still confirms a keyboard activation', async () => {
+        storage.getState().applyLocalSettings({ primaryModifierConfirmationBypassAcknowledged: false }, { persist: false });
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        sessionValue = { active: false, presence: 'offline', thinking: false };
+        modalConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1',
+            pendingMessages: [queuedMessage('p1', 1), queuedMessage('p2', 2)],
+            discardedMessages: [],
+        }));
+        const press = async (id: string, detail: number) => {
+            await act(async () => {
+                invokeTestInstanceHandler(screen.findByTestId(id), 'onPress', {
+                    nativeEvent: { ctrlKey: true, metaKey: true, detail, pointerType: 'mouse' },
+                });
+            });
+        };
+
+        await press('pendingMessages.remove:p1', 1);
+        expect(modalConfirm).toHaveBeenLastCalledWith(expect.any(String),
+            expect.any(String), expect.objectContaining({ cancelText: t('common.cancel') }));
+        expect(pendingWrites).toEqual([]);
+        await press('pendingMessages.remove:p1', 1);
+        await expectPendingMutation('withdraw', 'p1');
+        await press('pendingMessages.sendNow:p2', 0);
+        expect(modalConfirm).toHaveBeenLastCalledWith(t('session.pendingMessages.sendConfirm.title'),
+            t('session.pendingMessages.sendConfirm.resumeBody'), expect.anything());
+        await press('pendingMessages.sendNow:p2', 1);
+        await expectSendNowAction({ localId: 'p2', deliveryIntent: 'interrupt_and_send' });
+        expect(modalConfirm).toHaveBeenCalledTimes(3);
+    });
+
     it('sends at once, without a turn warning, when the running session has no turn to stop', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         sessionValue = { active: true, presence: undefined, thinking: false };

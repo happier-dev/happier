@@ -70,7 +70,7 @@ export type SelectableRowProps = Readonly<{
      * highlight is the menu's edge-to-edge fill (`MENU_ROW_SHAPE`), never an outline.
      */
     presentation?: 'menu';
-    onPress?: () => void;
+    onPress?: (event?: unknown) => void;
     onHover?: () => void;
     onMouseDownCapture?: (event: unknown) => void;
     onKeyDown?: (event: unknown) => void;

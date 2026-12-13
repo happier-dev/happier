@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isPrimaryModifierWebMouseEvent } from '@/keyboard/runtime';
 import { Platform, Pressable, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -516,7 +517,7 @@ type SelectableMenuResultsProps = {
     categories: ReadonlyArray<SelectableMenuCategory>;
     selectedIndex: number;
     onSelectionChange: (index: number) => void;
-    onPressItem: (item: SelectableMenuItem) => void;
+    onPressItem: (item: SelectableMenuItem, primaryModifier?: true) => void;
     onOpenSubmenu?: (itemId: string, anchorRef: React.RefObject<unknown>) => void;
     /** The pointer rests on a row (mouse/pen); the menu decides whether its submenu opens or closes. */
     onHoverItem?: (item: SelectableMenuItem, anchorRef: React.RefObject<unknown>) => void;
@@ -761,8 +762,9 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
         props.onOpenSubmenu?.(item.id, anchorRef);
         return true;
     }, [props]);
-    const handlePressItem = React.useCallback((item: SelectableMenuItem) => {
-        props.onPressItem(item);
+    const handlePressItem = React.useCallback((item: SelectableMenuItem, event?: unknown) => {
+        if (isPrimaryModifierWebMouseEvent(event)) props.onPressItem(item, true);
+        else props.onPressItem(item);
     }, [props.onPressItem]);
     // A segmented row draws the shared segmented control in the app's segmented and focus roles.
     const segmentColors = React.useMemo(() => {
@@ -835,6 +837,8 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                                 if (item.disabled) return;
                                 if (!isPrimaryWebActivationEvent(activationEvent)) return;
                                 if (startsFromInteractiveDescendant(activationEvent, optionTestID)) return;
+                                // Leave modified leaf clicks to Pressable so an off-row release cancels.
+                                if (!item.hasSubmenu && isPrimaryModifierWebMouseEvent(event, 'mousedown')) return;
                                 activationEvent.preventDefault?.();
                                 activationEvent.stopPropagation?.();
                                 // Opening a sheet submenu can cover this row before the compatibility
@@ -984,10 +988,10 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                             disabled={item.disabled}
                             showChevron={false}
                             showDivider={false}
-                            onPress={() => {
+                            onPress={(event) => {
                                 if (item.disabled) return;
                                 if (handleOpenSubmenu(item, rowAnchorRef as React.RefObject<unknown>)) return;
-                                handlePressItem(item);
+                                handlePressItem(item, event);
                             }}
                         />
                     ) : (
@@ -1014,10 +1018,10 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                             subtitleLines={item.rowSubtitleLines}
                             subtitleStyle={item.rowSubtitleStyle}
                             testID={optionTestID}
-                            onPress={() => {
+                            onPress={(event) => {
                                 if (item.disabled) return;
                                 if (handleOpenSubmenu(item, rowAnchorRef as React.RefObject<unknown>)) return;
-                                handlePressItem(item);
+                                handlePressItem(item, event);
                             }}
                             onHover={() => {
                                 if (item.disabled) return;

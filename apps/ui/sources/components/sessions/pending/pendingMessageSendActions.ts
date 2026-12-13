@@ -5,6 +5,7 @@ import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/mess
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { Modal } from '@/modal';
+import { confirmPrimaryModifierConfirmationBypass } from '@/components/ui/interaction/primaryModifierConfirmationBypass';
 import { t } from '@/text';
 import { canUseDirectPendingDeliveryActions, type PendingMessagesPresentation } from './pendingMessageVisualState';
 
@@ -39,15 +40,20 @@ export async function sendPendingMessageWithIntent(opts: {
     session: Session | null;
     message: PendingMessage;
     deliveryIntent: 'steer_now' | 'interrupt_and_send';
+    primaryModifier?: boolean;
 }): Promise<void> {
     const { message } = opts;
     if (opts.isCurrent?.() === false) return;
     if (!canUseDirectPendingDeliveryActions(message, undefined, opts.session)) return;
     if (opts.deliveryIntent === 'interrupt_and_send') {
         const presentation = getPendingMessageSendPresentation(opts.session);
-        if (presentation.sendNowConfirmationBody !== null
-            && !await Modal.confirm(presentation.sendNowConfirmationTitle, presentation.sendNowConfirmationBody,
-                { confirmText: presentation.sendNowActionLabel })) return;
+        if (presentation.sendNowConfirmationBody !== null) {
+            const confirmed = opts.primaryModifier
+                ? await confirmPrimaryModifierConfirmationBypass()
+                : await Modal.confirm(presentation.sendNowConfirmationTitle, presentation.sendNowConfirmationBody,
+                    { confirmText: presentation.sendNowActionLabel });
+            if (!confirmed) return;
+        }
     }
     if (opts.isCurrent?.() === false) return;
     try {

@@ -3754,6 +3754,11 @@ export const ja: TranslationStructure = {
     actions: "操作",
     moreActions: "その他の操作",
     moreActionsHint: "追加の操作メニューを開きます",
+    primaryModifierBypassWarning: {
+      title: '警告',
+      body: ({ modifier }: { modifier: string }) => `${modifier} キーを押しながらクリックすると確認をスキップします。この端末での確認は今回限りです。`,
+      acknowledge: '了解',
+    },
     moreActionsFor: ({ title }: { title: string }) => `${title} のその他の操作`,
     destructiveActionHint: "この操作は破壊的で、元に戻せません。",
     cancel: "キャンセル",
