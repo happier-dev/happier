@@ -290,7 +290,7 @@ function formatMcpToolError(
                     errorCode,
                     error: errorCode,
                     ...(errorCode === "e2ee_machine_required"
-                        ? { message: "Open the protected content in the Happier app, or use a Home metadata Action from this MCP client." }
+                        ? { message: "This MCP request can’t access encrypted content, so open it in the signed-in Happier app." }
                         : {}),
                     ...(extra ?? {}),
                 }),

@@ -191,7 +191,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
             ok: false, errorCode: 'present_user_required',
             error: expect.stringMatching(/API token can’t complete this request.*signed-in Happier app/u),
         } });
-        await expect(mcp(actionId, input, grant)).resolves.toMatchObject({ errorCode: 'e2ee_machine_required' });
+        await expect(mcp(actionId, input, grant)).resolves.toMatchObject({
+            errorCode: 'e2ee_machine_required',
+            message: expect.stringMatching(/MCP (?:request|client) can’t access encrypted content.*signed-in Happier app/u),
+        });
     });
 
     it('requests approval by default for raw event export on external MCP', async () => {
