@@ -21,6 +21,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { SELECTION_LIST_LARGE_POPOVER_SIZE } from '@/components/ui/selectionList/_constants';
 import { buildTemporaryComputerSelectionRows } from '@/components/sessions/new/components/machineSelection/buildTemporaryComputerSelectionRows';
 import type { TemporaryComputerAvailability } from '@/components/sessions/new/hooks/useTemporaryComputerAvailability';
+import type { TemporaryComputerSelection } from '@/components/sessions/new/components/machineSelection/useMachineSelectionListModel';
 import { describeTemporaryComputerUnavailability } from '@/components/sessions/new/hooks/temporaryComputerCopy';
 
 /**
@@ -214,7 +215,7 @@ export function MachinePickerStatesSpecimen(
     () => (props.scene === 'error' ? { onRetry: noop } : null),
     [props.scene],
   );
-  const temporaryComputers = React.useMemo(() => {
+  const temporaryComputers = React.useMemo((): readonly TemporaryComputerSelection[] => {
     if (!serverId) return [];
     const resetAtMs = props.scene === 'retry-wait' ? Date.now() + 20 * 60_000
       : props.scene === 'retry-ready' ? Date.now() - 60_000 : null;
