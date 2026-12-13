@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { db } from '@/storage/db';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { inTx } from '@/storage/inTx';
 import { anonymizeAccountDailyCostsInTx, materializeDailyAccountCosts, measuredVoice, seedOperatorCostRateV1 } from './operatorCosts';
 import { readOperatorEconomicsOverview, readOperatorEconomicsPeriod } from './operatorEconomicsRead';
@@ -213,6 +214,53 @@ describe('operator cost sources on SQLite', () => {
             await db.voiceConversation.delete({ where: { id: voice.id } });
             await db.artifact.deleteMany({ where: { accountId: { in: [attached.id, noVault.id] } } });
             await db.simpleCache.delete({ where: { key: `backup-vault.b2-attached.v1:${attached.id}` } });
+        }
+    });
+
+    it('checks the measured Vault prefixes in one writer-side read and discards a detached prefix', async () => {
+        const [retained, detached] = await Promise.all([
+            db.account.create({ data: { publicKey: randomUUID() } }),
+            db.account.create({ data: { publicKey: randomUUID() } }),
+        ]);
+        const markerPrefix = 'backup-vault.b2-attached.v1:';
+        const markerKeys = [retained, detached].map(({ id }) => markerPrefix + id);
+        await db.simpleCache.createMany({ data: markerKeys.map(key => ({ key, value: '1' })) });
+        const measuredDay = '2026-03-08';
+        const env = { ...cloudEnv, HAPPIER_BACKUP_VAULT__B2: JSON.stringify({
+            v: 1, endpoint: 'https://api.backblazeb2.com', region: 'us-west-004', bucket: 'fixture',
+            bucketId: 'fixture-bucket', applicationKeyId: 'fixture-key-id', applicationKey: 'fixture-key',
+        }) };
+        const fetchImpl: typeof fetch = async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname.endsWith('/b2_authorize_account')) return Response.json({
+                accountId: 'fixture-account', authorizationToken: 'fixture-token',
+                apiInfo: { storageApi: { apiUrl: 'https://api001.backblazeb2.com' } },
+            });
+            if (!url.pathname.endsWith('/b2_list_file_versions')) throw new Error(`Unexpected B2 operation: ${url.pathname}`);
+            const { prefix } = JSON.parse(String(init?.body)) as { prefix: string };
+            if (prefix.startsWith(`accounts/${detached.id}/`)) {
+                await db.simpleCache.delete({ where: { key: markerPrefix + detached.id } });
+            }
+            return Response.json({
+                files: [{ fileName: `${prefix}one`, fileId: 'fixture-file', action: 'upload', contentLength: 2 ** 30 }],
+                nextFileName: null, nextFileId: null,
+            });
+        };
+        let writerReads = 0;
+        const stop = observeSqliteRequests({ before: ({ model, action, args, transactionId }) => {
+            if (transactionId && model === 'SimpleCache' && (action === 'findMany' || action === 'findUnique')
+                && JSON.stringify(args).includes(markerPrefix)) writerReads++;
+        } });
+        try {
+            await materializeDailyAccountCosts(env, measuredDay, fetchImpl).finally(stop);
+            expect(await db.accountDailyCostRollup.findMany({
+                where: { dayKey: measuredDay, accountId: { in: [retained.id, detached.id] } },
+                select: { accountId: true, vaultBytes: true },
+            })).toEqual([{ accountId: retained.id, vaultBytes: BigInt(2 ** 30) }]);
+            expect(writerReads).toBe(1);
+        } finally {
+            await db.simpleCache.deleteMany({ where: { key: { in: markerKeys } } });
+            await db.accountDailyCostRollup.deleteMany({ where: { dayKey: measuredDay } });
         }
     });
 

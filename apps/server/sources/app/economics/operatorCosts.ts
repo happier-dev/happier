@@ -6,7 +6,7 @@ import { hostedVoiceProviderUsageSchema } from '@happier-dev/protocol/voice/host
 
 import { readArtifactBytesByAccountInTx } from '@/app/artifacts/artifactStorageService';
 import { openBackupVaultB2, readBackupVaultB2Config } from '@/app/backupVault/b2';
-import { readAttachedBackupVaultPrefixInTx, readAttachedBackupVaultPrefixesInTx } from '@/app/backupVault/lifecycle';
+import { readAttachedBackupVaultPrefixesInTx } from '@/app/backupVault/lifecycle';
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { recordHomeAdministrationEventInTx } from '@/app/home/audit/homeAdministrationEvents';
 import { authorizeHomeGovernanceMutationInTx } from '@/app/home/governance/homeCapabilities';
@@ -14,6 +14,7 @@ import { db, isPrismaErrorCode } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
+import { log } from '@/utils/logging/log';
 
 function parseOperatorCostRateCard(value: unknown): HomeEconomicsRateCardV1 | null {
     const parsed = HomeEconomicsRateCardV1Schema.safeParse(value);
@@ -250,7 +251,7 @@ async function materializeAccountCosts(
             }
         }
     }
-    type NonVaultCostRow = Readonly<{
+    type CostRow = Readonly<{
         accountId: string;
         dayKey: string;
         voiceCents: number;
@@ -261,9 +262,10 @@ async function materializeAccountCosts(
         vaultBytes: bigint;
         measuredMask: number;
     }>;
-    const toCreate: NonVaultCostRow[] = [];
-    const toUpdate: NonVaultCostRow[] = [];
-    const upsertRow = (tx: Tx, row: NonVaultCostRow) => tx.accountDailyCostRollup.upsert({
+    const toCreate: CostRow[] = [];
+    const toUpdate: CostRow[] = [];
+    const withMeasuredVault: Array<{ row: CostRow; prefix: string }> = [];
+    const upsertRow = (tx: Tx, row: CostRow) => tx.accountDailyCostRollup.upsert({
         where: { accountId_dayKey: { accountId: row.accountId, dayKey } },
         create: row,
         update: {
@@ -275,17 +277,39 @@ async function materializeAccountCosts(
             ...(storageFetch ? { artifactBytes: row.artifactBytes, vaultBytes: row.vaultBytes } : {}),
         },
     });
+    const writeVaultMeasurements = async () => {
+        for (const batch of portableQueryChunks({ values: withMeasuredVault, bindingsPerValue: 1 })) {
+            count += await inTx(async tx => {
+                const attached = await readAttachedBackupVaultPrefixesInTx(tx, batch.map(({ row }) => row.accountId));
+                let written = 0;
+                for (const { row, prefix } of batch) {
+                    // A measurement that overlapped the retirement of its prefix belongs to the old Vault.
+                    if (attached.get(row.accountId) !== prefix) continue;
+                    await upsertRow(tx, row);
+                    written++;
+                }
+                return written;
+            }, { isolationLevel: 'Serializable' });
+        }
+    };
     for (const accountId of accountIds) {
         const previous = existingByAccount.get(accountId);
         const voiceUsd = voiceByAccount.get(accountId) ?? 0;
         const artifactBytes = artifacts.get(accountId) ?? 0;
         let vaultBytes = 0;
-        let vaultMeasured = false;
+        let measuredVaultPrefix: string | undefined;
         const vaultPrefix = vaults.get(accountId);
         if (vaultPrefix && b2Config && storageFetch) {
-            b2 ??= await openBackupVaultB2(b2Config, storageFetch);
-            vaultBytes = (await b2.readStorage(vaultPrefix, false)).usageBytes;
-            vaultMeasured = true;
+            try {
+                b2 ??= await openBackupVaultB2(b2Config, storageFetch);
+                vaultBytes = (await b2.readStorage(vaultPrefix, false)).usageBytes;
+                measuredVaultPrefix = vaultPrefix;
+            } catch (error) {
+                await writeVaultMeasurements().catch(writeError => {
+                    log({ module: 'economics', level: 'error', err: writeError }, 'Failed to save completed Vault cost measurements');
+                });
+                throw error;
+            }
         }
         if (!previous && !voiceByAccount.has(accountId) && artifactBytes === 0 && !vaults.has(accountId)) continue;
         const voiceCents = Math.round(voiceUsd * 100);
@@ -293,15 +317,15 @@ async function materializeAccountCosts(
             * storageRates.storageUsdPerGiBMonth / 30 * 100) : previous?.storageCents ?? 0;
         const voiceMask = voiceByAccount.has(accountId) && !incompleteVoiceAccounts.has(accountId) ? measuredVoice : 0;
         const storageMask = storageFetch
-            ? measuredArtifactBytes | (vaultMeasured ? measuredVaultBytes : 0)
-                | (!vaultPrefix || vaultMeasured ? measuredStorageCost : 0)
+            ? measuredArtifactBytes | (measuredVaultPrefix ? measuredVaultBytes : 0)
+                | (!vaultPrefix || measuredVaultPrefix ? measuredStorageCost : 0)
             : (previous?.measuredMask ?? 0) & storageMeasurementMask;
         const preservedMask = (previous?.measuredMask ?? 0) & ~(measuredVoice | storageMeasurementMask);
         const measuredMask = voiceMask | storageMask | preservedMask;
         const totalCents = voiceCents + storageCents
             + (previous ? previous.totalCents - previous.voiceCents - previous.storageCents : 0);
         const voiceConversationCount = voiceCounts.get(accountId) ?? 0;
-        const row: NonVaultCostRow = {
+        const row: CostRow = {
             accountId, dayKey, voiceCents, voiceConversationCount, storageCents, totalCents,
             artifactBytes: BigInt(artifactBytes), vaultBytes: BigInt(vaultBytes), measuredMask,
         };
@@ -314,21 +338,15 @@ async function materializeAccountCosts(
             && (!storageFetch || (previous.artifactBytes === row.artifactBytes && previous.vaultBytes === row.vaultBytes))) {
             continue;
         }
-        if (vaultMeasured) {
-            // A measurement that overlapped the retirement of its prefix belongs to the old Vault.
-            const written = await inTx(async tx => {
-                if (await readAttachedBackupVaultPrefixInTx(tx, accountId) !== vaultPrefix) return false;
-                await upsertRow(tx, row);
-                return true;
-            }, { isolationLevel: 'Serializable' });
-            if (!written) continue;
-            count++;
+        if (measuredVaultPrefix) {
+            withMeasuredVault.push({ row, prefix: measuredVaultPrefix });
         } else if (!previous) {
             toCreate.push(row);
         } else {
             toUpdate.push(row);
         }
     }
+    await writeVaultMeasurements();
     if (toCreate.length > 0) {
         for (const batch of portableQueryChunks({ values: toCreate, bindingsPerValue: 16, fixedBindings: 1 })) {
             await db.accountDailyCostRollup.createMany({ data: [...batch] });

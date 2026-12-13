@@ -53,8 +53,12 @@ export async function readAttachedBackupVaultPrefixInTx(tx: Tx, accountId: strin
     return marker ? attachedVaultPrefix(accountId, marker.value) : null;
 }
 
-export async function readAttachedBackupVaultPrefixesInTx(tx: Tx): Promise<Map<string, string>> {
-    const markers = await tx.simpleCache.findMany({ where: { key: { startsWith: markerPrefix } }, select: { key: true, value: true } });
+export async function readAttachedBackupVaultPrefixesInTx(tx: Tx, accountIds?: readonly string[]): Promise<Map<string, string>> {
+    if (accountIds?.length === 0) return new Map();
+    const markers = await tx.simpleCache.findMany({
+        where: { key: accountIds === undefined ? { startsWith: markerPrefix } : { in: accountIds.map(markerKey) } },
+        select: { key: true, value: true },
+    });
     return new Map(markers.map(({ key, value }) => {
         const accountId = key.slice(markerPrefix.length);
         return [accountId, attachedVaultPrefix(accountId, value)];
