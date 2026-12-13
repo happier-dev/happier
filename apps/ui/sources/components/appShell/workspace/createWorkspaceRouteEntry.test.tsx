@@ -100,6 +100,8 @@ describe('WorkspaceRouteEntry', () => {
             await screen.update(element('Deploy renamed'));
             expect(browserDocument.title).toBe('Deploy renamed');
             expect(windowTitle.options).toBe(mirrorOptions);
+            await screen.unmount();
+            expect(browserDocument.title).toBe('Happier');
         } finally { vi.unstubAllGlobals(); }
     });
     it('draws the destination body while a cold Details link waits for workspace admission', async () => {

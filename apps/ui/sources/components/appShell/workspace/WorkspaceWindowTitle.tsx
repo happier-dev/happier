@@ -7,6 +7,13 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 import { useOptionalWorkspaceNavigation } from './WorkspaceNavigationContext';
 
+const DEFAULT_WINDOW_TITLE = 'Happier';
+
+function publishWindowTitle(title: string): void {
+    if (typeof document !== 'undefined') document.title = title;
+    fireAndForget(setDesktopWindowTitle(title), { tag: 'Workspace.windowTitle' });
+}
+
 /** Browser and desktop window titles follow the same focused destination. */
 export function useWorkspaceFocusedDestinationTitle(): string | null {
     const workspace = useOptionalWorkspaceNavigation();
@@ -21,11 +28,14 @@ export function useWorkspaceFocusedDestinationTitle(): string | null {
 /** Expo disables automatic document titles; the workspace owns this one platform projection. */
 export function WorkspaceWindowTitle(): null {
     const focusedTitle = useWorkspaceFocusedDestinationTitle();
-    const title = focusedTitle ?? 'Happier';
+    const title = focusedTitle ?? DEFAULT_WINDOW_TITLE;
     React.useEffect(() => {
         if (Platform.OS !== 'web') return;
-        if (typeof document !== 'undefined') document.title = title;
-        fireAndForget(setDesktopWindowTitle(title), { tag: 'Workspace.windowTitle' });
+        publishWindowTitle(title);
     }, [title]);
+    React.useEffect(() => {
+        if (Platform.OS !== 'web') return;
+        return () => publishWindowTitle(DEFAULT_WINDOW_TITLE);
+    }, []);
     return null;
 }
