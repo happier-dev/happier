@@ -129,6 +129,7 @@ export function MachineSecurityGradeSummary(
     );
   }
   const projectedRows = view.result.rows.map((row) => projectGradeRowWithLiveUpdates(row, props.updates, props.machineId));
+  const gradeStale = projectedRows.some((row, index) => row.state !== view.result.rows[index]?.state);
   const visible = projectedRows.filter(
     (row) => row.state !== 'inapplicable',
   );
@@ -149,6 +150,7 @@ export function MachineSecurityGradeSummary(
         machineName={props.machineName}
         rows={visible}
         updates={props.updates}
+        gradeStale={gradeStale}
       />
       {SECTION_ORDER.map((state) => {
         const rows = projectedRows.filter((row) => row.state === state);
@@ -238,6 +240,7 @@ function GradeCard(
     state: MachineSecurityGradeView;
     rows?: readonly Row[];
     updates?: MachineUpdatesObservation | null;
+    gradeStale?: boolean;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -287,7 +290,7 @@ function GradeCard(
   const failing = rows.filter((row) => row.state === 'fail');
   const passed = rows.filter((row) => row.state === 'pass').length;
   const unread = rows.filter((row) => row.state === 'unread').length;
-  const grade = state.kind === 'ready' ? state.result.grade : null;
+  const grade = state.kind === 'ready' && !props.gradeStale ? state.result.grade : null;
   const band: Band | null = grade?.kind === 'graded' ? grade.band : null;
   const tone =
     band === 'F'

@@ -377,6 +377,8 @@ describe('Machine Security grade summary', () => {
     const driftedScreen = await renderScreen(
       <MachineSecurityGradeSummary view={{ kind: 'ready', result: stalePass }} machineName="shop-prod" machineId="shop-prod" updates={drifted} fix={fix} />,
     );
+    expect(driftedScreen.findByTestId('machine-security-grade.tile')?.props.accessibilityLabel)
+      .toBe(t('machineDetailPage.security.grade.gradeUnknownLabel'));
     const failGroup = driftedScreen.findByTestId('machine-security-grade-fail');
     expect(failGroup?.findAll((node) => node.props?.testID === 'machine-security-grade-row-osUpdates').length).toBeGreaterThan(0);
     const driftedFix = driftedScreen.findByTestId('machine-security-grade-fix-osUpdates');
