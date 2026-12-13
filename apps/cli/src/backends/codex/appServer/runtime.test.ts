@@ -2125,6 +2125,29 @@ describe('createCodexAppServerRuntime', () => {
         await expect(attach).resolves.toEqual({ attachedThreadId: threadId, persistedThreadId: threadId });
     });
 
+    it('refuses a native attachment if the thread is reset during publication', async () => {
+        const { root } = await createRuntimeFixture('happier-codex-native-attachment-reset-');
+        const metadata = createRuntimeMetadata(root);
+        const session = createApiSessionClientFixture({ metadata });
+        const writeStarted = createDeferred();
+        const releaseWrite = createDeferred();
+        vi.spyOn(session, 'updateMetadata').mockImplementation(async (updater) => {
+            if (updater(metadata).codexSessionId !== 'thread-started') return;
+            writeStarted.resolve();
+            await releaseWrite.promise;
+        });
+        const runtime = createCodexAppServerRuntime({ directory: root, session, onThinkingChange: vi.fn() });
+        await runtime.startOrLoad({});
+        const attached = runtime.prepareThreadForCliAttach().then(() => true, () => false);
+        try {
+            await writeStarted.promise;
+            await runtime.reset();
+        } finally {
+            releaseWrite.resolve();
+        }
+        await expect(attached).resolves.toBe(false);
+    });
+
     it('does not rename resumed threads when preparing native attachment', async () => {
         const { root, requestLogPath } = await createRuntimeFixture('happier-codex-resumed-native-attachment-');
         const metadata = createRuntimeMetadata(root);
