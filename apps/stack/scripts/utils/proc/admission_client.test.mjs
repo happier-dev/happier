@@ -144,6 +144,74 @@ test('admitted callbacks preserve their result and failure, and refusal never ru
     assert.equal((await requestAdmissionSample(fixture.native.admissionRoot)).activeCount, 0);
   });
 
+test('two exact worktree jobs jointly acquire capacity and any free slot without blocking unrelated work',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const broker = createAdmissionBroker({ root: fixture.native.admissionRoot,
+      oldLockPath: join(fixture.root, 'old-admission.lock'),
+      sampleResources: async () => ({ availableMemoryKiB: 128 * 1024 * 1024, totalMemoryKiB: 128 * 1024 * 1024 }),
+      readCpuCapacity: () => 128 });
+    await broker.start();
+    t.after(() => broker.close());
+    const { tryWorkspaceBuildResources } = await import('./workspace_build_admission.mjs');
+    const { callerHoldsWorkspaceBundleLock } = await import('../../../../../packages/cli-common/workspaceBundleLock.mjs');
+    const first = join(fixture.root, 'worktree.lock');
+    const second = join(fixture.root, 'worktree-2.lock');
+    const env = buildNativeAdmissionFixtureEnv();
+    const incumbent = await tryWorkspaceBuildResources({ locks: [{ path: first }], env });
+    assert.equal(incumbent.acquired, true);
+    const options = { root: fixture.native.admissionRoot, className: 'gate-entry-loads', floorKiB: 1,
+      machine: 'fixture', env, repoDir: fixture.root };
+    const stop = new AbortController();
+    const jobs = [];
+    const start = () => {
+      const entered = Promise.withResolvers();
+      const finish = Promise.withResolvers();
+      const completion = admissionClient.runAdmittedTask({ ...options, signal: stop.signal,
+        locks: [{ path: first, alternativePaths: [second] }],
+      }, async admittedEnv => {
+        entered.resolve([first, second].filter(path => JSON.parse(admittedEnv.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES)
+          .some(lease => callerHoldsWorkspaceBundleLock(path, lease))));
+        await finish.promise;
+      });
+      completion.catch(entered.reject);
+      const job = { entered: entered.promise, finish: finish.resolve, completion };
+      job.entered.catch(() => {});
+      jobs.push(job);
+      return job;
+    };
+    const wait = async condition => {
+      const deadline = AbortSignal.timeout(3000);
+      while (!await condition()) {
+        if (deadline.aborted) return false;
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      return true;
+    };
+    try {
+      const one = start();
+      assert.equal(await wait(async () => (await requestAdmissionSample(fixture.native.admissionRoot)).activeCount === 1),
+        true, 'the first job can use the second slot while the first is held');
+      assert.deepEqual(await one.entered, [second]);
+      const two = start();
+      assert.equal(await wait(async () => (await requestAdmissionSample(fixture.native.admissionRoot)).waitingCount === 1),
+        true, 'the second job waits for the pool');
+      assert.equal(await admissionClient.runAdmittedTask({ ...options, className: 'validation', noWait: true },
+        async () => 'unrelated work ran'), 'unrelated work ran');
+      assert.equal((await requestAdmissionSample(fixture.native.admissionRoot)).activeCount, 1,
+        'the queued job retained no capacity');
+      await incumbent.release();
+      assert.equal(await wait(async () => (await requestAdmissionSample(fixture.native.admissionRoot)).activeCount === 2),
+        true, 'the second job starts when either slot opens');
+      assert.deepEqual(await two.entered, [first]);
+    } finally {
+      stop.abort();
+      await incumbent.release();
+      for (const job of jobs) job.finish();
+      await Promise.allSettled(jobs.map(job => job.completion));
+    }
+  });
+
 test('compile-bearing gate preparation admits its nested coherence phase with one reservation',
   { skip: process.platform !== 'linux' }, async t => {
     const fixture = await restartFixture(t);

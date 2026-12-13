@@ -44,7 +44,7 @@ import { TEST_FILE_RE } from '../testing/lib/testFileNames.mjs';
 import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS as EXACT_GATE_WORKTREE_SLOTS } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { redactFailureDiagnostic } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { diagnosticHunks, newDiagnostics } from './commitTypeCoherenceDiagnostics.mjs';
-import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, createWorkspaceBundleLockPriorityScope,
+import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, callerHoldsWorkspaceBundleLock, createWorkspaceBundleLockPriorityScope,
   isWorkspaceBundleLockActive, withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
 import { BOARD_PATH, commitLane } from '../board/postBoardEntry.mjs';
 import packageExportMatch from '../../packages/cli-common/packageExportMatch.cjs';
@@ -2803,13 +2803,17 @@ export async function renderCommitPublicationOnWorker({ repo, env, toolingTree, 
 
 // Keep the first slot's existing warm checkout and lock. Older workers can
 // finish on it while the remaining slots start under the same worker broker.
-export async function withExactGateWorktree(state, run, { reportWaiting = false } = {}) {
-  mkdirSync(state, { recursive: true });
-  const slots = Array.from({ length: EXACT_GATE_WORKTREE_SLOTS }, (_, index) => {
+function exactGateWorktreeSlots(state) {
+  return Array.from({ length: EXACT_GATE_WORKTREE_SLOTS }, (_, index) => {
     const dir = index === 0 ? state : join(state, `slot-${index + 1}`);
     const lockPath = join(state, index === 0 ? 'worktree.lock' : `worktree-${index + 1}.lock`);
     return { dir, lockPath, slot: index + 1 };
   });
+}
+
+export async function withExactGateWorktree(state, run, { reportWaiting = false } = {}) {
+  mkdirSync(state, { recursive: true });
+  const slots = exactGateWorktreeSlots(state);
   const lockNames = new Set(slots.map(slot => basename(slot.lockPath)));
   const observer = createFileChangeObserver([state], {
     isRelevant: (_directory, name) => name == null || lockNames.has(String(name)),
@@ -2909,6 +2913,8 @@ function runtimeEntryLoadWorker({ repo, state, env, log, toolingTree, transport,
   };
 }
 
+const EXACT_ENTRY_INSTALL_REQUIRED = 76;
+
 async function workerRuntimeEntryLoads(argv, entry) {
   if (process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1') return 75;
   const option = name => argv.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
@@ -2925,39 +2931,68 @@ async function workerRuntimeEntryLoads(argv, entry) {
   const slugState = join(homedir(), WORKER_STATE, slug);
   const repo = join(slugState, 'repo.git');
   const pool = join(slugState, `lane-${RUNTIME_ENTRY_LANE}`);
-  return await withExactGateWorktree(pool, async state => {
+  mkdirSync(pool, { recursive: true });
+  const { assertCommitGateDisk } = await import('./commitGateScratch.mjs');
+  try { assertCommitGateDisk(process.env, pool); }
+  catch (error) {
+    if (!reportRollingEntryLoadDiskRefusal(error)) throw error;
+    console.error(error.message);
+    return 75;
+  }
+  const slots = exactGateWorktreeSlots(pool);
+  const stage = option('worker-entry-load-slot');
+  if (stage !== undefined) {
+    const leases = JSON.parse(process.env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES ?? '[]');
+    const slot = slots.find(({ lockPath }) => leases.some(lease => callerHoldsWorkspaceBundleLock(lockPath, lease)));
+    if (!slot) throw new Error('Exact entry loads require the admitted worktree lease');
+    const state = slot.dir;
     const worktree = join(state, 'worktree');
-    const { assertCommitGateDisk } = await import('./commitGateScratch.mjs');
-    try { assertCommitGateDisk(process.env, state); }
-    catch (error) {
-      if (!reportRollingEntryLoadDiskRefusal(error)) throw error;
-      console.error(error.message);
-      return 75;
+    const prepare = treeDependencyPreparer({ repo, state, worktreeRev: ref, log: console.error });
+    if (stage === 'prepare') {
+      prepare(controllerTree);
+      return 0;
     }
-    const prepare = treeDependencyPreparer({ repo, state, worktreeRev: ref });
-    if (!prepare.prepared(controllerTree)) {
-      const request = { repo, trees: [controllerTree], ref };
-      const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state,
-        HAPPIER_COMMIT_TYPECHECK_WORKER_REQUEST: JSON.stringify(request) };
-      const command = admittedCommand(state, [process.execPath, entry, '--prepare-dependencies'], false, undefined, 'dependency-install');
-      const prepared = spawnSync(command[0], command.slice(1), { env, stdio: 'inherit' });
-      if (prepared.error) throw prepared.error;
-      if (prepared.status !== 0) return prepared.status ?? 75;
-    }
-    // Run committed tooling with the worker's installation. The candidate and
-    // comparison source still come only from the exact Git objects.
+    if (stage !== 'execute') return 75;
+    if (!prepare.prepared(controllerTree)) return EXACT_ENTRY_INSTALL_REQUIRED;
+    // The dependency generation is checked under the selected worktree lease.
+    // The renderer and rolling judge both inherit this admission.
     if (readFileSync(join(state, 'worktree-tree'), 'utf8') !== controllerTree) {
       moveWorktree({ repo, state, worktreeRev: ref, log: console.error }, controllerTree);
     }
-    const payload = [process.execPath, join(worktree, 'scripts/workspaces/commitTreeEntryLoads.mjs'),
-      '--repo', repo, '--base', base, '--tree', tree, '--install-dir', worktree];
-    const command = renderPublication
-      ? admittedCommand(worktree, [...payload, '--render-publication'], false, undefined, 'gate-entry-loads')
-      : [...payload, '--rolling-runtime', '--phase', phase, '--graphs', graphs];
-    const child = spawn(command[0], command.slice(1), { cwd: worktree, stdio: 'inherit' });
+    const payload = [join(worktree, 'scripts/workspaces/commitTreeEntryLoads.mjs'),
+      '--repo', repo, '--base', base, '--tree', tree, '--install-dir', worktree,
+      ...(renderPublication ? ['--render-publication'] : ['--rolling-runtime', '--phase', phase, '--graphs', graphs])];
+    const child = spawn(process.execPath, payload, { cwd: worktree, stdio: 'inherit' });
     const [status] = await once(child, 'close');
     return status ?? 75;
-  }, { reportWaiting: true });
+  }
+
+  const runStage = async (stage, className) => {
+    // Prefer a free slot as the first choice for a retained broker that only
+    // observes the first path. Current brokers observe the whole pool.
+    const paths = slots.map(({ lockPath }) => ({ lockPath, active: isWorkspaceBundleLockActive(lockPath) }))
+      .sort((left, right) => Number(left.active) - Number(right.active))
+      .map(({ lockPath }) => lockPath);
+    const [path, ...alternativePaths] = paths;
+    const command = admittedCommand(pool, [process.execPath, entry, ...argv, `--worker-entry-load-slot=${stage}`],
+      false, undefined, className, undefined, undefined, [
+        `--workspace-locks=${JSON.stringify([{ path, alternativePaths, timeoutMs: null }])}`,
+        `--identity-arg=${process.execPath}`,
+        `--identity-arg=${stage === 'prepare' ? 'scripts/workspaces/commitPackageTypecheck.mjs' : 'scripts/workspaces/commitTreeEntryLoads.mjs'}`,
+      ]);
+    const child = spawn(command[0], command.slice(1), { stdio: 'inherit' });
+    const [status] = await once(child, 'close');
+    return status ?? 75;
+  };
+
+  // Installation and execution have different resource classes. Settle each
+  // admitted attempt completely before entering the next class's queue.
+  for (;;) {
+    const status = await runStage('execute', 'gate-entry-loads');
+    if (status !== EXACT_ENTRY_INSTALL_REQUIRED) return status;
+    const prepared = await runStage('prepare', 'dependency-install');
+    if (prepared !== 0) return prepared;
+  }
 }
 
 async function workerCoherence(argv, entry) {
@@ -3333,12 +3368,14 @@ export function kickRollingHeadTypecheck({ repo, env = process.env }) {
   return `rolling HEAD typecheck kicked; verdicts in ${join(state, 'verdicts.log')}`;
 }
 
-function admittedCommand(repo, payload, cached, projects, className = 'compilation', judgment, launcher = fileURLToPath(new URL('../../apps/stack/bin/hstack-exec', import.meta.url))) {
+function admittedCommand(repo, payload, cached, projects, className = 'compilation', judgment,
+  launcher = fileURLToPath(new URL('../../apps/stack/bin/hstack-exec', import.meta.url)), admissionOptions = []) {
   // Native Windows has no shell admission; it runs the payload directly (as the checker does).
   // The admitted argv is the admission identity: only stable arguments, so the broker sizes it from
   // this identity's recorded kernel peak; the request travels in env.
   return cached || process.platform === 'win32' ? payload : [launcher,
     '--heavyweight-admission', `--class=${className}`, `--machine=${process.env.HAPPIER_DEV_TARGET_EXECUTION === '1' ? 'worker' : 'local'}`,
+    ...admissionOptions,
     ...(projects ? [`--projects=${projects}`] : []),
     ...(judgment ? [`--judged-trees=${judgment.trees.join(',')}`, ...(judgment.selectionFile
       ? [`--judged-files-file=${judgment.selectionFile}`] : judgment.files.map(file => `--judged-file=${file}`))] : []),

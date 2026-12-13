@@ -17,8 +17,19 @@ function isWorkspaceResourceBusy(error) {
   return error?.code === WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE || error?.code === JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE;
 }
 
+export function workspaceBuildResourcePaths(lock) {
+  return [lock.path, ...(lock.alternativePaths ?? [])];
+}
+
+export function isWorkspaceBuildResourceRequest(lock) {
+  return typeof lock?.path === 'string' && lock.path.trim().length > 0
+    && (lock.alternativePaths === undefined || ((lock.kind === undefined || lock.kind === 'workspace')
+      && Array.isArray(lock.alternativePaths) && lock.alternativePaths.every(path => typeof path === 'string' && path.trim())));
+}
+
 export function createWorkspaceBuildResourcePriorityScope({ locks = [], env = process.env, signal } = {}) {
-  return createWorkspaceBundleLockPriorityScope({ resources: locks, env, signal,
+  const resources = locks.flatMap(lock => workspaceBuildResourcePaths(lock).map(path => ({ ...lock, path })));
+  return createWorkspaceBundleLockPriorityScope({ resources, env, signal,
     isHeldResourceContinuation: callerHoldsDependencyResourceBlocking });
 }
 
@@ -174,8 +185,7 @@ function parseLocks(raw) {
   for (const lock of workspaceLocks) {
     if (['dependency-input-writer', 'dependency'].includes(lock?.kind) && typeof lock.installDir === 'string' && lock.installDir.trim()
       && lock.path === resolveDependencyRefreshLockPath(lock.installDir)) continue;
-    if (!lock || typeof lock.path !== 'string' || !lock.path.trim()
-      || (lock.kind !== undefined && lock.kind !== 'workspace')) {
+    if (!isWorkspaceBuildResourceRequest(lock) || (lock.kind !== undefined && lock.kind !== 'workspace')) {
       throw new Error('Workspace admission requires canonical workspace lock paths');
     }
   }
@@ -198,7 +208,8 @@ export function assertInheritedWorkspaceBuildResources({ locks = [], env = proce
       }
       continue;
     }
-    const valid = values.some(value => typeof value === 'string' && callerHoldsWorkspaceBundleLock(resolve(lock.path), value));
+    const valid = workspaceBuildResourcePaths(lock).some(path =>
+      values.some(value => typeof value === 'string' && callerHoldsWorkspaceBundleLock(resolve(path), value)));
     if (!valid) throw Object.assign(new Error('Workspace producer requires every exact inherited resource lease'), {
       code: 'HSTACK_WORKSPACE_BUILD_RESOURCES_CHANGED',
     });
@@ -206,8 +217,10 @@ export function assertInheritedWorkspaceBuildResources({ locks = [], env = proce
 }
 
 export function createWorkspaceBuildResourceObservation({ locks = [], env = process.env, priorityScope } = {}) {
-  const lockPaths = locks.flatMap(lock => [resolve(lock.path), resolve(lock.path) + '.priority-claim']);
-  const publicationPaths = locks.filter(lock => lock.kind === undefined || lock.kind === 'workspace').map(lock => resolve(lock.path));
+  const lockPaths = locks.flatMap(workspaceBuildResourcePaths).flatMap(path => [resolve(path), resolve(path) + '.priority-claim']);
+  const publicationGroups = locks.filter(lock => lock.kind === undefined || lock.kind === 'workspace')
+    .map(lock => workspaceBuildResourcePaths(lock).map(path => resolve(path)));
+  const publicationPaths = publicationGroups.flat();
   const readerDirectories = locks.filter(lock => lock.kind === 'dependency-input-writer').map(lock => `${resolve(lock.path)}.readers`);
   const directories = [...new Set([...lockPaths.map(dirname), ...readerDirectories])];
   const isRelevant = (directory, filename) => filename == null
@@ -219,7 +232,7 @@ export function createWorkspaceBuildResourceObservation({ locks = [], env = proc
   // writes do not change resource identity. Canonical liveness can change even
   // when a crashed holder leaves every byte untouched.
   const readState = () => {
-    const publications = publicationPaths.map(path => observeWorkspaceBundleLock(path));
+    const publications = publicationGroups.map(paths => paths.map(path => observeWorkspaceBundleLock(path)));
     const snapshot = JSON.stringify([
       lockPaths.map(path => {
         let value;
@@ -237,7 +250,7 @@ export function createWorkspaceBuildResourceObservation({ locks = [], env = proc
         catch (error) { if (error.code === 'ENOENT') return []; throw error; }
       }),
     ]);
-    return { publicationBlocked: publications.some(publication => publication.active), snapshot };
+    return { publicationBlocked: publications.some(group => group.every(publication => publication.active)), snapshot };
   };
   const readSnapshot = () => readState().snapshot;
   return { directories, isRelevant, readSnapshot, readState };
@@ -308,18 +321,37 @@ async function withLocks(locks, env, signal, run, priorityScope, index = 0) {
       throw error;
     }
   }
+  let busy;
+  for (const path of workspaceBuildResourcePaths(lock)) {
+    let entered = false;
+    try {
+      return await withWorkspaceBuildLock(path, lock, env, signal, priorityScope, acquiredEnv => {
+        entered = true;
+        return withLocks(locks, acquiredEnv, signal, run, priorityScope, index + 1);
+      });
+    } catch (error) {
+      // Only a busy alternative may be skipped. Later resources and payload
+      // failures retain their usual unwind behavior.
+      if (entered || !isWorkspaceResourceBusy(error)) throw error;
+      busy = error;
+    }
+  }
+  throw busy;
+}
+
+async function withWorkspaceBuildLock(path, lock, env, signal, priorityScope, run) {
   return await withWorkspaceBundleLock(async ({ heldLockValue }) => {
     const leases = env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES
       ? JSON.parse(env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES) : [];
     if (!Array.isArray(leases) || leases.some(value => typeof value !== 'string')) {
       throw new Error('Workspace admission requires an array of existing lock leases');
     }
-    return await withLocks(locks, { ...env,
+    return await run({ ...env,
       HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD: env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD || heldLockValue,
       HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES: JSON.stringify([...new Set([...leases, heldLockValue])]),
-    }, signal, run, priorityScope, index + 1);
+    });
   }, {
-    lockPath: resolve(lock.path), env, signal, wait: false, priorityScope,
+    lockPath: resolve(path), env, signal, wait: false, priorityScope,
     ...(lock.timeoutMs !== undefined ? { timeoutMs: lock.timeoutMs === null ? Infinity : lock.timeoutMs } : {}),
     ...(lock.staleAfterMs !== undefined ? { staleAfterMs: lock.staleAfterMs === null ? Infinity : lock.staleAfterMs } : {}),
     ...(lock.pollIntervalMs !== undefined ? { pollIntervalMs: lock.pollIntervalMs } : {}),

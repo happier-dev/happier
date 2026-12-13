@@ -10,7 +10,7 @@ import { appendExecutionProvenance, DURATION_WINDOW, nearestRankP99 } from '../d
 import { pathToFileURL } from 'node:url';
 import { admitWorkerDiskBudget, inspectWorkerDiskBudget } from '../dev_targets/worker_disk_budget.mjs';
 import { readLinuxWorkerProcesses } from './service_memory.mjs';
-import { createWorkspaceBuildResourceObservation } from './workspace_build_admission.mjs';
+import { createWorkspaceBuildResourceObservation, isWorkspaceBuildResourceRequest, workspaceBuildResourcePaths } from './workspace_build_admission.mjs';
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { brokerAddress, HOST_ADMISSION_ROOT, readSlotAddress, slotAddress } from './admission_socket.mjs';
 import { isInAdmissionJobsSlice, readAdmittedRunnableThreads, readLinuxAdmissionMemory, readLinuxHostAvailableMemoryKiB, readLinuxRamDiskUsage, readProcessJobScopeCpuUsageUsec, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
@@ -79,7 +79,7 @@ function preparedRank(request) {
 // Requests for the same step share its output: the same class and publication
 // locks, or (without locks) the same command identity.
 function preparationStepKey(item) {
-  const paths = item.locks.map(lock => lock.path).sort();
+  const paths = item.locks.map(lock => workspaceBuildResourcePaths(lock).sort()).sort();
   return JSON.stringify([item.resourceClass ?? item.className, paths.length ? paths : identityKey(item) ?? item.arrivalOrder]);
 }
 const COMMIT_ENTRY_CPU_SHARE = HEAVYWEIGHT_COMMAND_RESOURCES['gate-entry-loads'].cpuCores;
@@ -1683,7 +1683,7 @@ export function createAdmissionBroker({ root,
         || (request.floorOptions !== undefined && (!Array.isArray(request.floorOptions) || request.floorOptions.length === 0
           || request.floorOptions.some(option => !Number.isSafeInteger(option?.floorKiB) || option.floorKiB <= 0
             || !Number.isSafeInteger(option.workers) || option.workers <= 0)))
-        || !Array.isArray(request.locks ?? []) || (request.locks ?? []).some(lock => typeof lock?.path !== 'string')) {
+        || !Array.isArray(request.locks ?? []) || (request.locks ?? []).some(lock => !isWorkspaceBuildResourceRequest(lock))) {
         send(socket, { kind: 'refused', reason: 'HSTACK_INVALID_ADMISSION' }); socket.end(); return;
       }
       const parentSlot = admittedAncestor(request.pid);

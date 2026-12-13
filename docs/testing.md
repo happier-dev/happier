@@ -1622,6 +1622,11 @@ requests release their offered capacity and partial leases, then wait for their
 own resource changes. A head blocked by an active publication also waits without
 reserving its floor before its first offer. A physically fitting request can wait without an admission
 deadline; `--no-wait` instead returns a typed busy result.
+Publication rendering and rolling entry-load workers request host capacity and
+one exact worktree lease together. The broker observes the worktree pool as a
+single required resource with interchangeable slots. A cold worktree uses a
+separate dependency-install turn and releases that turn before joining the
+entry-load queue.
 For CPU, the worker grant includes headroom above the exact identity's
 successful-run history. A readable dedicated scope charges the larger of its
 rounded historical CPU demand and its current runnable threads, with the
