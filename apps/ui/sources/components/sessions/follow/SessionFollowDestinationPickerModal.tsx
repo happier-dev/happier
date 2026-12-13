@@ -85,6 +85,8 @@ export const SessionFollowDestinationPickerModal = React.memo(function SessionFo
     const queryHomes = React.useMemo(() => [{
         serverId: fixedAddress.serverId,
         query: SESSION_FOLLOW_PICKER_QUERY,
+        // Eligible targets are decided from every candidate Session's facts, not only the rows on screen.
+        hydration: 'required' as const,
     }], [fixedAddress.serverId]);
     const querySource = useSessionListQuerySourceState({ enabled: true, homes: queryHomes });
     const itemsByServerId = querySource.byServerId;

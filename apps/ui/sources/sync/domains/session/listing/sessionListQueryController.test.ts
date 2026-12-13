@@ -71,6 +71,24 @@ function result(
 }
 
 describe('SessionListQueryHomeController', () => {
+    it('forwards the declared page hydration, and declares none by default', async () => {
+        const hydrations: Array<SessionListQueryPageRequest['hydration']> = [];
+        const read = async (hydration?: 'required') => {
+            const controller = createSessionListQueryHomeController({
+                serverId: 'home-a',
+                openCompleteQueryCoverage: async () => null,
+                fetchPage: async request => { hydrations.push(request.hydration); return result(['only']); },
+            });
+            try {
+                await controller.update({ query: QUERY_ORDINARY, selected: true, supported: true, online: true,
+                    queryMembership: 'rowOnly', ...(hydration ? { hydration } : {}) });
+            } finally { controller.dispose(); }
+        };
+        await read();
+        await read('required');
+        expect(hydrations).toEqual([undefined, 'required']);
+    });
+
     it('marks a Follow coverage miss before the full fallback walk', async () => {
         const observed: string[] = [];
         const wasEnabled = syncPerformanceTelemetry.isEnabled();

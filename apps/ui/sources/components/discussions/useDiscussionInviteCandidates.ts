@@ -98,7 +98,8 @@ export function useDiscussionInviteCandidates(input: Readonly<{
     const directory = useSessionAccessDirectory({ scope, availability, enabled: enabled && teamMatches,
         contextTeams: NO_TEAMS, operations: NO_OPERATIONS, revision: 0,
         principalKinds: ACCOUNT_ONLY, ...(input.teamAddress ? { teamAddress: input.teamAddress } : {}) });
-    const homes = React.useMemo(() => enabled ? [{ serverId: scope.serverId, queryMembership: 'rowOnly' as const,
+    // Candidates are labelled and searched from every accessible Session's facts, not only the rows on screen.
+    const homes = React.useMemo(() => enabled ? [{ serverId: scope.serverId, queryMembership: 'rowOnly' as const, hydration: 'required' as const,
         query: { v: 1 as const, storage: 'active' as const, includeInactive: true, scope: 'all_accessible' as const,
             attention: 'any' as const, audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } } }] : [], [enabled, scope.serverId]);
     const source = useSessionListQuerySourceState({ enabled, homes });

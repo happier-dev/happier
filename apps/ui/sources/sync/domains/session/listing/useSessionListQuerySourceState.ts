@@ -76,6 +76,11 @@ export type SessionListQueryHomeInput = Readonly<{
     readMode?: 'complete';
     selectSession?: SessionListPageSelection;
     /**
+     * The surface reads facts of every row in the corpus (a local predicate, a candidate list), not
+     * only the rows it shows. Without it a page reads the Sessions its viewport shows and no others.
+     */
+    hydration?: 'required';
+    /**
      * Mounted Sessions corpora use `query`. Independent secondary consumers
      * use `rowOnly` to hydrate the shared exact-Home rows without publishing a
      * competing mounted-filter membership.
@@ -207,6 +212,7 @@ type NormalizedQueryHome = Readonly<{
     deferRead: boolean;
     readMode?: 'complete';
     selectSession?: SessionListPageSelection;
+    hydration?: 'required';
     queryMembership: 'query' | 'rowOnly';
     ordinaryAdapter: SessionListOrdinaryPageAdapter | null;
 }>;
@@ -275,6 +281,7 @@ function normalizeHomes(homes: readonly SessionListQueryHomeInput[]): readonly N
             deferRead: home.deferRead === true,
             readMode: home.readMode,
             selectSession: home.selectSession,
+            hydration: home.hydration,
             queryMembership: home.queryMembership ?? 'query',
             ordinaryAdapter: home.ordinaryAdapter ?? null,
         });
@@ -427,7 +434,7 @@ function watchParkedSessionListQueryCredentials(): void {
 }
 
 function sessionListQueryParkingKey(accountId: string, home: NormalizedQueryHome): string | null {
-    return home.selectSession ? null : JSON.stringify([home.serverId, accountId, home.queryKey, home.readMode ?? null]);
+    return home.selectSession ? null : JSON.stringify([home.serverId, accountId, home.queryKey, home.readMode ?? null, home.hydration ?? null]);
 }
 
 function releaseParkedSessionListQueryController(key: string, expected?: SessionListQueryHomeController): ParkedSessionListQueryController | null {
@@ -469,7 +476,7 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
     // membership — two owners that could orphan each other's pages.
     const managedOrdinaryHomeKey = homes
         .filter((home) => (
-            !home.selectSession && home.ordinaryAdapter?.membership === 'ordinary'
+            !home.selectSession && !home.hydration && home.ordinaryAdapter?.membership === 'ordinary'
             && supportByServerId[home.serverId] === false
             && resolveOrdinarySessionListHomeOwner(home.serverId) !== null
         ))
@@ -587,6 +594,7 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
                 query: home.query,
                 readMode: home.readMode,
                 selectSession: home.selectSession,
+                hydration: home.hydration,
                 selected: input.enabled,
                 deferRead: home.deferRead,
                 online: availability === 'pending' ? null : availability === 'online',

@@ -2036,7 +2036,10 @@ async function fetchAndApplySessionsWithOwnerContent(
         maxBackgroundHydrationRows: params.sessionListBackgroundHydrationMaxRows,
     });
     const demandedSessionIds = new Set(hydrationPriority.rows.map(row => row.id));
-    const hasDisplayDemand = (id: string) => isListProjectionDemand || demandedSessionIds.has(id)
+    // A row is demanded because it is required, routed, active, prioritised or shown, or because the
+    // caller declared list projection or inline display. A query page that declares nothing owns no row it does not show.
+    const hasDisplayDemand = (id: string) => inlineDisplayOnly || params.contentDemand === 'list-projection'
+        || demandedSessionIds.has(id)
         || isSessionListRowVisible(id, params.serverId)
         || resolveSessionLiveConsumption(id, params.serverId).isFullContentConsumer;
     // Gather before awaiting: compact omissions never enter the full-document opener.

@@ -78,6 +78,8 @@ export async function acquireAdmittedSessionReferenceCorpusOptions(
         try {
             const page = await fetchSessionListQueryPageForHome(serverId, {
                 membership: 'rowOnly',
+                // A spoken reference is resolved by title, so every row of the corpus must be named.
+                hydration: 'required',
                 source: { kind: 'ordinary', path: '/v2/sessions', allowV1Fallback: true },
                 signal,
             });

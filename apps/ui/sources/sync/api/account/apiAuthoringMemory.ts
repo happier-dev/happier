@@ -137,7 +137,7 @@ export async function readAuthoringMemoryLastUsedProfileInContext(
     const { encryption } = await account.resolveAccountEncryption();
     const storage = await resolveAccountScopedStorageContext(account.credentials, {
         encryption, request, serverId: account.serverId, serverUrl: account.endpointUrl, signal,
-        usage: 'fresh-authority', allowPredecessorHome: true,
+        usage: 'identity', allowPredecessorHome: true,
     });
     assertCurrent();
     const cipher = createAuthoringMemoryCipher({ ...storage, randomBytes: getRandomBytes });

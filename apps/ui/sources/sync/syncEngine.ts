@@ -784,7 +784,7 @@ import {
 } from './runtime/sessionRealtimeTranscriptConsumers';
 import { resolveSessionMessageRouteId } from '@happier-dev/session-core/messages';
 import { isSessionMessageRevisionHeld } from '@happier-dev/session-core/transcript';
-import type { CompleteSessionListQueryCoverage, SessionListQueryPageRequest } from './domains/session/listing/sessionListQueryController';
+import { resolveSessionListQueryPageDemand, type CompleteSessionListQueryCoverage, type SessionListQueryPageRequest } from './domains/session/listing/sessionListQueryController';
 import { resolveSessionListQueryRowMembership } from './domains/session/listing/sessionListQuerySelection';
 import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from './domains/session/readSessionOwnerMetadataView';
@@ -8661,16 +8661,14 @@ class Sync {
             cachedSessionListEntries: this.readSessionListCacheEntriesForFetch(capturedAppliedServer.serverId),
             source: page.source,
             ...(firstPage ? { firstPage } : {}),
-            contentDemand: page.hydration === 'inline' ? 'list-display' : 'list-projection',
             signal: page.signal,
             sessionListPageSize: page.limit ?? (page.source.kind === 'query' ? page.source.body.limit : undefined),
             sessionListCursor: page.cursor,
             sessionListAttentionCursor: page.attentionCursor,
             sessionListMaxPages: 1,
             sessionListAttentionMaxPages: page.attentionCursor ? 1 : 0,
-            requiredHydrationSessionIds: page.hydration ? 'all' : undefined,
+            ...resolveSessionListQueryPageDemand(page.hydration),
             candidateStartedBy: page.candidateStartedBy,
-            awaitSessionListHydration: page.hydration !== undefined,
             credentials,
             encryption: this.encryption,
             sessionDataKeys: this.sessionDataKeys,

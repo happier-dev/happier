@@ -157,6 +157,8 @@ export async function listSessionsForVoiceTool(params: Readonly<{
           // Ad-hoc Voice/Action reads share the canonical row parser/hydrator but never own
           // ordinary, archived, or mounted-query membership.
           membership: 'rowOnly',
+          // The tool answers from every returned row's title, metadata and project facts.
+          hydration: 'required',
           source: params.query
             ? { kind: 'query', body: { ...params.query, cursor, attentionCursor }, allowV1Fallback: false }
             : { kind: 'ordinary', path: '/v2/sessions', allowV1Fallback: true },

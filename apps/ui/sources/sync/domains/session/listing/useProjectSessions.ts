@@ -50,7 +50,8 @@ export function useProjectSessions(project: QualifiedProjectKeyV1 | null, filter
         // Older strict readers cannot accept the selector. Preserve their existing
         // candidate path and complete local matching instead of hiding members.
         if (projectSelectionSupport[home.serverId] === false) delete query.projectKeys;
-        return { ...home, query, queryMembership: 'rowOnly' as const,
+        // The roster matches and names every row of the Project's corpus, not only the rows on screen.
+        return { ...home, query, queryMembership: 'rowOnly' as const, hydration: 'required' as const,
             ordinaryAdapter: canSessionListOrdinaryPageAnswerQuery(query)
                 ? { path: '/v2/sessions', allowV1Fallback: true, membership: 'ordinary' as const } : null };
     }), [projectHomes, projectSelectionSupport]);

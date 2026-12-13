@@ -104,6 +104,22 @@ export type SessionListQueryPageRequest = Readonly<{
     signal: AbortSignal;
 }>;
 
+/**
+ * The one mapping from a page's declared hydration to the snapshot producer's demand. A page that
+ * declares nothing demands only the rows shown; `required` demands every row's snapshot and awaits it;
+ * `inline` settles from the page alone.
+ */
+export function resolveSessionListQueryPageDemand(hydration: SessionListQueryPageRequest['hydration']): Pick<
+    Parameters<typeof fetchAndApplySessions>[0],
+    'contentDemand' | 'requiredHydrationSessionIds' | 'awaitSessionListHydration'
+> {
+    return {
+        contentDemand: hydration === 'inline' ? 'list-display' : hydration === 'required' ? 'list-projection' : undefined,
+        requiredHydrationSessionIds: hydration ? 'all' : undefined,
+        awaitSessionListHydration: hydration !== undefined,
+    };
+}
+
 export type SessionListPageSelection = (sessionId: string, serverId: string) => boolean | null | 'metadata_required';
 
 export type SessionListQueryHomeController = Readonly<{
@@ -147,6 +163,8 @@ type ControllerInput = Readonly<{
     /** Exhaustive consumers apply one exhausted relation; omission preserves progressive pages. */
     readMode?: 'complete';
     selectSession?: SessionListPageSelection;
+    /** The consumer reads facts of every row in the corpus, so the page reads each row's snapshot. */
+    hydration?: 'required';
     selected: boolean;
     deferRead?: boolean;
     /** `null` means the selected Home's transport ownership is being transferred. */
@@ -485,7 +503,8 @@ export function createSessionListQueryHomeController(params: Readonly<{
                     const result = await params.fetchPage({
                         source: plan.source,
                         membership: plan.membership,
-                        ...(requestInput.selectSession ? { selectSession: requestInput.selectSession, hydration: 'required' as const } : {}),
+                        ...(requestInput.selectSession ? { selectSession: requestInput.selectSession } : {}),
+                        ...(requestInput.selectSession || requestInput.hydration ? { hydration: 'required' as const } : {}),
                         ...(!complete && plan.source.kind === 'query'
                             ? { limit: pageLimit - pageIds.size }
                             : requestedLimit !== undefined

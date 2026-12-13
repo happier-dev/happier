@@ -66,6 +66,42 @@ it('shares Account facts during cold restore while preserving a fresh authority 
     } finally { context.dispose(); }
 });
 
+it('reads the last-used Profile preference through the admitted Account identity, not a fresh authority point', async () => {
+    const accountId = 'authoring-memory-identity';
+    const currentnessPurposes: string[] = [];
+    const { profileDefaults } = await import('@/sync/domains/profiles/profile');
+    const restored = await restoreServerAccountForTest({ serverUrl: 'https://authoring-memory-identity.test', accountId,
+        configureSocket: configureConnectedServerSocketBoundary,
+        request: async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/account/encryption/currentness') currentnessPurposes.push(String(new Headers(init?.headers).get('x-happier-request-origin')?.split(';')[3]));
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+            if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: accountId });
+            if (path.startsWith('/v1/account/authoring-memory/')) return Response.json({ status: 'absent' });
+            if (path === '/v2/cursor') return Response.json({ cursor: 0, changesFloor: 0 });
+            if (path === '/v2/changes') return Response.json({ changes: [], nextCursor: 0 });
+            return createEmptyAccountBootstrapHttpResponse(path, init);
+        },
+    });
+    disposeHome = restored.dispose;
+    const { sync } = await import('./syncEngine');
+    await sync.awaitBootstrapForegroundAcquisition();
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { readAuthoringMemoryLastUsedProfileInContext } = await import('@/sync/api/account/apiAuthoringMemory');
+    const context = await captureLazyActionAccountContext(restored.serverId);
+    try {
+        await context.resolveAccountMode();
+        const before = currentnessPurposes.length;
+        // A preference read discloses nothing new and gates no write: it asks for the admitted identity,
+        // never for a fresh authority point.
+        await expect(readAuthoringMemoryLastUsedProfileInContext(context)).resolves.toBeNull();
+        expect(currentnessPurposes.slice(before)).not.toContain('fresh-authority');
+    } finally { context.dispose(); }
+});
+
 it('hydrates Sessions over the connected Account socket through its admitted mode, and re-reads after transport loss or mode retirement', async () => {
     const accountId = 'socket-bound-hydration';
     const counts = new Map<string, number>();

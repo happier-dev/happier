@@ -174,7 +174,8 @@ describe('fetchAndApplySessions exact-Home retirement fence', () => {
         await vi.waitFor(() => {
             const rows = storage.getState().sessionListRowsByServerId['home-a']!;
             expect([getSessionName(rows.child!), getSessionName(rows.grandchild!)]).toEqual(['child', 'grandchild']);
-            expect(rows.unrelated?.metadata?.path).toBe('/unrelated');
+            // A query page that declares no hydration demands only the rows it shows or was told to prioritise.
+            expect(rows.unrelated?.metadata?.path).toBeUndefined();
             expect(rows.child?.encryptedContentAvailability).toBe('ready');
         });
         // HTTP metadata acquisition and live presence are distinct boundaries. An online

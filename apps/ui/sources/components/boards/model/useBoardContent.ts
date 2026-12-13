@@ -409,7 +409,8 @@ function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boo
             // priority lane belongs to visible lists, not to an exhaustive Board census.
             includeAttention: false,
             mountedHomeServerIds: homes.mountedServerIds,
-        }).map(home => ({ ...home, readMode: 'complete' as const }));
+        // The Board evaluates its row predicate over every Session of the exhaustive corpus.
+        }).map(home => ({ ...home, readMode: 'complete' as const, hydration: 'required' as const }));
     }, [filter, homes.mountedServerIds, includesSessions, projectRefs]);
     const states = useSessionListQueryHomeStates({ enabled: includesSessions, homes: queryHomes });
     // The query owner completes each traversal before applying a queued refresh. A

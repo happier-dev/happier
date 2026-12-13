@@ -128,7 +128,7 @@ import {
     stopPushTokenReconciliation,
 } from '@/sync/engine/account/syncAccount';
 import { refreshAuthenticatedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
-import type { SessionListQueryPageRequest } from '@/sync/domains/session/listing/sessionListQueryController';
+import { resolveSessionListQueryPageDemand, type SessionListQueryPageRequest } from '@/sync/domains/session/listing/sessionListQueryController';
 import { HappyError } from '@/utils/errors/errors';
 import { parseToken } from '@/utils/auth/parseToken';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -1120,10 +1120,8 @@ export async function fetchConcurrentSessionListQueryPage(
         sessionListAttentionCursor: page.attentionCursor,
         sessionListMaxPages: 1,
         sessionListAttentionMaxPages: page.attentionCursor ? 1 : 0,
-        requiredHydrationSessionIds: page.hydration ? 'all' : undefined,
-        contentDemand: page.hydration === 'inline' ? 'list-display' : 'list-projection',
+        ...resolveSessionListQueryPageDemand(page.hydration),
         candidateStartedBy: page.candidateStartedBy,
-        awaitSessionListHydration: page.hydration !== undefined,
         credentials: entry.credentials,
         encryption,
         sessionDataKeys: entry.sessionDataKeys,
