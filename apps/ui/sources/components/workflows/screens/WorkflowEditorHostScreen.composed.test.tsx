@@ -3362,6 +3362,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         await act(async () => { readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get(), name: 'Person changed the title' }); });
         expect(await executor.execute('workflow.authoring.draft.edit', { ...edit, expectedDraftRevision: beforeHumanEdit }, context))
             .toMatchObject({ ok: true, result: { status: 'refused', reason: 'stale_draft_revision' } });
+        expect(boundary.updates).toHaveLength(0);
         const saving = boundary.holdNextUpdate();
         let settled = false;
         let save: Promise<unknown>;
@@ -3385,6 +3386,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
         expect((await getWorkflowDefinition({ definitionId: SAVED_TRIGGER_WORKFLOW_ID })).definition.roles)
             .toMatchObject([{ roleId: 'workflow_reviewer', name: 'Security reviewer' }]);
+        expect(boundary.updates).toHaveLength(1);
         expect(runStartSpy).not.toHaveBeenCalled();
         expect(await executor.execute('workflow.authoring.draft.get', { ...address, scope: { ...address.scope, accountId: 'other' } }, context))
             .toMatchObject({ ok: true, result: { status: 'refused', reason: 'workflow_binding_scope_mismatch' } });
@@ -3498,6 +3500,9 @@ describe('WorkflowEditorHostScreen composition', () => {
             await act(async () => { await executor.execute('workflow.authoring.draft.undo', address, context); });
             expect((await read()).settings).toEqual(before.settings);
         }
+        expect(boundary.creates).toHaveLength(1);
+        expect(boundary.updates).toHaveLength(0);
+        expect(boundary.automationCreates).toHaveLength(0);
     });
 
     it('settles each Deploy trigger Save after exactly one persisted write', async () => {
