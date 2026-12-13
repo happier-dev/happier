@@ -1817,7 +1817,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         return DeploymentActionOutputSchemasV1['deployments.health.current'].parse({ ok: true,
             environmentId: environment.id, targetLinkId: link.id, observation });
     } catch (error) { return failure(context.signal?.aborted ? 'cancelled' : errorCode(error), error); }
-    finally { await lease?.release(); }
+    finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', lease ? () => lease.release() : undefined, 'deployment.registry_lease.cleanup'); }
     };
     const deploymentRestore = createDeploymentRestoreActionForHost({ ...host, assertCurrent,
         readPreparation: host.readOperation, restore: target.restore, nativeSnapshot,
@@ -2034,7 +2034,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                             } catch (error) {
                                 if (signal.aborted) throw error;
                                 return bothUnavailable(errorCode(error));
-                            } finally { await lease?.release(); }
+                            } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', lease ? () => lease.release() : undefined, 'deployment.registry_lease.cleanup'); }
                         }));
                     },
                     readRecordedBackups: createDeploymentBackupRecordedHealthForHost(host),
@@ -2456,7 +2456,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 if ('ok' in result && result.ok && 'environmentId' in result && 'domain' in result) {
                     const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
                     try { lease?.registry.currentDomainEdgeObservation?.withdrawDomain(result.environmentId, result.domain.id); }
-                    finally { await lease?.release(); }
+                    finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', lease ? () => lease.release() : undefined, 'deployment.registry_lease.cleanup'); }
                 }
                 return result;
             }
