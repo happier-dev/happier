@@ -859,6 +859,27 @@ test('a remote script cut short on stdin never runs, and a complete one leaves t
   await access(marker);
 });
 
+for (const [name, payload] of [
+  ['small', 'expected output\n'],
+  ['CRLF', 'first line\r\nsecond line\r\n'],
+  ['over the Linux argv limit', 'λ quoted text\r\n'.repeat(10_000)],
+]) {
+  test(`remote custody executes a framed script byte for byte (${name})`, {
+    skip: process.platform === 'win32' || (name === 'over the Linux argv limit' && process.platform !== 'linux'),
+  }, async t => {
+    const { root } = await createTempFixture(t, { prefix: 'hstack-frame-bytes-' });
+    const pidFile = join(root, 'remote-exec/frame.pid');
+    const script = `printf '%s' ${quote(payload)}`;
+    const result = spawnSync('/bin/bash', [custody, 'run', pidFile, 'frame', '/bin/bash', '-c'], {
+      env: { ...process.env, HAPPIER_REMOTE_EXEC_SCRIPT_STDIN: '1', HAPPIER_REMOTE_EXEC_SCRIPT_WAIT_SECONDS: '30' },
+      input: `${Buffer.byteLength(script)}\n${script}`,
+    });
+    assert.equal(result.status, 0, result.stderr.toString());
+    assert.deepEqual(result.stdout, Buffer.from(payload));
+    assert.deepEqual(await readdir(dirname(pidFile)), []);
+  });
+}
+
 // A connected controller that sends none, or only part, of its script while
 // keepalives hold the lifetime pipe open must still settle (a coalesced leader
 // hung 4.5 h this way, holding every joined entry-load).

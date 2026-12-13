@@ -18,7 +18,12 @@ pid_file=$2
 execution_id=$3
 initiating_execution_id=$execution_id
 shift 3
+framed_script=0
 if [ "$mode" = run ] && { [ "${HAPPIER_REMOTE_EXEC_SCRIPT_STDIN-0}" = 1 ] || [ -n "${HAPPIER_REMOTE_EXEC_SCRIPT_FILE-}" ]; }; then
+  if [ "$#" -ne 2 ] || [ "$2" != -c ]; then
+    printf '%s\n' '[preferred-execution] remote script frame requires a shell command' >&2
+    exit 255
+  fi
   # hstack-exec sends the command's final operand (its remote script) as a
   # frame: the byte count on one line, then the bytes. Quoted into the SSH
   # command it would exceed the per-argument exec limit (Linux MAX_ARG_STRLEN,
@@ -58,8 +63,8 @@ if [ "$mode" = run ] && { [ "${HAPPIER_REMOTE_EXEC_SCRIPT_STDIN-0}" = 1 ] || [ -
     LC_ALL=C IFS= read -r -t "$remote_script_wait" -d '' -n "$remote_script_bytes" remote_script <&6
   fi || remote_script_missing $? '[preferred-execution] remote script ended before its declared length'
   exec 6<&-
-  set -- "$@" "$remote_script"
-  unset remote_script remote_script_bytes
+  framed_script=1
+  unset remote_script_bytes
 fi
 unset HAPPIER_REMOTE_EXEC_SCRIPT_STDIN HAPPIER_REMOTE_EXEC_SCRIPT_FILE HAPPIER_REMOTE_EXEC_SCRIPT_WAIT_SECONDS
 
@@ -404,7 +409,9 @@ lifetime_pid=
 lifetime_token=
 termination_reason=completed
 control_pipe=
+payload_script=
 cleanup() {
+  [ -z "$payload_script" ] || rm -f -- "$payload_script"
   [ -z "$control_pipe" ] || { exec 4>&-; rm -f -- "$control_pipe"; }
   if [ -n "$lifetime_pid" ] && heavyweight_process_is_current "$lifetime_pid" "$lifetime_token"; then
     if [ "$termination_reason" = completed ]; then
@@ -510,6 +517,15 @@ if [ -n "$command_temp_parent" ]; then
   if [ -z "${TMPDIR-}" ]; then
     export TMPDIR="$command_temp"
   fi
+fi
+if [ "$framed_script" = 1 ]; then
+  # A framed body can exceed the exec argument limit again at the custody
+  # payload or jobs-slice boundary. Execute the exact bytes from a private file
+  # while leaving stdin available for the existing control or terminal stream.
+  payload_script=$(mktemp "${command_temp:-${pid_file%/*}}/payload.XXXXXX") || exit 1
+  printf '%s' "$remote_script" > "$payload_script" || exit 1
+  unset remote_script
+  set -- "$1" "$payload_script"
 fi
 # The dispatcher has already projected the worker's login PATH. Select Node
 # from that same environment before handing off to the non-login payload.
