@@ -1305,20 +1305,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 },
                 observeReceipt: async callerSignal => {
                     const combinedSignal = combinePlatformObservationSignals(context.signal, callerSignal);
-                    const effectiveContext = combinedSignal ? { ...context, signal: combinedSignal } : context;
-                    const observeInput = { serverId: host.serverId, environmentId: initial.environmentId, deploymentId: initial.deploymentId };
-                    const prepared = await contributedTarget.prepareObservation({
-                        input: observeInput,
-                        context: effectiveContext,
-                    });
-                    if ('errorCode' in prepared) return prepared;
-                    if (!prepared.executeAdmittedAction) return failure('unsupported_action');
-                    return await prepared.executeAdmittedAction({
-                        actionId: 'deployments.receipts.observe',
-                        input: observeInput,
-                        context: effectiveContext,
-                        execute: async () => failure('unsupported_action'),
-                    });
+                    return await result.observePending(combinedSignal ? { ...context, signal: combinedSignal } : context);
                 },
             });
             try {

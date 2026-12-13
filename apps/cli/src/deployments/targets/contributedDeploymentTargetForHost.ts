@@ -533,6 +533,48 @@ export function createContributedDeploymentTargetForHost(host: Host) {
     }
 
     /** A finite observer spends the retained receipt's controller proof, never another Deploy request. */
+    async function invokeObservation(request: Readonly<{
+        action: Readonly<{ pluginId: string; localId: string }>;
+        input: ReturnType<typeof normalizeStrictJsonValue>;
+        receipt: DeploymentReceiptDetailV1;
+        content: ContributedReceiptContent;
+        environmentRevision: number;
+        controller: NonNullable<DeploymentReceiptDetailV1['deployment']['acceptedExecution']>['controller'];
+        expectedTargetLinkRevision: number;
+        context: ActionExecutorContext;
+    }>): Promise<ActionExecuteResult> {
+        const { action, input, receipt, content, environmentRevision, controller, expectedTargetLinkRevision, context } = request;
+        try {
+            if (!context.hostReviewedChild) return failure('unsupported_action');
+            const result = await context.hostReviewedChild.invoke({ action, role: 'observe', input });
+            if (!result.ok) {
+                context.signal?.throwIfAborted();
+                const authored = isPluginErrorData(result.details) ? result.details : undefined;
+                if (receipt.deployment.operation !== 'deploy' || !deploymentInProgressStates().includes(receipt.deployment.state)
+                    || result.effectAttempted === false
+                    || result.failureCause?.phase?.startsWith('deployment.target.admission')
+                    || canRetryDeploymentReceiptObservationOnWake({ code: result.errorCode,
+                        details: authored && 'details' in authored ? authored.details : undefined,
+                        retryable: authored?.retryable, httpStatus: result.failureCause?.httpStatus })) return result;
+                // The provider has the deploy. A terminal status refusal ends automatic follow
+                // without asserting that the provider build itself failed.
+                const written = await writeObservation(receipt, content, {
+                    ...content.platform.observation, state: 'outcome_unknown', observedAtMs: Date.now(),
+                }, context, environmentRevision, controller, { providerRefusal: { ...result, effectAttempted: true } });
+                return written.ok ? { ok: true, result: written } : written;
+            }
+            const observation = DeploymentTargetRoleResultV1Schema.safeParse(result.result);
+            if (!observation.success || receipt.deployment.operation !== 'teardown'
+                && observation.data.providerDeploymentId !== content.platform.observation.providerDeploymentId)
+                return failure('outcome_unknown');
+            const written = await writeObservation(receipt, content, observation.data, context, environmentRevision,
+                controller, { observedTargetLinkRevision: receipt.deployment.operation === 'deploy'
+                    && receipt.deployment.cancelRequestedAtMs !== undefined ? expectedTargetLinkRevision : undefined });
+            return written.ok ? { ok: true, result: written } : written;
+        } catch (error) { return projectDeploymentException(error, { signal: context.signal }); }
+    }
+
+    /** A finite observer spends the retained receipt's controller proof, never another Deploy request. */
     async function prepareObservation(request: Readonly<{
         input: ReturnType<typeof DeploymentReceiptObserveInputV1Schema.parse>; context: ActionExecutorContext;
     }>): Promise<HostReviewedChildrenPreparationV1 | ActionExecuteFailure> {
@@ -571,42 +613,16 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                     operation: receipt.deployment.operation,
                     ...(content.platform.observation.providerDeploymentId
                         ? { providerDeploymentId: content.platform.observation.providerDeploymentId } : {}) });
+                const normalizedInput = normalizeStrictJsonValue(input);
                 await scope.admit(input, 'execution', receipt);
-                return { children: [{ action: scope.action, role: 'observe', input: normalizeStrictJsonValue(input) }],
+                return { children: [{ action: scope.action, role: 'observe', input: normalizedInput }],
                     executeAdmittedAction: async ({ context }) => observePlatformDeploymentReceiptOnceForHost({
                         serverId: host.serverId, environmentId: request.input.environmentId, deploymentId: request.input.deploymentId,
-                    }, context.signal, async () => {
-                        try {
-                            if (!context.hostReviewedChild) return failure('unsupported_action');
-                            const result = await context.hostReviewedChild.invoke({ action: scope.action, role: 'observe',
-                                input: normalizeStrictJsonValue(input) });
-                            if (!result.ok) {
-                                context.signal?.throwIfAborted();
-                                const authored = isPluginErrorData(result.details) ? result.details : undefined;
-                                if (receipt.deployment.operation !== 'deploy' || !deploymentInProgressStates().includes(receipt.deployment.state)
-                                    || result.effectAttempted === false
-                                    || result.failureCause?.phase?.startsWith('deployment.target.admission')
-                                    || canRetryDeploymentReceiptObservationOnWake({ code: result.errorCode,
-                                        details: authored && 'details' in authored ? authored.details : undefined,
-                                        retryable: authored?.retryable, httpStatus: result.failureCause?.httpStatus })) return result;
-                                // The provider has the deploy. A terminal status refusal ends automatic follow
-                                // without asserting that the provider build itself failed.
-                                const written = await writeObservation(receipt, content, {
-                                    ...content.platform.observation, state: 'outcome_unknown', observedAtMs: Date.now(),
-                                }, context, environment.environment.revision, accepted.controller,
-                                { providerRefusal: { ...result, effectAttempted: true } });
-                                return written.ok ? { ok: true, result: written } : written;
-                            }
-                            const observation = DeploymentTargetRoleResultV1Schema.safeParse(result.result);
-                            if (!observation.success || receipt.deployment.operation !== 'teardown'
-                                && observation.data.providerDeploymentId !== content.platform.observation.providerDeploymentId)
-                                return failure('outcome_unknown');
-                            const written = await writeObservation(receipt, content, observation.data, context, environment.environment.revision,
-                                accepted.controller, { observedTargetLinkRevision: receipt.deployment.operation === 'deploy'
-                                    && receipt.deployment.cancelRequestedAtMs !== undefined ? scope.common.expectedTargetLinkRevision : undefined });
-                            return written.ok ? { ok: true, result: written } : written;
-                        } catch (error) { return projectDeploymentException(error, { signal: context.signal }); }
-                    }) };
+                    }, context.signal, () => invokeObservation({
+                        action: scope.action, input: normalizedInput, receipt, content,
+                        environmentRevision: environment.environment.revision, controller: accepted.controller,
+                        expectedTargetLinkRevision: scope.common.expectedTargetLinkRevision, context,
+                    })) };
             });
         } catch (error) { return projectDeploymentException(error, { signal: request.context.signal }); }
     }
@@ -785,7 +801,52 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 if (request.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 && scope.pendingReceiptEvents && written.ok
                     && deploymentInProgressStates().includes(written.state)
                     && request.context.operationAcceptance?.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1) {
-                    return { pendingPlatformReceipt: written, events: scope.pendingReceiptEvents };
+                    const observeAction = scope.children.find(child => child.role === 'observe')?.action;
+                    const targetFailure = readDeploymentObservationTargetFailure(observed.link.targetKind);
+                    const observePending = (wakeContext: ActionExecutorContext): Promise<ActionExecuteResult> =>
+                        observePlatformDeploymentReceiptOnceForHost(
+                            { serverId: host.serverId, environmentId: written.environmentId, deploymentId: written.deploymentId },
+                            wakeContext.signal,
+                            async () => {
+                                try {
+                                    if (targetFailure) return targetFailure;
+                                    if (!observeAction) return failure('unsupported_action');
+                                    const latestReceipt = await host.readReceipt({
+                                        environmentId: written.environmentId,
+                                        deploymentId: written.deploymentId,
+                                        context: wakeContext,
+                                    });
+                                    if (latestReceipt.deployment.state !== 'queued'
+                                        && latestReceipt.deployment.state !== 'running'
+                                        && latestReceipt.deployment.state !== 'outcome_unknown') {
+                                        return { ok: true, result: {
+                                            ok: true, environmentId: written.environmentId, revision: environment.environment.revision,
+                                            deploymentId: latestReceipt.deployment.id, deploymentRevision: latestReceipt.deployment.revision,
+                                            state: latestReceipt.deployment.state,
+                                        } };
+                                    }
+                                    const latestContent = readContributedReceiptContent(latestReceipt.content);
+                                    if (latestReceipt.deployment.operation !== 'teardown'
+                                        && !latestContent.platform.observation.providerDeploymentId) return failure('outcome_unknown');
+                                    const observeInput = normalizeStrictJsonValue(DeploymentTargetRoleInputSchemasV1.observe.parse({
+                                        ...scope.common,
+                                        expectedTargetLinkRevision: latestContent.platform.targetLinkRevision,
+                                        deploymentId: latestReceipt.deployment.id,
+                                        expectedDeploymentRevision: latestReceipt.deployment.revision,
+                                        actionOperationId: latestReceipt.deployment.actionOperationId,
+                                        operation: latestReceipt.deployment.operation,
+                                        ...(latestContent.platform.observation.providerDeploymentId
+                                            ? { providerDeploymentId: latestContent.platform.observation.providerDeploymentId } : {}),
+                                    }));
+                                    return await invokeObservation({
+                                        action: observeAction, input: observeInput, receipt: latestReceipt, content: latestContent,
+                                        environmentRevision: environment.environment.revision, controller: accepted.controller,
+                                        expectedTargetLinkRevision: scope.common.expectedTargetLinkRevision, context: wakeContext,
+                                    });
+                                } catch (error) { return projectDeploymentException(error, { signal: wakeContext.signal }); }
+                            },
+                        );
+                    return { pendingPlatformReceipt: written, events: scope.pendingReceiptEvents, observePending };
                 }
                 return written;
             });

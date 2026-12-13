@@ -794,4 +794,224 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
         expect(createSpy, 'repeated own-Account telemetry reads reuse one ApiClient instance').toHaveBeenCalledTimes(1);
         expect(getRequesterSpy).toHaveBeenCalledTimes(0);
     });
+
+    it('Item 2 [O-DEPLOY]: pending platform receipt wakes coalesce before reads and reuse admitted target context without re-reading environment or acquiring registry leases', async () => {
+        const { createStablePluginEventsBroker } = await import('@/plugins/runtime/invocation/services/events');
+        const { readOrCreateInstallationIdentitySync } = await import('@/daemon/identity/store');
+        const { normalizePluginManifestV2 } = await import('@/plugins/manifest/normalize');
+        const { projectLoadedPluginContributes } = await import('@/plugins/projection/registry/fullProjection');
+        const { createResolvedContributionRegistry } = await import('@/plugins/projection/registry/createResolvedContributionRegistry');
+        const vercel = await import('../../../../packages/plugins/deploy-vercel/src/index');
+
+        const installation = readOrCreateInstallationIdentitySync();
+        const normalizedVercel = normalizePluginManifestV2(vercel.manifest);
+        const projectedRegistry = createResolvedContributionRegistry(
+            projectLoadedPluginContributes({
+                loadResult: {
+                    loadedPlugins: [{
+                        pluginId: normalizedVercel.id,
+                        sourceSpec: { kind: 'bundled', locator: '/virtual/deploy-vercel' },
+                        pluginRootPath: '/virtual/deploy-vercel',
+                        manifestPath: '/virtual/deploy-vercel/plugin.json',
+                        manifest: normalizedVercel,
+                    }],
+                    diagnosticsByPluginId: {},
+                },
+                provenance: 'external',
+            } as never),
+        );
+
+        const detail = createDeploymentEnvironmentDetailV1();
+        detail.environment = { ...detail.environment, owner: { kind: 'account', accountId: 'owner' }, controllerMachineId: 'machine-a' };
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+        const pluginId = normalizedVercel.id;
+        const link = {
+            ...detail.targetLinks[0]!.targetLink,
+            environmentId: detail.environment.id,
+            targetKind: 'vercel',
+            createdByAccountId: 'owner',
+            source: { kind: 'plugin' as const, contribution: { pluginId, localId: 'runtime' } },
+        };
+        const providerContent = DeploymentTargetLinkProviderContentV1Schema.parse({
+            credentialPrincipal: {
+                kind: 'account',
+                accountId: 'owner',
+                purpose: {
+                    consumer: { pluginId, localId: 'targets-inspect-v1' },
+                    purpose: 'deploy.manage',
+                },
+                target: {
+                    kind: 'account',
+                    account: {
+                        service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' },
+                        accountId: 'provider-account',
+                    },
+                },
+            },
+            providerIdentity: {
+                providerAccountId: 'provider-account',
+                providerResourceId: 'prj_1',
+                providerEnvironment: 'production',
+            },
+            providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+            sourceMethod: 'gitIntegration',
+        });
+        const targetLinkRow = { targetLink: link, content: providerContent };
+        const baseReceipt = createDeploymentReceiptDetailV1();
+        let currentReceipt: typeof baseReceipt = {
+            ...baseReceipt,
+            deployment: {
+                ...baseReceipt.deployment,
+                environmentId: detail.environment.id,
+                targetLinkId: link.id,
+                requestedByAccountId: 'owner',
+                state: 'queued',
+                revision: 1,
+                operation: 'deploy',
+                requestKey: 'req-pending-observe',
+                actionOperationId: 'op-pending-observe',
+                acceptedExecution: {
+                    v: 1,
+                    controller: { machineId: 'machine-a', installationId: installation.installationId },
+                },
+            },
+            content: {
+                machines: [],
+                images: [],
+                machineResults: [],
+                steps: [],
+                sourceIntent: { kind: 'repository', projectSourceId: detail.environment.projectSourceId, sourceRevision: 1, sha: 'a'.repeat(40) },
+                sourceMethod: 'gitIntegration',
+                platform: {
+                    targetLinkRevision: link.revision,
+                    credentialPrincipal: providerContent.credentialPrincipal,
+                    providerIdentity: providerContent.providerIdentity,
+                    providerEnvironment: providerContent.providerEnvironment,
+                    observation: { v: 1, state: 'queued', observedAtMs: 1 },
+                },
+            } as never,
+        };
+
+        const events = createStablePluginEventsBroker();
+        let readReceiptCalls = 0;
+        let readEnvironmentCalls = 0;
+        let leaseAcquisitions = 0;
+        let observeInvocations = 0;
+        let readReceiptGate = createDeferred<void>();
+        let gateReceiptReads = false;
+
+        const target = createContributedDeploymentTargetForHost({
+            credentials: { token, encryption: null },
+            serverId: detail.environment.serverId,
+            machineId: 'machine-a',
+            serverHttpBaseUrl: 'https://home.test',
+            readEnvironment: async () => {
+                readEnvironmentCalls += 1;
+                return { ...detail, environment: { ...detail.environment, controllerMachineId: 'machine-a' }, targetLinks: [targetLinkRow] };
+            },
+            readEnvironmentMetadata: async () => ({
+                ok: true,
+                environment: { ...detail.environment, controllerMachineId: 'machine-a' },
+                targetLinks: [link],
+            }),
+            readTargetLink: async () => targetLinkRow,
+            readReceipt: async () => {
+                readReceiptCalls += 1;
+                if (gateReceiptReads) await readReceiptGate.promise;
+                return currentReceipt;
+            },
+            readPreparedDeploymentContent: async () => ({ ok: true, content: currentReceipt.content }),
+            assertCurrent: async () => {},
+            resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
+            createCandidate: async () => ({ contentArtifactId: 'cand', contentHeaderVersion: 1, contentBodyVersion: 1 }),
+            writeTransition: async req => {
+                const nextRev = req.expectedRevision + 1;
+                currentReceipt = {
+                    ...currentReceipt,
+                    deployment: { ...currentReceipt.deployment, state: req.state, revision: nextRev },
+                    content: req.content as never,
+                };
+                return {
+                    ok: true as const,
+                    environmentId: req.environmentId,
+                    revision: detail.environment.revision,
+                    deploymentId: req.deploymentId,
+                    deploymentRevision: nextRev,
+                    state: req.state,
+                };
+            },
+            acquirePluginRuntimeRegistryLease: async () => {
+                leaseAcquisitions += 1;
+                return {
+                    registry: {
+                        stableEventsBroker: events,
+                        contributes: projectedRegistry,
+                    } as never,
+                    release: async () => {},
+                };
+            },
+        });
+
+        const context = {
+            operationAcceptance: { operationId: 'op-pending-observe', actionId: 'deployments.deploy', accept() {} },
+            hostReviewedChild: {
+                invoke: async ({ role }: { role: string }) => {
+                    if (role === 'deploy') {
+                        return {
+                            ok: true as const,
+                            result: { v: 1, state: 'running', providerDeploymentId: 'dpl_1', observedAtMs: 10 },
+                        };
+                    }
+                    observeInvocations += 1;
+                    return {
+                        ok: true as const,
+                        result: { v: 1, state: 'running', providerDeploymentId: 'dpl_1', observedAtMs: 20 + observeInvocations },
+                    };
+                },
+            },
+        } as never;
+
+        const executed = await target.execute({
+            actionId: 'deployments.deploy',
+            input: {
+                serverId: detail.environment.serverId,
+                environmentId: detail.environment.id,
+                expectedRevision: detail.environment.revision,
+                targetLinkId: link.id,
+                expectedTargetLinkRevision: link.revision,
+                requestKey: 'req-pending-observe',
+            },
+            receipt: { deploymentId: baseReceipt.deployment.id, state: 'queued', revision: 1 },
+            context,
+        } as never, {
+            environment: { ...detail.environment, controllerMachineId: 'machine-a' },
+            link,
+        });
+
+        expect(executed).toMatchObject({ pendingPlatformReceipt: expect.any(Object) });
+        const pending = executed as { observePending?: (ctx: unknown) => Promise<unknown> };
+        expect(typeof pending.observePending, 'execute must return an admitted observePending closure').toBe('function');
+
+        // Reset counters after initial deploy
+        readReceiptCalls = 0;
+        readEnvironmentCalls = 0;
+        leaseAcquisitions = 0;
+        observeInvocations = 0;
+        gateReceiptReads = true;
+        readReceiptGate = createDeferred<void>();
+
+        // Two overlapping wakes must coalesce BEFORE readReceipt, with 0 readEnvironment and 0 registry lease acquisitions
+        const wake1 = pending.observePending!(context);
+        const wake2 = pending.observePending!(context);
+        await Promise.resolve();
+        readReceiptGate.resolve();
+        const [r1, r2] = await Promise.all([wake1, wake2]);
+
+        expect(r1).toMatchObject({ ok: true });
+        expect(r2).toEqual(r1);
+        expect(readReceiptCalls, 'overlapping wakes must coalesce before readReceipt').toBe(1);
+        expect(observeInvocations, 'overlapping wakes must coalesce to one provider observation').toBe(1);
+        expect(readEnvironmentCalls, 'admitted pending wake must not re-read environment').toBe(0);
+        expect(leaseAcquisitions, 'admitted pending wake must not re-acquire plugin registry lease').toBe(0);
+    });
 });
