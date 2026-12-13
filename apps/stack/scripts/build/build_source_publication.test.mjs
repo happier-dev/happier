@@ -1,6 +1,7 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import childProcess from 'node:child_process';
 import fs, { existsSync } from 'node:fs';
 import { chmod, link, mkdir, open, readFile, readlink, rename, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
@@ -76,6 +77,62 @@ test('shared runtime reclaim pins cwd, fd and maps without pinning a hardlink in
     for (const { entrypoint } of [cwd, fd, maps]) assert.ok(existsSync(entrypoint));
     assert.equal((await stat(fd.entrypoint)).mode & 0o777, 0o444, 'cleanup preserves the live hardlink mode');
     assert.equal(existsSync(obsolete.directory), false);
+  });
+
+test('macOS shared runtime reclaim pins lsof cwd, fd and txt readers, including a reader lsof names by another hard link',
+  { skip: process.platform === 'win32' }, async t => {
+    const fixture = await createTempFixture(t, { prefix: 'hstack-runtime-darwin-retention-' });
+    const stacksRoot = fixture.path('stacks');
+    const [cwd, fd, maps, aliased, obsolete] = await Promise.all(['cwd', 'fd', 'maps', 'aliased', 'obsolete']
+      .map((name, index) => completedBundle(stacksRoot, name, 1000 + index)));
+    await completedBundle(stacksRoot, 'previous', 1500);
+    await completedBundle(stacksRoot, 'newest', 2000);
+    // macOS reports a vnode under whichever hard link was looked up last
+    // (observed on mac-host 2026-12-13). The reader opened fd/entry.mjs.
+    const aliasName = join(aliased.directory, 'shared-payload');
+    await link(fd.entrypoint, aliasName);
+    const held = await stat(fd.entrypoint, { bigint: true });
+    const lsofFile = (name, path, { linked = false } = {}) => [`f${name}`,
+      ...(linked ? [`D0x${held.dev.toString(16)}`, `i${held.ino}`, 'k2'] : ['D0x1', 'i7', 'k1']), `n${path}`];
+    const fakePid = '31415';
+    const lsof = ['p' + fakePid, ...lsofFile('cwd', cwd.directory), ...lsofFile('txt', maps.entrypoint),
+      ...lsofFile('3', aliasName, { linked: true }), 'f0', 'n->0xabc', ''].join('\n');
+    const original = childProcess.spawnSync;
+    // Only the OS process-table boundary is modelled; retention, custody and filesystem stay real.
+    t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
+      if (command === 'lsof') return { status: 0, stdout: lsof, stderr: '' };
+      if (command === 'ps' && args.includes('-U')) return { status: 0, stdout: ` ${fakePid} ${process.getuid()} S node\n`, stderr: '' };
+      return original(command, args, options);
+    });
+    t.mock.property(process, 'platform', 'darwin');
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+    assert.deepEqual((await reclaimSourceBundles({ stacksRoot, dryRun: false })).sharedRoots, [obsolete.directory]);
+    for (const { entrypoint } of [cwd, fd, maps, aliased]) assert.ok(existsSync(entrypoint));
+    assert.equal(existsSync(obsolete.directory), false);
+  });
+
+test('macOS shared runtime reclaim retains every runtime when a same-user process is absent from lsof',
+  { skip: process.platform === 'win32' }, async t => {
+    const fixture = await createTempFixture(t, { prefix: 'hstack-runtime-darwin-incomplete-' });
+    const stacksRoot = fixture.path('stacks');
+    const obsolete = await completedBundle(stacksRoot, 'obsolete', 1000);
+    await completedBundle(stacksRoot, 'previous', 1500);
+    await completedBundle(stacksRoot, 'newest', 2000);
+    const original = childProcess.spawnSync;
+    // This test's own live process is listed by ps but missing from lsof.
+    t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
+      if (command === 'lsof') return { status: 0, stdout: '', stderr: '' };
+      if (command === 'ps' && args.includes('-U')) return { status: 0, stdout: `${process.pid} ${process.getuid()} S node\n`, stderr: '' };
+      return original(command, args, options);
+    });
+    t.mock.property(process, 'platform', 'darwin');
+    t.mock.method(console, 'error', () => {});
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+    const result = await reclaimSourceBundles({ stacksRoot, dryRun: false });
+    assert.equal(result.observationUnavailable, true);
+    assert.ok(existsSync(obsolete.entrypoint));
   });
 
 test('activating a prepared selection reclaims obsolete shared runtimes and preserves the selected bundle',
@@ -846,6 +903,42 @@ test('private export qualification runs outside publication custody and honors a
     assert.equal(existsSync(join(sourceRoot, 'web-obsolete')), false);
     assert.equal(existsSync(join(sourceRoot, '.retired-web-interrupted')), false);
     assert.equal(result.stacks[0].reclaimedRoots, 2);
+  });
+
+test('macOS private export retention decides each root from the lsof census instead of retaining all',
+  { skip: process.platform === 'win32' }, async t => {
+    const fixture = await createTempFixture(t, { prefix: 'hstack-private-darwin-retention-' });
+    const stacksRoot = fixture.path('stacks');
+    const sourceRoot = join(stacksRoot, 'consumer', 'source-runtime');
+    await mkdir(join(stacksRoot, 'source-bundles'), { recursive: true });
+    const old = new Date(Date.now() - 72 * 3600000);
+    const newer = new Date(Date.now() - 48 * 3600000);
+    for (const name of ['obsolete', 'held', 'green']) {
+      const payload = join(sourceRoot, `web-${name}`, 'export');
+      await mkdir(payload, { recursive: true });
+      await writeFile(join(payload, 'index.html'), '<!doctype html>');
+      const completed = name === 'green' ? newer : old;
+      for (const path of [join(payload, 'index.html'), payload, dirname(payload)]) await utimes(path, completed, completed);
+    }
+    const held = await stat(join(sourceRoot, 'web-held/export/index.html'), { bigint: true });
+    const lsof = ['p31415', 'fcwd', 'D0x1', 'i7', 'k1', `n${fixture.root}`,
+      'f9', `D0x${held.dev.toString(16)}`, `i${held.ino}`, 'k1', `n${join(sourceRoot, 'web-held/export/index.html')}`, ''].join('\n');
+    const original = childProcess.spawnSync;
+    // Only the OS process-table boundary is modelled; age, records and custody stay real.
+    t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
+      if (command === 'lsof') return { status: 0, stdout: lsof, stderr: '' };
+      if (command === 'ps' && args.includes('-U')) return { status: 0, stdout: `31415 ${process.getuid()} S node\n`, stderr: '' };
+      return original(command, args, options);
+    });
+    t.mock.property(process, 'platform', 'darwin');
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+    const result = await reclaimPrivateSourceWebExports({ stacksRoot, stackNames: ['consumer'], dryRun: false });
+    assert.equal(result.stacks[0].observationUnavailable, null);
+    assert.equal(result.stacks[0].reclaimedRoots, 1);
+    assert.equal(existsSync(join(sourceRoot, 'web-obsolete')), false);
+    assert.equal(existsSync(join(sourceRoot, 'web-held/export/index.html')), true);
+    assert.equal(existsSync(join(sourceRoot, 'web-green/export/index.html')), true);
   });
 
 test('reclamation rechecks fingerprint custody acquired after nomination',

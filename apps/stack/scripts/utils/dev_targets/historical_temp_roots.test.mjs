@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile, utimes, symlink, access, rm, link, stat, chmod } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
-import { reapHistoricalTempRoots } from './historical_temp_roots.mjs';
+import { reapCompletedCommandTempRoot, reapHistoricalTempRoots } from './historical_temp_roots.mjs';
 import fs from 'node:fs';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
@@ -634,4 +634,35 @@ test('process census stats each mapped path once and never stats kernel-object d
   assert.equal(stats.get(library), 2);
   const kernelObjectStats = [...stats.keys()].filter(path => /\/fd\/[34]$|^(socket|pipe):/.test(path));
   assert.deepEqual(kernelObjectStats, []);
+});
+
+test('a completed macOS command root is retired from the lsof census while a cwd holder keeps its root', { skip: process.platform === 'win32' }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-darwin-command-temp-' });
+  const free = fixture.path('hstack-free01');
+  const held = fixture.path('hstack-held01');
+  for (const root of [free, held]) {
+    await mkdir(join(root, 'build'), { recursive: true });
+    await writeFile(join(root, 'build', 'output'), 'scratch');
+  }
+  const lsof = ['p31415', 'fcwd', 'D0x1', 'i7', 'k1', `n${join(held, 'build')}`, ''].join('\n');
+  const { spawnSync: originalSpawn } = childProcess;
+  const originalRead = fs.readFileSync;
+  // Only OS boundaries are modelled: the custody ps snapshot on stdin and the macOS process table.
+  t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
+    if (command === 'lsof') return { status: 0, stdout: lsof, stderr: '' };
+    if (command === 'ps' && args.includes('-U')) return { status: 0, stdout: `31415 ${process.getuid()} S node\n`, stderr: '' };
+    return originalSpawn(command, args, options);
+  });
+  // The live mac-host custody snapshot (2026-12-13) includes nobody, whose uid is -2.
+  const snapshot = `31415 31415 S ${process.getuid()}\n70657 70657 Ss -2\n`;
+  t.mock.method(fs, 'readFileSync', (path, ...rest) => path === 0 ? snapshot : originalRead(path, ...rest));
+  t.mock.property(process, 'platform', 'darwin');
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const freeResult = reapCompletedCommandTempRoot(free);
+  const heldResult = reapCompletedCommandTempRoot(held);
+  assert.equal(freeResult.observationUnavailable, null);
+  assert.equal(heldResult.observationUnavailable, null);
+  await assert.rejects(access(free), { code: 'ENOENT' });
+  await access(join(held, 'build', 'output'));
 });

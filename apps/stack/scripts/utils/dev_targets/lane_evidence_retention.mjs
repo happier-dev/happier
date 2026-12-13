@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { BOARD_PATH, liveBoardArchives, readBoardEntries } from '../../../../../scripts/board/postBoardEntry.mjs';
+import { observeHistoricalTempProcessReferences } from './historical_temp_roots.mjs';
 
 const dayMs = 24 * 60 * 60 * 1000;
 const boardActivityMs = 72 * 60 * 60 * 1000;
@@ -105,52 +106,19 @@ function laneActive(name, activity, p03) {
   return false;
 }
 
-// Procfs is the only process boundary for this category. Read cwd/fd links
-// only. The bounded privileged read handles nondumpable processes. Unlink
-// and permission changes always run as the maintenance user.
+// Holders come from the canonical same-UID process census, the one every
+// other sweep uses (cwd, descriptors, mappings, with its own complete
+// privileged retry). Unlink and permission changes run as the maintenance user.
 function observeHolders() {
   const paths = new Set();
-  const workingDirectories = new Set();
-  const inaccessible = [];
-  function add(target, isCwd = false) {
-    if (!target?.startsWith('/')) return;
-    let path = target.replace(/ \(deleted\)$/, '');
-    if (isCwd) workingDirectories.add(path);
-    while (path !== '/') {
-      paths.add(path);
-      path = dirname(path);
-    }
+  let references;
+  try { references = observeHistoricalTempProcessReferences('/proc', process.getuid(), { pathnamesOnly: true }); }
+  catch (error) { return { paths, unavailable: error.message }; }
+  for (const target of references.paths) {
+    if (!target.startsWith('/')) continue;
+    for (let path = target; path !== '/'; path = dirname(path)) paths.add(path);
   }
-  function inspect(path, read) {
-    try { return read(); }
-    catch (error) {
-      if (error.code === 'EACCES' || error.code === 'EPERM') inaccessible.push(path);
-      else absent(error);
-    }
-  }
-  for (const pid of fs.readdirSync('/proc').filter(name => /^\d+$/.test(name))) {
-    const cwd = join('/proc', pid, 'cwd');
-    const fd = join('/proc', pid, 'fd');
-    add(inspect(cwd, () => fs.readlinkSync(cwd)), true);
-    for (const name of inspect(fd, () => fs.readdirSync(fd)) ?? []) {
-      const link = join(fd, name);
-      add(inspect(link, () => fs.readlinkSync(link)));
-    }
-  }
-  if (inaccessible.length) {
-    const result = spawnSync('sudo', ['-n', '--', '/usr/bin/find', ...inaccessible, '-maxdepth', '1',
-      '-type', 'l', '-printf', '%p\\0%l\\0'], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
-    // Processes and descriptors can exit between the two observations.
-    const unavailable = result.stderr?.split('\n').filter(line => line && !line.endsWith(': No such file or directory'));
-    if (result.error || result.signal || unavailable?.length || (result.status !== 0 && !result.stderr)) {
-      return { paths, workingDirectories, unavailable: 'cwd/fd census incomplete', privilegedPaths: inaccessible.length };
-    }
-    const links = result.stdout.split('\0');
-    for (let index = 0; index + 1 < links.length; index += 2) {
-      add(links[index + 1], links[index].endsWith('/cwd'));
-    }
-  }
-  return { paths, workingDirectories, privilegedPaths: inaccessible.length };
+  return { paths, directReferences: new Set(references.paths) };
 }
 
 function gitProbe(cwd, args) {
@@ -278,7 +246,8 @@ export async function reclaimLaneEvidence({ repo, apply = false, writeInventory,
   }
 
   const holders = observeHolders();
-  const p03Cwd = holders.workingDirectories.has(join(repo, p03Directory));
+  // A process working in (or holding) the P03 hub keeps its whole ledger tree.
+  const p03Cwd = holders.directReferences?.has(join(repo, p03Directory)) ?? false;
   for (const row of census) {
     const live = holders.paths.has(join(repo, row.path)) || (p03Cwd && row.path.startsWith(p03Directory + sep));
     row.live = live ? true : holders.unavailable ? null : false;
@@ -290,7 +259,7 @@ export async function reclaimLaneEvidence({ repo, apply = false, writeInventory,
     return true;
   });
   const result = { observedAt: new Date(now).toISOString(), cutoff: new Date(cutoff).toISOString(),
-    processObservation: { unavailable: holders.unavailable ?? null, privilegedPaths: holders.privilegedPaths },
+    processObservation: { unavailable: holders.unavailable ?? null },
     v03, directories: census, removedPaths: 0, removedBytes: 0 };
   writeInventory?.(result);
   if (!apply) return result;

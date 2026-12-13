@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, statfsSync, statSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, statfsSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -42,8 +42,31 @@ function existingParent(path) {
   return path;
 }
 
-export function observeWorkerFilesystem(path) {
-  const parent = existingParent(path);
+// A WSL2 guest's ext4 lives in a vhdx that grows inside a Windows drive, so
+// the guest's own free space overstates what it can write (windows2-linux
+// 2026-12-13: 681 GB guest, 16.7 GB on C:\\). WSL places distributions on the
+// system drive C: by default; the guest cannot see the vhdx path without
+// Windows interop. A distribution moved to another drive (`wsl --manage
+// --move`) would need that drive here. Other drives (removable, network) are
+// never observed, so they cannot fail or stall admission.
+const WSL_VIRTUAL_DISK_DRIVE = 'C:\\';
+
+function readWslVirtualDiskMount() {
+  if (process.platform !== 'linux') return null;
+  let mounts;
+  try { mounts = readFileSync('/proc/self/mounts', 'utf8'); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  const unescape = value => value.replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8)));
+  for (const line of mounts.split('\n')) {
+    const [device = '', mountPoint, type, options = ''] = line.split(' ');
+    const drvfs = type === 'drvfs' || (type === '9p' && /(?:^|,)aname=drvfs(?:[;,]|$)/.test(options));
+    // /proc/self/mounts escapes the backslash (`C:\134`); accept the bare `C:` form too.
+    if (drvfs && [WSL_VIRTUAL_DISK_DRIVE, WSL_VIRTUAL_DISK_DRIVE.slice(0, -1)].includes(unescape(device).toUpperCase())) return unescape(mountPoint);
+  }
+  return null;
+}
+
+function observeFilesystemSpace(parent, path) {
   const result = spawnSync('df', ['-Pk', parent], { encoding: 'utf8' });
   let totalBytes;
   let availableBytes;
@@ -59,7 +82,20 @@ export function observeWorkerFilesystem(path) {
   if (!Number.isSafeInteger(totalBytes) || !Number.isSafeInteger(availableBytes) || totalBytes <= 0 || availableBytes < 0) {
     throw new Error(`worker free-space observation unavailable for ${path}`);
   }
-  return { device: String(statSync(parent).dev), totalBytes, availableBytes };
+  return { totalBytes, availableBytes };
+}
+
+export function observeWorkerFilesystem(path) {
+  const parent = existingParent(path);
+  const observation = { device: String(statSync(parent).dev), ...observeFilesystemSpace(parent, path) };
+  const drive = readWslVirtualDiskMount();
+  if (!drive || parent === drive || parent.startsWith(drive + '/')) return observation;
+  const host = observeFilesystemSpace(drive, drive);
+  if (host.availableBytes < observation.availableBytes) {
+    observation.availableBytes = host.availableBytes;
+    observation.hostFilesystem = drive;
+  }
+  return observation;
 }
 
 function reapRetiredRuntimeBuildRoots(cacheBaseDir, procRoot, ownerUid) {

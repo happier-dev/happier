@@ -29,7 +29,7 @@ import { probeCliDistRuntimeImport } from '../utils/cli/cliDistIntegrity.mjs';
 import { pendingSourceSelectionAwaitsActivation, retainPendingSourcePreparation, updatePendingSourcePreparationPhase } from '../runtime/shared/pending_source_start.mjs';
 import { readBundledPluginPackageResourceRelativePaths } from '../../../../packages/cli-common/bundledPluginResources.mjs';
 import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
-import { HISTORICAL_TEMP_RETENTION_MS, observeHistoricalTempProcessReferences, reapHistoricalTempRoots } from '../utils/dev_targets/historical_temp_roots.mjs';
+import { HISTORICAL_TEMP_RETENTION_MS, isHistoricalTreeReferenced, observeHistoricalTempProcessReferences, reapHistoricalTempRoots } from '../utils/dev_targets/historical_temp_roots.mjs';
 import { assertWebArtifactPayload } from '../runtime/shared/web_payload.mjs';
 import { readPublishedSourceRuntimeRecord, readSelectedSourceRuntimeRecord, readSourceRuntimeBundleRecord, sourceBundleCandidatePath, sourceRuntimeCandidateKey } from '../runtime/shared/source_bundle_record.mjs';
 import { resolveDependencyInstallRoot, resolveDependencyRefreshMarkerPath, resolveDependencyRefreshLockPath, withDependencyConsumption } from '../utils/proc/dependency_refresh.mjs';
@@ -803,8 +803,9 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
   // Dry-run qualifies shared products exactly like a real run, without retiring them.
   let nominations = (!reclaimShared ? [] : candidates)
     .filter(candidate => !isPinned(candidate.directory));
-  // A live reader need not name its open bundle in argv.
-  if (process.platform !== 'linux') nominations = [];
+  // A live reader need not name its open bundle in argv. Linux observes it
+  // through procfs, macOS through lsof; elsewhere every runtime stays retained.
+  if (!['linux', 'darwin'].includes(process.platform)) nominations = [];
   else if (nominations.length) {
     // Shared runtime payloads have independent names for deduplicated files.
     // A live descriptor or mapping pins its own path, even if another runtime
@@ -812,10 +813,10 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
     const isSharedRuntime = candidate => dirname(candidate.directory) === bundleRoot
       && /^(?:\.retired-)?runtime-/.test(basename(candidate.directory));
     const sharedRuntimes = nominations.filter(isSharedRuntime);
-    let activeRuntimePaths = [];
+    let activeRuntimeReferences = { paths: [] };
     if (sharedRuntimes.length) {
       try {
-        ({ paths: activeRuntimePaths } = observeHistoricalTempProcessReferences('/proc', process.getuid(), { pathnamesOnly: true }));
+        activeRuntimeReferences = observeHistoricalTempProcessReferences('/proc', process.getuid(), { pathnamesOnly: true });
       } catch (error) {
         console.error(`[source-bundle] retaining shared runtimes: ${error.message}`);
         return { observationUnavailable: true, stacks: [] };
@@ -826,11 +827,12 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
       const directory = candidate.directory;
       if (candidate.info.uid !== process.getuid()) continue;
       const [canonicalDirectory] = canonicalSourceReferences([directory]);
-      if (canonicalDirectory && !activeRuntimePaths.some(path => path === canonicalDirectory || path.startsWith(canonicalDirectory + sep))) {
+      if (canonicalDirectory && !isHistoricalTreeReferenced(canonicalDirectory, activeRuntimeReferences)) {
         qualified.add(directory);
       }
     }
-    const legacy = nominations.filter(candidate => !isSharedRuntime(candidate));
+    // Private legacy runtimes also need environment bindings, which only procfs observes.
+    const legacy = process.platform === 'linux' ? nominations.filter(candidate => !isSharedRuntime(candidate)) : [];
     for (const parent of new Set(legacy.map(candidate => dirname(candidate.directory)))) {
       const observation = reapHistoricalTempRoots(parent, '/proc', {
         candidateNames: legacy.filter(candidate => dirname(candidate.directory) === parent).map(candidate => basename(candidate.directory)),
@@ -847,7 +849,9 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
     // Private historical outputs retain the canonical historical age boundary,
     // ownership, descendant/inode, binding and immediate process-reference checks.
     const qualified = [];
-    const qualification = reapHistoricalTempRoots(group.parent, '/proc', { candidateNames, dryRun: true,
+    // Web exports are served outputs, never a process's scratch binding, so a
+    // macOS run (no readable environments) still decides each root.
+    const qualification = reapHistoricalTempRoots(group.parent, '/proc', { candidateNames, dryRun: true, bindingFree: true,
       retainCandidate: (directory, _references, tree) => {
         if (privateSourceRecordRetains(directory, group.records)) return true;
         qualified.push({ directory, info: tree.info, bytes: tree.bytes, privateStack: dirname(group.parent) });

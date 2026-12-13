@@ -149,7 +149,63 @@ function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pa
   return { paths, identities };
 }
 
-function processReferences(procRoot, ownerUid, { bindingsOnly = false, pathnamesOnly = false, processIds } = {}) {
+// macOS has no procfs. lsof lists each same-UID process's cwd, open descriptors
+// and mapped files (txt), the darwin form of procfs cwd/fd/maps. It names a vnode
+// by whichever hard link was looked up last (observed on mac-host 2026-12-13), so
+// a multi-link file also reports its inode identity; holders compare identities.
+// A process ps lists but lsof does not describe leaves the census incomplete.
+function collectDarwinProcessReferences(ownerUid, { allIdentities = false } = {}) {
+  const run = (command, args) => {
+    const result = spawnSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: Infinity });
+    if (result.error || result.status !== 0) {
+      throw new Error(`live process ${command} census unavailable (${result.error?.code ?? result.signal ?? result.status})`);
+    }
+    return result.stdout;
+  };
+  // Zombies hold nothing. A setuid-root /usr/bin/login (SIP-sealed) is the
+  // session supervisor lsof cannot describe without root; its shells are
+  // censused independently, as for the approved Linux ssh/PAM supervisors.
+  const listed = run('ps', ['-U', String(ownerUid), '-o', 'pid=,uid=,stat=,comm=']).split('\n').flatMap(line => {
+    const [, listedPid, effectiveUid, state, command] = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line) ?? [];
+    if (!listedPid) return line.trim() ? [line] : [];
+    return state.startsWith('Z') || (effectiveUid === '0' && command === '/usr/bin/login') ? [] : [listedPid];
+  });
+  const paths = [], identities = new Set(), described = new Set();
+  let file = {};
+  const finish = () => {
+    if (file.fd === 'NOFD') throw new Error(`live process ${file.pid} references unavailable (NOFD)`);
+    if (file.name?.startsWith('/')) {
+      paths.push(file.name);
+      if ((allIdentities || Number(file.links) > 1) && file.device && file.inode) identities.add(`${BigInt(file.device)}:${file.inode}`);
+    }
+  };
+  let pid;
+  for (const line of run('lsof', ['-n', '-P', '-w', '+L', '-u', String(ownerUid), '-F', 'pfDikn']).split('\n')) {
+    const [field, value] = [line[0], line.slice(1)];
+    if (field === 'p') { finish(); file = {}; pid = value; described.add(pid); }
+    else if (field === 'f') { finish(); file = { pid, fd: value }; }
+    else if (field === 'D') file.device = value;
+    else if (field === 'i') file.inode = value;
+    else if (field === 'k') file.links = value;
+    else if (field === 'n') file.name = value;
+  }
+  finish();
+  for (const listedPid of listed) {
+    if (described.has(listedPid)) continue;
+    try { process.kill(Number(listedPid), 0); }
+    catch (error) { if (error.code === 'ESRCH') continue; }
+    throw new Error(`live process ${listedPid} references unavailable (not described by lsof)`);
+  }
+  return { paths, identities };
+}
+
+function processReferences(procRoot, ownerUid, { bindingsOnly = false, pathnamesOnly = false, bindingFree = false, processIds } = {}) {
+  // macOS has a native cwd/descriptor/mapping census but no readable process
+  // environments. Only callers whose candidates can never be a scratch binding
+  // (bindingFree) or that need pathnames alone use it; others stay unavailable.
+  if (procRoot === '/proc' && process.platform === 'darwin' && !bindingsOnly && (pathnamesOnly || bindingFree)) {
+    return collectDarwinProcessReferences(ownerUid, { allIdentities: !pathnamesOnly });
+  }
   try { return collectProcessReferences(procRoot, ownerUid, { bindingsOnly, pathnamesOnly, processIds }); }
   catch (error) {
     // Nondumpable same-UID processes still hold real references. Acquire one
@@ -179,6 +235,25 @@ function processReferences(procRoot, ownerUid, { bindingsOnly = false, pathnames
 // Reuse the same host observation for regenerable upload files as for scratch roots.
 export { processReferences as observeHistoricalTempProcessReferences };
 
+/** Whether a live reader uses any path under `directory`. A darwin census also
+ * names multi-link inodes; any hard link to one inside the tree pins it. */
+export function isHistoricalTreeReferenced(directory, references) {
+  if (references.paths.some(path => path === directory || path.startsWith(directory + sep))) return true;
+  if (!references.identities?.size) return false;
+  const pending = [directory];
+  while (pending.length) {
+    const current = pending.pop();
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const path = join(current, entry.name);
+      if (entry.isDirectory()) { pending.push(path); continue; }
+      if (!entry.isFile()) continue;
+      const info = lstatSync(path, { bigint: true });
+      if (info.nlink > 1n && references.identities.has(`${info.dev}:${info.ino}`)) return true;
+    }
+  }
+  return false;
+}
+
 function hasUser(directory, tree, references) {
   return references.paths.some(path => path === directory || path.startsWith(directory + sep))
     || [...tree.identities].some(key => references.identities.has(key));
@@ -193,7 +268,7 @@ export function isHistoricalTempPathReferenced(path, references) {
 
 export function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
   candidateNames, ownerUid = process.getuid(), minimumAgeMs = historicalAgeMs, dryRun = false, retainCandidate, processIds, singleDevice = false,
-  registeredDirectories, removeCandidate = directory => removeOwnedDirectorySync(directory, { force: false }),
+  registeredDirectories, bindingFree = false, removeCandidate = directory => removeOwnedDirectorySync(directory, { force: false }),
 } = {}) {
   const result = { reclaimedBytes: 0, reclaimedRoots: 0, retainedRoots: 0, observationUnavailable: null,
     reclaimableBytes: 0, reclaimableRoots: 0, reclaimedNames: [], reclaimedDirectories: [] };
@@ -251,7 +326,7 @@ export function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
   }
   if (!candidates.length) return result;
   let references;
-  try { references = processReferences(procRoot, ownerUid, { processIds }); }
+  try { references = processReferences(procRoot, ownerUid, { processIds, bindingFree }); }
   catch (error) {
     result.retainedRoots += candidates.length;
     result.observationUnavailable = error.message;
@@ -279,7 +354,7 @@ export function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
   }
   if (!qualified.length) return result;
   let currentReferences;
-  try { currentReferences = processReferences(procRoot, ownerUid, { processIds }); }
+  try { currentReferences = processReferences(procRoot, ownerUid, { processIds, bindingFree }); }
   catch (error) {
     result.retainedRoots += qualified.length;
     result.observationUnavailable = error.message;
@@ -322,7 +397,8 @@ export function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
 
 function readProcessCensus() {
   const processIds = readFileSync(0, 'utf8').split('\n').filter(line => line.trim()).map(line => {
-    const match = /^(\d+)\s+\d+\s+\S+\s+\d+$/.exec(line.trim());
+    // macOS lists nobody with uid -2.
+    const match = /^(\d+)\s+\d+\s+\S+\s+-?\d+$/.exec(line.trim());
     if (!match) throw new Error('process custody census unavailable');
     return match[1];
   });
@@ -336,6 +412,11 @@ export function reapCompletedCommandTempRoot(directory) {
   if (!knownRoot.test(basename(directory))) throw new Error('Owned temporary root required');
   return reapHistoricalTempRoots(dirname(directory), '/proc', {
     candidateNames: [basename(directory)], minimumAgeMs: null, processIds: readProcessCensus(),
+    // macOS exposes no process environments. Custody has already proved the
+    // command's process group gone; the lsof census still retains any cwd,
+    // descriptor or mapping holder. A detached descendant holding only an
+    // inherited TMPDIR binding is the accepted macOS gap.
+    bindingFree: process.platform === 'darwin',
   });
 }
 

@@ -5,7 +5,9 @@ import { mkdir, writeFile, utimes, access, symlink, rm, readFile, link } from 'n
 import { join } from 'node:path';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { installNativeAdmissionFixture } from '../../testkit/core/native_admission_fixture.mjs';
-import { spawnSync } from 'node:child_process';
+import childProcess, { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { createHappierTempDir, getHappierTempDirOwnerPath } from '@happier-dev/cli-common/tempDirs';
 import { inspectWorkerDiskBudget } from './worker_disk_budget.mjs';
@@ -28,6 +30,34 @@ test('disk admission applies the configured host floor in addition to class dema
   assert.equal((await inspectWorkerDiskBudget(options)).admitted, false);
   availableBytes++;
   assert.equal((await inspectWorkerDiskBudget(options)).admitted, true);
+});
+
+test('a WSL2 guest admits against the Windows drive that holds its virtual disk', { skip: process.platform !== 'linux' }, async t => {
+  // windows2-linux 2026-12-13: the guest root had 681 GB free while C:\\,
+  // which holds the growing vhdx, had 16.7 GB. Only the OS mount table and
+  // df boundaries are modelled; the guest filesystem observation stays real.
+  const { root } = await createTempFixture(t, { prefix: 'hstack-wsl-host-disk-' });
+  const hostAvailableKiB = 16_695_400;
+  const readFileSync = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (path, ...args) => path === '/proc/self/mounts'
+    // The real windows2-linux line, 2026-12-13, with its octal-escaped device.
+    ? '/dev/sdd / ext4 rw,relatime 0 0\ndrivers /usr/lib/wsl/drivers 9p ro,nosuid,nodev,noatime,aname=drivers;fmask=222;dmask=222,cache=0x5,access=client,msize=65536,trans=fd,rfd=8,wfd=8 0 0\n'
+      + 'C:\\134 /mnt/c 9p rw,noatime,aname=drvfs;path=C:\\;uid=1000;gid=1000;symlinkroot=/mnt/,cache=0x5,access=client,msize=65536,trans=fd,rfd=6,wfd=6 0 0\n'
+      + 'E:\\ /mnt/e 9p rw,noatime,aname=drvfs;path=E:\\;uid=1000;gid=1000 0 0\n'
+    : readFileSync(path, ...args));
+  const original = childProcess.spawnSync;
+  // A removable or network drive that cannot be read must not fail the host.
+  t.mock.method(childProcess, 'spawnSync', (command, args, options) => command === 'df' && args.at(-1) === '/mnt/c'
+    ? { status: 0, stdout: `Filesystem 1024-blocks Used Available Capacity Mounted on\nC:\\ 997872636 981177236 ${hostAvailableKiB} 99% /mnt/c\n`, stderr: '' }
+    : command === 'df' && args.at(-1) === '/mnt/e' ? { status: 1, stdout: '', stderr: 'df: /mnt/e: Input/output error\n' }
+      : original(command, args, options));
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const result = await inspectWorkerDiskBudget({ repoDir: root, commandClass: 'validation', minimumFreeBytes: 20_000_000_000 });
+  assert.equal(result.admitted, false);
+  assert.equal(result.code, 'WORKER_DISK_FLOOR_NOT_MET');
+  assert.equal(result.filesystems[0].availableBytes, hostAvailableKiB * 1024);
+  assert.equal(result.filesystems[0].hostFilesystem, '/mnt/c');
 });
 
 test('cold Yarn admission measures matching copies and warns without refusing an unmeasured identity', async t => {
