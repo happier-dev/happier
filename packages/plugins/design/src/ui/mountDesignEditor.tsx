@@ -220,12 +220,11 @@ export type DesignEditorMountInput = Readonly<{
   ): Promise<PublicReviewDiscussionHistoryPage>;
 }>;
 
-/** The chrome a hosted page picks from its width and target: phones get the touch canvas, Sessions the Details pane. */
-export function designEditorChrome(
-  width: number,
-  target: 'project' | 'session' | 'app',
-): DesignEditorChrome {
-  if (width < 600) return 'touch';
+/**
+ * The chrome a hosted page's target gets: Sessions the Details pane, the rest the Studio. A phone-wide page draws the
+ * touch canvas instead, read live from `appearanceSource` so narrowing or widening an open page recomposes it.
+ */
+export function designEditorChrome(target: 'project' | 'session' | 'app'): DesignEditorChrome {
   return target === 'session' ? 'details' : 'studio';
 }
 
@@ -1699,7 +1698,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               ...(canWrite() && designThemeModesWithDark(work) ? { onAddDarkMode: addDarkMode } : {}),
               ...(input.sessionId ? { panel: { frames: designPanelFrames(work), listEngines: listPanelEngines, start: startPanel } } : {}),
             } } : {})}
-            chrome={input.chrome}
+            chrome={input.appearanceSource?.current().phone ? 'touch' : input.chrome}
             {...(input.hostApi && !input.frozenPreview ? {
               currentUiContext: { hostApi: input.hostApi, recordId, workRef,
                 ...(actionResults && editable() && canWrite() ? { editBasis: mutationBasis() } : {}),

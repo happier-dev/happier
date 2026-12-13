@@ -1523,6 +1523,33 @@ describe('hosted Design editor mounted observation', () => {
 });
 
 describe('hosted Studio parity', () => {
+    it('recomposes for a phone when the open page narrows, and back when it widens', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        let appearance = { phone: false, mode: 'light' as const, sideChatDocked: false };
+        const listeners = new Set<() => void>();
+        const resize = async (phone: boolean) => {
+            appearance = { ...appearance, phone };
+            await act(async () => { for (const listener of listeners) listener(); });
+        };
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); vi.unstubAllGlobals(); });
+        await act(async () => { detach = mountDesignEditor({
+            element: host, signal: lifetime.signal, serverId: 'home', chrome: 'studio', onStatus() {},
+            opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work, canEdit: true },
+            reopen: async () => undefined as never,
+            appearanceSource: { current: () => appearance, subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener); } },
+            executeAction: async () => emptyDiscussions,
+        }); });
+        expect(host.querySelector('.dce-touch')).toBeNull();
+        await resize(true);
+        expect(host.querySelector('.dce-touch')).not.toBeNull();
+        await resize(false);
+        expect(host.querySelector('.dce-touch')).toBeNull();
+    });
+
     it.each(['studio', 'touch'] as const)('opens and restores a retained Work revision from %s', async chrome => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');

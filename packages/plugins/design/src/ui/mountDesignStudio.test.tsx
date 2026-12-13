@@ -496,6 +496,46 @@ async function setRepoHeadline(root: HTMLElement, text: string) {
   });
 }
 
+
+it.each(['route', 'project file', 'session file'] as const)(
+  'keeps the repo Work editor mounted through a fine-pointer warm resize from %s', async entry => {
+  vi.stubGlobal('matchMedia', vi.fn((query: string) => ({
+    matches: query === '(pointer: fine)' || query === '(hover: hover)', media: query,
+    onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => true,
+  })));
+  const pointer = () => ['(pointer: fine)', '(pointer: coarse)', '(hover: hover)'].map(query => matchMedia(query).matches);
+  const originalPointer = pointer();
+  const head = repoOpen(repoWork('Warm resize retained headline', 58), '1');
+  const { root, executeAction } = await mountStudio({ width: 1440,
+    ...(entry === 'route' ? { subPath: REPO_PATH } : { fileViewer: {
+      owner: entry === 'project file' ? 'project' as const : 'session' as const, checkout: REPO,
+    } }),
+    async workAction(id) {
+      if (id === DESIGN_ACTION_IDS.read) return head;
+      throw new Error(id);
+    },
+  });
+  const mountedWork = root.querySelector('#work')!;
+  const mountedDocument = mountedWork.ownerDocument;
+  const dark = () => root.querySelector<HTMLButtonElement>('[role="radio"][aria-label="Dark"]')!;
+  expect(dark()).not.toBeNull();
+  await act(async () => dark().click());
+  expect(dark().getAttribute('aria-checked')).toBe('true');
+  expect(mountedWork.querySelector('.dce-band')).not.toBeNull();
+  for (const width of [390, 1440]) {
+    await act(async () => { window.innerWidth = width; window.dispatchEvent(new Event('resize')); });
+    expect(root.querySelector('#work')).toBe(mountedWork);
+    expect(mountedWork.ownerDocument).toBe(mountedDocument);
+    expect(mountedWork.isConnected).toBe(true);
+    expect(pointer()).toEqual(originalPointer);
+    expect(Boolean(mountedWork.querySelector('.dce-touch [aria-label="Design canvas"]'))).toBe(width === 390);
+    expect(repoHeadline(root).textContent).toBe('Warm resize retained headline');
+  }
+  expect(dark().getAttribute('aria-checked')).toBe('true');
+  expect(mountedWork.querySelector('.dce-band')).not.toBeNull();
+  expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.read)).toHaveLength(1);
+});
+
 it('saves queued repo edits against the acknowledged predecessor and keeps the draft on a Git conflict', async () => {
   const image = createDesignPackageAssetV1('image/svg+xml', new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'));
   const initial = repoWork('In Git', 58);

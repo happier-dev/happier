@@ -113,6 +113,11 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 @container (width >= 1100px){
   .dce-studio-more{display:none}
 }
+/* Below the band's full width (title, Undo and redo, Edit with an agent, Share, More, Play, Export / Code: about 860px),
+   a ghost action with a glyph keeps only the glyph; its words stay its accessible name. */
+@container (width < 880px){
+  .dce-band .dce-btn.ghost:has(> svg){width:var(--dce-control-h);padding:0;gap:0;justify-content:center;font-size:0}
+}
 .dce input[type=file][hidden],.dce .dce-tools[hidden]{display:none}
 .dce-spin{width:9px;height:9px;border-radius:50%;border:1.5px solid color-mix(in srgb,var(--dce-text) 25%,transparent);border-top-color:var(--dce-text);animation:dce-spin 1s linear infinite}
 @keyframes dce-spin{to{transform:rotate(360deg)}}
@@ -402,6 +407,8 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-stop > .dce-ib{width:24px;height:24px}
 .dce-fmtmenu{max-height:360px;overflow-y:auto;scrollbar-width:thin}
 .dce-dlmenu{width:248px}
+/* Export / Code holds code, previews and checks, not a file list: the lab popover's width, inside the window. */
+.dce-exportmenu{width:min(640px,calc(100vw - 24px))}
 .dce-playbar{left:50%;bottom:16px;transform:translateX(-50%);height:36px;border-radius:18px;display:flex;align-items:center;gap:8px;padding:0 8px 0 14px;font-size:var(--dce-body-size)}
 .dce-playbar:has(> .dce-ib){padding-left:4px}
 .dce-playbar b{font-weight:var(--dce-semi);max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -420,6 +427,7 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-lr .act + .eye{margin-left:0}
 .dce-lr .act .dce-ib{width:22px;height:22px;border-radius:6px}
 .dce-lr .act .dce-ib svg{width:14px;height:14px}
-.dce-hist{display:inline-flex;align-items:center;gap:2px;flex:none}
+/* The Grading histogram uses .dce-hist and would paint this group as a 44px chart. */
+.dce-undo{display:inline-flex;align-items:center;gap:2px;flex:none}
 .dce-ib:disabled{opacity:var(--dce-btn-disabled);cursor:default;background:none;color:var(--dce-text2)}
 `;

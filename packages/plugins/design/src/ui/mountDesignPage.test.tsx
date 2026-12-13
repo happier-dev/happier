@@ -72,6 +72,73 @@ it.each(['work', 'preview', 'signed-in link'] as const)('mounts a full-height ph
     }
 });
 
+
+it.each(['work', 'preview', 'signed-in link', 'session details'] as const)(
+    'keeps one %s page mounted through desktop → phone → desktop with a fine pointer', async origin => {
+    const { root, artifact, context, discussions } = studioFixture(1440);
+    // matchMedia is the browser boundary. Pointer capability stays fixed while the real appearance producer sees resize.
+    vi.stubGlobal('matchMedia', vi.fn((query: string) => ({
+        matches: query === '(pointer: fine)' || query === '(hover: hover)', media: query,
+        onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => true,
+    })));
+    const pointer = () => ['(pointer: fine)', '(pointer: coarse)', '(hover: hover)'].map(query => matchMedia(query).matches);
+    const originalPointer = pointer();
+    const publishCurrentUiContext = vi.fn((_enrichment: unknown) => {});
+    const executeAction = vi.fn(async (id: string) => {
+        if (id === 'artifact.get') return { artifact: origin === 'preview'
+            ? { ...artifact, access: 'view', header: { ...artifact.header, kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1 } }
+            : artifact };
+        if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+        if (id === 'discussion.list') return discussions;
+        throw new PluginError({ code: 'internal_error' });
+    });
+    await act(() => mountDesignPageFixture({ ...context,
+        surface: origin === 'session details'
+            ? { ...context.surface, target: { kind: 'session', sessionId: 'session' } } : context.surface,
+        launchInput: origin === 'signed-in link' ? { signedInLink: true } : context.launchInput,
+        hostApi: { executeAction, publishCurrentUiContext, watchContext: async () => ({ dispose() {} }) },
+    }));
+    const mountedWork = root.querySelector('#work')!;
+    const mountedDocument = mountedWork.ownerDocument;
+    const dark = () => root.querySelector<HTMLButtonElement>('[role="radio"][aria-label="Dark"]')!;
+    expect(dark()).not.toBeNull();
+    await act(async () => dark().click());
+    expect(dark().getAttribute('aria-checked')).toBe('true');
+    expect(mountedWork.querySelector('.dce-touch')).toBeNull();
+    const selectedLayer = mountedWork.querySelector('[data-dce-placement="pricing-page:mobile"]')?.shadowRoot?.querySelector<HTMLElement>('[data-sc-layer]');
+    expect(selectedLayer).toBeDefined();
+    const selectedId = selectedLayer!.getAttribute('data-sc-layer');
+    const checkSelection = () => {
+        if (origin === 'preview') return; // Frozen previews deliberately publish no live Work context.
+        expect(publishCurrentUiContext.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({
+            detail: expect.objectContaining({ selection: [selectedId] }),
+        }));
+    };
+    await act(async () => { selectedLayer!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, composed: true, buttons: 1 })); });
+    checkSelection();
+    for (const width of [390, 1440]) {
+        await act(async () => { vi.stubGlobal('innerWidth', width); window.dispatchEvent(new Event('resize')); });
+        expect(root.querySelector('#work')).toBe(mountedWork);
+        expect(mountedWork.ownerDocument).toBe(mountedDocument);
+        expect(mountedWork.isConnected).toBe(true);
+        expect(pointer()).toEqual(originalPointer);
+        checkSelection();
+        expect(Boolean(mountedWork.querySelector('.dce-touch [aria-label="Design canvas"]'))).toBe(width === 390);
+        expect(mountedWork.querySelector('[aria-label="Design canvas"]')).not.toBeNull();
+    }
+    // Selecting a layer switches Studio's automatic inspector to Style; reveal its existing mode control again.
+    if (origin !== 'session details') {
+        const tokens = [...mountedWork.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(tab => tab.textContent === 'Tokens');
+        expect(tokens).toBeDefined();
+        await act(async () => tokens!.click());
+    }
+    expect(dark().getAttribute('aria-checked')).toBe('true');
+    checkSelection();
+    expect(mountedWork.querySelector(origin === 'session details' ? '.dce-dhead' : '.dce-band')).not.toBeNull();
+    // A resize must not reopen the Work and silently replace its local editor state.
+    expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.get')).toHaveLength(1);
+});
+
 it('opens live Design Work sharing without offering a separate preview publication', async () => {
     const { root, artifact, context, discussions } = studioFixture(1440);
     const openResource = vi.fn(async () => {});

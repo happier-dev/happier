@@ -115,7 +115,7 @@ export async function mountDesignPage(context: RenderContext) {
     const executeAction: DesignEditorMountInput['executeAction'] = (actionId, input, actionOptions) =>
         hostApi.executeAction(actionId, input, actionOptions);
     const sessionId = target.kind === 'session' ? target.sessionId : null;
-    const editorChrome = designEditorChrome(window.innerWidth, target.kind === 'session' ? 'session' : studioProject ? 'project' : 'app');
+    const editorChrome = designEditorChrome(target.kind === 'session' ? 'session' : studioProject ? 'project' : 'app');
     const watchDiscussion: DesignEditorMountInput['watchDiscussion'] = (discussionId, onInvalidated, watchOptions) =>
         hostApi.watchResource({ hostRead: 'discussion.get', input: { discussionId } }, event => {
             if (event.kind === 'invalidated') onInvalidated(event.messageSeqs);
@@ -188,7 +188,7 @@ export async function mountDesignPage(context: RenderContext) {
             ? connectMountedDesignRender({ context, document, requesterAccountId: accountId, signal }) : undefined;
         try {
             const unmount = mountDesignEditor({ ...baseEditor, ...input,
-                ...(!isArtifact ? { chrome: designEditorChrome(window.innerWidth, 'app') } : {}),
+                ...(!isArtifact ? { chrome: designEditorChrome('app') } : {}),
                 ...(mountedRender ? { mountedRender } : {}),
             });
             return () => {

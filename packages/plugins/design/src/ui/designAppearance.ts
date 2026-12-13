@@ -18,7 +18,7 @@ export type DesignAppearanceSource = Readonly<{
   subscribe(onChange: () => void): () => void;
 }>;
 
-/** A guest narrower than this composes for a phone, the same width `designEditorChrome` gives the touch canvas. */
+/** A guest narrower than this composes for a phone: Home's layout and the editor's touch canvas both read it here. */
 const PHONE_WIDTH = 600;
 
 const schemeOf = (colorScheme: string | undefined) =>

@@ -1645,7 +1645,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           </button>
           <DesignWorkTitle title={props.title} {...(props.place ? { place: props.place } : {})} />
           {editable && !filling && (props.onUndo || props.onRedo) ? (
-            <span className="dce-hist" role="group" aria-label="Undo and redo">
+            <span className="dce-undo" role="group" aria-label="Undo and redo">
               <button type="button" className="dce-ib" aria-label="Undo" title="Undo  ⌘Z" aria-keyshortcuts="Meta+Z Control+Z"
                 disabled={!props.canUndo || !props.onUndo} onClick={() => void props.onUndo?.()}>
                 <DesignIcon name="undo" />
@@ -1669,7 +1669,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
             <DesignPresenceStack viewers={props.presence ?? []} agentName={agent?.name ?? null} />
           ) : null}
           {props.library ? <DesignLibraryUpdates library={props.library} work={work} /> : null}
-          {props.onEditWithAgent ? <button type="button" className="dce-btn ghost" onClick={props.onEditWithAgent}><DesignIcon name="sparkle" />Edit with an agent</button> : null}
+          {props.onEditWithAgent ? <button type="button" className="dce-btn ghost" title="Edit with an agent" onClick={props.onEditWithAgent}><DesignIcon name="sparkle" />Edit with an agent</button> : null}
           {props.history ? <button type="button" className="dce-btn ghost dce-band-secondary" onClick={() => setHistoryOpen(open => !open)}>History</button> : null}
           {share && share.length > 1 ? (
             <DesignMenu
@@ -1682,7 +1682,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
               {(close) => <DesignShareChoices choices={share} onChosen={close} />}
             </DesignMenu>
           ) : shareNow ? (
-            <button type="button" className="dce-btn ghost" onClick={shareNow}>
+            <button type="button" className="dce-btn ghost" title="Share" onClick={shareNow}>
               <DesignIcon name="share" />
               Share
             </button>
@@ -1707,7 +1707,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           ) : null}
           {live && !playing && !filling ? (
             <DesignMenu label="Export" triggerLabel="Export / Code" role="dialog" align="end"
-              triggerClassName="dce-btn primary" menuClassName="dce-dlmenu" disabled={!exportPlacement}
+              triggerClassName="dce-btn primary" menuClassName="dce-exportmenu" disabled={!exportPlacement}
               trigger={<><DesignIcon name="code" />Export / Code</>}>
               {exportBody}
             </DesignMenu>
