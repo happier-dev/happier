@@ -2971,6 +2971,20 @@ async function runHostedSessionRuntime(
   };
   Object.assign(resolveSessionAccountSettingsSnapshot, {
     readOperationContext: () => readSessionOpenAccountOperation() ?? null,
+    // The daemon selected these facts under the protected requester launch.
+    // Attached Runs consume that selection rather than attempting a second
+    // Account/isolation admission through their Session client wrapper.
+    readAdmittedFacts: protectedRequesterLaunch?.projection.sessionId === currentLifecycleSession.sessionId
+      ? async (demand, signal) => {
+        signal?.throwIfAborted();
+        startupRegistrationLifetime.signal.throwIfAborted();
+        const facts = await daemonTurnContributionsBridge?.readAdmittedFacts?.(demand, signal);
+        signal?.throwIfAborted();
+        startupRegistrationLifetime.signal.throwIfAborted();
+        if (!facts) throw new Error('requester_admitted_facts_unavailable');
+        return facts;
+      }
+      : undefined,
     readAgentExecutionContext: async (signal?: AbortSignal) => {
       signal?.throwIfAborted();
       startupRegistrationLifetime.signal.throwIfAborted();

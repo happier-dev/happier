@@ -85,6 +85,9 @@ export type AccountSettingsSnapshotResolver = ((input?: Readonly<{
     release(): Promise<void>;
   }>>;
   readOperationContext?: () => import('@/settings/secrets/hydrateSavedSecretCatalog').SavedSecretOperationContextV1 | null;
+  /** Protected Session launch facts admitted by the daemon. Child Runs consume
+   * the held result; they never reopen Account settings to derive it again. */
+  readAdmittedFacts?: NonNullable<import('@/agent/runtime/session/process/agentRuntimeDaemonTurnContributionsBridge').DaemonAgentRuntimeTurnContributionsBridge['readAdmittedFacts']>;
   /** Original Session-owned execution custody, never persisted Settings or
    * person authority. Child Runs inherit this same reader and its lifetime. */
   readAgentExecutionContext?: (signal?: AbortSignal) => Promise<Readonly<{

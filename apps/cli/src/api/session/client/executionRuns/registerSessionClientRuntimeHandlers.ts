@@ -400,6 +400,18 @@ export function registerSessionClientRuntimeHandlers(
     }, {
         readOperationContext: () => disposed ? null
             : params.sessionRuntimeControls?.resolveAccountSettingsSnapshot?.readOperationContext?.() ?? null,
+        get readAdmittedFacts() {
+            const read = disposed ? undefined : params.sessionRuntimeControls?.resolveAccountSettingsSnapshot?.readAdmittedFacts;
+            if (!read) return undefined;
+            return async (demand, signal) => {
+                const resolver = await readRunAccountResolver(signal);
+                const currentRead = resolver.readAdmittedFacts;
+                if (!currentRead) throw new Error('requester_admitted_facts_unavailable');
+                const facts = await currentRead(demand, signal);
+                assertRunAccountResolverCurrent(resolver, signal);
+                return facts;
+            };
+        },
         readAgentExecutionContext: async (signal?: AbortSignal) => {
             const resolver = await readRunAccountResolver(signal);
             const context = await resolver.readAgentExecutionContext?.(signal);
@@ -550,19 +562,34 @@ export function registerSessionClientRuntimeHandlers(
                     return { supportedSessionReadActions: [], dispose: (): void => undefined };
                 }
                 const managedMcpExplicitlyEmpty = hasExplicitlyEmptyManagedMcpSelection(parentSessionForTools.getMetadataSnapshot());
-                const context = ownerCredentials && !managedMcpExplicitlyEmpty
+                const agentToolCapabilities = request.agentCatalogEntry;
+                const agentToolsDelivery = resolveAgentToolsDelivery(request.agentId, agentToolCapabilities ?? null);
+                const agentAcceptsUserMcp = agentReceivesUserMcpServersV1(agentToolsDelivery);
+                const readAdmittedFacts = resolveRunAccountSettingsSnapshot.readAdmittedFacts;
+                const usesDaemonAdmittedFacts = readAdmittedFacts !== undefined;
+                const readAdmittedMcp = usesDaemonAdmittedFacts && agentAcceptsUserMcp && !managedMcpExplicitlyEmpty;
+                const admittedManagedMcp = readAdmittedMcp
+                    ? await readAdmittedFacts!({ kind: 'selected_mcp' }, request.signal)
+                    : undefined;
+                if (readAdmittedMcp && admittedManagedMcp?.kind !== 'selected_mcp') {
+                    throw new Error('requester_admitted_facts_unavailable');
+                }
+                const context = ownerCredentials && !managedMcpExplicitlyEmpty && !usesDaemonAdmittedFacts
                     ? await resolveRunAccountSettingsSnapshot.readAgentExecutionContext?.(request.signal) : null;
-                if (ownerCredentials && !managedMcpExplicitlyEmpty && !context) return refuseMcpExecutionSource('requester_authority_unavailable');
-                const readExecutionSource = async (signal?: AbortSignal): Promise<McpExecutionSource> => {
+                if (ownerCredentials && !managedMcpExplicitlyEmpty && !usesDaemonAdmittedFacts && !context) {
+                    return refuseMcpExecutionSource('requester_authority_unavailable');
+                }
+                const readExecutionSource = usesDaemonAdmittedFacts ? undefined : async (signal?: AbortSignal): Promise<McpExecutionSource> => {
                     const current = await resolveRunAccountSettingsSnapshot.readAgentExecutionContext?.(signal);
                     if (!current) return refuseMcpExecutionSource('requester_authority_unavailable');
                     return { kind: 'requester', identity: current.requesterIdentity };
                 };
                 const { toAgentSessionMcpLaunchConfigs } = await import('@/agent/runtime/registry/engineRegistry/nativeAgentSession');
-                const accountSettingsSnapshot = ownerCredentials
+                const accountSettingsSnapshot = ownerCredentials && !usesDaemonAdmittedFacts
                     ? await resolveRunAccountSettingsSnapshot({ mcpServerCatalog: !managedMcpExplicitlyEmpty, signal: request.signal })
                     : null;
-                const runAccountOperationContext = resolveRunAccountSettingsSnapshot.readOperationContext?.();
+                const runAccountOperationContext = usesDaemonAdmittedFacts ? undefined
+                    : resolveRunAccountSettingsSnapshot.readOperationContext?.();
                 const accountSettings = accountSettingsSnapshot?.settings ?? null;
                 // An explicit view, not a spread of the live client: the durable
                 // Session client owns prototype-bound behavior the MCP seam must
@@ -600,18 +627,17 @@ export function registerSessionClientRuntimeHandlers(
                         machineId: sessionMachineId,
                     }),
                 });
-                const agentToolCapabilities = request.agentCatalogEntry;
-                const agentToolsDelivery = resolveAgentToolsDelivery(request.agentId, agentToolCapabilities ?? null);
                 const resolved = await resolveRunnerMcpServers({
                     mcpToolCallIdMetaKey: agentToolCapabilities?.mcpToolCallIdMetaKey,
                     session: parentMcpSession,
                     credentials,
-                    accountCredentials: ownerCredentials,
+                    accountCredentials: usesDaemonAdmittedFacts ? null : ownerCredentials,
                     sessionList,
                     accountSettings,
                     accountSettingsSnapshot,
                     ...(runAccountOperationContext ? { operationContext: runAccountOperationContext } : {}),
-                    readExecutionSource,
+                    ...(admittedManagedMcp ? { admittedManagedMcp } : {}),
+                    ...(readExecutionSource ? { readExecutionSource } : {}),
                     isolationEnabled: context?.isolationEnabled,
                     managedHappierBinaryPath: params.sessionRuntimeControls?.managedHappierBinaryPath,
                     ...(params.actionsSettingsProvider
@@ -625,7 +651,7 @@ export function registerSessionClientRuntimeHandlers(
                         : {}),
                     machineId: sessionMachineId,
                     agentId: request.agentId,
-                    agentAcceptsUserMcp: agentReceivesUserMcpServersV1(agentToolsDelivery),
+                    agentAcceptsUserMcp,
                     includeHappierMcpServer: agentToolsDelivery === 'native_mcp',
                     ...(agentToolsDelivery !== 'unsupported' && process.platform !== 'win32' && typeof process.getuid === 'function'
                         ? { localTransport: { agentUid: process.getuid() } } : {}),
@@ -665,7 +691,7 @@ export function registerSessionClientRuntimeHandlers(
                         control: mcpToolControl, permissionMode: parseAgentPermissionIntentV1Alias(request.getPermissionMode()) ?? 'default' })
                     : undefined;
                 };
-                const mcpToolPolicy = resolveMcpToolPolicy();
+                const mcpToolPolicy = admittedManagedMcp ? resolved.mcpToolPolicy : resolveMcpToolPolicy();
                 runSkills = ownerCredentials ? await resolveRunnerSkills({
                     ownerKey: `${params.sessionId}/runs/${request.runId}`,
                     agentId: request.agentId, machineId: sessionMachineId, directory: request.cwd,
