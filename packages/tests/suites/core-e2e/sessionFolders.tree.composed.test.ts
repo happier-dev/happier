@@ -241,10 +241,12 @@ describe('Session Folders through the CLI and native Agent Actions', () => {
       machineId: machine.target.machineId, rootPath: machine.workspaceDir };
     const makeProjectFolder = async (name: string, scope: SessionFolderWorkspaceRefV1) =>
       SessionSectionResultV1Schema.parse(await invoke(person, 'session.folders.create', { name, project: scope })).folder;
+    fixture.takeRequestObservations();
     const folder = await makeProjectFolder('Here', project);
+    expect(organizationWrites()).toEqual([expect.objectContaining({ method: 'POST', path: '/v2/session-organization/folders' })]);
     const child = await createFolder(person, 'Release', folder.folderId);
     expect(child.project).toEqual(project);
-    fixture.takeRequestObservations();
+    expect(organizationWrites()).toEqual([expect.objectContaining({ method: 'POST', path: '/v2/session-organization/folders' })]);
     expect(await invoke(person, 'session.folder.set', { sessionIds: [sessionId], folderId: child.folderId }))
       .toMatchObject({ results: [{ ok: true, sessionId, folderId: child.folderId }] });
     expect(organizationWrites()).toEqual([expect.objectContaining({ method: 'POST', path: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 })]);

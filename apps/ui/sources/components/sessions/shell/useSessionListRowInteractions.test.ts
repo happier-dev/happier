@@ -199,7 +199,7 @@ describe('useSessionListRowInteractions', () => {
 
     it.each([
         { inputKind: 'pointer', status: 200, direction: 'file' },
-        { inputKind: 'keyboard', status: 200, direction: 'file' },
+        { inputKind: 'keyboard', status: 200, direction: 'unfile' },
         { inputKind: 'pointer', status: 500, direction: 'file' },
         { inputKind: 'pointer', status: 200, direction: 'unfile' },
         { inputKind: 'chooser', status: 200, direction: 'unfile' },
@@ -260,6 +260,16 @@ describe('useSessionListRowInteractions', () => {
                 else if (inputKind === 'keyboard') current.stagedMove.handleRowKey({ sessionKey: sourceRowId, label: 'One', key: ' ' });
             });
             if (inputKind !== 'chooser') expect(hook.getCurrent().interactions.activeDragSnapshot).not.toBeNull();
+            if (inputKind === 'keyboard') {
+                const keyboard = hook.getCurrent().interactions.stagedMove;
+                const press = (key: string) => keyboard.handleRowKey({ sessionKey: sourceRowId, label: 'One', key });
+                act(() => { press('ArrowLeft'); });
+                expect(hook.getCurrent().interactions.entityDragDrop.runtime.getSnapshot().admission?.status).toBe('allowed');
+                act(() => { press('Escape'); });
+                expect(hook.getCurrent()).toMatchObject({ members: 1, filed: true });
+                expect(folderAssignmentRequests()).toEqual([]);
+                act(() => { press(' '); press('ArrowLeft'); });
+            }
             commits.length = 0;
             act(() => {
                 const current = hook.getCurrent().interactions;
@@ -269,8 +279,8 @@ describe('useSessionListRowInteractions', () => {
                     expect(current.entityDragDrop.runtime.getSnapshot().admission?.status).toBe('allowed');
                     completion = current.handleTreeDropResult({ sessionKey: SESSION_ONE_KEY, groupKey: 'project-a', result: resolved.result });
                 } else if (inputKind === 'keyboard') {
-                    current.entityDragDrop.runtime.choose(current.entityDragDrop.targetId, { kind: 'folder-assignment', folderId: destination });
                     expect(current.entityDragDrop.runtime.getSnapshot().admission?.status).toBe('allowed');
+                    expect(folderAssignmentRequests()).toEqual([]);
                     current.stagedMove.handleRowKey({ sessionKey: sourceRowId, label: 'One', key: 'Enter' });
                 } else completion = current.moveToFolder(serverId, 's1', destination).then(() => {});
             });
@@ -282,6 +292,7 @@ describe('useSessionListRowInteractions', () => {
             await waitForHomeGovernance(() => expect(hook.getCurrent().interactions.entityDragDrop.runtime.getSnapshot().phase).not.toBe('pending'));
             const finalMembers = status === 200 ? committedMembers : 1 - committedMembers;
             expect(hook.getCurrent()).toMatchObject({ members: finalMembers, filed: finalMembers === 1 });
+            expect(folderAssignmentRequests()).toHaveLength(1);
             expect(commits.every(commit => commit.present && commit.filed === (commit.members === 1)), JSON.stringify(commits)).toBe(true);
         } finally {
             answer();
