@@ -4846,16 +4846,18 @@ That quietness is established by the 0.3 attention owner, not by older Home
 versions. New evidence arms are development-source contracts; do not infer
 mixed-version quietness or released availability from current source tests.
 
-`usage.coach.apply`, `usage.coach.undo`, `usage.coach.dismiss` and
-`usage.coach.snooze` delegate to the existing settings, Session-model, MCP,
-recovery and prepared-Session Action owners. The current development query also
+`usage.coach.apply` and `usage.coach.undo` delegate effects to the existing
+settings, Session-model, MCP, recovery and prepared-Session Action owners.
+`usage.coach.dismiss` and `usage.coach.snooze` use the requester's mode-aware
+Account JSON-KV record at `workspace:usage-coach:suppressions`. The current development query also
 admits reversible proposals from real retained evidence. Only Apply queries
 analytics to resolve its evidence key. Undo uses its original mutation receipt;
-dismiss, snooze and restore update the exact preference key without requiring
-it in current analytics. Dismiss/restore and snooze/unsnooze are safe, reversible
-own-Account preferences with no default approval requirement, including for
-terminal credentials. Apply and Undo retain required approval. These operations remain usable during an analytics
-outage, but cannot overwrite an intervening mutation. MCP advice witnesses
+dismiss, snooze and restore update the exact evidence key without requiring
+it in current analytics. Dismiss/restore and snooze/unsnooze are reversible
+own-Account operations with no default approval requirement, including for
+terminal credentials. Apply and Undo retain required approval. Suppression and
+Undo remain usable during an analytics outage. Conditional writes protect against
+intervening mutations. MCP advice witnesses
 zero per-binding calls in fully observed successful foreground windows; it does
 not measure hidden native schemas or claim causal savings. The observed server
 and binding revisions must still match their canonical Account entries before a
@@ -4887,12 +4889,11 @@ accounting does not certify complete host-request costs, so “Only with complet
 evidence” remains insufficient with those facts. The conditional proposal path requires an exact
 inactive Session model-owner condition; missing active-runtime revision facts are
 not invented. Missing matched completed requests stay insufficient.
-The existing Account `usageCoachPreferencesV1` declaration (`usage.coachPreferences`)
-owns all built-in check choices, the model mode and evidence-scoped dismiss/snooze
-state. Coach dismissal/snooze writes remove expired snoozes and replace that exact
-evidence key's previous state; another finding from the same check remains
-independent. `settings.get`/`settings.set` provide the same read/write owner for agents
-and clients. Disabled checks are skipped by the single evaluator before their
+The Account `usageCoachPreferencesV1` declaration (`usage.coachPreferences`)
+owns built-in check choices and model suggestion mode through `settings.get`
+and `settings.set`. Suppression writes replace the state for the exact evidence
+key. The Coach read ignores expired snoozes. Findings from the same check retain
+independent suppression state. Disabled checks are skipped by the evaluator before their
 evidence is inspected, including while older detail is retained during refresh.
 An unavailable Account preference read does not silently enable checks; the
 query withholds Coach findings until its configuration can be read.
@@ -4907,8 +4908,7 @@ depend on optional, prunable Account history. Repository advice prepares a revie
 not Git rollback. Its finding carries the canonical execution target, directory,
 Agent target and explicit nonempty text prompt, not an arbitrary Session birth
 envelope, browser content or trigger configuration. Apply delegates that recipe
-to the unchanged full `session.spawn_new` owner. Dismissal and snooze are scoped
-Account preferences keyed to the exact evidence.
+to the existing `session.spawn_new` owner.
 Mounted findings use the refreshed canonical dismissal/snooze state, including
 expiry and external restoration; an acknowledged Action does not keep a second
 local suppression mask. Coach's digest is an opt-in

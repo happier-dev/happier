@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { View } from 'react-native';
+import { View, type TextStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { ChartDatum, formatHappierDataExactShare, HAPPIER_DATA_METRICS, formatHappierDataExactValue, formatHappierDataValue, HappierDataMetric, HappierPressable, StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
@@ -857,10 +857,7 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
             </Text>
           </HappierPressable>)}
           <UsagePlanDisclosure testID={`${props.testID}.evidence.diagnostics`} title={t('usage.board.coach.diagnostics')}>
-            <Text selectable style={[styles.evidence, text('subtitle')]}>{`${t('usage.board.coach.methodTitle')} · ${finding.basis.method}`}</Text>
-            {finding.evidence.map(reference => <Text selectable key={`${reference.kind}:${reference.id}`} style={[styles.evidence, text('subtitle')]}>
-              {`${t(`usage.board.coach.evidence_${reference.kind}`)} · ${reference.id}`}
-            </Text>)}
+            <UsageCoachFindingDiagnostics finding={finding} textStyle={text('subtitle')} />
           </UsagePlanDisclosure>
         </View>
         </UsagePlanDisclosure>
@@ -995,6 +992,17 @@ function UsageCoachChecks(
           ))}
         </View>
     </UsagePlanDisclosure>
+  );
+}
+
+function UsageCoachFindingDiagnostics({ finding, textStyle }: { finding: UsageCoachFinding; textStyle: TextStyle }) {
+  return (
+    <>
+      <Text selectable style={[styles.evidence, textStyle]}>{`${t('usage.board.coach.methodTitle')} · ${finding.basis.method}`}</Text>
+      {finding.evidence.map(reference => <Text selectable key={`${reference.kind}:${reference.id}`} style={[styles.evidence, textStyle]}>
+        {`${t(`usage.board.coach.evidence_${reference.kind}`)} · ${reference.id}`}
+      </Text>)}
+    </>
   );
 }
 

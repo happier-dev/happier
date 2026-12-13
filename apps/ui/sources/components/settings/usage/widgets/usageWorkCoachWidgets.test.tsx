@@ -3008,6 +3008,27 @@ describe('Work and Coach widget bodies', () => {
     expect(listed()).toBe(40);
   });
 
+  it('only reads hidden diagnostic reference IDs when Diagnostics opens', async () => {
+    const first = coach.findings[0]!;
+    const observation = first.evidence[0]!;
+    let tailReads = 0;
+    const references = Array.from({ length: 40 }, (_, index) => ({
+      ...observation,
+      get id() {
+        if (index === 39) tailReads++;
+        return `diagnostic-reference-${index}`;
+      },
+    }));
+    const many = { ...coach, findings: [{ ...first, evidence: references }, ...coach.findings.slice(1)] };
+    const screen = await renderScreen(<UsageCoachWidget {...props} slice={{ ...slice, coach: many }} id="usage_coach" testID="coach" />);
+
+    expect(tailReads).toBe(0);
+    await screen.pressByTestIdAsync('coach.finding.compaction_storms.why-header');
+    expect(tailReads).toBe(0);
+    await screen.pressByTestIdAsync('coach.finding.compaction_storms.evidence.diagnostics-header');
+    expect(screen.getTextContent()).toContain('diagnostic-reference-39');
+  });
+
   it('coach shows the evidence-backed finding, hides a dismissed one and keeps insufficient checks visible', async () => {
     const screen = await renderScreen(
       <UsageCoachWidget {...props} id="usage_coach" testID="coach" />,

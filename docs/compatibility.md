@@ -8708,9 +8708,9 @@ An absent KV record reads as empty. Historical dismissals and snoozes stored onl
 in 0.3 development Settings are not migrated; those findings may reappear once
 and can be dismissed again. An existing KV record, including an empty one, is
 authoritative. A conflicting edit reports the existing `version_mismatch`
-outcome and can be retried. Coach preference edits no longer read or write
-suppression state; their mutation schema still strips the empty compatibility
-`suppressions` field from current Settings writes.
+outcome and can be retried. The Coach preference mutation schema accepts
+`disabledChecks` and `modelSuggestion` and rejects the historical `suppressions`
+field. Settings hydration can still read that field from stored records.
 
 The scoped clean `../0.2` predecessor inspected at
 `1321319f311da3d44931afd39eeac7252b6350a4` has no Coach preferences schema.
