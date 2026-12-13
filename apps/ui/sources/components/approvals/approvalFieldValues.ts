@@ -9,8 +9,14 @@ import {
     type ApprovalRequestApproveAdmission,
 } from '@happier-dev/protocol/actions';
 import type { ApprovalPresentationContext } from '@happier-dev/protocol/actions/actionSpecs';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { DatabaseTargetV1Schema } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { HealthCheckSourceConfigV1Schema } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
@@ -23,6 +29,7 @@ import { isPermissionMode } from '@/sync/domains/permissions/permissionTypes';
 
 /** Review choices read exactly as the controls that author them, across every Action. */
 function formatFieldChoice(key: string, value: unknown): string | null {
+    if (typeof value === 'boolean') return t(value ? 'common.yes' : 'common.no');
     if ((key === 'permissionMode' || key === 'permissionIntent' || key === 'permissionModeOverride') && isPermissionMode(value)) {
         return getPermissionModeLabel(value);
     }
@@ -67,6 +74,18 @@ export function readPluginEventTriggerApprovalEnvironmentId(input: WorkflowTrigg
 
 export function readTriggerUpdateApprovalAutomationId(input: WorkflowTriggerApprovalInput): string | null {
     return readWorkflowTriggerApproval(input)?.updated?.automationId ?? null;
+}
+
+/** Read the destination from the reviewed invocation. Statement parameters may already be redacted. */
+export function readDatabaseStatementWriteApprovalTarget(request: Pick<ApprovalRequest, 'actionId' | 'actionArgs'>) {
+    if (request.actionId !== ACTION_INVOKE_ACTION_ID_V1) return null;
+    const invocation = ActionInvokeInputSchema.safeParse(request.actionArgs);
+    if (!invocation.success || formatQualifiedPluginActionId(invocation.data.action) !== DATABASE_STATEMENT_RUN_ACTION_ID_V1) return null;
+    const input = readRecord(invocation.data.input);
+    if (input?.mode !== 'write') return null;
+    const target = DatabaseTargetV1Schema.safeParse(input.target);
+    return target.success && (target.data.kind === 'deployment_service' || target.data.kind === 'managed_deployment')
+        ? target.data : null;
 }
 
 export function presentTriggerUpdateAutomationName(

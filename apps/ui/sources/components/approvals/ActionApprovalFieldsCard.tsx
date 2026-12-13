@@ -30,6 +30,7 @@ import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import {
     readPluginEventTriggerApprovalEnvironmentId,
     readPluginEventTriggerApprovalSummary,
+    readDatabaseStatementWriteApprovalTarget,
     readTriggerUpdateApprovalAutomationId,
     presentTriggerUpdateAutomationName,
     type ApprovalActionFieldsPresentation,
@@ -209,6 +210,10 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
     const presentation = React.useMemo(() => demoteOpaqueValues(demoteSelfReferences(demoteAskingSessionTarget(props.presentation,
         askingSessionId), props.serverId, viewer)), [askingSessionId, props.presentation, props.serverId, viewer]);
     const reading = { ...props, presentation, detailsOpen, setDetailsOpen };
+    if ((props.anatomy === 'page' || detailsOpen) && props.request) {
+        const target = readDatabaseStatementWriteApprovalTarget(props.request);
+        if (target) return <DatabaseStatementApprovalFields {...reading} target={target} />;
+    }
     if ((props.anatomy === 'page' || detailsOpen) && props.request && props.serverId) {
         const automationId = readTriggerUpdateApprovalAutomationId(props.request);
         const triggerEnvironmentId = readPluginEventTriggerApprovalEnvironmentId(props.request);
@@ -240,6 +245,20 @@ type ApprovalFieldsReadingProps = React.ComponentProps<typeof ActionApprovalFiel
     setDetailsOpen: React.Dispatch<React.SetStateAction<boolean>>;
     homeSettingsRegistry?: ReadonlyMap<string, HomeSettingEntryV1>;
 }>;
+
+function DatabaseStatementApprovalFields(props: ApprovalFieldsReadingProps & Readonly<{
+    target: NonNullable<ReturnType<typeof readDatabaseStatementWriteApprovalTarget>>;
+}>) {
+    const { target, presentation } = props;
+    const { name, settled } = useEnvironmentName(target.environment.serverId, target.environment.environmentId);
+    const rows: readonly ApprovalFieldRow[] = [
+        { kind: 'value', path: 'input.target.database', title: t('projects.deployments.services.columnDatabase'), value: target.database },
+        { kind: 'value', path: 'input.target.environment', title: t('projects.deployments.services.columnEnvironment'),
+            value: name ?? t(settled ? 'common.unknown' : 'common.loading') },
+        ...presentation.rows,
+    ];
+    return <ApprovalFieldsReading {...props} presentation={{ ...presentation, rows }} />;
+}
 
 function WorkflowTriggerApprovalFields(props: ApprovalFieldsReadingProps & Readonly<{
     request: ApprovalFieldsRequest;

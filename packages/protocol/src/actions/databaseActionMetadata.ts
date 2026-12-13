@@ -92,7 +92,7 @@ const databaseActionDeclarations = {
         approvalInputCustody: 'live_only',
         readOnly: { op: 'eq', path: 'mode', value: 'read' },
         confirmationWhen: { op: 'eq', path: 'mode', value: 'write' },
-        confirmation: { title: 'Run these database changes?' },
+        confirmation: { title: 'Run these database changes?', body: 'Runs the SQL in a write transaction.' },
         secretInputPaths: [...confidentialStatementInput, 'statements.[].parameters.[].value', 'parameters.[].value'],
     },
     [database.DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1]: {
