@@ -2,9 +2,14 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { useHydrateSessionForRoute } from '@/hooks/session/useHydrateSessionForRoute';
+import { apiSocket } from '@/sync/api/session/apiSocket';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { SessionListViewItem } from '@/sync/domains/session/listing/sessionListViewData';
 import { storage } from '@/sync/domains/state/storageStore';
+import { Encryption } from '@/sync/encryption/encryption';
+import { sync } from '@/sync/sync';
 import { SessionDocumentTitle } from './SessionDocumentTitle';
 
 const route = vi.hoisted(() => ({
@@ -133,4 +138,40 @@ it('publishes the selected title without rerendering on unrelated cached rows or
     }));
     expect(document.title).toBe('Happier - Renamed');
     await screen.unmount();
+});
+
+it('clears a scoped cached title when route hydration refuses access', async () => {
+    const serverId = getActiveServerSnapshot().serverId;
+    const sessionId = 'refused-title';
+    route.segments = ['(app)', 'session', '[id]'];
+    route.params = { id: sessionId, serverId };
+    const metadata = { path: '/project', host: 'host', machineId: 'machine', name: 'Private session' };
+    const renderable = buildSessionListRenderableFromSession(createSessionFixture({ id: sessionId, metadata }));
+    storage.setState({
+        sessions: {},
+        sessionListViewDataByServerId: { [serverId]: [{ type: 'session', serverId, session: renderable }] },
+    });
+    Object.assign(sync, { credentials: { token: 'test-token' } });
+    sync.encryption = await Encryption.createWithoutKeyMaterial();
+    let respond: (response: Response) => void = () => {};
+    const response = new Promise<Response>(resolve => { respond = resolve; });
+    const request = vi.spyOn(apiSocket, 'request').mockReturnValue(response);
+    const observed = vi.fn();
+    function RouteHydration() {
+        const state = useHydrateSessionForRoute(sessionId, 'SessionDocumentTitle.test', { serverId });
+        React.useEffect(() => { observed(state); }, [state]);
+        return null;
+    }
+    try {
+        const screen = await renderScreen(<><SessionDocumentTitle enabled /><RouteHydration /></>);
+        expect(document.title).toBe('Happier - Private session');
+        expect(request).toHaveBeenCalledTimes(1);
+        await React.act(async () => respond(Response.json({ error: 'Forbidden' }, { status: 403 })));
+        expect(observed).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'missing', cause: 'unauthorized' }));
+        expect(document.title).toBe('Happier');
+        await screen.unmount();
+    } finally {
+        request.mockRestore();
+        sync.disconnectServer();
+    }
 });

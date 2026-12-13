@@ -8,6 +8,7 @@ import { resolveSessionListCacheServerId } from '@/sync/domains/session/listing/
 import type { SessionListViewItem } from '@/sync/domains/session/listing/sessionListViewData';
 import { storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import type { StorageState } from '@/sync/store/types';
+import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 
@@ -23,7 +24,19 @@ export function SessionDocumentTitle({ enabled }: Readonly<{ enabled: boolean }>
     const rawId = Array.isArray(params.id) ? params.id[0] : params.id;
     const sessionId = enabled && isSessionRoute ? rawId?.trim() || null : null;
     const { serverId } = routeScope;
-    const missing = storage(state => sessionId !== null && state.deletedSessionIds[sessionId] === true);
+    const routeKey = sessionId
+        ? JSON.stringify([generation, account?.serverId, account?.accountId, serverId, sessionId])
+        : null;
+    const [refusedRouteKey, setRefusedRouteKey] = React.useState<string | null>(null);
+    React.useLayoutEffect(() => {
+        if (!sessionId || !routeKey) return;
+        return sync.subscribeToSessionRouteHydration(sessionId, serverId, result => {
+            if (result.kind === 'missing') setRefusedRouteKey(routeKey);
+            if (result.kind === 'available') setRefusedRouteKey(current => current === routeKey ? null : current);
+        });
+    }, [routeKey, sessionId, serverId]);
+    const deleted = storage(state => sessionId !== null && state.deletedSessionIds[sessionId] === true);
+    const missing = deleted || (routeKey !== null && refusedRouteKey === routeKey);
     const metadata = storage(state => sessionId && !missing
         ? selectSessionRecordForRouteState(state, sessionId, serverId)?.metadata ?? null
         : null);
@@ -56,12 +69,9 @@ export function SessionDocumentTitle({ enabled }: Readonly<{ enabled: boolean }>
         return currentMetadata ? getSessionName({ id: sessionId, metadata: currentMetadata }) : scopedName;
     }, [sessionId, missing, metadata, cachedMetadata, scopedName]);
 
-    const routeKey = sessionId && !missing
-        ? JSON.stringify([generation, account?.serverId, account?.accountId, serverId, sessionId])
-        : null;
     const lastTitle = React.useRef<{ routeKey: string; title: string } | null>(null);
     React.useLayoutEffect(() => {
-        if (!routeKey) {
+        if (!routeKey || missing) {
             lastTitle.current = null;
         } else if (name) {
             lastTitle.current = { routeKey, title: t('navigation.sessionDocumentTitle', { name }) };
@@ -69,7 +79,7 @@ export function SessionDocumentTitle({ enabled }: Readonly<{ enabled: boolean }>
             lastTitle.current = null;
         }
         if (typeof document !== 'undefined') document.title = lastTitle.current?.title ?? APP_TITLE;
-    }, [routeKey, name]);
+    }, [routeKey, name, missing]);
     React.useLayoutEffect(() => () => {
         if (typeof document !== 'undefined') document.title = APP_TITLE;
     }, []);
