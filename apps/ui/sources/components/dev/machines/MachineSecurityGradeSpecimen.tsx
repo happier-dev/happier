@@ -47,7 +47,7 @@ const RESULTS = {
     { check: 'sshRootCredential', state: 'unread', reason: 'ssh_reachability_unobserved' },
     { check: 'isolation', state: 'inapplicable', reason: 'no_agent_sessions' },
   ] },
-  clear: { grade: { kind: 'graded', band: 'A' }, updates, rows: [
+  clear: { grade: { kind: 'graded', band: 'A' }, updates: { ...updates, pendingSecurity: 0, pendingAll: 0 }, rows: [
     { check: 'osUpdates', state: 'pass', evidence: { pendingSecurity: 0, pendingAll: 0 } },
     { check: 'rebootRequired', state: 'pass', evidence: { rebootNeeded: false } },
     { check: 'sshPassword', state: 'pass' },
@@ -79,11 +79,12 @@ function administratorCheckFor(state: MachineSecurityGradeSpecimenState): Machin
 
 /** Machine → Security's grade summary in each state, on the production component. */
 export function MachineSecurityGradeSpecimen(props: Readonly<{ state: MachineSecurityGradeSpecimenState }>) {
+  const view = viewFor(props.state);
   return (
     <ItemList testID="machine-security-grade-specimen">
       <PageHeader title={machine} description={t('machineDetailPage.security.description', { machine })} />
-      <MachineSecurityGradeSummary view={viewFor(props.state)} machineName={machine}
-        fix={{ onFix: () => undefined, onRecover: () => undefined, busy: false, canFix: props.state !== 'guest', canRecheck: true }}
+      <MachineSecurityGradeSummary view={view} machineName={machine} updates={view.kind === 'ready' ? view.result.updates : null}
+        fix={{ onFix: () => undefined, onRecover: () => undefined, onRecheck: () => undefined, busy: false, canFix: props.state !== 'guest', canRecheck: true }}
         administratorCheck={administratorCheckFor(props.state)} />
     </ItemList>
   );

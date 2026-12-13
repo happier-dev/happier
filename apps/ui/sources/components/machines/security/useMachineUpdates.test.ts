@@ -9,6 +9,8 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { useMachineUpdates } from './useMachineUpdates';
 import { useMachineSecurityObservation } from './useMachineSecurityObservation';
+import { useMachineUpdatesPage } from './useMachineUpdatesPage';
+import { readMachineUpdateFacts } from '../updates/machineFleetUpdates';
 
 const machineRpc = vi.hoisted(() => vi.fn());
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: machineRpc }));
@@ -56,7 +58,7 @@ it('takes no subscriptions or network work while Security is closed', async () =
   expect(fetch).not.toHaveBeenCalled();
 });
 
-it('uses the shared Security result for Updates and rereads only settled evidence on a relevant publication', async () => {
+it('uses the pushed update owner on Security and Updates even when the Security response disagrees', async () => {
   const serverId = await homes.addHome({ name: 'Security', serverUrl: 'https://machine-security.test',
     serverIdentityId: 'srv_machine_security', accountId: 'test-owner', currentAccount: true });
   const machine = createMachineFixture({ daemonState: { status: 'running', setup: {
@@ -68,20 +70,26 @@ it('uses the shared Security result for Updates and rereads only settled evidenc
     rows: [{ check: 'osUpdates', state: 'unread', reason: 'needs_admin_to_check' }],
     updates: { status: 'unavailable', reason: 'needs_admin_to_check' } };
   machineRpc.mockResolvedValue(projection);
+  const machineIds = [machine.id];
+  const fleet = await renderHook(() => useMachineUpdatesPage({ serverId, machineIds, enabled: true }));
   const hook = await renderHook(() => useMachineSecurityObservation({ machineId: machine.id, serverId, enabled: true, reachable: true }));
   await waitForHomeGovernance(() => expect(hook.getCurrent().projection).toEqual(projection));
-  expect(hook.getCurrent().updates).toMatchObject({ status: 'unavailable', pendingAll: null, rebootNeeded: null, stale: true });
+  expect(hook.getCurrent().updates.observation).toBe(fleet.getCurrent()[0]!.observation);
+  expect(hook.getCurrent().updates).toMatchObject({ status: 'satisfied', pendingAll: 0, pendingSecurity: 0, rebootNeeded: false });
   expect(machineRpc).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ machineId: machine.id, method: RPC_METHODS.MACHINES_SECURITY_INSPECT }));
   expect(machineRpc).toHaveBeenLastCalledWith(expect.objectContaining({ payload: expect.objectContaining({ observation: 'settled' }) }));
-  const updates = { status: 'satisfied', pendingAll: 0, pendingSecurity: 0, rebootNeeded: false } as const;
-  const after = { ...projection, grade: { kind: 'graded', band: 'A' }, updates, rows: [{ check: 'osUpdates', state: 'pass' }] };
+  const updates = { status: 'drifted', pendingAll: 45, pendingSecurity: 41, rebootNeeded: false } as const;
+  const after = { ...projection, grade: { kind: 'graded', band: 'C' }, updates,
+    rows: [{ check: 'osUpdates', state: 'fail', risk: 'gap', evidence: { pendingSecurity: 41, pendingAll: 45 } }] };
   machineRpc.mockResolvedValue(after);
   const published = { ...machine, daemonStateVersion: machine.daemonStateVersion + 1, daemonState: {
     ...machine.daemonState!, setup: { ...machine.daemonState!.setup!, updates: { ...updates, backend: 'apt' as const } },
   } };
   await act(async () => storage.getState().applyMachines([published], false, { sourceServerId: serverId }));
   await waitForHomeGovernance(() => expect(hook.getCurrent().projection).toEqual(after));
-  expect(hook.getCurrent().updates).toMatchObject({ status: 'satisfied', pendingAll: 0, rebootNeeded: false, stale: false });
+  expect(hook.getCurrent().updates.observation).toBe(fleet.getCurrent()[0]!.observation);
+  expect(readMachineUpdateFacts(fleet.getCurrent()[0]!.observation)).toMatchObject({ security: 41, all: 45 });
+  expect(hook.getCurrent().updates).toMatchObject({ status: 'drifted', pendingSecurity: 41, pendingAll: 45, stale: false });
   expect(machineRpc).toHaveBeenCalledTimes(2);
   expect(machineRpc).toHaveBeenLastCalledWith(expect.objectContaining({ payload: expect.objectContaining({ observation: 'settled' }) }));
   await act(async () => { await hook.getCurrent().refresh(); });

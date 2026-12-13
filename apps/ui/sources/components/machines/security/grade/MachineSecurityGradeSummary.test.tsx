@@ -23,8 +23,8 @@ const { MachineSecurityGradeSummary } =
 const { t } = await import('@/text');
 
 const updates = {
-  status: 'unknown',
-} as unknown as MachineSecurityInspectResultV1['updates'];
+  status: 'drifted', pendingSecurity: 3, pendingAll: 11,
+} satisfies MachineSecurityInspectResultV1['updates'];
 
 const failing = (): MachineSecurityInspectResultV1 => ({
   grade: { kind: 'graded', band: 'C' },
@@ -59,14 +59,28 @@ async function render(
   const screen = await renderScreen(
     <MachineSecurityGradeSummary
       view={view}
+      updates={updates}
       machineName="shop-prod"
-      fix={{ onFix, onRecover, busy: false, canFix, canRecheck: true }}
+      fix={{ onFix, onRecover, onRecheck: vi.fn(), busy: false, canFix, canRecheck: true }}
     />,
   );
   return { screen, onFix, onRecover };
 }
 
 describe('Machine Security grade summary', () => {
+  it.each([
+    { observation: null, title: t('machineDetailPage.security.notCheckedTitle') },
+    { observation: { status: 'drifted', pendingSecurity: 41, pendingAll: 45 } as const,
+      title: t('machineDetailPage.security.securityWaiting', { count: 41 }) },
+  ])('words updates from the shared Machine observation ($title), not the grade response evidence', async ({ observation, title }) => {
+    const screen = await renderScreen(<MachineSecurityGradeSummary
+      view={{ kind: 'ready', result: failing() }} machineName="shop-prod"
+      updates={observation}
+      fix={{ onFix: vi.fn(), onRecover: vi.fn(), onRecheck: vi.fn(), busy: false, canFix: true, canRecheck: true }}
+    />);
+    expect(screen.getTextContent()).toContain(title);
+    expect(screen.getTextContent()).not.toContain(t('machineDetailPage.security.securityWaiting', { count: 3 }));
+  });
   it('uses the projected risk for each failing dot and segment, with amber for older results', async () => {
     const { screen } = await render({
       kind: 'ready',
@@ -171,7 +185,7 @@ describe('Machine Security grade summary', () => {
     const result: MachineSecurityInspectResultV1 = {
       ...failing(),
       rows: [
-        { check: 'firewall', state: 'unread', reason: 'firewall_unobserved',
+        { check: 'osUpdates', state: 'unread', reason: 'updates_observation_unavailable',
           recovery: { actionId: 'machines.security.inspect', target: { machineId: 'shop-prod' } } },
         { check: 'sshPassword', state: 'unread', reason: 'needs_admin_to_check',
           recovery: { actionId: 'machines.setup.adminAccess.set', target: { machineId: 'shop-prod' } } },
@@ -180,8 +194,8 @@ describe('Machine Security grade summary', () => {
     };
     const { screen, onRecover } = await render({ kind: 'ready', result });
     const text = screen.getTextContent();
-    expect(text).toContain(t('machineDetailPage.security.grade.checks.firewall.unread'));
-    expect(text).toContain(t('machineDetailPage.security.grade.reasons.firewallUnobserved'));
+    expect(text).toContain(t('machineDetailPage.security.grade.checks.osUpdates.unread'));
+    expect(text).toContain(t('machineDetailPage.security.grade.reasons.updatesObservationUnavailable'));
     expect(text).toContain(t('machineDetailPage.security.reasons.needsAdminToCheck'));
     expect(text).toContain(t('machineDetailPage.security.grade.reasons.rebootStatusUnreported'));
     expect(text).not.toContain(t('machineDetailPage.security.grade.notCheckedReason'));
@@ -192,7 +206,7 @@ describe('Machine Security grade summary', () => {
         && typeof node.props?.onPress === 'function')[0]!;
       await act(async () => { control.props.onPress(); });
     };
-    await press('firewall');
+    await press('osUpdates');
     await press('sshPassword');
     expect(onRecover.mock.calls.map(([recovery]) => recovery.actionId)).toEqual([
       'machines.security.inspect', 'machines.setup.adminAccess.set',
@@ -201,28 +215,45 @@ describe('Machine Security grade summary', () => {
     // Without Manage the online Machine can still be read again; the Administrator power review stays Manage-only.
     const reader = await render({ kind: 'ready', result }, false);
     expect([...new Set(reader.screen.findAll((node) => String(node.props?.testID ?? '').startsWith('machine-security-grade-recover-'))
-      .map((node) => node.props.testID))]).toEqual(['machine-security-grade-recover-firewall']);
+      .map((node) => node.props.testID))]).toEqual(['machine-security-grade-recover-osUpdates']);
   });
 
-  it('gives each SSH check its own Not checked reason, and Does not apply its own glyph, not the Not checked "?"', async () => {
+  it('says a not-yet-read gap once for its section and offers the read that settles it, not once per row (review N7)', async () => {
     const result: MachineSecurityInspectResultV1 = {
       ...failing(),
       rows: [
         { check: 'sshRootCredential', state: 'unread', reason: 'ssh_reachability_unobserved' },
         { check: 'sshPassword', state: 'unread', reason: 'ssh_reachability_unobserved' },
+        { check: 'privateExposure', state: 'unread', reason: 'private_routes_unobserved' },
         { check: 'firewall', state: 'unread', reason: 'firewall_unobserved' },
         { check: 'isolation', state: 'inapplicable', reason: 'no_agent_sessions' },
       ],
     };
-    const { screen } = await render({ kind: 'ready', result });
-    const rowText = (check: string) => screen.findAll((node) => node.props?.testID === `machine-security-grade-row-${check}`)[0]!;
-    const subtitle = (check: string) => JSON.stringify(rowText(check).props.subtitle);
-    expect(subtitle('sshRootCredential')).not.toEqual(subtitle('sshPassword'));
-    const glyphs = (check: string) => rowText(check).findAll((node) => typeof node.props?.name === 'string')
+    const onRecheck = vi.fn();
+    const fix = { onFix: vi.fn(), onRecover: vi.fn(), onRecheck, busy: false, canFix: true, canRecheck: true };
+    const screen = await renderScreen(<MachineSecurityGradeSummary updates={updates} view={{ kind: 'ready', result }}
+      machineName="shop-prod" fix={fix} />);
+    const row = (check: string) => screen.findAll((node) => node.props?.testID === `machine-security-grade-row-${check}`)[0]!;
+    // The rows name their checks; the gap they share is said once, by the section.
+    for (const check of ['sshRootCredential', 'sshPassword', 'privateExposure', 'firewall']) expect(row(check).props.subtitle).toBeUndefined();
+    const text = screen.getTextContent();
+    for (const key of ['sshRootReachabilityUnobserved', 'sshPasswordReachabilityUnobserved', 'privateRoutesUnobserved', 'firewallUnobserved']) {
+      expect(text).not.toContain(t(`machineDetailPage.security.grade.reasons.${key}`));
+    }
+    expect(text).toContain(t('machineDetailPage.security.grade.notCheckedUnread', { count: 4 }));
+    await act(async () => { screen.findByTestId('machine-security-grade-check-again')?.props.onPress(); });
+    expect(onRecheck).toHaveBeenCalledTimes(1);
+    // Does not apply keeps its own glyph, never the Not checked "?".
+    const glyphs = (check: string) => row(check).findAll((node) => typeof node.props?.name === 'string')
       .map((node) => node.props.name as string);
     expect(glyphs('firewall')).toContain('question');
     expect(glyphs('isolation')).not.toContain('question');
-    expect(glyphs('isolation').length).toBeGreaterThan(0);
+    await screen.unmount();
+    // Someone who can't read the Machine again gets the one message and no control.
+    const offline = await renderScreen(<MachineSecurityGradeSummary updates={updates} view={{ kind: 'ready', result }}
+      machineName="shop-prod" fix={{ ...fix, canRecheck: false }} />);
+    expect(offline.findByTestId('machine-security-grade-check-again')).toBeNull();
+    expect(offline.getTextContent()).toContain(t('machineDetailPage.security.grade.notCheckedUnread', { count: 4 }));
   });
 
   it('grades nothing while the Machine is offline and keeps a failed read distinct with its Retry', async () => {
@@ -264,24 +295,24 @@ describe('Machine Security grade summary', () => {
   it('offers Check as administrator on Not checked only where a fact waits on administrator access, for a manager', async () => {
     const onCheck = vi.fn();
     const control = { onCheck, checking: false, question: null, failure: null };
-    const screen = await renderScreen(<MachineSecurityGradeSummary view={{ kind: 'ready', result: failing() }} machineName="shop-prod"
-      fix={{ onFix: vi.fn(), onRecover: vi.fn(), busy: false, canFix: true, canRecheck: true }} administratorCheck={control} />);
+    const screen = await renderScreen(<MachineSecurityGradeSummary updates={updates} view={{ kind: 'ready', result: failing() }} machineName="shop-prod"
+      fix={{ onFix: vi.fn(), onRecover: vi.fn(), onRecheck: vi.fn(), busy: false, canFix: true, canRecheck: true }} administratorCheck={control} />);
     await act(async () => { screen.findByTestId('machine-security-grade-check-administrator')?.props.onPress(); });
     expect(onCheck).toHaveBeenCalledTimes(1);
-    const reader = await renderScreen(<MachineSecurityGradeSummary view={{ kind: 'ready', result: failing() }} machineName="shop-prod"
-      fix={{ onFix: vi.fn(), onRecover: vi.fn(), busy: false, canFix: false, canRecheck: true }} administratorCheck={control} />);
+    const reader = await renderScreen(<MachineSecurityGradeSummary updates={updates} view={{ kind: 'ready', result: failing() }} machineName="shop-prod"
+      fix={{ onFix: vi.fn(), onRecover: vi.fn(), onRecheck: vi.fn(), busy: false, canFix: false, canRecheck: true }} administratorCheck={control} />);
     expect(reader.findByTestId('machine-security-grade-check-administrator')).toBeNull();
-    const nothingProtected = await renderScreen(<MachineSecurityGradeSummary view={{ kind: 'ready', result: { ...failing(),
+    const nothingProtected = await renderScreen(<MachineSecurityGradeSummary updates={updates} view={{ kind: 'ready', result: { ...failing(),
       rows: failing().rows.filter(row => row.state !== 'unread') } }} machineName="shop-prod"
-      fix={{ onFix: vi.fn(), onRecover: vi.fn(), busy: false, canFix: true, canRecheck: true }} administratorCheck={control} />);
+      fix={{ onFix: vi.fn(), onRecover: vi.fn(), onRecheck: vi.fn(), busy: false, canFix: true, canRecheck: true }} administratorCheck={control} />);
     expect(nothingProtected.findByTestId('machine-security-grade-check-administrator')).toBeNull();
   });
 
   it('lets the section action alone retry a refused administrator check: the refusal line carries no second Retry', async () => {
     const onCheck = vi.fn();
     const control = { onCheck, checking: false, question: null, failure: 'The administrator password was not accepted.' };
-    const screen = await renderScreen(<MachineSecurityGradeSummary view={{ kind: 'ready', result: failing() }} machineName="shop-prod"
-      fix={{ onFix: vi.fn(), onRecover: vi.fn(), busy: false, canFix: true, canRecheck: true }} administratorCheck={control} />);
+    const screen = await renderScreen(<MachineSecurityGradeSummary updates={updates} view={{ kind: 'ready', result: failing() }} machineName="shop-prod"
+      fix={{ onFix: vi.fn(), onRecover: vi.fn(), onRecheck: vi.fn(), busy: false, canFix: true, canRecheck: true }} administratorCheck={control} />);
     const unread = screen.findByTestId('machine-security-grade-unread');
     expect(screen.getTextContent()).toContain('The administrator password was not accepted.');
     const retries = unread?.findAll((node) => node.props?.title === t('common.retry') || node.props?.label === t('common.retry')

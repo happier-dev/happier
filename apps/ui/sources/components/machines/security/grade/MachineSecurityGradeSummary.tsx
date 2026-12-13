@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { MachineSecurityInspectResultV1 } from '@happier-dev/protocol/machines/security/machineSecurityInspectV1';
+import type { MachineUpdatesObservation } from '../useMachineUpdates';
 import { MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MACHINE_REBOOT_ACTION_IDS } from '@happier-dev/protocol/machines/rebootActionIdsV1';
@@ -90,6 +91,8 @@ export function MachineSecurityGradeSummary(
     view: MachineSecurityGradeView;
     machineName: string;
     fix: MachineSecurityFixControls;
+    /** Live package counts belong to the pushed setup observation, not the grade's RPC snapshot. */
+    updates: MachineUpdatesObservation | null;
     administratorCheck?: MachineSecurityAdministratorCheckControl;
   }>,
 ): React.ReactElement {
@@ -110,6 +113,11 @@ export function MachineSecurityGradeSummary(
   const adminCheck = props.administratorCheck && props.fix.canFix
     && view.result.rows.some((row) => row.state === 'unread' && ADMIN_REASONS.has(row.reason))
     ? props.administratorCheck : null;
+  // A gap several checks share (Happier hasn't read them yet) is said once by its section, with the read that settles
+  // it; a section that already offers Check as administrator keeps each row's own words (review N7).
+  const unobserved = adminCheck ? 0
+    : view.result.rows.filter((row) => row.state === 'unread' && UNOBSERVED_REASONS.has(row.reason)).length;
+  const recheck = unobserved > 0 && props.fix.canRecheck;
   return (
     <>
       <GradeCard
@@ -117,6 +125,7 @@ export function MachineSecurityGradeSummary(
         state={view}
         machineName={props.machineName}
         rows={visible}
+        updates={props.updates}
       />
       {SECTION_ORDER.map((state) => {
         const rows = view.result.rows.filter((row) => row.state === state);
@@ -127,6 +136,18 @@ export function MachineSecurityGradeSummary(
             testID={`machine-security-grade-${state}`}
             title={t(SECTION_TITLE[state])}
             titleAccessory={<SectionCount count={rows.length} />}
+            {...(state === 'unread' && unobserved > 0
+              ? { description: t('machineDetailPage.security.grade.notCheckedUnread', { count: unobserved }) } : {})}
+            {...(state === 'unread' && recheck ? { action: (
+              <RoundButton
+                testID="machine-security-grade-check-again"
+                size="small"
+                display="secondary"
+                title={t('machineDetailPage.security.checkAgain')}
+                disabled={props.fix.busy}
+                onPress={props.fix.onRecheck}
+              />
+            ) } : {})}
             {...(state === 'unread' && adminCheck ? { action: (
               <RoundButton
                 testID="machine-security-grade-check-administrator"
@@ -152,7 +173,7 @@ export function MachineSecurityGradeSummary(
             ) : null}
             {rows.map((row, index) => (
               <CheckRow key={row.repair ? JSON.stringify(row.repair.target) + row.check : `${row.check}:${index}`}
-                row={row} fix={props.fix} suffix={row.check === 'privateExposure' && rows[index - 1]?.check === row.check
+                row={row} updates={props.updates} fix={props.fix} saidBySection={unobserved > 0} suffix={row.check === 'privateExposure' && rows[index - 1]?.check === row.check
                   ? `-${index}` : ''} />
             ))}
           </ItemGroup>
@@ -163,6 +184,10 @@ export function MachineSecurityGradeSummary(
 }
 
 const ADMIN_REASONS: ReadonlySet<string> = new Set(['needs_admin_to_check', 'admin_access_unavailable']);
+/** Gaps that only mean Happier hasn't read the fact yet; reading the Machine again is what settles them. */
+const UNOBSERVED_REASONS: ReadonlySet<string> = new Set([
+  'ssh_reachability_unobserved', 'private_routes_unobserved', 'firewall_unobserved', 'isolation_unobserved',
+]);
 
 const SECTION_TITLE = {
   fail: 'machineDetailPage.security.grade.toFixTitle',
@@ -189,6 +214,7 @@ function GradeCard(
     machineName: string;
     state: MachineSecurityGradeView;
     rows?: readonly Row[];
+    updates?: MachineUpdatesObservation | null;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -274,7 +300,7 @@ function GradeCard(
                 t('machineDetailPage.security.grade.toFix', {
                   count: failing.length,
                 }),
-                describeCheck(failing[0]!).title,
+                describeCheck(failing[0]!, props.updates ?? null).title,
               ]
             : [t('machineDetailPage.security.grade.nothingToFix'), null];
   const counts = [
@@ -402,14 +428,20 @@ function EvidenceBar(props: Readonly<{ rows: readonly Row[] }>) {
 }
 
 function CheckRow(
-  props: Readonly<{ row: Row; fix: MachineSecurityFixControls; suffix: string }>,
+  props: Readonly<{ row: Row; updates: MachineUpdatesObservation | null; fix: MachineSecurityFixControls; suffix: string;
+    /** The section says the not-yet-read gap once and offers the reread, so the row says neither again. */
+    saidBySection: boolean }>,
 ) {
   const { theme } = useUnistyles();
   const { row, fix } = props;
-  const copy = describeCheck(row);
+  const described = describeCheck(row, props.updates);
+  const copy = props.saidBySection && row.state === 'unread' && UNOBSERVED_REASONS.has(row.reason)
+    ? { ...described, detail: null } : described;
   const repair = row.state === 'fail' ? row.repair : undefined;
   // A Not checked row's one action is the projection's recovery: the explicit reread or the Administrator power review.
-  const recovery = row.state === 'unread' ? row.recovery : undefined;
+  // When the section already offers the reread, the row doesn't offer it again.
+  const recovery = row.state === 'unread'
+    && !(props.saidBySection && row.recovery?.actionId === MACHINE_SECURITY_INSPECT_ACTION_ID_V1) ? row.recovery : undefined;
   const glyph =
     row.state === 'fail' ? (
       <StatusDot
@@ -508,6 +540,7 @@ const PROJECTION_REASON_KEYS = {
   updates_observation_unavailable: 'machineDetailPage.security.grade.reasons.updatesObservationUnavailable',
   security_updates_unclassified: 'machineDetailPage.security.grade.reasons.securityUpdatesUnclassified',
   reboot_status_unreported: 'machineDetailPage.security.grade.reasons.rebootStatusUnreported',
+  local_admin_api_containment_unavailable: 'machineDetailPage.security.grade.reasons.tailscaleSocketUnverified',
 } as const satisfies Record<Exclude<ProjectionReason, keyof typeof SSH_REASON_KEYS>, string>;
 
 function describeUnreadReason(row: UnreadRow): string {
@@ -531,8 +564,12 @@ const INAPPLICABLE_REASON_KEYS = {
  * it was not checked) and says its own evidence gap from the projection's typed reason. */
 export function describeCheck(
   row: Row,
+  updates: MachineUpdatesObservation | null,
 ): Readonly<{ title: string; detail: string | null }> {
   const key = CHECK_KEYS[row.check];
+  if (row.check === 'osUpdates' && updates === null) {
+    return { title: t('machineDetailPage.security.notCheckedTitle'), detail: null };
+  }
   if (row.state === 'unread')
     return { title: t(`${key}.unread`), detail: describeUnreadReason(row) };
   if (row.state === 'inapplicable') {
@@ -540,9 +577,13 @@ export function describeCheck(
     return { title: t(`${key}.unread`), detail: reason && Object.hasOwn(INAPPLICABLE_REASON_KEYS, reason)
       ? t(INAPPLICABLE_REASON_KEYS[reason as keyof typeof INAPPLICABLE_REASON_KEYS]) : null };
   }
-  if (row.check === 'osUpdates' && row.state === 'fail') {
-    const security = row.evidence?.pendingSecurity ?? 0;
-    const all = row.evidence?.pendingAll ?? null;
+  // The readiness owner names the open Tailscale administration socket; other isolation failures keep their words.
+  if (row.check === 'isolation' && row.state === 'fail' && row.reason === 'local_admin_api_accessible') {
+    return { title: t(`${key}.fail`), detail: t('machineDetailPage.security.grade.reasons.tailscaleSocketReachable') };
+  }
+  if (row.check === 'osUpdates') {
+    const security = updates?.pendingSecurity ?? 0;
+    const all = updates?.pendingAll ?? null;
     if (security > 0) {
       return {
         title: t('machineDetailPage.security.securityWaiting', {
@@ -559,6 +600,10 @@ export function describeCheck(
         title: t('machineDetailPage.security.updatesWaiting', { count: all }),
         detail: null,
       };
+    if (updates?.pendingSecurity === 0 || all === 0) {
+      return { title: t('machineDetailPage.security.noSecurityWaiting'), detail: null };
+    }
+    return { title: t('machineDetailPage.security.countsUnknownTitle'), detail: null };
   }
   return {
     title: t(row.state === 'fail' ? `${key}.fail` : `${key}.pass`),

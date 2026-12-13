@@ -8,8 +8,8 @@ import { isRpcMethodNotFoundResult } from '@happier-dev/protocol/rpcErrors';
 import { resumeActionExecutionResult, type ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { useMachineField } from '@/sync/store/hooks';
 import { planMachineUpdates } from './machineUpdatesActions';
+import { useMachineUpdatesPage } from './useMachineUpdatesPage';
 
 export type MachineUpdatesObservation = NonNullable<MachineSetupObservationV1['updates']>;
 export type UseMachineUpdatesInput = Readonly<{
@@ -22,8 +22,9 @@ const execute = createFrontDoorActionExecute();
 
 /** Data port for the visible Security consumer; composition stays with the page owner. */
 export function useMachineUpdates(input: UseMachineUpdatesInput, inspectSecurity = false) {
-  const setup = useMachineField(input.machineId, 'daemonState', 'setup', { serverId: input.serverId, enabled: input.enabled });
-  const publishedUpdates = setup?.updates ?? null;
+  const machineIds = React.useMemo(() => [input.machineId], [input.machineId]);
+  const entries = useMachineUpdatesPage({ serverId: input.serverId, machineIds, enabled: input.enabled });
+  const publishedUpdates = entries[0]?.observation ?? null;
   const demanded = input.enabled && input.reachable === true;
   const { resolution, binding: lifetime } = useServerCredentialAccountScopeBinding(demanded ? input.serverId : null);
   const key = JSON.stringify([input.serverId, input.machineId]);
@@ -96,7 +97,7 @@ export function useMachineUpdates(input: UseMachineUpdatesInput, inspectSecurity
     ? { kind: 'failed', failure: { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' } }
     : bound ? record.read : { kind: 'unrequested' };
   const projection = bound && demanded ? record.projection ?? null : null;
-  const observation = projection?.updates ?? publishedUpdates;
+  const observation = publishedUpdates;
   return {
     observation, status: observation?.status ?? 'unknown', reason: observation?.reason ?? null,
     backend: observation?.backend ?? null,

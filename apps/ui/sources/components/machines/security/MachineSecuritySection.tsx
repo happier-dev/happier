@@ -66,6 +66,8 @@ export type MachineSecurityRepairControls = Readonly<{
   onFix: (repair: MachineSecurityRepair) => void;
   /** A Not checked row's recovery: the explicit Security reread, or the Administrator power review brought into view. */
   onRecover: (recovery: MachineSecurityRecovery) => void;
+  /** Read the Machine again, fresh: what settles checks Happier hasn't read yet. */
+  onRecheck: () => void;
   busy: boolean;
   /** Repairs and the Administrator power review need Manage on an online Machine (10-31). */
   canFix: boolean;
@@ -229,6 +231,7 @@ export function MachineSecuritySection(
       if (recovery.actionId === MACHINE_SECURITY_INSPECT_ACTION_ID_V1) void refresh();
       else setAdminReveal((count) => count + 1);
     },
+    onRecheck: () => { void refresh(); },
     onFix: (repair) => {
       if (repair.actionId === MACHINE_SETUP_PLAN_ACTION_ID_V1) {
         if ('scope' in repair.inputHints) controls.onPrepare(repair.inputHints.scope);
