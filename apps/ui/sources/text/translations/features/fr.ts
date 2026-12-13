@@ -22450,10 +22450,12 @@ const fr: WorkflowTriggersCopy = {
             backupSucceeded: "Quand une sauvegarde réussit",
             databaseFindingObserved: "Quand une anomalie est détectée dans une base de données",
             deploymentChanged: "Quand un déploiement ou un domaine change",
+            folderFileArrived: "Quand un fichier arrive dans un dossier",
         },
         offlineHealthFailed: "Quand une vérification de santé échoue",
         offlineHealthRecovered: "Quand une vérification de santé se rétablit",
         offlineHealthStatus: "Quand une vérification de santé change d’état",
+        folderFileArrivedName: "Fichier arrivé dans le dossier",
         deploy: {
             failed: "Après qu’un déploiement échoue",
             failedIn: ({ environment }: { environment: string }) => `Après qu’un déploiement dans ${environment} échoue`,

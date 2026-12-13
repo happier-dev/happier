@@ -114,6 +114,21 @@ it('keeps an unresolved event starter distinct from a scheduled workflow', async
     .toContain(`${t('workflows.triggers.card.when')}: Pull request checks failed`);
 });
 
+it('names an unresolved Folder starter as its chip does, never by its id (LAB-PARITY D8)', async () => {
+  const incomplete = createWorkflowTriggerIncompleteSeed({ eventSeed: {
+    eventRef: { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' },
+    setupInput: {},
+  } })!;
+  const screen = await renderScreen(
+    <WorkflowTriggerSection testIDPrefix="folder" set={null} draft={{ adds: [], updates: {}, removes: [] }}
+      onChangeDraft={vi.fn()} status="ready" onRetry={vi.fn()} stepsUnsaved whereTarget={null} whereSummary={null}
+      inputs={[]} incomplete={{ state: incomplete, onChange: vi.fn() }} />,
+  );
+  const clientId = incomplete.pending[0]!.clientId;
+  expect(screen.findAllByTestId(`folder-trigger:new:${clientId}-starts.trigger`).map(node => node.props.accessibilityLabel))
+    .toContain(`${t('workflows.triggers.card.when')}: ${t('workflows.triggers.summary.folderFileArrivedName')}`);
+});
+
 it('keeps a configured Event draft off until the person confirms turning it on', async () => {
   const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(false).mockResolvedValueOnce(true);
   const onChangeDraft = vi.fn();

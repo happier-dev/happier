@@ -22246,10 +22246,12 @@ const zhHans: WorkflowTriggersCopy = {
             backupSucceeded: "当备份成功时",
             databaseFindingObserved: "当发现数据库问题时",
             deploymentChanged: "当部署或域名发生变化时",
+            folderFileArrived: "当文件到达文件夹时",
         },
         offlineHealthFailed: "健康检查失败时",
         offlineHealthRecovered: "健康检查恢复时",
         offlineHealthStatus: "健康检查状态变化时",
+        folderFileArrivedName: "文件已到达文件夹",
         deploy: {
             failed: "部署失败后",
             failedIn: ({ environment }: { environment: string }) => `在 ${environment} 的部署失败后`,

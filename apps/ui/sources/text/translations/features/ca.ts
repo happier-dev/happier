@@ -22388,10 +22388,12 @@ const ca: WorkflowTriggersCopy = {
             backupSucceeded: "Quan es completa una còpia de seguretat",
             databaseFindingObserved: "Quan es detecta una incidència a la base de dades",
             deploymentChanged: "Quan canvia un desplegament o un domini",
+            folderFileArrived: "Quan arriba un fitxer a una carpeta",
         },
         offlineHealthFailed: "Quan falla una comprovació d’estat",
         offlineHealthRecovered: "Quan es recupera una comprovació d’estat",
         offlineHealthStatus: "Quan canvia l’estat d’una comprovació",
+        folderFileArrivedName: "Ha arribat un fitxer a la carpeta",
         deploy: {
             failed: "Després que un desplegament falli",
             failedIn: ({ environment }: { environment: string }) => `Després que un desplegament a ${environment} falli`,

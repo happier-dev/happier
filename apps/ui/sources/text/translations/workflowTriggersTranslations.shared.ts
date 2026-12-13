@@ -84,10 +84,12 @@ export const en = {
             backupSucceeded: 'When a backup succeeds',
             databaseFindingObserved: 'When a database finding is observed',
             deploymentChanged: 'When a deployment or domain changes',
+            folderFileArrived: "When a file arrives in a folder",
         },
         offlineHealthFailed: 'When a health check fails',
         offlineHealthRecovered: 'When a health check recovers',
         offlineHealthStatus: 'When a health check changes status',
+        folderFileArrivedName: "File arrived in folder",
         deploy: {
             failed: "After a deploy fails",
             failedIn: ({ environment }: { environment: string }) => `After a deploy in ${environment} fails`,

@@ -22398,10 +22398,12 @@ const pl: WorkflowTriggersCopy = {
             backupSucceeded: "Gdy kopia zapasowa zostanie utworzona",
             databaseFindingObserved: "Gdy wykryto nieprawidłowość w bazie danych",
             deploymentChanged: "Gdy zmieni się wdrożenie lub domena",
+            folderFileArrived: "Gdy plik trafi do folderu",
         },
         offlineHealthFailed: "Gdy kontrola stanu się nie powiedzie",
         offlineHealthRecovered: "Gdy kontrola stanu ponownie się powiedzie",
         offlineHealthStatus: "Gdy stan kontroli się zmieni",
+        folderFileArrivedName: "Plik trafił do folderu",
         deploy: {
             failed: "Po tym, jak wdrożenie się nie powiedzie",
             failedIn: ({ environment }: { environment: string }) => `Po tym, jak wdrożenie w ${environment} się nie powiedzie`,

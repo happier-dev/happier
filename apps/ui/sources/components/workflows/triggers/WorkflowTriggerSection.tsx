@@ -7,7 +7,6 @@ import type { JsonValue} from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { createWorkflowActionTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
-import { readOfflineAutomationEventName } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 import type { AutomationArmingReadbackV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import type { WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
@@ -31,7 +30,7 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { formatWorkflowInputValue, parseWorkflowInputText } from '@/sync/domains/workflows/workflowInputText';
-import { getPreferredLanguage, t } from '@/text';
+import { t } from '@/text';
 import { resolvePluginEventSourceFailureCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { Modal } from '@/modal';
 import { useMachineDisplayNamesById, useServerScopedMachineLabel } from '@/sync/store/hooks';
@@ -47,6 +46,7 @@ import {
     formatSessionLifecycleScope,
     formatTriggerSummary,
     readNextScheduledRunRefreshAtMs,
+    readOfflineTriggerEventName,
 } from './formatTriggerSummary';
 import { readTriggerScheduleHold } from './scheduleHoldPresentation';
 import { isSessionLifecycleWhen, readScheduleWhen, readTriggerWhen, type TriggerWhenValue } from './sessionTriggerForm';
@@ -389,7 +389,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         // The menu groups equivalent starts. A selected event keeps its exact declaration.
         const { option, failure } = catalog.readSelectedEvent(eventRef);
         return {
-            title: option?.title ?? readOfflineAutomationEventName(eventRef, getPreferredLanguage()) ?? eventRef.localId,
+            title: option?.title ?? readOfflineTriggerEventName(eventRef) ?? eventRef.localId,
             failure,
         };
     };

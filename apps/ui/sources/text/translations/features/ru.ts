@@ -22409,10 +22409,12 @@ const ru: WorkflowTriggersCopy = {
             backupSucceeded: "Когда резервное копирование проходит успешно",
             databaseFindingObserved: "Когда обнаружена проблема с базой данных",
             deploymentChanged: "Когда меняется развёртывание или домен",
+            folderFileArrived: "Когда в папку поступает файл",
         },
         offlineHealthFailed: "Когда проверка состояния завершается ошибкой",
         offlineHealthRecovered: "Когда проверка состояния снова проходит",
         offlineHealthStatus: "Когда состояние проверки меняется",
+        folderFileArrivedName: "Файл поступил в папку",
         deploy: {
             failed: "После того как развёртывание завершится ошибкой",
             failedIn: ({ environment }: { environment: string }) => `После того как развёртывание в ${environment} завершится ошибкой`,

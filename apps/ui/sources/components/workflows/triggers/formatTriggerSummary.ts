@@ -13,6 +13,7 @@ import { AutomationActionOutcomeV1Schema } from '@happier-dev/protocol/automatio
 import { readServiceCheckDefinitions, serviceCheckTitle } from '@/components/projects/deployments/serviceCheckPresentation';
 import { DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { AutomationActionConsentTrigger, AutomationActionTrigger } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -301,6 +302,17 @@ function readHealthEventSummary(event: Extract<TriggerSummarySource, { kind: 'pl
     }
 }
 
+/**
+ * An Event's name while its Machine's declaration is not loaded: a built-in event by its own name (the Folder event
+ * reads as its picker does, never "Folder file arrived"), any other by its humanized id. The chip and a pending
+ * start's title both read it here.
+ */
+export function readOfflineTriggerEventName(event: AutomationPluginEventDefinitionTrigger['eventRef']): string | null {
+    return isFolderFileArrivedEventRefV1(event)
+        ? t('workflows.triggers.summary.folderFileArrivedName')
+        : readOfflineAutomationEventName(event, getPreferredLanguage());
+}
+
 function readBuiltInEventClause(event: Extract<TriggerSummarySource, { kind: 'pluginEvent' }>['eventRef']): string | undefined {
     const health = readHealthEventSummary(event);
     if (health) return health;
@@ -318,6 +330,7 @@ function readBuiltInEventClause(event: Extract<TriggerSummarySource, { kind: 'pl
     if (event.pluginId === 'happier.database' && event.localId === 'finding-observed') {
         return t('workflows.triggers.summary.eventClause.databaseFindingObserved');
     }
+    if (isFolderFileArrivedEventRefV1(event)) return t('workflows.triggers.summary.eventClause.folderFileArrived');
 }
 
 /**
@@ -400,7 +413,7 @@ export function formatTriggerSummary(trigger: TriggerSummarySource, context?: Tr
             // Older plugin triggers can carry a whole title in displayLabel. Keep it when the
             // declaration is unavailable and we have no localized title for this event.
             if (context?.form !== 'detail' && !clause && !declaredTitle && label) return label;
-            const title = declaredTitle ?? readOfflineAutomationEventName(trigger.eventRef, getPreferredLanguage());
+            const title = declaredTitle ?? readOfflineTriggerEventName(trigger.eventRef);
             const event = clause ?? (title === null ? t('workflows.triggers.kind.pluginEvent')
                 : context?.form === 'name' ? title : t('workflows.triggers.summary.event', { event: title }));
             const check = health && trigger.sourceConfig !== undefined

@@ -22306,10 +22306,12 @@ const ja: WorkflowTriggersCopy = {
             backupSucceeded: "バックアップに成功したとき",
             databaseFindingObserved: "データベースで問題が検出されたとき",
             deploymentChanged: "デプロイまたはドメインが変更されたとき",
+            folderFileArrived: "フォルダーにファイルが届いたとき",
         },
         offlineHealthFailed: "ヘルスチェックが失敗したとき",
         offlineHealthRecovered: "ヘルスチェックが回復したとき",
         offlineHealthStatus: "ヘルスチェックの状態が変わったとき",
+        folderFileArrivedName: "フォルダーにファイルが届いた",
         deploy: {
             failed: "デプロイが失敗した後",
             failedIn: ({ environment }: { environment: string }) => `${environment} のデプロイが失敗した後`,

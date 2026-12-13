@@ -31,9 +31,15 @@ describe('formatTriggerSummary', () => {
         ['happier.machine.services', 'machine-offline', 'machineOffline'],
         ['happier.machine.services', 'backup-failed', 'backupFailed'],
         ['happier.database', 'finding-observed', 'databaseFindingObserved'],
+        ['happier.machine.services', 'folder-file-arrived', 'folderFileArrived'],
     ])('keeps the same readable sentence for retained %s/%s without a Machine catalog', (pluginId, localId, key) => {
         expect(formatTriggerSummary({ kind: 'pluginEvent', eventRef: { pluginId, localId } }, { projection: null }))
             .toBe(`workflows.triggers.summary.eventClause.${key}`);
+    });
+
+    it('names a Folder trigger by its event, never by its id, while the Machine catalog is not loaded (LAB-PARITY D8)', () => {
+        const folder = { kind: 'pluginEvent' as const, eventRef: { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' } };
+        expect(formatTriggerSummary(folder, { projection: null, form: 'name' })).toBe('workflows.triggers.summary.folderFileArrivedName');
     });
 
     it('names retained Health events without a Machine catalog or private source label', () => {

@@ -22356,10 +22356,12 @@ const pt: WorkflowTriggersCopy = {
             backupSucceeded: "Quando um backup é concluído com sucesso",
             databaseFindingObserved: "Quando é detectada uma ocorrência no banco de dados",
             deploymentChanged: "Quando uma implantação ou um domínio muda",
+            folderFileArrived: "Quando um arquivo chega a uma pasta",
         },
         offlineHealthFailed: "Quando uma verificação de integridade falha",
         offlineHealthRecovered: "Quando uma verificação de integridade se recupera",
         offlineHealthStatus: "Quando o estado de uma verificação de integridade muda",
+        folderFileArrivedName: "Arquivo chegou na pasta",
         deploy: {
             failed: "Depois que uma implantação falhar",
             failedIn: ({ environment }: { environment: string }) => `Depois que uma implantação em ${environment} falhar`,

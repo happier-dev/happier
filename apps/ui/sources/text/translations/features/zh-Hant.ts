@@ -22266,10 +22266,12 @@ const zhHant: WorkflowTriggersCopy = {
             backupSucceeded: "當備份成功時",
             databaseFindingObserved: "當發現資料庫問題時",
             deploymentChanged: "當部署或網域變更時",
+            folderFileArrived: "當檔案抵達資料夾時",
         },
         offlineHealthFailed: "健康檢查失敗時",
         offlineHealthRecovered: "健康檢查恢復時",
         offlineHealthStatus: "健康檢查狀態變化時",
+        folderFileArrivedName: "檔案已抵達資料夾",
         deploy: {
             failed: "部署失敗後",
             failedIn: ({ environment }: { environment: string }) => `${environment} 的部署失敗後`,
