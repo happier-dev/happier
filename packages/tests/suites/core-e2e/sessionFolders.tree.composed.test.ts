@@ -9,6 +9,7 @@ import {
 } from '@happier-dev/protocol/actions/sessionFolders';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SESSION_FOLDER_MAX_DEPTH, type SessionFolderWorkspaceRefV1 } from '@happier-dev/protocol/sessions/folders/folderSettings';
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 } from '@happier-dev/protocol/sessions/organization/batch';
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
@@ -162,6 +163,46 @@ describe('Session Folders through the CLI and native Agent Actions', () => {
     expect(observations.filter(({ path }) => path.split('?')[0] === '/v2/session-organization'))
       .toEqual([expect.objectContaining({ method: 'POST' })]);
     expect(organizationWrites(observations)).toEqual([]);
+  });
+
+  it('files only the requested Session through the native Agent and reopens its assignment', async () => {
+    const machine = await prepareSession();
+    const execute = await fixture.resolveSessionControlExecute(account, machine);
+    const spawned = SessionSpawnNewActionResultV1Schema.parse(await invoke(execute, 'session.spawn_new', {
+      executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      permissionMode: 'default', approvalProfileId: null,
+      connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' },
+    }));
+    if (spawned.type !== 'success') throw new Error(`Native filing Session did not start (${spawned.type})`);
+    const { sessionId } = spawned;
+    const section = await createFolder(person, 'Native filing requests');
+    const child = await createFolder(person, 'Requested folder', section.folderId);
+    const neighbor = await createFolder(person, 'Other work', section.folderId);
+    const target = await createSession(fixture.server.baseUrl, account.auth.token);
+    const unaffected = await createSession(fixture.server.baseUrl, account.auth.token);
+    await invoke(person, 'session.folder.set', { sessionIds: [unaffected.sessionId], folderId: neighbor.folderId });
+    const native: Execute = (actionId, input) => fixture.executeSessionMcpAction(account,
+      { sessionId, logPath: agentLogPath }, actionId, input);
+
+    fixture.takeRequestObservations();
+    expect(SessionSectionSetResultV1Schema.parse(await invoke(native, 'session.folder.set', {
+      sessionIds: [target.sessionId], folderId: child.folderId,
+    }))).toEqual({ results: [{ sessionId: target.sessionId, ok: true,
+      folderId: child.folderId, previousFolderId: null }] });
+    expect(organizationWrites()).toEqual([expect.objectContaining({ method: 'POST', path: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 })]);
+
+    const reopened = await fetch(`${fixture.server.baseUrl}/v2/session-organization?includeAllFolderAssignments=true`, {
+      headers: { authorization: `Bearer ${account.auth.token}` },
+    });
+    expect(reopened.status).toBe(200);
+    const { folderAssignments } = SessionOrganizationSnapshotResponseSchema.parse(await reopened.json()).snapshot;
+    expect(folderAssignments).toEqual(expect.arrayContaining([
+      { sessionId: target.sessionId, folderId: child.folderId },
+      { sessionId: unaffected.sessionId, folderId: neighbor.folderId },
+    ]));
+    expect(folderAssignments.some(assignment => assignment.sessionId === sessionId)).toBe(false);
+    expect(organizationWrites()).toEqual([]);
   });
 
   it.fails('creates and files a nested tree through successive native Agent Actions (Session Core U2)', async () => {
