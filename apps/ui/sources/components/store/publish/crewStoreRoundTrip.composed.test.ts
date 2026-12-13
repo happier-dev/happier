@@ -50,9 +50,15 @@ async function setup() {
     const catalog = createPromptLibraryCatalogBoundary();
     const published: CommunityIndexPublishInputV1[] = [];
     const publicRequests: Array<{ url: string; authorization: string | null }> = [];
+    const recipientArtifactWrites: string[] = [];
     const served = await serveActionHomes({
         homes: [{ key: 'home', serverUrl: 'https://crew-publication.example.test', accountId: publisher, currentAccount: true }],
         async route(request) {
+            if (request.accountId === recipient && request.path.startsWith('/v1/artifacts')
+                && ((request.method === 'POST' && request.path === '/v1/artifacts')
+                    || ['PATCH', 'PUT', 'DELETE'].includes(request.method))) {
+                recipientArtifactWrites.push(request.method);
+            }
             if (request.method === 'POST' && request.path === `${COMMUNITY_INDEX_HTTP_PATH_V1}/listings`) {
                 const input = CommunityIndexPublishInputV1Schema.parse(request.body);
                 published.push(input);
@@ -105,7 +111,7 @@ async function setup() {
         if (!outcome.ok) throw new Error(`roles.create refused: ${outcome.errorCode}`);
         return RoleActionOutputSchemasV1['roles.create'].parse(outcome.result).roleId;
     }
-    return { served, scope, publish, execute: invoke, artifactStores, createRole, publicRequests };
+    return { served, scope, publish, execute: invoke, artifactStores, createRole, publicRequests, recipientArtifactWrites };
 }
 
 function crewIdFromResult(outcome: ActionExecuteResult): string {
@@ -119,7 +125,7 @@ function crewIdFromResult(outcome: ActionExecuteResult): string {
 }
 
 it('publishes a portable Board and copies it into an unrelated recipient Account', async () => {
-    const { scope, publish, served, publicRequests, artifactStores } = await setup();
+    const { scope, publish, served, publicRequests, artifactStores, recipientArtifactWrites } = await setup();
     const board = WorkBoardV1Schema.parse({
         id: 'release-board', name: 'Release Board', source: { picked: [], filter: {
             show: ['sessions'], startedBy: [], scope: 'all_accessible', attention: 'any',
@@ -142,6 +148,7 @@ it('publishes a portable Board and copies it into an unrelated recipient Account
         const copied = await adoptStoreWave2Artifact('board', source, recipientAccount.accountLifetime);
         expect(copied).not.toBe(receipt.artifactId);
         expect(artifactStores.get(recipient)?.list().map(row => row.id)).toEqual([copied]);
+        expect(recipientArtifactWrites).toEqual(['POST']);
         const rawBody = artifactStores.get(recipient)?.readPlainBody(copied);
         expect(WorkBoardV1Schema.parse(JSON.parse(rawBody ?? 'null'))).toMatchObject({ id: copied, name: board.name });
         expect(publicRequests).toEqual([{ url: communityIndexListingUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, source.itemId, source.version),
@@ -156,7 +163,7 @@ it('creates and reads the private Role through the signed publisher scope', asyn
 });
 
 it('copies a published Bot template from the Store in one step', async () => {
-    const { scope, publish, served, artifactStores, publicRequests } = await setup();
+    const { scope, publish, served, artifactStores, publicRequests, recipientArtifactWrites } = await setup();
     const entry = listBundledBotTemplates().find(item => item.source.contributionId === 'release-captain');
     const bundled = entry && readBundledBotTemplate(entry.source);
     if (!bundled) throw new Error('The bundled Release Captain template is unavailable');
@@ -179,11 +186,12 @@ it('copies a published Bot template from the Store in one step', async () => {
         });
         expect(copy.rawHeader?.storeCopy).toMatchObject({ lineage: { source } });
         expect(publicRequests).toHaveLength(1);
+        expect(recipientArtifactWrites).toEqual(['POST']);
     } finally { account.dispose(); }
 });
 
 it.fails('publishes the Crew branches, private Role and Preset for another Account (Presets and Crews U3, U5, U12, F15)', async () => {
-    const { createRole, execute, publish, served, artifactStores, publicRequests } = await setup();
+    const { createRole, execute, publish, served, artifactStores, publicRequests, recipientArtifactWrites } = await setup();
     const roleId = await createRole();
     const lead = { rowId: 'lead', as: 'session', roleId, job: 'Coordinate the release' };
     const referenceId = crewIdFromResult(await execute('crews.create' as ActionId, { crew: {
@@ -228,4 +236,5 @@ it.fails('publishes the Crew branches, private Role and Preset for another Accou
         { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true, result: { item: { payload: publicPayload } } });
     expect(publicRequests).toHaveLength(1);
     expect(artifactStores.get(recipient)?.list()).toEqual([]);
+    expect(recipientArtifactWrites).toEqual([]);
 });
