@@ -3921,6 +3921,7 @@ export const pt: TranslationStructure = {
     blocked: "Bloqueado",
     active: "Ativo",
     inactive: "Inativo",
+    status: "Estado",
     running: "Em execução…",
     login: "Entrar",
     install: "Instalar",

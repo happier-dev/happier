@@ -3554,6 +3554,7 @@ export const de: TranslationStructure = {
 	        blocked: 'Blockiert',
 	        active: 'Aktiv',
 	        inactive: 'Inaktiv',
+	        status: 'Status',
 	        running: 'Läuft…',
 	        skip: 'Überspringen',
 	        login: 'Anmelden',

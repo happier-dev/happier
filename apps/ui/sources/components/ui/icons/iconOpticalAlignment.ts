@@ -1,3 +1,5 @@
+import type { IconName } from './iconRegistry.generated';
+
 /**
  * The downward nudge that puts an icon on a text run's OPTICAL centre.
  *
@@ -26,6 +28,22 @@ export const ICON_LABEL_OPTICAL_NUDGE_PX = 0.7;
 export const ICON_LABEL_OPTICAL_NUDGE_STYLE: { transform: { translateY: number }[] } = {
     transform: [{ translateY: ICON_LABEL_OPTICAL_NUDGE_PX }],
 };
+
+/**
+ * Glyphs whose strokes sit on a pixel boundary at a measured size, and the vertical nudge that puts them on whole rows.
+ * The three-bar `list` glyph is symmetric about its box, so at 14px its middle bar centres on y = 7.0 and all three bars
+ * spread over two rows at half ink: the chosen segment of the Git "Show as" control read fainter than the tree glyph
+ * beside it (measured at 1440 and 390, light and dark). Half a pixel down lands every bar on one row. A size is listed
+ * only once it has been measured: the nudge that fixes one size blurs another.
+ */
+const ICON_PIXEL_GRID_NUDGE_PX: Partial<Record<IconName, Readonly<Record<number, number>>>> = {
+    list: { 14: 0.5 },
+};
+
+/** The vertical nudge, in pixels, that lands `name` drawn at `renderedSizePx` on whole pixel rows; 0 where none was measured. */
+export function resolveIconPixelGridNudgePx(name: IconName, renderedSizePx: number): number {
+    return ICON_PIXEL_GRID_NUDGE_PX[name]?.[renderedSizePx] ?? 0;
+}
 
 /**
  * How much of a glyph slot a brand mark (an Agent, provider or service logo) takes beside interface glyphs.

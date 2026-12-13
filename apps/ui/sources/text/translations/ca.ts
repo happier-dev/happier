@@ -3711,6 +3711,7 @@ export const ca: TranslationStructure = {
           blocked: 'Bloquejat',
           active: 'Actiu',
           inactive: 'Inactiu',
+          status: 'Estat',
           running: 'En execució…',
           install: 'Instal·la',
           enable: 'Activa',

@@ -1259,6 +1259,13 @@ describe('i18n integrity', () => {
             }
         }
     });
+    it('resolves the Status column title of the Sessions library in every locale root', () => {
+        for (const [code, root] of Object.entries({ en, ca, de, es, fr, it: itLocale, ja, pl, pt, ru, zhHans, zhHant })) {
+            const label = readTranslationLeaf(root, 'common.status');
+            expect(typeof label, code).toBe('string');
+            expect(label, code).not.toBe('');
+        }
+    });
     it('resolves theme registry copy and its Apply action in every supported locale', () => {
         for (const [code, root] of Object.entries({ en, ca, de, es, fr, it: itLocale, ja, pl, pt, ru, zhHans, zhHant })) {
             expect(readTranslationLeaf(root, 'common.apply'), code).toBeTypeOf('string');

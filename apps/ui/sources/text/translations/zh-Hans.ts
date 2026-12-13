@@ -3685,6 +3685,7 @@ export const zhHans: TranslationStructure = {
     blocked: "已阻止",
     active: "活跃",
     inactive: "非活跃",
+    status: "状态",
     running: "运行中…",
     login: "登录",
     install: "安装",

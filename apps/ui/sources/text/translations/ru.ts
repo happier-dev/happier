@@ -3731,6 +3731,7 @@ export const ru: TranslationStructure = {
     blocked: "Заблокировано",
     active: "Активные",
     inactive: "Неактивные",
+    status: "Статус",
     running: "Выполняется…",
     login: "Войти",
     install: "Установить",

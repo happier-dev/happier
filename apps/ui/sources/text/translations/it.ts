@@ -3701,6 +3701,7 @@ export const it: TranslationStructure = {
     blocked: "Bloccato",
     active: "Attivo",
     inactive: "Inattivo",
+    status: "Stato",
     running: "In esecuzione…",
     login: "Accedi",
     install: "Installa",

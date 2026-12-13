@@ -3866,6 +3866,7 @@ export const ja: TranslationStructure = {
     blocked: "ブロック",
     active: "アクティブ",
     inactive: "非アクティブ",
+    status: "ステータス",
     running: "実行中…",
     login: "ログイン",
     install: "インストール",

@@ -3316,6 +3316,7 @@ const enCommon = {
   blocked: 'Blocked',
   active: 'Active',
   inactive: 'Inactive',
+  status: 'Status',
   running: 'Running…',
   skip: 'Skip',
   login: 'Login',

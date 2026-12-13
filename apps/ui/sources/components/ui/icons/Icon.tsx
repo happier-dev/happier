@@ -12,6 +12,7 @@ import { resolveBootFilledIconPaths, resolveHugeIconGlyph } from './resolveHugeI
 export { resolveHugeIconGlyph } from './resolveHugeIconGlyph';
 import { resolvePhosphorIconGlyph, usePhosphorIconRegistry } from './resolvePhosphorIconGlyph';
 import { useIconFamily, useIconStrokeWidth } from './iconFamily';
+import { resolveIconPixelGridNudgePx } from './iconOpticalAlignment';
 import { useGlassBackedInk } from '@/components/ui/glass/glassBackedInk';
 import { resolveHappierIconSize } from '@happier-dev/plugin-ui/presentation';
 
@@ -152,6 +153,7 @@ export const Icon = React.memo((props: IconProps) => {
     const nominal = props.size ?? DEFAULT_SIZE_PX;
     const scale = ICON_INK_SCALE[props.name] ?? 1;
     const renderedSize = Math.round(nominal * scale);
+    const pixelGridNudge = resolveIconPixelGridNudgePx(props.name, renderedSize);
     const accessibilityProps = props.accessibilityLabel
         ? Platform.OS === 'web'
             ? { 'aria-label': props.accessibilityLabel, role: 'img' as const }
@@ -164,12 +166,7 @@ export const Icon = React.memo((props: IconProps) => {
             };
 
     if (hugeGlyph) {
-        return (
-            // `HugeiconsIcon` destructures `style` out of its props and never forwards it to the
-            // underlying `Svg`, so anything a caller sets — positioning, transforms, the optical
-            // nudge — silently vanishes. Carrying it on a wrapper restores the contract callers
-            // already rely on from the Phosphor path.
-            <View style={props.style}>
+        const hugeIcon = (
             <HugeiconsIcon
                 icon={hugeGlyph}
                 size={renderedSize}
@@ -178,6 +175,14 @@ export const Icon = React.memo((props: IconProps) => {
                 testID={props.testID}
                 {...accessibilityProps}
             />
+        );
+        return (
+            // `HugeiconsIcon` destructures `style` out of its props and never forwards it to the
+            // underlying `Svg`, so anything a caller sets — positioning, transforms, the optical
+            // nudge — silently vanishes. Carrying it on a wrapper restores the contract callers
+            // already rely on from the Phosphor path.
+            <View style={props.style}>
+                {pixelGridNudge === 0 ? hugeIcon : <View style={{ transform: [{ translateY: pixelGridNudge }] }}>{hugeIcon}</View>}
             </View>
         );
     }
