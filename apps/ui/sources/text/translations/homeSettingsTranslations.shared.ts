@@ -152,6 +152,7 @@ export const en = {
         retentionCaps: 'Retention resource caps',
         rpc: 'Machine calls',
         liveActivity: 'Live Activities',
+        billing: 'Billing',
         voice: 'Voice',
         connectedServices: 'Connected services',
         localServices: 'Local services',

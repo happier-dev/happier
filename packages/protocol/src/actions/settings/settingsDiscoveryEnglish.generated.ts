@@ -53,6 +53,7 @@ export const SETTINGS_DISCOVERY_ENGLISH: Readonly<Record<string, string>> = {
   "homeSettings.groups.addresses": "Addresses",
   "homeSettings.groups.api": "API and network",
   "homeSettings.groups.authCaches": "Sign-in caches",
+  "homeSettings.groups.billing": "Billing",
   "homeSettings.groups.bugReports": "Bug reports",
   "homeSettings.groups.connectedServices": "Connected services",
   "homeSettings.groups.devices": "Devices",

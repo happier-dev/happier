@@ -136,6 +136,14 @@ describe('Workflows setting alias', () => {
 });
 
 describe('producer-owned Home process facts', () => {
+  it('finds the native purchase reconciliation credential under Home Billing', () => {
+    expect(readBuiltInSettingDeclarationV1('homeAdministration.serverSettings.REVENUECAT_SECRET_KEY')).toMatchObject({
+      sectionId: 'homeAdministration.serverSettings.billing',
+      sectionTitleKey: 'homeSettings.groups.billing',
+      sensitive: true,
+    });
+  });
+
   it('omits internal registry facts from portable discovery while retaining real Home settings', () => {
     const offeredKeys = BUILT_IN_SETTINGS_DECLARATIONS_V1
       .filter(declaration => declaration.storage?.scope === 'home' && declaration.storage.kind === 'homeSettings')
