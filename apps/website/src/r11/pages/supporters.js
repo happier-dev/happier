@@ -15,9 +15,10 @@ const viaDiscord = q.get('via') === 'discord';
 const retry = q.get('retry') === '1';
 
 /* ── The hero: the holder's entry when the address names a number, otherwise the page's own words (0.2 SUPPORTERS_PAGE,
-   apps/website/src/data/plans.ts in the 0.2 tree). Purchases are open: the pack is bought in the web app's Plans & Supporter. ── */
-const SUPPORTER_OFFER_URL = 'https://cloud.happier.dev/settings/plan?offer=supporter';
-const supportBtn = (cls = 'solid', label = 'Support Happier', href = SUPPORTER_OFFER_URL) => (purchasesLive ? `<a class="btn btn--${cls}" href="${href}"${href.startsWith('http') ? ' target="_blank" rel="noopener"' : ''}>${label}${ICON.arrow}</a>` : '<a class="btn btn--ghost" href="/plans#any-server">See the Supporter Pack</a>');
+   apps/website/src/data/plans.ts in the 0.2 tree). Plans owns the Supporter purchase choices. ── */
+const supportBtn = (label = 'Support Happier') => purchasesLive
+  ? `<a class="btn btn--solid" href="/plans#any-server">${label}${ICON.arrow}</a>`
+  : '<a class="btn btn--ghost" href="/plans#any-server">See the Supporter Pack</a>';
 /* `?linked=` results, from GitHub (default) or Discord's Linked Roles (`via=discord`), worded as on 0.2. */
 const LINKED = {
   sponsor: 'Your GitHub sponsorship has been verified and your Supporter Pack is ready.',
@@ -46,7 +47,7 @@ function heroCopy(entry) {
       <div class="entry__text"><h1 style="font-size:clamp(34px,3.6vw,52px)">Thank you.</h1><p class="entry__line">${supporterLineHtml(entry)}</p><p class="lede">This number is yours and it stays yours. Your dot on the planet is the one marked here.</p><div class="actions"><a class="btn btn--ghost" href="#wall">See your ${entry.name ? 'name' : 'number'} on the wall</a></div></div></div>`;
   }
   if (entryN) return `${banner}<h1 style="font-size:clamp(34px,3.6vw,52px)">Thank you for supporting Happier.</h1><p class="lede">New names can take a day to appear.</p><div class="actions"><a class="btn btn--ghost" href="#wall">See the wall</a></div>`;
-  return `${banner}<h1>The people who help fund Happier</h1><p class="lede">${SUPPORTER_INTRO}</p><p class="lede">Read what we charge for and where the money goes on the <a class="ul" href="/open">Open page</a>.</p><div class="actions">${supportBtn('solid', 'Become a supporter', '/plans#any-server')}<a class="btn btn--ghost" href="#wall">See the wall</a></div>`;
+  return `${banner}<h1>The people who help fund Happier</h1><p class="lede">${SUPPORTER_INTRO}</p><p class="lede">Read what we charge for and where the money goes on the <a class="ul" href="/open">Open page</a>.</p><div class="actions">${supportBtn('Become a supporter')}<a class="btn btn--ghost" href="#wall">See the wall</a></div>`;
 }
 function paintHero(entry) {
   $('[data-hero-copy]').innerHTML = heroCopy(entry);

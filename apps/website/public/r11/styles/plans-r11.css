@@ -80,6 +80,9 @@
 .mate__note { margin: 18px 0 0; font-size: 14px; line-height: 1.5; color: var(--fg-3); text-wrap: pretty; }
 .mate__note b { font-weight: 500; color: var(--fg-2); }
 .mate__cta { align-self: end; margin-top: 28px; }
+.mate__checkout { display: flex; flex-wrap: wrap; gap: 8px; }
+.mate__checkout [role="status"] { flex-basis: 100%; margin: 0; color: var(--fg-2); }
+.mate__checkout [role="status"]:empty { position: absolute; }
 
 .below { margin-top: 18px; padding-inline: 6px; }
 .plainhero__note { margin-top: 14px; font-size: 15px; color: var(--fg-3); }

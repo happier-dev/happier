@@ -5,9 +5,9 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { SupporterCodeV1Schema } from '../../../../../packages/protocol/src/plans/supporterV1';
+import { SUPPORTER_CODE_STORAGE_KEY } from '../engines/supporterCheckout';
 import {
   SUPPORTER_CODE_PATTERN,
-  SUPPORTER_CODE_STORAGE_KEY,
   SupporterCodeIsland,
 } from './SupporterCodeIsland';
 

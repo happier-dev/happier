@@ -6,6 +6,7 @@ import { boot, $, $$, ICON, mountPlanetStage } from '../engines/support-shim.js'
 import { paintBadge, paintPlanMark, prep, rand } from '../engines/badge-art.js';
 import { isDark } from '../engines/lab-shim.js';
 import { mountAlphaBar, wireR11Chrome, armAlphaControls } from '../engines/alpha-shim.js';
+import { mountSupporterCheckout } from '../engines/supporterCheckout';
 
 const copy = JSON.parse(document.getElementById('main').dataset.pageCopy);
 const locale = document.documentElement.lang;
@@ -14,6 +15,8 @@ const plurals = new Intl.PluralRules(locale);
 const world = boot({ current: 'plans' });
 wireR11Chrome();
 mountAlphaBar();
+const supporterCheckout = $('[data-supporter-checkout]');
+if (supporterCheckout) mountSupporterCheckout(supporterCheckout);
 
 /* ── Compare every limit: the extra rows open on every column at once, as in the app. Nothing opens on arrival. ── */
 const sheet = $('[data-plansheet]'); const cmp = $('[data-compare]');

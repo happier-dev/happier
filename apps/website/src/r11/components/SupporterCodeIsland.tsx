@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { SUPPORTER_CODE_STORAGE_KEY } from '../engines/supporterCheckout';
 
 /**
  * /thanks: the supporter code a website checkout carries to Polar as `reference_id`. The Supporter CTA mints it and
@@ -6,12 +7,10 @@ import { useEffect, useState } from 'react';
  * site's components/SupporterCode.tsx with its words (THANKS_PAGE), in the R11 page's own controls.
  *
  * The key and the app link are the contract with the app's Plans & Supporter sheet:
- * `happier://settings/plan?supporterCode=<code>` opens it with the code prefilled. The code never goes into an https URL
- * or query; this custom-scheme link never reaches a server log.
+ * `happier://settings/plan?supporterCode=<code>` opens it with the code prefilled. The local code is only sent to Polar
+ * as its checkout reference. The return URL carries Polar's checkout ID. Keep the Happier link on this private page.
  */
-export const SUPPORTER_CODE_STORAGE_KEY = 'happier.supporterCode';
-
-/** `SupporterCodeV1Schema` (packages/protocol/src/plans/supporterV1.ts); the test checks the two agree. */
+// SupporterCodeV1Schema (packages/protocol/src/plans/supporterV1.ts). The test checks the two agree.
 export const SUPPORTER_CODE_PATTERN = /^[0-9a-f]{32}$/;
 
 export function supporterAppLink(code: string): string {
