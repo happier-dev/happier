@@ -161,7 +161,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
             readGitIdentity = () => {
                 const installed = installedScope ? getActiveAccountSettingsSnapshot() : undefined;
                 const snapshot = session?.savedSecretOperationContext.readSnapshot()
-                    ?? requesterAccount?.savedSecretOperationContext?.readSnapshot()
+                    ?? (requesterAccount?.accountSettingsContext ? requesterAccount.savedSecretOperationContext.readSnapshot() : undefined)
                     ?? (installed?.scopeKey === installedScope ? installed : undefined);
                 return { person: snapshot?.settings.scmGitIdentity ?? null, isCustodian };
             };
