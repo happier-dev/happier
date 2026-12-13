@@ -6,6 +6,16 @@ export type ArtifactReadOnlyViewerInputV1 = Readonly<{
     signal: AbortSignal;
     /** Present when the share admits review comments; a viewer without anchors may ignore it. */
     review?: ArtifactReviewLayerV1;
+    /** Present on a page of its own; an embedded preview has no page around it. */
+    page?: ArtifactReadOnlyPageV1;
+}>;
+
+/** The page around a viewer that fills it. */
+export type ArtifactReadOnlyPageV1 = Readonly<{
+    /** Room in the page header for the viewer's one action or a short notice. */
+    headerSlot: HTMLElement;
+    /** Where this Home's app opens, when it has one. */
+    appUrl?: string;
 }>;
 
 /** A point a review comment is pinned to; the viewer that drew the Artifact owns what the ids mean. */
