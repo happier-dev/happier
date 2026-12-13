@@ -2979,6 +2979,10 @@ model SessionMessage {
     @@index([autonomousExchangeRootSessionId, autonomousExchangeRootLocalId], map: "SessionMessage_exchange_root_idx")
     @@index([sessionId, acceptedTurnId], map: "SessionMessage_accepted_turn_idx")
     @@index([sessionId, acceptedFollowOriginalKey], map: "SessionMessage_accepted_follow_original_idx")
+    // Native tool-output retention index lives in 20261213075000_session_message_tool_output_retention_index:
+    // SessionMessage_tool_output_retention_idx: (createdAt, id)
+    // WHERE toolOutputBytes IS NOT NULL AND toolOutputExpiredAfterDays IS NULL on PG/SQLite;
+    // full-key counterpart (toolOutputExpiredAfterDays, createdAt, id) on MySQL.
 }
 
 enum SessionPendingMessageStatus {

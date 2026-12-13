@@ -14,7 +14,7 @@ export function createSessionToolOutputRetentionRule(table?: LimitTable): Retent
         const domain = resolveEffectiveRetentionDomains(policy).toolOutputs;
         return domain.mode === 'delete_older_than' ? domain.days : null;
     }, ({ days, sessionRetentionDays, sessionWhere }) => {
-        let afterId: string | undefined;
+        let after: { createdAt: Date; id: string } | undefined;
         return async ({ policy, batchSize, maxCandidatesPerRulePerRun, shouldContinue, dryRun, now }) => {
             const preview = dryRun || (cloud && !isSessionRetentionEnforcing(policy, now));
             const notice = cloud && sessionRetentionDays != null
@@ -25,16 +25,21 @@ export function createSessionToolOutputRetentionRule(table?: LimitTable): Retent
             const take = Math.min(batchSize, maxCandidatesPerRulePerRun ?? batchSize);
             const rows = await db.sessionMessage.findMany({
                 where: {
-                    ...(afterId === undefined ? {} : { id: { gt: afterId } }),
-                    createdAt: { lt: cutoff },
+                    createdAt: after ? { gte: after.createdAt, lt: cutoff } : { lt: cutoff },
+                    ...(after ? {
+                        OR: [
+                            { createdAt: { gt: after.createdAt } },
+                            { createdAt: after.createdAt, id: { gt: after.id } },
+                        ],
+                    } : {}),
                     ...(sessionWhere ? { session: sessionWhere } : {}),
                     toolOutputBytes: { not: null },
                     toolOutputExpiredAfterDays: null,
                 },
-                orderBy: { id: 'asc' },
+                orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
                 take,
                 select: {
-                    id: true, sessionId: true, seq: true, rowRevision: true, updatedAt: true,
+                    id: true, sessionId: true, seq: true, rowRevision: true, createdAt: true, updatedAt: true,
                     session: cloud && !preview ? { select: { accountId: true } } : false,
                 },
             });
@@ -50,7 +55,7 @@ export function createSessionToolOutputRetentionRule(table?: LimitTable): Retent
                     && await expireSessionMessageToolOutputAtRevision({ ...row, cutoff, now, days, sessionWhere }))) {
                     deleted += 1;
                 }
-                afterId = row.id;
+                after = { createdAt: row.createdAt, id: row.id };
                 examined += 1;
             }
             return { id, deleted, candidatesExamined: examined, hasMore: examined < rows.length || rows.length === take };
