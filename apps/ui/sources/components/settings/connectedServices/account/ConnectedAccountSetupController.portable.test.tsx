@@ -361,6 +361,18 @@ async function restorePortableFixture(requestedService = service, homeClient = f
     await bootstrapped;
     // Complete the real app inventory owner before measuring authentication demand.
     if (!machineInventoryReady) await (await import('@/sync/sync')).sync.refreshMachines();
+    // The Account's declarations load for a mounted presenter (the app shell's). This harness has no shell, so it presents.
+    const [{ sync }, { captureActiveServerAccountScopeLifetime }, { readPluginAccountAvailability }] = await Promise.all([
+        import('@/sync/sync'), import('@/sync/domains/scope/activeServerAccountScope'),
+        import('@/sync/domains/plugins/availability/projection'),
+    ]);
+    const presenting = captureActiveServerAccountScopeLifetime();
+    if (!presenting) throw new Error('Portable fixture requires a restored Account');
+    sync.acquirePluginAccountAvailability(presenting);
+    await vi.waitFor(() => {
+        const read = readPluginAccountAvailability(presenting.scope).readCurrentAccountExecution(requestedService.pluginId);
+        expect(read.kind === 'unavailable' && read.code === 'account_availability_not_loaded').toBe(false);
+    });
     // addHome primes its ordinary capabilities; consume this fixture's current
     // HTTP response through the same client the authentication host reads.
     const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
@@ -872,6 +884,36 @@ it('explains the typed Cloudflare web placement refusal after describing a fresh
         expect(fixture.vendorRequests).toEqual([]);
     } finally { await screen.unmount(); }
 });
+
+// Audit 12-13 finding 2: the first Connect on a fresh Account with no Machine, through the sheet's real footer.
+it('leads a fresh zero-Machine Connect sheet to Add a machine from its footer, then lets the joined Machine take over the sign-in', () => withPortableSheetBrowser(async () => {
+    const fixture = await restorePortableFixture(cloudflare);
+    const { Modal } = await import('@/modal');
+    const modalShow = vi.spyOn(Modal, 'show').mockReturnValue('machine-add-sheet-id');
+    const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={cloudflare} connectSheet initialTarget={null} onCancel={() => {}} />);
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-browser-machine-unavailable'), screen.getTextContent()).not.toBeNull());
+        expect(fixture.paths).toContain('/v4/connect/qualified/accounts');
+        const footer = screen.findHostByTestId('portable-connect-sheet-header')!;
+        expect(footer.findAll(node => node.props?.testID === 'connected-account-add-machine').length).toBeGreaterThan(0);
+        await screen.pressByTestIdAsync('connected-account-add-machine');
+        expect(modalShow).toHaveBeenCalledTimes(1);
+        const shown = modalShow.mock.calls[0]![0] as { chrome?: { testID?: string }; props?: { purpose?: string; serverId?: string; onCreate?: unknown } };
+        expect(shown.chrome?.testID).toBe('machine-add-sheet');
+        expect(shown.props).toMatchObject({ purpose: 'machine', serverId: 'srv_portable_controller' });
+        expect(shown.props?.onCreate).toBeUndefined();
+        // The Machine that joins takes over: the notice and the footer's Add a machine give way to the sign-in.
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        await act(async () => publishMachineInventoryForTest(captureActiveServerAccountScopeLifetime()!.scope, [createMachineFixture({
+            id: 'joined-machine', active: true, activeAt: Date.now(), operationProtocolCapabilitiesRevision: 111,
+            operationProtocolCapabilities: { connectedAccountAuthentication: { protocolVersions: [1] } },
+        })]));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('connectedServicesSettings.setupChooseMachine')));
+        expect(screen.getTextContent()).not.toContain(t('connectedServices.errors.browserSignInMachineUnavailable'));
+        expect(footer.findAll(node => node.props?.testID === 'connected-account-add-machine').length).toBe(0);
+    } finally { modalShow.mockRestore(); await screen.unmount(); }
+}));
 
 it('opens a browser-restricted account detail without a React state-update warning', () => withPortableSheetBrowser(async () => {
     const fixture = await restorePortableFixture(cloudflare);

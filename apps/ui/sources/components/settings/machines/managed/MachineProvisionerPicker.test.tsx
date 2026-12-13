@@ -646,14 +646,22 @@ describe('provisioner picker demand', () => {
         return { ok: true, result: credentials ? { available: false, code: 'vercel_project_required' } : { available: true } };
       }).then(execution => ({ body: { v: 1, actionId: 'machines.provisioners.check', requestId: request.requestId, execution } }));
     } });
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+    const { QualifiedConnectedAccountProfileV4Schema } = await import('@happier-dev/protocol/connect/qualified-connected-account-projections');
+    const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'owner' };
+    storage.setState({ profileScope: scope, profile: { ...storage.getState().profile, id: 'owner', connectedAccountsV4: [QualifiedConnectedAccountProfileV4Schema.parse({
+      ref: account, status, kind: 'token', authenticationModeId: 'token', revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', configurationReady: true, configurationRevision: null, scopes: [],
+    })] } });
     const screen = await renderPicker(<MachineProvisionerPicker serverId={serverId} controller={controller} onSelectProvisioner={() => {}} />);
     try {
       const { t } = await import('@/text');
       await waitForHomeGovernance(() => {
         const cards = screen.tree.findAll(node => Array.isArray(node.props.cards)).flatMap(node => node.props.cards as { status: { label: string } }[]);
-        expect(cards[0]?.status.label).toBe(t('managedMachines.add.status.needsSetup'));
+        expect(cards[0]?.status.label).toBe(t(`managedMachines.add.status.${label}`));
       });
-      expect(checkedWith).toEqual([[expect.objectContaining({ purpose: { consumer: contribution, purpose: 'cloud-account' } })]]);
+      expect(checkedWith).toEqual(expectedChecks);
     } finally { await screen.unmount(); }
   });
   it('lets a preset choose local descriptors without a controller or acquisition prerequisites', async () => {
