@@ -688,14 +688,19 @@ export async function resolveMachinePool(params: Readonly<{
     if (stored.availableMachineIds.size === 0) {
         return { ok: true, value: { kind: "unavailable", poolId: stored.poolId, reason: "no_available_machine" } };
     }
+    const localRepositoryMachineIds = params.input.localRepositoryMachineIds === undefined ? undefined
+        : new Set(params.input.localRepositoryMachineIds.filter(machineId => stored.availableMachineIds.has(machineId)));
     const selected = selectMachinePoolCandidate({
         purpose: "session",
         members: stored.members,
         availableMachineIds: stored.availableMachineIds,
         requestKey: params.input.requestKey,
+        repositoryPresentMachineIds: localRepositoryMachineIds,
     });
     if (selected) return { ok: true, value: { kind: "resolved", poolId: stored.poolId, ...selected,
-        ...(params.input.repository ? { repositoryLocality: 'unavailable' as const } : {}) } };
+        ...(localRepositoryMachineIds !== undefined
+            ? { repositoryLocality: localRepositoryMachineIds.has(selected.machineId) ? 'matched' as const : 'none' as const }
+            : params.input.repository ? { repositoryLocality: 'unavailable' as const } : {}) } };
     return {
         ok: true,
         value: {

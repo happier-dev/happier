@@ -1236,7 +1236,7 @@ describe('Account API token HTTP adapter', () => {
         members: [{ machineId: 'machine-1', priorityTier: 0, enabled: true }],
       },
       'machines.pools.delete': { poolId, expectedRevision: 4 },
-      'machines.pools.resolve': { poolId, requestKey: 'deliberate-selection-1' },
+      'machines.pools.resolve': { poolId, requestKey: 'deliberate-selection-1', localRepositoryMachineIds: ['machine-1'] },
     } as const;
     const deps = createAccountServerActionDeps({
       token: 'interactive',
@@ -1266,7 +1266,7 @@ describe('Account API token HTTP adapter', () => {
       '/v1/machines/pools/create',
     ]);
     expect(JSON.stringify(observed)).toContain('Home-readable administration');
-    expect(observed[5]?.body).toEqual({ poolId, requestKey: 'deliberate-selection-1' });
+    expect(observed[5]?.body).toEqual({ poolId, requestKey: 'deliberate-selection-1', localRepositoryMachineIds: ['machine-1'] });
     expect(observed[2]?.body).toEqual(observed[6]?.body);
   });
 

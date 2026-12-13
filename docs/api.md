@@ -3026,6 +3026,16 @@ client-side Home identity. An unavailable result distinguishes no enabled member
 (including an empty or all-disabled Pool), no available Machine, and unavailable
 presence observation.
 
+Session resolution optionally accepts `repository` and `localRepositoryMachineIds`.
+Clients derive the hint from already decrypted workspace entries using
+`deriveLocalRepositoryMachineIdsForRepositoryV1`. Home intersects those IDs with
+available admitted Pool members, then prefers a local repository within the winning
+tier. It returns `repositoryLocality: 'matched'` or `'none'` when the hint is supplied
+(including an empty array), and `'unavailable'` when only `repository` is supplied.
+The CLI Action accepts the optional hint directly; it does not fetch a workspace
+inventory as part of resolution. Use matching 0.3 development clients and Home:
+earlier strict schemas reject the new field and `'none'` result.
+
 The same resolve Action accepts `purpose: 'managed-preset'` with the preset's
 `{ homeId, id, revision }`. This is the member's delegated guest-creation path,
 not ordinary Pool resolution permission. The preset must reference the requested

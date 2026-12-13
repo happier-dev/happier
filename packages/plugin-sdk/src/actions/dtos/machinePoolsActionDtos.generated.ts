@@ -56,6 +56,7 @@ export type MachinePoolsActionInputById = {
         requestKey: string;
         purpose?: 'session' | undefined;
         repository?: ActionDtoShape_49531d7a13e3a6bb;
+        localRepositoryMachineIds?: string[] | undefined;
     };
 };
 export type MachinePoolsActionResultById = {
@@ -94,7 +95,7 @@ export type MachinePoolsActionResultById = {
             retention?: ActionDtoShape_356f021077171815;
             wakeOnAcceptedMessage?: boolean | undefined;
         };
-        repositoryLocality?: 'matched' | 'not_found' | 'unavailable' | undefined;
+        repositoryLocality?: 'matched' | 'none' | 'not_found' | 'unavailable' | undefined;
     } | {
         kind: 'unavailable';
         poolId: string;

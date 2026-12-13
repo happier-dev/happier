@@ -1,5 +1,10 @@
 import * as React from 'react';
 
+import { deriveLocalRepositoryMachineIdsForRepositoryV1 } from '@happier-dev/protocol/machines/pools/machinePoolPlacement';
+import { storage } from '@/sync/domains/state/storage';
+import { readCurrentProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+
 import type { MachinePoolResolveInputV1, MachinePoolResolveResultV1 } from '@happier-dev/protocol/machines/pools/v1';
 import type { ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 
@@ -108,13 +113,19 @@ export function useMachinePoolSelection(params: Readonly<{
         let resolved = false;
         let settlementHandledInsideAccount = false;
         try {
+            const repository = params.purpose === 'finite' || params.purpose === 'service-start' ? undefined : params.repository;
+            const rows = repository ? readCurrentProjectAccountRows(storage.getState()) : null;
+            const localRepositoryMachineIds = repository && rows && areServerAccountScopesEqual(rows.scope, { serverId, accountId })
+                ? deriveLocalRepositoryMachineIdsForRepositoryV1(rows.workspaceRefs.filter(ref => ref.serverId === serverId), repository)
+                : undefined;
             const input: MachinePoolResolveInputV1 = params.purpose === 'finite' || params.purpose === 'service-start' ? {
                 poolId, requestKey, purpose: params.purpose, workspace: params.workspace,
                 ...(params.memoryDemand ? { memoryDemand: params.memoryDemand } : {}),
             } : {
                 poolId,
                 requestKey,
-                ...(params.repository ? { repository: params.repository } : {}),
+                ...(repository ? { repository } : {}),
+                ...(localRepositoryMachineIds !== undefined ? { localRepositoryMachineIds } : {}),
             };
             await resolveMachinePool(serverId, input, {
                 expectedAccountId: accountId,

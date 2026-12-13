@@ -230,7 +230,7 @@ export const MachinePoolResolveResultV1Schema = lazyZodSchema(() => z.discrimina
     machineId: z.string().check(z.minLength(1)),
     priorityTier: MachinePoolPriorityTierV1Schema,
     managedPreset: z.optional(MachinePoolManagedPresetProjectionV1Schema),
-    repositoryLocality: z.optional(z.enum(['matched', 'not_found', 'unavailable'])),
+    repositoryLocality: z.optional(z.enum(['matched', 'none', 'not_found', 'unavailable'])),
   }),
   z.strictObject({
     kind: z.literal('unavailable'),
@@ -398,6 +398,7 @@ export const MachinePoolResolveInputV1Schema = lazyZodSchema(() => z.union([
     requestKey: z.string().check(z.minLength(1)),
     purpose: z.optional(z.literal('session')),
     repository: z.optional(ScmHostingRepositoryIdentityV1Schema),
+    localRepositoryMachineIds: z.optional(z.array(z.string())),
   }),
   z.strictObject({
     poolId: MachinePoolIdV1Schema,

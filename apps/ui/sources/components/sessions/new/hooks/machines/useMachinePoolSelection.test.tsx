@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { renderHook } from '@/dev/testkit';
+import * as React from 'react';
+import { renderHook, renderScreen } from '@/dev/testkit';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
 import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -13,6 +14,9 @@ import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { getStorage, storage } from '@/sync/domains/state/storage';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
 const mintedRequestKeys = vi.hoisted(() => ({ count: 0 }));
 vi.mock('@/platform/randomUUID', () => ({
@@ -144,6 +148,38 @@ describe('useMachinePoolSelection', () => {
         await hook.unmount();
     });
 
+    it('passes locality once through the placement popover when a Pool is selected', async () => {
+        const selection = poolSelection();
+        const repository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'acme/repo' };
+        const scope = { serverId: boundary.serverId, accountId: 'account-a' };
+        storage.setState({ profileScope: scope, projectAccountRows: { scope, status: 'ready', coverage: 'complete',
+            workspaceRefs: [{ id: 'checkout', serverId: boundary.serverId, machineId: 'machine-b',
+                rootPath: '/repo', createdAtMs: 1, repositoryIdentity: repository }],
+            relationships: [], organizations: [], revisionsByPhysicalKey: {} } });
+        boundary.responders.push(async () => Response.json({ kind: 'resolved', poolId: selection.pool.pool.id,
+            machineId: 'machine-b', priorityTier: 0, repositoryLocality: 'matched' }));
+        const { useSessionMachineChoicePopover } = await import('../../placement/sessionPlacementPopovers');
+        const { NewSessionMachineSelectionContent } = await import('../../components/NewSessionMachineSelectionContent');
+        const onResolved = vi.fn();
+        const hook = await renderHook(() => useSessionMachineChoicePopover({
+            selectedMachine: null, selectedServerId: boundary.serverId, targetServerId: boundary.serverId,
+            machinePoolRequestKey: 'popover-draft', repository, selectMachineTarget: vi.fn(), selectMachinePoolTarget: onResolved,
+        }));
+        expect(boundary.requests).toHaveLength(0);
+        const content = hook.getCurrent().renderContent;
+        if (typeof content !== 'function') throw new Error('Expected popover content');
+        const screen = await renderScreen(React.createElement(React.Fragment, null, content({ maxHeight: 400, requestClose: vi.fn() })));
+        await act(async () => { await screen.findByType(NewSessionMachineSelectionContent).props.onSelectPool(selection); });
+        expect(boundary.requests.map(request => JSON.parse(request.body))).toEqual([{
+            poolId: selection.pool.pool.id, requestKey: JSON.stringify(['account-a', 'popover-draft', repository]),
+            repository, localRepositoryMachineIds: ['machine-b'],
+        }]);
+        expect(onResolved).toHaveBeenCalledExactlyOnceWith({ serverId: boundary.serverId,
+            poolId: selection.pool.pool.id, machineId: 'machine-b' });
+        await screen.unmount();
+        await hook.unmount();
+    });
+
     it('re-resolves a changed Code repository and commits only the latest Machine', async () => {
         const selection = poolSelection();
         const onResolved = vi.fn();
@@ -155,6 +191,11 @@ describe('useMachinePoolSelection', () => {
         }));
         const firstRepository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'acme/first' };
         const secondRepository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'acme/second' };
+        const scope = { serverId: boundary.serverId, accountId: 'account-a' };
+        storage.setState({ profileScope: scope, projectAccountRows: { scope, status: 'ready', coverage: 'complete',
+            workspaceRefs: [{ id: 'checkout', serverId: boundary.serverId, machineId: 'machine-for-second',
+                rootPath: '/repo', createdAtMs: 1, repositoryIdentity: secondRepository }],
+            relationships: [], organizations: [], revisionsByPhysicalKey: {} } });
         const { useMachinePoolSelection } = await import('./useMachinePoolSelection');
         const hook = await renderHook(
             (repository: typeof firstRepository) => useMachinePoolSelection({
@@ -177,8 +218,8 @@ describe('useMachinePoolSelection', () => {
             await firstPending;
         });
         expect(boundary.requests.map(request => JSON.parse(request.body))).toEqual([
-            { poolId: selection.pool.pool.id, requestKey: JSON.stringify(['account-a', 'draft-7', firstRepository]), repository: firstRepository },
-            { poolId: selection.pool.pool.id, requestKey: JSON.stringify(['account-a', 'draft-7', secondRepository]), repository: secondRepository },
+            { poolId: selection.pool.pool.id, requestKey: JSON.stringify(['account-a', 'draft-7', firstRepository]), repository: firstRepository, localRepositoryMachineIds: [] },
+            { poolId: selection.pool.pool.id, requestKey: JSON.stringify(['account-a', 'draft-7', secondRepository]), repository: secondRepository, localRepositoryMachineIds: ['machine-for-second'] },
         ]);
         expect(onResolved).toHaveBeenCalledExactlyOnceWith({
             serverId: boundary.serverId, poolId: selection.pool.pool.id, machineId: 'machine-for-second',

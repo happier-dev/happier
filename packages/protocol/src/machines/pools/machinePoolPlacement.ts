@@ -1,7 +1,24 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 
+import { sameScmHostingRepositoryIdentity, type ScmHostingRepositoryIdentityV1 } from '../../scm/hostingRepositoryIdentity.js';
+import type { WorkspaceRefV1 } from '../../workspaces/workspaceRefV1.js';
+
 import type { MachinePoolPlacementPurposeV1 } from './v1.js';
+
+/** Derive advisory locality from already opened workspace entries; admission remains server-owned. */
+export function deriveLocalRepositoryMachineIdsForRepositoryV1(
+    workspaces: readonly Readonly<Pick<WorkspaceRefV1, 'machineId' | 'repositoryIdentity'>>[],
+    repository: ScmHostingRepositoryIdentityV1,
+): string[] {
+    const machineIds = new Set<string>();
+    for (const workspace of workspaces) {
+        if (workspace.machineId !== undefined && sameScmHostingRepositoryIdentity(workspace.repositoryIdentity, repository)) {
+            machineIds.add(workspace.machineId);
+        }
+    }
+    return [...machineIds];
+}
 
 /** Saved membership; current presence and worker observations are separate, ephemeral facts. */
 export interface MachinePoolSelectableMemberV1 {

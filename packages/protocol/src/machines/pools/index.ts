@@ -57,6 +57,7 @@ export {
 } from './v1.js';
 export {
     selectMachinePoolCandidate,
+    deriveLocalRepositoryMachineIdsForRepositoryV1,
     type MachinePoolSelectableMemberV1,
     type MachinePoolSelectionV1,
     type MachinePoolWorkerObservationV1,

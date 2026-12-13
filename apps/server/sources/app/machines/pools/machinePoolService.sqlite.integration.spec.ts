@@ -158,6 +158,31 @@ describe("machinePoolService (SQLite integration)", () => {
         }
     });
 
+    it("prefers a repository within the winning Session tier and ignores offline/non-member hints", async () => {
+        await seed();
+        await createMachinePool({ accountId: ownerId, io: io(), input: {
+            poolId, name: "Locality", members: [
+                { machineId: 'm-fast', enabled: true, priorityTier: 0 },
+                { machineId: 'm-slow', enabled: true, priorityTier: 0 },
+            ],
+        } });
+        const input = { poolId, requestKey: 'locality', purpose: 'session' as const,
+            repository: { kind: 'github' as const, deployment: 'https://github.com', repository: 'acme/repo' } };
+        const baseline = await resolveMachinePool({ accountId: ownerId, io: io(['m-fast', 'm-slow']), input });
+        expect(baseline).toMatchObject({ ok: true, value: { kind: 'resolved', repositoryLocality: 'unavailable' } });
+        if (!baseline.ok || baseline.value.kind !== 'resolved') throw new Error('Expected available pool');
+        const localMachine = baseline.value.machineId === 'm-fast' ? 'm-slow' : 'm-fast';
+        await expect(resolveMachinePool({ accountId: ownerId, io: io(['m-fast', 'm-slow']),
+            input: { ...input, localRepositoryMachineIds: [localMachine] },
+        })).resolves.toMatchObject({ ok: true, value: { machineId: localMachine, repositoryLocality: 'matched' } });
+        await expect(resolveMachinePool({ accountId: ownerId, io: io(['m-fast', 'm-foreign']),
+            input: { ...input, localRepositoryMachineIds: ['m-slow', 'm-foreign'] },
+        })).resolves.toMatchObject({ ok: true, value: { machineId: 'm-fast', repositoryLocality: 'none' } });
+        await expect(resolveMachinePool({ accountId: ownerId, io: io(['m-fast']),
+            input: { ...input, localRepositoryMachineIds: [] },
+        })).resolves.toMatchObject({ ok: true, value: { machineId: 'm-fast', repositoryLocality: 'none' } });
+    });
+
     it("does not select worker purposes through the server-only Session resolver", async () => {
         await seed();
         await createMachinePool({ accountId: ownerId,
