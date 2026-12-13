@@ -1049,4 +1049,90 @@ describe("authRoutes (API-token management) (integration)", () => {
             await app.close();
         }
     });
+
+    it("links a child token only to the caller's own root and refuses foreign roots or child encryption on create", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const otherAccount = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const signed = await auth.createToken(account.id, undefined, {
+            signIn: { replaces: { tokenEpoch: 0 } },
+            kind: "account",
+            authority: "present_user",
+        });
+        const ownRoot = await auth.createApiToken({
+            accountId: account.id,
+            tokenId: randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "Own root"),
+        });
+        const foreignRoot = await auth.createApiToken({
+            accountId: otherAccount.id,
+            tokenId: randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(otherAccount.id, "Foreign root"),
+        });
+        const encryptionAccess = {
+            v: 1 as const,
+            serverIdentityId: await getOrCreateServerIdentityId(),
+            contentPublicKey: privacyKit.encodeBase64(new Uint8Array(tweetnacl.box.keyPair().publicKey)),
+            wrappedContentPrivateKey: privacyKit.encodeBase64(new Uint8Array(72).fill(7), "base64url"),
+        };
+        const expiresAt = new Date(Date.now() + 60_000).toISOString();
+        const app = createTestApp();
+        await app.ready();
+        try {
+            const childTokenId = randomUUID();
+            const created = await app.inject({
+                method: "POST",
+                url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
+                headers: bearer(signed),
+                payload: {
+                    tokenId: childTokenId,
+                    label: await preparePlainAccountApiTokenLabel(account.id, "Own child"),
+                    parentTokenId: ownRoot.tokenId,
+                    expiresAt,
+                },
+            });
+            expect(created.statusCode, created.body).toBe(200);
+            const createdBody = AccountApiTokensCreateActionOutputV1Schema.parse(created.json());
+            expect(createdBody.apiToken.parentTokenId).toBe(ownRoot.tokenId);
+            expect(createdBody.apiToken.hasEncryptionAccess).toBe(false);
+            expect(await db.accountApiToken.findUniqueOrThrow({
+                where: { id: childTokenId },
+                select: { accountId: true, parentTokenId: true },
+            })).toEqual({ accountId: account.id, parentTokenId: ownRoot.tokenId });
+
+            const foreignChildId = randomUUID();
+            const foreignRefused = await app.inject({
+                method: "POST",
+                url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
+                headers: bearer(signed),
+                payload: {
+                    tokenId: foreignChildId,
+                    label: await preparePlainAccountApiTokenLabel(account.id, "Foreign child"),
+                    parentTokenId: foreignRoot.tokenId,
+                    expiresAt,
+                },
+            });
+            expect(foreignRefused.statusCode, foreignRefused.body).toBe(400);
+            expect(foreignRefused.json()).toEqual({ error: "api_token_child_invalid" });
+            expect(await db.accountApiToken.findUnique({ where: { id: foreignChildId } })).toBeNull();
+
+            const encryptedChildId = randomUUID();
+            const encryptedRefused = await app.inject({
+                method: "POST",
+                url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
+                headers: bearer(signed),
+                payload: {
+                    tokenId: encryptedChildId,
+                    label: await preparePlainAccountApiTokenLabel(account.id, "Encrypted child"),
+                    parentTokenId: ownRoot.tokenId,
+                    expiresAt,
+                    encryption: { access: encryptionAccess },
+                },
+            });
+            expect(encryptedRefused.statusCode, encryptedRefused.body).toBe(400);
+            expect(encryptedRefused.json()).toEqual({ error: "api_token_child_invalid" });
+            expect(await db.accountApiToken.findUnique({ where: { id: encryptedChildId } })).toBeNull();
+        } finally {
+            await app.close();
+        }
+    });
 });
