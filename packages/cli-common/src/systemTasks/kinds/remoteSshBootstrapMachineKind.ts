@@ -4,6 +4,7 @@ import type { HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/exec
 import { z } from 'zod/mini';
 import type { MachineEnrollmentCorrelationV1, ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import type { DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import type { MachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { ManagedMachineEnrollmentIdentityV1Schema, type ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import { isLoopbackHostname, normalizeHostnameForLoopbackCheck } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import { normalizePublicReleaseRingLabel, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
@@ -359,7 +360,7 @@ export type RemoteSshBootstrapMachineDeps = Readonly<{
     knownHostsMode: 'app' | 'system';
     context?: Pick<InteractiveSystemTaskContext, 'taskId' | 'emit' | 'prompt'>;
     signal?: AbortSignal;
-  }>) => Promise<void | Readonly<{ binaryPath: string }>>;
+  }>) => Promise<void | Readonly<{ binaryPath: string; initialAdminAccess?: MachineAdminAccessV1 }>>;
   approveLocalAuthRequest: (params: Readonly<{
     publicKey: string;
     homeServerIdentityId: string;
@@ -484,6 +485,7 @@ export function createRemoteSshBootstrapMachineTaskKind(
       });
       await settleRemoteSshHostTrust(ctx, trustResolution, parsedRemote);
 
+        let initialAdminAccess: MachineAdminAccessV1 | undefined;
         if (!deps.resumeMachineId) {
           ctx.emit({
             type: 'progress',
@@ -491,7 +493,10 @@ export function createRemoteSshBootstrapMachineTaskKind(
             message: 'Ensuring Happier is installed on the remote machine',
           });
           const installed = await installRemoteCli({ parsed: parsedRemote, auth, knownHostsMode });
-          if (installed) parsedRemote = { ...parsedRemote, installedBinaryPath: installed.binaryPath };
+          if (installed) {
+            parsedRemote = { ...parsedRemote, installedBinaryPath: installed.binaryPath };
+            initialAdminAccess = installed.initialAdminAccess;
+          }
           ctx.emit({ type: 'progress', stepId: 'ssh.payload.ready', message: 'Remote Happier payload ready' });
         }
 
@@ -591,6 +596,7 @@ export function createRemoteSshBootstrapMachineTaskKind(
       });
       return await runRemoteMachineBootstrapRecipe({
         ctx, parsedRemote, parsedLocalForApproval, relayRuntime, relayRuntimeLocalServerUrl,
+        initialAdminAccess,
         onEnrollmentDeadline: deps.onEnrollmentDeadline,
         resumeMachineId: deps.resumeMachineId,
         bootstrapRegistration: deps.bootstrapRegistration,
@@ -924,6 +930,8 @@ type RemoteMachineBootstrapRecipeParams = Readonly<{
   ctx: InteractiveSystemTaskContext;
   parsedRemote: RemoteBootstrapMachineConfiguration;
   parsedLocalForApproval: RemoteBootstrapMachineConfiguration;
+  /** Private result of the standalone root window, never caller task input. */
+  initialAdminAccess?: MachineAdminAccessV1;
   relayRuntime?: Readonly<{ relayUrl: string; mode: 'user' | 'system' }>;
   relayRuntimeLocalServerUrl?: string;
   remoteHappierExecutor: RemoteSshBootstrapHappierJsonExecutor;
@@ -945,7 +953,7 @@ type RemoteMachineBootstrapRecipeParams = Readonly<{
 }>;
 
 async function runRemoteMachineBootstrapRecipe({
-  ctx, parsedRemote, parsedLocalForApproval, relayRuntime, relayRuntimeLocalServerUrl,
+  ctx, parsedRemote, parsedLocalForApproval, relayRuntime, relayRuntimeLocalServerUrl, initialAdminAccess,
   remoteHappierExecutor, serviceFlowExecutor, createRemoteEnrollmentExecutor, approveLocalAuthRequest, approveAdmittedEnrollmentRequest, initialAuthStatus, resumeMachineId, bootstrapRegistration, deliverAuthApproval, reviewedChild, assertCurrent, enrollmentProcessIO, onEnrollmentDeadline, startDaemonProcess,
 }: RemoteMachineBootstrapRecipeParams) {
   // The host-issued Create or Retry admission covers its managed pairing.
@@ -1022,6 +1030,7 @@ async function runRemoteMachineBootstrapRecipe({
           const result = await runRemoteHomeEnrollmentFlow({
             executor: enrollmentExecutor,
             processIO: enrollmentProcessIO,
+            initialAdminAccess,
             homeTargetInput: parsedRemote.homeTarget
               ? createTransferableHomeTargetInput(parsedRemote.homeTarget)
               : { kind: 'https_url', url: parsedRemote.relay.relayUrl },

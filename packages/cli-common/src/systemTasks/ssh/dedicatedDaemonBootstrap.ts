@@ -2,6 +2,7 @@ import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDi
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import type { MachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { resolveManagedMachineEnrollmentAdminAccessV1, type ManagedMachineV1, type ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { MachineSetupBootstrapBasisV1, MachineRecipeStepV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { ManagedBootstrapFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/v1';
@@ -40,7 +41,7 @@ export type DedicatedDaemonBootstrapInput = Readonly<{
 )>;
 
 /** Creation-time composition only. The setup interpreter owns every effect and plan digest. */
-export async function prepareDedicatedDaemonBootstrap(input: DedicatedDaemonBootstrapInput): Promise<void> {
+export async function prepareDedicatedDaemonBootstrap(input: DedicatedDaemonBootstrapInput): Promise<MachineAdminAccessV1 | undefined> {
   const identity = 'row' in input ? input.row.enrollmentIdentity : input.task.enrollmentIdentity;
   // Binding the Machine follows this root window. A later retained installer
   // retry must not replay immutable creation intent over current admin policy.
@@ -189,4 +190,5 @@ export async function prepareDedicatedDaemonBootstrap(input: DedicatedDaemonBoot
     const grant = await input.exec({ command: buildDedicatedDaemonInvocationCommand('sudo -n -u root -- true'), signal: input.signal });
     if (grant.status !== 0) throw new SystemTaskExecutionError('administrator_grant_unconfirmed', 'The reviewed administrator grant could not be confirmed.');
   }
+  return policy;
 }

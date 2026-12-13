@@ -5,6 +5,7 @@ import {
 } from '@happier-dev/cli-common/homeTarget';
 import { MachineEnrollmentCorrelationV1Schema, ManagedEnrollmentMachineMetadataV1Schema, ManagedRestrictedEnrollmentRegistrationV1Schema, type ManagedRestrictedEnrollmentRegistrationV1, type MachineEnrollmentCorrelationV1, type ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { MachinePublishedMetadataV1Schema, DeploymentAppMachineBindingV1Schema, type DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import { MachineAdminAccessV1Schema, type MachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 
 import { runRemoteTerminalEnrollment } from '@/auth/remoteTerminalEnrollment';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
@@ -22,7 +23,7 @@ const MAX_HOME_TARGET_STDIN_BYTES = 64 * 1024;
 const DEFAULT_REMOTE_ENROLLMENT_TIMEOUT_MS = 10 * 60_000;
 
 type EnrollRemoteDeps = Readonly<{
-  readHomeTargetInput: () => Promise<HomeTargetInput>;
+  readStandaloneEnrollmentInput: typeof readStandaloneEnrollmentInputFromStdin;
   prepareHomeTarget: (input: HomeTargetInput) => Promise<Readonly<{ target: Awaited<ReturnType<typeof resolveCliHomeTarget>> }>>;
   runEnrollment: typeof runRemoteTerminalEnrollment;
   useHomeProfile: typeof useServerProfile;
@@ -44,15 +45,34 @@ async function readBoundedStdin(input: Readable = process.stdin): Promise<string
   return Buffer.concat(chunks).toString('utf8');
 }
 
-export async function readHomeTargetInputFromStdin(input?: Readable): Promise<HomeTargetInput> {
+async function readHomeTargetJson(input?: Readable): Promise<unknown> {
   const rawInput = await readBoundedStdin(input);
-  let parsedInput: unknown;
   try {
-    parsedInput = JSON.parse(rawInput);
+    return JSON.parse(rawInput);
   } catch {
     throw new Error('Home target input is not valid JSON.');
   }
-  return parseHomeTargetInput(parsedInput);
+}
+
+export async function readHomeTargetInputFromStdin(input?: Readable): Promise<HomeTargetInput> {
+  return parseHomeTargetInput(await readHomeTargetJson(input));
+}
+
+async function readStandaloneEnrollmentInputFromStdin(input?: Readable): Promise<Readonly<{
+  homeTarget: HomeTargetInput;
+  initialAdminAccess?: MachineAdminAccessV1;
+}>> {
+  const value = await readHomeTargetJson(input);
+  // The legacy bare target remains valid. An older guest refuses the separate
+  // envelope before requesting pairing instead of discarding the applied policy.
+  if (!value || typeof value !== 'object' || !('homeTarget' in value)) {
+    return { homeTarget: parseHomeTargetInput(value) };
+  }
+  if (!('initialAdminAccess' in value) || Object.keys(value).length !== 2) {
+    throw new Error('Invalid standalone enrollment input.');
+  }
+  return { homeTarget: parseHomeTargetInput(value.homeTarget),
+    initialAdminAccess: MachineAdminAccessV1Schema.parse(value.initialAdminAccess) };
 }
 
 export async function readManagedEnrollmentInputFromStdin(input?: Readable): Promise<Readonly<{
@@ -155,7 +175,7 @@ export async function handleAuthEnrollRemote(
   }
   const timeoutMs = parseTimeoutMs(args);
   const deps: EnrollRemoteDeps = {
-    readHomeTargetInput: readHomeTargetInputFromStdin,
+    readStandaloneEnrollmentInput: readStandaloneEnrollmentInputFromStdin,
     prepareHomeTarget: async input => input.kind === 'https_url'
       ? { target: await resolveCliHomeTarget(await resolveTransferableRemoteEnrollmentInput(input)) }
       : await prepareRemoteEnrollmentHomeTarget(input),
@@ -174,16 +194,17 @@ export async function handleAuthEnrollRemote(
   process.once('SIGTERM', onSignal);
   try {
     signal.throwIfAborted();
-    const managed = args.includes('--managed-enrollment-stdin') ? await deps.readManagedEnrollmentInput() : undefined;
-    const input = managed?.homeTarget ?? await deps.readHomeTargetInput();
+    const { homeTarget, ...enrollment } = args.includes('--managed-enrollment-stdin')
+      ? await deps.readManagedEnrollmentInput()
+      : await deps.readStandaloneEnrollmentInput();
     signal.throwIfAborted();
-    const prepared = await deps.prepareHomeTarget(input);
+    const prepared = await deps.prepareHomeTarget(homeTarget);
     signal.throwIfAborted();
     const result = await deps.runEnrollment({
       target: prepared.target,
       signal,
       timeoutMs,
-      ...(managed ? { managedEnrollment: managed.managedEnrollment, machineDisplayName: managed.machineDisplayName, initialMachineMetadata: managed.initialMachineMetadata, deploymentAppBinding: managed.deploymentAppBinding, bootstrapRegistration: managed.bootstrapRegistration } : {}),
+      ...enrollment,
       onPairingRequest: async (request) => {
         await deps.writeOutput({
           kind: 'remote_home_enrollment_pairing_request',

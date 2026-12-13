@@ -3,6 +3,7 @@ import {
 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { ManagedBootstrapRegistrationSource } from '../../machines/managed/reconcile.js';
 import type { DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import type { MachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import {
   parseHomeTargetInput,
   type HomeTargetInput,
@@ -261,6 +262,7 @@ function createLinkedAbortController(signal: AbortSignal | undefined): Readonly<
 export async function runRemoteHomeEnrollmentFlow(params: Readonly<{
   executor: HappierJsonExecutor;
   homeTargetInput: HomeTargetInput;
+  initialAdminAccess?: MachineAdminAccessV1;
   managedEnrollment?: MachineEnrollmentCorrelationV1;
   machineDisplayName?: string;
   initialMachineMetadata?: ManagedEnrollmentMachineMetadataV1;
@@ -315,10 +317,14 @@ export async function runRemoteHomeEnrollmentFlow(params: Readonly<{
   const homeTargetInput = parseHomeTargetInput(params.homeTargetInput);
   const managedEnrollment = params.managedEnrollment === undefined ? undefined
     : (await import('@happier-dev/protocol/machines/enrollmentV1')).MachineEnrollmentCorrelationV1Schema.parse(params.managedEnrollment);
+  const { initialAdminAccess } = params;
+  if (initialAdminAccess && (managedEnrollment || params.processIO === 'buffered')) {
+    throw new SystemTaskExecutionError('invalid_params', 'Initial administrator access requires standalone SSH enrollment.');
+  }
   const enrollmentInput = JSON.stringify(managedEnrollment ? {
     homeTarget: homeTargetInput, managedEnrollment, machineDisplayName: params.machineDisplayName,
     initialMachineMetadata: params.initialMachineMetadata, deploymentAppBinding: params.deploymentAppBinding,
-  } : homeTargetInput);
+  } : initialAdminAccess ? { homeTarget: homeTargetInput, initialAdminAccess } : homeTargetInput);
   if (managedEnrollment && (homeTargetInput.kind !== 'descriptor'
     || homeTargetInput.descriptor.homeServerIdentityId !== managedEnrollment.homeId)) {
     throw new SystemTaskExecutionError('home_identity_mismatch', 'Managed enrollment requires its exact admitted Home.');

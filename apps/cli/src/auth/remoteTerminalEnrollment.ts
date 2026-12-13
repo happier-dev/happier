@@ -1,5 +1,6 @@
 import { buildTerminalInstallationBindingCandidate, recordPairedInstallationBinding } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import type { DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import type { MachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { createHash, randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
@@ -131,6 +132,7 @@ async function selectRemoteUrlEnrollmentProfile(target: ResolvedHomeTarget, home
  */
 export async function runRemoteTerminalEnrollment(params: Readonly<{
   target: ResolvedHomeTarget;
+  initialAdminAccess?: MachineAdminAccessV1;
   managedEnrollment?: MachineEnrollmentCorrelationV1;
   bootstrapRegistration?: ManagedRestrictedEnrollmentRegistrationV1;
   machineDisplayName?: string;
@@ -327,7 +329,8 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
         }
         const persisted = await persistTerminalEnrollmentCredential({ token, opened,
           runtimeOrigin: acquired.runtime.runtimeOrigin, signal: params.signal, timeoutMs: remainingMs(deadlineMs) });
-        const machineId = await registerTerminalEnrollmentMachine(persisted.credentials, acquired.runtime.runtimeOrigin, undefined, homeRetry);
+        const machineId = await registerTerminalEnrollmentMachine(persisted.credentials, acquired.runtime.runtimeOrigin,
+          undefined, homeRetry, { initialAdminAccess: params.initialAdminAccess });
         throwIfStopped(params.signal, deadlineMs);
         return { machineId, encryptionType: persisted.encryptionType };
       };

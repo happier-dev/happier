@@ -166,6 +166,7 @@ describe('managed remote terminal enrollment', () => {
     { mode: 'plain', refused: false, postClaimDescriptor: true, enrollment: deploymentAppCorrelation },
     { mode: 'e2ee', refused: false, postClaimDescriptor: true, enrollment: deploymentAppCorrelation },
     { mode: 'plain', refused: false, postClaimDescriptor: true, enrollment: undefined },
+    { mode: 'e2ee', refused: false, postClaimDescriptor: true, enrollment: undefined },
   ] as const)('persists the approved $mode credential in the selected Home (refused=$refused, descriptor=$postClaimDescriptor, managed=$enrollment)', async ({ mode, refused, postClaimDescriptor, enrollment }) => {
     await withTempDir('happier-requester-enrollment-', async homeDir => {
       env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: descriptor.canonicalServerUrl, HAPPIER_API_TOKEN: undefined });
@@ -188,6 +189,7 @@ describe('managed remote terminal enrollment', () => {
       const requesterKey = new Uint8Array(randomBytes(32));
       const custodianKey = new Uint8Array(randomBytes(32));
       const issuedKey = refused ? custodianKey : requesterKey;
+      const initialAdminAccess = { version: 1, mode: 'ask', administratorUsername: 'operator' } as const;
       let response = '';
       let registrationAttempts = 0;
       let registeredRow: Record<string, unknown> | undefined;
@@ -227,7 +229,9 @@ describe('managed remote terminal enrollment', () => {
           config: { headers: new AxiosHeaders() },
         });
         if (typeof input.metadata !== 'string') throw new Error('Expected published Machine metadata');
-        if (mode === 'plain' && enrollment) expect(decodePlainMachineStoredContent(input.metadata)).toMatchObject({ displayName: 'Managed design box' });
+        if (mode === 'plain' && !enrollment) {
+          expect(decodePlainMachineStoredContent(input.metadata)).toMatchObject({ adminAccess: initialAdminAccess });
+        } else if (mode === 'plain' && enrollment) expect(decodePlainMachineStoredContent(input.metadata)).toMatchObject({ displayName: 'Managed design box' });
         else {
           expect(input.metadata).not.toContain('Managed design box');
           expect(JSON.stringify(input)).not.toContain(deploymentAppBinding.serviceName);
@@ -254,21 +258,33 @@ describe('managed remote terminal enrollment', () => {
       if (retained) {
         const { handleAuthEnrollRemote } = await import('@/cli/commands/auth/enrollRemote');
         const output: unknown[] = [];
-        await handleAuthEnrollRemote(['--json-lines', '--home-target-stdin'], undefined, {
-          readHomeTargetInput: async () => ({ kind: 'https_url', url: descriptor.canonicalServerUrl }),
-          writeOutput: async value => {
-            output.push(value);
-            if (output.length === 1) {
-              expect(value).toMatchObject({ kind: 'remote_home_enrollment_pairing_request' });
-              enrollmentInput.onPairingRequest(value as Parameters<typeof enrollmentInput.onPairingRequest>[0]);
-            }
-          },
-        });
+        const stdin = vi.spyOn(process, 'stdin', 'get').mockReturnValue(Readable.from([Buffer.from(JSON.stringify({
+          homeTarget: { kind: 'https_url', url: descriptor.canonicalServerUrl }, initialAdminAccess,
+        }))]) as typeof process.stdin);
+        try {
+          await handleAuthEnrollRemote(['--json-lines', '--home-target-stdin'], undefined, {
+            writeOutput: async value => {
+              output.push(value);
+              if (output.length === 1) {
+                expect(value).toMatchObject({ kind: 'remote_home_enrollment_pairing_request' });
+                enrollmentInput.onPairingRequest(value as Parameters<typeof enrollmentInput.onPairingRequest>[0]);
+              }
+            },
+          });
+        } finally {
+          stdin.mockRestore();
+        }
         await expect(profileOwner.adoptServerProfileHomeConnectionDescriptor({ descriptor: observedDescriptor,
           observation: 'exact', expectedProfileId: (await profileOwner.getActiveServerProfile()).id }))
           .resolves.toMatchObject({ outcome: 'unchanged' });
         expect(output.at(-1)).toMatchObject({ success: true, remoteProfileId: retained.id });
-        expect(await persistence.readStoredCredentialsForServerId(retained.id)).toMatchObject({ token: requesterToken });
+        const credentials = await persistence.readStoredCredentialsForServerId(retained.id);
+        expect(credentials).toMatchObject({ token: requesterToken });
+        if (mode === 'e2ee') {
+          const { ApiClient } = await import('@/api/api');
+          const api = await ApiClient.create(credentials!);
+          expect((await api.getMachine(String(registeredRow!.id)))?.metadata?.adminAccess).toEqual(initialAdminAccess);
+        }
         expect((await profileOwner.listServerProfiles()).map(profile => profile.id)).toEqual([retained.id]);
         return;
       }

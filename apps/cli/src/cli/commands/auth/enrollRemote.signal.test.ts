@@ -16,16 +16,16 @@ describe('handleAuthEnrollRemote cancellation ownership', () => {
   it('does not read or prepare a Home target when the command is already cancelled', async () => {
     const caller = new AbortController();
     caller.abort();
-    const readHomeTargetInput = vi.fn(async () => ({ kind: 'https_url' as const, url: 'https://home.example.test' }));
+    const readStandaloneEnrollmentInput = vi.fn(async () => ({ homeTarget: { kind: 'https_url' as const, url: 'https://home.example.test' } }));
     const prepareHomeTarget = vi.fn();
 
     await expect(handleAuthEnrollRemote(
       ['--json-lines', '--home-target-stdin'],
       caller.signal,
-      { readHomeTargetInput, prepareHomeTarget },
+      { readStandaloneEnrollmentInput, prepareHomeTarget },
     )).rejects.toMatchObject({ name: 'AbortError' });
 
-    expect(readHomeTargetInput).not.toHaveBeenCalled();
+    expect(readStandaloneEnrollmentInput).not.toHaveBeenCalled();
     expect(prepareHomeTarget).not.toHaveBeenCalled();
   });
 
@@ -36,7 +36,7 @@ describe('handleAuthEnrollRemote cancellation ownership', () => {
       ['--json-lines', '--home-target-stdin'],
       caller.signal,
       {
-        readHomeTargetInput: async () => ({ kind: 'https_url', url: 'https://home.example.test' }),
+        readStandaloneEnrollmentInput: async () => ({ homeTarget: { kind: 'https_url', url: 'https://home.example.test' } }),
         prepareHomeTarget: async () => ({ profileId: 'home', target: {} as never }),
         runEnrollment: async ({ signal }) => {
           observedSignal = signal;
@@ -64,7 +64,7 @@ describe('handleAuthEnrollRemote cancellation ownership', () => {
       ['--json-lines', '--home-target-stdin'],
       caller.signal,
       {
-        readHomeTargetInput: async () => ({ kind: 'https_url', url: 'https://home.example.test' }),
+        readStandaloneEnrollmentInput: async () => ({ homeTarget: { kind: 'https_url', url: 'https://home.example.test' } }),
         prepareHomeTarget: async () => ({ profileId: 'home', target: {} as never }),
         runEnrollment: async () => {
           caller.abort();

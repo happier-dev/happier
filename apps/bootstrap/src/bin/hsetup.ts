@@ -193,7 +193,7 @@ export function createDefaultInteractiveKinds(): InteractiveSystemTaskKindMap {
       resolveHostTrust: resolveRemoteSshHostTrustDefault,
       installRemoteCli: async ({ parsed, auth, knownHostsMode, signal, context }) => {
         const channel = parsed.channel ?? 'stable';
-        await installRemoteCli({ channel, signal,
+        return await installRemoteCli({ channel, signal,
           transport: systemTasks.createOpenSshRemoteCliTransport({ ssh: parsed.ssh, auth, knownHostsMode, channel, signal,
             ...(knownHostsMode === 'app' ? { knownHostsPath: parsed.ssh.knownHostsPath || resolveDefaultKnownHostsPath() } : {}) }),
           bootstrap: { parsed, context, createPromptId: randomUUID },

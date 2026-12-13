@@ -1,5 +1,6 @@
 import { readMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import type { DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import { MachineAdminAccessFieldV1, type MachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import tweetnacl from 'tweetnacl';
 import type { MachineEnrollmentCorrelationV1, ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { readMachineRolesV1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
@@ -144,7 +145,8 @@ export async function registerAndPersistManagedTerminalEnrollmentCredential(para
     : prepared.credentials;
   params.assertCurrent();
   const machineId = await registerTerminalEnrollmentMachine(credentials, params.runtimeOrigin, params.managedEnrollment,
-    params.homeRetry, params.machineDisplayName, params.deploymentAppBinding, params.initialMachineMetadata, params.pairingMachineId);
+    params.homeRetry, { machineDisplayName: params.machineDisplayName, deploymentAppBinding: params.deploymentAppBinding,
+      enrollmentMetadata: params.initialMachineMetadata, pairingMachineId: params.pairingMachineId });
   params.assertCurrent();
   await prepared.persist();
   return { machineId, encryptionType: prepared.encryptionType };
@@ -155,11 +157,15 @@ export async function registerTerminalEnrollmentMachine(
   runtimeOrigin: string,
   managedEnrollment?: MachineEnrollmentCorrelationV1,
   homeRetry?: HomeOperationRetry,
-  machineDisplayName?: string,
-  deploymentAppBinding?: DeploymentAppMachineBindingV1,
-  enrollmentMetadata?: ManagedEnrollmentMachineMetadataV1,
-  pairingMachineId?: string,
+  metadata: Readonly<{
+    machineDisplayName?: string;
+    deploymentAppBinding?: DeploymentAppMachineBindingV1;
+    enrollmentMetadata?: ManagedEnrollmentMachineMetadataV1;
+    pairingMachineId?: string;
+    initialAdminAccess?: MachineAdminAccessV1;
+  }> = {},
 ): Promise<string> {
+  const { machineDisplayName, deploymentAppBinding, enrollmentMetadata, pairingMachineId, initialAdminAccess } = metadata;
   const register = async () => await runWithServerHttpBaseUrl(runtimeOrigin, async () => {
     // Managed admission retains the Machine ID offered by this installation.
     const { machineId } = await ensureMachineIdForCredentials(credentials, { initialMachineId: pairingMachineId });
@@ -170,6 +176,7 @@ export async function registerTerminalEnrollmentMachine(
       metadata: { ...initialMachineMetadata, ...enrollmentMetadata,
         ...(machineDisplayName === undefined ? {} : { displayName: machineDisplayName }),
         ...(deploymentAppBinding === undefined ? {} : { deploymentApp: deploymentAppBinding }),
+        ...(initialAdminAccess === undefined ? {} : { [MachineAdminAccessFieldV1.field]: initialAdminAccess }),
       },
       caller: 'auth.wait',
       ...(managedEnrollment ? { managedEnrollment } : {}),

@@ -1,4 +1,5 @@
 import { stripAnsi } from '../../output/stripAnsi.js';
+import type { MachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { quoteRemotePathWithHomeExpansion } from '../../ssh/shellQuote.js';
 import type { InteractiveSystemTaskContext } from '../interactiveTaskKinds.js';
 import type { RemoteBootstrapMachineParams } from '../kinds/remoteSshBootstrapMachineKind.js';
@@ -43,7 +44,7 @@ export async function installRemoteCli(input: Readonly<{
     createPromptId: () => string;
     prepareManagedBootstrap?: PrepareManagedDedicatedBootstrap;
   }>;
-}>): Promise<Readonly<{ binaryPath: string }>> {
+}>): Promise<Readonly<{ binaryPath: string; initialAdminAccess?: MachineAdminAccessV1 }>> {
   const { transport, bootstrap } = input;
   const managedEnrollment = bootstrap?.parsed.managedEnrollment;
   const homeTarget = bootstrap?.parsed.homeTarget;
@@ -51,7 +52,7 @@ export async function installRemoteCli(input: Readonly<{
     throw new SystemTaskExecutionError('guest_cli_identity_unavailable', 'Managed installation requires its selected Home URL.');
   }
   const identity = bootstrap?.parsed.enrollmentIdentity;
-  let prepare: ((binaryPath: string) => Promise<void>) | undefined;
+  let prepare: ((binaryPath: string) => Promise<MachineAdminAccessV1 | void>) | undefined;
   if (bootstrap && identity?.kind === 'dedicatedDaemonUser' && !bootstrap.enrolledMachineId && bootstrap.bootstrapInstalled !== true) {
     const context = bootstrap.context;
     if (!context) throw new SystemTaskExecutionError('managed_enrollment_unavailable', 'Dedicated enrollment requires its admitted bootstrap owner.');
@@ -110,7 +111,7 @@ export async function installRemoteCli(input: Readonly<{
         'The selected release does not support Personal Home commands on the SSH host. Update the remote Happier CLI and try again.');
     }
   }
-  if (prepare) await prepare(installed.binaryPath);
+  const initialAdminAccess = await prepare?.(installed.binaryPath);
   // The dedicated bootstrap enables linger for its own account. Any other enrolling
   // account's user service would stop when this SSH session ends without it.
   if (bootstrap && identity?.kind !== 'dedicatedDaemonUser' && bootstrap.parsed.serviceMode !== 'none') {
@@ -122,5 +123,7 @@ export async function installRemoteCli(input: Readonly<{
         + 'Run "sudo loginctl enable-linger <user>" on the machine, or enroll with a dedicated daemon user.');
     }
   }
-  return installed;
+  return initialAdminAccess && initialAdminAccess.mode !== 'none'
+    ? { ...installed, initialAdminAccess }
+    : installed;
 }

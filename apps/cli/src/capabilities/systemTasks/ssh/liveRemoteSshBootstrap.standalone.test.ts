@@ -1,4 +1,5 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -49,7 +50,7 @@ vi.mock('node:child_process', async importOriginal => {
   };
 });
 
-afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); process.exitCode = undefined; });
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); process.exitCode = undefined; });
 
 async function runDesktopTask(params: unknown, taskId: string, answers: unknown[] = []) {
   const outputs: string[] = [];
@@ -96,14 +97,17 @@ it('does not turn a caller task id or synthetic managed correlation into standal
       .rejects.toMatchObject({ code: 'managed_enrollment_unavailable' });
     const runner = createSystemTasksRunner({ kinds: { bootstrap: createLiveRemoteSshBootstrapTaskKind() } });
     const managedEnrollment = {
-      homeId: 'foreign-home', managedId: 'synthetic-managed', requestId: 'foreign-request', expectedIntentRevision: 1,
+      homeId: 'srv_foreign_home', managedId: 'synthetic-managed', requestId: 'foreign-request', expectedIntentRevision: 1,
       controller: { machineId: 'foreign-controller', installationId: 'foreign-installation' },
       resource: { contributionRef: { pluginId: 'test.vm', localId: 'vm' }, schemaVersion: 1, value: { id: 'foreign-guest' } },
     };
-    await runner.start({ taskId: 'real-task', kind: 'bootstrap', params: { ...params, managedEnrollment } });
+    const homeTarget = resolveHomeTargetFromDescriptor({ descriptor: { v: 1, homeServerIdentityId: managedEnrollment.homeId,
+      canonicalServerUrl: params.relay.relayUrl, revision: 1,
+      endpoints: [{ kind: 'https', url: params.relay.relayUrl }] }, authority: 'trusted_enrollment' });
+    await runner.start({ taskId: 'real-task', kind: 'bootstrap', params: { ...params, homeTarget, managedEnrollment } });
     expect(await runner.wait({ taskId: 'real-task' })).toMatchObject({ ok: false, error: { code: 'managed_enrollment_unavailable' } });
     expect(boundary.requests).toEqual([]);
-    const desktop = await runDesktopTask({ ...params, knownHostsMode: 'system', managedEnrollment }, 'real-desktop-task');
+    const desktop = await runDesktopTask({ ...params, knownHostsMode: 'system', homeTarget, managedEnrollment }, 'real-desktop-task');
     expect(desktop.result).toMatchObject({ ok: false, error: { code: 'managed_enrollment_unavailable' } });
     expect(boundary.requests).toEqual([]);
   } finally { boundary.run = null; await rm(root, { recursive: true, force: true }); }
@@ -122,6 +126,15 @@ it.each(['task', 'cli', 'hsetup', 'hsetup-ask'] as const)('uses admitted standal
     const homeTarget = resolveHomeTargetFromDescriptor({ descriptor: { v: 1, homeServerIdentityId: 'srv_ssh_home',
       canonicalServerUrl: 'https://home.example.test', revision: 1,
       endpoints: [{ kind: 'https', url: 'https://home.example.test' }] }, authority: 'trusted_enrollment' });
+    const archivePath = '/v1/runtime/guest-cli/payloads/linux/x64';
+    const archiveContent = 'archive handed to the native SSH boundary';
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url === `https://home.example.test${archivePath}`) return new Response(archiveContent);
+      expect(url).toBe('https://home.example.test/v1/features');
+      return Response.json({ capabilities: { guestCli: { source: 'home-payload', line: '0.3', channel: 'stable', payloads: [
+        { target: { os: 'linux', arch: 'x64' }, sha256: createHash('sha256').update(archiveContent).digest('hex'), url: archivePath },
+      ] } } });
+    });
     boundary.run = async request => {
       // The actual SSH boundary receives one POSIX-quoted bash -lc payload.
       const shellArgument = request.remoteCommand.at(-1)!;
@@ -154,7 +167,8 @@ it.each(['task', 'cli', 'hsetup', 'hsetup-ask'] as const)('uses admitted standal
       if (command === 'uname -s') return ok('Linux\n');
       if (command === 'id -u happier') return ok('1001\n');
       if (command.includes('"arch"')) return ok(JSON.stringify({ platform: 'linux', arch: 'x86_64' }));
-      if (command.includes('mktemp -d /tmp/happier-bootstrap-upload.')) return ok('/tmp/happier-bootstrap-upload.test\n');
+      if (command === 'mktemp -d /tmp/happier-bootstrap-upload.XXXXXXXX') return ok('/tmp/happier-bootstrap-upload.test\n');
+      if (command.includes('bootstrap-upload.') && command.includes('mktemp -d')) return ok('/tmp/happier-bootstrap-upload.test\nversions_absent\n');
       if (command.includes('current_target##*/')) return ok('current=test\nprevious=\nversion=test\n');
       // Invalid remote auth output deliberately stops AFTER bootstrap, before
       // this bounded fixture would need a real Account pairing credential.
@@ -224,6 +238,15 @@ it.each(['task', 'cli', 'hsetup', 'hsetup-ask'] as const)('uses admitted standal
     const commands = boundary.requests.map(request => request.remoteCommand.join(' '));
     expect(commands.findIndex(command => command.includes('effect-internal'))).toBeLessThan(commands.findIndex(command => command.includes('auth')));
     expect(commands.find(command => command.includes('auth'))).toContain('runuser -u happier');
+    const pairing = boundary.requests[commands.findIndex(command => command.includes('enroll-remote'))];
+    expect(pairing).toBeDefined();
+    const pairingInput: unknown = JSON.parse(String(pairing?.input));
+    if (entry === 'hsetup-ask') {
+      expect(pairingInput).toMatchObject({ initialAdminAccess: { version: 1, mode: 'ask', administratorUsername: 'operator' } });
+      expect(String(pairing?.input)).not.toContain('desktop-transient-password');
+    } else {
+      expect(pairingInput).not.toHaveProperty('initialAdminAccess');
+    }
     expect(JSON.stringify(boundary.plans)).not.toContain('managedId');
   } finally { boundary.run = null; await rm(root, { recursive: true, force: true }); }
 });
