@@ -11513,7 +11513,6 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 freeWord: "可用",
                 inUseWord: "已用",
                 inUseAmount: ({ used }) => `已用 ${used}`,
-                freeAndInUse: ({ free, used }) => `可用 ${free} · 已用 ${used}`,
                 freeOfTotal: ({ free, total }) => `${total} 中可用 ${free}`,
                 pressureLabel: ({ level }) => `内存压力：${level}`,
                 levels: {

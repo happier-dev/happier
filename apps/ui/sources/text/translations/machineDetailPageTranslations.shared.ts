@@ -1103,7 +1103,6 @@ export const english = {
             freeWord: 'free',
             inUseWord: 'in use',
             inUseAmount: ({ used }: { used: string }) => `${used} in use`,
-            freeAndInUse: ({ free, used }: { free: string; used: string }) => `${free} free · ${used} in use`,
             freeOfTotal: ({ free, total }: { free: string; total: string }) => `${free} free of ${total}`,
             pressureLabel: ({ level }: { level: string }) => `Memory pressure: ${level}`,
             levels: {
@@ -2801,7 +2800,7 @@ export const english = {
             unsupported: ({ machine, service }: { machine: string; service: string }) => `${machine} can’t do that for ${service}.`,
         },
         facts: { health: 'Health', port: 'Port', memory: 'Memory', limits: 'Limits', replicas: 'Replicas', replicasDeclared: ({ count }: { count: string }) => `${count} declared`, restartPolicy: 'Restart policy', restart: { never: 'Never', always: 'Always', onFailure: 'On failure', unlessStopped: 'Unless stopped' }, notReported: 'Not reported' },
-        health: { noCheck: 'no health check', notVerified: 'health not verified', failing: 'health check failing', degraded: 'degraded', running: ({ health }: { health: string }) => `running, ${health}` },
+        health: { noCheck: 'no health check', notVerified: 'health not verified', failing: 'health check failing', degraded: 'degraded', running: ({ health }: { health: string }) => `Running, ${health}` },
         logs: {
             title: 'Logs',
             description: ({ service }: { service: string }) => `The latest lines from ${service}.`,

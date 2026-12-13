@@ -442,6 +442,7 @@ const StarterRow = React.memo(function StarterRow(
     <View ref={anchorRef} collapsable={false}>
       <Item
         testID={`subject-triggers-starter:${props.starter}`}
+        subtitle={t('workflows.triggers.guided.starterState')}
         title={props.starter === 'deployOnPush' ? t('workflows.examples.deployOnPush.title')
           : props.starter === 'scheduledJob' ? t('workflows.examples.runJobOnSchedule.title')
           : t(`workflows.triggers.guided.starter.${props.starter}`)}

@@ -11619,7 +11619,6 @@ const machineDetailPageTranslations = { ca: translated({
                 freeWord: "lliure",
                 inUseWord: "en ús",
                 inUseAmount: ({ used }) => `${used} en ús`,
-                freeAndInUse: ({ free, used }) => `${free} lliure · ${used} en ús`,
                 freeOfTotal: ({ free, total }) => `${free} lliure de ${total}`,
                 pressureLabel: ({ level }) => `Pressió de memòria: ${level}`,
                 levels: {
@@ -13316,7 +13315,7 @@ const machineDetailPageTranslations = { ca: translated({
                 unsupported: ({ machine, service }) => `${machine} no pot fer això amb ${service}.`,
             },
             facts: { health: 'Salut', port: 'Port', memory: 'Memòria', limits: 'Límits', replicas: 'Rèpliques', replicasDeclared: ({ count }) => `${count} declarades`, restartPolicy: 'Política de reinici', restart: { never: 'Mai', always: 'Sempre', onFailure: 'En fallar', unlessStopped: 'Tret que s’aturi' }, notReported: 'No informat' },
-            health: { noCheck: 'sense comprovació de salut', notVerified: 'salut no verificada', failing: 'la comprovació de salut falla', degraded: 'degradat', running: ({ health }) => `en marxa, ${health}` },
+            health: { noCheck: 'sense comprovació de salut', notVerified: 'salut no verificada', failing: 'la comprovació de salut falla', degraded: 'degradat', running: ({ health }) => `En marxa, ${health}` },
             logs: {
                 title: 'Logs',
                 description: ({ service }) => `Les darreres línies de ${service}.`,

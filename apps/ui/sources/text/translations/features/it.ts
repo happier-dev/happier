@@ -11626,7 +11626,6 @@ const machineDetailPageTranslations = { it: translated({
                 freeWord: "libera",
                 inUseWord: "in uso",
                 inUseAmount: ({ used }) => `${used} in uso`,
-                freeAndInUse: ({ free, used }) => `${free} libera · ${used} in uso`,
                 freeOfTotal: ({ free, total }) => `${free} libera su ${total}`,
                 pressureLabel: ({ level }) => `Pressione della memoria: ${level}`,
                 levels: {
@@ -13323,7 +13322,7 @@ const machineDetailPageTranslations = { it: translated({
                 unsupported: ({ machine, service }) => `${machine} non può farlo per ${service}.`,
             },
             facts: { health: 'Salute', port: 'Porta', memory: 'Memoria', limits: 'Limiti', replicas: 'Repliche', replicasDeclared: ({ count }) => `${count} dichiarate`, restartPolicy: 'Criterio di riavvio', restart: { never: 'Mai', always: 'Sempre', onFailure: 'In caso di errore', unlessStopped: 'Salvo se fermato' }, notReported: 'Non riportato' },
-            health: { noCheck: 'nessun controllo di salute', notVerified: 'salute non verificata', failing: 'controllo di salute non superato', degraded: 'degradato', running: ({ health }) => `in esecuzione, ${health}` },
+            health: { noCheck: 'nessun controllo di salute', notVerified: 'salute non verificata', failing: 'controllo di salute non superato', degraded: 'degradato', running: ({ health }) => `In esecuzione, ${health}` },
             logs: {
                 title: 'Log',
                 description: ({ service }) => `Le ultime righe di ${service}.`,

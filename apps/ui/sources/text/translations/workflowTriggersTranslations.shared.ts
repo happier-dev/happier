@@ -388,6 +388,7 @@ export const en = {
             chainReview: ({ subject }: { subject: string }) => `Independently review the fix for ${subject}. Report actual validation commands, exit codes and results, and skipped checks with reasons. Distinguish a PR created, tests passed, a deployed effect and recovery observed by canonical health; missing evidence stays unknown. Do not merge or redeploy automatically.`,
         },
         notifyMessage: ({ subject }: { subject: string }) => `An automation on ${subject} finished. The result is in your Inbox.`,
+        starterState: 'Not set up',
         starter: {
             addCheck: "Add a check",
             healthFailed: "Investigate when health fails",

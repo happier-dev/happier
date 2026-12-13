@@ -11662,7 +11662,6 @@ const machineDetailPageTranslations = { ru: translated({
                 freeWord: "свободно",
                 inUseWord: "занято",
                 inUseAmount: ({ used }) => `занято ${used}`,
-                freeAndInUse: ({ free, used }) => `свободно ${free} · занято ${used}`,
                 freeOfTotal: ({ free, total }) => `свободно ${free} из ${total}`,
                 pressureLabel: ({ level }) => `Давление на память: ${level}`,
                 levels: {
@@ -13358,7 +13357,7 @@ const machineDetailPageTranslations = { ru: translated({
                 unsupported: ({ machine, service }) => `${machine} не может сделать это для ${service}.`,
             },
             facts: { health: 'Состояние', port: 'Порт', memory: 'Память', limits: 'Лимиты', replicas: 'Реплики', replicasDeclared: ({ count }) => `Объявлено: ${count}`, restartPolicy: 'Политика перезапуска', restart: { never: 'Никогда', always: 'Всегда', onFailure: 'При сбое', unlessStopped: 'Пока не остановлен' }, notReported: 'Нет данных' },
-            health: { noCheck: 'нет проверки состояния', notVerified: 'состояние не подтверждено', failing: 'проверка состояния не проходит', degraded: 'с ограничениями', running: ({ health }) => `работает, ${health}` },
+            health: { noCheck: 'нет проверки состояния', notVerified: 'состояние не подтверждено', failing: 'проверка состояния не проходит', degraded: 'с ограничениями', running: ({ health }) => `Работает, ${health}` },
             logs: {
                 title: 'Логи',
                 description: ({ service }) => `Последние строки ${service}.`,

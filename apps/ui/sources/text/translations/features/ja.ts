@@ -11573,7 +11573,6 @@ const machineDetailPageTranslations = { ja: translated({
                 freeWord: "空き",
                 inUseWord: "使用中",
                 inUseAmount: ({ used }) => `使用中 ${used}`,
-                freeAndInUse: ({ free, used }) => `空き ${free} · 使用中 ${used}`,
                 freeOfTotal: ({ free, total }) => `${total} 中 ${free} 空き`,
                 pressureLabel: ({ level }) => `メモリプレッシャー: ${level}`,
                 levels: {
