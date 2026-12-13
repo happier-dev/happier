@@ -2916,6 +2916,46 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(getStorage().getState().workflowTriggerSetsById[initial.set.automationId]?.triggers).toHaveLength(1);
     });
 
+    it('restores a removed attached trigger through Undo and preserves a later edit', async () => {
+        const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+        const boundary = await serveMountedDraftActionHome();
+        const initial = await addDirectTrigger({ workflow: SAVED_TRIGGER_WORKFLOW_ID,
+            project: { machineId: 'machine-a', directory: '/repo' }, trigger: { kind: 'schedule', enabled: true,
+                schedule: { kind: 'interval', everyMs: 86400000, scheduleExpr: null, timezone: null } } });
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+        const snapshot = () => readBodyProps()!.mountedDraftActions!.getSnapshot()!;
+        await vi.waitFor(() => expect(snapshot().settings.triggers.rows).toHaveLength(1));
+        const initialRows = snapshot().settings.triggers.rows;
+        expect(initialRows.map(row => row.identity.triggerId)).toEqual([initial.triggerId]);
+        const findBlock = () => screen.findByType(WorkflowEditorBody)?.findAllByType(WorkflowTriggerBlock)
+            .find(block => block.props.testID === `workflow-editor-trigger:saved:${initial.triggerId}`);
+        if (!findBlock()) await screen.pressByTestIdAsync('workflow-editor-when-toggle');
+        const remove = async () => { await act(async () => { findBlock()!.props.onRemove(); }); };
+        const writesBefore = boundary.requests.filter(({ path, method }) => path.startsWith('/v3/automations')
+            && path !== '/v3/automations/query' && method !== 'GET');
+
+        try {
+            await remove();
+            expect(snapshot().settings.triggers.rows).toEqual([]);
+            const notice = readPresentationNotice();
+            expect(notice?.undo).toMatchObject({ label: t('workflows.editor.undo'), run: expect.any(Function) });
+            await act(async () => { notice!.undo!.run(); });
+            expect(snapshot().settings.triggers.rows).toEqual(initialRows);
+
+            await remove();
+            const previousUndo = readPresentationNotice()!.undo!;
+            await act(async () => { readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get(), name: 'Keep later edit' }); });
+            await act(async () => { previousUndo.run(); });
+            expect(snapshot().settings.triggers.rows).toEqual(initialRows);
+            expect(readBodyProps()!.draftStore.get().name).toBe('Keep later edit');
+            expect(boundary.requests.filter(({ path, method }) => path.startsWith('/v3/automations')
+                && path !== '/v3/automations/query' && method !== 'GET')).toEqual(writesBefore);
+        } finally {
+            const notice = readPresentationNotice();
+            if (notice?.key === `workflow-draft-removal:${snapshot().draftId}`) retirePresentationNotice(notice.key);
+        }
+    });
+
     it('Copy retires the originating inline-trigger retarget while retaining personal-memory retry', async () => {
         const boundary = await serveMountedDraftActionHome();
         const { storeTriggerWorkflowSeed } = await import('../triggers/triggerWorkflowSeed');

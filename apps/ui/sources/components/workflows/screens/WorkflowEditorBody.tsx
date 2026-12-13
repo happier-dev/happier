@@ -83,6 +83,7 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import {
     findWorkflowBlock,
     walkWorkflowBlocks,
+    type WorkflowBlockRemoval,
 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { insertWorkflowStarterExample, type WorkflowEditorDraft, type WorkflowStarterExampleInsertion } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowStarterExampleSelection } from '@happier-dev/protocol/workflows/builtins/examples';
@@ -391,6 +392,7 @@ export type WorkflowEditorBodyProps = Readonly<{
     /** The header's quiet **Edit with an agent** (07 §3); absent where the editor cannot offer it. */
     onEditWithAgent?: () => void;
     onChange: (next: WorkflowEditorDraft, label?: string, committed?: boolean) => void;
+    onBlockRemoved?: (removal: WorkflowBlockRemoval) => void;
     /** The Host commits the inserted definition, source trigger and placement in one history edit. */
     onUseExample?: (insertion: WorkflowStarterExampleInsertion) => void;
     history?: WorkflowEditorHistoryControls;
@@ -1551,6 +1553,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             composerCustody,
             onChange,
             onSelect: props.onSelectBlock,
+            onBlockRemoved: props.onBlockRemoved,
             onCustomize: openInspector,
             onCommitChange: props.onCommitChange,
             onUseExample: useExample,
@@ -1580,6 +1583,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         documentPresentation,
         props.highlightedBlockIds,
         props.onCommitChange,
+        props.onBlockRemoved,
         props.onSelectBlock,
         props.resolveActionFieldOptions,
         props.selectedBlockId,

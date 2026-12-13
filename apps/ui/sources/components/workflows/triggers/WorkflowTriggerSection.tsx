@@ -149,6 +149,7 @@ export type WorkflowTriggerSectionProps = Readonly<{
     onChangeDraft: (next: WorkflowTriggerDraft) => void;
     onEditSeedApplied?: React.ComponentProps<typeof TriggerPluginEventRows>['onEditSeedApplied'];
     retainedEvent?: React.ComponentProps<typeof TriggerPluginEventRows>['retainedEvent'];
+    onRemoveRow?: (row: WorkflowTriggerRowRef, rowKey: string, title: string) => void;
     status: 'loading' | 'ready' | 'failed';
     onRetry: () => void;
     /** The steps have unsaved changes, so the description adds "Save to include your changes." */
@@ -174,7 +175,6 @@ export type WorkflowTriggerSectionProps = Readonly<{
     incomplete?: Readonly<{
         state: WorkflowTriggerIncomplete;
         onChange: (update: (current: WorkflowTriggerIncomplete) => WorkflowTriggerIncomplete) => void;
-        onRemove?: (clientId: string) => void;
     }>;
 }>;
 
@@ -251,8 +251,10 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const { pending, edits } = incomplete;
     const setPending = (update: (current: readonly PendingStart[]) => readonly PendingStart[]) =>
         updateIncomplete((current) => ({ ...current, pending: update(current.pending) }));
-    const removePending = props.incomplete?.onRemove
-        ?? ((clientId: string) => setPending(current => current.filter(item => item.clientId !== clientId)));
+    const removePending = (clientId: string, title: string) => {
+        if (props.onRemoveRow) props.onRemoveRow({ kind: 'new', clientId }, `new:${clientId}`, title);
+        else setPending(current => current.filter(item => item.clientId !== clientId));
+    };
     const setEdits = (update: (current: WorkflowTriggerIncomplete['edits']) => WorkflowTriggerIncomplete['edits']) =>
         updateIncomplete((current) => ({ ...current, edits: update(current.edits) }));
     const [addOpen, setAddOpen] = React.useState(false);
@@ -267,6 +269,14 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const change = props.onChangeDraft;
     const toggleEnabled = useEventCallback((row: WorkflowTriggerRowModel) => {
         if (props.accountLifetime?.isCurrent() === false || !rows.includes(row) || edits[row.key] !== undefined) return;
+    const removeRow = (row: WorkflowTriggerRowModel) => {
+        if (props.onRemoveRow) {
+            props.onRemoveRow(rowRef(row), row.key, formatTriggerSummary(row.trigger, { form: 'name' }));
+            return;
+        }
+        setEdits(({ [row.key]: _dropped, ...rest }) => rest);
+        change(removeWorkflowTriggerRow(props.draft, rowRef(row)));
+    };
         if (row.kind === 'saved') {
             change(editWorkflowTriggerDraft(props.draft, { kind: 'update', triggerId: row.triggerId, enabled: !row.enabled }));
             return;
@@ -461,10 +471,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                         ? { eventEdit: { automationId: props.set.automationId, triggerId: row.triggerId } } : {})}
                     {...(props.onEditSeedApplied ? { onEditSeedApplied: props.onEditSeedApplied } : {})}
                     onChangeWhen={(next) => editRow(row, next)}
-                    onRemove={() => {
-                        setEdits(({ [row.key]: _dropped, ...rest }) => rest);
-                        change(removeWorkflowTriggerRow(props.draft, rowRef(row)));
-                    }}
+                    onRemove={() => removeRow(row)}
                     {...(edited !== undefined ? {} : { onToggleEnabled: () => {
                         if (row.enabled || row.trigger.kind !== 'pluginEvent') {
                             toggleEnabled(row);
@@ -495,7 +502,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 onSelectStart={(id) => selectStart(item.when, id, (next) => editPending(item.clientId, next))}
                 {...placement} workspaceRefId={runsOn?.workspaceRefId} accountLifetime={props.accountLifetime} sessionId={lifetimeSessionId} sessionContext={sessionContext}
                 onChangeWhen={(when) => editPending(item.clientId, when)}
-                onRemove={() => removePending(item.clientId)} />
+                onRemove={() => removePending(item.clientId, title)} />
         )),
     ];
     const addFooter = catalogMachineName === null ? undefined : (
@@ -561,10 +568,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                                 ? formatTriggerSummary(row.trigger, { form: 'detail' })
                                 : summary === title || row.trigger.kind === 'runLifecycle' ? t('workflows.page.inspector.options') : summary }),
                     onSelectStart: (id) => selectStart(when, id, (next) => editRow(row, next)),
-                    onRemove: () => {
-                        setEdits(({ [row.key]: _dropped, ...rest }) => rest);
-                        change(removeWorkflowTriggerRow(props.draft, rowRef(row)));
-                    },
+                    onRemove: () => removeRow(row),
                     payloadless: when?.kind === 'schedule',
                     readInputSchema: () => readTriggerInputSchema(when, edited === undefined ? row.payloadSchema : undefined),
                     renderOutput: () => renderHistory(row),
@@ -579,7 +583,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             ...pendingRows.map(({ item, title, nativeSourceName, incomplete }, index): WorkflowTriggerSentenceLine => ({ key: `new:${item.clientId}`,
                 startId: readWorkflowTriggerStartId(item.when), startTitle: title, detail: nativeSourceName ?? null, enabled: item.enabled ?? true, incomplete,
                 onSelectStart: (id) => selectStart(item.when, id, (next) => editPending(item.clientId, next)),
-                onRemove: () => removePending(item.clientId),
+                onRemove: () => removePending(item.clientId, title),
                 payloadless: item.when.kind === 'schedule',
                 readInputSchema: () => readTriggerInputSchema(item.when),
                 renderRows: () => blocks[rows.length + index] })),

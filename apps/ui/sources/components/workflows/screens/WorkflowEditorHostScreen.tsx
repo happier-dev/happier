@@ -35,11 +35,12 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { getClipboardStringSafe } from '@/utils/ui/clipboard';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 
 import { matchesWorkflowAcceptedDefinitionV1 } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { readDeviceTimeZone } from '../triggers/sessionTriggerForm';
-import { prepareWorkflowTriggerWhenAddition, projectWorkflowDraftIncompleteTriggers } from '../triggers/workflowTriggerStarts';
+import { prepareWorkflowTriggerWhenAddition, projectWorkflowDraftIncompleteTriggers, removeWorkflowTriggerRow } from '../triggers/workflowTriggerStarts';
 import type { WorkflowCompanionAddTrigger, WorkflowCompanionUndoTrigger } from '../events/WorkflowLiveEventsPane';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { WORKFLOW_STARTER_EXAMPLES_V1, type WorkflowStarterExampleSelection, type WorkflowStarterExampleV1 } from '@happier-dev/protocol/workflows/builtins/examples';
@@ -77,7 +78,7 @@ import {
     type WorkflowEditorViewState,
 } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowStarterSessionTarget } from '@happier-dev/protocol/workflows/builtins/examples';
-import { applyWorkflowDefinitionEditsV1, countWorkflowStepsV1, setWorkflowDefaultField, setWorkflowStepExecutionField, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { applyWorkflowDefinitionEditsV1, countWorkflowStepsV1, restoreWorkflowBlock, setWorkflowDefaultField, setWorkflowStepExecutionField, walkWorkflowBlocks, type WorkflowBlockRemoval } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { WorkflowDraftEditInputV1Schema, WorkflowMountedDraftV1Schema, type WorkflowDraftEditInputV1, type WorkflowDraftMutationResultV1 } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 import type { WorkflowMountedDraftActions } from '@/sync/ops/actions/workflowAuthoringAction';
 import { callWorkflowAction, type WorkflowActionCallerContext, type WorkflowActionOperation } from '@/sync/domains/workflows/callWorkflowAction';
@@ -2774,6 +2775,72 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const onChangeTriggerDispatch = useEventCallback((patch: Pick<WorkflowTriggerSetContextDraft, 'priority' | 'maxActiveRuns' | 'postSummaryToSource'>) => {
         onChangeTriggerDraft(editWorkflowTriggerDraft(triggers.readDraft(), { kind: 'setContext', context: patch }));
     });
+    const offerRemovalUndo = useEventCallback((title: string, restore: (current: WorkflowEditorSnapshot) => void) => {
+        const draftId = snapshotRef.current?.draft.draftId;
+        if (draftId === undefined || !accountLifetime?.isCurrent()) return;
+        const sourceIsCurrent = captureSourceGeneration();
+        publishPresentationNotice({
+            key: `workflow-draft-removal:${draftId}`,
+            severity: 'info',
+            message: t('workflows.editor.removedBlock', { block: title }),
+            emphasis: title,
+            undo: { label: t('workflows.editor.undo'), run: () => {
+                const current = snapshotRef.current;
+                if (sourceIsCurrent() && accountLifetime.isCurrent() && current?.draft.draftId === draftId) restore(current);
+            } },
+        });
+    });
+    const restoreRemovedBlock = useEventCallback((current: WorkflowEditorSnapshot, removal: WorkflowBlockRemoval) => {
+        if (!canEditDefinition) return;
+        const draft = restoreWorkflowBlock(current.draft, removal);
+        if (changeSnapshot({ draft }, t('workflows.editor.undo'))) setDraft(draft);
+    });
+    const onBlockRemoved = useEventCallback((removal: WorkflowBlockRemoval) => {
+        offerRemovalUndo(workflowBlockReferenceLabel(removal.block), current => restoreRemovedBlock(current, removal));
+    });
+    const restoreRemovedTrigger = useEventCallback((settings: Partial<Pick<WorkflowEditorSnapshot, 'triggers' | 'incompleteTriggers'>>) => {
+        const result = editMountedDraft({ expectedDraftRevision: history.getRevision(), settings }, t('workflows.editor.undo'));
+        if (result.status === 'refused') {
+            void Modal.alert(t('workflows.editor.undo'), formatWorkflowProblemMessage(new WorkflowActionError({
+                message: result.reason, rawCode: result.reason,
+            })));
+        }
+    });
+    const onRemoveTriggerRow = useEventCallback<Parameters<NonNullable<React.ComponentProps<typeof WorkflowTriggerSection>['onRemoveRow']>>, void>((row, rowKey, title) => {
+        const current = snapshotRef.current;
+        if (current === null) return;
+        const matchesTrigger = (candidate: WorkflowEditorSnapshot['triggers']['rows'][number]) => row.kind === 'saved'
+            ? candidate.identity.triggerId === row.triggerId : candidate.identity.clientId === row.clientId;
+        const matchesPending = (candidate: WorkflowEditorSnapshot['incompleteTriggers']['pending'][number]) =>
+            row.kind === 'new' && candidate.clientId === row.clientId;
+        const triggerIndex = current.triggers.rows.findIndex(matchesTrigger);
+        const pendingIndex = current.incompleteTriggers.pending.findIndex(matchesPending);
+        const trigger = current.triggers.rows[triggerIndex];
+        const pending = current.incompleteTriggers.pending[pendingIndex];
+        if (trigger === undefined && pending === undefined) return;
+        const { [rowKey]: incompleteEdit, ...remainingEdits } = current.incompleteTriggers.edits;
+        const settings = {
+            ...(trigger === undefined ? {} : { triggers: triggers.captureSnapshot(removeWorkflowTriggerRow(triggers.readDraft(), row)) }),
+            incompleteTriggers: { edits: remainingEdits, pending: current.incompleteTriggers.pending.filter(item => !matchesPending(item)) },
+        };
+        const result = editMountedDraft({ expectedDraftRevision: history.getRevision(), settings }, t('workflows.editor.history.triggers'));
+        if (result.status !== 'applied') return;
+        offerRemovalUndo(title, latest => {
+            const { pending: latestPending, edits } = latest.incompleteTriggers;
+            const rows = latest.triggers.rows;
+            if (rows.some(matchesTrigger) || latestPending.some(matchesPending)) return;
+            restoreRemovedTrigger({
+                ...(trigger === undefined ? {} : { triggers: { ...latest.triggers,
+                    rows: [...rows.slice(0, triggerIndex), trigger, ...rows.slice(triggerIndex)],
+                } }),
+                incompleteTriggers: {
+                    pending: pending === undefined ? latestPending
+                        : [...latestPending.slice(0, pendingIndex), pending, ...latestPending.slice(pendingIndex)],
+                    edits: incompleteEdit === undefined ? edits : { ...edits, [rowKey]: incompleteEdit },
+                },
+            });
+        });
+    });
     const companionExecution = useMountedActionExecution(activeAccountScope);
     const editCompanionTrigger = useEventCallback(async (
         patch: Pick<WorkflowDraftEditInputV1, 'triggerEdit'> | { settings: { triggers: JsonValue } },
@@ -2824,9 +2891,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             incompleteTriggers: update(current.incompleteTriggers),
         } }, t('workflows.editor.history.triggers'));
     });
-    const triggerIncomplete = React.useMemo(() => ({ state: triggers.incomplete, onChange: onChangeIncompleteTriggers,
-        onRemove: (clientId: string) => { void onUndoAddedTrigger(clientId); } }),
-        [triggers.incomplete, onChangeIncompleteTriggers, onUndoAddedTrigger]);
+    const triggerIncomplete = React.useMemo(() => ({ state: triggers.incomplete, onChange: onChangeIncompleteTriggers }),
+        [triggers.incomplete, onChangeIncompleteTriggers]);
     const startContext = definitionDraftSeed?.startContext;
     const retainedEvent = definitionDraftSeed?.retainedEvent;
     const savedDefinitionId = saved?.definitionId;
@@ -2847,6 +2913,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             onRetry: triggers.retry,
             whereTarget: projectTarget,
             whereSummary: formatWorkflowWhereSummary({ target: projectTarget, machineName, machineHomeDir }),
+            onRemoveRow: onRemoveTriggerRow,
             inputs: triggerInputs,
             stepsUnsavedSource: stepsUnsavedStore,
             incomplete: triggerIncomplete,
@@ -2890,6 +2957,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         onUndoAddedTrigger,
         projectTarget,
         props.accountLifetime,
+        onRemoveTriggerRow,
         retainedEvent,
         saveFromUi,
         savedDefinitionId,
@@ -2999,6 +3067,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 accountLifetime={props.accountLifetime}
                 draftStore={bodyDraftStore}
                 onBack={draftNavigation.requestBack}
+                onBlockRemoved={onBlockRemoved}
                 focusNameOnMount={newCatalogSource !== null && (catalogSeed !== undefined || newCatalogSource.exampleKey !== undefined)}
                 documentPresentation={documentPresentation}
                 {...(!canEditDefinition || saved === null || !detailsPaneAvailable ? {} : { onEditWithAgent: editWithAgent })}
