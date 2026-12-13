@@ -24,6 +24,7 @@ const ReceiptSchema = z.strictObject({
     deploymentChildIdentity: z.optional(z.string()),
     requesterWorkAttributionV1: z.optional(RequesterWorkAttributionV1Schema),
     setupRestartResult: z.optional(MachineSetupApplyResultV1Schema),
+    setupRestartRuntimeId: z.optional(z.string()),
     setupRestartJournalAccess: z.optional(z.enum(['readable', 'denied'])),
     setupRunId: z.optional(WorkflowRunIdV1Schema),
 });

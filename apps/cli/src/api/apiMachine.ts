@@ -2136,6 +2136,7 @@ export class ApiMachineClient {
             publishContent: content => { emitActionOperationSnapshotV1({ socket: this.socket, machineId: this.machine.id, content }); },
         });
         this.actionOperationRuntime = createHostActionOperationRuntime({
+            runtimeId: this.ownershipMetadata.runtimeId,
             ...(this.lifecycleDependencies.projectOpenReceiptPersistence !== undefined
                 ? { projectOpenReceiptPersistence: this.lifecycleDependencies.projectOpenReceiptPersistence } : {}),
             serverId: configuration.activeServerId,

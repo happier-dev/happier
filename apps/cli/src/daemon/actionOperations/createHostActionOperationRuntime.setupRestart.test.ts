@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions';
 
 import { readEffectiveSystemJournalAccess } from '@/daemon/service/userManagerGroups';
+import { resolveDaemonRuntimeId } from '../startDaemon';
 import { createHostActionOperationRuntime } from './createHostActionOperationRuntime';
 import { prepareProjectOpenReceiptPersistence } from './projectOpenReceiptPersistence';
 
@@ -29,7 +30,9 @@ describe('Machine Setup user-service restart', () => {
       const snapshots: ActionOperationSnapshotV1[] = [];
       const operationId = 'setup-before-restart';
       const result = { operationId };
+      const departingRuntimeId = 'departing-runtime';
       const runtime = async () => createHostActionOperationRuntime({ machineId: scope.machineId,
+        runtimeId: departingRuntimeId,
         resolveAccountId: async () => scope.accountId, generateOperationId: () => operationId,
         publishSnapshot: snapshot => { snapshots.push(snapshot); }, projectOpenReceiptPersistence: await open() });
       const departing = await runtime();
@@ -49,6 +52,11 @@ describe('Machine Setup user-service restart', () => {
       await expect.poll(() => restart.mock.calls.length).toBe(1);
       await dispatched.promise;
       expect(departing.store.get(scope, operationId)).toMatchObject({ state: 'running', cancellation: 'unsupported' });
+
+      const retained = (await open()).retained;
+      expect(retained[0]).toMatchObject({ setupRestartRuntimeId: departingRuntimeId });
+      expect(resolveDaemonRuntimeId({}, retained)).toBe(departingRuntimeId);
+      expect(resolveDaemonRuntimeId({ HAPPIER_DAEMON_RUNTIME_ID: 'explicit-runtime' }, retained)).toBe('explicit-runtime');
 
       const replacement = await runtime();
       const terminal = replacement.handlers.getV2({ waitForTerminal: true, operationId });
@@ -71,6 +79,9 @@ describe('Machine Setup user-service restart', () => {
       const settled = succeeded ? { state: 'succeeded', result } : { state: 'failed',
         error: { errorCode: groupsRefreshed ? 'journal_access_unconfirmed' : 'action_outcome_unknown', effectAttempted: true } };
       expect(await terminal).toMatchObject({ kind: 'found', operation: { operationId, ...settled } });
+      const settledReceipts = (await open()).retained;
+      expect(settledReceipts[0]).not.toHaveProperty('setupRestartRuntimeId');
+      expect(resolveDaemonRuntimeId({}, settledReceipts)).not.toBe(departingRuntimeId);
       expect(await (await runtime()).handlers.getV2({ operationId })).toMatchObject({ kind: 'found', operation: settled });
       expect(restart).toHaveBeenCalledOnce();
     } finally {

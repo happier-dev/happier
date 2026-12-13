@@ -44,6 +44,7 @@ import { createClientActionReverseDispatcher } from '@/session/actions/clientAct
 import { TrackedSession } from './types';
 import { MachineMetadata } from '@/api/types';
 import type { SpawnSessionResult } from '@/session/shared/spawnSessionContract';
+import { prepareProjectOpenReceiptPersistence, type RetainedProjectOpenReceipt } from './actionOperations/projectOpenReceiptPersistence';
 import { logger } from '@/ui/logger';
 import { startEventLoopFreezeWatch } from '@/utils/diagnostics/eventLoopFreezeWatch';
 import { DAEMON_STDERR_LOG_PATH_ENV } from '@/utils/logs/logRetention';
@@ -436,9 +437,11 @@ function resolvePositiveIntEnv(raw: string | undefined, fallback: number, bounds
   return Math.min(bounds.max, Math.max(bounds.min, parsed));
 }
 
-export function resolveDaemonRuntimeId(processEnv: NodeJS.ProcessEnv = process.env): string {
+export function resolveDaemonRuntimeId(processEnv: NodeJS.ProcessEnv = process.env,
+  retained: readonly RetainedProjectOpenReceipt[] = [], fallbackRuntimeId?: string): string {
   const inheritedRuntimeId = String(processEnv.HAPPIER_DAEMON_RUNTIME_ID ?? '').trim();
-  return inheritedRuntimeId || randomUUID();
+  return inheritedRuntimeId || retained.find(receipt => receipt.setupRestartResult !== undefined
+    && receipt.snapshot.state === 'running' && receipt.setupRestartRuntimeId)?.setupRestartRuntimeId || fallbackRuntimeId || randomUUID();
 }
 
 function resolveDaemonPluginRecoveryRequestedFromEnv(
@@ -531,7 +534,7 @@ export async function startDaemon(
   let stopMachineIrohAcceptor: () => Promise<void> = async () => {};
   let refreshMachinePeerMediationEndpointPublication: (() => Promise<unknown>) | null = null;
   const stopWorkspaceSyncRuntime = workspaceSyncRuntimeCustody.stop;
-  const runtimeId = resolveDaemonRuntimeId(process.env);
+  let runtimeId = resolveDaemonRuntimeId(process.env);
   const startupSource = resolveDaemonStartupSourceFromEnv(process.env);
   const serviceLabel = resolveDaemonServiceLabelFromEnv(process.env);
   const takeoverRequested = options.takeover ?? resolveDaemonTakeoverRequestedFromEnv(process.env);
@@ -823,6 +826,23 @@ export async function startDaemon(
       : null;
     let preflightMachineRegistration = bootstrapContext.preflightMachineRegistration;
     let machineId = bootstrapContext.machineId;
+    // The local lock is held: recover the supervised restart identity before any
+    // Machine client or runtime captures it. Reuse this adapter for operation recovery.
+    const projectOpenReceiptPersistence = externalActionAccountId ? await prepareProjectOpenReceiptPersistence({
+      directory: join(configuration.activeServerDir, 'action-operations'), keyPath: configuration.deviceLocalSecretKeyFile,
+      accountId: externalActionAccountId, machineId,
+    }).catch(() => {
+      logger.warn('Action operation receipt storage is unavailable; new Open and recovery operations will be refused before execution');
+      return null;
+    }) : null;
+    runtimeId = resolveDaemonRuntimeId(process.env, projectOpenReceiptPersistence?.retained, runtimeId);
+    if (runtimeId !== daemonStateOwner!.runtimeId) {
+      const state = { ...daemonStateOwner!, runtimeId };
+      if (!writeDaemonStateForLockOwner(daemonLockHandle, state)) {
+        throw new Error('Daemon startup lost lifecycle ownership before restart identity publication');
+      }
+      daemonStateOwner = state;
+    }
     const bootMachineRoles = await createDaemonMachineRolesRuntime({
       serverId: configuration.activeServerId,
       resolveMachineId: () => machineId,
@@ -4757,6 +4777,7 @@ export async function startDaemon(
           void machineRoles?.reload().catch(error => logger.debug('[DAEMON RUN] Machine roles refresh failed', error));
         },
         onProjectOperationInspection: () => projectWorkerAdmission?.notifyChanged(),
+        projectOpenReceiptPersistence,
         runtimeId,
         publicReleaseChannel,
         startupSource,

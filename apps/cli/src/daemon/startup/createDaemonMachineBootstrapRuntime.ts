@@ -200,6 +200,7 @@ export function createDaemonMachineBootstrapRuntime(
       readProjectFiniteLoad?: ApiMachineClientLifecycleDependencies['readProjectFiniteLoad'];
     }>;
     runtimeId: string;
+    projectOpenReceiptPersistence?: ApiMachineClientLifecycleDependencies['projectOpenReceiptPersistence'];
     publicReleaseChannel: PublicReleaseRingLabel;
     startupSource: string;
     serviceLabel: string | undefined;
@@ -547,6 +548,8 @@ export function createDaemonMachineBootstrapRuntime(
             serviceManaged: params.startupSource === 'background-service',
             ...(params.serviceLabel ? { serviceLabel: params.serviceLabel } : null),
           }, {
+            ...(params.projectOpenReceiptPersistence !== undefined
+              ? { projectOpenReceiptPersistence: params.projectOpenReceiptPersistence } : {}),
             controlPort: params.controlPort,
             acquireServiceExportForward: params.acquireServiceExportForward,
             onMachineControlReadinessChange: params.onMachineControlReadinessChange,

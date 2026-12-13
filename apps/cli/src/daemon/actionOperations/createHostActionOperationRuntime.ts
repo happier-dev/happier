@@ -197,6 +197,7 @@ export type HostActionOperationRuntime = Readonly<{
 }>;
 
 export function createHostActionOperationRuntime(deps: Readonly<{
+  runtimeId?: string;
   /** Exact configured Home binding, shared with the incumbent Session launch owner. */
   serverId?: string;
   machineId: string;
@@ -214,6 +215,7 @@ export function createHostActionOperationRuntime(deps: Readonly<{
   ) => boolean;
 }>): HostActionOperationRuntime {
   const store = createActionOperationStore({
+    ...(deps.runtimeId !== undefined ? { runtimeId: deps.runtimeId } : {}),
     ...(deps.onBackupOutcome ? { onBackupOutcome: deps.onBackupOutcome } : {}),
     ...(deps.publishSnapshot ? { onSnapshot: deps.publishSnapshot } : {}),
     ...(deps.projectOpenReceiptPersistence !== undefined ? { projectOpenReceiptPersistence: deps.projectOpenReceiptPersistence } : {}),

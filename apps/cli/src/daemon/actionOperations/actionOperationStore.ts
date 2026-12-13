@@ -141,6 +141,7 @@ function freezeSnapshot(snapshot: ActionOperationSnapshotV1): ActionOperationSna
 }
 
 export function createActionOperationStore(options?: Readonly<{
+  runtimeId?: string;
   now?: () => number;
   settledRetentionLimit?: number;
   settledRetentionMs?: number;
@@ -167,6 +168,7 @@ export function createActionOperationStore(options?: Readonly<{
     backupInput?: DeploymentBackupOperation['input']; backupTargetKey?: string; retainedTeardown?: RetainedTeardownExecution;
     creationContinuationResult?: ManagedCreationContinuationResult;
     setupRestartResult?: RetainedProjectOpenReceipt['setupRestartResult'];
+    setupRestartRuntimeId?: string;
     setupRestartJournalAccess?: RetainedProjectOpenReceipt['setupRestartJournalAccess']; setupRunId?: string }>>();
   const recoveredSetupRestarts = new Set<string>();
   // Derived from this owner's authored invocation input; imported history cannot
@@ -283,6 +285,8 @@ export function createActionOperationStore(options?: Readonly<{
         projectOpenReceiptPersistence.save({ version: 1, snapshot, inputIdentity: metadata.inputIdentity,
           ...(metadata.preparedInput !== undefined ? { preparedInput: metadata.preparedInput } : {}),
           ...(metadata.setupRestartResult ? { setupRestartResult: metadata.setupRestartResult } : {}),
+          ...(!isTerminal(snapshot) && metadata.setupRestartRuntimeId !== undefined
+            ? { setupRestartRuntimeId: metadata.setupRestartRuntimeId } : {}),
           ...(metadata.setupRestartJournalAccess ? { setupRestartJournalAccess: metadata.setupRestartJournalAccess } : {}),
           ...(metadata.setupRunId !== undefined ? { setupRunId: metadata.setupRunId } : {}),
           ...(metadata.deploymentChildIdentity ? { deploymentChildIdentity: metadata.deploymentChildIdentity } : {}),
@@ -389,6 +393,8 @@ export function createActionOperationStore(options?: Readonly<{
     snapshots.set(snapshot.operationId, snapshot);
     retainInvocation(snapshot, { inputIdentity: receipt.inputIdentity,
       ...(receipt.setupRestartResult ? { setupRestartResult: receipt.setupRestartResult } : {}),
+      ...(pendingSetupRestart && receipt.setupRestartRuntimeId !== undefined
+        ? { setupRestartRuntimeId: receipt.setupRestartRuntimeId } : {}),
       ...(receipt.setupRestartJournalAccess ? { setupRestartJournalAccess: receipt.setupRestartJournalAccess } : {}),
       ...(receipt.setupRunId !== undefined ? { setupRunId: receipt.setupRunId } : {}),
       ...(receipt.preparedInput !== undefined ? { preparedInput: receipt.preparedInput } : {}),
@@ -442,7 +448,8 @@ export function createActionOperationStore(options?: Readonly<{
       const setupRestartResult = MachineSetupApplyResultV1Schema.parse(result);
       if (!projectOpenReceiptPersistence || current?.state !== 'running' || !isSetupUserServiceRestartAction(current.actionId)
         || !metadata || setupRestartResult.operationId !== operationId) throw new Error('action_operation_unavailable');
-      invocationMetadata.set(operationId, { ...metadata, setupRestartResult, setupRestartJournalAccess });
+      invocationMetadata.set(operationId, { ...metadata, setupRestartResult, setupRestartJournalAccess,
+        ...(options?.runtimeId !== undefined ? { setupRestartRuntimeId: options.runtimeId } : {}) });
       try {
         mutate(operationId, snapshot => ({ ...snapshot, revision: snapshot.revision + 1, cancellation: 'unsupported' }));
       } catch (error) {
