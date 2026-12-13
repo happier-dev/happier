@@ -105,15 +105,6 @@ const install = `
         PRIMARY KEY (broker_id, provider_id)
     );`;
 
-// The broker tables are private deployment state rather than a Home/Vercel
-// schema. Keep a previously started broker readable while failing old operation
-// rows closed until they are recreated under the finite-allocation owner.
-const upgrade = `
-    ALTER TABLE broker_provision_operation ADD COLUMN IF NOT EXISTS e2b_template_id text;
-    ALTER TABLE broker_provision_operation ADD COLUMN IF NOT EXISTS expires_at bigint;
-    ALTER TABLE broker_provision_operation ADD COLUMN IF NOT EXISTS completion jsonb;
-`;
-
 export type PrivateProvisionReservation = Readonly<{
     providerId: string;
     e2bTemplateId: string;
@@ -195,8 +186,8 @@ type OperationRow = {
     operation_id: string; broker_id: string; home_id: string; account_id: string; funding_grant_id: string;
     arm_id: string; automation_id: string; template_version: string; trigger_id: string; scheduled_for: string;
     digest: string; provider_id: string; resource_tier: string; rate_micros_per_hour: string;
-    e2b_template_id: string | null; max_lease_seconds: string; reserved_credits: string; max_spend_micros: string;
-    expires_at: string | null; result: unknown; completion: unknown;
+    e2b_template_id: string; max_lease_seconds: string; reserved_credits: string; max_spend_micros: string;
+    expires_at: string; result: unknown; completion: unknown;
 };
 type OutcomeRow = { digest: string; result: unknown };
 type WithdrawalOutcomeRow = { result: unknown };
@@ -213,10 +204,6 @@ function allocationExpiresAt(now: number, maxLeaseSeconds: number): number {
         throw new TypeError('Private broker allocation deadline is not representable');
     }
     return now + durationMs;
-}
-function expiresAtFromRow(row: OperationRow): number | undefined {
-    const expiresAt = Number(row.expires_at);
-    return Number.isSafeInteger(expiresAt) && expiresAt > 0 ? expiresAt : undefined;
 }
 function assertReservation(reservation: PrivateProvisionReservation): void {
     if (!reservation.e2bTemplateId.trim()) throw new TypeError('e2bTemplateId must not be empty');
@@ -313,7 +300,6 @@ function sameOperationFunding(row: OperationRow, funding: PrivateProvisionFundin
 /** Private authority for finite funding, a signed arm, and the native receipt. */
 export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Readonly<{ now?: () => number }> = {}) {
     await pool.query(install);
-    await pool.query(upgrade);
     const now = input.now ?? (() => Date.now());
     const readFunding = async (brokerId: string, fundingGrantId: string) => {
         const { rows } = await pool.query<FundingRow>(`SELECT f.broker_id, f.home_id, f.account_id, f.funding_grant_id,
@@ -357,8 +343,8 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
         return rows[0] === undefined ? undefined : homeConnectionFromRow(rows[0]);
     };
     const pinnedOperationFromRow = async (operation: OperationRow): Promise<PrivateProvisionPersistedOperation | undefined> => {
-        const expiresAt = expiresAtFromRow(operation);
-        if (expiresAt === undefined) return undefined;
+        const expiresAt = Number(operation.expires_at);
+        if (!Number.isSafeInteger(expiresAt) || expiresAt <= 0) return undefined;
         const currentArm = await readArm(operation.broker_id, operation.arm_id);
         const currentFunding = await readFunding(operation.broker_id, operation.funding_grant_id);
         if (currentArm === undefined || currentFunding === undefined) return undefined;

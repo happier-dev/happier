@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
 
@@ -122,6 +122,7 @@ describe('private provision broker store', () => {
     it('withdraws an exact arm before the next provider admission and replays its durable receipt', async () => {
         const storage = await createBrokerTestDatabase();
         const pool = new Pool({ connectionString: storage.url });
+        const sql = vi.spyOn(pool, 'query');
         const { connectPrivateProvisionBrokerStore } = await import('./privateProvisionBrokerStore');
         const store = await connectPrivateProvisionBrokerStore(pool);
         const brokerId = 'private-broker';
@@ -134,6 +135,8 @@ describe('private provision broker store', () => {
         const reservation = { providerId: 'e2b', e2bTemplateId: 'broker-funded-template', resourceTier: 'standard_2vcpu_4gb', rateMicrosPerHour: 400_000,
             maxLeaseSeconds: 3_600, reservedCredits: 1_000, maxSpendMicros: 400_000 } as const;
         try {
+            expect.soft(sql.mock.calls, 'one private schema bootstrap round trip').toHaveLength(1);
+            sql.mockRestore();
             await store.pinVerifiedEnrollment({ ...selector, wrappingKeyId: 'private-provision-key',
                 wrappingPublicKey: 'broker-wrapping-key', accountSigningPublicKey: 'account-signing-key' });
             await store.pinOperatorFundingGrant({ ...selector, billingAdjustmentKey: 'operator-grant-b', ...reservation });
