@@ -3,6 +3,7 @@ import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machi
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { usePluginAccountUiProjectionInputs } from '@/sync/domains/plugins/availability/projection';
 import {
     createInstalledPluginUiProjectionPublication,
@@ -22,18 +23,23 @@ export function useScopedPluginUiProjection(params: Readonly<{
     enabled?: boolean;
     includeConnectedAccountPurposes?: boolean;
     sections?: readonly string[];
+    accountLifetime?: ServerAccountScopeLifetime | null;
+    accountPluginIds?: readonly string[];
 }>): PluginUiProjectionCurrentness {
     const machine = usePluginUiProjectionCurrentness(params);
     const enabled = params.enabled !== false;
     const serverId = params.serverId?.trim() || null;
     // Machine currentness already resolves its exact Home. A machine-less
     // surface borrows the same credential owner, never the AppShell fleet.
-    const { binding } = useServerCredentialAccountScopeBinding(enabled && !machine.machineId ? serverId : null);
-    const accountLifetime = enabled ? machine.machineId ? machine.accountLifetime
+    const { binding } = useServerCredentialAccountScopeBinding(enabled && !machine.machineId && params.accountLifetime === undefined ? serverId : null);
+    const accountLifetime = enabled ? params.accountLifetime !== undefined ? params.accountLifetime
+        : machine.machineId ? machine.accountLifetime
         : serverId ? binding : captureActiveServerAccountScopeLifetime() : null;
-    const availability = usePluginAccountUiProjectionInputs(accountLifetime?.scope ?? null, { enabled });
-    const hostBundledUiEnabled = useFeatureEnabled('plugins.ui.reactNativeBundles', {
+    const hostBundledUiEnabled = useFeatureEnabled(enabled ? 'plugins.ui.reactNativeBundles' : null, {
         scopeKind: 'spawn', serverId: accountLifetime?.scope.serverId ?? serverId,
+    });
+    const availability = usePluginAccountUiProjectionInputs(accountLifetime?.scope ?? null, {
+        enabled: enabled && (params.accountPluginIds === undefined || hostBundledUiEnabled), pluginIds: params.accountPluginIds,
     });
     // Purpose admission consumes the selected Machine's complete declaration and currentness.
     // The app-wide Account/UI union omits Machine catalogs and has independent readiness.

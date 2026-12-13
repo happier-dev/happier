@@ -78,6 +78,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
 });
 
 const serverIdentityId = 'srv_plugin_ui_currentness';
+const addressedWorkbenchUrl = 'https://workbench.example.test';
 const harness = createHomeGovernanceHarness();
 // Sync's real pending-outbox bootstrap requires the browser's transactional
 // record store, independently of the smaller SecureStore custody boundary.
@@ -168,6 +169,7 @@ async function restoreCurrentnessAccount(accountId: string) {
         serverUrl: home.serverUrl,
         serverIdentityId: serverIdentityId,
         accountId,
+        additionalRequestOrigins: [addressedWorkbenchUrl],
         request: harness.request,
     });
     // Retain the cleanup handle even if readiness fails before setup returns.
@@ -1348,6 +1350,77 @@ describe('usePluginUiProjectionCurrentness', () => {
     (globalThis as Record<string, unknown>).__TAURI_INTERNALS__ = { invoke: () => undefined };
 
     expect(resolvePluginUiClientExecutablePlatform()).toBe('web');
+  });
+
+  it('reads the addressed Environment Workbench catalog only while it is demanded', async () => {
+      const { manifest } = await import('@happier-dev/plugins-database-workbench/manifest');
+      const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+      const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
+      const { installBundledPluginUiDeclarationsForTest } = await import('@/dev/testkit/mocks/bundledPluginUiAssets');
+      const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+      const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } =
+          await import('@/sync/domains/scope/serverCredentialAccountScope');
+      const { useDeploymentEnvironmentPluginPages } =
+          await import('@/components/projects/deployments/DeploymentEnvironmentPluginPages');
+      const otherServerId = 'srv_addressed_environment_workbench';
+      const otherHomeId = await harness.addHome({ name: 'Addressed Environment', serverUrl: addressedWorkbenchUrl,
+          serverIdentityId: otherServerId, accountId: 'workbench-account', active: false });
+      const homeFeatures = createRootLayoutFeaturesResponse({ features: { plugins: { enabled: true,
+          ui: { enabled: true, hostedWeb: { enabled: false }, reactNativeBundles: { enabled: true } } } },
+          capabilities: { serverIdentity: { serverIdentityId: otherServerId } } });
+      harness.answer(otherHomeId, '/v1/features', { body: homeFeatures });
+      harness.answer(otherHomeId, '/v1/features/authenticated', { body: homeFeatures });
+      const paths = PluginAvailabilityActionHttpPathsV1;
+      const normalizedManifest = PluginPortableReleaseManifestV1Schema.parse(manifest);
+      const database = { pluginId: normalizedManifest.id, pluginVersion: normalizedManifest.version,
+          packageName: '@happier-dev/plugins-database-workbench', displayName: normalizedManifest.displayName,
+          normalizedManifest, entriesById: projectPluginPortableUiDeclarationsV1(normalizedManifest) };
+      installBundledPluginUiDeclarationsForTest([database]);
+      const readInputs: unknown[] = [];
+      harness.answer(otherHomeId, `POST ${paths['account.plugins.availability.materializations.read']}`, { select: input => {
+          readInputs.push(input);
+          return { body: { availabilityCursor: 1, snapshots: [], inventoryComplete: true, releases: [] } };
+      } });
+      harness.answer(otherHomeId, `POST ${paths['account.plugins.availability.intents.list']}`, { select: input => {
+          const named = (input as { pluginIds?: readonly string[] }).pluginIds;
+          const intentReads = named?.includes(database.pluginId) ? [{ pluginId: database.pluginId, response: {
+              availabilityCursor: 1, hostingCapability: { enabled: false }, release: null, packageAssets: [], uiArtifacts: [],
+              intent: { pluginId: database.pluginId, desiredVersion: null, enabled: true, offlineUiHosting: 'disabled',
+                  writableCollections: [], revision: 'addressed-workbench' } } }] : [];
+          return { body: { availabilityCursor: 1, pluginIds: intentReads.map(entry => entry.pluginId), failedPluginIds: [], nextCursor: null, intentReads } };
+      } });
+      const resolved = await resolveServerCredentialAccountScope(otherServerId);
+      if (resolved.kind !== 'bound') throw new Error('Addressed Home credential is missing');
+      const lifetime = captureServerCredentialAccountScopeLifetime(resolved);
+      primeServerFeaturesSnapshot({ serverId: lifetime.scope.serverId, snapshot: { status: 'ready', features: homeFeatures } });
+      const { usePluginAccountAvailabilityReader } = await import('../availability/projection');
+      const target = { kind: 'deploymentEnvironment', serverId: otherServerId, projectSourceId: 'source-b',
+          environmentId: 'environment-b', controllerMachineId: 'controller-b' } as const;
+      const screen = await renderHook(({ visible }: { visible: boolean }) => useDeploymentEnvironmentPluginPages({
+          target: visible ? target : null, lifetime, targetPluginIdsKey: '',
+      }), { initialProps: { visible: false } });
+      let workbench: Awaited<ReturnType<typeof renderWorkbenchReader>> | undefined;
+      const renderWorkbenchReader = () => renderHook(() => usePluginAccountAvailabilityReader(
+          lifetime.scope, database.pluginId, { observeOnly: true },
+      )?.readCurrentAccountEnablement(database.pluginId) ?? null);
+      try {
+          await flushHookEffects();
+          expect(readInputs).toEqual([]);
+          await screen.rerender({ visible: true });
+          workbench = await renderWorkbenchReader();
+          await waitForHomeGovernance(() => expect(readInputs).toEqual([{ pluginIds: [database.pluginId] }]));
+          await waitForHomeGovernance(() => expect(screen.getCurrent().pages).toEqual(expect.arrayContaining([
+              expect.objectContaining({ pluginId: database.pluginId }),
+          ])));
+          expect(readPluginAccountAvailability(lifetime.scope).readCurrentAccountEnablement(database.pluginId)).toBe(true);
+          await waitForHomeGovernance(() => expect(workbench?.getCurrent()).toBe(true));
+          expect(readInputs).toEqual([{ pluginIds: [database.pluginId] }]);
+          expect(captureActiveServerAccountScopeLifetime()?.scope.accountId).toBe('account-a');
+          await act(async () => { await harness.switchAccount(otherHomeId, 'unrelated-workbench-account'); });
+          await waitForHomeGovernance(() => expect(screen.getCurrent().pages).toEqual([]));
+          await waitForHomeGovernance(() => expect(workbench?.getCurrent()).toBeNull());
+          expect(readInputs).toHaveLength(1);
+      } finally { await workbench?.unmount(); await screen.unmount(); }
   });
 
     it('keeps a retained cold projection pending while the focused Home connects', async () => {

@@ -4,9 +4,16 @@ import { createPluginPageOpenSurfaceHandler, type CreatePluginPageDestinationHan
 import { resolvePluginPages, selectPluginPagePlacements } from '@/components/plugins/pages/pluginPages';
 import { isBundledEnvironmentDatabasePlacement } from '@/components/plugins/surfaces/pluginSurfaceExecutionOrigin';
 import type { PluginSurfaceOpenHandler } from '@/components/plugins/surfaces/openPluginSurface';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import {
+    captureServerCredentialAccountScopeLifetime,
+    readCurrentServerCredentialAccountScopeLifetime,
+    resolveServerCredentialAccountScope,
+} from '@/sync/domains/scope/serverCredentialAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import { ensureAddressedPluginAccountAvailability, readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
+import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
 
 export function selectDeploymentEnvironmentPluginPagePlacements(
     projection: PluginUiProjectionModel | null,
@@ -18,23 +25,40 @@ export function selectDeploymentEnvironmentPluginPagePlacements(
 
 /** An addressed database opens the ordinary Environment page even from an unmounted Session Action. */
 export function createDeploymentDatabaseWorkbenchDestinationHandler(input: Readonly<{
-    projection: PluginUiProjectionModel | null;
-    accountLifetime: ServerAccountScopeLifetime | null;
     host: Omit<CreatePluginPageDestinationHandlerInput, 'pages'>;
+    readLifetime?: (serverId: string) => Promise<ServerAccountScopeLifetime | null>;
+    readProjection?: (lifetime: ServerAccountScopeLifetime) => Promise<PluginUiProjectionModel | null>;
 }>): PluginSurfaceOpenHandler {
-    return async request => {
+    return async (request, sourceAccount) => {
         const unknown = { ok: false, code: 'unavailable', reason: 'plugin_surface_open_destination_unknown' } as const;
         if (request.destination.pluginId !== DATABASE_PLUGIN_ID_V1 || !request.subPath) return unknown;
         const navigation = await import('@happier-dev/plugins-database-workbench/navigation');
         const environment = navigation.readEnvironmentWorkbenchAddress(request.destination.localId, request.subPath);
         if (!environment) return unknown;
-        const { accountLifetime } = input;
-        if (!accountLifetime?.isCurrent() || !areServerProfileIdentifiersEquivalent(accountLifetime.scope.serverId, environment.serverId)) {
-            return { ok: false, code: 'unavailable', reason: 'plugin_surface_open_origin_unavailable' };
-        }
+        const unavailable = { ok: false, code: 'unavailable', reason: 'plugin_surface_open_origin_unavailable' } as const;
+        if (sourceAccount && !areServerProfileIdentifiersEquivalent(sourceAccount.serverId, environment.serverId)) return unavailable;
+        const accountLifetime = await (input.readLifetime ?? readWorkbenchLifetime)(environment.serverId);
+        if (!accountLifetime?.isCurrent() || (sourceAccount && !areServerAccountScopesEqual(sourceAccount, accountLifetime.scope))) return unavailable;
+        const projection = await (input.readProjection ?? readWorkbenchProjection)(accountLifetime);
+        if (!accountLifetime.isCurrent()) return unavailable;
         const target = { kind: 'deploymentEnvironment', ...environment } as const;
-        const placements = selectDeploymentEnvironmentPluginPagePlacements(input.projection, new Set());
+        const placements = selectDeploymentEnvironmentPluginPagePlacements(projection, new Set());
         const pages = resolvePluginPages({ target, placements });
         return createPluginPageOpenSurfaceHandler({ ...input.host, pages, placements, target, accountLifetime })(request);
     };
+}
+
+async function readWorkbenchLifetime(serverId: string) {
+    const lifetime = readCurrentServerCredentialAccountScopeLifetime(serverId);
+    if (lifetime) return lifetime;
+    const resolved = await resolveServerCredentialAccountScope(serverId);
+    return resolved.kind === 'bound' ? captureServerCredentialAccountScopeLifetime(resolved) : null;
+}
+
+async function readWorkbenchProjection(lifetime: ServerAccountScopeLifetime) {
+    if (!await isRuntimeFeatureEnabled({ featureId: 'plugins.ui.reactNativeBundles',
+        scope: { scopeKind: 'spawn', serverId: lifetime.scope.serverId } })) return null;
+    try { await ensureAddressedPluginAccountAvailability(lifetime, DATABASE_PLUGIN_ID_V1); }
+    catch { return null; }
+    return readPluginAccountAvailability(lifetime.scope).readAccountUiProjection();
 }

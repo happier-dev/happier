@@ -16,10 +16,6 @@ import { resetSavedSecretCatalogSnapshotsForTests } from '@/sync/store/settings/
 import { measureMountedCollections } from '@/dev/testkit/render/renderInCollectionLayout';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
-import { createPluginPagePlacementFixture } from '@/dev/testkit/fixtures/pluginPageProjectionFixture';
-import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
-import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { settingsParse } from '@/sync/domains/settings/settings';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -83,24 +79,11 @@ it('saves Environment database editing and agent access in one reviewed revision
   const onChanged = vi.fn();
   const actions = createDeploymentActions(context.accountLifetime, detail.environment.projectSourceId);
   const editing = { actions, serverId: home.scope.serverId, review: { pendingId: null, request() {}, open() {} }, onChanged };
-  const workbenchPlacement = {
-    ...createPluginPagePlacementFixture({ pluginId: DATABASE_PLUGIN_ID_V1,
-      localId: 'database-environment-workbench', title: 'Database', targetKind: 'deploymentEnvironment' }),
-    hostAccountOrigin: { ...context.accountLifetime.scope, custodyId: 'database-bundled',
-      sourceCustody: { kind: 'bundled_first_party' as const,
-        packagedRuntime: { kind: 'source_declaration' as const, packageName: '@happier-dev/plugins-database-workbench' } } },
-  };
-  const workbenchProjection = { ...EMPTY_PLUGIN_UI_PROJECTION,
-    surfacePlacementsById: { [workbenchPlacement.id]: workbenchPlacement } };
-  const element = () => <AppShellPluginUiProjectionValueProvider value={{
-    pluginUiProjection: workbenchProjection, pluginBrowserProjection: null, phase: 'current',
-    interactionEnabled: true, machineId: null, serverId: home!.scope.serverId, platform: 'web',
-    accountLifetime: context.accountLifetime,
-  }}><ListPresentationProvider value="page"><DeploymentEnvironmentSettingsPanel
+  const element = () => <ListPresentationProvider value="page"><DeploymentEnvironmentSettingsPanel
     detail={{ ...detail, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(detail), memberVersions: {}, secretRevisions: [], builtInUrls: [] }}
     controller={controller} definitionDocument={{ document: '', change() {} }} lifetime={context.accountLifetime}
     demand={{ mounted: false, visible: false, focused: false }} machineName={id => id} environmentTitle={() => null}
-    focusSection="database-access" editing={editing} /></ListPresentationProvider></AppShellPluginUiProjectionValueProvider>;
+    databaseWorkbenchAvailable focusSection="database-access" editing={editing} /></ListPresentationProvider>;
   const section = 'project-deployments.environment.settings.database-access';
   try {
     const screen = await renderScreen(element());
@@ -134,31 +117,18 @@ it('omits Database access when Database Workbench is disabled and mounts it when
   }) });
   const controller = createDeploymentReadControllerV1({ scope: { ...home.scope, projectSourceId: detail.environment.projectSourceId },
     transport: createDeploymentReadTransport(context.accountLifetime) });
-  const workbenchPlacement = {
-    ...createPluginPagePlacementFixture({ pluginId: DATABASE_PLUGIN_ID_V1,
-      localId: 'database-environment-workbench', title: 'Database', targetKind: 'deploymentEnvironment' }),
-    hostAccountOrigin: { ...context.accountLifetime.scope, custodyId: 'database-bundled',
-      sourceCustody: { kind: 'bundled_first_party' as const,
-        packagedRuntime: { kind: 'source_declaration' as const, packageName: '@happier-dev/plugins-database-workbench' } } },
-  };
-  const enabledProjection = { ...EMPTY_PLUGIN_UI_PROJECTION,
-    surfacePlacementsById: { [workbenchPlacement.id]: workbenchPlacement } };
   const section = 'project-deployments.environment.settings.database-access';
-  const renderWithProjection = (pluginUiProjection: typeof EMPTY_PLUGIN_UI_PROJECTION) => (
-    <AppShellPluginUiProjectionValueProvider value={{
-      pluginUiProjection, pluginBrowserProjection: null, phase: 'current',
-      interactionEnabled: true, machineId: null, serverId: home!.scope.serverId, platform: 'web',
-      accountLifetime: context.accountLifetime,
-    }}><ListPresentationProvider value="page"><DeploymentEnvironmentSettingsPanel
+  const renderSettings = (databaseWorkbenchAvailable: boolean) => (
+    <ListPresentationProvider value="page"><DeploymentEnvironmentSettingsPanel
       detail={{ ...detail, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(detail), memberVersions: {}, secretRevisions: [], builtInUrls: [] }}
       controller={controller} definitionDocument={{ document: '', change() {} }} lifetime={context.accountLifetime}
       demand={{ mounted: false, visible: false, focused: false }} machineName={id => id} environmentTitle={() => null}
-      focusSection="database-access" /></ListPresentationProvider></AppShellPluginUiProjectionValueProvider>
+      databaseWorkbenchAvailable={databaseWorkbenchAvailable} focusSection="database-access" /></ListPresentationProvider>
   );
   try {
-    const screen = await renderScreen(renderWithProjection(EMPTY_PLUGIN_UI_PROJECTION));
+    const screen = await renderScreen(renderSettings(false));
     expect(screen.findByTestId(section)).toBeNull();
-    await act(async () => screen.update(renderWithProjection(enabledProjection)));
+    await screen.update(renderSettings(true));
     expect(screen.findByTestId(section)).not.toBeNull();
   } finally { controller.retire(); context.dispose(); }
 });

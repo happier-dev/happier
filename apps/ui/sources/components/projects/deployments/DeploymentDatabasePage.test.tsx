@@ -27,6 +27,8 @@ import {
   waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { installBundledPluginUiDeclarationsForTest } from '@/dev/testkit/mocks/bundledPluginUiAssets';
 import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace';
 import { DeploymentTemplateV1Schema, BUILT_IN_REGISTRY_SOURCES_V1, projectPluginRegistrySourceDeclarationV1,
   REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
@@ -59,6 +61,10 @@ import { DATABASE_PLUGIN_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happ
 import { DatabaseTargetsListInputV1Schema, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { databaseActionMetadata } from '@happier-dev/plugin-sdk/actions';
+import { manifest as WORKBENCH_MANIFEST } from '@happier-dev/plugins-database-workbench/manifest';
+import { PluginAvailabilityActionHttpPathsV1, PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
+import { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1, PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
 import { PLUGIN_MANIFEST as BACKUP_PLUGIN_MANIFEST } from '../../../../../../packages/plugins/backup-destinations/src/manifest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectionV2Schema, PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -66,7 +72,7 @@ import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection
 import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { registerCurrentUiContextActionPort } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import { createCurrentUiContextVoiceToolPort } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
-import { createPluginPagePlacementFixture } from '@/dev/testkit/fixtures/pluginPageProjectionFixture';
+import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createPluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 
 vi.mock('react-native', async () =>
@@ -232,6 +238,43 @@ async function renderDatabase(
     currentAccount: true,
   });
   const account = await captureLazyActionAccountContext(serverId);
+  const features = createRootLayoutFeaturesResponse({ features: { plugins: { enabled: true,
+    ui: { enabled: true, hostedWeb: { enabled: false }, reactNativeBundles: { enabled: true } } } },
+    capabilities: { serverIdentity: { serverIdentityId } } });
+  homes.answer(serverId, '/v1/features', { body: features });
+  homes.answer(serverId, '/v1/features/authenticated', { body: features });
+  primeServerFeaturesSnapshot({ serverId: account.accountLifetime.scope.serverId, snapshot: { status: 'ready', features } });
+  const normalizedManifest = PluginPortableReleaseManifestV1Schema.parse(WORKBENCH_MANIFEST);
+  // The navigation test stops at the route. Supply the packaged renderer graph
+  // at the app inventory boundary so the real availability owner can admit it.
+  const view = normalizedManifest.contributes.ui.views.find(entry => entry.target.kind === 'deploymentEnvironment');
+  const renderer = normalizedManifest.contributes.ui.renderers.find(entry => entry.id === view?.renderer);
+  if (renderer?.kind !== 'reactNative') throw new Error('Expected the Workbench Environment renderer');
+  const relativePath = `react-native/${renderer.artifact}/entry.cjs.bundle`;
+  const bytes = new TextEncoder().encode('exports.renderSurface = () => null;');
+  const artifactGraph = PluginUiArtifactsManifestEntryV2Schema.parse({
+    artifactId: renderer.artifact, tier: 'reactNative', entry: relativePath,
+    digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath, bytes }]),
+    files: [{ relativePath, digest: computePluginUiArtifactSha256DigestV1(bytes), byteSize: bytes.byteLength }],
+    builtWith: { bundler: 'esbuild', version: '0.27.2' },
+    executable: { exports: ['renderSurface'] }, hostUiApiRange: '^1.0.0',
+  });
+  installBundledPluginUiDeclarationsForTest([{ pluginId: normalizedManifest.id, pluginVersion: normalizedManifest.version,
+    packageName: '@happier-dev/plugins-database-workbench', displayName: normalizedManifest.displayName,
+    normalizedManifest, artifactGraphs: [artifactGraph],
+    entriesById: projectPluginPortableUiDeclarationsV1(normalizedManifest, [artifactGraph]) }]);
+  const availability = PluginAvailabilityActionHttpPathsV1;
+  homes.answer(serverId, `POST ${availability['account.plugins.availability.materializations.read']}`, {
+    body: { availabilityCursor: 1, snapshots: [], inventoryComplete: true, releases: [] },
+  });
+  homes.answer(serverId, `POST ${availability['account.plugins.availability.intents.list']}`, {
+    body: { availabilityCursor: 1, pluginIds: [normalizedManifest.id], failedPluginIds: [], nextCursor: null,
+      intentReads: [{ pluginId: normalizedManifest.id, response: {
+        availabilityCursor: 1, hostingCapability: { enabled: false }, release: null, packageAssets: [], uiArtifacts: [],
+        intent: { pluginId: normalizedManifest.id, desiredVersion: null, enabled: !input.workbenchUnavailable,
+          offlineUiHosting: 'disabled', writableCollections: [], revision: 'database-workbench' },
+      } }] },
+  });
   const base = createDeploymentEnvironmentDetailV1();
   const environmentId = base.environment.id;
   machineRpc.read.mockReset().mockRejectedValue(new Error('controller_unavailable'));
@@ -640,14 +683,8 @@ async function renderDatabase(
     placementBindings: metadata.placementBindings, scopes: ['global'], surfaces: ['ui', 'cli', 'plugin'],
     execution: { target: 'daemon' }, occurrenceId: 'database:current', available: true }), executionOrigin,
     hostOrigin: { serverId, machineId, executionOrigin, phase: 'current' as const, interactionEnabled: true } };
-  const placement = { ...createPluginPagePlacementFixture({ pluginId: DATABASE_PLUGIN_ID_V1,
-    localId: 'database-environment-workbench', title: 'Database', targetKind: 'deploymentEnvironment' }),
-    hostAccountOrigin: { ...account.accountLifetime.scope, custodyId: 'database-bundled',
-      sourceCustody: { kind: 'bundled_first_party' as const,
-        packagedRuntime: { kind: 'source_declaration' as const, packageName: '@happier-dev/plugins-database-workbench' } } } };
   const projection = input.workbenchUnavailable ? EMPTY_PLUGIN_UI_PROJECTION : { ...EMPTY_PLUGIN_UI_PROJECTION,
-    actionsById: { [`${DATABASE_PLUGIN_ID_V1}/${localId}`]: projectedAction },
-    surfacePlacementsById: { [placement.id]: placement } };
+    actionsById: { [`${DATABASE_PLUGIN_ID_V1}/${localId}`]: projectedAction } };
   const withdrawProjection = publishCommittedAppShellPluginUiProjection(() => projection);
   const unregisterActionPort = registerCurrentUiContextActionPort((surface, hostAction) => createCurrentUiContextVoiceToolPort({
     invocationSurface: surface, hostAction, readProjection: () => projection, readNavigationBinding: () => navigation,
@@ -1271,7 +1308,9 @@ describe('Environment → Database → Workbench', () => {
         expect(button?.props['aria-disabled']).not.toBe(true);
       });
       await view.screen.pressByTestIdAsync(`${page}.query`);
-      await waitForHomeGovernance(async () => { await act(async () => {}); expect(view.opened).toHaveLength(1); });
+      await waitForHomeGovernance(() => {
+        expect(view.opened).toHaveLength(1);
+      });
       expectOpenedDatabaseConsole(view);
       expect(view.readRetainedReceipt).not.toHaveBeenCalled();
       expect(view.effects.filter(effect => effect.actionId === 'action.invoke')).toEqual([

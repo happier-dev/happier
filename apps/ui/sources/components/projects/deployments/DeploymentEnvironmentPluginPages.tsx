@@ -1,8 +1,9 @@
 import * as React from 'react';
 import type { PluginSurfaceTarget } from '@happier-dev/plugin-sdk/ui';
+import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { normalizePluginUiSubPathV1, PluginUiDestinationReferenceV1Schema } from '@happier-dev/protocol/plugins/ui';
 
-import { useAppShellPluginUiPageProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useScopedPluginUiProjection } from '@/components/plugins/projection/useScopedPluginUiProjection';
 import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
 import { PluginPageContent } from '@/components/plugins/pages/PluginPageContent';
 import { usePluginPageCatalogActivationHandler, usePluginPageDestinationHandler } from '@/components/plugins/pages/pluginPageNavigation';
@@ -34,26 +35,33 @@ type EnvironmentPageScope = Readonly<{
 }>;
 
 export function useDeploymentEnvironmentPluginPages({ target, lifetime, targetPluginIdsKey }: EnvironmentPageScope) {
-    const projection = useAppShellPluginUiPageProjection();
+    const addressed = target !== null && lifetime?.isCurrent() === true
+        && areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, target.serverId);
+    const linkedPluginIds = React.useMemo(() => new Set(targetPluginIdsKey ? targetPluginIdsKey.split('\n') : []), [targetPluginIdsKey]);
+    const accountPluginIds = React.useMemo(() => [...new Set([DATABASE_PLUGIN_ID_V1, ...linkedPluginIds])], [linkedPluginIds]);
+    const projection = useScopedPluginUiProjection({
+        serverId: addressed ? lifetime.scope.serverId : null,
+        machineId: addressed && linkedPluginIds.size > 0 ? target.machineId ?? target.controllerMachineId : null,
+        accountLifetime: lifetime,
+        accountPluginIds,
+        enabled: addressed,
+    });
     const locale = usePreferredLanguage();
     const localize = usePluginLocalizedTextResolver({ locale, projection: projection.pluginUiProjection });
-    const account = projection.accountLifetime;
-    const sameAccount = account?.isCurrent() === true && lifetime?.isCurrent() === true && target !== null
-        && account.scope.accountId === lifetime.scope.accountId
-        && areServerProfileIdentifiersEquivalent(account.scope.serverId, target.serverId);
     const placements = React.useMemo(() => {
-        if (!sameAccount) return [];
-        return selectDeploymentEnvironmentPluginPagePlacements(projection.pluginUiProjection, new Set(targetPluginIdsKey.split('\n')));
-    }, [sameAccount, targetPluginIdsKey, projection.pluginUiProjection]);
+        if (!addressed) return [];
+        return selectDeploymentEnvironmentPluginPagePlacements(projection.pluginUiProjection, linkedPluginIds);
+    }, [addressed, linkedPluginIds, projection.pluginUiProjection]);
     const pages = usePluginPages({ target, placements, localize });
     const handler = usePluginPageDestinationHandler({ pages });
     const owner = React.useMemo(() => ({ container: 'appPage' as const, handler, openWindow: handler }), [handler]);
     const binding = usePluginSurfaceDestinationNavigationBindingForScope({
-        targetKind: 'deploymentEnvironment', placements, accountLifetime: sameAccount ? account : null,
+        targetKind: 'deploymentEnvironment', placements, accountLifetime: addressed ? lifetime : null,
         projection: projection.pluginUiProjection,
     });
     useRegisterPluginSurfaceDestinationNavigationOwner(owner, binding);
-    return { projection, pages, binding };
+    const hasWorkbenchPage = pages.some(page => isBundledEnvironmentDatabasePlacement(page.pluginId, page.placement));
+    return { projection, pages, binding, hasWorkbenchPage };
 }
 
 export function useSelectedDeploymentEnvironmentPluginPage() {

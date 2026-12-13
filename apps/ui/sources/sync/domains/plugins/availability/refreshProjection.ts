@@ -59,6 +59,11 @@ function classifyDeterministicRefreshError(error: unknown): Error | null {
 export async function refreshPluginAccountAvailabilityProjection(
     hydrator: ActivePluginAccountAvailabilityProjectionHydrator,
     options: Readonly<{ onlyPending?: boolean; pluginIds?: readonly string[] }> = {},
+    publication = {
+        canMerge: canMergePluginAccountAvailabilityRows,
+        apply: applyPluginAccountAvailabilityProjectionRefresh,
+        fail: failPluginAccountAvailabilityProjection,
+    },
 ): Promise<void> {
     const terminalBundledError = peekBundledPluginUiArtifactsTerminalError();
     if (terminalBundledError) {
@@ -68,19 +73,19 @@ export async function refreshPluginAccountAvailabilityProjection(
         const bundled = ensureBundledPluginUiDeclarationsLoaded();
         const pluginIds = options.pluginIds && withBundledTargetSuppliers(options.pluginIds, await bundled);
         const [projection] = await Promise.all([
-            hydrator.refresh({ ...options, ...(pluginIds ? { pluginIds } : {}), canMergePlugins: canMergePluginAccountAvailabilityRows }),
+            hydrator.refresh({ ...options, ...(pluginIds ? { pluginIds } : {}), canMergePlugins: publication.canMerge }),
             bundled,
         ]);
-        if (options.pluginIds === undefined && projection?.pluginIds && !canMergePluginAccountAvailabilityRows(projection.scope)) {
+        if (options.pluginIds === undefined && projection?.pluginIds && !publication.canMerge(projection.scope)) {
             // The held projection changed while the row-level read was in
             // flight; the Sync owner's retry reads the whole inventory.
             hydrator.requireFullRefresh();
             throw new Error('Plugin Availability row-level read has no complete projection to merge into.');
         }
-        if (projection) applyPluginAccountAvailabilityProjectionRefresh(projection);
+        if (projection) publication.apply(projection);
     } catch (error) {
         if (isPluginAvailabilityResponseFailure(error)) {
-            failPluginAccountAvailabilityProjection(error);
+            publication.fail(error);
         }
         const deterministic = classifyDeterministicRefreshError(error);
         if (deterministic) {

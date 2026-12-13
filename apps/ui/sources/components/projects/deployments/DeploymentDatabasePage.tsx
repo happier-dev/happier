@@ -95,7 +95,6 @@ import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { useDeploymentEnvironmentPluginPages } from './DeploymentEnvironmentPluginPages';
-import { isBundledEnvironmentDatabasePlacement } from '@/components/plugins/surfaces/pluginSurfaceExecutionOrigin';
 
 type Detail = DeploymentEnvironmentReadDetailV1;
 type TemplateData = NonNullable<
@@ -212,10 +211,10 @@ export function DeploymentDatabasePage(
     kind: 'deploymentEnvironment' as const, serverId: environment.serverId, projectSourceId: environment.projectSourceId,
     environmentId: environment.id, controllerMachineId: environment.controllerMachineId,
   } : null, [environment?.serverId, environment?.projectSourceId, environment?.id, environment?.controllerMachineId, environment?.deletedAtMs]);
-  const { pages: environmentPages, binding: workbenchNavigation } = useDeploymentEnvironmentPluginPages({
-    target: workbenchTargetScope, lifetime, targetPluginIdsKey: '',
+  const { hasWorkbenchPage, binding: workbenchNavigation } = useDeploymentEnvironmentPluginPages({
+    target: presented ? workbenchTargetScope : null,
+    lifetime, targetPluginIdsKey: '',
   });
-  const hasWorkbenchPage = environmentPages.some(page => isBundledEnvironmentDatabasePlacement(page.pluginId, page.placement));
   const id = 'project-deployments.database';
   const { theme } = useUnistyles();
 

@@ -346,7 +346,7 @@ describe('plugin app page host navigation (EU-5b)', () => {
         expect(routes).toHaveLength(1);
     });
 
-    it('opens the selected Environment database from a Session with only its Home page projection', async () => {
+    it('opens the selected Environment database from a Session on the addressed Home while another Home is focused', async () => {
         const pluginId = DATABASE_PLUGIN_ID_V1;
         const localId = 'database-environment-workbench';
         const accountLifetime: ActiveServerAccountScopeLifetime = {
@@ -367,9 +367,12 @@ describe('plugin app page host navigation (EU-5b)', () => {
         });
         const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, surfacePlacementsById: { [placement.id]: placement } };
         const navigate = vi.fn();
-        const app = createPluginSurfaceDestinationNavigationBinding({ targetKind: 'app', placements: [placement], accountLifetime,
+        const readProjection = vi.fn(async () => projection);
+        const focusedLifetime = { ...accountLifetime, scope: { serverId: 'other-home', accountId: 'other-account' } };
+        const app = createPluginSurfaceDestinationNavigationBinding({ targetKind: 'app', placements: [], accountLifetime: focusedLifetime,
             enclosingOpenSurface: createDeploymentDatabaseWorkbenchDestinationHandler({
-                projection, accountLifetime, host: { navigate, stageLaunchInput: () => false },
+                readLifetime: async () => accountLifetime, readProjection,
+                host: { navigate, stageLaunchInput: () => false },
             }),
         });
         const session = createPluginSurfaceDestinationNavigationBinding({ targetKind: 'session', placements: [placement],
@@ -382,7 +385,7 @@ describe('plugin app page host navigation (EU-5b)', () => {
             } } as const;
         const opened = await openEnvironmentWorkbenchPage({ async openSurface(view, _input, options) {
             if (typeof view !== 'string') throw new Error('Expected the Workbench’s local destination id');
-            expect(await session.openSurface({ destination: { pluginId, localId: view }, subPath: options?.subPath }))
+            expect(await session.openSurface({ destination: { pluginId, localId: view }, subPath: options?.subPath }, accountLifetime.scope))
                 .toEqual({ ok: true });
         } }, descriptor, { mode: 'console' });
         if (opened.status !== 'opened') throw new Error('Expected the Environment database to open');
@@ -393,6 +396,12 @@ describe('plugin app page host navigation (EU-5b)', () => {
             serverId: 'server-1', deploymentEnvironment: 'environment-1', deploymentPlugin: pluginId,
             deploymentPluginPage: localId, deploymentPluginPath: opened.subPath,
         });
+        await expect(app.openSurface({ destination: { pluginId, localId }, subPath: opened.subPath },
+            { ...accountLifetime.scope, accountId: 'unrelated-account' })).resolves.toMatchObject({
+            ok: false, reason: 'plugin_surface_open_origin_unavailable',
+        });
+        expect(readProjection).toHaveBeenCalledOnce();
+        expect(navigate).toHaveBeenCalledOnce();
     });
     it('pushes the generated route for the exact qualified destination', async () => {
         const { navigate, open } = createHandler();

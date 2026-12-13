@@ -1947,6 +1947,7 @@ export const DeploymentEnvironmentDetail = React.memo(
             <React.Suspense fallback={<PageLoadingRows testID="project-deployments.environment.settings.loading" />}>
             <DeploymentEnvironmentSettingsPanel
               detail={detail}
+              databaseWorkbenchAvailable={pluginPageCatalog.hasWorkbenchPage}
               domains={fleetDomains}
               previewAvailability={previewAvailability}
               previewBindings={previewBindings}

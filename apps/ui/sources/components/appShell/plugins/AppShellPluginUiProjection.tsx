@@ -866,7 +866,7 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
         }
     }, [accountLifetime, projectionPublication]);
     const pageDestinationHost = usePluginPageDestinationHost();
-    const openEnvironmentDatabase = React.useMemo<PluginSurfaceOpenHandler>(() => async (request) => {
+    const openEnvironmentDatabase = React.useMemo<PluginSurfaceOpenHandler>(() => async (request, sourceAccount, openerRegion) => {
         if (request.destination.pluginId !== DATABASE_PLUGIN_ID_V1 || !request.subPath) {
             return { ok: false, code: 'unavailable', reason: 'plugin_surface_open_destination_unknown' } as const;
         }
@@ -874,9 +874,9 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
             '@/components/projects/deployments/deploymentEnvironmentPluginPageNavigation'
         );
         return createDeploymentDatabaseWorkbenchDestinationHandler({
-            projection: pluginUiProjection, accountLifetime, host: pageDestinationHost,
-        })(request);
-    }, [pluginUiProjection, accountLifetime, pageDestinationHost]);
+            host: pageDestinationHost,
+        })(request, sourceAccount, openerRegion);
+    }, [pageDestinationHost]);
     const appNavigationBinding = usePluginSurfaceDestinationNavigationBindingForScope({
         projection: pluginUiProjection,
         placements: destinationSurfacePlacements,

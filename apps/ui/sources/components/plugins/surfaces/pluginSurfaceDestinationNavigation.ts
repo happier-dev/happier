@@ -451,6 +451,12 @@ function createPluginSurfaceDestinationNavigationBindingFromReader(
     const openSurface: PluginSurfaceDestinationNavigationBinding['openSurface'] = async (request, sourceAccount, openerRegion) => {
         const input = readInput();
         if (sourceAccount && !areServerAccountScopesEqual(sourceAccount, input.accountLifetime?.scope)) {
+            // An explicitly addressed destination may resolve its own Home.
+            // A foreign source never enters this app's local destination catalog.
+            if (input.targetKind === 'app' && input.enclosingOpenSurface) {
+                const addressed = await input.enclosingOpenSurface(request, sourceAccount, openerRegion);
+                if (addressed.ok || !isDestinationOutsideTargetScope(addressed)) return addressed;
+            }
             return unavailable('plugin_surface_open_origin_unavailable');
         }
         const prepare = input.prepareExecutionOrigin && input.placements?.some(placement => (

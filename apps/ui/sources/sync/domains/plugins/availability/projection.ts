@@ -10,6 +10,7 @@ markBundledPluginUiArtifactsConsumerLoaded();
 
 import type { PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability';
 import type { PluginAvailabilityResponseFailure } from './responseFailure';
+import { createActivePluginAccountAvailabilityProjectionHydrator } from '@/sync/api/plugins/availability/pluginAvailabilityProjection';
 
 import {
     getInstalledPluginReactNativeBundleCache,
@@ -21,7 +22,10 @@ import {
 import {
     areServerAccountScopesEqual,
     type ServerAccountScope,
+    type ServerAccountScopeLifetime,
 } from '@/sync/domains/scope/serverAccountScope';
+import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { sync } from '@/sync/sync';
 import {
@@ -30,6 +34,7 @@ import {
 import { forgetDaemonProjectionSectionStore } from '@/sync/ops/machineProjectionSectionStore';
 import type { PluginAccountAvailabilityInitialFailure } from './initialReadiness';
 import { registerPluginAccountAvailabilityCursorReader } from './availabilityCursor';
+import { refreshPluginAccountAvailabilityProjection } from './refreshProjection';
 
 import {
     createPluginAccountAvailabilityReaderStore,
@@ -48,6 +53,12 @@ export async function ensureBundledPluginUiDeclarationsLoaded() {
         throw new Error('Bundled Plugin UI declarations are not prepared');
     }
     return mod.BUNDLED_PLUGIN_UI_APP_DECLARATIONS;
+}
+
+function readHostBundledUi() {
+    const declarations = peekLoadedBundledPluginUiArtifacts()?.BUNDLED_PLUGIN_UI_APP_DECLARATIONS;
+    if (!declarations) throw new Error('Bundled Plugin UI declarations are not prepared');
+    return declarations;
 }
 
 const readerStore = createPluginAccountAvailabilityReaderStore({
@@ -71,12 +82,96 @@ const readerStore = createPluginAccountAvailabilityReaderStore({
         const { sync } = await import('@/sync/sync');
         return sync.readPluginEventDeclarationIntent(scope, pluginId);
     },
-    loadHostBundledUi: () => {
-        const declarations = peekLoadedBundledPluginUiArtifacts()?.BUNDLED_PLUGIN_UI_APP_DECLARATIONS;
-        if (!declarations) throw new Error('Bundled Plugin UI declarations are not prepared');
-        return declarations;
-    },
+    loadHostBundledUi: readHostBundledUi,
 });
+
+function createAddressedAvailability(lifetime: ServerAccountScopeLifetime) {
+    const hydrator = createActivePluginAccountAvailabilityProjectionHydrator({}, lifetime);
+    const store = createPluginAccountAvailabilityReaderStore({
+        loadExactMaterializations: hydrator.readExactMaterializations,
+        loadDeclarationBodies: (_scope, pluginId, digests) => hydrator.readDeclarationBodies(pluginId, digests),
+        loadEventDeclarationIntent: hydrator.readEventDeclarationIntent,
+        loadPluginAvailability: (_scope, pluginId) => ensure([pluginId]),
+        loadHostBundledUi: readHostBundledUi,
+    });
+    // The hydrator supersedes overlapping acquisitions. Serialize distinct named
+    // demands on this credential; already hydrated names incur no additional read.
+    let tail = Promise.resolve();
+    const presentations = new Set<readonly string[]>();
+    let stopChanges: (() => void) | null = null;
+    function ensure(pluginIds: readonly string[]) {
+        const attempt = tail.then(async () => {
+            if (!lifetime.isCurrent()) return;
+            await refreshPluginAccountAvailabilityProjection(hydrator, { pluginIds }, {
+                canMerge: () => false,
+                apply: (projection) => {
+                    if (lifetime.isCurrent()) store.replace({ ...projection, initialFailure: projection.terminalFailure });
+                },
+                fail: (failure) => { if (lifetime.isCurrent()) store.fail(failure); },
+            });
+        });
+        tail = attempt.catch(() => undefined);
+        return attempt;
+    }
+    function present(pluginIds: readonly string[]) {
+        presentations.add(pluginIds);
+        void ensure(pluginIds).catch(() => undefined);
+        stopChanges ??= subscribeHomeAccountChange(event => {
+            if (event.source === 'connected' && event.changesCatchUp) return;
+            if (event.changeKinds && !event.changeKinds.includes('pluginDomain')) return;
+            const names = [...new Set([...presentations].flat())];
+            const changes = event.webhookPluginChanges?.availabilityPluginIds;
+            const affected = changes ? names.filter(id => changes.has(id)) : names;
+            if (affected.length === 0) return;
+            store.retire(affected);
+            hydrator.requestPlugins(affected);
+            void ensure(affected).catch(() => undefined);
+        }, { serverIds: [lifetime.scope.serverId] });
+        return () => {
+            presentations.delete(pluginIds);
+            const withdrawn = pluginIds.filter(id => ![...presentations].some(names => names.includes(id)));
+            store.retire(withdrawn);
+            hydrator.requestPlugins(withdrawn);
+            if (presentations.size === 0) {
+                stopChanges?.();
+                stopChanges = null;
+            }
+        };
+    }
+    lifetime.onRetire(() => { stopChanges?.(); hydrator.reset(); store.clear(); });
+    return { store, ensure, present };
+}
+
+const addressedAvailability = new Map<string, Readonly<{
+    credential: ServerAccountScopeLifetime;
+    availability: ReturnType<typeof createAddressedAvailability>;
+}>>();
+
+function readAddressedCredential(scope: ServerAccountScope) {
+    const credential = readCurrentServerCredentialAccountScopeLifetime(scope.serverId);
+    return credential && areServerAccountScopesEqual(credential.scope, scope) ? credential : null;
+}
+
+function getAddressedAvailability(credential: ServerAccountScopeLifetime) {
+    const { serverId } = credential.scope;
+    const existing = addressedAvailability.get(serverId);
+    if (existing?.credential === credential) return existing.availability;
+    const availability = createAddressedAvailability(credential);
+    addressedAvailability.set(serverId, { credential, availability });
+    credential.onRetire(() => {
+        if (addressedAvailability.get(serverId)?.credential === credential) addressedAvailability.delete(serverId);
+    });
+    return availability;
+}
+
+/** An imperative destination joins the exact same named read as its mounted catalog. */
+export async function ensureAddressedPluginAccountAvailability(lifetime: ServerAccountScopeLifetime, pluginId: string): Promise<void> {
+    if (!lifetime.isCurrent()) return;
+    const active = currentProjectionLifetime(lifetime.scope);
+    if (active) return sync.ensureNamedPluginAccountAvailability(active, pluginId);
+    const credential = readAddressedCredential(lifetime.scope);
+    if (credential) await getAddressedAvailability(credential).ensure([pluginId]);
+}
 
 registerPluginAccountAvailabilityCursorReader((scope) => {
     const current = readerStore.getSnapshot();
@@ -92,6 +187,10 @@ function subscribeToReactProjection(listener: () => void): () => void {
 
 /** Imperative Account consumers use the same scoped projection as mounted surfaces. */
 export function readPluginAccountAvailability(scope: ServerAccountScope): PluginAccountAvailabilityReader {
+    const addressed = addressedAvailability.get(scope.serverId);
+    if (addressed && areServerAccountScopesEqual(addressed.credential.scope, scope) && !currentProjectionLifetime(scope)) {
+        return addressed.availability.store.bind(scope);
+    }
     return readerStore.bind(scope);
 }
 
@@ -217,21 +316,26 @@ export function useActivePluginAccountAvailabilityReader(pluginId?: string,
     return usePluginAccountAvailabilityReader(undefined, pluginId, options);
 }
 
+function createRevisionedPluginAvailabilityReader(
+    scope: ServerAccountScope,
+    _observationSnapshot: unknown,
+): PluginAccountAvailabilityReader {
+    return Object.freeze({ ...readPluginAccountAvailability(scope) });
+}
+
 /** Explicit readers retain native scope-mismatch admission instead of borrowing the focused Account. */
 export function usePluginAccountAvailabilityReader(requestedScope: ServerAccountScope | null | undefined, pluginId?: string,
     options?: Readonly<{ enabled?: boolean; observeOnly?: boolean; exact?: boolean }>): PluginAccountAvailabilityReader | null {
     const activeScope = useActiveServerAccountScope();
     const scope = requestedScope === undefined ? activeScope : requestedScope;
-    const readSnapshot = React.useCallback(() => readerStore.getObservationSnapshot(pluginId), [pluginId]);
+    const reader = scope ? readPluginAccountAvailability(scope) : null;
+    const readSnapshot = React.useCallback(() => reader?.getObservationSnapshot(pluginId) ?? null, [reader, pluginId]);
     const enabled = options?.enabled !== false;
     usePluginAccountAvailabilityDemand(scope, enabled && options?.observeOnly !== true, options?.exact ? pluginId : undefined);
     const subscribe = React.useCallback((listener: () => void) => {
         if (!enabled) return noAvailabilitySubscription();
-        if (scope && pluginId !== undefined) {
-            return readPluginAccountAvailability(scope).subscribe(() => queueMicrotask(listener), pluginId);
-        }
-        return subscribeToReactProjection(listener);
-    }, [enabled, pluginId, scope]);
+        return reader?.subscribe(() => queueMicrotask(listener), pluginId) ?? noAvailabilitySubscription();
+    }, [enabled, pluginId, reader]);
     const snapshot = React.useSyncExternalStore(subscribe, readSnapshot, readSnapshot);
     const serverId = scope?.serverId ?? null;
     const accountId = scope?.accountId ?? null;
@@ -242,7 +346,8 @@ export function usePluginAccountAvailabilityReader(requestedScope: ServerAccount
         if (!scope) return null;
         // Preserve this hook's publication revision for existing memoized
         // consumers; its methods remain the canonical scope-bound live readers.
-        return Object.freeze({ ...readPluginAccountAvailability(scope) });
+        // Pass `snapshot` explicitly so React Compiler retains the reactive dependency.
+        return createRevisionedPluginAvailabilityReader(scope, snapshot);
     }, [accountId, snapshot, scope, serverId]);
 }
 
@@ -317,14 +422,27 @@ export function usePluginSettingsAvailability(
 
 /** Exact Home consumers share Availability's descriptive projection and scope admission. */
 export function usePluginAccountUiProjectionInputs(scope: ServerAccountScope | null,
-    options?: Readonly<{ enabled?: boolean; observeOnly?: boolean }>): PluginAccountUiProjectionInputs | null {
+    options?: Readonly<{ enabled?: boolean; observeOnly?: boolean; pluginIds?: readonly string[] }>): PluginAccountUiProjectionInputs | null {
     const enabled = options?.enabled !== false;
-    usePluginAccountAvailabilityDemand(scope, enabled && options?.observeOnly !== true);
+    const pluginIds = options?.pluginIds;
+    const active = useActiveServerAccountScopeLifetime(enabled && scope !== null && pluginIds !== undefined);
+    const matchesActive = active && areServerAccountScopesEqual(active.scope, scope);
+    const credential = enabled && scope && pluginIds !== undefined && !matchesActive ? readAddressedCredential(scope) : null;
+    const addressed = credential && getAddressedAvailability(credential);
+    usePluginAccountAvailabilityDemand(scope, enabled && options?.observeOnly !== true && pluginIds === undefined);
+    React.useEffect(() => {
+        if (!pluginIds?.length) return;
+        if (addressed) return addressed.present(pluginIds);
+        if (matchesActive && active.isCurrent()) {
+            const releases = pluginIds.map(id => sync.acquirePluginAccountAvailability(active, id));
+            return () => { for (const release of releases) release?.(); };
+        }
+    }, [active, addressed, matchesActive, pluginIds]);
     useAvailabilityScopeRetirement(enabled ? scope?.accountId ?? null : null, enabled ? scope?.serverId ?? null : null);
-    const readSnapshot = React.useCallback(() => enabled && scope
-        ? readPluginAccountAvailability(scope).readUiProjectionInputs() : null, [enabled, scope]);
-    const subscribe = React.useCallback((listener: () => void) => enabled && scope
-        ? subscribeToReactProjection(listener) : noAvailabilitySubscription(), [enabled, scope]);
+    const reader = enabled && scope ? readPluginAccountAvailability(scope) : null;
+    const readSnapshot = React.useCallback(() => reader?.readUiProjectionInputs() ?? null, [reader]);
+    const subscribe = React.useCallback((listener: () => void) =>
+        reader?.subscribe(() => queueMicrotask(listener)) ?? noAvailabilitySubscription(), [reader]);
     return React.useSyncExternalStore(subscribe, readSnapshot, readSnapshot);
 }
 
