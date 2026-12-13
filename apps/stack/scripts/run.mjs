@@ -248,6 +248,13 @@ async function main() {
   if (flags.has('--reuse-source-runtime') && (!sourceSnapshot || !flags.has('--no-dev-targets'))) {
     throw new Error('[source-bundle] runtime reuse requires a source runtime with --no-dev-targets');
   }
+  if (sourceSnapshot && !json && !reuseSourceRuntime && (serverRequested || daemonRequested)) {
+    const { selectsSourceTreeReload } = await import('./build/source_revision_tree.mjs');
+    if (selectsSourceTreeReload({ revisionPinned: true })) {
+      throw Object.assign(new Error('[stack] use stack reload to select the source revision before activation'),
+        { code: 'source_start_requires_explicit_selection' });
+    }
+  }
   let sourceUi = sourceSnapshot ? resolveSourceQaUiMode({ uiMode: kv.get('--ui') ?? (flags.has('--ui') ? '' : undefined),
     noUi: flags.has('--no-ui'), consumerStackName: autostart.stackName,
     producerStackName: process.env.HAPPIER_STACK_EXPO_SOURCE_STACK }) : null;

@@ -2429,34 +2429,23 @@ test('source daemon rejects a failed projection generator before replacing its w
     { entrypoint: incumbent.entrypoint });
 });
 
-test('QA startup reads last green without producer custody and prepares current source in background',
+test('QA startup reads last green without producer custody',
   { skip: process.platform !== 'linux', timeout: 30000 }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-qa-last-green-', registerCleanup: false });
   const native = await installSourceAdmissionFixture(fixture.root);
   const repoDir = await createReloadDaemonRepo(fixture, 'export const ready = 1;');
-  const locator = join(repoDir, 'apps/cli/src/plugins/projection/registry/sources');
-  await mkdir(locator, { recursive: true });
-  const compiled = fixture.path('compiled');
-  await writeFile(join(locator, 'generatedBundledPluginManifests.ts'),
-    `import {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(compiled)}, 'compiled'); export const BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS=[];`);
   const cancellation = new AbortController();
   const options = { repoDir, stackBaseDir: fixture.path('stacks/qa'), component: 'daemon', env: native.env,
     signal: AbortSignal.any([cancellation.signal, t.signal]) };
   let startup;
   let pending;
-  const observer = watch(fixture.root);
   t.after(async () => {
-    cancellation.abort(); observer.close();
+    cancellation.abort();
     await Promise.allSettled([startup]);
     await pending?.dispose();
     await makeFixtureWritable(fixture.root); await fixture.cleanup();
   });
   const first = await native.build(options);
-  await rm(compiled);
-  const backgroundCompiled = new Promise((resolve, reject) => {
-    observer.on('error', reject);
-    observer.on('change', (_event, name) => { if (name === 'compiled') resolve(); });
-  });
   await writeFile(join(repoDir, 'apps/cli/src/index.ts'), 'export const ready = 2;');
   let queued;
   const producerEntered = new Promise(resolve => { queued = resolve; });
@@ -2471,13 +2460,12 @@ test('QA startup reads last green without producer custody and prepares current 
     assert.equal((await import(pathToFileURL(outcome.built.entrypoint))).ready, 1);
   });
   await pending.publish(async () => {});
-  await backgroundCompiled;
   const reload = await beginPendingSourceStart({ stackBaseDir: options.stackBaseDir });
   try {
     const current = await native.build({ ...options, pending: reload });
     assert.equal((await import(pathToFileURL(current.entrypoint))).ready, 2);
     assert.equal(JSON.parse(await readFile(join(options.stackBaseDir, 'source-runtime/selected-daemon.json'), 'utf8')).entrypoint,
-      first.entrypoint, 'background preparation must not activate a new QA graph');
+      first.entrypoint, 'preparation must not activate a new QA graph');
   } finally { await reload.dispose(); }
 });
 
@@ -3100,7 +3088,7 @@ test('plain source start reuses a coherent older pinned pair while current proto
   await writeFile(join(sourceRoot, 'selected-daemon.json'), JSON.stringify({ entrypoint: daemon.entrypoint }));
 
   const selected = await buildSourceRuntimeBundle({ repoDir, stackBaseDir, component: 'server',
-    preparation: { prepareInBackground() {} }, requireCoherentSelection: true });
+    preparation: {}, requireCoherentSelection: true });
   assert.equal(selected.identity, 'server-last-green');
 });
 

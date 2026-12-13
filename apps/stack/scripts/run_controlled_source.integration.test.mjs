@@ -10,6 +10,25 @@ import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 
 const repoDir = fileURLToPath(new URL('../../../', import.meta.url));
 
+test('unprepared authored activation asks for a revision selection before contacting the compiled producer', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-unprepared-authored-start-' });
+  const storage = fixture.path('stacks');
+  const stackName = 'qa-unprepared';
+  const isolatedRepo = fixture.path('repo');
+  await mkdir(isolatedRepo, { recursive: true });
+  await mkdir(join(storage, stackName), { recursive: true });
+  const result = await runNodeCapture([join(repoDir, 'apps/stack/scripts/run.mjs'), '--runtime=source',
+    '--no-daemon', '--no-dev-targets', '--no-ui', '--no-browser'], {
+    cwd: repoDir,
+    env: { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root, repoDir: isolatedRepo }),
+      HAPPIER_STACK_STORAGE_DIR: storage, HAPPIER_STACK_STACK: stackName,
+      HAPPIER_STACK_DB_PROVIDER: 'sqlite', HAPPIER_STACK_CLI_HOME_DIR: fixture.path('cli-home'),
+    },
+  });
+  assert.equal(result.code, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /code="source_start_requires_explicit_selection"/);
+});
+
 test('controlled source start reaches local daemon selection with a remote server and source boundary', {
   skip: process.platform === 'win32',
 }, async t => {

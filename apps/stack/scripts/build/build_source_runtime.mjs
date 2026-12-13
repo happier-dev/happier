@@ -23,7 +23,6 @@ import { readCachedFileDigestSync } from '../utils/fs/cached_file_digest.mjs';
 import { writeJsonAtomic } from '../utils/fs/json.mjs';
 import { withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
 import { redactFailureDiagnostic, run, runCapture } from '../utils/proc/proc.mjs';
-import { prepareSourceComponent } from '../utils/dev/devReloadCoordinator.mjs';
 import { BuildInputDriftError, assertBuildInputDependencies, captureBuildInputFiles, isTerminalBuildFailure, mountCapturedWorkspaceDependencies, mountInstalledNodeModules, readBuildInputDependencies, readBuildInputIdentity, readTerminalBuildFailure, serializeTerminalBuildFailure, withBuildInputDependencies, withSingleTrailingBuildPass } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { assertSourceRuntimeDependenciesCurrent, sourceRuntimeDependencyIdentityMatches } from '../../../../packages/cli-common/sourceRuntimeDependencies.mjs';
 import { probeCliDistRuntimeImport } from '../utils/cli/cliDistIntegrity.mjs';
@@ -1518,23 +1517,6 @@ async function buildSourceRuntimeBundlePass(options) {
           component: options.component, env: options.env, signal: options.signal });
         await probeCliDistRuntimeImport(selectedBundle.entrypoint,
           { cwd: selectedBundle.cliDir, env: options.env, signal: options.signal, timeoutMs: null });
-      }
-      if (readLastGreen) {
-        const { preparation, ...refreshOptions } = options;
-        // Publish a shared candidate while preserving the QA selection. Only
-        // its existing explicit reload owner activates replacement bytes.
-        void preparation.prepareInBackground(async signal => {
-          const preparationSignal = options.signal ? AbortSignal.any([signal, options.signal]) : signal;
-          try {
-            await prepareSourceComponent({ repoDir: resolve(options.repoDir), target: options.component,
-              env: options.env, signal: preparationSignal, logger: options.logger,
-              prepare: () => prepareSourceRuntimeProducer({ ...refreshOptions, pending: undefined, signal: preparationSignal,
-                reuseSelected: 'if-available',
-                components: [{ component: options.component, serverComponent: options.serverComponent, dbProvider: options.dbProvider }] }) });
-          } catch (error) {
-            if (!preparationSignal.aborted) (options.logger ?? console).error(`[source-bundle] background ${options.component} preparation failed:`, error);
-          }
-        });
       }
       return developmentServerStartup ? { ...selectedBundle, lastGreen: true } : selectedBundle;
     }

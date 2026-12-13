@@ -307,11 +307,12 @@ hstack stack start exp1 --runtime=source --restart --verify --overlay=apps/cli/s
 ```
 
 A plain `stack start` of a stopped Stack that names `--rev` or `--overlay`, or
-that has never selected source (its first start), selects that source the same
-way, including the controller's revision description for execution hosts; no
-start path captures the shared checkout. A bare plain start of a Stack with a
-recorded selection refuses with `source_start_requires_explicit_selection`;
-name a revision and overlay, request a reload, or explicitly recover the retained runtime.
+that has never selected source (its first start), prepares the revision before
+activation. The controller sends the revision description to execution hosts.
+Authored activation requires a prepared selection. If you start a stopped Stack
+that already recorded a selection, name a revision and overlay, request a
+reload, or explicitly recover the retained runtime. An implicit start returns
+`source_start_requires_explicit_selection`.
 
 `--rev` takes any commit. `--overlay` (or `hstack stack env set
 HAPPIER_STACK_SOURCE_OVERLAY=<paths>`) takes repository-relative files or
