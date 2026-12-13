@@ -333,7 +333,8 @@ export function createAgentSessionTurnInvariant<TProviderContext extends object 
                 if (activeTurnId !== event.turnId) return reject('agent_runtime_turn_not_active', event);
                 const identityFailure = validateAgentTurnId(turn, event);
                 if (identityFailure) return identityFailure;
-                if (turn.rollbackBoundaryObserved && event.kind !== 'turn-complete') {
+                const rollbackBoundaryAllowed = event.kind === 'turn-complete' || event.kind === 'turn-cancelled';
+                if (turn.rollbackBoundaryObserved && !rollbackBoundaryAllowed) {
                     return reject('agent_runtime_rollback_boundary_terminal_conflict', event);
                 }
                 const observedAgentTurnId = readAgentTurnId(event);
@@ -345,7 +346,7 @@ export function createAgentSessionTurnInvariant<TProviderContext extends object 
                 lastTerminalTurn = Object.freeze({
                     turnId: event.turnId,
                     state: turn,
-                    rollbackBoundaryAllowed: event.kind === 'turn-complete' || event.kind === 'turn-cancelled',
+                    rollbackBoundaryAllowed,
                 });
                 activeTurnId = null;
                 return accept(event);
