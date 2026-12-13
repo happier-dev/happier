@@ -10,6 +10,7 @@ function parseBooleanEnv(name, defaultValue) {
 
 const babelPresetExpo = require('babel-preset-expo');
 const englishBootCopy = require('./scripts/englishBootCopy.cjs');
+const nativeDynamicImportRejection = require('./scripts/nativeDynamicImportRejection.cjs');
 const objectRestSpreadPlugin = require(require.resolve('@babel/plugin-transform-object-rest-spread', {
   paths: [path.dirname(require.resolve('babel-preset-expo/package.json'))],
 }));
@@ -75,7 +76,10 @@ module.exports = function (api) {
     presets: [[babelPresetExpoWithNativeWebObjectSpread, { unstable_transformImportMeta: true }]],
     // Metro evaluates English copy only; the locale producer builds the other locales from the
     // untransformed sources (scripts/englishBootCopy.cjs).
-    overrides: [{ test: englishBootCopy.appliesTo, plugins: [englishBootCopy] }],
+    overrides: [
+      { test: englishBootCopy.appliesTo, plugins: [englishBootCopy] },
+      { test: nativeDynamicImportRejection.appliesTo, plugins: [nativeDynamicImportRejection] },
+    ],
     env: {
       production: {
         plugins: ["transform-remove-console"],
