@@ -1,0 +1,104 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { describe, expect, it, vi } from 'vitest';
+
+import { MACHINE_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+
+import { renderScreen } from '@/dev/testkit';
+import {
+  createWorkflowEditorDraft,
+  type WorkflowEditorDraft,
+} from '@/sync/domains/workflows/workflowEditorDraft';
+
+import { WorkflowStepFailureOptions } from './WorkflowStepFailureOptions';
+
+vi.mock('react-native', async () =>
+  (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
+);
+vi.mock('react-native-unistyles', async () =>
+  (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
+);
+vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
+vi.mock('@/text', async () =>
+  (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
+    translate: (key: string, params?: Record<string, unknown>) =>
+      params ? `${key}:${JSON.stringify(params)}` : key,
+  }),
+);
+
+const agent = {
+  kind: 'step' as const,
+  id: 'work',
+  document: { text: 'Work', references: [], attachments: [] },
+  input: [],
+  result: { kind: 'text' as const },
+};
+
+function draftWith(blocks: readonly unknown[]): WorkflowEditorDraft {
+  return createWorkflowEditorDraft({
+    draftId: 'retry-draft',
+    name: 'Retries',
+    blocks: blocks as never,
+  });
+}
+
+/** One block's retry options as Step options mounts them, holding the draft each change writes. */
+async function renderRetry(initial: WorkflowEditorDraft, blockId: string) {
+    let latest = initial;
+    function Host() {
+        const [draft, setDraft] = React.useState(initial);
+        return (
+            <WorkflowStepFailureOptions draft={draft} block={findWorkflowBlock(draft, blockId)!} testIDPrefix="options"
+                onChange={(next) => { latest = next; setDraft(next); }} />
+        );
+    }
+    const screen = await renderScreen(<Host />);
+    return { screen, retry: () => (findWorkflowBlock(latest, blockId) as { retry?: unknown }).retry };
+}
+
+describe('retry consent beside Attempts (F18)', () => {
+  it('asks before an Agent step repeats its work, and never grants consent from the Attempts number', async () => {
+    const { screen, retry } = await renderRetry(draftWith([agent]), 'work');
+    // Retries are off and say why; the number field waits for consent.
+    expect(screen.findByTestId('options-retry')).toBeNull();
+    expect(screen.findByTestId('options-retry-allow')).not.toBeNull();
+    await screen.pressByTestIdAsync('options-retry-allow');
+    expect(retry()).toEqual({ maxAttempts: 2, allowSideEffects: true });
+    await act(async () => screen.changeTextByTestId('options-retry', '3'));
+    expect(retry()).toEqual({ maxAttempts: 3, allowSideEffects: true });
+    await screen.pressByTestIdAsync('options-retry-off');
+    expect(retry()).toBeUndefined();
+    await screen.unmount();
+  });
+
+  it('keeps an unconsented retry unconsented when its Attempts change, and offers consent beside it', async () => {
+    const { screen, retry } = await renderRetry(
+      draftWith([{ ...agent, retry: { maxAttempts: 3 } }]),
+      'work',
+    );
+    await act(async () => screen.changeTextByTestId('options-retry', '4'));
+    expect(retry()).toEqual({ maxAttempts: 4 });
+    await screen.pressByTestIdAsync('options-retry-allow');
+    expect(retry()).toEqual({ maxAttempts: 4, allowSideEffects: true });
+    await screen.unmount();
+  });
+
+  it('lets a retry-safe Action repeat without asking', async () => {
+    const { screen, retry } = await renderRetry(
+      draftWith([
+        {
+          kind: 'action',
+          id: 'list',
+          actionId: MACHINE_LIST_ACTION_ID_V1,
+          input: {},
+        },
+      ]),
+      'list',
+    );
+    expect(screen.findByTestId('options-retry-allow')).toBeNull();
+    await act(async () => screen.changeTextByTestId('options-retry', '3'));
+    expect(retry()).toEqual({ maxAttempts: 3 });
+    await screen.unmount();
+  });
+});

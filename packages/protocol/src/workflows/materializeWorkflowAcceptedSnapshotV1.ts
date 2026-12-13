@@ -31,7 +31,7 @@ import { WorkflowStepExecutionSelectionSchema, WORKFLOW_AGENT_STEP_ONLY_SELECTIO
   type WorkflowActionValueReferenceV1, type WorkflowActionFieldBindingV1,
   type WorkflowValidationIssue } from './workflowV1.js';
 import type { WorkflowAcceptedWorkspaceTargetV1 } from './workflowWorkspaceV1.js';
-import type { WorkflowActionAdmissionContractV1 } from './workflowRetryV1.js';
+import { workflowRetryNeedsConsentV1, type WorkflowActionAdmissionContractV1 } from './workflowRetryV1.js';
 import { collectWorkflowConditionValueReferences, readWorkflowValuePathV1, type WorkflowValueReference } from './workflowReferenceV1.js';
 import { listWorkflowActionFieldReferencesV1, listWorkflowActionTextInputIndexesV1, readWorkflowActionFieldTextEncodingV1,
   renderWorkflowActionTextV1, type WorkflowActionTextEncodingV1 } from './workflowActionTextV1.js';
@@ -819,7 +819,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         retainLeaf(sidecar);
         continue;
       }
-      if (!replay && (leaf.kind === 'step' || leaf.kind === 'code') && leaf.retry && leaf.retry.maxAttempts > 1 && !leaf.retry.allowSideEffects) {
+      if (!replay && (leaf.kind === 'step' || leaf.kind === 'code') && workflowRetryNeedsConsentV1(leaf.retry, false)) {
         return invalidInput(leaf.id);
       }
       const agentOverride = replay?.agentOverride?.sourceKey === sourceKey && replay.agentOverride.blockId === leaf.id
@@ -1159,7 +1159,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           ? frozen.actionContract : await input.effects.readActionContract?.(leaf.actionId);
         if (!admissionContract) return unavailable(leaf.id);
         const { retrySafe, ...contract } = admissionContract;
-        if (!replay && leaf.retry && leaf.retry.maxAttempts > 1 && !leaf.retry.allowSideEffects && !retrySafe) {
+        if (!replay && workflowRetryNeedsConsentV1(leaf.retry, retrySafe === true)) {
           return invalidInput(leaf.id);
         }
         sidecar.actionId = leaf.actionId;

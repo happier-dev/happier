@@ -497,15 +497,21 @@ it('authors a step\'s own failure handling and retries in Step options, never a 
     await reset.pressByTestIdAsync('workflow-editor-inspector-on-failure:stop');
     expect(updated.blocks[1]).not.toHaveProperty('onFailure');
     await reset.unmount();
-    // More than one attempt is the explicit opt-in to repeat what the step did; clearing it removes the retry.
+    // An Agent step can repeat what it did: its retries stay off until the author allows them, in their own control.
+    const off = await renderStepOptions(harness, { draft: updated, blockId: 'next', onChange: (next) => { updated = next; } });
+    expect(off.findByTestId('workflow-editor-inspector-retry')).toBeNull();
+    await off.pressByTestIdAsync('workflow-editor-inspector-retry-allow');
+    expect(updated.blocks[1]).toMatchObject({ retry: { maxAttempts: 2, allowSideEffects: true } });
+    await off.unmount();
+    // Changing the number keeps the consent the author gave; it never grants it.
     const retry = await renderStepOptions(harness, { draft: updated, blockId: 'next', onChange: (next) => { updated = next; } });
     await act(async () => retry.changeTextByTestId('workflow-editor-inspector-retry', '3'));
     expect(updated.blocks[1]).toMatchObject({ retry: { maxAttempts: 3, allowSideEffects: true } });
     await retry.unmount();
-    const cleared = await renderStepOptions(harness, { draft: updated, blockId: 'next', onChange: (next) => { updated = next; } });
-    await act(async () => cleared.changeTextByTestId('workflow-editor-inspector-retry', ''));
+    const turnedOff = await renderStepOptions(harness, { draft: updated, blockId: 'next', onChange: (next) => { updated = next; } });
+    await turnedOff.pressByTestIdAsync('workflow-editor-inspector-retry-off');
     expect(updated.blocks[1]).not.toHaveProperty('retry');
-    await cleared.unmount();
+    await turnedOff.unmount();
 });
 
 it('reads an older positional run-when in Step options and updates it through the canonical migration, not a segment', async () => {

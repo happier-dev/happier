@@ -3,6 +3,8 @@ import { View } from 'react-native';
 
 import { updateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { prepareEditableWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRunWhenV1';
+import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { workflowRetryNeedsConsentV1 } from '@happier-dev/protocol/workflows/workflowRetryV1';
 import type {
   WorkflowBlock,
   WorkflowOnFailureV1,
@@ -69,9 +71,18 @@ function writeFailureThen(
 }
 
 /**
- * Attempts, including the first. More than one attempt is the author's explicit opt-in to repeat what the step did
- * (`retry.allowSideEffects`), said beside the field; an empty field is no retry. The canonical validator owns the
- * number's range.
+ * Whether a retry of this block can never repeat an effect: an Action whose declaration says `retrySafe`. Agent
+ * steps and Code can, and a plugin Action's declaration is not read here, so its retry asks for consent (which
+ * admission accepts either way).
+ */
+function isRetrySafe(block: Extract<WorkflowBlock, { kind: 'step' | 'action' | 'code' }>): boolean {
+  return block.kind === 'action' && findActionSpec(block.actionId)?.retrySafe === true;
+}
+
+/**
+ * Attempts, including the first; an empty field is no retry. The number never grants consent to repeat what the
+ * step did: `retry.allowSideEffects` is kept as the author left it and only `writeRetryConsent` writes it. The
+ * canonical validator owns the number's range.
  */
 function writeRetry(
   draft: WorkflowEditorDraft,
@@ -88,8 +99,27 @@ function writeRetry(
       ...current,
       retry: {
         maxAttempts,
-        ...(maxAttempts > 1 ? { allowSideEffects: true as const } : {}),
+        ...(current.retry?.allowSideEffects === true ? { allowSideEffects: true as const } : {}),
       },
+    } as WorkflowBlock;
+  });
+}
+
+/** The author's own answer to "repeat what it did": allowing it keeps a retry (at least one), turning it off removes it. */
+function writeRetryConsent(
+  draft: WorkflowEditorDraft,
+  blockId: string,
+  allow: boolean,
+): WorkflowEditorDraft {
+  return updateWorkflowBlock(draft, blockId, (current) => {
+    if (!supportsRetry(current)) return current;
+    if (!allow) {
+      const { retry: _dropped, ...rest } = current;
+      return rest as WorkflowBlock;
+    }
+    return {
+      ...current,
+      retry: { maxAttempts: Math.max(current.retry?.maxAttempts ?? 1, 2), allowSideEffects: true as const },
     } as WorkflowBlock;
   });
 }
@@ -117,6 +147,30 @@ export function WorkflowStepFailureOptions(
   const retry = supportsRetry(block) ? block : null;
   if (legacy === null && failure === null && retry === null) return null;
   const attempts = retry?.retry?.maxAttempts;
+  // Lab wcv2 `io-*` Retry: a step that can repeat what it did keeps retries off until the author allows them.
+  const retrySafe = retry !== null && isRetrySafe(retry);
+  const consented = retry?.retry?.allowSideEffects === true;
+  const retriesOff = retry !== null && !retrySafe && !consented && (attempts ?? 1) <= 1;
+  const consentLink = (allow: boolean) => (
+    <TextLinkButton
+      label={allow ? t('workflows.stepFailure.allowRetries') : t('workflows.stepFailure.turnRetriesOff')}
+      tone="quiet"
+      onPress={() => onChange(writeRetryConsent(draft, block.id, allow))}
+      testID={`${testIDPrefix}-retry-${allow ? 'allow' : 'off'}`}
+    />
+  );
+  const retryNote = retry === null || retrySafe ? null : (
+    <View testID={`${testIDPrefix}-retry-note`}>
+      <Text style={workflowEditorStyles.actionFieldNote}>
+        {consented
+          ? t('workflows.stepFailure.repeatNote')
+          : workflowRetryNeedsConsentV1(retry.retry, false)
+            ? t('workflows.stepFailure.retriesNeedConsent')
+            : t('workflows.stepFailure.retriesOff')}
+      </Text>
+      {consentLink(!consented)}
+    </View>
+  );
   return (
     <>
       {legacy !== null ? (
@@ -192,25 +246,18 @@ export function WorkflowStepFailureOptions(
             label={t('workflows.stepFailure.attempts')}
             trackKey="retry"
             labelAlign="control"
-            note={
-              attempts !== undefined && attempts > 1 ? (
-                <Text
-                  testID={`${testIDPrefix}-retry-note`}
-                  style={workflowEditorStyles.actionFieldNote}
-                >
-                  {t('workflows.stepFailure.repeatNote')}
-                </Text>
-              ) : undefined
-            }
+            note={retriesOff ? undefined : retryNote ?? undefined}
           >
-            <WorkflowNumberField
-              presentation="track"
-              label={t('workflows.stepFailure.attempts')}
-              value={attempts}
-              onChange={(value) => onChange(writeRetry(draft, block.id, value))}
-              placeholder={t('workflows.stepFailure.noRetries')}
-              testID={`${testIDPrefix}-retry`}
-            />
+            {retriesOff ? retryNote : (
+              <WorkflowNumberField
+                presentation="track"
+                label={t('workflows.stepFailure.attempts')}
+                value={attempts}
+                onChange={(value) => onChange(writeRetry(draft, block.id, value))}
+                placeholder={t('workflows.stepFailure.noRetries')}
+                testID={`${testIDPrefix}-retry`}
+              />
+            )}
           </WorkflowFieldPair>
         </View>
       ) : null}

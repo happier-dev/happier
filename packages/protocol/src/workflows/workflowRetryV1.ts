@@ -11,6 +11,15 @@ export const WorkflowRetryV1Schema = lazyZodSchema(() => z.strictObject({
 
 export type WorkflowRetryV1 = z.infer<typeof WorkflowRetryV1Schema>;
 
+/**
+ * The one retry-consent rule: more than one attempt of something that can repeat what it already did (an Agent
+ * step, Code, or an Action not declared `retrySafe`) needs the author's explicit `allowSideEffects`. Admission
+ * refuses it otherwise; the editor reads the same rule to ask for consent beside Attempts.
+ */
+export function workflowRetryNeedsConsentV1(retry: WorkflowRetryV1 | undefined, retrySafe: boolean): boolean {
+  return retry !== undefined && retry.maxAttempts > 1 && retry.allowSideEffects !== true && !retrySafe;
+}
+
 /** Action admission metadata is consumed before storing the executable Workflow contract. */
 export type WorkflowActionAdmissionContractV1 = NonNullable<WorkflowMaterializedLeafV1['actionContract']>
   & Readonly<{ retrySafe?: boolean }>;
