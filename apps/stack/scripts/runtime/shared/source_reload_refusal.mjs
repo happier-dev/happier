@@ -58,7 +58,8 @@ export function parseSourceReloadRefusalLine(line, env = process.env) {
 
 export function emitSourceReloadRefusal(error, env = process.env) {
   const refusal = readSourceReloadRefusal(error, env);
-  if (refusal.entryGraph || refusal.sourceStack || refusal.failedMigration) {
+  if (refusal.entryGraph || refusal.sourceStack || refusal.failedMigration
+    || (refusal.code === 'EDEVTARGETSYNCFLUSH' && refusal.retryable === false)) {
     process.stderr.write(refusalPrefix + JSON.stringify(refusal) + '\n');
   }
 }

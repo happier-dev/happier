@@ -206,7 +206,12 @@ export async function flushDevTargetSync(
     env, signal,
   });
   signal?.throwIfAborted();
-  requireSuccessful(result, `${target.name} Mutagen initial flush`);
+  if (result?.code === 0) return;
+  const commandExitCode = result?.code ?? null;
+  throw Object.assign(new Error(`[dev-targets] ${target.name} Mutagen initial flush failed (code=${commandExitCode ?? 'unknown'})`), {
+    code: 'EDEVTARGETSYNCFLUSH', phase: 'sync', commandExitCode,
+    reason: commandExitCode === 130 ? 'flush_interrupted' : 'flush_failed',
+  });
 }
 
 function shellQuote(value) {

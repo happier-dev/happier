@@ -1322,6 +1322,12 @@ export async function startStackDevTargets(
         return worker;
       } catch (error) {
         if (isSuperseded) return null;
+        if (phase === 'sync' && error.code === 'EDEVTARGETSYNCFLUSH' && sourceSnapshot
+          && env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD === '1' && !startedRemoteTargets.has(target.name)) {
+          // A prepared replacement has already crossed admission. Let the
+          // reload owner handle activation failure and restore the incumbent.
+          error.retryable = false;
+        }
         const dependentReadinessFailure = !services.server && (phase === 'tunnel' || phase === 'server-readiness');
         // The first probe can race forward establishment. A reused forward
         // that still fails after local server readiness is not usable merely

@@ -1468,6 +1468,63 @@ test(`source preparation phase followed by worker death retries only after remot
 });
 }
 
+test('prepared source activation fails at a terminated Mutagen flush before dispatch or retry', async t => {
+  const { root } = await createTempFixture(t, { prefix: 'hstack-prepared-source-sync-' });
+  const target = { name: 'linux', platform: 'posix', ssh: 'linux-ssh', repoDir: '/remote/repo', cliHomeDir: '/remote/home' };
+  const states = [];
+  let flushes = 0;
+  let workerStarts = 0;
+  let controller;
+  let refusal;
+  const { emitSourceReloadRefusal, parseSourceReloadRefusalLine } = await import('../../runtime/shared/source_reload_refusal.mjs');
+  try {
+    await assert.rejects(async () => {
+      controller = await startStackDevTargets({
+        stackName: 'agent-qa', stackBaseDir: root, sourceDir: repoDir, sourceSnapshot: true,
+        remoteServerRuntimeConfig: remoteLightSqliteRuntimeConfig,
+        targetPlans: [{ target, services: { server: true, daemon: false, expo: false } }],
+        onTargetStateChange: state => states.push(state),
+        env: { HAPPIER_STACK_PREPARED_SOURCE_RELOAD: '1' },
+      }, {
+        runProcess: async ({ command, args }) => {
+          if (command === 'mutagen' && args[1] === 'flush') {
+            flushes++;
+            return { code: 130 };
+          }
+          return { code: 0 };
+        },
+        spawnProcess: input => {
+          if (input.command === 'ssh') workerStarts++;
+          return { exitCode: null };
+        },
+        stopProcess: async child => { child.exitCode = 0; },
+        waitForRetry: async () => new Promise(() => {}),
+        logger: { error() {} },
+      });
+    }, error => {
+      refusal = error;
+      assert.equal(error.code, 'EDEVTARGETSYNCFLUSH');
+      assert.equal(error.phase, 'sync');
+      assert.equal(error.reason, 'flush_interrupted');
+      assert.equal(error.retryable, false);
+      return true;
+    });
+    const failure = states.find(state => state.status === 'failed' && state.phase === 'sync')?.failure;
+    assert.equal(failure?.reason, 'flush_interrupted');
+    assert.equal(flushes, 1);
+    assert.equal(workerStarts, 0);
+    assert.equal(states.some(state => state.status === 'retrying'), false);
+  } finally { await controller?.close(); }
+
+  const stderr = t.mock.method(process.stderr, 'write', () => true);
+  emitSourceReloadRefusal(refusal);
+  const records = stderr.mock.calls.map(({ arguments: [line] }) => parseSourceReloadRefusalLine(line.trim()));
+  stderr.mock.restore();
+  assert.deepEqual(records, [{
+    code: 'EDEVTARGETSYNCFLUSH', phase: 'sync', reason: 'flush_interrupted', retryable: false,
+  }]);
+});
+
 for (const preparedSourceReload of [false, true]) {
 test(`source worker crash ${preparedSourceReload ? 'refuses prepared reload without readmission' : 'prepares current source for cached launch'}`, async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-source-crash-refresh-' });

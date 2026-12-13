@@ -11,6 +11,7 @@ import { withJsonOwnerFileLock } from '../proc/jsonOwnerFileLock.mjs';
 import {
   INDEPENDENT_DEV_TARGET_SYNC_OWNER,
   ensureDevTargetSyncProject,
+  flushDevTargetSync,
   pauseOwnedDevTargetSyncProject,
   releaseIndependentDevTargetSyncProject,
   runDevTargetControlProcess,
@@ -34,6 +35,14 @@ const target = {
   repoDir: '/Users/dev/happier',
   cliHomeDir: '/Users/dev/.happier',
 };
+
+test('a terminated Mutagen flush reports the synchronization phase and exit cause', async () => {
+  for (const [commandExitCode, reason] of [[130, 'flush_interrupted'], [1, 'flush_failed']]) {
+    await assert.rejects(flushDevTargetSync({ target, env: {} }, {
+      runProcess: async () => ({ code: commandExitCode, out: '', err: '' }),
+    }), { code: 'EDEVTARGETSYNCFLUSH', phase: 'sync', reason, commandExitCode });
+  }
+});
 
 test('partial project preparation cannot retain a replica without prior canonical admission', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-retained-admission-' });
