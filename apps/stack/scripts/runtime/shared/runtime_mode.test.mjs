@@ -10,6 +10,16 @@ test('resolveStackRuntimeMode defaults to source mode', () => {
   assert.equal(resolved.source, 'default');
 });
 
+test('named QA uses a revision by default and repo-dev stays committed after its source daemon starts', () => {
+  const qa = { HAPPIER_STACK_STACK: 'agent-qa-example' };
+  assert.equal(resolveStackRuntimeMode({ env: qa }).mode, 'source-snapshot');
+  assert.equal(resolveStackRuntimeMode({ argv: ['--runtime=built'], env: qa }).mode, 'require');
+  const dev = { HAPPIER_STACK_STACK: 'repo-dev-a1cc5e0671', HAPPIER_STACK_RUNTIME_MODE: 'committed' };
+  assert.deepEqual(resolveStackRuntimeMode({ env: dev, activeRuntimeState: { sourceRuntimeIdentities: {
+    daemon: { loaded: 'old-revision' },
+  } } }), { mode: 'source', source: 'env', committed: true });
+});
+
 test('controlled source snapshots and explicit built runtime stay separate', () => {
   assert.deepEqual(resolveStackRuntimeMode({ argv: ['--runtime=source'], env: { HAPPIER_STACK_RUNTIME_MODE: 'require' } }),
     { mode: 'source-snapshot', source: 'flag' });

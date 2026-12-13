@@ -17,6 +17,14 @@ import { resolveStackRuntimeLaunchContext } from './resolveStackRuntimeLaunchCon
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { SOURCE_REVISION_TREE_MARKER } from '../../../../../packages/cli-common/sourceRuntimeDependencies.mjs';
 
+test('a pinned QA daemon without a source selection asks for a stack reload before starting', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-qa-daemon-selection-' });
+  const env = { HAPPIER_STACK_STACK: 'agent-qa-daemon-pinned', HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'),
+    HAPPIER_STACK_REPO_DIR: fixture.root };
+  await assert.rejects(resolveStackRuntimeLaunchContext({ argv: ['--runtime=source'], env, purpose: 'daemon-start' }),
+    { code: 'source_start_requires_explicit_selection' });
+});
+
 test('source CLI placement preserves the local loaded-graph guard', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-cli-host-' });
   const env = { HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'), HAPPIER_STACK_STACK: 'consumer' };

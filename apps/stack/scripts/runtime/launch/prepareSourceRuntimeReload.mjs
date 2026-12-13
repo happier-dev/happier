@@ -16,6 +16,7 @@ import { prepareSourceQaWebUi } from '../../build/build_source_web_ui.mjs';
 import { prepareSourceTreeRuntimeComponents, recordSourceTreeBases, resolveSourceTreeRevision, selectsSourceTreeReload, sourceRevisionTreesRoot } from '../../build/source_revision_tree.mjs';
 import { parseArgs } from '../../utils/cli/args.mjs';
 import { resolveSourceQaUiMode } from '../shared/borrowed_expo.mjs';
+import { resolveStackRuntimeMode } from '../shared/runtime_mode.mjs';
 import { beginPendingSourceStart, emitSourcePreparationPhase } from '../shared/pending_source_start.mjs';
 import { resolveControlledRuntimePlacement } from '../../utils/dev_targets/service_placement.mjs';
 import { applyServerHostDatabaseProviderEnv } from '../../utils/server/apply_runtime_server_database_env.mjs';
@@ -145,9 +146,12 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
   } };
   const logger = { ...console, error: (...values) => stderrStream.write(`${format(...values)}\n`) };
   let phaseStarted = started;
+  const phaseTimes = [];
   const finishPhase = phase => {
     const now = performance.now();
-    logger.error(`[source-reload] phase=${phase} elapsedMs=${Math.round(now - phaseStarted)}`);
+    const elapsedMs = Math.round(now - phaseStarted);
+    phaseTimes.push(`${phase}Ms=${elapsedMs}`);
+    logger.error(`[source-reload] phase=${phase} elapsedMs=${elapsedMs}`);
     phaseStarted = now;
   };
   try {
@@ -157,9 +161,19 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
     await writeJsonAtomic(statusPath, { logPath });
     await log('[reload] preparing replacement while incumbent runtime remains loaded');
     const green = await readReloadGreen({ request, repoDir, env });
-    const selectedRevision = request.revisionDescriptorPath
-      ? sourceRevisionIdentity(await readSourceRevisionDescriptor(request.revisionDescriptorPath))
+    const descriptor = request.revisionDescriptorPath
+      ? await readSourceRevisionDescriptor(request.revisionDescriptorPath) : null;
+    const selectedRevision = descriptor
+      ? sourceRevisionIdentity(descriptor)
       : await resolveReloadSourceRevision({ request, repoDir, stackBaseDir, env, green });
+    // The controller records which runtime the worker must prepare.
+    const sourceTree = descriptor ? descriptor.fullTree === true : selectsSourceTreeReload({ env,
+      revisionPinned: resolveStackRuntimeMode({ argv: args, env }).mode === 'source-snapshot',
+    });
+    if (sourceTree && !selectedRevision) {
+      throw Object.assign(new Error('[reload] authored source requires a Git revision selected by the controller; incumbent retained'),
+        { code: 'source_revision_required' });
+    }
     if (uiMode === 'export' && !uiExportAdmission) {
       uiExportAdmission = await admitQaUiExport({ repoDir, revision: selectedRevision,
         candidateReason: kv.get('--ui-export-candidate'), env, log });
@@ -177,17 +191,11 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
         loadError: launcherLoad.loadError,
       });
     }
-    // The controller records the selected representation in the descriptor
-    // so placed hosts prepare the same authored tree for managed QA.
-    const hostTreeDescriptor = request.revisionDescriptorPath
-      ? (await readSourceRevisionDescriptor(request.revisionDescriptorPath)).fullTree === true : false;
-    const sourceTree = hostTreeDescriptor || (!request.revisionDescriptorPath && sourceCapturedAfter == null
-      && selectsSourceTreeReload({ env }) && canResolveSourceRevisions({ repoDir, env }));
     let treeRevision = null;
     if (sourceTree && !request.revisionDescriptorPath) {
       const overlay = request.overlay ?? parseSourceOverlayPaths(env.HAPPIER_STACK_SOURCE_OVERLAY ?? '');
       treeRevision = await resolveSourceTreeRevision({ repoDir, treesRoot: sourceRevisionTreesRoot(stackBaseDir),
-        rev: selectedRevision?.revision ?? selectReloadSourceRevision({ rev: request.rev, overlay, green }), overlay,
+        rev: selectedRevision.revision, overlay,
         outputDir: revisionDir = await mkdtemp(join(await mkdir(sourceRoot, { recursive: true }).then(() => sourceRoot), 'revision-')) });
       await log(`[reload] source tree ${treeRevision.revision} = base ${treeRevision.base} + ${treeRevision.commitPaths} committed path(s); no bundle build`);
     }
@@ -311,7 +319,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
         sourceRevision: serverTree ? { ...sourceRevision, treeDir: serverTree.sourceTree.dir } : sourceRevision,
         requireLastGreen: sourceCapturedAfter == null,
         revision: serverTree ? { revision: serverTree.sourceCapture.revision, overlayDigest: serverTree.sourceCapture.overlayDigest ?? null }
-          : request.revisionDescriptorPath ? sourceRevisionIdentity(await readSourceRevisionDescriptor(request.revisionDescriptorPath))
+          : descriptor ? selectedRevision
           : revision })).built : null;
       finishPhase('web-selection');
       await log('[reload] producer capture adopted; checking replacement daemon loader, server health and UI boot');
@@ -378,7 +386,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
     if (revisionDir) await rm(revisionDir, { recursive: true, force: true }).catch(error =>
       logger.error(`[source-revision] local revision cleanup failed (${error.code ?? error.name})`));
     if (onHost && request.revisionDescriptorPath) await removeSourceRevisionUpload(request.revisionDescriptorPath, logger);
-    logger.error(`[source-reload] phase=total elapsedMs=${Math.round(performance.now() - started)}`);
+    logger.error(`[source-reload] phase=total elapsedMs=${Math.round(performance.now() - started)} ${phaseTimes.join(' ')}`.trimEnd());
     diagnosticInput.end();
     await diagnosticsClosed;
     await logWrites;

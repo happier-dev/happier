@@ -92,6 +92,20 @@ test('source restart admits runtime work while borrowed Expo is unavailable', as
   assert.equal(prepared.remote, false);
 });
 
+test('a pinned QA worker rejects a reload without a revision descriptor', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-reload-missing-revision-' });
+  const stackName = 'agent-qa-missing-revision';
+  const toolingDir = fixture.path('apps/stack/scripts');
+  await mkdir(toolingDir, { recursive: true });
+  await writeFile(join(toolingDir, 'stack.mjs'), 'export {};');
+  const storageDir = fixture.path('stacks');
+  const env = { HAPPIER_STACK_STORAGE_DIR: storageDir, HAPPIER_STACK_STACK: stackName,
+    HAPPIER_STACK_RUNTIME_MODE: 'source-snapshot', HAPPIER_STACK_SOURCE_MIRROR: '1' };
+  await assert.rejects(prepareSourceRuntimeReload({ stackName, stackBaseDir: join(storageDir, stackName),
+    repoDir: fixture.root, args: ['--no-ui', '--no-server', '--server-url=http://127.0.0.1:3005', '--no-daemon'],
+    env, onHost: true }), { code: 'source_revision_required' });
+});
+
 test('default source UI misses borrow locally and never contact an unrelated host', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-local-web-miss-' });
   const stackBaseDir = fixture.path('stacks/qa');

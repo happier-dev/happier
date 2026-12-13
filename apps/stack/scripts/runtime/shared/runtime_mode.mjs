@@ -58,6 +58,16 @@ function resolveStackRuntimeModeOnly({ argv, env, activeRuntimeState }) {
     return { mode: 'source', source: 'flag' };
   }
 
+  if (isRepoDevStack(env.HAPPIER_STACK_STACK) && isCommittedSourceMode(env)) {
+    return { mode: 'source', source: 'env' };
+  }
+  if (args.some(arg => /^--(?:rev|overlay|source-revision)(?:=|$)/u.test(arg))) {
+    return { mode: 'source-snapshot', source: 'flag' };
+  }
+  if (/^(?:agent-)?qa-/u.test(env.HAPPIER_STACK_STACK ?? '')) {
+    return { mode: 'source-snapshot', source: 'default' };
+  }
+
   if (activeRuntimeState?.sourceRuntimeIdentities && Object.keys(activeRuntimeState.sourceRuntimeIdentities).length) {
     return { mode: 'source-snapshot', source: 'active-runtime' };
   }

@@ -131,8 +131,12 @@ export async function resolveStackRuntimeLaunchContext({ argv = [], env = proces
       return { launch: { entrypoint: built.entrypoint, cliDir: built.cliDir, env: built.env ?? {} }, identity: built.identity };
     };
     if (purpose === 'daemon-start') {
-      // Start and restart consume the Stack's selection. An explicit capture
-      // boundary belongs to the producer that can satisfy it.
+      const { selectsSourceTreeReload } = await import('../../build/source_revision_tree.mjs');
+      const authoredSelectionRequired = !liveSource && selectsSourceTreeReload({ env,
+        revisionPinned: runtimeMode.mode === 'source-snapshot',
+      });
+      // Start and restart consume the Stack's selection. Live and explicitly
+      // compiled starts can also ask the producer to satisfy a capture boundary.
       const selected = sourceCapturedAfter == null ? await readSelected() : null;
       if (selected) {
         const launch = { entrypoint: selected.entrypoint, cliDir: selected.cliDir, env: selected.env ?? {} };
@@ -141,9 +145,13 @@ export async function resolveStackRuntimeLaunchContext({ argv = [], env = proces
           return { ...sourceContext, sourceRuntimeLaunchUpdate: { launch, identity: selected.identity }, cliLaunchSpec };
         } catch (error) {
           const pinned = !liveSource && (selected.sourceTree || selected.sourceCapture?.revision);
-          if (pinned || error?.code !== 'SOURCE_RUNTIME_RELOAD_REQUIRED') throw error;
+          if (authoredSelectionRequired || pinned || error?.code !== 'SOURCE_RUNTIME_RELOAD_REQUIRED') throw error;
           console.error(`[source-bundle] selected daemon dependencies require reload (${error.subtype}); preparing current source`);
         }
+      }
+      if (authoredSelectionRequired) {
+        throw Object.assign(new Error(`[stack] ${stackName}: use stack reload to select the source revision before starting its daemon`),
+          { code: 'source_start_requires_explicit_selection' });
       }
       const sourceRuntimeLaunchUpdate = await prepareSource(false);
       return { ...sourceContext, sourceRuntimeLaunchUpdate,

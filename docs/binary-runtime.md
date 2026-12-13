@@ -2097,10 +2097,10 @@ The shared source-input inventory captures each consumed workspace package's
 authored `files` entries, including README/API documentation and resource directories.
 The strict workspace copier consumes those captured bytes; generated `dist` remains
 the current source-emission owner's output, never a checkout capture input.
-In 0.3 development, QA source stacks run Server Light, the daemon and its
-Session Hosts from the shared compiled development publication by default. A
-Stack reload selects one committed revision plus its declared overlay and
-adopts the completed components on their execution hosts. Daemon-hosted
+In 0.3 development, revision-pinned QA stacks run Server Light, the daemon and
+its Session Hosts from an authored source tree by default. A Stack reload
+selects one committed revision plus its declared overlay and prepares the tree
+on each execution host. Daemon-hosted
 processes inherit the selected CLI entrypoint. Repo-dev uses compiled
 development services and continues to follow checkout edits with
 `hstack dev --watch`. Local daemon recovery starts the selected bundle, or

@@ -352,11 +352,12 @@ stay on demand, built from the same stable path.
 
 For a moving edit loop, use `hstack dev --watch`. Metro hot-reloads the UI
 and the existing service watchers refresh the compiled daemon and server from
-your checkout. To run authored TypeScript on a revision-pinned QA Stack, use
-`hstack stack env <stack> set HAPPIER_STACK_SOURCE_TREES=1` and reload with the
-desired revision and overlay. Reload after editing the overlay. Unset the flag
-or set it to `0` to return to compiled services on the next reload.
-`--source-after` uses compiled preparation.
+your checkout. Revision-pinned QA reloads use authored TypeScript. Reload with
+the desired revision and overlay, and reload again after editing the overlay.
+Stacks starting with `qa-` or `agent-qa-` select this mode by default. To
+measure the compiled source runtime on a perf Stack, set
+`HAPPIER_STACK_SOURCE_TREES=0` before reloading. `--source-after` keeps the
+Stack's selected runtime mode.
 A shared compiled daemon build can reuse sealed files from its previous selected
 bundle when content and permissions match. Each revision keeps its own directory
 layout and relative symlinks, including its plugin authoring packages, guest
@@ -633,7 +634,8 @@ node ./apps/stack/scripts/repo_local.mjs stack info exp1 --json
 ```
 
 On a revision-pinned Stack, both the default daemon and named identities
-relaunch the selected publication. Reload the Stack to change its revision.
+relaunch the selected source. Reload the Stack to change its revision or to
+recover a missing authored selection.
 On a live checkout, the daemon commands use the Stack's source runtime by
 default. Start and restart prepare current daemon and plugin code. Status
 uses the retained CLI, or reports from daemon state if the source bundle has

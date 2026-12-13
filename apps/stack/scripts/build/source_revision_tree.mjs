@@ -718,9 +718,10 @@ export async function setSourceRevisionTreeWritable(directory) {
   await setBundleReadOnly(directory, false);
 }
 
-export function selectsSourceTreeReload({ env = process.env } = {}) {
+export function selectsSourceTreeReload({ env = process.env, revisionPinned = false } = {}) {
   const selection = String(env.HAPPIER_STACK_SOURCE_TREES ?? '').trim();
-  return selection ? selection === '1' : isManagedQaSourceStack(env);
+  return selection ? selection === '1'
+    : revisionPinned || env.HAPPIER_STACK_RUNTIME_MODE === 'source-snapshot' || isManagedQaSourceStack(env);
 }
 
 export { sourceRevisionTreesRoot } from './source_revision_install.mjs';
