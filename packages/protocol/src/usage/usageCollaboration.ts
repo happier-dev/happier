@@ -371,12 +371,3 @@ export function createSessionUsageCollaborationProjector(session: OpenedUsageSes
         },
     };
 }
-
-/** Projects only already-opened metadata and typed native/tool witnesses. */
-export function projectSessionUsageCollaboration(input: SessionCollaborationPage & Readonly<{
-    session: OpenedUsageSession; retained?: readonly UsageCollaborationFact[];
-}>): UsageCollaborationFact[] {
-    const projector = createSessionUsageCollaborationProjector(input.session, input.retained);
-    projector.appendPage(input);
-    return projector.finish();
-}

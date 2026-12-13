@@ -685,8 +685,12 @@ describe('personal usage Action execution', () => {
       .toMatchObject({ ok: false, errorCode: 'usage_query_result_invalid' });
   });
   it('exports selected facts through the same authorized read and the single canonical byte serializer', async () => {
+    let quotaDemands = 0;
+    let seriesDemands = 0;
     const deps: Partial<ActionExecutorDeps> = { usageActions: {
       query: async request => {
+        quotaDemands += request.queries.filter(query => query.includeQuota !== false).length;
+        seriesDemands += request.queries.filter(query => query.includeSeries).length;
         expect(request.queries[0]).toMatchObject({ includeAccounting: true, includeContributions: false, includeComparison: false,
           includeQuotaHistory: false, includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false });
         return resolveUsagePageAggregation({ queries: request.queries,
@@ -694,14 +698,18 @@ describe('personal usage Action execution', () => {
       },
     } };
     const executor = createActionExecutor(deps as ActionExecutorDeps);
-    const request = { query, format: 'json' as const, fields: ['totals' as const] };
+    const exportScope = normalizeUsageQuery({ ...query, includeSeries: true });
+    const request = { query: exportScope, format: 'json' as const, fields: ['totals' as const] };
     const result = await executor.execute('usage.export', request, { surface: 'cli' });
     expect(result).toMatchObject({ ok: true, result: { mediaType: 'application/json', fields: ['totals'], asOfMs: 150 } });
     if (result.ok && result.result && typeof result.result === 'object' && 'base64' in result.result) {
       const content = JSON.parse(new TextDecoder().decode(decodeBase64(String(result.result.base64))));
       expect(content.accounting).toEqual({ totals: accounting.totals });
-      expect(content.query).toEqual(query);
+      expect(content.query).toEqual(exportScope);
     }
+    expect([quotaDemands, seriesDemands]).toEqual([0, 0]);
+    await executor.execute('usage.export', { ...request, fields: ['series'] }, { surface: 'cli' });
+    expect([quotaDemands, seriesDemands]).toEqual([0, 1]);
   });
   it('keeps typed read denial and late cancellation from disclosing file or accounting bytes', async () => {
     const controller = new AbortController();

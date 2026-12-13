@@ -64,15 +64,6 @@ export function prepareUsageSteeringEvidence(input: Pick<SteeringInput, 'facts' 
     return { identities, hours };
 }
 
-/** Selected input/permission populations are supplied by the existing Human-loop reducer. */
-export function projectUsageSteering(input: SteeringInput): UsageSteeringSummary {
-    const hourAt = createUsageSteeringHourResolver(input.period, input.timeZoneOffsetMinutes);
-    // Requests without an in-period answer never produce an intervention cell.
-    const requests = input.permissions?.requests.filter(fact => fact.decidedAtMs !== null
-        && Number.isSafeInteger(fact.decidedAtMs) && fact.decidedAtMs >= input.period.startMs && fact.decidedAtMs < input.period.endMs);
-    return projectPreparedUsageSteering(input, prepareUsageSteeringEvidence({ ...input,
-        permissions: input.permissions ? { ...input.permissions, requests: requests! } : undefined }, hourAt));
-}
 export function projectPreparedUsageSteering(input: SteeringInput, prepared: PreparedUsageSteeringEvidence): UsageSteeringSummary {
     const identities = new Map<string, string | null>();
     for (const fact of prepared.identities) {

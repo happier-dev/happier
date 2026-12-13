@@ -17,7 +17,6 @@ import { SessionSpawnNewActionResultV1Schema } from '../../sessions/creation/ses
 import { projectSessionSpawnNewActionInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 
-export const USAGE_COACH_PREFERENCES_ANCHOR = 'usage.coachPreferences';
 type Child = (actionId: ActionId, input: unknown) => Promise<ActionExecuteResult>;
 const failure = (errorCode: string, details?: unknown): ActionExecuteFailure =>
     ({ ok: false, errorCode, error: errorCode, ...(details === undefined ? {} : { details }) });

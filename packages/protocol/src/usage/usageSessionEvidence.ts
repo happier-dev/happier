@@ -95,7 +95,7 @@ export function readUsageSessionEvidenceSessionIds(requests: UsageSessionEvidenc
 const UsageSessionEvidenceDictionaryRowSchema = lazyZodSchema(() => z.extend(UsageSessionEvidenceResultSchema, {
     workFacts: z.optional(z.extend(UsageSessionEvidenceWorkFactsSchema, { session: z.extend(
         z.omit(UsageSessionEvidenceWorkFactsSchema.shape.session, { id: true }), {
-            access: z.union([SessionEffectiveAccessV1Schema, Time]),
+            access: z.union([Time, SessionEffectiveAccessV1Schema]),
         }),
     })),
 }));
@@ -126,15 +126,15 @@ const ENCRYPTED = 2;
 const OWNER = 4;
 const PackedUsageSession = lazyZodSchema(() => z.tuple([
     Time, Time, z.int(), Time, Time, Time, z.number().check(z.int(), z.nonnegative(), z.maximum(ACTIVE | ENCRYPTED | OWNER)), OpaqueCell,
-    z.union([SessionEffectiveAccessV1Schema, Time]),
+    z.unknown(),
 ]));
-const PackedWorkRecord = lazyZodSchema(() => z.tuple([UsageSessionFactKindV1Schema,
-    z.union([SessionSystemRecordContentSchema, Time, z.null()])]));
+const PackedWorkRecord = lazyZodSchema(() => z.tuple([z.unknown(), z.unknown()]));
 const PackedWorkFacts = lazyZodSchema(() => z.tuple([PackedUsageSession, z.array(PackedWorkRecord)]));
-// The ordinary evidence admission owns validation of every other field.
+// Validate the packed layout before opening cells. Ordinary evidence admission
+// validates the resulting access projection, record and revision values.
 const PackedWorkEvidenceRow = lazyZodSchema(() => z.looseObject({
     w: PackedWorkFacts,
-    r: z.optional(z.tuple([z.nullable(z.string()), z.nullable(z.string())])),
+    r: z.optional(z.tuple([z.unknown(), z.unknown()])),
 }));
 
 /** Reuse the admitted dictionary stream with positional Session IDs and canonical opaque bytes. */

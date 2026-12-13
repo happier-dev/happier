@@ -1,9 +1,40 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { normalizeUsageQuery } from '../inputs/usageQuery.js';
 import * as evidence from './usageSessionEvidence.js';
-import { projectSessionAccessCapabilitiesV1 } from '../sessions/access/sessionEffectiveAccessV1.js';
+import { projectSessionAccessCapabilitiesV1, SessionEffectiveAccessV1Schema } from '../sessions/access/sessionEffectiveAccessV1.js';
+import { SessionSystemRecordContentSchema } from '../sessions/system/records/sessionSystemRecordContent.js';
 
 describe('Usage Session evidence demand', () => {
+    it('admits each packed work body and distinct access projection once per stream', () => {
+        const query = normalizeUsageQuery({});
+        const sessionIds = Array.from({ length: 1_000 }, (_, index) => `session-${index}`);
+        const response = evidence.UsageSessionEvidenceResponseSchema.parse({
+            requests: [{ query, sessionIds }],
+            results: sessionIds.map(sessionId => ({ sessionId, workFacts: { session: {
+                id: sessionId, seq: 1, createdAt: 10, updatedAt: 20, active: false,
+                metadataVersion: 1, agentStateVersion: 1, metadataLayoutVersion: 1,
+                encryptionMode: 'e2ee', dataEncryptionKey: null, viewerRole: 'owner',
+                access: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+                    capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
+            }, records: [{ kind: 'work', content: { t: 'encrypted', c: 'sealed-facts' } }] } })),
+        });
+        const access = vi.spyOn(SessionEffectiveAccessV1Schema._zod, 'run');
+        const record = vi.spyOn(SessionSystemRecordContentSchema._zod, 'run');
+        try {
+            const results: typeof response.results = [];
+            const decoder = evidence.createUsageWorkEvidencePackedDecoder({
+                onRequests() {}, onResult: result => results.push(result),
+            });
+            for (const frame of evidence.projectPackedUsageWorkEvidenceStream(response)) decoder.write(frame);
+            decoder.finish();
+            expect(results).toEqual(response.results);
+            expect([access.mock.calls.length, record.mock.calls.length]).toEqual([1, sessionIds.length]);
+        } finally {
+            access.mockRestore();
+            record.mockRestore();
+        }
+    });
+
     it('accepts compact work-fact reads without requiring a full Session document', () => {
         const query = normalizeUsageQuery({});
         expect(evidence.UsageSessionEvidenceRequestSchema.safeParse({ nowMs: 1000,

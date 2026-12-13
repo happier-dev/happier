@@ -203,9 +203,19 @@ export async function executeUsageAction(actionId: UsageActionId, value: unknown
     return file ? { ok: true, result: file } : failure('usage_calendar_fact_unavailable');
   }
   const request = UsageExportInputSchema.parse(value);
+  const fields = new Set(request.fields);
   const exportQuery = normalizeUsageQuery({ ...request.query, includeAccounting: true,
     includeComparison: false,
-    includeContributions: request.fields.includes('contributions'), includeQuotaHistory: false,
+    includeContributions: fields.has('contributions'),
+    includeQuota: false, includeQuotaHistory: false, includeQuotaExactHistory: false, includeCoach: false,
+    includeSeries: fields.has('series') && request.query.includeSeries,
+    includeInsights: fields.has('insights') && request.query.includeInsights,
+    includeActivity: fields.has('activity') && request.query.includeActivity,
+    includeLeaders: fields.has('leaders') && request.query.includeLeaders,
+    includeModelTimeline: fields.has('modelTimeline') && request.query.includeModelTimeline,
+    includeEngineTimeline: fields.has('engineTimeline') ? request.query.includeEngineTimeline : undefined,
+    includeMessageStats: fields.has('messageStats') && request.query.includeMessageStats,
+    breakdown: fields.has('breakdowns') ? request.query.breakdown : [],
     includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false });
   const queried = await read({ queries: [exportQuery] });
   if ('ok' in queried) return queried;
