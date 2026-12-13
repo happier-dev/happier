@@ -230,7 +230,7 @@ import type { AgentPluginSettingsSnapshot } from '@/agents/registry/registryUiBe
 import { useAgentScopedPluginSettingsSnapshot } from '@/agents/registry/useAgentScopedPluginSettingsSnapshot';
 import { resolveNewSessionOperationalBackendTarget } from '@/components/sessions/new/modules/newSessionCapabilityProbeContext';
 import { buildNewSessionLaunchStatus } from '@/components/sessions/new/hooks/screenModel/newSessionLaunchStatusBadges';
-import { resolveNewSessionAgentSettingsRequirement, resolveNewSessionCreateAdmission, resolveNewSessionCredentialDefaultsRequirement, resolveNewSessionTargetRequirement } from '@/components/sessions/new/hooks/screenModel/newSessionCreateAdmission';
+import { resolveNewSessionAgentSettingsRequirement, resolveNewSessionAttachmentsRequirement, resolveNewSessionCreateAdmission, resolveNewSessionCredentialDefaultsRequirement, resolveNewSessionTargetRequirement } from '@/components/sessions/new/hooks/screenModel/newSessionCreateAdmission';
 import { resolveAgentLaunchBlockedReasonForNewSession } from '@/components/sessions/new/modules/newSessionAgentSelection';
 import { describeTemporaryComputerLaunchBlock, describeTemporaryComputerUnavailability } from '@/components/sessions/new/hooks/temporaryComputerCopy';
 import type { NewSessionInstructionsCreationModel, NewSessionScreenModel } from '@/components/sessions/new/hooks/newSessionScreenModelTypes';
@@ -4806,6 +4806,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 : null,
             translate: t,
         }),
+        resolveNewSessionAttachmentsRequirement({ readiness: newSessionComposerDocument.attachmentReadiness,
+            unavailableReason: label => `${label} · ${t('common.unavailable')}` }),
         { ready: !cloudSelected || cloudAuthoring.ready, reason: cloudAuthoring.reason },
         { ready: cloudSelected || directoryPreflight.ready,
             reason: directoryPreflight.code === 'invalid_directory' ? t('errors.permissionDenied')

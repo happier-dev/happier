@@ -302,6 +302,39 @@ describe('useNewSessionComposerDocument', () => {
         await hook.unmount();
     });
 
+    it('reports a seeded attachment as loading until its Machine projection settles, then as unavailable by name', async () => {
+        const draftScope = Object.freeze({ serverId: 'server-a', accountId: 'account-a' }) satisfies ServerAccountScope;
+        const seed = {
+            instanceId: 'seed-issue', pluginId: 'acme.unavailable', attachmentLocalId: 'entry',
+            value: { key: 'entry:42', value: { entryId: '42' }, presentation: { label: 'Issue #42' } },
+        } as const;
+        let phase: 'loading' | 'ready' = 'loading';
+        const hook = await renderHook(() => useNewSessionComposerDocument({
+            draftId: 'draft-readiness', draftScope, promptStore: createNewSessionPromptStore(''),
+            persistedAttachments: [], persistedAttachmentSeeds: [seed],
+            // The Machine's projection never offers this contribution.
+            composerAttachmentEntriesById: {},
+            composerPluginProjection: { machineId: 'machine-a', serverId: 'server-a', phase, inputs: null },
+            scopeKey: 'server-a/account-a', canSubmitRef: { current: true }, isSubmitting: false,
+        }));
+        await flushHookEffects({ cycles: 2, turns: 2 });
+        expect(hook.getCurrent().attachmentReadiness).toEqual({ status: 'loading' });
+
+        phase = 'ready';
+        await hook.rerender();
+        expect(hook.getCurrent().attachmentReadiness).toEqual({ status: 'unavailable', label: 'Issue #42' });
+        // The same fact decides the snapshot the Send reads.
+        expect(hook.getCurrent().captureSubmissionSnapshot()?.state.submittable).toBe(false);
+
+        await act(async () => {
+            hook.getCurrent().attachmentRowItems[0]?.onRemove?.();
+            await flushHookEffects({ cycles: 2, turns: 2 });
+        });
+        expect(hook.getCurrent().attachmentReadiness).toEqual({ status: 'ready' });
+        expect(hook.getCurrent().captureSubmissionSnapshot()?.state.submittable).toBe(true);
+        await hook.unmount();
+    });
+
     it('removes an unavailable pending seed from the canonical document and exact seed owner', async () => {
         const draftScope = Object.freeze({
             serverId: 'server-a',

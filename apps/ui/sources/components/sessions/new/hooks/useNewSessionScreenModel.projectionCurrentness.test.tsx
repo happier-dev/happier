@@ -63,11 +63,13 @@ const projectionState = vi.hoisted(() => ({
 const serverState = vi.hoisted(() => ({ id: 's1' }));
 const inventoryState = vi.hoisted(() => ({ installed: true }));
 
+const projectionRequests = vi.hoisted(() => [] as Array<Readonly<{ machineId?: string | null; enabled?: boolean; load?: boolean }>>);
+
 vi.mock('@/agents/backendCatalog/useDaemonMergedProjectionInputs', () => ({
-    useDaemonMergedProjectionInputs: () => ({
-        phase: projectionState.phase,
-        inputs: projectionState.inputs,
-    }),
+    useDaemonMergedProjectionInputs: (request: { machineId?: string | null; enabled?: boolean; load?: boolean }) => {
+        projectionRequests.push({ machineId: request.machineId, enabled: request.enabled, load: request.load });
+        return { phase: projectionState.phase, inputs: projectionState.inputs };
+    },
 }));
 
 function buildAcmeProjectionInputs(params: Readonly<{
@@ -901,6 +903,27 @@ describe('useNewSessionScreenModel (Agent projection currentness)', () => {
         expect(pickerOptionIds(model)).not.toContain(ACME_TARGET_KEY);
         expect(wizard(model).agent.selectedBackendEntry?.backendTargetKey).toBe(CLAUDE_TARGET_KEY);
 
+        await hook.unmount();
+    });
+    it.each([
+        ['an opened (demanded) docked draft', true],
+        ['a docked draft nobody has reached for yet', false],
+    ] as const)('loads the selected Machine projection for %s before any Send', async (_name, demanded) => {
+        const { NewSessionEmbeddedHostProvider } = await import('../navigation/newSessionHost');
+        const { useNewSessionScreenModel } = await import('./useNewSessionScreenModel');
+        const host = { kind: 'docked' as const, params: { draftId: 'ask-seeded-draft' }, demanded,
+            setParams: vi.fn(), openDraft: vi.fn(), onHandedOff: vi.fn() };
+        projectionRequests.length = 0;
+        const hook = await renderHook(() => useNewSessionScreenModel(), {
+            wrapper: ({ children }: React.PropsWithChildren) => (
+                <NewSessionEmbeddedHostProvider host={host}>{children}</NewSessionEmbeddedHostProvider>
+            ),
+            flushOptions: initialHookFlushOptions,
+        });
+        await flushModel();
+        // No Send, picker or focus happened: only the host's own demand decides the load.
+        const loading = projectionRequests.filter((request) => request.machineId === 'machine-1' && request.enabled && request.load);
+        expect(loading.length > 0).toBe(demanded);
         await hook.unmount();
     });
 });

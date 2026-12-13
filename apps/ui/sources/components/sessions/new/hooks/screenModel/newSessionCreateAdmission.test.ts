@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveNewSessionAgentSettingsRequirement, resolveNewSessionCreateAdmission, resolveNewSessionCredentialDefaultsRequirement, resolveNewSessionTargetRequirement } from './newSessionCreateAdmission';
+import { resolveNewSessionAgentSettingsRequirement, resolveNewSessionAttachmentsRequirement, resolveNewSessionCreateAdmission, resolveNewSessionCredentialDefaultsRequirement, resolveNewSessionTargetRequirement } from './newSessionCreateAdmission';
 
 describe('resolveNewSessionCreateAdmission', () => {
     it('explains the first blocking requirement and advances the reason as it becomes ready', () => {
@@ -74,5 +74,17 @@ describe('resolveNewSessionTargetRequirement', () => {
             .toEqual({ ready: false, reason: 'newSession.machineUnavailableStatus' });
         expect(resolveNewSessionTargetRequirement({ ready: true, hasTarget: true, hasMachine: true, needsFolder: false, translate }).ready)
             .toBe(true);
+    });
+});
+
+describe('resolveNewSessionAttachmentsRequirement', () => {
+    const unavailableReason = (label: string) => `${label} · Unavailable`;
+    // An Ask-seeded issue chip is waiting for the selected Machine's projection: Start must not read as ready
+    // (it would refuse), and must not read as an error while the projection is still arriving.
+    it('holds Start quietly while seeded attachments wait, and names the one the projection settled without', () => {
+        expect(resolveNewSessionAttachmentsRequirement({ readiness: { status: 'loading' }, unavailableReason })).toEqual({ ready: false, reason: null });
+        expect(resolveNewSessionAttachmentsRequirement({ readiness: { status: 'unavailable', label: 'Issue #42' }, unavailableReason }))
+            .toEqual({ ready: false, reason: 'Issue #42 · Unavailable' });
+        expect(resolveNewSessionAttachmentsRequirement({ readiness: { status: 'ready' }, unavailableReason })).toEqual({ ready: true, reason: null });
     });
 });

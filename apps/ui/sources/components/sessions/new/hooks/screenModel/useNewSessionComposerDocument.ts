@@ -92,6 +92,38 @@ function projectPendingAttachmentSeed(
     };
 }
 
+/**
+ * Whether every attachment (admitted or still waiting for its Machine's
+ * projection) can be sent. The snapshot's `submittable` and the screen's
+ * Start admission both read this one rule.
+ */
+export type NewSessionAttachmentReadiness =
+    | Readonly<{ status: 'ready' }>
+    /** An attachment waits for the selected Machine's projection, which has not settled. */
+    | Readonly<{ status: 'loading' }>
+    /** The projection settled without making this attachment sendable. */
+    | Readonly<{ status: 'unavailable'; label: string }>;
+
+const ATTACHMENTS_READY: NewSessionAttachmentReadiness = { status: 'ready' };
+const ATTACHMENTS_LOADING: NewSessionAttachmentReadiness = { status: 'loading' };
+
+function firstUnreadyAttachment(views: readonly ComposerAttachmentViewV1[]): ComposerAttachmentViewV1 | undefined {
+    return views.find((attachment) => attachment.availability.status !== 'ready');
+}
+
+function resolveAttachmentReadiness(
+    views: readonly ComposerAttachmentViewV1[],
+    phase: DaemonMergedProjectionPhase | undefined,
+): NewSessionAttachmentReadiness {
+    const unready = firstUnreadyAttachment(views);
+    if (!unready) return ATTACHMENTS_READY;
+    // A projection that is absent or still arriving may yet offer it; one that settled (ready, unsupported or
+    // failed) is the Machine's answer, and waiting longer would never end.
+    return phase === 'ready' || phase === 'unsupported' || phase === 'error'
+        ? { status: 'unavailable', label: unready.presentation.label }
+        : ATTACHMENTS_LOADING;
+}
+
 function isUnadmittedPendingAttachmentView(
     seed: NewSessionComposerAttachmentSeedV1,
     attachment: ComposerAttachmentViewV1,
@@ -149,6 +181,8 @@ export type NewSessionComposerDocument = Readonly<{
     composerInputLock: AgentInputComposerInputLock | null;
     attachmentRowItems: readonly AgentInputAttachmentsRowItem[];
     hasSendableAttachments: boolean;
+    /** The one answer to "can these attachments be sent yet", for Start and for the Send snapshot alike. */
+    attachmentReadiness: NewSessionAttachmentReadiness;
     extraActionChips: readonly AgentInputExtraActionChip[];
     beforeComposer: React.ReactNode;
     afterComposer: React.ReactNode;
@@ -539,8 +573,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
                 isNewSessionComposerAttachmentSeedAdmitted(seed, attachment)
             )))
             .map(projectPendingAttachmentSeed);
-        const attachmentsReady = pendingViews.length === 0
-            && attachmentViews.every((attachment) => attachment.availability.status === 'ready');
+        const attachmentsReady = firstUnreadyAttachment([...attachmentViews, ...pendingViews]) === undefined;
         const canSubmit = params.canSubmitRef.current === true
             && !isSubmittingRef.current
             && attachmentsReady;
@@ -958,6 +991,11 @@ export function useNewSessionComposerDocument(params: Readonly<{
             .map(projectPendingAttachmentSeed),
         [documentState.attachments, pendingAttachmentSeeds],
     );
+    const projectionPhase = params.composerPluginProjection?.phase;
+    const attachmentReadiness = React.useMemo(
+        () => resolveAttachmentReadiness([...attachmentViews, ...pendingAttachmentViews], projectionPhase),
+        [attachmentViews, pendingAttachmentViews, projectionPhase],
+    );
     const attachmentRowItems = React.useMemo(() => projectComposerAttachmentRowItems({
         attachments: [...attachmentViews, ...pendingAttachmentViews],
         // Mirrors this scope's `ComposerSnapshotV1.state.editable`: readiness
@@ -1005,6 +1043,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
         composerInputLock: composerInputEffects.composerInputLock,
         attachmentRowItems,
         hasSendableAttachments: attachmentViews.some((attachment) => attachment.availability.status === 'ready'),
+        attachmentReadiness,
         extraActionChips: composerPluginPresentation.extraActionChips,
         beforeComposer: composerPluginPresentation.beforeComposer,
         afterComposer: composerPluginPresentation.afterComposer,
@@ -1014,6 +1053,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
         clearAcceptedSnapshot,
         readCurrentDocumentSnapshot,
     }), [
+        attachmentReadiness,
         attachmentRowItems,
         attachmentViews,
         captureSubmissionSnapshot,

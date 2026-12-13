@@ -1,4 +1,5 @@
 import type { AgentPluginSettingsReadiness } from '@/agents/registry/registryUiBehavior';
+import type { NewSessionAttachmentReadiness } from './useNewSessionComposerDocument';
 
 export type NewSessionCreateRequirement = Readonly<{
     ready: boolean;
@@ -60,4 +61,19 @@ export function resolveNewSessionCredentialDefaultsRequirement(input: Readonly<{
     unavailableReason: string;
 }>): NewSessionCreateRequirement {
     return { ready: input.status === 'ready', reason: input.status === 'unavailable' ? input.unavailableReason : null };
+}
+
+/**
+ * Attachments seeded into the draft (an Ask's issue chip) wait for the selected Machine's projection. Start holds
+ * while they wait, quietly while the projection is still arriving, and names the one it settled without.
+ */
+export function resolveNewSessionAttachmentsRequirement(input: Readonly<{
+    readiness: NewSessionAttachmentReadiness;
+    unavailableReason: (label: string) => string;
+}>): NewSessionCreateRequirement {
+    const { readiness } = input;
+    return {
+        ready: readiness.status === 'ready',
+        reason: readiness.status === 'unavailable' ? input.unavailableReason(readiness.label) : null,
+    };
 }
