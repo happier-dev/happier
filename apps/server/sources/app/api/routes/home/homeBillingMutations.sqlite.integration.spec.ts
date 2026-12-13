@@ -409,8 +409,10 @@ describe("Home billing mutations", () => {
         }
     });
     it("only the Home owner can resync another person from Billing", async () => {
-        const saved = process.env.HAPPIER_PLANS__CONFIG;
-        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
+        vi.stubEnv("HAPPIER_PLANS__CONFIG", JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1));
+        vi.stubEnv("POLAR_ACCESS_TOKEN", "");
+        vi.stubEnv("POLAR_SERVER", "sandbox");
+        vi.stubEnv("REVENUECAT_SECRET_KEY", "");
         const app = Fastify({ logger: false });
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
@@ -428,12 +430,37 @@ describe("Home billing mutations", () => {
             const post = (bearer: string) => app.inject({ method: "POST", url: "/v1/home/billing/resync",
                 headers: { authorization: `Bearer ${bearer}` }, payload: { accountId: target.id },
             });
-            expect((await post(await token(other.id))).json()).toEqual({ error: "home_governance_forbidden" });
-            expect((await post(await token(owner.id))).json()).toMatchObject({ changed: false });
+            const ownerToken = await token(owner.id);
+            const unavailable = await post(ownerToken);
+            expect(unavailable.statusCode).toBe(503);
+            expect(unavailable.json()).toEqual({ error: "home_billing_provider_unavailable" });
+
+            vi.stubEnv("POLAR_ACCESS_TOKEN", "fixture-token");
+            const refreshed: Array<{ ref: string; path: string }> = [];
+            vi.stubGlobal("fetch", async (input: string | URL | Request) => {
+                const url = new URL(input instanceof Request ? input.url : input);
+                const ref = url.searchParams.get("metadata[reference_id]");
+                if (!ref) throw new Error("Expected an Account-scoped provider read");
+                refreshed.push({ ref, path: url.pathname.replace(/\/$/, "") });
+                return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
+            });
+            const denied = await post(await token(other.id));
+            expect(denied.statusCode).toBe(403);
+            expect(denied.json()).toEqual({ error: "home_governance_forbidden" });
+            expect(refreshed).toEqual([]);
+
+            const resynced = await post(ownerToken);
+            expect(resynced.statusCode, resynced.body).toBe(200);
+            expect(resynced.json()).toEqual({ changed: false });
+            expect(refreshed).toEqual(expect.arrayContaining([
+                { ref: target.id, path: "/v1/subscriptions" },
+                { ref: target.id, path: "/v1/orders" },
+            ]));
+            expect(refreshed).toHaveLength(2);
         } finally {
             await app.close();
-            if (saved === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
-            else process.env.HAPPIER_PLANS__CONFIG = saved;
+            vi.unstubAllGlobals();
+            vi.unstubAllEnvs();
         }
     });
 
