@@ -76,7 +76,16 @@ export type ComposerSubmissionRoute =
     | ComposerSubmissionRouteForKind<'pendingMessage'>;
 
 export type ComposerSubmissionResult =
-    | Readonly<{ status: 'unavailable' }>
+    | Readonly<{
+        status: 'unavailable';
+        /**
+         * Why no submission was attempted, so a refusal never has to be a
+         * generic failure: no live document (or it was torn down), a document
+         * that reports itself not submittable, or one whose bytes cannot form
+         * a canonical snapshot.
+         */
+        reason: 'documentUnavailable' | 'notSubmittable' | 'invalidSnapshot';
+    }>
     | Readonly<{ status: 'notSendable'; snapshot: ComposerSubmissionSnapshot }>
     | Readonly<{
         status: 'blocked';
@@ -349,13 +358,20 @@ export async function submitComposerSnapshot(input: Readonly<{
     clearAcceptedSnapshot: (capturedSnapshot: ComposerSnapshotV1) => boolean;
 }>): Promise<ComposerSubmissionResult> {
     const capturedSnapshot = input.snapshot;
-    if (input.signal?.aborted || !capturedSnapshot || !capturedSnapshot.capabilities.submit || !capturedSnapshot.state.submittable) {
-        return { status: 'unavailable' };
+    if (input.signal?.aborted || !capturedSnapshot || !capturedSnapshot.capabilities.submit) {
+        return { status: 'unavailable', reason: 'documentUnavailable' };
     }
 
     const captured = captureComposerSubmissionSnapshot(capturedSnapshot);
-    if (!captured) return { status: 'unavailable' };
+    if (!captured) return { status: 'unavailable', reason: 'invalidSnapshot' };
     const snapshot = prepareComposerSubmissionSnapshot(captured, input.attachmentDraftIds);
+    if (!capturedSnapshot.state.submittable) {
+        // A document that is not submittable because an attachment is not ready
+        // owes the person that cause, not a generic refusal.
+        return hasUnavailableAttachment(snapshot)
+            ? { status: 'blocked', reason: 'attachmentUnavailable', snapshot }
+            : { status: 'unavailable', reason: 'notSubmittable' };
+    }
     if (!isSubmissionRouteForSnapshot(snapshot, input.route)) {
         return { status: 'blocked', reason: 'scopeMismatch', snapshot };
     }
@@ -370,7 +386,7 @@ export async function submitComposerSnapshot(input: Readonly<{
         return { status: 'blocked', reason: 'mediaContentUnavailable', snapshot };
     }
     if (stagedMedia.status === 'ready' && !await isStagedMediaAdmissionAvailable(stagedMedia.handles, input.route, input.signal)) {
-        if (input.signal?.aborted) return { status: 'unavailable' };
+        if (input.signal?.aborted) return { status: 'unavailable', reason: 'documentUnavailable' };
         return { status: 'blocked', reason: 'mediaContentUnavailable', snapshot };
     }
 

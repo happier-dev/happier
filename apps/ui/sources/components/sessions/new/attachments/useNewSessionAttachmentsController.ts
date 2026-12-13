@@ -23,6 +23,7 @@ import {
 } from '@/components/sessions/composer/composerScopeAdapters';
 import {
     submitComposerSnapshot,
+    type ComposerSubmissionResult,
     type ComposerSubmissionSnapshot,
 } from '@/components/sessions/composer/composerSubmissionCoordinator';
 import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
@@ -67,9 +68,29 @@ type NewSessionAgentInputSendOptions = AgentInputSendOptions;
 
 type HandleCreateSession = (opts?: HandleCreateSessionOptions) => void | Promise<void>;
 
-function showComposerSubmissionUnavailable(): void {
-    alertActionFailure({ code: 'composer_submission_unavailable', reason: t('newSession.failedToStart') });
+/** Names which fact refused the Send; Technical details shows it as `Reason: <cause>`. */
+type ComposerSubmissionRefusalCause =
+    | 'document_changed'
+    | 'snapshot_unavailable'
+    | 'document_unavailable'
+    | 'not_submittable'
+    | 'invalid_snapshot'
+    | 'not_sendable'
+    | 'scope_mismatch';
+
+function showComposerSubmissionUnavailable(cause: ComposerSubmissionRefusalCause): void {
+    alertActionFailure({
+        code: 'composer_submission_unavailable',
+        reason: t('newSession.failedToStart'),
+        context: { reason: cause },
+    });
 }
+
+const COMPOSER_UNAVAILABLE_REASON_CAUSE = {
+    documentUnavailable: 'document_unavailable',
+    notSubmittable: 'not_submittable',
+    invalidSnapshot: 'invalid_snapshot',
+} as const satisfies Record<Extract<ComposerSubmissionResult, { status: 'unavailable' }>['reason'], ComposerSubmissionRefusalCause>;
 
 function buildDetachedComposerSnapshotMetaOverrides(input: Readonly<{
     snapshot: ComposerSubmissionSnapshot;
@@ -347,7 +368,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
             || latest.textOnlyReason !== params.textOnlyReason
             || latest.selectedMachineId !== params.selectedMachineId
             || latest.targetServerId !== params.targetServerId)) {
-            if (documentAtPress.isCurrent()) showComposerSubmissionUnavailable();
+            if (documentAtPress.isCurrent()) showComposerSubmissionUnavailable('document_changed');
             return;
         }
         const hasAttachments = attachmentsUploadsEnabled && draftSnapshot.length > 0;
@@ -525,7 +546,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                 // A mounted Composer document is the submission snapshot owner.
                 // Do not fall back to the legacy create path when its exact
                 // document has already become unavailable.
-                showComposerSubmissionUnavailable();
+                showComposerSubmissionUnavailable('snapshot_unavailable');
                 return;
             }
             await submitComposerSnapshot({
@@ -561,9 +582,14 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                     && (result.reason === 'attachmentUnavailable' || result.reason === 'mediaContentUnavailable')
                 ) {
                     Modal.alert(t('common.error'), t('common.unavailable'));
-                } else if (composerDocument.isCurrent() && (result.status === 'unavailable'
-                    || result.status === 'notSendable' || result.status === 'blocked')) {
-                    showComposerSubmissionUnavailable();
+                } else if (composerDocument.isCurrent()) {
+                    if (result.status === 'unavailable') {
+                        showComposerSubmissionUnavailable(COMPOSER_UNAVAILABLE_REASON_CAUSE[result.reason]);
+                    } else if (result.status === 'notSendable') {
+                        showComposerSubmissionUnavailable('not_sendable');
+                    } else if (result.status === 'blocked') {
+                        showComposerSubmissionUnavailable('scope_mismatch');
+                    }
                 }
             });
             return;

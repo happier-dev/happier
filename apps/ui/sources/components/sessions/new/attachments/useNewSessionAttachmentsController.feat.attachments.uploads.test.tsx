@@ -922,6 +922,8 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         expect(details).toBeDefined();
         details.onPress();
         expect(modalAlertSpy.mock.lastCall?.[1]).toContain('composer_submission_unavailable');
+        // Technical details name the refusing fact, not only the generic code.
+        expect(modalAlertSpy.mock.lastCall?.[1]).toContain('snapshot_unavailable');
         await hook.unmount();
     });
 
@@ -954,6 +956,37 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         expect(modalAlertSpy).not.toHaveBeenCalled();
         await act(async () => { submitted?.onAfterCreatedSettled?.({ status: 'accepted', sessionId: 'started' }); });
         expect(promptStore.getPrompt()).toBe('');
+        await hook.unmount();
+    });
+
+    it('names the unavailable plugin attachment when Send is pressed before its Machine admits it', async () => {
+        const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
+        await prepareSessionDraftPersistenceStorage();
+        const handleCreateSession = vi.fn<(options?: HandleCreateSessionOptions) => void>();
+        const promptStore = createNewSessionPromptStore('Read the attached issue');
+        const hook = await renderHook(() => {
+            const composerDocument = useNewSessionComposerDocument({
+                draftId: 'draft-seeded-issue', draftScope: { serverId: 'server-a', accountId: 'account-a' },
+                scopeKey: 'server-a/account-a', promptStore, persistedAttachments: [],
+                // The seeded issue is waiting for a Machine projection that does not offer it (yet).
+                persistedAttachmentSeeds: [{
+                    instanceId: 'seed-issue', pluginId: 'acme.issues', attachmentLocalId: 'issue',
+                    value: { key: '42', value: { issueId: 42 }, presentation: { label: 'Issue #42' } },
+                }],
+                composerAttachmentEntriesById: {}, canSubmitRef: { current: true }, isSubmitting: false,
+            });
+            return useNewSessionAttachmentsController({
+                composerDocument, isCreating: false, promptStore, handleCreateSession,
+                selectedProfileId: null, targetServerId: 'server-a', selectedMachineId: 'machine-a',
+            });
+        });
+        await act(async () => {
+            hook.getCurrent().handleSend();
+            await flushHookEffects({ cycles: 1, turns: 1 });
+        });
+        expect(handleCreateSession).not.toHaveBeenCalled();
+        // The owner already knows which fact is missing; it is not a generic submission refusal.
+        expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'common.unavailable');
         await hook.unmount();
     });
 

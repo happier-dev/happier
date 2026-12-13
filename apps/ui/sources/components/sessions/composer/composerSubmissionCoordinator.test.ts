@@ -840,6 +840,41 @@ describe('composerSubmissionCoordinator', () => {
         expect(clearAcceptedSnapshot).not.toHaveBeenCalled();
     });
 
+    it('names an unavailable attachment even when the document already reports itself not submittable', async () => {
+        const admit = vi.fn(async () => ({ status: 'accepted' as const }));
+        const unavailableAttachment = {
+            ...issueAttachment,
+            availability: { status: 'unavailable' } as const,
+        } satisfies ComposerAttachmentViewV1;
+        const snapshot = createSnapshot({ text: 'Keep this visible', references: [], attachments: [unavailableAttachment] });
+
+        const result = await submitComposerSnapshot({
+            snapshot: { ...snapshot, state: { ...snapshot.state, submittable: false } },
+            route: { kind: 'session', ref: { kind: 'session', sessionId: 'session-1' }, admit },
+            clearAcceptedSnapshot: vi.fn(() => true),
+        });
+
+        expect(result).toMatchObject({ status: 'blocked', reason: 'attachmentUnavailable' });
+        expect(admit).not.toHaveBeenCalled();
+    });
+
+    it('carries the cause of an unavailable submission', async () => {
+        const admit = vi.fn(async () => ({ status: 'accepted' as const }));
+        const base = createSnapshot({ text: 'hello', references: [], attachments: [] });
+        const route = { kind: 'session', ref: { kind: 'session', sessionId: 'session-1' }, admit } as const;
+        const clearAcceptedSnapshot = vi.fn(() => true);
+
+        await expect(submitComposerSnapshot({
+            snapshot: { ...base, state: { ...base.state, submittable: false } }, route, clearAcceptedSnapshot,
+        })).resolves.toEqual({ status: 'unavailable', reason: 'notSubmittable' });
+        await expect(submitComposerSnapshot({ snapshot: null, route, clearAcceptedSnapshot }))
+            .resolves.toEqual({ status: 'unavailable', reason: 'documentUnavailable' });
+        await expect(submitComposerSnapshot({
+            snapshot: createSnapshot({ text: 'x', references: [issueReference], attachments: [] }), route, clearAcceptedSnapshot,
+        })).resolves.toEqual({ status: 'unavailable', reason: 'invalidSnapshot' });
+        expect(admit).not.toHaveBeenCalled();
+    });
+
     it('delegates pending attachments through the one canonical pending admission', async () => {
         const admit = vi.fn(async (_snapshot: ComposerSubmissionSnapshot) => ({ status: 'accepted' as const }));
         const clearAcceptedSnapshot = vi.fn(() => true);
