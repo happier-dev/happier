@@ -27,6 +27,7 @@ export type AccountApiTokensActionInputById = {
         };
         authorizeUnattendedTeamAccess?: boolean | undefined;
         grant?: ActionDtoShape_f62f0ea395646d96;
+        parentTokenId?: string | undefined;
         embedConfig?: undefined | ActionDtoShape_8ec259e641a9baf1;
         deployment?: undefined | ActionDtoShape_e06f2acb9f151095;
     };

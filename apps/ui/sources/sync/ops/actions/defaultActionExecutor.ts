@@ -476,7 +476,7 @@ import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/
 import { VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE } from '@/voice/agent/projectVoiceConfiguredAgentTarget';
 import { resolveConnectedServicesLaunchAuthWithInventory } from '@happier-dev/protocol/connect/resolveConnectedServicesLaunchAuthV1';
 import { resolveSpawnConnectedServicesSelectionInContext, listSpawnConnectedServicesInContext } from './agentInventoryActionDeps';
-import { createProjectSourceTeamMoveDeps } from '@/sync/api/projects/projectSourceTeamMove';
+import { createProjectSourceTeamMoveDeps, type ProjectSourceTeamMoveRevealApiToken } from '@/sync/api/projects/projectSourceTeamMove';
 import { createUiDeploymentActionDeps, createUiDeploymentWorkspaceMachineReader, isDeploymentActionFailure, recoverUiDeploymentActionResult, resolveKnownDeploymentDataSizeMachineId } from '@/sync/api/deployments/deploymentActions';
 import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, isDeploymentAccountMachineTransportActionIdV1, isDeploymentActionIdV1, isDeploymentMembershipActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -827,6 +827,7 @@ function deferActionPort<T>(create: () => T): () => T {
   onScmDispatched?: () => void;
   /** Private native presentation; only the canonical Action policy decides whether to ask. */
   presentUserActionConfirmation?: NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>;
+  presentReissuedApiToken?: ProjectSourceTeamMoveRevealApiToken;
   /** An explicitly admitted API-token transport; Home owns grants and approvals. */
   apiTokenAction?: ApiTokenActionTransport;
   /** Private Machine reverse-RPC continuation: admission/approval happened in the daemon. */
@@ -1691,7 +1692,30 @@ function deferActionPort<T>(create: () => T): () => T {
     const workflowAction = readWorkflowAction();
     const deploymentActionDeps = readDeploymentActionDeps?.();
     return accountContext && deploymentActionDeps?.deploymentAction && machineAccessAction && workflowAction
-      ? createProjectSourceTeamMoveDeps(accountContext, { deploymentAction: deploymentActionDeps.deploymentAction, machineAccessAction, workflowAction })
+      ? createProjectSourceTeamMoveDeps(accountContext, {
+        deploymentAction: deploymentActionDeps.deploymentAction,
+        machineAccessAction,
+        workflowAction,
+        canRevealApiToken: async (context: ActionExecutorContext) =>
+          Boolean(opts?.presentReissuedApiToken) || (context.surface === 'ui' && (await import('@/modal')).Modal.hasProvider()),
+        revealApiToken: opts?.presentReissuedApiToken ?? (async ({ token, label, apiToken }, context) => {
+          if (context.surface !== 'ui') return false;
+          const { Modal } = await import('@/modal');
+          if (!Modal.hasProvider()) return false;
+          const { presentApiTokenRevealModal } = await import('@/components/settings/apiTokens/showApiTokenCreateModal');
+          const { t } = await import('@/text');
+          return await presentApiTokenRevealModal({
+            token,
+            apiToken: { ...apiToken, label },
+            revealCopy: {
+              title: label,
+              shownOnce: t('settingsApiTokens.reveal.shownOnce'),
+              copy: t('settingsApiTokens.reveal.copy'),
+            },
+            signal: context.signal,
+          });
+        }),
+      })
       : undefined;
   });
   const settingsHost = resolveSettingsHost();

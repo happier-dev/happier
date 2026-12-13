@@ -3,7 +3,11 @@ import type { ReactNode } from 'react';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 
-import type { ApiTokenSettingsController } from './apiTokenSettingsController';
+import {
+    createApiTokenSettingsController,
+    type ApiTokenSettingsController,
+    type ApiTokenSettingsToken,
+} from './apiTokenSettingsController';
 import { ApiTokenCreateModal, type ApiTokenRevealCopy } from './ApiTokenCreateModal';
 
 type ApiTokenCreateModalHost = Pick<IModal, 'show' | 'confirm'>;
@@ -19,6 +23,60 @@ export function showApiTokenCreateModal(
         props: { controller, ...options },
         closeOnBackdrop: true,
         ...createApiTokenModalLifecycle(controller, modal, onHostUnmount),
+    });
+}
+
+/**
+ * Present a single newly minted API token through the existing one-time reveal modal and settle
+ * `true` only after the user explicitly dismisses it (after copying or confirming they saved it).
+ * Returns `false` when no modal host is mounted, the signal aborts, or the host unmounts early.
+ */
+export function presentApiTokenRevealModal(input: Readonly<{
+    token: string;
+    apiToken: ApiTokenSettingsToken;
+    revealCopy?: ApiTokenRevealCopy;
+    modal?: ApiTokenCreateModalHost & Pick<IModal, 'hide'>;
+    signal?: AbortSignal;
+}>): Promise<boolean> {
+    if (input.signal?.aborted) return Promise.resolve(false);
+    const modal = input.modal ?? Modal;
+    const controller = createApiTokenSettingsController(undefined, undefined, {
+        token: input.token,
+        apiToken: input.apiToken,
+    });
+    return new Promise<boolean>((resolve) => {
+        let settled = false;
+        let userDismissed = false;
+        let modalId = '';
+        const finish = (value: boolean) => {
+            if (settled) return;
+            settled = true;
+            input.signal?.removeEventListener('abort', onAbort);
+            controller.clearReveal();
+            controller.retire();
+            resolve(value);
+        };
+        const onAbort = () => {
+            if (modalId) modal.hide(modalId);
+            finish(false);
+        };
+        const lifecycle = createApiTokenModalLifecycle(controller, modal, () => finish(userDismissed));
+        modalId = modal.show({
+            component: ApiTokenCreateModal,
+            props: { controller, ...(input.revealCopy ? { revealCopy: input.revealCopy } : {}) },
+            closeOnBackdrop: true,
+            onDismissRequest: async (reason) => {
+                const allowed = await lifecycle.onDismissRequest(reason);
+                if (allowed) userDismissed = true;
+                return allowed;
+            },
+            onHostUnmount: lifecycle.onHostUnmount,
+        });
+        if (!modalId) {
+            finish(false);
+            return;
+        }
+        input.signal?.addEventListener('abort', onAbort, { once: true });
     });
 }
 

@@ -267,8 +267,11 @@ const lastKnownTokensByScope = new WeakMap<ActiveServerAccountScopeLifetime, rea
 export function createApiTokenSettingsController(
     dependencies: ApiTokenSettingsControllerDependencies = defaultDependencies,
     targetLifetime?: ActiveServerAccountScopeLifetime,
+    initialReveal?: Readonly<{ token: string; apiToken: ApiTokenSettingsToken }>,
 ): ApiTokenSettingsController {
-    let state = INITIAL_STATE;
+    let state = initialReveal
+        ? Object.freeze({ ...INITIAL_STATE, phase: 'ready' as const, reveal: { ...initialReveal, acknowledged: false } })
+        : INITIAL_STATE;
     let retired = false;
     let activeRequest: AbortController | null = null;
     // The optional encryption-availability read is not a mutation and must not

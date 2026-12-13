@@ -141,6 +141,8 @@ export const ProjectSourcesMoveToTeamInputV1Schema = lazyZodSchema(() => z.stric
 export const ProjectSourcesFailureV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(false), error: z.enum(['source_unavailable', 'source_access_denied', 'source_invalid', 'source_conflict', 'artifact_unavailable', 'artifact_wrong_kind', 'source_backend_unavailable', 'managed_default_machine_not_member_usable']), effectAttempted: z.optional(z.boolean()), current: z.optional(ProjectSourceV1Schema) }));
 export type ProjectSourcesFailureV1 = z.infer<typeof ProjectSourcesFailureV1Schema>;
 const ProjectSourcesReadSuccessV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(true), source: ProjectSourceV1Schema, canManage: z.boolean(),
+  /** Source owner side only (the Account owner, or the owning Team's settings managers); audience admins never manage the owner. Absent = not disclosed. */
+  canManageOwner: z.optional(z.boolean()),
   /** Source owner side only (the Account owner, or the owning Team's settings managers); audience admins never write defaults. Absent = no authority. */
   canManageSessionDefaults: z.optional(z.boolean()), sessionDefaults: z.optional(ProjectSessionDefaultsLeafV1Schema),
   /** A Source that carries a setup: the link this Home renders for it (null when the Home cannot render one). */

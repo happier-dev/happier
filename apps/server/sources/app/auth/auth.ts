@@ -593,6 +593,7 @@ type CreateApiTokenParams = Readonly<{
     encryption?: AccountApiTokenCreateEncryptionV1;
     authenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
     grant?: ApiTokenGrantV1; embedConfig?: EmbedConfigV1;
+    parentTokenId?: string;
     deployment?: AccountApiTokenDeploymentInputV1;
 }>;
 
@@ -1815,7 +1816,7 @@ class AuthModule {
      * returned only here; all subsequent API-token operations use summaries.
      */
     async createApiToken(params: CreateApiTokenParams, nowInput: Date = new Date()): Promise<CreatedApiToken> {
-        return this.mintApiToken(params, nowInput);
+        return this.mintApiToken(params, nowInput, params.parentTokenId ? { parentTokenId: params.parentTokenId } : undefined);
     }
 
     async createChildApiToken(params: Readonly<{
@@ -1993,6 +1994,7 @@ class AuthModule {
                 embedConfig = readApiTokenEmbedConfig(parent.embedConfig);
             }
             if (encryption) {
+                if (child) throw new ApiTokenOperationError("api_token_child_invalid");
                 if (encryption.access.v === 2 && isApiTokenGrantRestrictedV1(grant)) {
                     throw new ApiTokenOperationError("credential_scope_denied");
                 }

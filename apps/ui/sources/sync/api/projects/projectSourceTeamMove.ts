@@ -9,9 +9,13 @@ import { DeploymentBindingsSetResultV1Schema } from '@happier-dev/protocol/deplo
 import { MachineAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ArtifactAccessGrantMutationResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { accountApiTokenLabelBindingV1, AccountApiTokensCreateActionOutputV1Schema,
-    AccountApiTokensRevokeActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+    AccountApiTokensRevokeActionOutputV1Schema, formatAccountApiTokenCredentialV1,
+    type AccountApiTokenSummaryV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { encodeBase64 } from '@/encryption/base64';
+import { prepareApiTokenEncryptionAccess } from '@/sync/ops/account/prepareApiTokenEncryptionAccess';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { copyUsedSavedSecretResourcesToTeam } from '@/sync/ops/settings/savedSecretResourceTeamCopy';
 import type { SavedSecretAdmittedMutationExecute } from '@/sync/ops/settings/savedSecretResourceOperations';
@@ -32,8 +36,23 @@ type MoveDeps = Pick<ActionExecutorDeps, 'prepareHostReviewedChildren' | 'projec
     buildApprovalPreview(raw: unknown, context: ActionExecutorContext, defaultPreview: unknown): Promise<unknown>;
 }>;
 
+export type ProjectSourceTeamMoveReissuedApiToken = Readonly<{
+    token: string;
+    label: string;
+    apiToken: AccountApiTokenSummaryV1;
+    replacedTokenId: string;
+}>;
+export type ProjectSourceTeamMoveRevealApiToken = (
+    input: ProjectSourceTeamMoveReissuedApiToken,
+    context: ActionExecutorContext,
+) => Promise<boolean>;
+export type ProjectSourceTeamMovePorts = ProjectSourceTeamMoveReadPorts & Readonly<{
+    canRevealApiToken?: (context: ActionExecutorContext) => boolean | Promise<boolean>;
+    revealApiToken?: ProjectSourceTeamMoveRevealApiToken;
+}>;
+
 /** The existing Action invocation owns this preparation and releases it with its captured Account. */
-export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContext, ports: ProjectSourceTeamMoveReadPorts): MoveDeps {
+export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContext, ports: ProjectSourceTeamMovePorts): MoveDeps {
     const { prepare, prepareFailure, prepareHostReviewedChildren, buildApprovalPreview } = createProjectSourceTeamMovePreparation(account, ports);
     const role = (kind: string, id: string) => `${kind}:${id}`;
     const teamPrincipal = (teamId: string) => ({ kind: 'team' as const, teamId });
@@ -137,10 +156,24 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                     source = owner.source;
                 }
                 if (inventory.ciTokens.length > 0) {
+                    if (!ports.revealApiToken || (ports.canRevealApiToken && !await ports.canRevealApiToken(context))) {
+                        throw new MoveStopped('held');
+                    }
                     const contentEncryptionMode = await account.resolveAccountMode(context.signal);
                     const labelClient = createPrivateLabelClientForActionAccountContext(account);
                     const readPolicy = { kind: 'account-owned' as const, contentEncryptionMode };
-                    for (const token of inventory.ciTokens) {
+                    // Create root tokens before their children so reissued children link to the new parent,
+                    // and reveal every replacement before revoking any incumbent token.
+                    const orderedTokens = [...inventory.ciTokens].sort(
+                        (left, right) => (left.parentTokenId ? 1 : 0) - (right.parentTokenId ? 1 : 0),
+                    );
+                    const needsEncryptionAccess = orderedTokens.some(token => token.hasEncryptionAccess);
+                    const encryptionCurrentness = needsEncryptionAccess
+                        ? await account.readBorrowedAccountEncryptionCurrentness(context.signal)
+                        : null;
+                    const reissuedTokenIds = new Map<string, string>();
+                    const revealedOldTokenIds: string[] = [];
+                    for (const token of orderedTokens) {
                         const openedLabel = await labelClient.open({
                             binding: accountApiTokenLabelBindingV1(token.tokenId),
                             label: token.label,
@@ -148,23 +181,81 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                             signal: context.signal,
                         });
                         if (!openedLabel) throw new MoveStopped('held');
+                        const expectedParentTokenId = token.parentTokenId
+                            ? (reissuedTokenIds.get(token.parentTokenId) ?? token.parentTokenId)
+                            : null;
                         const newTokenId = randomUUID();
-                        const created = AccountApiTokensCreateActionOutputV1Schema.parse(await invoke('account.apiTokens.create', role('token-create', token.tokenId), {
-                            tokenId: newTokenId,
-                            label: openedLabel,
-                            authorizeUnattendedTeamAccess: true,
-                            grant: token.grant,
-                            ...(token.expiresAt ? { expiresAt: token.expiresAt } : {}),
-                            ...(token.embedConfig ? { embedConfig: token.embedConfig } : {}),
-                        }));
-                        if (created.apiToken.tokenId !== newTokenId
-                            || created.apiToken.tokenId === token.tokenId
-                            || !created.apiToken.hasUnattendedTeamAccess
-                            || !sameStrictJsonValue(created.apiToken.grant, token.grant)) throw new MoveStopped('held');
+                        let prepared: Awaited<ReturnType<typeof prepareApiTokenEncryptionAccess>> | null = null;
+                        let credential: string;
+                        let created: ReturnType<typeof AccountApiTokensCreateActionOutputV1Schema.parse>;
+                        try {
+                            if (token.hasEncryptionAccess) {
+                                if (expectedParentTokenId || !account.serverIdentityId || !encryptionCurrentness) {
+                                    throw new MoveStopped('held');
+                                }
+                                try {
+                                    prepared = await prepareApiTokenEncryptionAccess({
+                                        credentials: account.credentials,
+                                        currentness: encryptionCurrentness,
+                                        serverId: account.serverId,
+                                        serverUrl: account.endpointUrl,
+                                        serverIdentityId: account.serverIdentityId,
+                                        accountId: account.accountId,
+                                        tokenId: newTokenId,
+                                        restricted: isApiTokenGrantRestrictedV1(token.grant),
+                                        signal: context.signal,
+                                    });
+                                } catch {
+                                    throw new MoveStopped('held');
+                                }
+                            }
+                            created = AccountApiTokensCreateActionOutputV1Schema.parse(await invoke('account.apiTokens.create', role('token-create', token.tokenId), {
+                                tokenId: newTokenId,
+                                label: openedLabel,
+                                authorizeUnattendedTeamAccess: true,
+                                grant: token.grant,
+                                ...(prepared ? { encryption: { access: prepared.encryptionAccess } } : {}),
+                                ...(expectedParentTokenId ? { parentTokenId: expectedParentTokenId } : {}),
+                                ...(token.expiresAt ? { expiresAt: token.expiresAt } : {}),
+                                ...(token.embedConfig ? { embedConfig: token.embedConfig } : {}),
+                            }));
+                            if (created.apiToken.tokenId !== newTokenId
+                                || created.apiToken.tokenId === token.tokenId
+                                || !created.apiToken.hasUnattendedTeamAccess
+                                || created.apiToken.hasEncryptionAccess !== token.hasEncryptionAccess
+                                || created.apiToken.parentTokenId !== expectedParentTokenId
+                                || !sameStrictJsonValue(created.apiToken.grant, token.grant)) throw new MoveStopped('held');
+                            credential = prepared && account.serverIdentityId
+                                ? formatAccountApiTokenCredentialV1({
+                                    bearer: created.token,
+                                    wrappingSecret: encodeBase64(prepared.wrappingSecret, 'base64url'),
+                                    serverIdentityId: account.serverIdentityId,
+                                    accountId: account.accountId,
+                                    contentPublicKey: prepared.encryptionAccess.contentPublicKey,
+                                    ...(prepared.encryptionAccess.v === 2
+                                        ? { accountXWingPublicKey: prepared.encryptionAccess.accountXWingPublicKey }
+                                        : {}),
+                                })
+                                : created.token;
+                        } finally {
+                            prepared?.wrappingSecret.fill(0);
+                        }
                         changed = true;
                         resourceEffects.renewedTokenIds.push(created.apiToken.tokenId);
-                        AccountApiTokensRevokeActionOutputV1Schema.parse(await invoke('account.apiTokens.revoke', role('token-revoke', token.tokenId), {
-                            tokenId: token.tokenId,
+                        reissuedTokenIds.set(token.tokenId, created.apiToken.tokenId);
+                        const revealed = await ports.revealApiToken({
+                            token: credential,
+                            label: openedLabel,
+                            apiToken: created.apiToken,
+                            replacedTokenId: token.tokenId,
+                        }, context).catch(() => false);
+                        if (!revealed) throw new MoveStopped('held');
+                        revealedOldTokenIds.push(token.tokenId);
+                    }
+                    // Revoke children before roots so revoking a root never cascades an un-revealed child.
+                    for (const oldTokenId of [...revealedOldTokenIds].reverse()) {
+                        AccountApiTokensRevokeActionOutputV1Schema.parse(await invoke('account.apiTokens.revoke', role('token-revoke', oldTokenId), {
+                            tokenId: oldTokenId,
                         }));
                     }
                 }

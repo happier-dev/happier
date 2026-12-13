@@ -240,6 +240,10 @@ class ModalManagerClass implements IModal {
         }
     }
 
+    hasProvider(): boolean {
+        return this.showModalFn !== null;
+    }
+
     show<C extends CustomModalComponentType<any>>(config: CustomModalShowConfig<C>): string {
         const showModal = config.host === 'root'
             ? findLast(this.providerRegistrations, registration => registration.functions.isRoot === true)?.functions.showModal

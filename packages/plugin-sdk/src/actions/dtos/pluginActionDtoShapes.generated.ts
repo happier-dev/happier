@@ -26286,9 +26286,6 @@ export type ActionDtoShape_70afba62332020c1 = [
 export type ActionDtoShape_70b1cf2c5625b818 = [
     undefined | ActionDtoShape_50027b58f8a6ba16
 ][0];
-export type ActionDtoShape_70b500ac4299cb35 = [
-    ActionDtoShape_fb095e56abc48d2e | ActionDtoShape_d21441b7043ebb61
-][0];
 export type ActionDtoShape_70be2470625cc165 = [
     undefined | ActionDtoShape_ae6a2a5b02c95a04
 ][0];
@@ -31319,6 +31316,9 @@ export type ActionDtoShape_84bff30365d77d78 = [
         command?: string | undefined;
         args?: string[] | undefined;
     }
+][0];
+export type ActionDtoShape_84c2497b809f1417 = [
+    ActionDtoShape_fb095e56abc48d2e | ActionDtoShape_c5460998fd29f4c3
 ][0];
 export type ActionDtoShape_84c2acb014cf9949 = [
     undefined | ActionDtoShape_4e60da6fe59befaa | {
@@ -46167,6 +46167,17 @@ export type ActionDtoShape_c540597e634acb20 = [
 export type ActionDtoShape_c5430d7196d7feb5 = [
     ActionDtoShape_7102761a36b8f382 | ActionDtoShape_7c27cd48f77a2fa0
 ][0];
+export type ActionDtoShape_c5460998fd29f4c3 = [
+    {
+        ok: true;
+        source: ActionDtoShape_7a85af3da7f78116;
+        canManage: boolean;
+        canManageOwner?: boolean | undefined;
+        canManageSessionDefaults?: boolean | undefined;
+        sessionDefaults?: ActionDtoShape_1715589bf8f1c6cd;
+        setupLink?: null | string | undefined;
+    }
+][0];
 export type ActionDtoShape_c5478cf0784448c1 = [
     {
         support: 'experimental' | 'supported' | 'unsupported';
@@ -49149,16 +49160,6 @@ export type ActionDtoShape_d20a3ed426d49855 = [
     {
         kind: 'slackSenderAllowListV1';
         allowedSenderIds: readonly string[];
-    }
-][0];
-export type ActionDtoShape_d21441b7043ebb61 = [
-    {
-        ok: true;
-        source: ActionDtoShape_7a85af3da7f78116;
-        canManage: boolean;
-        canManageSessionDefaults?: boolean | undefined;
-        sessionDefaults?: ActionDtoShape_1715589bf8f1c6cd;
-        setupLink?: null | string | undefined;
     }
 ][0];
 export type ActionDtoShape_d224466f59701b5b = [

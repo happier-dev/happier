@@ -75,8 +75,14 @@ function accountTokenLabel(tokenId: string, value: string, accountId: string,
 /** Drive the mounted UI's native review through the real Account Action host. */
 function executeReviewedMove(input: unknown,
     review: NonNullable<NonNullable<Parameters<typeof createDefaultActionExecutor>[0]>['presentUserActionConfirmation']>,
+    options?: Readonly<{
+        presentReissuedApiToken?: NonNullable<Parameters<typeof createDefaultActionExecutor>[0]>['presentReissuedApiToken'];
+    }>,
 ) {
-    return createDefaultActionExecutor({ presentUserActionConfirmation: review })
+    return createDefaultActionExecutor({
+        presentUserActionConfirmation: review,
+        ...(options?.presentReissuedApiToken ? { presentReissuedApiToken: options.presentReissuedApiToken } : {}),
+    })
         .execute('projects.sources.moveToTeam', input, { surface: 'ui', authority: 'present_user' });
 }
 
@@ -144,7 +150,7 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
     const effects: string[] = [];
     const preparedArtifactIds = new Set<string>();
     const preparedSecretIds = new Set<string>();
-    homes.answer(serverId, '/v1/projects/sources/source-app', { select: () => ({ body: { ok: true, source, canManage: true, canManageSessionDefaults: true } }) });
+    homes.answer(serverId, '/v1/projects/sources/source-app', { select: () => ({ body: { ok: true, source, canManage: true, canManageOwner: true, canManageSessionDefaults: true } }) });
     homes.answer(serverId, 'PATCH /v1/projects/sources/source-app', { select: raw => {
         const input = ProjectSourcesUpdateInputV1Schema.parse(raw);
         effects.push(input.patch.owner ? 'source-owner' : 'source-audience');
@@ -158,12 +164,13 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
             }));
             if (mode === 'e2ee') expect(preparedArtifactIds.has(detail.environment.contentArtifactId)).toBe(true);
         } else {
+            expect(effects).toContain('token-root-revoke');
             expect(effects).toContain('token-child-revoke');
             expect(effects).toContain('trigger');
         }
         source = ProjectSourceV1Schema.parse({ ...source, ...input.patch, revision: source.revision + 1 });
         detail.environment.owner = source.owner!;
-        return { body: { ok: true, source, canManage: true, canManageSessionDefaults: true } };
+        return { body: { ok: true, source, canManage: true, canManageOwner: true, canManageSessionDefaults: true } };
     } });
     answerMoveDefaults(serverId, source.id, source.revision);
     homes.answer(serverId, '/v1/deployments/environments', { select: (_raw, request) => {
@@ -196,6 +203,7 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
     } });
     homes.answer(serverId, 'DELETE /v1/machines/machine-a/access', { select: () => {
         effects.push('machine-withdraw');
+        expect(effects).toContain('token-root-revoke');
         expect(effects).toContain('token-child-revoke');
         expect(effects).toContain('trigger');
         return { body: { kind: 'removed', effectiveAccess: 'manage' } };
@@ -349,8 +357,9 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
     const token = (tokenId: string, parentTokenId: string | null) => {
         return AccountApiTokenSummaryV1Schema.parse({ tokenId,
             label: accountTokenLabel(tokenId, parentTokenId ? 'CI child' : 'CI root', 'account-owner', encryption),
-            displayPrefix: `hap_v1_${tokenId.slice(0, 8)}`, createdAt: '2026-08-22T12:00:00.000Z', lastUsedAt: null, expiresAt: null,
-            hasEncryptionAccess: false, hasUnattendedTeamAccess: false, grant: API_TOKEN_FULL_GRANT_V1,
+            displayPrefix: `hap_v1_${tokenId.slice(0, 8)}`, createdAt: '2026-08-22T12:00:00.000Z', lastUsedAt: null,
+            expiresAt: parentTokenId ? '2027-01-01T00:00:00.000Z' : null,
+            hasEncryptionAccess: !parentTokenId && mode === 'e2ee', hasUnattendedTeamAccess: false, grant: API_TOKEN_FULL_GRANT_V1,
             parentTokenId, activeChildCount: parentTokenId ? 0 : 1, embedConfig: null });
     };
     const root = token('dd03e74b-4aae-4a0a-81ee-1c23ddc4525d', null);
@@ -374,16 +383,16 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
         expect(input.tokenId).not.toBe(root.tokenId);
         expect(input.tokenId).not.toBe(child.tokenId);
         if (failTokenUnknown && which === 'child') return { dispatchThenFail: true };
-        const bearer = `hap_v1_${input.tokenId}_${'a'.repeat(43)}`;
+        const bearer = `hap_v1_${input.tokenId}_${encodeBase64(new Uint8Array(32).fill(7), 'base64url')}`;
         createdBearers.push(bearer);
         const created = AccountApiTokenSummaryV1Schema.parse({
             tokenId: input.tokenId,
             label: projectPrivateLabelForRecipientV1({ recipientAccountId: 'account-owner', stored: input.label }),
             displayPrefix: `hap_v1_${input.tokenId.slice(0, 8)}`,
             createdAt: '2026-08-22T12:05:00.000Z', lastUsedAt: null, expiresAt: input.expiresAt ?? null,
-            hasEncryptionAccess: false, hasUnattendedTeamAccess: true,
+            hasEncryptionAccess: Boolean(input.encryption), hasUnattendedTeamAccess: true,
             grant: input.grant ?? API_TOKEN_FULL_GRANT_V1,
-            parentTokenId: null, activeChildCount: 0, embedConfig: input.embedConfig ?? null,
+            parentTokenId: input.parentTokenId ?? null, activeChildCount: 0, embedConfig: input.embedConfig ?? null,
         });
         activeTokens.set(created.tokenId, created);
         return { body: { token: bearer, apiToken: created } };
@@ -571,7 +580,18 @@ describe('Source admission through the default Account Action host', () => {
     it.each([['plain', false], ['plain', true], ['e2ee', true]] as const)('completes the five owner steps with one review and no surviving personal workload grant (Account mode: %s, Environment Require: %s)', async (mode, scopedRequire) => {
         const scenario = await openMoveScenario({ mode, scopedRequire });
         let reviews = 0;
-        const result = await executeReviewedMove(scenario.input, async () => { reviews++; return true; });
+        const revealed: Array<{ token: string; label: string; tokenId: string; replacedTokenId: string; hasEncryptionAccess: boolean; parentTokenId: string | null }> = [];
+        const result = await executeReviewedMove(scenario.input, async () => { reviews++; return true; }, {
+            presentReissuedApiToken: async ({ token, label, apiToken, replacedTokenId }) => {
+                // Old token must remain active while its replacement is being revealed.
+                expect(scenario.activeTokens.has(replacedTokenId)).toBe(true);
+                revealed.push({
+                    token, label, tokenId: apiToken.tokenId, replacedTokenId,
+                    hasEncryptionAccess: apiToken.hasEncryptionAccess, parentTokenId: apiToken.parentTokenId,
+                });
+                return true;
+            },
+        });
         expect(reviews, JSON.stringify({ errorCode: result.ok ? null : result.errorCode,
             kind: result.ok && typeof result.result === 'object' && result.result !== null && 'kind' in result.result ? result.result.kind : null,
             effects: scenario.effects })).toBe(1);
@@ -583,7 +603,7 @@ describe('Source admission through the default Account Action host', () => {
             renewedTokenIds: expect.any(Array), renewedTriggers: [{ automationId: expect.any(String), triggerId: expect.any(String), revision: 2 }] },
         } });
         expect(scenario.effects).toEqual(['machine-team', 'secret-copy', 'bindings', 'source-owner',
-            'token-root-create', 'token-root-revoke', 'token-child-create', 'token-child-revoke', 'trigger',
+            'token-root-create', 'token-child-create', 'token-child-revoke', 'token-root-revoke', 'trigger',
             'machine-withdraw', 'source-audience']);
         expect(scenario.materials.get('original')).toBe(scenario.original);
         expect(scenario.source().audience).toEqual([{ principal: { kind: 'account', accountId: 'unrelated-reader' }, level: 'view' }]);
@@ -601,6 +621,27 @@ describe('Source admission through the default Account Action host', () => {
         expect(scenario.activeTokens.has(scenario.rootTokenId)).toBe(false);
         expect(scenario.activeTokens.has(scenario.childTokenId)).toBe(false);
         for (const id of renewedIds) expect(scenario.activeTokens.get(id)?.hasUnattendedTeamAccess).toBe(true);
+        // Verify one-time bearer handoff, encryption access preservation, and parent lineage.
+        expect(revealed).toHaveLength(2);
+        const [revealedRoot, revealedChild] = revealed;
+        expect(revealedRoot).toMatchObject({
+            label: 'CI root',
+            tokenId: renewedIds[0],
+            replacedTokenId: scenario.rootTokenId,
+            hasEncryptionAccess: mode === 'e2ee',
+            parentTokenId: null,
+        });
+        expect(revealedRoot!.token.startsWith(mode === 'e2ee' ? 'hapc_v1_' : 'hap_v1_')).toBe(true);
+        expect(revealedChild).toMatchObject({
+            label: 'CI child',
+            tokenId: renewedIds[1],
+            replacedTokenId: scenario.childTokenId,
+            hasEncryptionAccess: false,
+            parentTokenId: renewedIds[0],
+        });
+        expect(revealedChild!.token.startsWith('hap_v1_')).toBe(true);
+        expect(JSON.stringify(result)).not.toContain(revealedRoot!.token);
+        expect(JSON.stringify(result)).not.toContain(revealedChild!.token);
         // The native review and its confirmed execution share one invocation's
         // prepared census; no separate Inbox replay re-reads the inventory.
         expect(homes.requestsFor(ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1)).toHaveLength(1);
@@ -685,7 +726,9 @@ describe('Source admission through the default Account Action host', () => {
 
     it.each(['source-conflict', 'token-unknown', 'grant-pending'] as const)('preserves old grants and the last proved Source after %s', async failure => {
         const scenario = await openMoveScenario({ failure });
-        const result = await executeReviewedMove(scenario.input, async () => true);
+        const result = await executeReviewedMove(scenario.input, async () => true, {
+            presentReissuedApiToken: async () => true,
+        });
         expect(result).toMatchObject({ ok: true, result: { kind: failure === 'token-unknown' ? 'outcome_unknown' : 'partial',
             source: { owner: failure === 'token-unknown' ? { kind: 'team', teamId: 'team' } : { kind: 'account', accountId: 'account-owner' } },
             resourceEffects: { secretCopies: failure === 'grant-pending' ? [] : [{ ref: expect.any(String), resourceRevision: 1 }],
@@ -696,8 +739,8 @@ describe('Source admission through the default Account Action host', () => {
         expect(scenario.effects).not.toContain('source-audience');
         if (failure === 'grant-pending') expect(scenario.effects).toEqual(['machine-team']);
         if (failure === 'token-unknown') {
-            expect(scenario.effects.filter(effect => effect.startsWith('token-'))).toEqual(['token-root-create', 'token-root-revoke', 'token-child-create']);
-            expect(scenario.activeTokens.has(scenario.rootTokenId)).toBe(false);
+            expect(scenario.effects.filter(effect => effect.startsWith('token-'))).toEqual(['token-root-create', 'token-child-create']);
+            expect(scenario.activeTokens.has(scenario.rootTokenId)).toBe(true);
             expect(scenario.activeTokens.has(scenario.childTokenId)).toBe(true);
         }
     });
@@ -705,13 +748,15 @@ describe('Source admission through the default Account Action host', () => {
     it('re-runs the same Move Action after a post-flip refusal to finish remaining effects without repeating source-owner', async () => {
         const scenario = await openMoveScenario({ failure: 'trigger-refused' });
         let reviews = 0;
-        const partial = await executeReviewedMove(scenario.input, async () => { reviews++; return true; });
+        const partial = await executeReviewedMove(scenario.input, async () => { reviews++; return true; }, {
+            presentReissuedApiToken: async () => true,
+        });
         expect(partial).toMatchObject({ ok: true, result: { kind: 'partial',
             source: { owner: { kind: 'team', teamId: 'team' }, revision: 5 },
             resourceEffects: { renewedTokenIds: [expect.any(String), expect.any(String)], renewedTriggers: [] },
         } });
         expect(scenario.effects).toEqual(['machine-team', 'secret-copy', 'bindings', 'source-owner',
-            'token-root-create', 'token-root-revoke', 'token-child-create', 'token-child-revoke', 'trigger']);
+            'token-root-create', 'token-child-create', 'token-child-revoke', 'token-root-revoke', 'trigger']);
         expect(scenario.source().audience).toContainEqual({ principal: { kind: 'account', accountId: 'account-owner' }, level: 'view' });
 
         // Clear the transient trigger refusal and re-run the exact same Action against the new revision.
@@ -719,7 +764,7 @@ describe('Source admission through the default Account Action host', () => {
         answerMoveDefaults(scenario.serverId, scenario.source().id, scenario.source().revision);
         const beforeEffects = scenario.effects.length;
         const completed = await executeReviewedMove({ ...scenario.input, expectedRevision: scenario.source().revision, requestKey: 'composed-move-retry' },
-            async () => { reviews++; return true; });
+            async () => { reviews++; return true; }, { presentReissuedApiToken: async () => true });
         expect(completed, JSON.stringify(completed)).toMatchObject({ ok: true, result: { kind: 'completed',
             source: { owner: { kind: 'team', teamId: 'team' } },
             resourceEffects: { renewedTokenIds: [], renewedTriggers: [{ automationId: expect.any(String), triggerId: expect.any(String), revision: 2 }] },
@@ -732,6 +777,47 @@ describe('Source admission through the default Account Action host', () => {
         expect(rerunEffects).toContain('machine-withdraw');
         expect(rerunEffects).toContain('source-audience');
         expect(scenario.source().audience).toEqual([{ principal: { kind: 'account', accountId: 'unrelated-reader' }, level: 'view' }]);
+    });
+
+    it('leaves old CI tokens active and ends visibly partial when the replacement bearer cannot be revealed', async () => {
+        const scenario = await openMoveScenario({ mode: 'plain', reviewPolicy: 'waived' });
+        const result = await executeReviewedMove(scenario.input, async () => true);
+        expect(result).toMatchObject({
+            ok: true,
+            result: {
+                kind: 'partial',
+                source: { owner: { kind: 'team', teamId: 'team' } },
+                resourceEffects: { renewedTokenIds: [] },
+            },
+        });
+        expect(scenario.activeTokens.has(scenario.rootTokenId)).toBe(true);
+        expect(scenario.activeTokens.has(scenario.childTokenId)).toBe(true);
+        expect(scenario.effects).not.toContain('token-root-create');
+        expect(scenario.effects).not.toContain('token-root-revoke');
+        expect(scenario.effects).not.toContain('token-child-revoke');
+        expect(scenario.effects).not.toContain('machine-withdraw');
+        expect(scenario.effects).not.toContain('source-audience');
+    });
+
+    it('leaves old CI tokens active and ends visibly partial when reveal does not complete', async () => {
+        const scenario = await openMoveScenario({ mode: 'plain', reviewPolicy: 'waived' });
+        const result = await executeReviewedMove(scenario.input, async () => true, {
+            presentReissuedApiToken: async () => false,
+        });
+        expect(result).toMatchObject({
+            ok: true,
+            result: {
+                kind: 'partial',
+                source: { owner: { kind: 'team', teamId: 'team' } },
+                resourceEffects: { renewedTokenIds: [expect.any(String)] },
+            },
+        });
+        expect(scenario.activeTokens.has(scenario.rootTokenId)).toBe(true);
+        expect(scenario.activeTokens.has(scenario.childTokenId)).toBe(true);
+        expect(scenario.effects).not.toContain('token-root-revoke');
+        expect(scenario.effects).not.toContain('token-child-revoke');
+        expect(scenario.effects).not.toContain('machine-withdraw');
+        expect(scenario.effects).not.toContain('source-audience');
     });
 
     it.each(['plain', 'e2ee'] as const)('prepares populated Move review for %s and cancels without effects through the default executor', async mode => {
@@ -844,7 +930,7 @@ describe('Source admission through the default Account Action host', () => {
             createdByAccountId: 'account-owner', owner: { kind: 'account', accountId: 'account-owner' }, audience: [] });
         answerMoveDefaults(serverId, source.id, source.revision);
         await requireMoveReview(serverId);
-        homes.answer(serverId, '/v1/projects/sources/source-app', { select: () => ({ body: { ok: true, source, canManage: true, canManageSessionDefaults: true } }) });
+        homes.answer(serverId, '/v1/projects/sources/source-app', { select: () => ({ body: { ok: true, source, canManage: true, canManageOwner: true, canManageSessionDefaults: true } }) });
         homes.answer(serverId, 'PATCH /v1/projects/sources/source-app', { select: raw => {
             const input = ProjectSourcesUpdateInputV1Schema.parse(raw);
             expect(input.expectedRevision).toBe(source.revision);
@@ -959,7 +1045,7 @@ describe('Source admission through the default Account Action host', () => {
         let source = { id: 'source-app', revision: 4, name: 'App', createdByAccountId: 'account-owner',
             owner: { kind: 'account' as const, accountId: 'account-owner' }, audience: [] };
         answerMoveDefaults(serverId, source.id, source.revision);
-        homes.answer(serverId, '/v1/projects/sources/source-app', { select: () => ({ body: { ok: true, source, canManage: true, canManageSessionDefaults: true } }) });
+        homes.answer(serverId, '/v1/projects/sources/source-app', { select: () => ({ body: { ok: true, source, canManage: true, canManageOwner: true, canManageSessionDefaults: true } }) });
         homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: [], nextCursor: null } });
         homes.answer(serverId, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, { body: { tokens: [] } });
         const executor = createDefaultActionExecutor({ presentUserActionConfirmation: async () => {
@@ -1126,6 +1212,23 @@ it.each(['same-home', 'other-home', 'other-account'] as const)(
                 expect(scenario.source().owner).toEqual({ kind: 'account', accountId: 'account-owner' });
                 return;
             }
+            const { Modal } = await import('@/modal');
+            const unregisterModal = Modal.registerProvider({
+                showModal: (config) => {
+                    if (config.type === 'custom') {
+                        const props = config.props as { controller?: { acknowledgeReveal(): void } } | undefined;
+                        props?.controller?.acknowledgeReveal();
+                        void Promise.resolve(config.onDismissRequest?.('action')).then((allowed) => {
+                            if (allowed !== false) config.onHostUnmount?.();
+                        });
+                    }
+                    return 'test-reveal-modal';
+                },
+                hideModal: () => {},
+                hideAllModals: () => {},
+                updateCustomModalProps: () => {},
+            });
+            onTestFinished(() => { unregisterModal(); });
             const decided = await decideApprovalAsInbox(receiverProfile.id, artifactId, 'approve');
             if (decisionScope === 'other-account') {
                 expect(decided, JSON.stringify(decided)).toMatchObject({ ok: false, errorCode: 'approval_not_found' });
@@ -1137,7 +1240,7 @@ it.each(['same-home', 'other-home', 'other-account'] as const)(
                 ok: true, result: { kind: 'completed', source: { owner: { kind: 'team', teamId: 'team' } } },
             } } });
             expect(scenario.effects).toEqual(['machine-team', 'secret-copy', 'bindings', 'source-owner',
-                'token-root-create', 'token-root-revoke', 'token-child-create', 'token-child-revoke',
+                'token-root-create', 'token-child-create', 'token-child-revoke', 'token-root-revoke',
                 'trigger', 'machine-withdraw', 'source-audience']);
             expect(readApproval()).toMatchObject({ actionArgs: creatorInput,
                 executionOriginV1: pending.executionOriginV1, preview: pending.preview });
@@ -1216,6 +1319,23 @@ it.each(['explicit-client', 'changed-child'] as const)('reviews actual CLI Sourc
         scenario.detail.environment.buildMachineId = 'machine-new';
         answerMoveMachine(scenario.serverId, 'machine-new');
     }
+    const { Modal } = await import('@/modal');
+    const unregisterModal = Modal.registerProvider({
+        showModal: (config) => {
+            if (config.type === 'custom') {
+                const props = config.props as { controller?: { acknowledgeReveal(): void } } | undefined;
+                props?.controller?.acknowledgeReveal();
+                void Promise.resolve(config.onDismissRequest?.('action')).then((allowed) => {
+                    if (allowed !== false) config.onHostUnmount?.();
+                });
+            }
+            return 'test-reveal-modal';
+        },
+        hideModal: () => {},
+        hideAllModals: () => {},
+        updateCustomModalProps: () => {},
+    });
+    onTestFinished(() => { unregisterModal(); });
     const decided = await decideApprovalAsInbox(scenario.serverId, produced.result.artifactId, 'approve');
     if (scenarioKind === 'changed-child') {
         expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'failed',

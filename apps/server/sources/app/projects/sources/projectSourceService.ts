@@ -522,7 +522,7 @@ export async function createProjectSourceInTx(tx: Tx, actorAccountId: string, in
         const [recordedDigest, sourceId] = recorded.split(':');
         if (recordedDigest !== digest || !sourceId) return { ok: false, error: 'source_conflict' };
         const replay = await resolveProjectSourceAccessInTx(tx, actorAccountId, sourceId, authentication);
-        return replay.ok ? { ok: true, source: replay.source, canManage: replay.canManage, canManageSessionDefaults: replay.canManageOwner }
+        return replay.ok ? { ok: true, source: replay.source, canManage: replay.canManage, canManageOwner: replay.canManageOwner, canManageSessionDefaults: replay.canManageOwner }
             : { ok: false, error: 'source_conflict' };
     }
     const admission = await resolveProjectSourceAdmissionInTx(tx, actorAccountId, audience, authentication, [owner]);
@@ -535,7 +535,7 @@ export async function createProjectSourceInTx(tx: Tx, actorAccountId: string, in
     if (!source.success) throw new Error('Canonical Source write failed stored admission');
     await saveRepeatKey(tx, requestKey, `${digest}:${row.id}`, defaultRepeatKeyExpiresAt(now));
     await publishInTx(tx, [source.data]);
-    return { ok: true, source: projectSourceWithAudienceTeams(source.data, admission), canManage: true, canManageSessionDefaults: true };
+    return { ok: true, source: projectSourceWithAudienceTeams(source.data, admission), canManage: true, canManageOwner: true, canManageSessionDefaults: true };
 }
 
 /** Read disclosure is admitted from current Account, Team and Group lifetimes. */
@@ -546,7 +546,7 @@ export async function readProjectSourceInTx(tx: Tx, actorAccountId: string, inpu
     if (!loaded.ok) return loaded.failure;
     const defaults = await readProjectSourceSessionDefaultsInTx(tx, loaded.source.id);
     return defaults.ok ? { ...defaults, source: loaded.source, canManage: loaded.canManage,
-        canManageSessionDefaults: loaded.canManageOwner } : defaults;
+        canManageOwner: loaded.canManageOwner, canManageSessionDefaults: loaded.canManageOwner } : defaults;
 }
 
 /** Source writes and key preparation admit the same prospective audience and owner. */
@@ -615,7 +615,7 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
         if (defaults?.ok && defaults.write) { await defaults.write(); await publishInTx(tx, [source]); }
         const leaf = defaults?.ok ? { ok: true as const, sessionDefaults: defaults.sessionDefaults }
             : previousDefaults!;
-        return { ...leaf, source, canManage: loaded.canManage, canManageSessionDefaults: loaded.canManageOwner };
+        return { ...leaf, source, canManage: loaded.canManage, canManageOwner: loaded.canManageOwner, canManageSessionDefaults: loaded.canManageOwner };
     }
     const nextOwner = sourceOwner(next);
     const ownerChanged = !isDeepStrictEqual(loaded.owner, nextOwner);
@@ -643,7 +643,7 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
     if (defaults?.ok && defaults.write) await defaults.write();
     const leaf = defaults?.ok ? { ok: true as const, sessionDefaults: defaults.sessionDefaults }
         : previousDefaults!;
-    return { ...leaf, source: next, canManage: publication.canManage, canManageSessionDefaults: publication.canManageOwner };
+    return { ...leaf, source: next, canManage: publication.canManage, canManageOwner: publication.canManageOwner, canManageSessionDefaults: publication.canManageOwner };
 }
 
 /** Tombstone metadata uniformly; retained Environment and receipt references keep their identity. */

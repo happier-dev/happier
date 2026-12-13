@@ -46,7 +46,7 @@ export function canAdmitProjectSourceTeamMoveV1(
     if (!read.canManage) return false;
     const owner = read.source.owner;
     if (owner?.kind === 'account') return owner.accountId === accountId;
-    if (owner?.kind === 'team') return owner.teamId === teamId && read.canManageSessionDefaults === true;
+    if (owner?.kind === 'team') return owner.teamId === teamId && read.canManageOwner === true;
     return false;
 }
 

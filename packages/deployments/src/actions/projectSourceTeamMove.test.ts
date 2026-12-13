@@ -251,7 +251,7 @@ it('admits a post-flip re-run when the target Team already owns the Source and r
         accountId, credentialAuthorityKind: 'account', assertCurrent: () => {},
     }, {
         projectSourcesRead: async () => ProjectSourcesReadOutputV1Schema.parse({
-            ok: true, canManage: true, canManageSessionDefaults: true, source: {
+            ok: true, canManage: true, canManageOwner: true, canManageSessionDefaults: true, source: {
                 id: input.sourceId, revision: input.expectedRevision, name: 'Source',
                 owner: { kind: 'team', teamId: input.teamId },
                 audience: [{ principal: { kind: 'account', accountId }, level: 'view' }],
@@ -290,16 +290,17 @@ it('admits a post-flip re-run when the target Team already owns the Source and r
 });
 
 it.each([
-    { label: 'target Team without Team admin authority', teamId: 'team', canManageSessionDefaults: false },
-    { label: 'a different Team', teamId: 'other-team', canManageSessionDefaults: true },
-] as const)('refuses a Source owned by $label', async ({ teamId, canManageSessionDefaults }) => {
+    { label: 'target Team without Team admin authority', teamId: 'team', canManageOwner: false, canManageSessionDefaults: false },
+    { label: 'target Team with session-defaults authority only (not Team owner admin)', teamId: 'team', canManageOwner: false, canManageSessionDefaults: true },
+    { label: 'a different Team', teamId: 'other-team', canManageOwner: true, canManageSessionDefaults: true },
+] as const)('refuses a Source owned by $label', async ({ teamId, canManageOwner, canManageSessionDefaults }) => {
     const accountId = 'account';
     const unexpectedRead = async (): Promise<never> => { throw new Error('Read after owner refusal'); };
     const preparation = createProjectSourceTeamMovePreparationV1({
         accountId, credentialAuthorityKind: 'account', assertCurrent: () => {},
     }, {
         projectSourcesRead: async () => ProjectSourcesReadOutputV1Schema.parse({
-            ok: true, canManage: true, canManageSessionDefaults, source: {
+            ok: true, canManage: true, canManageOwner, canManageSessionDefaults, source: {
                 id: 'source', revision: 3, name: 'Source',
                 owner: { kind: 'team', teamId }, audience: [], createdByAccountId: accountId,
             },

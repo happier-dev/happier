@@ -96,6 +96,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
                     label: request.body.label,
                     expiresAt,
                     grant: request.body.grant,
+                    ...(request.body.parentTokenId !== undefined ? { parentTokenId: request.body.parentTokenId } : {}),
                     embedConfig: request.body.embedConfig,
                     ...(request.body.deployment !== undefined ? { deployment: request.body.deployment } : {}),
                     ...(request.body.encryption ? { encryption: request.body.encryption } : {}),
@@ -111,15 +112,19 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
                 if (error instanceof ApiTokenOperationError && error.code === "account-disabled") {
                     return await reply.code(403).send({ error: "account-disabled" });
                 }
-                if (error instanceof ApiTokenOperationError && (error.code === 'credential_scope_denied' || error.code === 'present_user_required')) {
+                if (error instanceof ApiTokenOperationError && (error.code === 'credential_scope_denied' || error.code === 'present_user_required' || error.code === 'api_token_child_forbidden')) {
                     return await reply.code(403).send({ error: error.code });
                 }
                 if (error instanceof ApiTokenOperationError && (
                     error.code === "api_token_label_invalid"
                     || error.code === "api_token_label_mode_mismatch"
                     || error.code === "api_token_label_recipient_envelope_rejected"
+                    || error.code === "api_token_child_invalid"
                 )) {
                     return await reply.code(400).send({ error: error.code });
+                }
+                if (error instanceof ApiTokenOperationError && error.code === "invalid_token") {
+                    return await reply.code(400).send({ error: "api_token_child_invalid" });
                 }
                 if (error instanceof ApiTokenOperationError && (
                     error.code === "api_token_id_conflict"

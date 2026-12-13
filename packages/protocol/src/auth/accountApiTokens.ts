@@ -82,6 +82,7 @@ export const AccountApiTokensCreateHttpInputV1Schema = lazyZodSchema(() => z.str
   encryption: z.optional(AccountApiTokenCreateEncryptionV1Schema),
   authorizeUnattendedTeamAccess: z.optional(z.boolean()),
   grant: z.optional(ApiTokenGrantV1Schema),
+  parentTokenId: z.optional(AccountApiTokenIdV1Schema),
   embedConfig: z.optional(EmbedConfigV1Schema),
   deployment: z.optional(AccountApiTokenDeploymentInputV1Schema),
 }));
