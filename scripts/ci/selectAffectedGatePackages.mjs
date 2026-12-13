@@ -72,20 +72,23 @@ const UI_GATE_PARTS = 8;
  * The gate-unit matrix. Without an affected-unit plan every selected package runs whole: one
  * grouped host job plus eight disjoint UI ranges (they reduce per-job retention and share
  * preparation). With a plan (`runAffectedTests.ts --units`), a package whose every graph owner
- * reached no test drops out, the grouped job narrows to the selected files when none of its
- * packages needs a whole run, and UI keeps the selection's measured share of the eight parts.
- * @param {{ packages: string[]; units: Record<string, { full: boolean; files?: string[]; total?: number }>;
+ * reached no test skips units but keeps its integration work. The grouped job narrows to
+ * the selected files when every unit package has a file selection. UI uses the selection's
+ * measured share of the eight parts.
+ * @param {{ packages: string[]; integrationPackages?: string[]; units: Record<string, { full: boolean; files?: string[]; total?: number }>;
  *   directories: Record<string, string[]>; uiWeights: Map<string, number> }} input
  */
-export function planGateUnitMatrix({ packages, units, directories, uiWeights }) {
+export function planGateUnitMatrix({ packages, integrationPackages = [], units, directories, uiWeights }) {
   const status = (gatePackage) => {
     const entries = (directories[gatePackage] ?? []).map((directory) => units[directory]);
     if (entries.length === 0 || entries.some((entry) => !entry || entry.full)) return 'full';
     return entries.some((entry) => entry.files.length > 0) ? 'files' : 'none';
   };
-  const grouped = packages.filter((name) => name !== 'ui' && status(name) !== 'none');
-  const include = grouped.length ? [{ package: 'group', packages: grouped, part: 1, parts: 1,
-    selected: grouped.every((name) => status(name) === 'files') }] : [];
+  const grouped = packages.filter((name) => name !== 'ui'
+    && (status(name) !== 'none' || integrationPackages.includes(name)));
+  const groupedUnits = grouped.filter((name) => status(name) !== 'none');
+  const include = grouped.length ? [{ package: 'group', packages: grouped, unitPackages: groupedUnits,
+    part: 1, parts: 1, selected: groupedUnits.every((name) => status(name) === 'files') }] : [];
   let uiParts = 0;
   if (packages.includes('ui')) {
     const ui = status('ui');
@@ -104,18 +107,32 @@ export function planGateUnitMatrix({ packages, units, directories, uiWeights }) 
         Math.max(1, Math.ceil(UI_GATE_PARTS * selected / (selected + other))));
     }
   }
-  for (let index = 0; index < uiParts; index += 1) include.push({ package: 'ui', packages: ['ui'], part: index + 1, parts: uiParts });
+  for (let index = 0; index < uiParts; index += 1) {
+    include.push({ package: 'ui', packages: ['ui'], unitPackages: ['ui'], part: index + 1, parts: uiParts });
+  }
+  if (uiParts === 0 && packages.includes('ui') && integrationPackages.includes('ui')) {
+    include.push({ package: 'ui', packages: ['ui'], unitPackages: [], part: 1, parts: 1 });
+  }
   return { include };
 }
 
-async function gateDirectories(rootDir) {
+async function gateWorkspaces(rootDir) {
   const directories = {};
+  const integrations = [];
   for (const path of await collectWorkspacePackageJsonPaths(rootDir)) {
     const directory = relative(rootDir, dirname(path)).replaceAll('\\', '/');
     const gatePackage = resolveGatePackageForWorkspaceDirectory(directory);
-    if (gatePackage) (directories[gatePackage] ??= []).push(directory);
+    if (!gatePackage) continue;
+    (directories[gatePackage] ??= []).push(directory);
+    const manifest = JSON.parse(await readFile(path, 'utf8'));
+    if (manifest.scripts?.['test:integration']) integrations.push({ gatePackage, directory });
   }
-  return directories;
+  return { directories, integrations };
+}
+
+export async function listGateIntegrationWorkspaces(rootDir, packages) {
+  const { integrations } = await gateWorkspaces(rootDir);
+  return integrations.filter(({ gatePackage }) => packages.includes(gatePackage)).map(({ directory }) => directory);
 }
 
 async function main() {
@@ -125,8 +142,11 @@ async function main() {
     const { loadVitestUnitDurations } = await import('../../apps/ui/scripts/vitestUnitDurations.mjs');
     const planPath = process.argv[planIndex + 1];
     const units = planPath ? JSON.parse(await readFile(planPath, 'utf8')).units : {};
-    const unitMatrix = planGateUnitMatrix({ packages: JSON.parse(process.env.GATE_PACKAGES ?? '[]'), units,
-      directories: await gateDirectories(process.cwd()), uiWeights: loadVitestUnitDurations() });
+    const { directories, integrations } = await gateWorkspaces(process.cwd());
+    const unitMatrix = planGateUnitMatrix({
+      packages: JSON.parse(process.env.GATE_PACKAGES ?? '[]'), units, directories,
+      integrationPackages: integrations.map(({ gatePackage }) => gatePackage), uiWeights: loadVitestUnitDurations(),
+    });
     if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `unit_matrix=${JSON.stringify(unitMatrix)}\n`);
     process.stdout.write(`${JSON.stringify(unitMatrix)}\n`);
     return;

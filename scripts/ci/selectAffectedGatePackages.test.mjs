@@ -69,7 +69,7 @@ test('gate selection includes changed workspace consumers, including peer consum
   const automaticJobs = include.length + 1; // preparation owns compiler/artifacts; host units also own the selected DB contract
   assert.ok(automaticJobs <= 10, `the automatic v0.3 gate must use at most 10 jobs, received ${automaticJobs}`);
   assert.deepEqual(include.filter((row) => row.package !== 'ui'), [
-    { package: 'group', packages: ['cli', 'plugins', 'protocol', 'server', 'stack'], part: 1, parts: 1, selected: false },
+    { package: 'group', packages: ['cli', 'plugins', 'protocol', 'server', 'stack'], unitPackages: ['cli', 'plugins', 'protocol', 'server', 'stack'], part: 1, parts: 1, selected: false },
   ]);
   assert.deepEqual([...new Set(include.flatMap((row) => row.packages))].sort(), selectedPackages,
     'partitioning must retain every selected package suite');
@@ -97,9 +97,9 @@ test('the affected-unit plan drops packages no test reaches, narrows the grouped
   assert.deepEqual(plan(['cli', 'server', 'stack'], {
     'apps/cli': { full: false, files: ['apps/cli/src/a.test.ts'], total: 10 },
     'apps/server': { full: false, files: [], total: 10 },
-  }).include, [{ package: 'group', packages: ['cli', 'stack'], part: 1, parts: 1, selected: false }]);
+  }).include, [{ package: 'group', packages: ['cli', 'stack'], unitPackages: ['cli', 'stack'], part: 1, parts: 1, selected: false }]);
   assert.deepEqual(plan(['cli'], { 'apps/cli': { full: false, files: ['apps/cli/src/a.test.ts'], total: 10 } }).include,
-    [{ package: 'group', packages: ['cli'], part: 1, parts: 1, selected: true }]);
+    [{ package: 'group', packages: ['cli'], unitPackages: ['cli'], part: 1, parts: 1, selected: true }]);
   // Two of 16 UI files, one of them measured as half the suite's time, need half of the eight parts.
   const all = Array.from({ length: 16 }, (_, index) => `apps/ui/sources/f${index}.test.ts`);
   const weights = new Map(all.map((file, index) => [file.slice('apps/ui/'.length), index === 0 ? 15 : 1]));
@@ -107,4 +107,21 @@ test('the affected-unit plan drops packages no test reaches, narrows the grouped
   assert.deepEqual(ui.map(entry => `${entry.part}/${entry.parts}`), ['1/2', '2/2']);
   assert.equal(plan(['ui'], { 'apps/ui': { full: true, reason: 'setup' } }).include.length, 8);
   assert.equal(plan(['ui'], {}).include.length, 8);
+});
+
+test('an affected integration-only UI workspace keeps one run alongside grouped CLI units', async () => {
+  const { planGateUnitMatrix } = await import('./selectAffectedGatePackages.mjs');
+  const { include } = planGateUnitMatrix({
+    packages: ['cli', 'ui'],
+    integrationPackages: ['cli', 'ui'],
+    directories: { cli: ['apps/cli'], ui: ['apps/ui'] },
+    units: {
+      'apps/cli': { full: false, files: ['apps/cli/src/a.test.ts'], total: 10 },
+      'apps/ui': { full: false, files: [], total: 10 },
+    },
+    uiWeights: new Map(),
+  });
+  assert.equal(include.filter((row) => row.part === 1 && row.packages.includes('ui')).length, 1);
+  assert.deepEqual(include.find((row) => row.package === 'ui').unitPackages, []);
+  assert.equal(include.find((row) => row.package === 'group').selected, true);
 });

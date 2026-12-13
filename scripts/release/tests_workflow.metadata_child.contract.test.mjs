@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import YAML from 'yaml';
+import { planGateUnitMatrix } from '../ci/selectAffectedGatePackages.mjs';
 
 const workflow = YAML.parse(readFileSync(new URL('../../.github/workflows/tests.yml', import.meta.url), 'utf8'));
 
@@ -47,9 +48,17 @@ test('the affected gate runs the real UI integration command on the first UI par
     assert.equal(selected({ part }, { 'gate-unit-install': { outcome: 'success' } }, () => false), part === 1);
   }
 
+  const { include } = planGateUnitMatrix({
+    packages: ['cli', 'ui'], integrationPackages: ['cli', 'ui'],
+    directories: { cli: ['apps/cli'], ui: ['apps/ui'] },
+    units: { 'apps/ui': { full: false, files: [], total: 10 } },
+    uiWeights: new Map(),
+  });
+  const ui = include.find((row) => row.package === 'ui');
+  assert.equal(selected(ui, { 'gate-unit-install': { outcome: 'success' } }, () => false), true);
   const result = spawnSync('bash', ['-c', step.run], {
     cwd: fileURLToPath(new URL('../../', import.meta.url)),
-    env: { ...process.env, GATE_PACKAGES: 'ui', PATH: `${root}:${process.env.PATH}`, PNPM_LOG: log },
+    env: { ...process.env, GATE_PACKAGES: ui.packages.join(' '), PATH: `${root}:${process.env.PATH}`, PNPM_LOG: log },
     encoding: 'utf8',
   });
   assert.equal(result.status, 0, result.stderr);
@@ -62,7 +71,7 @@ test('automatic metadata child keeps artifact gates and only permits the source 
   const gate = workflow.jobs.gate;
   const script = gate.steps.find((step) => step.env?.NEEDS_JSON).run;
   const needs = Object.fromEntries(gate.needs.map((id) => [id, { result: 'success', outputs: {} }]));
-  needs['gate-prepare'].outputs = { metadata_only: 'true', packages: '[]', server_db_contract: 'false' };
+  needs['gate-prepare'].outputs = { metadata_only: 'true', packages: '[]', unit_matrix: '{"include":[]}', server_db_contract: 'false' };
   needs['gate-unit'].result = 'skipped';
   needs['gate-compiler'].result = 'skipped';
   needs['server-db-contract'].result = 'skipped';
