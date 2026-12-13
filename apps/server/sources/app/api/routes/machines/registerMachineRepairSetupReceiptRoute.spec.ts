@@ -94,6 +94,12 @@ it('relays the authenticated installation receipt to the private broker and requ
         } };
         expect((await app.inject({ method: 'POST', url: rebootPath, payload: { disconnected: true } })).statusCode).toBe(400);
         const privateRequestsBeforeRefusals = fetchBoundary.mock.calls.length;
+        for (const address of [{ machineId: randomUUID() }, { homeId: `srv_${'s'.repeat(32)}` }]) {
+            const mismatch = await app.inject({ method: 'POST', url: rebootPath,
+                payload: { ...reboot, request: { ...reboot.request, ...address } } });
+            expect(mismatch.statusCode).toBe(403);
+            expect(mismatch.json()).toMatchObject({ errorCode: 'credential_scope_denied' });
+        }
         for (const [url, payload] of [[rebootPath, reboot],
             [MACHINE_REPAIR_BROKER_HOME_WITHDRAWAL_HTTP_PATH_V1.replace(':id', body.machineId), withdrawal]] as const) {
             const submitAs = (authorization: string) => app.inject({ method: 'POST', url, payload, headers: { authorization } });
