@@ -1393,7 +1393,7 @@ describe('reviewed create preparation authority', () => {
         expect(await verifyExternalActionDomainExecutionRequest(proof(authorization, body, reviewedChild, otherPerson.key.secretKey))).toBeNull();
     });
 
-    it('opens only the exact preview parent Environment and prepared candidate with captured create authority', async () => {
+    it('opens the exact preview parent Environment, runtime Link and prepared candidate with captured create authority', async () => {
         const f = await fixture();
         const parentContent = await f.artifact(f.actor.id);
         const parent = await db.deploymentEnvironment.create({ data: { projectSourceId: f.destination.source.id,
@@ -1436,7 +1436,8 @@ describe('reviewed create preparation authority', () => {
             expect(declaredParent.statusCode, declaredParent.body).toBe(200);
             const rootEffectParent = await read(parentPath, authorization, binding.actionId);
             expect(rootEffectParent.statusCode, rootEffectParent.body).toBe(200);
-            for (const ref of [parentContent, candidate]) {
+            // Signed Preview opens its selected template Link before allocating the child (e8c5c687c57).
+            for (const ref of [parentContent, targetContent, candidate]) {
                 const result = await read(`/v1/artifacts/${ref.contentArtifactId}`);
                 expect(result.statusCode, result.body).toBe(200);
             }
@@ -1444,9 +1445,7 @@ describe('reviewed create preparation authority', () => {
                 expect((await read(`/v1/deployments/environments/${id}?serverId=${serverId}`, authorization, 'deployments.environments.get')).statusCode).toBe(401);
                 expect((await read(`/v1/deployments/environments/${id}?serverId=${serverId}`, authorization, binding.actionId)).statusCode).toBe(401);
             }
-            for (const ref of [targetContent, foreignCandidate]) {
-                expect((await read(`/v1/artifacts/${ref.contentArtifactId}`)).statusCode).toBe(401);
-            }
+            expect((await read(`/v1/artifacts/${foreignCandidate.contentArtifactId}`)).statusCode).toBe(401);
             // A preview deploy opens its parent through the existing native preparation
             // read purpose; this carrier change must not introduce another scope owner.
             const child = await db.deploymentEnvironment.create({ data: { projectSourceId: f.destination.source.id,
