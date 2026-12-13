@@ -7,7 +7,7 @@
  */
 import { createRoot, type Root } from 'react-dom/client';
 
-import { decodeBase64, encodeBase64, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
+import { decodeBase64, encodeBase64, pluginJsonValuesEqual, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { computeSha256HexDigest, isPluginError, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
@@ -2073,7 +2073,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     try {
       const result = await input.executeAction(DESIGN_ACTION_IDS.edit, {
         ...mutationBasis(), frameId, expectedFrameRevision,
-        mutationId: globalThis.crypto.randomUUID(), operations: operations as unknown as JsonValue,
+        mutationId: globalThis.crypto.randomUUID(), operations: projectNativeJsonValueForTransport(operations),
         ...(allowLocked ? { allowLocked: true } : {}),
         ...(image && asset ? source ? { source, pickedImage: image } : { image: { ...image, data: encodeBase64(asset.bytes) } } : {}),
       }, source ? { ...options, file: pickedFile } : options);
