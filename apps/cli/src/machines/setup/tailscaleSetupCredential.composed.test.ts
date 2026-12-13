@@ -1,6 +1,7 @@
 import { createNativeSoftwareInstallFixture } from '@/testkit/machines/nativeSoftwareInstall';
 import { packageOs } from '@/testkit/machines/nativeSoftwareOs';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -30,10 +31,81 @@ import { openExternalActionRequesterAccountContextV1, openManagedControllerActio
 import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuthorization';
 import { ActionAutomationIndexSelectionV1Schema, ActionAutomationIndexV1Schema,
   AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { nativeTailscaledProfile } from '@/daemon/local/services/launch/installedInfrastructureObservation';
 
 afterEach(() => vi.restoreAllMocks());
 
 describe.runIf(process.platform === 'linux')('cold Tailscale setup credential bridge', () => {
+  it.each([false, true])('publishes the Tailscale service row after reviewed first installation on the same daemon (later failure: %s)', async failLater => {
+    const declaration = tailscaleServer.steps.find(step => step.kind === 'serviceUnit');
+    if (!declaration) throw new Error('Expected the native Tailscale service declaration');
+    const { requiredFacts: _hostInit, ...unit } = declaration;
+    const homeId = 'srv_home';
+    const serverId = 'first-tailscale-home';
+    const serverHttpBaseUrl = 'https://first-tailscale.invalid';
+    const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt', homeId, serverId, serverHttpBaseUrl,
+      additionalPlugins: [{ files: {}, manifest: {
+      schemaVersion: 2, id: 'com.example.first-tailscale', version: '1.0.0', displayName: 'First Tailscale installation',
+      runtime: { apiVersion: 1 }, contributes: { machineRecipes: [{ id: 'install', revision: '1', title: 'Install the native service',
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+        steps: [{ id: 'fixture-package', kind: 'package', manager: 'apt', packages: [{ name: 'jq', version: '1.0' }] }, unit,
+          ...(failLater ? [{ id: 'fixture-join', kind: 'script' as const, shell: 'sh' as const,
+            review: { title: 'Join network', description: 'Attempt to join after the native service starts.' },
+            check: { body: 'exit 1', unsatisfiedExitCodes: [1] }, body: 'exit 1' }] : [])],
+      }] },
+    } }] });
+    const directory = dirname(fixture.statePath);
+    const absentRead = join(directory, 'absent-tailscale-observed');
+    // The test package creates the unit when installed. Both installed and
+    // ordinary reads see that one state through the native systemctl boundary.
+    await writeFile(join(directory, 'bin', 'systemctl'), `#!${process.execPath}
+import { readFileSync, writeFileSync } from 'node:fs';
+const args = process.argv.slice(2), path = ${JSON.stringify(fixture.statePath)};
+const state = JSON.parse(readFileSync(path, 'utf8'));
+if (args.at(-1) !== ${JSON.stringify(unit.unit)}) { process.exitCode = 2; }
+else if (args.includes('show')) {
+  if (!state.installed && args[0] === '--no-ask-password') writeFileSync(${JSON.stringify(absentRead)}, 'absent');
+  process.stdout.write('LoadState=' + (state.installed ? 'loaded' : 'not-found') + '\\n'
+    + 'UnitFileState=' + (state.unitEnabled ? 'enabled' : 'disabled') + '\\n'
+    + 'ActiveState=' + (state.unitRunning ? 'active' : 'inactive') + '\\n'
+    + 'SubState=' + (state.unitRunning ? 'running' : 'dead') + '\\n');
+} else if (state.installed && (args[0] === 'enable' || args[0] === 'start')) {
+  state[args[0] === 'enable' ? 'unitEnabled' : 'unitRunning'] = true;
+  writeFileSync(path, JSON.stringify(state));
+} else { process.exitCode = 2; }
+`, { mode: 0o755 });
+    await seedTestServerProfile({ id: serverId, homeId, serverUrl: serverHttpBaseUrl });
+    const owner = fixture.runtime.registry.projectManagedServices;
+    const machineId = fixture.machine.id;
+    const readService = () => {
+      const handle = owner.listInfrastructureServices().find(service => service.serviceId === nativeTailscaledProfile.id);
+      return handle ? owner.machineServiceRows.read(handle) : null;
+    };
+    fixture.client.registerLocalServicesRoutes({ machineId, serverId, projectManagedServices: owner });
+    try {
+      await vi.waitFor(async () => expect(await readFile(absentRead, 'utf8')).toBe('absent'));
+      expect(readService()).toBeNull();
+      const sources = [{ kind: 'direct', setup: { items: [{ kind: 'setupRecipe', selection: {
+        ref: { pluginId: 'com.example.first-tailscale', recipeId: 'install', revision: '1' }, inputs: {},
+      } }] } }];
+      const plan = MachineSetupPlanResultV1Schema.parse(await fixture.machineSetupPlan({
+        input: { homeId, machineId, sources, mode: 'effects' },
+        context: fixture.context('machines.setup.plan'),
+      }));
+      const applied = await fixture.apply({ input: { homeId, machineId,
+        desiredRevision: plan.desiredRevision, sources: plan.sources, exclusions: plan.exclusions, recipePlans: plan.recipePlans ?? [] },
+        context: fixture.context('machines.setup.apply'),
+      });
+      expect(applied, JSON.stringify(applied)).toMatchObject(failLater ? { ok: false } : { operationId: expect.any(String) });
+      expect(JSON.parse(await readFile(fixture.statePath, 'utf8'))).toMatchObject({ installed: true, unitRunning: true });
+      await vi.waitFor(() => {
+        expect(readService()).toMatchObject({
+          serviceId: nativeTailscaledProfile.id, lifecyclePurpose: 'infrastructure',
+        });
+      });
+    } finally { await fixture.client.shutdown(); }
+  });
+
   it.each([
     { mode: 'plain' as const, grantee: false }, { mode: 'e2ee' as const, grantee: false },
     { mode: 'plain' as const, grantee: true }, { mode: 'e2ee' as const, grantee: true },

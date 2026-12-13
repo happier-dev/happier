@@ -15,6 +15,7 @@ import { resolveNativePreauthorization } from './nativePreauthorization';
 import { createSudoPasswordResponder, passwordFrame } from './sudoPasswordResponder';
 import { MachineEffectInternalRecordSchema, type MachineEffectInternalRequest } from '../setup/effectInternalProtocol';
 import type { MachineConnectorSecretGrantHostRequest } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
+import { nativeTailscaledProfile, notifyInstalledInfrastructureDeclarationChanged } from '@/daemon/local/services/launch/installedInfrastructureObservation';
 import { logger } from '@/ui/logger';
 import { MachineSetupObservationReasonV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupObservationV1';
 import type { MachineEffectCliInvocation } from './machineEffectCli';
@@ -704,6 +705,12 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
             if (request.kind === 'check' && exitedCleanly && 'plan' in result) return { outcome: 'checked', plan: result.plan };
             return nativeRefused(rememberNativeFailure('native_protocol_invalid', undefined, undefined,
                 'Update or repair the elevated Machine helper, then retry the native Setup check.', { phase: 'check' }));
+        }
+        // A later Setup failure can leave the native unit installed. The
+        // daemon's infrastructure observer reads its actual state at settlement.
+        if (effectStarted && request.kind === 'apply' && request.effect.kind === 'setupOperation'
+            && request.effect.plans.some(({ plan }) => plan.steps.some(step => step.kind === 'serviceUnit' && step.unit === nativeTailscaledProfile.unit))) {
+            notifyInstalledInfrastructureDeclarationChanged(input.machineId);
         }
         if (result.comparison && (result.comparison.fields.length || result.comparison.targetChanged))
             logger.warnLocalFile('[machine-elevation] native CHECK/APPLY comparison', {
