@@ -115,7 +115,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('T
         const { countTeamSharedArtifactsInTx } = await import('./artifactAccessService');
         const statements: string[] = [];
         const observed = await createDbMaintenanceClient('postgres', process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL, {
-            onDriverStatement: recordDriverStatements(({ query }) => { if (/^SELECT\b/i.test(query)) statements.push(query); }),
+            onDriverStatement: recordDriverStatements(({ query }) => { if (/^\s*SELECT\b/i.test(query)) statements.push(query); }),
         });
         const measure = async () => {
             statements.length = 0;

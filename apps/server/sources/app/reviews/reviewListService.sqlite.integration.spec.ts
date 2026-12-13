@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { encodeArtifactKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -213,7 +214,7 @@ describe('Review metadata demand', () => {
         for (const principalKind of ['account', 'team', 'group'] as const) {
             const reviewId = randomUUID();
             expected.push(reviewId);
-            await db.artifact.create({ data: { id: reviewId, accountId: owner.id, header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array() } });
+            await db.artifact.create({ data: { id: reviewId, accountId: owner.id, kind: encodeArtifactKindV1({ kind: 'other', kindHint: REVIEW_ARTIFACT_KIND_V1 }), header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array() } });
             await db.$executeRaw`INSERT INTO "ReviewMetadata" ("artifactId", "projectSourceId", "subjectKind", "sourceKind", "state", "currentRoundOrdinal", "startedAt")
                 VALUES (${reviewId}, ${team.id}, 'comparison', 'direct', 'completed', 1, ${new Date()})`;
             await db.artifactGrant.create({ data: { artifactId: reviewId, principalKind, accessLevel: 'view', createdByAccountId: owner.id,
@@ -231,6 +232,14 @@ describe('Review metadata demand', () => {
         const exact = await inTx(tx => listReviewsInTx(tx, { actorAccountId: reader.id, reviewIds: [expected[2]!], limit: 1 }));
         expect(exact.items.map(row => row.reviewId)).toEqual([expected[2]]);
         expect(exact.cursor).toBeNull();
+        const scoped = { actorAccountId: reader.id, sharedWithTeamId: team.id, projectSourceId: team.id };
+        const firstTeam = await inTx(tx => listReviewsInTx(tx, { ...scoped, limit: 1 }));
+        expect(firstTeam.cursor).toBeTruthy();
+        const secondTeam = await inTx(tx => listReviewsInTx(tx, { ...scoped, limit: 1, cursor: firstTeam.cursor! }));
+        expect(new Set([...firstTeam.items, ...secondTeam.items].map(row => row.reviewId))).toEqual(new Set(expected.slice(1)));
+        expect(secondTeam.cursor).toBeNull();
+        const selectedTeam = await inTx(tx => listReviewsInTx(tx, { ...scoped, reviewIds: [expected[0]!, expected[2]!], limit: 1 }));
+        expect(selectedTeam.items.map(row => row.reviewId)).toEqual([expected[2]]);
         const admitDetail = (reviewId: string) => inTx(tx => resolveReviewAccessInTx(tx, {
             actorAccountId: reader.id, reviewId, includeDetail: true,
         }));

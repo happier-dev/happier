@@ -1,12 +1,11 @@
-import type { Prisma } from '@prisma/client';
 import { getArtifactTeamResourceStoredKindsV1,
     type ArtifactTeamResourceKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ProjectSourcesFailureV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { resourceTeamShareScopeV1, type ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import type { Prisma } from '@prisma/client';
 import type { Tx } from '@/storage/inTx';
-import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
-import { storageSql } from '@/storage/storageSql';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { storageSql, storedDateTimestamp } from '@/storage/storageSql';
 import { resourceGrantMembershipSqlPredicate } from '@/app/teams/resourceGrantAccess';
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from '@/app/teams/memberships/effectiveMembership';
 import { resolveProjectSourceQueryScopeInTx } from '@/app/projects/sources/projectSourceQuery';
@@ -23,27 +22,12 @@ type TeamArtifactQuery = Readonly<{
 }>;
 type QueryFailure = Readonly<{ ok: false; error: ProjectSourcesFailureV1['error'] }>;
 
-function sqlIdentifier(provider: string, name: string) {
-    return prismaRuntime.raw(provider === 'mysql' ? `\`${name.replaceAll('`', '``')}\`` : `"${name.replaceAll('"', '""')}"`);
-}
-
-function sqlStringIdSubquery(provider: string, ids: readonly string[]) {
-    const sql = prismaRuntime.sql;
-    const encoded = JSON.stringify(ids);
-    if (provider === 'sqlite') return sql`SELECT value FROM json_each(${encoded})`;
-    if (provider === 'mysql') {
-        return sql`SELECT items.id COLLATE utf8mb4_unicode_ci FROM JSON_TABLE(${encoded}, '$[*]' COLUMNS (id VARCHAR(191) PATH '$')) items`;
-    }
-    return sql`SELECT jsonb_array_elements_text(${encoded}::jsonb)`;
-}
-
-/** Exact Team grant candidates use the existing principal policy in one index-backed UNION query. */
-async function teamArtifactCandidatesInTx(tx: Tx, input: TeamArtifactQuery) {
-    const provider = getDbProviderFromEnv(process.env, 'postgres');
-    const sql = prismaRuntime.sql;
-    const id = (name: string) => sqlIdentifier(provider, name);
+/** Exact Team grant candidates use the existing principal and folder policies. */
+function teamArtifactCandidatesSql(input: TeamArtifactQuery) {
+    const { sql: runtime, identifier: id, mysql, dialect } = storageSql();
+    const sql = runtime.sql;
     const col = (alias: string, name: string) => sql`${id(alias)}.${id(name)}`;
-    const activeAccount = provider === 'postgres' || provider === 'pglite'
+    const activeAccount = dialect === 'postgres'
         ? sql`CAST(${EFFECTIVE_TEAM_MEMBERSHIP_WHERE.account.status} AS ${id('AccountStatus')})`
         : sql`${EFFECTIVE_TEAM_MEMBERSHIP_WHERE.account.status}`;
     const teamMemberMatches = resourceGrantMembershipSqlPredicate({
@@ -62,7 +46,7 @@ async function teamArtifactCandidatesInTx(tx: Tx, input: TeamArtifactQuery) {
             AND ${col('ag', 'accountId')} = ${input.actorAccountId}
             AND ${col('c', 'status')} = ${activeAccount}
     ))`;
-    const rows = await tx.$queryRaw<Array<{ artifactId: string; principalKind: string }>>(sql`
+    const direct = sql`
         SELECT ${col('g', 'artifactId')} AS ${id('artifactId')}, ${col('g', 'principalKind')} AS ${id('principalKind')}
         FROM ${id('ArtifactGrant')} g
         JOIN ${id('TeamMembership')} m ON ${col('m', 'teamId')} = ${col('g', 'teamId')}
@@ -98,165 +82,165 @@ async function teamArtifactCandidatesInTx(tx: Tx, input: TeamArtifactQuery) {
         JOIN ${id('Artifact')} a ON ${col('a', 'id')} = ${col('g', 'artifactId')}
         WHERE ${col('r', 'teamId')} = ${input.sharedWithTeamId}
             AND ${directOwnerOrAccount}
-    `);
-    const { sql: ssql, identifier: sname, mysql } = storageSql();
-    const folderGrants = sname('ArtifactSharedFolderGrant');
-    const folderIdCol = sname('folderId');
-    const teamIdCol = sname('teamId');
-    const groupIdCol = sname('teamGroupId');
+    `;
+    const folderGrants = id('ArtifactSharedFolderGrant');
+    const folderIdCol = id('folderId');
+    const teamIdCol = id('teamId');
+    const groupIdCol = id('teamGroupId');
     const roots = {
-        team: ssql.sql`SELECT g.${folderIdCol} FROM ${folderGrants} g JOIN ${sname('Team')} t
-            ON g.${teamIdCol} = t.${sname('id')} WHERE t.${sname('id')} = ${input.sharedWithTeamId} AND t.${sname('archivedAt')} IS NULL`,
-        group: ssql.sql`SELECT g.${folderIdCol} FROM ${folderGrants} g JOIN ${sname('TeamGroup')} sg ON g.${groupIdCol} = sg.${sname('id')}
-            JOIN ${sname('Team')} t ON sg.${teamIdCol} = t.${sname('id')} WHERE t.${sname('id')} = ${input.sharedWithTeamId}
-                AND sg.${sname('archivedAt')} IS NULL AND t.${sname('archivedAt')} IS NULL`,
+        team: sql`SELECT g.${folderIdCol} FROM ${folderGrants} g JOIN ${id('Team')} t
+            ON g.${teamIdCol} = t.${id('id')} WHERE t.${id('id')} = ${input.sharedWithTeamId} AND t.${id('archivedAt')} IS NULL`,
+        group: sql`SELECT g.${folderIdCol} FROM ${folderGrants} g JOIN ${id('TeamGroup')} sg ON g.${groupIdCol} = sg.${id('id')}
+            JOIN ${id('Team')} t ON sg.${teamIdCol} = t.${id('id')} WHERE t.${id('id')} = ${input.sharedWithTeamId}
+                AND sg.${id('archivedAt')} IS NULL AND t.${id('archivedAt')} IS NULL`,
     };
     const scope = artifactAccessSqlPredicate(input.actorAccountId);
     const kind = artifactFolderKindSqlPredicate();
-    const folderItems = (principalKind: 'team' | 'group') => tx.$queryRaw<{
-        artifactId: string; principalKind: 'team' | 'group';
-    }[]>(ssql.sql`SELECT a.${sname('id')} AS ${sname('artifactId')}, ${principalKind} AS ${sname('principalKind')}
-        FROM ${sname('Artifact')} a WHERE a.${sname('sharedFolderId')} IN (${artifactFolderDescendantIdsSql(roots[principalKind])})
-            AND a.${sname('deletedAt')} IS NULL AND ${ssql.raw(artifactOrdinarySqlPredicate(mysql))}
-            AND ${kind} AND ${scope}`);
-    const directItemsAdmittedByFolder = tx.$queryRaw<{ artifactId: string; principalKind: string }[]>(ssql.sql`
-        SELECT g.${sname('artifactId')}, g.${sname('principalKind')}
-        FROM ${sname('ArtifactGrant')} g JOIN ${sname('Artifact')} a ON a.${sname('id')} = g.${sname('artifactId')}
-            LEFT JOIN ${sname('TeamGroup')} sg ON sg.${sname('id')} = g.${groupIdCol}
+    const folderItems = (principalKind: 'team' | 'group') => sql`SELECT a.${id('id')} AS ${id('artifactId')}, ${principalKind} AS ${id('principalKind')}
+        FROM ${id('Artifact')} a WHERE a.${id('sharedFolderId')} IN (${artifactFolderDescendantIdsSql(roots[principalKind])})
+            AND a.${id('deletedAt')} IS NULL AND ${runtime.raw(artifactOrdinarySqlPredicate(mysql))}
+            AND ${kind} AND ${scope}`;
+    const directItemsAdmittedByFolder = sql`
+        SELECT g.${id('artifactId')}, g.${id('principalKind')}
+        FROM ${id('ArtifactGrant')} g JOIN ${id('Artifact')} a ON a.${id('id')} = g.${id('artifactId')}
+            LEFT JOIN ${id('TeamGroup')} sg ON sg.${id('id')} = g.${groupIdCol}
         WHERE (g.${teamIdCol} = ${input.sharedWithTeamId} OR sg.${teamIdCol} = ${input.sharedWithTeamId})
-            AND a.${sname('deletedAt')} IS NULL AND ${ssql.raw(artifactOrdinarySqlPredicate(mysql))}
-            AND ${artifactFolderAccessSqlPredicate(input.actorAccountId)}`);
-    const [folderTeamRows, folderGroupRows, directFolderRows] = await Promise.all([
-        folderItems('team'),
-        folderItems('group'),
-        directItemsAdmittedByFolder,
-    ]);
-    const flags = new Map<string, { team: boolean; group: boolean }>();
-    for (const row of [...folderTeamRows, ...folderGroupRows, ...directFolderRows, ...rows]) {
-        const scope = flags.get(row.artifactId) ?? { team: false, group: false };
-        if (row.principalKind === 'team') scope.team = true;
-        if (row.principalKind === 'group') scope.group = true;
-        flags.set(row.artifactId, scope);
-    }
-    const sharingScopes = new Map<string, ResourceTeamShareScopeV1>();
-    for (const [artifactId, flagsForArtifact] of flags) {
-        const scope = resourceTeamShareScopeV1(flagsForArtifact);
-        if (scope) sharingScopes.set(artifactId, scope);
-    }
-    const candidateIds = [...flags.keys()];
-    return { candidateIds, sharingScopes };
+            AND a.${id('deletedAt')} IS NULL AND ${runtime.raw(artifactOrdinarySqlPredicate(mysql))}
+            AND ${artifactFolderAccessSqlPredicate(input.actorAccountId)}`;
+    return sql`${direct} UNION ALL ${folderItems('team')} UNION ALL ${folderItems('group')} UNION ALL ${directItemsAdmittedByFolder}`;
 }
 
 /** Expand only admitted Source attachment metadata; no Source or Artifact body is opened. */
-async function sourceContextDocumentIdsInTx(tx: Tx, input: TeamArtifactQuery): Promise<
-    Readonly<{ ok: true; ids: readonly string[] }> | QueryFailure> {
+async function sourceContextDocumentIdsSqlInTx(tx: Tx, input: TeamArtifactQuery) {
     const scope = await resolveProjectSourceQueryScopeInTx(tx, input);
     if (!scope.ok) return scope;
-    const sql = prismaRuntime.sql;
-    const provider = getDbProviderFromEnv(process.env, 'postgres');
-    const rows = provider === 'mysql'
-        ? await tx.$queryRaw<Array<{ artifactId: string }>>(sql`
-            SELECT DISTINCT JSON_UNQUOTE(JSON_EXTRACT(attachment.value, '$.entry.ref.artifactId')) AS artifactId
+    const { sql: runtime, dialect } = storageSql();
+    const sql = runtime.sql;
+    const ids = dialect === 'mysql'
+        ? sql`SELECT JSON_UNQUOTE(JSON_EXTRACT(attachment.value, '$.entry.ref.artifactId')) COLLATE utf8mb4_unicode_ci AS artifact_id
             FROM \`ProjectSource\` s CROSS JOIN JSON_TABLE(s.\`attachments\`, '$[*]' COLUMNS (value JSON PATH '$')) attachment
             WHERE ${scope.where} AND JSON_UNQUOTE(JSON_EXTRACT(attachment.value, '$.purpose')) = 'context'
-                AND JSON_UNQUOTE(JSON_EXTRACT(attachment.value, '$.entry.ref.kind')) = 'doc'`)
-        : provider === 'sqlite'
-            ? await tx.$queryRaw<Array<{ artifactId: string }>>(sql`
-                SELECT DISTINCT json_extract(attachment.value, '$.entry.ref.artifactId') AS "artifactId"
+                AND JSON_UNQUOTE(JSON_EXTRACT(attachment.value, '$.entry.ref.kind')) = 'doc'`
+        : dialect === 'sqlite'
+            ? sql`SELECT json_extract(attachment.value, '$.entry.ref.artifactId') AS artifact_id
                 FROM "ProjectSource" s CROSS JOIN json_each(s."attachments") attachment
                 WHERE ${scope.where} AND json_extract(attachment.value, '$.purpose') = 'context'
-                    AND json_extract(attachment.value, '$.entry.ref.kind') = 'doc'`)
-            : await tx.$queryRaw<Array<{ artifactId: string }>>(sql`
-                SELECT DISTINCT attachment.value->'entry'->'ref'->>'artifactId' AS "artifactId"
+                    AND json_extract(attachment.value, '$.entry.ref.kind') = 'doc'`
+            : sql`SELECT attachment.value->'entry'->'ref'->>'artifactId' AS artifact_id
                 FROM "ProjectSource" s CROSS JOIN LATERAL jsonb_array_elements(s."attachments"::jsonb) attachment(value)
                 WHERE ${scope.where} AND attachment.value->>'purpose' = 'context'
-                    AND attachment.value->'entry'->'ref'->>'kind' = 'doc'`);
-    return { ok: true, ids: rows.map(row => row.artifactId) };
+                    AND attachment.value->'entry'->'ref'->>'kind' = 'doc'`;
+    return { ok: true as const, ids };
 }
 
-function artifactTeamBucketWhere(kind: ArtifactTeamResourceKindV1, documentIds: readonly string[]): Prisma.ArtifactWhereInput {
+type TeamArtifactSql = ReturnType<typeof teamArtifactCandidatesSql>;
+
+function artifactTeamBucketSql(documentIds?: TeamArtifactSql): Readonly<Record<ArtifactTeamResourceKindV1, TeamArtifactSql>> {
+    const { sql: runtime, identifier: id } = storageSql();
+    const sql = runtime.sql;
     const stored = getArtifactTeamResourceStoredKindsV1();
-    switch (kind) {
-        case 'projectDocuments': return { kind: { in: [...stored.projectDocument] }, id: { in: [...documentIds] } };
-        case 'prompts': return { kind: { in: [...stored.prompts] }, NOT: { AND: [
-            { kind: { in: [...stored.projectDocument] } }, { id: { in: [...documentIds] } },
-        ] } };
-        case 'workflows': return { kind: { in: [...stored.workflows] } };
-        case 'reviews': return { kind: { in: [...stored.reviews] } };
-        case 'otherArtifacts': return { OR: [{ kind: null }, { kind: { notIn: [...stored.prompts, ...stored.workflows, ...stored.reviews] } }] };
-    }
+    const kind = sql`a.${id('kind')}`;
+    const inKinds = (kinds: readonly string[]) => sql`${kind} IN (${runtime.join([...kinds])})`;
+    const projectDocuments = documentIds
+        ? sql`(${inKinds(stored.projectDocument)} AND EXISTS (
+            SELECT 1 FROM (${documentIds}) AS source_documents WHERE source_documents.artifact_id = a.${id('id')}
+        ))`
+        : sql`1 = 0`;
+    return {
+        projectDocuments,
+        prompts: sql`(${inKinds(stored.prompts)} AND NOT (${projectDocuments}))`,
+        workflows: inKinds(stored.workflows),
+        reviews: inKinds(stored.reviews),
+        otherArtifacts: sql`(${kind} IS NULL OR NOT (${inKinds([...stored.prompts, ...stored.workflows, ...stored.reviews])}))`,
+    };
 }
 
-/** Each admitted Artifact belongs to one query arm, so filtered counts can sum the arms. */
+export async function resolveTeamArtifactScopeInTx(tx: Tx, input: TeamArtifactQuery & {
+    teamResourceKind?: ArtifactTeamResourceKindV1;
+}): Promise<Readonly<{ ok: true; candidates: TeamArtifactSql; bucket?: TeamArtifactSql }> | QueryFailure> {
+    const kind = input.teamResourceKind;
+    const documents = kind === 'projectDocuments' || kind === 'prompts' ? await sourceContextDocumentIdsSqlInTx(tx, input) : null;
+    if (documents && !documents.ok) return documents;
+    return {
+        ok: true, candidates: teamArtifactCandidatesSql(input),
+        ...(kind === undefined ? {} : { bucket: artifactTeamBucketSql(documents?.ids)[kind] }),
+    };
+}
+
+export type TeamArtifactScope = Extract<Awaited<ReturnType<typeof resolveTeamArtifactScopeInTx>>, { ok: true }>;
+
+/** Review applies metadata, space and triage filters in its Prisma query before it pages. */
 export async function resolveTeamArtifactQueryInTx(tx: Tx, input: TeamArtifactQuery & Readonly<{
-    teamResourceKind?: ArtifactTeamResourceKindV1; selectedArtifactIds?: readonly string[];
-    fixedBindings: number; additionalBindingLists?: number;
-}>): Promise<Readonly<{ ok: true; received: readonly Prisma.ArtifactWhereInput[]; disjointReceivedBindings: number;
-    sharingScopes: ReadonlyMap<string, ResourceTeamShareScopeV1> }> | QueryFailure> {
-    const candidates = await teamArtifactCandidatesInTx(tx, input);
-    const bucket = input.teamResourceKind;
-    const needsDocuments = bucket === 'projectDocuments' || bucket === 'prompts';
-    const documents = needsDocuments ? await sourceContextDocumentIdsInTx(tx, input) : { ok: true as const, ids: [] };
-    if (!documents.ok) return documents;
-    const stored = getArtifactTeamResourceStoredKindsV1();
-    const bucketBindings = bucket === 'projectDocuments' ? stored.projectDocument.length
-        : bucket === 'prompts' ? stored.prompts.length + stored.projectDocument.length
-            : bucket === 'workflows' ? stored.workflows.length
-                : bucket === 'reviews' ? stored.reviews.length
-                    : bucket === 'otherArtifacts' ? stored.prompts.length + stored.workflows.length + stored.reviews.length : 0;
-    const selectedIds = input.selectedArtifactIds === undefined ? null : new Set(input.selectedArtifactIds);
-    const ids = selectedIds === null ? candidates.candidateIds : candidates.candidateIds.filter(id => selectedIds.has(id));
-    const documentIds = new Set(documents.ids);
-    const bindingsPerId = documentIds.size === 0 ? 1 : 2;
-    const received: Prisma.ArtifactWhereInput[] = [];
-    let disjointReceivedBindings = 0;
-    for (const chunk of portableQueryChunks({ values: ids,
-        bindingsPerValue: bindingsPerId * (1 + (input.additionalBindingLists ?? 0)),
-        fixedBindings: input.fixedBindings + bucketBindings })) {
-        const documentChunk = needsDocuments ? chunk.filter(id => documentIds.has(id)) : [];
-        const candidate: Prisma.ArtifactWhereInput = { id: { in: [...chunk] } };
-        received.push(bucket === undefined ? candidate : { AND: [candidate, artifactTeamBucketWhere(bucket, documentChunk)] });
-        disjointReceivedBindings = Math.max(disjointReceivedBindings, bucketBindings + chunk.length + documentChunk.length);
-    }
-    return { ok: true, received, disjointReceivedBindings, sharingScopes: candidates.sharingScopes };
+    teamResourceKind: 'reviews'; selectedArtifactIds?: readonly string[]; fixedBindings: number;
+}>): Promise<Readonly<{ ok: true; received: readonly Prisma.ArtifactWhereInput[] }> | QueryFailure> {
+    const scope = await resolveTeamArtifactScopeInTx(tx, input);
+    if (!scope.ok) return scope;
+    const { sql: runtime, identifier: id, mysql } = storageSql();
+    const sql = runtime.sql;
+    const rows = await tx.$queryRaw<Array<{ artifactId: string }>>(sql`SELECT DISTINCT a.${id('id')} AS ${id('artifactId')}
+        FROM ${id('Artifact')} a JOIN (${scope.candidates}) candidates ON candidates.${id('artifactId')} = a.${id('id')}
+        WHERE a.${id('deletedAt')} IS NULL AND ${runtime.raw(artifactOrdinarySqlPredicate(mysql))}
+            ${scope.bucket === undefined ? runtime.empty : sql`AND ${scope.bucket}`}`);
+    const selected = input.selectedArtifactIds === undefined ? null : new Set(input.selectedArtifactIds);
+    const artifactIds = rows.flatMap(row => !selected || selected.has(row.artifactId) ? [row.artifactId] : []);
+    const chunks = portableQueryChunks({ values: artifactIds, bindingsPerValue: 1, fixedBindings: input.fixedBindings });
+    const received = chunks.map(chunk => ({ id: { in: [...chunk] } }));
+    return { ok: true, received };
+}
+
+type TeamArtifactPagePosition = Readonly<{ id: string; updatedAt: Date; sharingScope: ResourceTeamShareScopeV1 | undefined }>;
+
+/** Rank admitted headers and combine their principal flags before returning one page of positions. */
+export async function readTeamArtifactPagePositionsInTx(tx: Tx, scope: TeamArtifactScope, input: Readonly<{
+    actorAccountId: string; limit: number; cursor: Readonly<{ updatedAt: Date; id: string }> | null;
+    ownerAccountId?: string; audience?: 'received'; sharedFolderId?: string;
+}>): Promise<TeamArtifactPagePosition[]> {
+    if (input.ownerAccountId === input.actorAccountId) return [];
+    const { sql: runtime, identifier: id, mysql } = storageSql();
+    const sql = runtime.sql;
+    const cursor = input.cursor;
+    const idCol = sql`a.${id('id')}`;
+    const updatedAt = sql`a.${id('updatedAt')}`;
+    const rows = await tx.$queryRaw<Array<{
+        artifactId: string; updatedAt: Date | bigint | number | string; team: number | bigint; group: number | bigint;
+    }>>(sql`
+        SELECT ${idCol} AS ${id('artifactId')}, ${updatedAt} AS ${id('updatedAt')},
+            MAX(CASE WHEN candidates.${id('principalKind')} = 'team' THEN 1 ELSE 0 END) AS ${id('team')},
+            MAX(CASE WHEN candidates.${id('principalKind')} = 'group' THEN 1 ELSE 0 END) AS ${id('group')}
+        FROM ${id('Artifact')} a
+        JOIN (${scope.candidates}) candidates ON candidates.${id('artifactId')} = ${idCol}
+        WHERE a.${id('deletedAt')} IS NULL AND ${runtime.raw(artifactOrdinarySqlPredicate(mysql))}
+            ${scope.bucket === undefined ? runtime.empty : sql`AND ${scope.bucket}`}
+            ${input.ownerAccountId === undefined ? runtime.empty : sql`AND a.${id('accountId')} = ${input.ownerAccountId}`}
+            ${input.audience === 'received' ? sql`AND a.${id('accountId')} <> ${input.actorAccountId}` : runtime.empty}
+            ${input.sharedFolderId === undefined ? runtime.empty : sql`AND a.${id('sharedFolderId')} = ${input.sharedFolderId}`}
+            ${cursor ? sql`AND (${updatedAt} < ${cursor.updatedAt} OR (${updatedAt} = ${cursor.updatedAt} AND ${idCol} < ${cursor.id}))` : runtime.empty}
+        GROUP BY ${idCol}, ${updatedAt}
+        ORDER BY ${updatedAt} DESC, ${idCol} DESC LIMIT ${input.limit}`);
+    return rows.map(row => ({ id: row.artifactId, updatedAt: new Date(storedDateTimestamp(row.updatedAt)),
+        sharingScope: resourceTeamShareScopeV1({ team: Number(row.team) !== 0, group: Number(row.group) !== 0 }) ?? undefined }));
 }
 
 /** Header aggregates retain admitted locked rows and never acquire content keys. */
 export async function countTeamSharedArtifactsInTx(tx: Tx, input: TeamArtifactQuery): Promise<
     Readonly<{ ok: true; counts: Readonly<Record<ArtifactTeamResourceKindV1, number>> }> | QueryFailure> {
-    const candidates = await teamArtifactCandidatesInTx(tx, input);
-    const documents = await sourceContextDocumentIdsInTx(tx, input);
+    const documents = await sourceContextDocumentIdsSqlInTx(tx, input);
     if (!documents.ok) return documents;
-    if (candidates.candidateIds.length === 0) {
-        return { ok: true, counts: { projectDocuments: 0, prompts: 0, workflows: 0, reviews: 0, otherArtifacts: 0 } };
-    }
-    const provider = getDbProviderFromEnv(process.env, 'postgres');
-    const mysql = provider === 'mysql';
-    const sql = prismaRuntime.sql;
-    const id = (name: string) => sqlIdentifier(provider, name);
-    const stored = getArtifactTeamResourceStoredKindsV1();
-    const kindCol = sql`a.${id('kind')}`;
-    const idCol = sql`a.${id('id')}`;
-    const projectDocumentKinds = sql`${kindCol} IN (${prismaRuntime.join([...stored.projectDocument])})`;
-    const isProjectDocument = documents.ids.length > 0
-        ? sql`(${projectDocumentKinds} AND ${idCol} IN (${sqlStringIdSubquery(provider, documents.ids)}))`
-        : sql`1 = 0`;
-    const isPrompt = sql`(${kindCol} IN (${prismaRuntime.join([...stored.prompts])}) AND NOT (${isProjectDocument}))`;
-    const isWorkflow = sql`${kindCol} IN (${prismaRuntime.join([...stored.workflows])})`;
-    const isReview = sql`${kindCol} IN (${prismaRuntime.join([...stored.reviews])})`;
-    const isOther = sql`(${kindCol} IS NULL OR ${kindCol} NOT IN (${prismaRuntime.join([...stored.prompts, ...stored.workflows, ...stored.reviews])}))`;
+    const { sql: runtime, identifier: id, mysql } = storageSql();
+    const sql = runtime.sql;
+    const buckets = artifactTeamBucketSql(documents.ids);
     type BucketCount = bigint | number | string;
     const [row] = await tx.$queryRaw<Array<Record<ArtifactTeamResourceKindV1, BucketCount>>>(sql`
         SELECT
-            COUNT(CASE WHEN ${isProjectDocument} THEN 1 END) AS ${id('projectDocuments')},
-            COUNT(CASE WHEN ${isPrompt} THEN 1 END) AS ${id('prompts')},
-            COUNT(CASE WHEN ${isWorkflow} THEN 1 END) AS ${id('workflows')},
-            COUNT(CASE WHEN ${isReview} THEN 1 END) AS ${id('reviews')},
-            COUNT(CASE WHEN ${isOther} THEN 1 END) AS ${id('otherArtifacts')}
+            COUNT(CASE WHEN ${buckets.projectDocuments} THEN 1 END) AS ${id('projectDocuments')},
+            COUNT(CASE WHEN ${buckets.prompts} THEN 1 END) AS ${id('prompts')},
+            COUNT(CASE WHEN ${buckets.workflows} THEN 1 END) AS ${id('workflows')},
+            COUNT(CASE WHEN ${buckets.reviews} THEN 1 END) AS ${id('reviews')},
+            COUNT(CASE WHEN ${buckets.otherArtifacts} THEN 1 END) AS ${id('otherArtifacts')}
         FROM ${id('Artifact')} a
         WHERE a.${id('deletedAt')} IS NULL
-            AND ${prismaRuntime.raw(artifactOrdinarySqlPredicate(mysql))}
-            AND ${idCol} IN (${sqlStringIdSubquery(provider, candidates.candidateIds)})
+            AND ${runtime.raw(artifactOrdinarySqlPredicate(mysql))}
+            AND a.${id('id')} IN (SELECT ${id('artifactId')} FROM (${teamArtifactCandidatesSql(input)}) candidates)
     `);
     return {
         ok: true,

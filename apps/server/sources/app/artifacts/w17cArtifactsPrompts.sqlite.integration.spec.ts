@@ -10,7 +10,8 @@ import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
-import { countTeamSharedArtifactsInTx, resolveTeamArtifactQueryInTx } from './artifactTeamResourceQuery';
+import { countTeamSharedArtifactsInTx } from './artifactTeamResourceQuery';
+import { listArtifactHeadersForCallerInTx } from './artifactAccessService';
 import { registerPromptLibraryRoutes } from '@/app/account/prompts/registerPromptLibraryRoutes';
 import { listPromptLibraryRowsInTx } from '@/app/account/prompts/promptLibraryRows';
 
@@ -114,17 +115,16 @@ describe('W17-C Server Artifacts & Prompt Library SQL cost contracts (real SQLit
                 counts: { projectDocuments: 0, prompts: 1, workflows: 1, reviews: 1, otherArtifacts: 2 },
             });
 
-            const memberQuery = await observed.$transaction(tx => resolveTeamArtifactQueryInTx(tx, {
+            const memberPage = await observed.$transaction(tx => listArtifactHeadersForCallerInTx(tx, {
                 actorAccountId: member.id,
                 sharedWithTeamId: team.id,
-                fixedBindings: 0,
+                limit: 10,
+                cursor: null,
             }));
-            expect(memberQuery.ok).toBe(true);
-            if (memberQuery.ok) {
-                expect(memberQuery.sharingScopes.get(otherTeamGrant.id)).toBe('team_and_group');
-                expect(memberQuery.sharingScopes.get(groupOnly.id)).toBe('group');
-                expect(memberQuery.sharingScopes.get(promptArtifact.id)).toBe('team');
-            }
+            const scopes = new Map(memberPage.map(item => [item.id, item.sharedWithTeamScope]));
+            expect(scopes.get(otherTeamGrant.id)).toBe('team_and_group');
+            expect(scopes.get(groupOnly.id)).toBe('group');
+            expect(scopes.get(promptArtifact.id)).toBe('team');
         } finally {
             await observed.$disconnect();
         }

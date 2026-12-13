@@ -10,6 +10,9 @@ import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { changesRoutes } from '@/app/api/routes/changes/changesRoutes';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
@@ -44,6 +47,17 @@ describe("Artifact document grants (real SQLite)", () => {
 
     async function plainAccount() {
         return db.account.create({ data: { encryptionMode: "plain" } });
+    }
+
+    async function artifactRecipient(existingAccountId?: string) {
+        const fixture = await createRotatedE2eeAccount({ existingAccountId });
+        const account = await db.account.findUniqueOrThrow({ where: { id: fixture.accountId } });
+        const current = await inTx(async tx => (await readCurrentAccountResourceRecipientsInTx(tx, [account.id])).get(account.id));
+        if (!current) throw new Error('Artifact fixture has no verified current recipient');
+        return { ...account, seal: (dataKey: Uint8Array) => sealAccountRecipientDataKey({
+            recipient: { kind: 'other', recipient: current.recipient }, purpose: 'artifact', dataKey,
+            randomBytes: tweetnacl.randomBytes,
+        }) };
     }
 
     async function plainArtifact(ownerAccountId: string) {
@@ -2018,8 +2032,8 @@ describe("Artifact document grants (real SQLite)", () => {
 
     it("recipient preparation rechecks keys and memberships and never projects the owner's envelope to a grantee", async () => {
         const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
-        const editor = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
-        const late = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
+        const editor = await artifactRecipient();
+        const late = await artifactRecipient();
         const plain = await plainAccount();
         const team = await db.team.create({ data: { name: "Encrypted documents" } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: editor.id, role: "member" } });
@@ -2039,15 +2053,25 @@ describe("Artifact document grants (real SQLite)", () => {
             expect(before.recipients).toContainEqual(expect.objectContaining({ recipientAccountId: plain.id,
                 contentKey: { status: "unavailable", reason: "plain_account" } }));
             const editorRow = before.recipients.find((row: { recipientAccountId: string }) => row.recipientAccountId === editor.id);
-            const editorKey = privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
-                recipientPublicKey: editor.contentPublicKey!, randomBytes: tweetnacl.randomBytes })));
-            const commit = await app.inject({ method: "POST", url: commitUrl, headers, payload: { artifactId: artifact.id,
-                expectedDataEncryptionKey: privacyKit.encodeBase64(ownerKey), recipientKeyEnvelopes: [{ recipientAccountId: editor.id,
-                    encryptedDataKey: editorKey, recipientContentPublicKeyFingerprint: editorRow.contentPublicKeyFingerprint }] } });
-            expect(commit.statusCode).toBe(200);
+            const editorKey = (await editor.seal(dataKey)).encryptedDataKey;
+            let bodyReads = 0;
+            const stop = observeArtifactReads((operation, args) => {
+                if (operation === "findFirst" && args.select?.body) bodyReads += 1;
+            });
+            const commit = await (async () => {
+                try {
+                    return await app.inject({ method: "POST", url: commitUrl, headers, payload: { artifactId: artifact.id,
+                        expectedDataEncryptionKey: privacyKit.encodeBase64(ownerKey), recipientKeyEnvelopes: [{ recipientAccountId: editor.id,
+                            encryptedDataKey: editorKey, recipientContentPublicKeyFingerprint: editorRow.contentPublicKeyFingerprint }] } });
+                } finally {
+                    stop();
+                }
+            })();
+            expect(commit.statusCode, commit.body).toBe(200);
             expect(commit.json()).toEqual({ appliedRecipientAccountIds: [editor.id], skippedRecipientAccountIds: [] });
             const opened = await app.inject({ method: "GET", url: `/v1/artifacts/${artifact.id}`, headers: { "x-test-user-id": editor.id } });
             expect(opened.json()).toMatchObject({ dataEncryptionKey: editorKey, ownerAccountId: owner.id, access: "edit" });
+            expect(bodyReads).toBe(0);
             const editedCiphertext = new TextEncoder().encode("opaque edited body");
             expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: editor.id, artifactId: artifact.id,
                 body: { bytes: editedCiphertext, expectedVersion: 1 } })))
@@ -2061,8 +2085,7 @@ describe("Artifact document grants (real SQLite)", () => {
             const lateRow = editorCensus.json().recipients.find((row: { recipientAccountId: string }) => row.recipientAccountId === late.id);
             expect(lateRow.encryptedDataKey).toBeNull();
             await db.teamMembership.delete({ where: { id: lateMembership.id } });
-            const lateEnvelope = privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
-                recipientPublicKey: late.contentPublicKey!, randomBytes: tweetnacl.randomBytes })));
+            const lateEnvelope = (await late.seal(dataKey)).encryptedDataKey;
             const removed = await app.inject({ method: "POST", url: commitUrl, headers: { "x-test-user-id": editor.id }, payload: {
                 artifactId: artifact.id, expectedDataEncryptionKey: privacyKit.encodeBase64(ownerKey), recipientKeyEnvelopes: [{
                     recipientAccountId: late.id, encryptedDataKey: lateEnvelope, recipientContentPublicKeyFingerprint: lateRow.contentPublicKeyFingerprint,
@@ -2112,13 +2135,18 @@ describe("Artifact document grants (real SQLite)", () => {
             { principalKind: 'account', artifactId: artifact.id, accountId: viewer.id, accessLevel: "view", createdByAccountId: owner.id },
         ] });
         const body = privacyKit.decodeBase64(encodePlainArtifactStoredContent({ value: "edited" }));
+        let currentBodyReads = 0;
+        const stop = observeArtifactReads((operation, args) => {
+            if (operation === "findFirst" && args.select?.body) currentBodyReads += 1;
+        });
         const write = await inTx(tx => updateArtifactTx(tx, {
             actorUserId: editor.id, artifactId: artifact.id, body: { bytes: body, expectedVersion: 1 },
-        }));
+        })).finally(stop);
         expect(write).toMatchObject({ ok: true, body: { version: 2 } });
         expect((await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).body).not.toEqual(body);
         const notices = await db.accountChange.findMany({ where: { artifactId: artifact.id }, select: { accountId: true } });
         expect(notices.map(row => row.accountId).sort()).toEqual([owner.id, editor.id, viewer.id].sort());
+        expect(currentBodyReads).toBe(1);
         await expect(inTx(tx => updateArtifactTx(tx, {
             actorUserId: editor.id, artifactId: artifact.id, body: { bytes: body, expectedVersion: 1 },
         }))).resolves.toMatchObject({ ok: false, error: "version-mismatch", current: { bodyVersion: 2, body } });

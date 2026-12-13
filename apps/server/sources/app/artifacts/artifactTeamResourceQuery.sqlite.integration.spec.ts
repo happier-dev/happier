@@ -9,9 +9,11 @@ import { inReadSnapshot } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
+import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 
-import { listArtifactHeaderPageForCaller } from "./artifactAccessService";
+import { admitArtifactHintBatchInTx, listArtifactHeaderPageForCaller } from "./artifactAccessService";
 import { countTeamSharedArtifactsInTx } from "./artifactTeamResourceQuery";
+import { updateArtifactHintsBatch } from "./artifactWriteService";
 
 describe("Team shared Artifact pages on SQLite", () => {
     let sqlite: LightSqliteHarness | undefined;
@@ -73,7 +75,7 @@ describe("Team shared Artifact pages on SQLite", () => {
                 artifactId: a.id,
                 principalKind: "team",
                 teamId: team.id,
-                accessLevel: "view" as const,
+                accessLevel: "edit" as const,
                 createdByAccountId: owner.id,
             })),
             { artifactId: groupOnly.id, principalKind: "group", teamGroupId: group.id, accessLevel: "view" as const, createdByAccountId: owner.id },
@@ -85,9 +87,26 @@ describe("Team shared Artifact pages on SQLite", () => {
             await db.artifactGrant.createMany({ data: [...chunk] });
         }
 
+        const batchAdmission = await inReadSnapshot(tx => admitArtifactHintBatchInTx(tx, member.id,
+            teamArtifacts.map(artifact => artifact.id), "content", () => tx.artifact.findMany({
+                where: { id: { in: teamArtifacts.map(artifact => artifact.id) } },
+                select: { id: true, accountId: true, kind: true, sharedFolderId: true, _count: { select: { grants: true } } },
+            })));
+        expect(batchAdmission.access.size).toBe(teamArtifacts.length);
+        expect([...batchAdmission.access.values()].every(access => access?.level === "edit")).toBe(true);
+
         const read = (actorAccountId: string, cursor: { updatedAt: Date; id: string } | null = null) =>
             listArtifactHeaderPageForCaller({ actorAccountId, sharedWithTeamId: team.id, limit: 3, cursor });
-        const first = await read(member.id);
+        const candidateIds = new Set<string>();
+        const stopPage = observePrismaRequests(db, { after: ({ action }, result) => {
+            if (action !== "queryRaw" || !Array.isArray(result)) return;
+            for (const row of result) {
+                if (row && typeof row === "object" && ("principalKind" in row || ("team" in row && "group" in row)) && "artifactId" in row
+                    && typeof row.artifactId === "string") candidateIds.add(row.artifactId);
+            }
+        } });
+        const first = await read(member.id).finally(stopPage);
+
         expect(first.items.map(item => item.id)).toEqual([groupWithDirectAdmin.id, groupOnly.id, teamArtifacts[1_049]!.id]);
         expect(first.items.map(item => item.sharedWithTeamScope)).toEqual(["group", "group", "team"]);
         const last = first.items.at(-1)!;
@@ -110,5 +129,23 @@ describe("Team shared Artifact pages on SQLite", () => {
         expect(counted).toEqual({
             ok: true, counts: { projectDocuments: 0, prompts: 1_050, workflows: 0, reviews: 0, otherArtifacts: 2 },
         });
+
+        let nonOwnerHeaderPointReads = 0;
+        const stop = observePrismaRequests(db, { before: ({ model, action }) => {
+            if (model === "Artifact" && action === "findFirst") nonOwnerHeaderPointReads += 1;
+        } });
+        try {
+            const updated = await updateArtifactHintsBatch({
+                actorUserId: member.id,
+                items: teamArtifacts.slice(0, 4).map(artifact => ({
+                    artifactId: artifact.id, expectedHeaderVersion: 1, kind: artifact.kind,
+                })),
+            });
+            expect(updated).toMatchObject(teamArtifacts.slice(0, 4).map(() => ({ ok: true, didWrite: true })));
+        } finally {
+            stop();
+        }
+        expect.soft(nonOwnerHeaderPointReads).toBe(0);
+        expect.soft(candidateIds.size).toBe(first.items.length);
     });
 });

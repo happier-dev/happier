@@ -62,12 +62,13 @@ import {
     artifactVisibleWhere,
 } from "./artifactClassification";
 import {
-    readArtifactForCallerInTx,
     readArtifactRecipientCensusInTx,
     readArtifactRecipientPublicationsInTx,
     readArtifactHintPublicationsInTx,
     resolveArtifactAudiencesInTx,
     admitArtifactHintBatchInTx,
+    artifactRecipientEnvelopesSelect,
+    readAdmittedArtifactEditorHeadersInTx,
     type ArtifactAccess,
     resolveArtifactAccessInTx,
     resolveArtifactAudienceInTx,
@@ -99,6 +100,7 @@ import { InvalidApprovalTranscriptVisualPublicationError, settleSessionTranscrip
 import { isDeepStrictEqual } from 'node:util';
 import { admitSessionApprovalConsentWriteInTx } from './sessionApprovalConsentWriteAdmission';
 import { notifyHumanPresenceAccessChanged } from '@/app/session/humanPresence/sessionHumanPresenceAccessChanges';
+import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
 async function invalidateHostedDataViewsForArtifactInTx(tx: Tx, artifactId: string, nextViewRevision: number): Promise<void> {
     await tx.dataView.updateMany({
@@ -1516,6 +1518,7 @@ type ArtifactHintBatchCapture = Readonly<{
     access: ReadonlyMap<string, ArtifactAccess | null>;
     revisions: ReadonlyMap<string, ArtifactUpdateRevision>;
     currentness: ReadonlyMap<string, ArtifactEncryptionCurrentness>;
+    editorHeaders: ReadonlyMap<string, Uint8Array>;
     env: NodeJS.ProcessEnv;
     writeOneAtATime: boolean;
     admitted: AdmittedArtifactHint[];
@@ -1535,7 +1538,8 @@ export async function updateArtifactHintsBatch(params: Readonly<{
         const writeOneAtATime = homeMaySetArtifactAccountLimit(env);
         const readChunk = (chunk: readonly string[]) => tx.artifact.findMany({
             where: { id: { in: [...chunk] }, ...artifactVisibleWhere },
-            select: { ...artifactUpdateRevisionSelect(false), accountId: true,
+            select: { ...artifactUpdateRevisionSelect(false), accountId: true, createdAt: true,
+                keyEnvelopes: artifactRecipientEnvelopesSelect(params.actorUserId),
                 account: { select: artifactUpdateEncryptionSelect }, _count: { select: { grants: true } } },
         });
         const admission = await admitArtifactHintBatchInTx(tx, params.actorUserId, ids, writeOneAtATime ? 'serializing' : 'content', async () => {
@@ -1550,7 +1554,8 @@ export async function updateArtifactHintsBatch(params: Readonly<{
         for (const { account } of admission.rows) {
             if (!currentness.has(account.id)) currentness.set(account.id, deriveAccountEncryptionCurrentnessFromRow(account));
         }
-        const batch: ArtifactHintBatchCapture = { access: admission.access, revisions, currentness, env, writeOneAtATime, admitted: [] };
+        const editorHeaders = await readAdmittedArtifactEditorHeadersInTx(tx, params.actorUserId, admission.rows, admission.access);
+        const batch: ArtifactHintBatchCapture = { access: admission.access, revisions, currentness, editorHeaders, env, writeOneAtATime, admitted: [] };
         const results: UpdateArtifactResult[] = [];
         for (const item of params.items) {
             results.push(item.artifactId ? await updateArtifactInTx(tx, {
@@ -1668,37 +1673,38 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         actorAccountId: params.actorUserId,
         artifactId: params.artifactId,
     });
-    if (!access || access.level === "view") return { ok: false, error: "not-found" };
-    if (access.ownerAccountId !== params.actorUserId) {
-        const readable = await readArtifactForCallerInTx(tx, {
-            actorAccountId: params.actorUserId,
-            artifactId: params.artifactId,
-            ...(kindOnly ? { projection: 'headers' as const } : {}),
-        });
-        if (!readable.ok) return { ok: false, error: "not-found" };
-    }
+    if (!access || !hasResourceAccessLevelV1(access.level, 'edit')) return { ok: false, error: "not-found" };
     const ownerAccountId = access.ownerAccountId;
-    const account = batch ? null : await tx.account.findUnique({
-        where: { id: ownerAccountId }, select: artifactUpdateEncryptionSelect,
-    });
+    const isEditor = ownerAccountId !== params.actorUserId;
+    const [account, stored] = batch ? [null, null] : await Promise.all([
+        tx.account.findUnique({ where: { id: ownerAccountId }, select: artifactUpdateEncryptionSelect }),
+        tx.artifact.findFirst({
+            where: { id: params.artifactId, accountId: ownerAccountId, ...artifactVisibleWhere },
+            select: { ...artifactUpdateRevisionSelect(!kindOnly), accountId: true, createdAt: true,
+                keyEnvelopes: artifactRecipientEnvelopesSelect(params.actorUserId) },
+        }),
+    ]);
+    const current = batch ? batch.revisions.get(params.artifactId) : stored;
+    if (!current) return { ok: false, error: 'not-found' };
+
+    let admittedHeader: Uint8Array | undefined;
+    let admittedBody: Uint8Array | undefined;
+    if (isEditor) {
+        const headers = batch?.editorHeaders ?? await readAdmittedArtifactEditorHeadersInTx(tx, params.actorUserId,
+            stored ? [stored] : [], new Map([[current.id, access]]));
+        admittedHeader = headers.get(current.id);
+        if (!admittedHeader) return { ok: false, error: 'not-found' };
+        if (!kindOnly) {
+            if (!access.encryptionMode) return { ok: false, error: 'not-found' };
+            admittedBody = openArtifactStoredContentBytes({ accountId: ownerAccountId, artifactId: current.id,
+                mode: access.encryptionMode, dataEncryptionKey: current.dataEncryptionKey, content: current.body, field: 'body' }) ?? undefined;
+            if (!admittedBody) return { ok: false, error: 'not-found' };
+        }
+    }
     const currentness = batch ? batch.currentness.get(ownerAccountId)
         : account ? deriveAccountEncryptionCurrentnessFromRow(account) : null;
-    if (currentness?.status !== "ready") {
-        return { ok: false, error: "invalid-params" };
-    }
-    const mode = params.hostedDeploymentContent ? "plain" : currentness.currentness.encryptionMode;
-    const current = batch ? batch.revisions.get(params.artifactId) : await tx.artifact.findFirst({
-        where: {
-            id: params.artifactId,
-            accountId: ownerAccountId,
-            ...artifactVisibleWhere,
-        },
-        select: artifactUpdateRevisionSelect(!kindOnly),
-    });
-
-    if (!current) {
-        return { ok: false, error: "not-found" };
-    }
+    if (currentness?.status !== 'ready') return { ok: false, error: 'invalid-params' };
+    const mode = params.hostedDeploymentContent ? 'plain' : currentness.currentness.encryptionMode;
     if (params.hostedDeploymentContent && (access.level !== 'owner'
         || !isHostedDeploymentArtifactStoredKind(current.kind)
         || !isPlainArtifactDataKeyBytes(current.dataEncryptionKey))) {
@@ -1717,7 +1723,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     })) {
         return { ok: false, error: "invalid-params" };
     }
-    const openedCurrent = openArtifactWriteRevision({
+    const openedCurrent = admittedHeader ? { header: admittedHeader, body: admittedBody } : openArtifactWriteRevision({
         accountId: ownerAccountId,
         artifactId: current.id,
         mode,
