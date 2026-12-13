@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isPublicRuntimeImportDiagnostic, isRuntimeImportProgressLine, probeRuntimeImport } from '../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs';
 import { readProcessJobScopeOomCount } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
 import { withJsonOwnerFileLock } from '../../apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
-import { ACTION_TYPE_MAP_REPAIR, actionDtoPathsTouched, readActionDtoOutputInventory, sdkApiPathsTouched, TEST_OR_DOC, SDK_API_CENSUS, SDK_ROOT, SDK_TOOLCHAIN_OUTPUT, PROTOCOL_POLICY_INPUTS } from './actionDtoCommitInputs.mjs';
+import { ACTION_TYPE_MAP_REPAIR, actionDtoPathsTouched, isActionDtoOutput, readActionDtoOutputInventory, sdkApiPathsTouched, TEST_OR_DOC, SDK_API_CENSUS, SDK_ROOT, SDK_TOOLCHAIN_OUTPUT, PROTOCOL_POLICY_INPUTS } from './actionDtoCommitInputs.mjs';
 import { BUNDLED_MANIFEST_ASSET, selectBundledManifestChecks } from './commitPluginManifests.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { parsePnpmWorkspacePackages } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
@@ -883,13 +883,12 @@ const SDK_TOOLCHAIN_MANIFESTS = ['apps/cli/package.json', 'apps/ui/package.json'
 
 const WEBSITE_REPLAY_OUTPUTS = new Set(WEBSITE_ACTION_CATALOG_PATHS.slice(2, 5));
 const CLI_REPLAY_OUTPUT = /^(?:apps\/cli\/src\/plugins\/projection\/registry\/sources\/generatedBundled(?:PluginManifests|ActionCliHelp|CliHelpFacts|ActionCliCommandPaths)\.ts|apps\/cli\/assets\/bundled-plugin-manifests\/[a-z0-9-]+\.json)$/u;
-const SDK_DTO_OUTPUT = /^packages\/plugin-sdk\/src\/actions\/(?:actionTypeMap\.generated\.ts|dtos\/[^/]+\.generated\.ts)$/u;
 
 function generatedOutputProducer(path) {
   if (path === SDK_API_CENSUS) return 'sdk-api';
   if (WEBSITE_REPLAY_OUTPUTS.has(path)) return 'website';
   if (CLI_REPLAY_OUTPUT.test(path)) return 'cli';
-  if (SDK_DTO_OUTPUT.test(path)) return 'dto';
+  if (isActionDtoOutput(path)) return 'dto';
 }
 
 export function isCommitRegenerableOutput(path) {
@@ -927,7 +926,7 @@ function verifyRendererWrites(before, after, owns) {
 
 /** Render only the families the frozen packet carries. The caller publishes
  * only the named, producer-owned files from this disposable source capture. */
-export async function regenerateCommitOutputs({ repo, tree, outputs, env, recordInputs, installDir = repo, capturePaths }) {
+export async function regenerateCommitOutputs({ repo, tree, outputs = [], env, recordInputs = () => {}, installDir = repo, capturePaths, publishActionTypeMap = false }) {
   const git = gitAt(repo);
   // The Action writer can project outside the SDK. It claims remaining
   // requested paths only if its exact output inventory includes them.
@@ -935,7 +934,7 @@ export async function regenerateCommitOutputs({ repo, tree, outputs, env, record
   const families = new Set(outputs.map(replayProducer));
   const website = families.has('website');
   const cli = families.has('cli');
-  const dto = families.has('dto');
+  const dto = publishActionTypeMap || families.has('dto');
   const sdkApi = families.has('sdk-api');
   const workspaces = treeWorkspacePackages(git, tree);
   const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
@@ -971,8 +970,8 @@ export async function regenerateCommitOutputs({ repo, tree, outputs, env, record
     await writeEmbeddedFeaturePolicies({ repoRoot: dir, env });
     verifyRendererWrites(before, sourceSnapshot(dir), path => path === EMBEDDED_FEATURE_POLICIES_OUTPUT);
     const results = new Map();
-    const retain = (family, root, files) => {
-      for (const path of outputs.filter(path => replayProducer(path) === family)) {
+    const retain = (family, root, files, paths = outputs.filter(path => replayProducer(path) === family)) => {
+      for (const path of paths) {
         const mode = files.get(path)?.mode;
         results.set(path, mode ? { mode, blob: git(['hash-object', '-w', '--stdin'], readFileSync(join(root, path))).toString().trim() } : null);
       }
@@ -991,13 +990,20 @@ export async function regenerateCommitOutputs({ repo, tree, outputs, env, record
         runnerEnv: pluginSdkPreparedScriptEnv(treeEnvironment(dir, env)) });
       const after = sourceSnapshot(dir);
       const declared = readActionDtoOutputInventory(dir);
-      verifyRendererWrites(before, after, path => declared.has(path));
-      for (const path of outputs) {
-        if (replayProducer(path) === 'dto' && !declared.has(path)) {
-          throw new Error(`Action generator did not declare requested output: ${path}`);
+      const owns = path => declared.has(path) || (!after.has(path) && isActionDtoOutput(path));
+      verifyRendererWrites(before, after, owns);
+      if (publishActionTypeMap) {
+        const paths = [...new Set([...before.keys(), ...after.keys()])]
+          .filter(path => before.get(path)?.stamp !== after.get(path)?.stamp && owns(path));
+        retain('dto', dir, after, paths);
+      } else {
+        for (const path of outputs) {
+          if (replayProducer(path) === 'dto' && !declared.has(path)) {
+            throw new Error(`Action generator did not declare requested output: ${path}`);
+          }
         }
+        retain('dto', dir, after);
       }
-      retain('dto', dir, after);
     }
     if (cli) {
       const staging = await mkdtemp(join(dirname(dir), 'generated-cli-'));
@@ -1103,22 +1109,23 @@ async function prepareGeneratedOutputInputs(dir, env) {
   await writeEmbeddedFeaturePolicies({ repoRoot: dir, env });
 }
 
-export async function checkPublicationActionTypeMap({ repo, tree, env, installDir = repo }) {
-  return await checkCommitGeneratedOutputFreshness({ repo, tree, env, installDir, actionTypeMapOnly: true });
-}
-
-export function publicationActionTypeMapInputs(repo, tree) {
-  return [...actionDtoInputRoots(gitAt(repo), tree), ...ROOT_RESOLUTION_PATHS];
+export async function renderPublicationActionTypeMap(options) {
+  const outputs = await regenerateCommitOutputs({ ...options, publishActionTypeMap: true });
+  const git = gitAt(options.repo);
+  return outputs.map(([path, output]) => [path, output && {
+    mode: output.mode,
+    content: git(['cat-file', 'blob', output.blob]).toString('base64'),
+  }]);
 }
 
 async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir = repo, recordInputs, recordGeneratorVerdict,
-  protocolParity, protocolOnly = false, actionTypeMapOnly = false }) {
+  protocolParity, protocolOnly = false }) {
   const git = gitAt(repo);
   const hasWorkspace = path => {
     recordInputs?.([path]);
     return git(['ls-tree', '--name-only', tree, '--', path]).length > 0;
   };
-  const selected = actionTypeMapOnly ? { dto: true } : selectGeneratedOutputChecks(paths, hasWorkspace);
+  const selected = selectGeneratedOutputChecks(paths, hasWorkspace);
   const { website, api, toolchain, dto, protocolExports, workflowStarters } = protocolOnly
     ? { protocolExports: selected.protocolExports } : selected;
   if (!website && !api && !toolchain && !dto && !protocolExports && !workflowStarters) return;
@@ -1337,7 +1344,7 @@ function firstGeneratorInputChange(git, base, head, inputs) {
 
 export function generatedOutputDriftRepair({ repo, base, head, failure }) {
   const { check, path } = failure ?? {};
-  const dtoOutput = path && (SDK_DTO_OUTPUT.test(path)
+  const dtoOutput = path && (isActionDtoOutput(path)
     || path === 'packages/protocol/src/actions/clientRoutedActionIds.generated.ts'
     || path === 'packages/protocol/src/tools/autoApprovedNames.generated.ts');
   const git = gitAt(repo);
@@ -1727,7 +1734,7 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
         const manifests = paths.length ? await renderBundledManifestPublication({ ...options, paths }) : undefined;
         let packet = manifests;
         if (request.sdkApi === true) packet = { ...packet, sdkApi: await renderPublicationSdkApi(options) };
-        if (request.actionTypeMap === true) packet = { ...packet, actionTypeMap: await checkPublicationActionTypeMap(options) };
+        if (request.actionTypeMap === true) packet = { ...packet, actionTypeMap: await renderPublicationActionTypeMap(options) };
         await new Promise((resolve, reject) => {
           process.stdout.write(BUNDLED_MANIFEST_PUBLICATION_RESULT + JSON.stringify(packet ?? null) + '\n',
             error => error ? reject(error) : resolve());

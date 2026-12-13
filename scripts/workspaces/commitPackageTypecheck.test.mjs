@@ -1798,13 +1798,16 @@ test('rolling scopes use executor ranking rather than dedicated hosts', async t 
   assert.deepEqual(dispatched, scopes.flatMap(scope => [[scope, 'nl3'], [scope, 'mac-host']]));
 });
 
-test('publication can request an SDK census or Action type map check from an exact entry-load worker', async t => {
+test('publication can render an SDK census or Action type map on an exact entry-load worker', async t => {
   const { workerBundledManifestPublication } = await import('./commitPackageTypecheck.mjs');
   const { repo } = await workspace(t);
   const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: repo, encoding: 'utf8' }).trim();
   const cases = [
     ['sdkApi', { inputs: ['packages/plugin-sdk/src'], mode: '100644', content: 'c2RrCg==' }],
-    ['actionTypeMap', ['packages/protocol/src/tools/autoApprovedNames.generated.ts']],
+    ['actionTypeMap', [
+      ['packages/protocol/src/tools/autoApprovedNames.generated.ts', { mode: '100644', content: 'c2RrCg==' }],
+      ['packages/plugin-sdk/src/actions/dtos/strictJsonValue.generated.ts', null],
+    ]],
   ];
   for (const [kind, expected] of cases) {
     const transport = {

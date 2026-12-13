@@ -9,6 +9,16 @@ export const SDK_API_CENSUS = `${SDK_ROOT}/API.md`;
 export const SDK_TOOLCHAIN_OUTPUT = `${SDK_ROOT}/src/ui/build/publicToolchainCompatibility.generated.ts`;
 export const PROTOCOL_POLICY_INPUTS = ['packages/protocol/scripts/generate-embedded-feature-policies.mjs', '.github/feature-policy'];
 
+const SDK_ACTION_OUTPUT = /^packages\/plugin-sdk\/src\/actions\/(?:actionTypeMap\.generated\.ts|dtos\/[A-Za-z0-9_-]+\.generated\.ts)$/u;
+const PROTOCOL_ACTION_OUTPUTS = new Set([
+  'packages/protocol/src/actions/clientRoutedActionIds.generated.ts',
+  'packages/protocol/src/tools/autoApprovedNames.generated.ts',
+]);
+
+export function isActionDtoOutput(path) {
+  return SDK_ACTION_OUTPUT.test(path) || PROTOCOL_ACTION_OUTPUTS.has(path);
+}
+
 export function sdkApiPathsTouched(paths) {
   return paths.some(path => path === SDK_API_CENSUS || path === `${SDK_ROOT}/package.json`
     || (!TEST_OR_DOC.test(path) && path !== SDK_TOOLCHAIN_OUTPUT

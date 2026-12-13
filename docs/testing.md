@@ -922,12 +922,11 @@ through the same checks. A failed push leaves the packet uncommitted locally.
 If Git cannot fast-forward, reconcile the local work and the origin history
 before resubmitting the packet.
 
-For packets that touch Action type map inputs, publication runs the Action
-generator's freshness check on the candidate tree before advancing the ref. A
-replay that changes generator inputs gets a fresh check. If the check reports
-drift, run `pnpm --filter @happier-dev/plugin-sdk generate:action-type-map` in a
-private worktree containing the candidate and include the generated files in
-the packet.
+For packets that touch generated inputs, the publication lock covers source
+replay, regeneration and the ref update. Action type map outputs, the SDK census
+and bundled manifests come from the resulting candidate tree. The gate drops
+submitted copies of outputs owned by a producer that will run in that turn.
+The worker uses a private capture and a failed renderer leaves the ref unchanged.
 
 For an authorized dependency packet, prefix the partial writer invocation with
 `P03_CP_EXACT_PREIMAGE=1`. Reconciliation applies the landed changes, including

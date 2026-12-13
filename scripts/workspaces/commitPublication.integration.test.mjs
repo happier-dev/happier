@@ -19,6 +19,15 @@ function runPublisher(repo, candidate, ref = 'refs/heads/main', env = process.en
   return spawnSync(process.execPath, [gate, '--candidate=' + candidate, '--ref=' + ref], { cwd: repo, env, encoding: 'utf8' });
 }
 
+function allowFixtureCapture(t) {
+  const nativeSpawnSync = childProcess.spawnSync;
+  const disk = t.mock.method(childProcess, 'spawnSync', (command, args, options) => command === 'df'
+    ? { status: 0, stdout: 'fixture 67108864 0 67108864 0% /\n' }
+    : nativeSpawnSync(command, args, options));
+  syncBuiltinESMExports();
+  t.after(() => { disk.mock.restore(); syncBuiltinESMExports(); });
+}
+
 function fixture(t, files = {}) {
   const repo = mkdtempSync(join(tmpdir(), 'happier-publication-'));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
@@ -149,7 +158,9 @@ test('commit-partial uses committed tooling while the shared gate has an unpubli
     { cwd: source, maxBuffer: 64 * 1024 * 1024 });
   execFileSync('tar', ['-xf', '-'], { cwd: repo, input: archive });
   // The fixture's published tooling is the version under test.
-  for (const path of [gatePath, wrapperPath, bootstrap]) {
+  const actionInputs = 'scripts/workspaces/actionDtoCommitInputs.mjs';
+  const treeLoader = 'scripts/workspaces/commitTreeEntryLoads.mjs';
+  for (const path of [gatePath, wrapperPath, bootstrap, actionInputs, treeLoader]) {
     const file = join(source, path);
     if (existsSync(file)) writeFileSync(join(repo, path), readFileSync(file));
   }
@@ -320,12 +331,7 @@ for (const alreadySupportsWrite of [true, false]) {
 test('publication validates a bundled manifest against replayed transitive workspace inputs', async t => {
   // The tiny committed fixture exercises Git and generation, independent of
   // the developer worker's production scratch-space admission threshold.
-  const nativeSpawnSync = childProcess.spawnSync;
-  const disk = t.mock.method(childProcess, 'spawnSync', (command, args, options) => command === 'df'
-    ? { status: 0, stdout: 'fixture 67108864 0 67108864 0% /\n' }
-    : nativeSpawnSync(command, args, options));
-  syncBuiltinESMExports();
-  t.after(() => { disk.mock.restore(); syncBuiltinESMExports(); });
+  allowFixtureCapture(t);
   const input = 'packages/database-protocol/src/actionIds.ts';
   const companion = 'packages/protocol/src/actionNames.ts';
   const asset = 'apps/cli/assets/bundled-plugin-manifests/klipy.json';
@@ -385,19 +391,27 @@ test('publication validates a bundled manifest against replayed transitive works
   assert.ok(replay.commit, JSON.stringify(replay));
   assert.equal(git('show', `${replay.tree}:${asset}`), render('revised-newer').trim());
   git('update-ref', 'HEAD', base, winner);
+  let publicationTurns = 0;
   const result = await finalizeFrozenCommit({ repo, candidate }, undefined, async (_, publish) => {
+    publicationTurns += 1;
     if (git('rev-parse', 'HEAD') === base) git('update-ref', 'HEAD', winner, base);
     return await publish();
   });
   assert.ok(result.commit, JSON.stringify(result));
+  assert.equal(publicationTurns, 1, 'render and publish must share the same lock turn');
   assert.equal(git('rev-parse', 'HEAD^'), winner);
   assert.equal(git('show', `HEAD:${asset}`), render('revised-newer').trim());
   assert.equal(readFileSync(join(repo, input), 'utf8'), 'export const id = "dirty";\n');
 });
 
-test('publication refuses an added Action with stale generated names and accepts regenerated output', async t => {
+test('publication regenerates an added Action on the locked tip', async t => {
+  allowFixtureCapture(t);
   const actions = 'packages/protocol/src/actions/specs/fixture.ts';
   const output = 'packages/protocol/src/tools/autoApprovedNames.generated.ts';
+  const map = 'packages/plugin-sdk/src/actions/actionTypeMap.generated.ts';
+  const companion = 'packages/protocol/src/actions/specs/companion.ts';
+  const ancestor = 'export const extra = [];\n';
+  const winnerInput = 'export const extra = ["fixture.latest"];\n';
   const original = 'export const names = ["fixture.read"];\n';
   const updated = 'export const names = ["fixture.read", "fixture.add"];\n';
   const { repo, git, base, commit } = fixture(t, {
@@ -407,80 +421,46 @@ test('publication refuses an added Action with stale generated names and accepts
     'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
     'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk","dependencies":{"@happier-dev/protocol":"workspace:*"}}',
     [actions]: original,
+    [companion]: ancestor,
     [output]: original,
+    [map]: original,
     'packages/plugin-sdk/scripts/generateActionTypeMap.mjs': `
-      import { readFileSync } from 'node:fs';
-      const read = path => readFileSync(new URL('../../protocol/src/' + path, import.meta.url), 'utf8');
-      if (read('actions/specs/fixture.ts') !== read('tools/autoApprovedNames.generated.ts')) {
+      import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+      import { dirname } from 'node:path';
+      import { fileURLToPath } from 'node:url';
+      const file = path => fileURLToPath(new URL('../../../' + path, import.meta.url));
+      const source = readFileSync(file(${JSON.stringify(actions)}), 'utf8')
+        + readFileSync(file(${JSON.stringify(companion)}), 'utf8');
+      if (process.argv.includes('--write')) {
+        const paths = [file(${JSON.stringify(output)}), file(${JSON.stringify(map)})];
+        for (const path of paths) writeFileSync(path, source);
+        const cache = file('packages/plugin-sdk/node_modules/.cache/happier-action-type-map.json');
+        mkdirSync(dirname(cache), { recursive: true });
+        writeFileSync(cache, JSON.stringify({ version: 1, outputPath: paths[1], outputDigests: paths.map(path => [path, 'fixture']) }));
+      } else if (source !== readFileSync(file(${JSON.stringify(output)}), 'utf8')) {
         console.error('ActionDtoDriftError: is stale ' + Buffer.from('${output}').toString('hex'));
         process.exitCode = 1;
       }
     `,
   });
-  const candidate = commit(actions, updated);
-  const stale = await finalizeFrozenCommit({ repo, candidate });
-  assert.equal(stale.gate?.verdict, 'refused', JSON.stringify(stale));
-  assert.equal(stale.gate.check, 'Action type map generation');
-  assert.ok(stale.gate.findings.includes(output));
-  assert.match(stale.gate.findings.join(' '), /pnpm --filter @happier-dev\/plugin-sdk generate:action-type-map/u);
-  assert.equal(git('rev-parse', 'HEAD'), base);
-
-  const corrected = commit(output, updated);
-  const accepted = await finalizeFrozenCommit({ repo, candidate: corrected });
-  assert.equal(accepted.commit, corrected, JSON.stringify(accepted));
-  assert.equal(git('show', `HEAD:${output}`), updated.trim());
-});
-
-test('Action DTO input movement during publication', async t => {
-  const schema = 'packages/protocol/src/execution/runs/responseSchemas.ts';
-  const companion = 'packages/protocol/src/execution/runs/requestSchemas.ts';
-  const output = 'packages/plugin-sdk/src/actions/dtos/executionRunControlActionDtos.generated.ts';
-  const producer = 'packages/plugin-sdk/scripts/generateActionTypeMap.mjs';
-  const off = 'export const enabled = false;\n';
-  const on = 'export const enabled = true;\n';
-  for (const drift of [false, true]) {
-    await t.test(drift ? 'publication refuses output stale only on the merged tree' : 'a disjoint packet publishes', async t => {
-      const { repo, git, base, commit } = fixture(t, {
-        'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
-        'packages/cli-common/registerSourceRuntime.mjs': '',
-        'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
-        'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
-        'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk","dependencies":{"@happier-dev/protocol":"workspace:*"}}',
-        [schema]: off,
-        [companion]: off,
-        [output]: off,
-        [producer]: `
-          import { readFileSync } from 'node:fs';
-          const read = path => readFileSync(new URL(path, import.meta.url), 'utf8').includes('true');
-          const enabled = read('../../protocol/src/execution/runs/responseSchemas.ts') &&
-            read('../../protocol/src/execution/runs/requestSchemas.ts');
-          if (enabled !== read('../src/actions/dtos/executionRunControlActionDtos.generated.ts')) {
-            console.error('ActionDtoDriftError: is stale ' + Buffer.from('${output}').toString('hex'));
-            process.exitCode = 1;
-          }
-        `,
-      });
-      const queued = drift ? commit(companion, on) : commit('disjoint.txt', 'queued\n');
-      git('read-tree', base);
-      const winner = commit(schema, on);
-      assert.equal((await runCommitGate({ repo, base, tree: winner })).verdict, 'pass');
-      const result = await finalizeFrozenCommit({ repo, candidate: queued }, undefined, async (_, publish) => {
-        if (git('rev-parse', 'HEAD') === base) git('update-ref', 'HEAD', winner, base);
-        return await publish();
-      });
-
-      if (drift) {
-        assert.equal(result.gate?.verdict, 'refused', JSON.stringify(result));
-        assert.equal(result.gate.check, 'Action type map generation');
-        assert.ok(result.gate.findings.includes(output));
-        assert.equal(git('rev-parse', 'HEAD'), winner);
-      } else {
-        assert.ok(result.commit, JSON.stringify(result));
-        assert.equal(git('rev-parse', 'HEAD^'), winner);
-        assert.equal(git('show', `HEAD:${schema}`), on.trim());
-        assert.equal(git('show', 'HEAD:disjoint.txt'), 'queued');
-      }
+  for (const withFixedOutput of [false, true]) {
+    git('read-tree', base);
+    const authored = commit(actions, updated);
+    const queued = withFixedOutput ? commit(output, updated + ancestor) : authored;
+    git('read-tree', base);
+    commit(companion, winnerInput);
+    const winner = commit(output, original + winnerInput);
+    let publicationTurns = 0;
+    const result = await finalizeFrozenCommit({ repo, candidate: queued }, undefined, async (_, publish) => {
+      publicationTurns += 1;
+      git('update-ref', 'HEAD', winner);
+      return await publish();
     });
+    assert.ok(result.commit, JSON.stringify(result));
+    assert.equal(publicationTurns, 1);
+    assert.equal(git('rev-parse', 'HEAD^'), winner);
+    assert.equal(git('show', `HEAD:${output}`), (updated + winnerInput).trim());
+    assert.equal(git('show', `HEAD:${map}`), (updated + winnerInput).trim());
   }
 });
 
