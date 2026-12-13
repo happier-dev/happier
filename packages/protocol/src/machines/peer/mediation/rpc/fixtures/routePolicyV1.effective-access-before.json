@@ -212,7 +212,7 @@
   ["daemon.plugins.sessionHooks.enable","manage"],
   ["daemon.plugins.sessionHooks.uninstall","manage"],
   ["daemon.plugins.settings.set","manage"],
-  ["daemon.plugins.collections.candidatePreparation.execute","use"],
+  ["daemon.plugins.collections.candidatePreparation.execute","custodian_only"],
   ["daemon.plugins.secrets.set","manage"],
   ["daemon.plugins.secrets.delete","manage"],
   ["machines.work.summary.get","manage"],

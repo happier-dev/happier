@@ -7844,6 +7844,11 @@ migration modules. The existing candidate loader validates the
 full manifest. The universal compiler rejects Node built-ins in callback
 dependencies. This describes unreleased 0.3 source.
 
+Daemon-owned Collection candidate preparation reads and stages the installed
+Account’s data. Home admits that Machine route for the custodian. Account
+release selection can also prepare an exact Account-hosted migration artifact
+from the signed-in client when no matching trusted daemon is available.
+
 The CLI Account Data claim owner retains a typed
 `plugin_collection_contract_conflict` for the exact admitted manifest digest,
 Account lifetime, plugin occurrence and Availability change cursor.

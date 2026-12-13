@@ -105,6 +105,18 @@ describe('Machine current access (real SQLite)', () => {
         expect(measurements).toEqual(operations.map(([operation]) => ({ operation, readSnapshots: 1, writeTransactions: 0 })));
     });
 
+    it('admits Collection candidate staging only for the installed Account', async () => {
+        const { owner, machine } = await fixture();
+        const requester = await account();
+        await grant(owner.id, machine.id, requester.id);
+        const operation = { machineId: machine.id, rpcMethod: RPC_METHODS.DAEMON_PLUGIN_COLLECTION_CANDIDATE_PREPARATION_EXECUTE };
+
+        await expect(access.resolveMachineAdmission({ ...operation, actorAccountId: owner.id }))
+            .resolves.toMatchObject({ kind: 'admitted', role: 'manage', actorAccountId: owner.id });
+        await expect(access.resolveMachineAdmission({ ...operation, actorAccountId: requester.id }))
+            .resolves.toMatchObject({ kind: 'denied', code: 'custodian_only' });
+    });
+
     it.each(SESSION_LIFECYCLE_ACTION_SPECS.filter(spec => spec.id === 'session.handoff' || spec.id.startsWith('session.handoff.')))(
         'admits signed handoff Action $id at Use while refusing non-members and raw RPCs',
         async spec => {

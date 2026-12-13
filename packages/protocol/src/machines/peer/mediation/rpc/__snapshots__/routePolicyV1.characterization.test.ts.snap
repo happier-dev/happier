@@ -2973,7 +2973,7 @@ exports[`preserves every declared method and complete effective policy through d
   {
     "method": "daemon.plugins.collections.candidatePreparation.execute",
     "ownerPacket": "PMS-5",
-    "rationale": "Daemon-owned Collection candidate preparation invokes only exact trusted target callbacks and writes bounded non-authoritative Account Data stages.",
+    "rationale": "Daemon-owned Collection candidate preparation reads and stages the installed Account’s Collection data through exact trusted target callbacks.",
     "routeClass": "direct_ephemeral",
     "rpcClassification": "internal_only",
     "scope": {
@@ -2981,7 +2981,7 @@ exports[`preserves every declared method and complete effective policy through d
       "machineRequired": true,
       "serverRequired": false,
     },
-    "sharedMachineAccess": "use",
+    "sharedMachineAccess": "custodian_only",
   },
   {
     "method": "daemon.plugins.secrets.set",
