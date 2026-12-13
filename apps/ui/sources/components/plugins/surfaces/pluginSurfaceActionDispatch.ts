@@ -161,6 +161,7 @@ import {
 } from './createPluginSurfaceHostApi';
 import { executeWithHostedTermsConsent } from './pluginSurfaceHostedTerms';
 import {
+    contributedActionUnavailableFailure,
     createPluginSurfaceActionFailure as failure,
     createPluginSurfaceActionFailureError as pluginActionDispatchFailureError,
     createPluginSurfaceActionFailurePayload,
@@ -1308,7 +1309,7 @@ async function settleDaemonActionPresentUserIntent(
     }
     if (!preparedInput && readsInput && !input.admissionOnly) {
         const binding = input.contributedAction;
-        if (!binding) return failure('unavailable', 'plugin_surface_contributed_action_unavailable');
+        if (!binding) return contributedActionUnavailableFailure('binding_missing');
         const projectionScope = { machineId: binding.machineId, serverId: binding.accountLifetime?.scope.serverId ?? binding.serverId ?? null };
         const projectionRevision = getMachineContributionRegistryProjectionRevision(projectionScope);
         const schemas = await machinePluginActionSchemasRead(binding.machineId, {
@@ -2924,13 +2925,13 @@ async function executeContributedAction(
     } else {
         if (input.isContributedActionAvailable?.() === false) {
             input.onPreInvocationUnavailable?.();
-            return failure('unavailable', 'plugin_surface_contributed_action_unavailable');
+            return contributedActionUnavailableFailure('interaction_disabled');
         }
         invocationAuthority = await contributedInvocationAuthority(input);
         const declaration = projectedAction.sessionTarget;
         if (declaration || input.spokenActionRequest) {
             const binding = input.contributedAction;
-            if (!binding) return clientActionFailure('plugin_surface_contributed_action_unavailable');
+            if (!binding) return contributedActionUnavailableFailure('binding_missing');
             const projectionScope = { machineId: binding.machineId, serverId: binding.serverId ?? null };
             const projectionRevision = getMachineContributionRegistryProjectionRevision(projectionScope);
             const schemas = await machinePluginActionSchemasRead(binding.machineId, { serverId: binding.serverId ?? null,
@@ -2970,12 +2971,12 @@ async function executeContributedAction(
 
     if (input.isContributedActionAvailable?.() === false) {
         input.onPreInvocationUnavailable?.();
-        return failure('unavailable', 'plugin_surface_contributed_action_unavailable');
+        return contributedActionUnavailableFailure('binding_missing');
     }
     const binding = input.contributedAction;
     if (!binding) {
         input.onPreInvocationUnavailable?.();
-        return failure('unavailable', 'plugin_surface_contributed_action_unavailable');
+        return contributedActionUnavailableFailure('interaction_disabled');
     }
     if (caller?.materialization && caller.materialization.machineId !== binding.machineId) {
         return failure('unavailable', 'plugin_mounted_caller_unavailable');
@@ -3001,7 +3002,7 @@ async function executeContributedAction(
     const currentFailure = preflightFailure(input);
     if (currentFailure) return currentFailure;
     if (input.isContributedActionAvailable?.() === false) {
-        return failure('unavailable', 'plugin_surface_contributed_action_unavailable');
+        return contributedActionUnavailableFailure('interaction_disabled');
     }
     if (binding.accountLifetime !== undefined && binding.accountLifetime?.isCurrent() !== true) {
         return failure('stale_surface', 'plugin_ui_generation_retired');
@@ -3524,7 +3525,7 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
             // unavailable diagnostic so the facade can publish the target
             // owner's classified failure, even before a binding ever arrived.
             if (daemon && currentTarget && input.isMachineAvailable?.() === false) {
-                return failure('unavailable', 'plugin_surface_contributed_action_unavailable');
+                return contributedActionUnavailableFailure('machine_unavailable');
             }
             return { ok: true, binding: machineBindings.contributedAction };
         },

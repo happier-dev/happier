@@ -11112,6 +11112,7 @@ describe('plugin-surface action branch selection', () => {
             ok: false,
             code: 'unavailable',
             reason: 'plugin_surface_contributed_action_unavailable',
+            diagnostics: ['plugin_surface_contributed_action_unavailable', 'plugin_surface_contributed_action_unavailable:binding_missing'],
         });
     });
 

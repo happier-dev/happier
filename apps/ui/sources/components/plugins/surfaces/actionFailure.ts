@@ -139,6 +139,23 @@ export function actionOutcomeUnknownFailure(
                 : pluginActionDeclarationIsReadOnlyForInput(declaration.accountActionDeclaration ?? declaration, input) }) : null;
 }
 
+const PLUGIN_SURFACE_CONTRIBUTED_ACTION_UNAVAILABLE_CODE = 'plugin_surface_contributed_action_unavailable';
+
+/**
+ * Why a daemon-placed contributed Action has no usable Machine binding. The code stays the one
+ * consumers already key on; the reason rides as a second diagnostic, which Action failure
+ * projections (Session-handoff failure codes, host error payloads) already carry unchanged.
+ */
+export type ContributedActionUnavailableReason =
+    | 'binding_missing' // the dispatch carries no Machine binding for the Action
+    | 'interaction_disabled' // the mount holds a binding but its Machine interaction is not enabled
+    | 'machine_unavailable'; // the selected Machine finished admission as unreachable
+
+export function contributedActionUnavailableFailure(reason: ContributedActionUnavailableReason): Failure {
+    const code = PLUGIN_SURFACE_CONTRIBUTED_ACTION_UNAVAILABLE_CODE;
+    return createPluginSurfaceActionFailure('unavailable', code, { diagnostics: [code, `${code}:${reason}`] });
+}
+
 export function clientActionFailure(code: string, author?: FailureMetadata): Failure {
     return actionDeclinedFailure(code, author) ?? createPluginSurfaceActionFailure(
         isDemoUnavailable(code) || author?.layer || author?.failureCause ? code : code === 'plugin_action_generation_retired' ? 'stale_surface' : 'unavailable', code, author);
