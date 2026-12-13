@@ -641,7 +641,7 @@ describe('Usage settings UI Action admission', () => {
         expect(raw.usageQuotaNotificationsV1).toMatchObject({ pace: false });
         await confirm(screen);
         await waitForHomeGovernance(() => expect(storage.getState().settings.usageQuotaNotificationsV1.pace).toBe(true));
-        expect(storage.getState().settings.usageQuotaNotificationsV1.depletion).toBe(false);
+        expect(screen.findByTestId('settings-usage-alerts-depletion')).toBeNull();
         await screen.pressByTestIdAsync('settings-usage-pace-target:0.75');
         await waitForHomeGovernance(() => expect(confirmationControl(screen, 'approve')).toBeTruthy());
         expect(storage.getState().settings.usagePacingTargetsV1).toEqual([]);

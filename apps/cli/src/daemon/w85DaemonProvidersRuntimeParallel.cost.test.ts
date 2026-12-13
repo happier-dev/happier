@@ -404,7 +404,7 @@ describe("W85 daemon, providers, and session runtime parallelism cost contracts"
 
     await dispatchConnectedServiceQuotaLifecycleNotificationAsync({
       settings: accountSettingsParse({
-        usageQuotaNotificationsV1: { depletion: true, almostOutRemainingFraction: 0.1, endingBeforeMs: 500 },
+        usageQuotaNotificationsV1: { pace: true, almostOutRemainingFraction: 0.1, endingBeforeMs: 500 },
         attentionDeliveryPolicyV1: {
           channels: {
             expo_push: {

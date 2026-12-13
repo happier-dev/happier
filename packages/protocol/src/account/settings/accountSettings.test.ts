@@ -420,7 +420,7 @@ describe('accountSettings', () => {
   });
   it('keeps quota advice opt-in and round-trips authored personal and qualified pool targets without changing recovery policy', () => {
     const defaults = accountSettingsParse({});
-    expect(defaults.usageQuotaNotificationsV1).toEqual({ v: 1, pace: false, depletion: false, reset: false, unused: false,
+    expect(defaults.usageQuotaNotificationsV1).toEqual({ v: 1, pace: false, reset: false, unused: false,
       almostOutRemainingFraction: null, endingBeforeMs: null, creditExpiryBeforeMs: null });
     expect(defaults.usagePacingTargetsV1).toEqual([]);
     const targets = [{ id: 'personal', scope: { kind: 'personal' }, utilizationFraction: 1.2 },

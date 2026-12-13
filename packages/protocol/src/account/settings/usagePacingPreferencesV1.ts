@@ -19,14 +19,13 @@ export const UsagePacingTargetsV1Schema = lazyZodSchema(() => z.array(z.strictOb
   });
 })));
 export type UsagePacingTargetsV1 = z.infer<typeof UsagePacingTargetsV1Schema>;
-export const UsageQuotaNotificationKindV1Schema = lazyZodSchema(() => z.enum(['pace', 'depletion', 'almost_out', 'reset', 'ending', 'unused', 'credit_expiry']));
+export const UsageQuotaNotificationKindV1Schema = lazyZodSchema(() => z.enum(['pace', 'almost_out', 'reset', 'ending', 'unused', 'credit_expiry']));
 export type UsageQuotaNotificationKindV1 = z.infer<typeof UsageQuotaNotificationKindV1Schema>;
 
 /** Null means no opt-in threshold; there are no guessed numeric alert defaults. */
 export const UsageQuotaNotificationsV1Schema = lazyZodSchema(() => z.strictObject({
   v: z._default(z.literal(1), 1),
   pace: z._default(z.boolean(), false),
-  depletion: z._default(z.boolean(), false),
   reset: z._default(z.boolean(), false),
   unused: z._default(z.boolean(), false),
   almostOutRemainingFraction: z._default(z.nullable(z.number().check(z.minimum(0), z.maximum(1))), null),

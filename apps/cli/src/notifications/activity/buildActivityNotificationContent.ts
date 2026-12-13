@@ -237,8 +237,7 @@ export function buildActivityNotificationContent(
   }
   if (event.topic === 'connected_service_usage') {
     const descriptions = {
-      pace: 'Usage has crossed above even pace for this allowance window.',
-      depletion: 'Observed usage now projects above the allowance at reset.',
+      pace: 'At the current rate, this allowance is expected to run out before it resets.',
       almost_out: 'Remaining allowance crossed your chosen notification threshold.',
       reset: 'A new allowance window has been observed.',
       ending: 'subscriptionEndsAtMs' in event.evidence

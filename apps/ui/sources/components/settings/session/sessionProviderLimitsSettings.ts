@@ -26,7 +26,6 @@ export const SESSION_PROVIDER_LIMITS_SETTINGS = defineSettingsPage({
                 personalPaceTarget: { storage: personalPaceTargetStorage },
                 poolPaceTarget: { storage: poolPaceTargetStorage },
                 alertPace: {},
-                alertDepletion: {},
                 alertAlmostOut: {},
                 alertReset: {},
                 alertUnused: {},

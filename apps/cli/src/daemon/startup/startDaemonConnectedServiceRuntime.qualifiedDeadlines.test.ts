@@ -325,7 +325,7 @@ describe('qualified Connected Account deadline composition', () => {
         vi.setSystemTime(clock);
         // A settings publication wakes the coordinator. Without a running pool
         // Session, the accepted observation remains valid until its reset.
-        setActiveAccountSettingsSnapshot({ ...getActiveAccountSettingsSnapshot()!, source: 'network', settings: accountSettingsParse({ usageQuotaNotificationsV1: { pace: true, depletion: true } }),
+        setActiveAccountSettingsSnapshot({ ...getActiveAccountSettingsSnapshot()!, source: 'network', settings: accountSettingsParse({ usageQuotaNotificationsV1: { pace: true } }),
           settingsVersion: getActiveAccountSettingsSnapshot()!.settingsVersion + 1, loadedAtMs: clock, settingsSecretsReadKeys });
         await vi.waitFor(() => expect(listings).toBeGreaterThan(beforeOptInListings));
         await optInSettled;
@@ -356,7 +356,7 @@ describe('qualified Connected Account deadline composition', () => {
         expect(quotaTicks).not.toHaveBeenCalled();
         const current = getActiveAccountSettingsSnapshot()!;
         setActiveAccountSettingsSnapshot({ ...current, settingsVersion: current.settingsVersion + 1,
-          settings: accountSettingsParse({ ...current.settings, usageQuotaNotificationsV1: { pace: true } }) });
+          settings: accountSettingsParse({ ...current.settings, usageQuotaNotificationsV1: { pace: true, reset: true } }) });
         await vi.waitFor(() => expect(listings).toBeGreaterThan(before));
         expect(quotaTicks).toHaveBeenCalledOnce();
         await quotaTicks.mock.results[0]?.value;

@@ -87,7 +87,6 @@ function deriveUsageNotifications(transition: ConnectedServiceUsageSnapshotTrans
           qualification: next.qualification, sampleCount: next.sampleCount } }));
     };
     if (prior.pace <= 1 && next.pace > 1) emit('pace');
-    if (prior.projectedResetUtilizationFraction <= 1 && next.projectedResetUtilizationFraction > 1) emit('depletion');
     const remainingThreshold = transition.preferences.almostOutRemainingFraction;
     if (remainingThreshold !== null && 1 - prior.usedFraction > remainingThreshold && 1 - next.usedFraction <= remainingThreshold) emit('almost_out');
   }

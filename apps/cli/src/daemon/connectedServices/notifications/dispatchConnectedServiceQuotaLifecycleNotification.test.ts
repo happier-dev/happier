@@ -145,12 +145,12 @@ describe('dispatchConnectedServiceQuotaLifecycleNotificationAsync', () => {
       .rejects.toMatchObject({ code: 'notice_account_scope_mismatch' });
     expect(created).toEqual([]);
   });
-  it('requires user thresholds for depletion, almost-out and credit expiry, and rejects stale or changed credit evidence', async () => {
+  it('requires user preferences for pace, almost-out and credit expiry, and rejects stale or changed credit evidence', async () => {
     const sent: Array<Record<string, unknown>> = [];
     const notificationChannelCatalog = { status: 'ready' as const, revision: 1, diagnostics: [], channels: [NotificationChannelRecordV1Schema.parse({
       v: 1, id: 'push', kind: 'expo_push', enabled: true, topics: { connectedServiceUsage: true },
     })] };
-    const preferences = { depletion: true, almostOutRemainingFraction: 0.1, endingBeforeMs: 500, creditExpiryBeforeMs: 1000 };
+    const preferences = { pace: true, almostOutRemainingFraction: 0.1, endingBeforeMs: 500, creditExpiryBeforeMs: 1000 };
     const previous = { ...usageSnapshot(100, 10), recoveryCredits: { availableCount: 1, credits: [{ id: 'credit', kind: 'quota_reset' as const,
       status: 'available' as const, expiresAtMs: 1500 }] } };
     const snapshot = { ...usageSnapshot(600, 95), recoveryCredits: previous.recoveryCredits };
@@ -167,11 +167,11 @@ describe('dispatchConnectedServiceQuotaLifecycleNotificationAsync', () => {
     await emit(settings, { ...snapshot, state: 'stale_data' });
     expect(sent).toEqual([]);
     await emit(settings);
-    expect(sent.map(event => event.kind)).toEqual(['depletion', 'almost_out', 'credit_expiry']);
+    expect(sent.map(event => event.kind)).toEqual(['pace', 'almost_out', 'credit_expiry']);
     expect(sent.at(-1)).toMatchObject({ evidence: { creditId: 'credit', expiresAtMs: 1500, observedAtMs: 600, previousObservedAtMs: 100 } });
     sent.length = 0;
     await emit(settings, { ...snapshot, recoveryCredits: { availableCount: 1, credits: [{ ...previous.recoveryCredits.credits[0], expiresAtMs: 1600 }] } });
-    expect(sent.map(event => event.kind)).toEqual(['depletion', 'almost_out']);
+    expect(sent.map(event => event.kind)).toEqual(['pace', 'almost_out']);
   });
   it('alerts once for an opted-in non-renewing subscription even without quota meters', async () => {
     const sent: Array<Record<string, unknown>> = [];
@@ -277,7 +277,7 @@ describe('dispatchConnectedServiceQuotaLifecycleNotificationAsync', () => {
       expect(sent.map(event => event.kind)).toEqual(['pace', 'reset', 'unused', 'reset', 'unused', 'reset', 'reset']);
     } finally { clearActiveAccountSettingsSnapshot(); }
   });
-  it('delivers an explicitly opted-in pace edge with its actual window evidence and honors status-only privacy', async () => {
+  it('delivers one notification for an opted-in crossing and honors status-only privacy', async () => {
     const sent: Array<Record<string, unknown>> = [];
     const settings = accountSettingsParse({ usageQuotaNotificationsV1: { pace: true }, attentionDeliveryPolicyV1: {
       channels: { expo_push: { previewBehavior: 'status_only' } },

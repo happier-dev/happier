@@ -17,7 +17,7 @@ import { useProjectedConnectedServicesRegistry, useProjectedPluginLocalizedTextR
 import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-type Toggle = 'pace' | 'depletion' | 'reset' | 'unused';
+type Toggle = 'pace' | 'reset' | 'unused';
 const TARGET_CHOICES = ['off', '0.5', '0.75', '0.9'] as const;
 const LEAD_CHOICES = ['off', String(DAY_MS), String(2 * DAY_MS)] as const;
 const REMAINING_CHOICES = ['off', '0.1', '0.25'] as const;
@@ -53,7 +53,6 @@ export const UsageCapacityAlertsSettingsGroup = React.memo(function UsageCapacit
     const poolTargets = resolveUsagePoolPaceTargets(targets);
     const toggles: readonly Readonly<{ key: Toggle; setting: (typeof settings)['alertPace']; subtitle: string }>[] = [
         { key: 'pace', setting: settings.alertPace, subtitle: t('usage.board.plans.alertPaceSubtitle') },
-        { key: 'depletion', setting: settings.alertDepletion, subtitle: t('usage.board.plans.alertDepletionSubtitle') },
         { key: 'reset', setting: settings.alertReset, subtitle: t('usage.board.plans.alertResetSubtitle') },
         { key: 'unused', setting: settings.alertUnused, subtitle: t('usage.board.plans.alertUnusedSubtitle') },
     ];
