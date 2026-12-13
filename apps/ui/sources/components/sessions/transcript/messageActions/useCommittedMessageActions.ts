@@ -124,10 +124,12 @@ export function useCommittedMessageActions(input: CommittedMessageActionInput, p
     const selectionRow = useOptionalTranscriptSelectionRow(input.memberMessageIds ?? message.id);
     const seq = typeof message.seq === 'number' && Number.isFinite(message.seq) ? Math.trunc(message.seq) : null;
     const sourceMessageRole = message.kind === 'user-text' ? 'user' : 'agent';
+    const firstUserSequence = transcriptSource?.sessionId === input.sessionId ? input.forkCommon.firstUserSequence : undefined;
     const forkSemantics = seq == null ? null : resolveForkFromMessageSemantics({ message, messageSeqInclusive: seq });
     const fork = useForkMessageAction({
         ...input, messageId: message.id, upToSeqInclusive: forkSemantics?.upToSeqInclusive ?? seq ?? 0,
         sourceMessageRole,
+        firstUserSequence,
         restoredDraftText: forkSemantics?.restoredDraftText ?? null,
     });
     const pinAvailability = React.useMemo(() => resolveMessagePinAvailability({
@@ -208,6 +210,7 @@ export function useCommittedMessageActions(input: CommittedMessageActionInput, p
             } },
         { id: 'fork', placement: 'overflow', available: settings.transcriptMessageForkActionEnabled !== false && input.canFork && canForkFromMessage({
             session: input.forkCommon.sessionForkSupportSource, messageSeq: seq, sourceMessageRole,
+            firstUserSequence,
             replayEnabled: input.forkCommon.sessionReplayEnabled, agentSwitchingEnabled: input.forkCommon.agentSwitchingEnabled,
             currentAgentCapabilities: input.forkCommon.currentAgentCapabilities,
         }), icon: 'git-branch', title: t('session.forking.forkFromMessageA11y'), onPress: fork },

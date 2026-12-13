@@ -107,7 +107,7 @@ describe('openSessionForkStrategyFlow source-context gate', () => {
 
     it('opens the first-prompt route when Replay and Configure are unavailable', () => {
         const { modalId, opened } = openFlow(false, false, {
-            forkPoint: { type: 'seq', upToSeqInclusive: 1 }, sourceMessageRole: 'user',
+            forkPoint: { type: 'seq', upToSeqInclusive: 3 }, sourceMessageRole: 'user', firstUserSequence: 3,
         });
 
         expect(modalId).toBe('modal-1');

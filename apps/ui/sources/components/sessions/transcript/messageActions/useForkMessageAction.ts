@@ -14,6 +14,7 @@ export function useForkMessageAction(props: Readonly<{
     serverId?: string | null;
     upToSeqInclusive: number;
     sourceMessageRole: 'user' | 'agent';
+    firstUserSequence?: number;
     restoredDraftText: string | null;
     messageId: string;
     forkCommon: TranscriptForkCommon;
@@ -38,6 +39,7 @@ export function useForkMessageAction(props: Readonly<{
             machineId: reachableTarget?.machineId ?? ownerMetadata?.machineId ?? null,
             forkPoint: { type: 'seq', upToSeqInclusive: props.upToSeqInclusive },
             sourceMessageRole: props.sourceMessageRole,
+            firstUserSequence: props.firstUserSequence,
             settings: {
                 sessionReplayEnabled: props.forkCommon.sessionReplayEnabled,
                 sessionReplayMaxSeedChars: props.forkCommon.sessionReplayMaxSeedChars,
@@ -61,5 +63,5 @@ export function useForkMessageAction(props: Readonly<{
             },
         });
     }, [commandBridge, props.sessionId, props.serverId, props.upToSeqInclusive, props.restoredDraftText,
-        props.sourceMessageRole, props.messageId, props.forkCommon, props.isForkAllowed, source]);
+        props.sourceMessageRole, props.firstUserSequence, props.messageId, props.forkCommon, props.isForkAllowed, source]);
 }

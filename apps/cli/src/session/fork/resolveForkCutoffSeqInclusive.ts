@@ -14,6 +14,7 @@ import {
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { decryptTranscriptRows } from '@/session/replay/decryptTranscriptRows';
 import { throwIfSessionTranscriptStoredContentUnavailableResponse } from '@/api/session/sessionTranscriptStoredContentUnavailable';
+import { fetchEarliestCommittedUserMessage } from '@/api/session/transcriptQueries';
 
 type RawTranscriptRow = Readonly<{
   id?: unknown;
@@ -83,7 +84,16 @@ export async function resolveForkCutoffSeqInclusive(params: Readonly<{
   const decrypted = decryptTranscriptRows({ crypto, rows: [row] })[0] ?? null;
   if (!decrypted) return { cutoffSeqInclusive: targetSeqInclusive, targetRole: null };
 
-  if (decrypted.seq === targetSeqInclusive && isFirstPromptForkTarget(targetSeqInclusive, decrypted.role)) {
+  let firstUserSequence: number | null = 1;
+  if (decrypted.seq === targetSeqInclusive && decrypted.role === 'user' && targetSeqInclusive > 1) {
+    const first = await fetchEarliestCommittedUserMessage({
+      sessionId: params.parentSessionId,
+      token: params.credentials.token,
+      ...(crypto.mode === 'plain' ? { encryptionMode: 'plain' } : { encryptionMode: 'e2ee', ...crypto.ctx }),
+    });
+    firstUserSequence = first && first.id === row.id ? first.seq : null;
+  }
+  if (decrypted.seq === targetSeqInclusive && isFirstPromptForkTarget(targetSeqInclusive, decrypted.role, firstUserSequence)) {
     const body = decrypted.content;
     const meta = decrypted.meta;
     const text = readMessageDisplayText({

@@ -46,9 +46,11 @@ describe('fork workspace path through the lifecycle RPC', () => {
     ['plain', 'bound', '', 'fork', 'profile:caller'], ['plain', 'bound', '', 'fork', null],
     ['plain', 'bound', '', 'firstPrompt', undefined, 'claude'],
     ['e2ee', 'bound', '', 'firstPrompt', undefined, 'muse'],
+    ['plain', 'bound', '', 'firstPrompt', undefined, 'claude', 3],
+    ['e2ee', 'bound', '', 'firstPrompt', undefined, 'muse', 3],
     ['plain', 'bound', '', 'continue', undefined], ['e2ee', 'bound', '', 'continue', undefined],
     ['plain', 'bound', '', 'continue', 'profile:caller'], ['plain', 'bound', '', 'continue', null],
-  ] as const)('preserves child metadata for a %s Account (%s receiver, root %s, %s, profile %s)', async (mode, receiver, candidatePath, family, approvalProfileId, agentId = 'claude') => {
+  ] as const)('preserves child metadata for a %s Account (%s receiver, root %s, %s, profile %s)', async (mode, receiver, candidatePath, family, approvalProfileId, agentId = 'claude', firstUserSeq = 1) => {
     const secret = new Uint8Array(32).fill(9);
     const credentials: persistence.StoredCredentials = { token: 'fixture-token',
       encryption: mode === 'plain' ? null : { type: 'legacy', secret } };
@@ -62,17 +64,23 @@ describe('fork workspace path through the lifecycle RPC', () => {
         : { storedContentMode: 'e2ee' as const, encryptionKey: secret, encryptionVariant: 'legacy' as const }),
     });
     const parent = createCurrentSessionProjectionRecordFixture({
-      ...createSessionNotificationContextFixture(parentSessionId), seq: 1, encryptionMode: mode,
+      ...createSessionNotificationContextFixture(parentSessionId), seq: firstUserSeq === 1 ? 1 : 7, encryptionMode: mode,
       metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
       ownerMetadata: fields.ownerMetadata, agentState: fields.agentState,
     });
     const firstPrompt = '  Continue the workspace task\n';
-    const messages = createReplayMessagesPage({ hasMore: false, messages: [{ id: 'first-message', seq: 1, createdAt: 1,
-      content: sealSessionStoredContent({ ...(mode === 'plain' ? { mode: 'plain' as const, ctx: null }
-        : { mode: 'e2ee' as const, ctx: { encryptionKey: secret, encryptionVariant: 'legacy' as const } }),
+    const crypto = mode === 'plain' ? { mode: 'plain' as const, ctx: null }
+      : { mode: 'e2ee' as const, ctx: { encryptionKey: secret, encryptionVariant: 'legacy' as const } };
+    const first = { id: 'first-message', seq: firstUserSeq, createdAt: firstUserSeq, messageRole: 'user',
+      content: sealSessionStoredContent({ ...crypto,
         payload: { role: 'user', content: { type: 'text', text: 'Continue the workspace task' },
           ...(family === 'firstPrompt' ? { meta: { displayText: firstPrompt } } : {}) } }),
-    }] });
+    };
+    const later = { id: 'later-message', seq: 7, createdAt: 7, messageRole: 'user',
+      content: sealSessionStoredContent({ ...crypto, payload: { role: 'user', content: { type: 'text', text: 'Later prompt' } } }) };
+    const startup = { id: 'startup-message', seq: 1, createdAt: 1, messageRole: mode === 'e2ee' ? null : 'agent',
+      content: sealSessionStoredContent({ ...crypto, payload: { role: 'agent', content: { type: 'text', text: 'Startup output' } } }) };
+    const messages = createReplayMessagesPage({ hasMore: false, messages: [first] });
     let createdOwnerMetadata: unknown;
     const unexpectedRequests: string[] = [];
     // Authentication/persistence and HTTP are system boundaries. RPC dispatch,
@@ -89,11 +97,24 @@ describe('fork workspace path through the lifecycle RPC', () => {
       unexpectedRequests.push(url);
       return Response.json({}, { status: 404 });
     }));
-    vi.spyOn(axios, 'get').mockImplementation(async url => {
-      const path = new URL(String(url)).pathname;
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      const { pathname: path, searchParams } = new URL(String(url));
       if (path === `/v2/sessions/${parentSessionId}`) return { status: 200, data: { session: parent } };
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };
-      if (path === `/v1/sessions/${parentSessionId}/messages`) return { status: 200, data: messages };
+      if (path === `/v1/sessions/${parentSessionId}/messages`) {
+        if (firstUserSeq === 1) return { status: 200, data: messages };
+        if (searchParams.has('afterSeq') && searchParams.get('role') === 'user' && searchParams.get('scope') === 'main') {
+          const candidates = [startup, first, later].filter(row =>
+            row.seq > Number(searchParams.get('afterSeq')) && (row.messageRole === 'user' || row.messageRole === null));
+          const rows = candidates.slice(0, Number(searchParams.get('limit')));
+          return { status: 200, data: createReplayMessagesPage({
+            hasMore: candidates.length > rows.length, messages: rows, direction: 'forward',
+          }) };
+        }
+        const beforeSeq = config?.params?.beforeSeq ?? Number(searchParams.get('beforeSeq'));
+        const selected = [startup, first, later].findLast(row => row.seq < beforeSeq);
+        return { status: 200, data: createReplayMessagesPage({ hasMore: !!selected && selected.seq > 1, messages: selected ? [selected] : [] }) };
+      }
       if (path === '/v2/account/settings') return { status: 200,
         data: AccountSettingsV2GetResponseSchema.parse({ content: null, version: 0 }) };
       unexpectedRequests.push(path);
@@ -129,14 +150,14 @@ describe('fork workspace path through the lifecycle RPC', () => {
     });
     const method = family === 'continue' ? RPC_METHODS.SESSION_CONTINUE_WITH_REPLAY : RPC_METHODS.SESSION_FORK;
     const profileSelection = approvalProfileId === undefined ? {} : { approvalProfileId };
-    if (family === 'firstPrompt' && mode === 'e2ee') {
+    if (family === 'firstPrompt' && (mode === 'e2ee' || firstUserSeq > 1)) {
       await expect(manager.invokeLocal(method, {
-        v: 1, parentSessionId, forkPoint: { type: 'seq', upToSeqInclusive: 2 }, strategy: 'first_prompt',
+        v: 1, parentSessionId, forkPoint: { type: 'seq', upToSeqInclusive: firstUserSeq === 1 ? 2 : 7 }, strategy: 'first_prompt',
       })).resolves.toMatchObject({ ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST, effectAttempted: false });
       expect(createdOwnerMetadata).toBeUndefined();
     }
     const input = family === 'firstPrompt'
-      ? { v: 1, parentSessionId, forkPoint: { type: 'seq', upToSeqInclusive: 1 }, strategy: mode === 'e2ee' ? 'first_prompt' : 'auto' }
+      ? { v: 1, parentSessionId, forkPoint: { type: 'seq', upToSeqInclusive: firstUserSeq }, strategy: mode === 'e2ee' ? 'first_prompt' : 'auto' }
       : family === 'fork'
       ? { v: 1, parentSessionId, forkPoint: { type: 'latest' }, strategy: 'replay', ...profileSelection }
       : { directory: '/host/project', backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },

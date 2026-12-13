@@ -102,6 +102,7 @@ export type TranscriptForkCommon = Pick<TranscriptSessionCommonSettings,
      */
     agentSwitchingEnabled: boolean;
     sessionForkSupportSource: SessionForkSupportSource | null;
+    firstUserSequence?: number;
     /** Exact current declaration used by all transcript fork affordances. */
     currentAgentCapabilities?: CurrentProjectedAgentCapabilities | null;
 }>;
@@ -198,6 +199,7 @@ export function useTranscriptSessionCommon(): TranscriptSessionCommon {
     const authorship = source.useAuthorship();
     const accountActorViewerScope = authorship.viewerScope;
     const sessionForkSupportSource = source.useForkSupportSource();
+    const firstUserSequence = source.useInitialUserMessage?.(sessionForkSupportSource != null)?.seq;
     const workspacePath = source.useWorkspacePath();
     const sourceMessagesById = source.useMessagesById({ textUpdates: false });
     const deliveryMessagesById = React.useMemo(() => {
@@ -277,6 +279,7 @@ export function useTranscriptSessionCommon(): TranscriptSessionCommon {
         executionRunsEnabled,
         currentAgentCapabilities,
         sessionForkSupportSource,
+        firstUserSequence,
         sessionReplayEnabled,
         sessionReplayMaxSeedChars,
         sessionReplayStrategy,
@@ -286,6 +289,7 @@ export function useTranscriptSessionCommon(): TranscriptSessionCommon {
         executionRunsEnabled,
         currentAgentCapabilities,
         sessionForkSupportSource,
+        firstUserSequence,
         sessionReplayEnabled,
         sessionReplayMaxSeedChars,
         sessionReplayStrategy,

@@ -12,7 +12,7 @@ import { serializeAxiosErrorForLog } from '../client/serializeAxiosErrorForLog';
 import { SessionMessageContentSchema, type PermissionMode, type SessionMessageContent } from '../types';
 import { extractSemanticTranscriptItemFromDecryptedPayload } from '@/session/services/transcript/extractSemanticTranscriptItem';
 import { openSessionMessageContent, SessionMessageContentError } from '@/session/transport/encryption/sessionEncryptionContext';
-import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
+import { fetchEncryptedTranscriptMessagesPage, MAX_TRANSCRIPT_MESSAGES_PAGE_SIZE } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { loadCommittedTranscriptLocalIdBaseline, type CommittedTranscriptLocalIdBaseline } from './client/transcript/committedTranscriptLocalIdBaseline';
 import { readStreamedTranscriptSourceMessageId } from './streamedTranscriptWriter/buildStreamedTranscriptSegmentSnapshot';
 import { decodeTranscriptBody } from '@/session/services/transcript/transcriptBodyDecoder';
@@ -63,17 +63,34 @@ function openTranscriptMessage(row: Readonly<{ content?: unknown }>, params: Ses
   });
 }
 
-/** A first-prompt witness needs only Home's earliest main user row, never its full history. */
-export async function fetchEarliestCommittedUserMessageLocalId(
+/** Home's user filter includes legacy rows with no indexed role. Open candidates before trusting their role. */
+export async function fetchEarliestCommittedUserMessage(
   params: SessionTranscriptQueryParams & Readonly<{ signal?: AbortSignal }>,
+): Promise<Readonly<{ id: string; seq: number; localId: string | null }> | null> {
+  let afterSeq = 0;
+  for (;;) {
+    const page = await fetchEncryptedTranscriptMessagesPage({
+      token: params.token, sessionId: params.sessionId, afterSeq, scope: 'main', role: 'user',
+      limit: afterSeq === 0 ? 1 : MAX_TRANSCRIPT_MESSAGES_PAGE_SIZE,
+      ...(params.signal ? { signal: params.signal } : {}),
+    });
+    for (const row of page.messages) {
+      if (row.sidechainId) continue;
+      const body = decodeTranscriptBody(openTranscriptMessage(row, params));
+      if (!body) return null;
+      if (body.semanticRole === 'user') {
+        return { id: row.id, seq: row.seq, localId: row.localId || null };
+      }
+    }
+    if (!page.hasMore || page.nextAfterSeq === null || page.nextAfterSeq <= afterSeq) return null;
+    afterSeq = page.nextAfterSeq;
+  }
+}
+
+export async function fetchEarliestCommittedUserMessageLocalId(
+  params: Parameters<typeof fetchEarliestCommittedUserMessage>[0],
 ): Promise<string | null> {
-  const page = await fetchEncryptedTranscriptMessagesPage({
-    token: params.token, sessionId: params.sessionId, afterSeq: 0, limit: 1, scope: 'main', role: 'user',
-    ...(params.signal ? { signal: params.signal } : {}),
-  });
-  const first = page.messages[0];
-  if (!first || decodeTranscriptBody(openTranscriptMessage(first, params))?.semanticRole !== 'user') return null;
-  return typeof first.localId === 'string' && first.localId.length > 0 ? first.localId : null;
+  return (await fetchEarliestCommittedUserMessage(params))?.localId ?? null;
 }
 
 /** Source identity lives inside the Session's mode-protected message metadata. */

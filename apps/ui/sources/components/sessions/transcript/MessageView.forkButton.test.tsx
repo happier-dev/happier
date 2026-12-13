@@ -3,6 +3,7 @@ import renderer, { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createTestSessionTranscriptSource, renderScreen as renderBaseScreen, wrapWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
+import type { UserTextMessage } from '@happier-dev/session-core/messages';
 import { installMessageViewCommonModuleMocks } from './messageViewTestHelpers';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -17,6 +18,7 @@ const resolvePreferredServerIdForSessionIdSpy = vi.fn<(sessionId: string) => str
 const storageStoreRef = vi.hoisted(() => ({ current: null as any }));
 
 let replayEnabled = true;
+let initialUserMessage: UserTextMessage | null = null;
 let committedActionsEnabled = true;
 let copyButtonsVisible = true;
 let nativeForkServerId: string | null = null;
@@ -33,13 +35,16 @@ function wrapMessage(element: React.ReactElement) {
       {authenticated}
     </AppSessionTranscriptSourceProvider>;
   }
-  return wrapWithSessionTranscriptSource(authenticated, createTestSessionTranscriptSource({
+  const source = createTestSessionTranscriptSource({
     sessionId: 's1', serverId: 'server-a', metadata: sessionMetadata,
     forkSupportSource: sessionForkSupportSource,
     workspacePath: projectForSession?.key?.path ?? sessionMetadata?.path ?? null,
     interaction,
     navigate: routerPushSpy,
-  }));
+  });
+  return wrapWithSessionTranscriptSource(authenticated, { ...source,
+    useInitialUserMessage: enabled => enabled ? initialUserMessage : null,
+  });
 }
 
 async function renderScreen(element: React.ReactElement) {
@@ -185,6 +190,7 @@ installMessageViewCommonModuleMocks({
           active: true,
         },
       },
+      sessionMessagesHistoryStartLoaded: {},
       machines: machinesState,
       getProjectForSession: (sessionId: string) => (sessionId === 's1' ? projectForSession : null),
     } as any);
@@ -362,6 +368,7 @@ describe('MessageView historical fork', () => {
       return { kind: 'available', sessionId, serverId: 'server-a' };
     });
     replayEnabled = true;
+    initialUserMessage = null;
     copyButtonsVisible = true;
     nativeForkServerId = null;
     sessionMetadata = { machineId: 'm1' };
@@ -445,11 +452,12 @@ describe('MessageView historical fork', () => {
     expect(findForkMenu(screen.tree.root, 'm1')).toBeDefined();
   });
 
-  it('offers Fork for the first user prompt with Replay off, while later prompts still need a history route', async () => {
+  it.each([1, 3])('offers Fork for the first user prompt at seq %s with Replay off', async (firstSeq) => {
     replayEnabled = false;
     const { MessageView } = await import('./MessageView');
-    const first = { kind: 'user-text', id: 'first', createdAt: 1, text: '  Draft this  ', seq: 1, localId: null } as const;
-    const later = { ...first, seq: 3, id: 'later' } as const;
+    const first = { kind: 'user-text', id: 'first', createdAt: 1, text: '  Draft this  ', seq: firstSeq, localId: null } as const;
+    if (firstSeq > 1) initialUserMessage = first;
+    const later = { ...first, seq: 7, id: 'later' } as const;
     const screen = await renderScreen(<>
       <MessageView message={first} metadata={null} sessionId="s1" />
       <MessageView message={later} metadata={null} sessionId="s1" />
@@ -457,7 +465,8 @@ describe('MessageView historical fork', () => {
 
     await selectFork(screen, first.id);
     expect(openSessionForkStrategyFlowSpy).toHaveBeenCalledWith(expect.objectContaining({
-      forkPoint: { type: 'seq', upToSeqInclusive: 1 }, restoredDraftText: '  Draft this  ',
+      forkPoint: { type: 'seq', upToSeqInclusive: firstSeq }, restoredDraftText: '  Draft this  ',
+      firstUserSequence: firstSeq > 1 ? firstSeq : undefined,
     }));
     expect(findForkMenu(screen.tree.root, later.id)).toBeUndefined();
   });

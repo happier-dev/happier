@@ -63,6 +63,7 @@ export function resolveSessionForkStrategyAvailability(params: Readonly<{
     session: SessionForkSupportSource | null | undefined;
     forkPoint: SessionForkPoint;
     sourceMessageRole?: 'user' | 'agent';
+    firstUserSequence?: number;
     replayEnabled: boolean | null | undefined;
     /**
      * The caller's already-resolved `sessions.agentSwitching` decision for THIS
@@ -76,7 +77,9 @@ export function resolveSessionForkStrategyAvailability(params: Readonly<{
   const session = params.session ?? null;
   if (!session) return UNAVAILABLE;
   if (!isUsableForkPoint(params.forkPoint)) return UNAVAILABLE;
-  if (params.forkPoint.type === 'seq' && isFirstPromptForkTarget(params.forkPoint.upToSeqInclusive, params.sourceMessageRole)) {
+  if (params.forkPoint.type === 'seq' && isFirstPromptForkTarget(
+    params.forkPoint.upToSeqInclusive, params.sourceMessageRole, params.firstUserSequence,
+  )) {
     return { ...UNAVAILABLE, firstPrompt: true };
   }
 
@@ -127,6 +130,7 @@ export function canForkFromMessage(params: {
   session: SessionForkSupportSource | null | undefined;
   messageSeq: number | null;
   sourceMessageRole?: 'user' | 'agent';
+  firstUserSequence?: number;
   replayEnabled: boolean | null | undefined;
   agentSwitchingEnabled: boolean;
   currentAgentCapabilities?: CurrentProjectedAgentCapabilities | null;
@@ -137,6 +141,7 @@ export function canForkFromMessage(params: {
     session: params.session,
     forkPoint: { type: 'seq', upToSeqInclusive: messageSeq },
     sourceMessageRole: params.sourceMessageRole,
+    firstUserSequence: params.firstUserSequence,
     replayEnabled: params.replayEnabled,
     agentSwitchingEnabled: params.agentSwitchingEnabled,
     currentAgentCapabilities: params.currentAgentCapabilities,

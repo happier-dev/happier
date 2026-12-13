@@ -1,22 +1,19 @@
+import axios, { type AxiosAdapter } from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { HttpStatusError } from '@/api/client/httpStatusError';
 import type { Credentials } from '@/persistence';
 
-const { axiosGetMock } = vi.hoisted(() => ({
-  axiosGetMock: vi.fn(),
-}));
-
-vi.mock('axios', () => ({
-  default: {
-    get: axiosGetMock,
-  },
-  get: axiosGetMock,
-}));
+function respondFromHome(status: number, data: unknown) {
+  const adapter = vi.fn<AxiosAdapter>(async config => ({ status, data, statusText: '', headers: {}, config }));
+  axios.defaults.adapter = adapter;
+  return adapter;
+}
 
 describe('resolveForkCutoffSeqInclusive timeouts', () => {
   const prevServerUrl = process.env.HAPPIER_SERVER_URL;
   const prevTimeout = process.env.HAPPIER_SESSION_CONTROL_HTTP_TIMEOUT_MS;
+  const previousAdapter = axios.defaults.adapter;
 
   afterEach(() => {
     if (prevServerUrl === undefined) delete process.env.HAPPIER_SERVER_URL;
@@ -25,28 +22,24 @@ describe('resolveForkCutoffSeqInclusive timeouts', () => {
     if (prevTimeout === undefined) delete process.env.HAPPIER_SESSION_CONTROL_HTTP_TIMEOUT_MS;
     else process.env.HAPPIER_SESSION_CONTROL_HTTP_TIMEOUT_MS = prevTimeout;
 
-	    vi.restoreAllMocks();
-	    axiosGetMock.mockReset();
-	    vi.resetModules();
-	  });
+    axios.defaults.adapter = previousAdapter;
+    vi.resetModules();
+  });
 
   it('uses configuration.sessionControlHttpTimeoutMs for session message fetches', async () => {
     process.env.HAPPIER_SERVER_URL = 'http://server.example.test';
     process.env.HAPPIER_SESSION_CONTROL_HTTP_TIMEOUT_MS = '54321';
 
     vi.resetModules();
-    axiosGetMock.mockResolvedValueOnce({
-      status: 200,
-      data: {
-        messages: [
-          {
-            seq: 1,
-            createdAt: 1,
-            content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'hi' } } },
-          },
-        ],
-      },
-    } as any);
+    const request = respondFromHome(200, {
+      messages: [
+        {
+          seq: 1,
+          createdAt: 1,
+          content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'hi' } } },
+        },
+      ],
+    });
 
     const { resolveForkCutoffSeqInclusive } = await import('./resolveForkCutoffSeqInclusive');
 
@@ -62,18 +55,15 @@ describe('resolveForkCutoffSeqInclusive timeouts', () => {
       targetSeqInclusive: 1,
     });
 
-    expect(axiosGetMock).toHaveBeenCalledTimes(1);
-    expect(axiosGetMock.mock.calls[0]?.[1]?.timeout).toBe(54_321);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0]?.[0].timeout).toBe(54_321);
   });
 
   it('throws a stable auth status error for terminal auth failures', async () => {
     process.env.HAPPIER_SERVER_URL = 'http://server.example.test';
 
     vi.resetModules();
-    axiosGetMock.mockResolvedValueOnce({
-      status: 403,
-      data: {},
-    } as any);
+    respondFromHome(403, {});
 
     const { resolveForkCutoffSeqInclusive } = await import('./resolveForkCutoffSeqInclusive');
 
@@ -99,10 +89,7 @@ describe('resolveForkCutoffSeqInclusive timeouts', () => {
     process.env.HAPPIER_SERVER_URL = 'http://server.example.test';
 
     vi.resetModules();
-    axiosGetMock.mockResolvedValueOnce({
-      status: 503,
-      data: { error: 'session_transcript_stored_content_unavailable' },
-    } as any);
+    respondFromHome(503, { error: 'session_transcript_stored_content_unavailable' });
 
     const { resolveForkCutoffSeqInclusive } = await import('./resolveForkCutoffSeqInclusive');
     const credentials: Credentials = {
