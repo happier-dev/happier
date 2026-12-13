@@ -84,6 +84,8 @@ export type HappierItemBehaviorInput = HappierItemSemanticInput & Readonly<{
   showDivider?: boolean;
   /** The row draws two or more lines (a subtitle or described content under its title). */
   multiline?: boolean;
+  /** The row stands in a page section's rows (flat or on a card), where every row its group divides is ruled. */
+  sectionRow?: boolean;
 }>;
 
 export type HappierItemBehavior = Readonly<{
@@ -104,6 +106,16 @@ export type HappierItemBehavior = Readonly<{
  * busy state, density, divider, accessory placement and row-action policy do
  * not fork between those renderers.
  */
+/**
+ * Whether a row its group divides draws its hairline. A page section's rows (flat or on a card) are all ruled, one-line
+ * rows included, so a section reads as one run of lines from the text edge (owner report 2026-12-13, PC-FLAT-AUDIT-1213;
+ * final lab presets-crews-final "A list of settings · flat"). Elsewhere the one list-row rule holds (owner 2026-11-17,
+ * DESIGN.md 2026-11-15): only a row of two or more lines is ruled; a one-line row parts from the next by its height.
+ */
+export function resolveHappierRowDividerVisible(input: Readonly<{ showDivider?: boolean; multiline?: boolean; sectionRow?: boolean }>): boolean {
+  return input.showDivider === true && (input.multiline === true || input.sectionRow === true);
+}
+
 export function resolveHappierItemBehavior(input: HappierItemBehaviorInput): HappierItemBehavior {
   const isRadio = input.role === 'radio';
   const hasState = isRadio
@@ -139,9 +151,7 @@ export function resolveHappierItemBehavior(input: HappierItemBehaviorInput): Hap
     interactive: input.hasPrimaryAction,
     secondaryActionsEnabled: enabled && input.hasSecondaryActions === true,
     density: input.density ?? 'comfortable',
-    // One list-row rule for every row, sheets included (owner 2026-11-17 23:52Z, DESIGN.md 2026-11-15): only a row of
-    // two or more lines is ruled; a one-line row parts from the next by its height, whatever its group asks.
-    dividerVisible: input.showDivider === true && input.multiline === true,
+    dividerVisible: resolveHappierRowDividerVisible(input),
     selectionVisible: (input.selected === true || input.focused === true)
       && (input.selectableItemCount ?? 2) > 1,
     accessoryPlacement: hasAccessory && input.accessoryOutsidePressable === true ? 'outside' : 'inside',

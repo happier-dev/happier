@@ -270,7 +270,8 @@ describe('Work primitives for plugin authors', () => {
 
   // Owner ruling 2026-11-17 23:52Z, Inbox Updates included (WAVE-ACCEPT-1118D): a page work row is ruled only when its
   // summary draws two or more lines; a one-line row parts by its height.
-  it('rules a page row only when its summary draws two or more lines', () => {
+  // A page section rules every row its group divides, one-line rows included (owner report 2026-12-13, PC-FLAT-AUDIT-1213).
+  it('rules a page section row whatever its summary\'s line count', () => {
     const { HappierWorkRowShell, isHappierWorkSummaryMultiline } = authorBarrel;
     const section = { rowDividerColor: 'rgb(1, 2, 3)', rowInsetPx: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx, framed: true };
     const ruled = (facts: readonly string[], byline?: { text: string }) => {
@@ -288,7 +289,7 @@ describe('Work primitives for plugin authors', () => {
       unmount();
       return found;
     };
-    expect([ruled([]), ruled(['2 files changed']), ruled([], { text: 'Ada' })]).toEqual([false, true, true]);
+    expect([ruled([]), ruled(['2 files changed']), ruled([], { text: 'Ada' })]).toEqual([true, true, true]);
   });
 
   it('keeps the column on a row with no date, so the controls above and below it share an edge', () => {

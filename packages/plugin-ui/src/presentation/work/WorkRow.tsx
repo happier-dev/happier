@@ -12,6 +12,7 @@ import { happierPageRowDividerInset, happierPageRowDividerWidth, useHappierPageS
 import type { HappierLayoutChangeEvent, HappierPortableStyle, HappierStyleProp } from '../portableTypes.js';
 import { resolveHappierWorkStatusWordColor, type HappierWorkStatusTone } from './workStatus.js';
 import { HAPPIER_COLLECTION_LIST_METRICS } from '../collection/CollectionList.js';
+import { resolveHappierRowDividerVisible } from '../collection/semantics.js';
 import { HAPPIER_COLLECTION_ROW_METRICS, HappierCollectionRowMain } from '../collection/CollectionRowContent.js';
 import {
   HAPPIER_WORK_PANE_METRICS,
@@ -254,7 +255,8 @@ export const HappierWorkRowShell = memo(function HappierWorkRowShell(props: Happ
     leadingPx: HAPPIER_PAGE_METRICS.rowLeadingColumnPx + HAPPIER_PAGE_METRICS.rowLeadingGapPx + (props.level ?? 0) * LEVEL_INDENT_PX,
     framed: pageSection.framed,
   });
-  const divider = page && props.showDivider === true && props.multiline === true && pageSection !== null && dividerInset !== null ? (
+  const divider = page && pageSection !== null && dividerInset !== null
+    && resolveHappierRowDividerVisible({ showDivider: props.showDivider, multiline: props.multiline, sectionRow: true }) ? (
     <View
       pointerEvents="none"
       style={{

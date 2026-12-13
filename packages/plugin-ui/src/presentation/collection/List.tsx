@@ -916,8 +916,9 @@ export function HappierListItem({
     hasAccessory: accessory !== undefined && accessory !== null,
     accessoryOutsidePressable,
     showDivider: catalogRow ? false : showDivider,
-    // A sheet row is ruled only when it has two or more lines (the one list-row rule).
+    // A page section's rows are all ruled; elsewhere a row is ruled only with two or more lines (the one list-row rule).
     multiline: described,
+    sectionRow: pageSection !== null,
   });
   const isInteractive = behavior.interactive;
   // A collection's row with no press of its own (it holds sibling controls) is itself the roving stop.

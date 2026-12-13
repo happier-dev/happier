@@ -106,7 +106,8 @@ describe('plugin page anatomy through the shared page owners', () => {
       expect(disabled.getAttribute('aria-disabled')).toBe('true');
       await act(async () => disabled.click());
       expect(onPress).toHaveBeenCalledTimes(1);
-      expect(rowHairlines(mount.container)).toHaveLength(0);
+      // A page section rules every row but its last, add rows included: one line between the two.
+      expect(rowHairlines(mount.container)).toHaveLength(1);
     } finally { mount.unmount(); }
   });
 
@@ -281,7 +282,8 @@ describe('plugin page anatomy through the shared page owners', () => {
     )).toThrow(/accessible name/i);
   });
 
-  it('draws a titled ItemGroup with its heading above one sheet and rules beneath multiline rows', () => {
+  // A page section rules every row but its last, one-line rows included (owner report 2026-12-13, PC-FLAT-AUDIT-1213).
+  it('draws a titled ItemGroup with its heading above one sheet and rules every row but the last', () => {
     const mount = mountPage(
       <ItemGroup title="Sync" description="How often the plugin checks for new issues." testID="section">
         <Item title="Interval" subtitle="Every 5 minutes" />
@@ -297,7 +299,7 @@ describe('plugin page anatomy through the shared page owners', () => {
     // The explanation is read before the rows, never as a footer under them.
     expect(text.indexOf('How often the plugin checks')).toBeLessThan(text.indexOf('Interval'));
 
-    expect(rowHairlines(section)).toHaveLength(1);
+    expect(rowHairlines(section)).toHaveLength(2);
     expect(section.querySelector('[role="separator"]')).toBeNull();
 
     const sheet = Array.from(section.querySelectorAll<HTMLElement>('div'))

@@ -1268,6 +1268,9 @@ function ItemRow(props: ItemProps & Readonly<{
     // dimmed row's do, instead of fading with the row; its marks and controls still fade (Move review, 2026-11-24).
     const explainsDisabled = Boolean(disabled) && hasSubtitleContent && !isCatalogRow;
     const disabledPartFade = explainsDisabled ? DISABLED_PART_FADE : null;
+    const isMenuRow = rowRole === 'menu';
+    const pageSheetContext = useHappierPageSection();
+    const pageSheet = isMenuRow || isCatalogRow ? null : pageSheetContext;
     const sharedItemBehavior = resolveHappierItemBehavior({
         role: isRadioRole ? 'radio' : inferredInteractiveWebRole === 'option' ? 'option' : 'button',
         selected,
@@ -1287,8 +1290,9 @@ function ItemRow(props: ItemProps & Readonly<{
         // A section's last row never draws a hairline, even when a wrapping row component did not
         // forward the `showDivider` its group injected (the row's position is the group's fact).
         showDivider: !isCatalogRow && showDivider && rowPosition?.isLast !== true,
-        // A sheet row is ruled only when it has two or more lines (the one list-row rule).
+        // A page section's rows are all ruled; elsewhere a row is ruled only with two or more lines (the one list-row rule).
         multiline: hasSubtitleContent,
+        sectionRow: pageSheet !== null,
     });
     const resolvedDensity = sharedItemBehavior.density;
 
@@ -1311,7 +1315,6 @@ function ItemRow(props: ItemProps & Readonly<{
     const isCompact = resolvedDensity === 'compact';
     const isTight = resolvedDensity === 'tight';
     const resolvedIconDensity = isTight ? 'tight' : isCompact ? 'compact' : isCozy ? 'cozy' : 'comfortable';
-    const isMenuRow = rowRole === 'menu';
     const listPresentation = useListPresentation();
     const sidePaneTextEdge = useSidePaneTextEdge();
     const isPageRow = listPresentation === 'page' && !isMenuRow && !isCatalogRow;
@@ -1348,8 +1351,6 @@ function ItemRow(props: ItemProps & Readonly<{
     const floatingList = useFloatingListSurface();
     const containedList = usePageListInsets() === 'contained';
     const [accessoryWidthPx, setAccessoryWidthPx] = React.useState<number | null>(null);
-    const pageSheetContext = useHappierPageSection();
-    const pageSheet = isMenuRow || isCatalogRow ? null : pageSheetContext;
     // A row on a drawn sheet rounds its fill with the sheet's corners; a row laid flat on a page or a pane is
     // full-bleed, so its hover, press and selection fills are square and span the whole row.
     const bareSectionRow = React.useContext(BareSectionRowsContext) && !isMenuRow && !isCatalogRow;

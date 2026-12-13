@@ -7,7 +7,7 @@ import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { CollectionSkeletonRows, type CollectionSkeletonLeadingMark } from '@/components/ui/lists/collection/CollectionList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
-import { happierPageRowDividerWidth, resolveHappierItemBehavior } from '@happier-dev/plugin-ui/presentation';
+import { happierPageRowDividerWidth, resolveHappierItemBehavior, useHappierPageSection } from '@happier-dev/plugin-ui/presentation';
 import { useItemGroupRowPosition } from '@/components/ui/lists/ItemGroupRowPosition';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
 import { useSectionLeadingColumn } from '@/components/ui/lists/sectionLeadingColumn';
@@ -151,6 +151,7 @@ export const ItemLoadStateRows = React.memo(function ItemLoadStateRows(props: Re
     // The reserved rows take the real rows' box at the user's density, so nothing moves when they arrive.
     const rowMetrics = usePageRowMetrics(props.shape);
     const sectionDividers = React.useContext(ItemLoadStateRowDividersContext);
+    const pageSection = useHappierPageSection();
     const rowPosition = useItemGroupRowPosition();
     const bleedStyle = useSectionRowBleedStyle();
     const hasLeadingMark = props.state.kind === 'loading' && props.leadingMark !== undefined;
@@ -165,6 +166,7 @@ export const ItemLoadStateRows = React.memo(function ItemLoadStateRows(props: Re
         hasPrimaryAction: false,
         showDivider: sectionDividers,
         multiline: lines === 2,
+        sectionRow: pageSection !== null,
     }).dividerVisible;
     // A page row's hairline stands in its flow, under the row: each reserved row keeps that room, and the last one
     // keeps it, with its hairline, when the arriving last row will draw one.

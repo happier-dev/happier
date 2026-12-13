@@ -209,23 +209,34 @@ describe('ItemGroup page sections render through the shared page sheet', () => {
         expect(dividers.map((color) => color !== null)).toEqual([true, false, true, false]);
     });
 
-    // Owner ruling 2026-11-17 23:52Z (DESIGN.md 2026-11-15 "One list-row rule"), sheets included (DBW ORCH O10): a sheet
-    // row is ruled only when it has two or more lines; a one-line row parts from the next by its height alone.
-    it('rules only the two-line rows of a sheet, never a one-line row', async () => {
-        const { ItemGroup, Item, ListPresentationProvider } = await loadModules();
-        const screen = await renderScreen(
-            <ListPresentationProvider value="page">
-                <ItemGroup title="Profile & account">
-                    <Item testID="row-a" title="Account" subtitle="Manage your account details" />
-                    <Item testID="row-b" title="Theme" />
-                    <Item testID="row-c" title="Usage" subtitle="Tokens and costs" />
-                    <Item testID="row-d" title="Machines" subtitle="36 offline" />
-                </ItemGroup>
-            </ListPresentationProvider>,
-        );
-        const dividers = rowDividers(screen, ['row-a', 'row-b', 'row-c', 'row-d']);
-        expect(dividers.map((color) => color !== null)).toEqual([true, false, true, false]);
-    });
+    // A page section rules every row but its last, one-line rows included, from the text edge past the icon column
+    // (owner report 2026-12-13, PC-FLAT-AUDIT-1213: lines under some rows and not others read inconsistent; final lab
+    // presets-crews-final "A list of settings · flat": "A faint line between rows, starting where the text starts").
+    for (const surface of ['flat', 'sheet'] as const) {
+        it(`rules every row of a mixed ${surface} section but the last, one-line rows included, from the text edge`, async () => {
+            const { ItemGroup, Item, ListPresentationProvider, presentation } = await loadModules();
+            const { PAGE_LIST_METRICS } = await import('./pageListMetrics');
+            const glyph = React.createElement('View');
+            const screen = await renderScreen(
+                <presentation.HappierPageSectionDefaultSurfaceContext.Provider value={surface}>
+                    <ListPresentationProvider value="page">
+                        <ItemGroup title="Profile & account">
+                            <Item testID="row-a" title="Account" icon={glyph} onPress={() => {}} />
+                            <Item testID="row-b" title="Teams" subtitle="2 Teams" icon={glyph} onPress={() => {}} />
+                            <Item testID="row-c" title="Machines" icon={glyph} onPress={() => {}} />
+                            <Item testID="row-d" title="Usage" icon={glyph} onPress={() => {}} />
+                        </ItemGroup>
+                    </ListPresentationProvider>
+                </presentation.HappierPageSectionDefaultSurfaceContext.Provider>,
+            );
+            const seams = rowSeams(screen, ['row-a', 'row-b', 'row-c', 'row-d']);
+            expect(seams.map((seam) => seam !== null)).toEqual([true, true, true, false]);
+            const iconless = PAGE_LIST_METRICS.rowLeadingColumnPx + PAGE_LIST_METRICS.rowLeadingGapPx;
+            const starts = seams.slice(0, 3).map((seam) => Number(seam?.start));
+            expect(new Set(starts).size).toBe(1);
+            expect(starts[0]).toBeGreaterThanOrEqual(iconless);
+        });
+    }
 
     it('draws no hairline under the last row when a row component does not forward the divider prop', async () => {
         const { ItemGroup, Item, ListPresentationProvider } = await loadModules();
