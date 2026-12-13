@@ -1,0 +1,257 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, expect, it, vi } from 'vitest';
+import { WorkflowRunControlResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { standardCleanup } from '@/dev/testkit';
+import {
+  createWorkflowDefinitionFixture,
+  createWorkflowRunListStorageFixture,
+  createWorkflowRunSummaryFixture,
+} from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import {
+  createSessionFilesViewFixture,
+  installSessionFilesViewBoundaries,
+  prepareSessionFilesViewTestkit,
+} from '@/components/sessions/files/views/sessionFilesViewTestkit';
+
+installSessionFilesViewBoundaries({ platformOS: 'web' });
+await prepareSessionFilesViewTestkit();
+
+let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>> | undefined;
+afterEach(async () => {
+  standardCleanup();
+  await fixture?.dispose();
+  fixture = undefined;
+});
+
+type WorkflowStorageOperation = Readonly<{
+  operation?: string;
+  request?: Readonly<{ runIds?: readonly string[] }>;
+  runId?: string;
+  expectedRevision?: number;
+}>;
+
+function createRunningReviewArtifact(params: Readonly<{
+  reviewId: string;
+  runId: string;
+  sourceServerId: string;
+}>): Extract<DecryptedArtifact, { isDecrypted: true }> {
+  return {
+    id: params.reviewId,
+    sourceServerId: params.sourceServerId,
+    title: 'Running review lean summary check',
+    isDecrypted: true,
+    header: {
+      kind: 'review.v1',
+      v: 1,
+      reviewId: params.reviewId,
+      title: 'Running review lean summary check',
+    },
+    body: JSON.stringify({
+      v: 1,
+      rounds: [{
+        ordinal: 1,
+        state: 'running',
+        startedAt: 1,
+        finishedAt: null,
+        reviewerIds: [],
+        runs: [{ kind: 'workflow', runId: params.runId }],
+      }],
+    }),
+    ownerAccountId: 'alice',
+    access: 'owner',
+    storageMode: 'plain',
+    headerVersion: 1,
+    bodyVersion: 1,
+    seq: 1,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+}
+
+it('hydrates an uncached running Review Stop action via 1 lean summary list call and 0 full workflow.run.get calls, then cancels on press', async () => {
+  const reviewId = 'w94-r3-cold-review';
+  const runId = '55555555-5555-4555-8555-555555555551';
+  const run = createWorkflowRunSummaryFixture({
+    id: runId,
+    ownerAccountId: 'alice',
+    machineId: 'm1',
+    origin: { kind: 'direct' },
+  });
+  const stored = await createWorkflowRunListStorageFixture({
+    runs: [run],
+    definition: createWorkflowDefinitionFixture({
+      blocks: [{ kind: 'wait', id: 'review-wait', document: { text: 'Review in progress', references: [], attachments: [] } }],
+    }),
+  });
+  const operations: WorkflowStorageOperation[] = [];
+
+  fixture = await createSessionFilesViewFixture({
+    serverUrl: 'https://w94-r3-cold.test',
+    accountId: 'alice',
+    request: async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
+      if (path !== '/v3/automations/runs/workflow-storage') return Response.json({}, { status: 404 });
+      const input = JSON.parse(String(init?.body)) as WorkflowStorageOperation;
+      operations.push(input);
+      if (input.operation === 'list') return Response.json(stored);
+      if (input.operation === 'get') {
+        return Response.json({
+          run,
+          acceptedEnvelope: stored.acceptedEnvelopesByRunId[runId],
+          checkpointEnvelope: null,
+          resultEnvelope: null,
+          keyCensus: stored.keyCensusByRunId[runId],
+        });
+      }
+      if (input.operation === 'cancel') {
+        return Response.json(WorkflowRunControlResultV1Schema.parse({ run, intent: 'cancel_requested' }));
+      }
+      return Response.json({}, { status: 404 });
+    },
+  });
+
+  const artifact = createRunningReviewArtifact({ reviewId, runId, sourceServerId: fixture.scope.serverId });
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+
+  const { ReviewDetailHost } = await import('./ReviewDetailHost');
+  const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:stop')).not.toBeNull());
+    const listOps = operations.filter(op => op.operation === 'list');
+    const getOps = operations.filter(op => op.operation === 'get');
+    const invocationsOps = operations.filter(op => op.operation === 'invocations.list');
+    expect(listOps).toHaveLength(1);
+    expect(listOps[0]).toEqual(expect.objectContaining({
+      operation: 'list',
+      request: expect.objectContaining({ runIds: [runId] }),
+    }));
+    expect(getOps).toHaveLength(0);
+    expect(invocationsOps).toHaveLength(0);
+
+    await screen.pressByTestIdAsync('review-detail:stop');
+    await vi.waitFor(() => expect(operations).toContainEqual({
+      operation: 'cancel',
+      runId,
+      expectedRevision: run.revision,
+    }));
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:stop')).toBeNull());
+  } finally {
+    await screen.unmount();
+  }
+});
+
+it('issues 0 lean summary calls and 0 workflow.run.get calls when the running Review summary is already in the store', async () => {
+  const reviewId = 'w94-r3-warm-review';
+  const runId = '55555555-5555-4555-8555-555555555552';
+  const run = createWorkflowRunSummaryFixture({
+    id: runId,
+    ownerAccountId: 'alice',
+    machineId: 'm1',
+    origin: { kind: 'direct' },
+  });
+  const operations: WorkflowStorageOperation[] = [];
+
+  fixture = await createSessionFilesViewFixture({
+    serverUrl: 'https://w94-r3-warm.test',
+    accountId: 'alice',
+    request: async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
+      if (path !== '/v3/automations/runs/workflow-storage') return Response.json({}, { status: 404 });
+      operations.push(JSON.parse(String(init?.body)) as WorkflowStorageOperation);
+      return Response.json({}, { status: 404 });
+    },
+  });
+
+  const { getStorage } = await import('@/sync/domains/state/storage');
+  const { workflowRunRowFromSummary } = await import('@/sync/store/domains/workflowRuns');
+  const scope = { serverId: fixture.scope.serverId, accountId: 'alice' };
+  getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(run)], scope);
+
+  const artifact = createRunningReviewArtifact({ reviewId, runId, sourceServerId: fixture.scope.serverId });
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+
+  const { ReviewDetailHost } = await import('./ReviewDetailHost');
+  const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:stop')).not.toBeNull());
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(operations.filter(op => op.operation === 'list')).toHaveLength(0);
+    expect(operations.filter(op => op.operation === 'get')).toHaveLength(0);
+    expect(operations).toHaveLength(0);
+  } finally {
+    await screen.unmount();
+  }
+});
+
+it('aborts the in-flight lean summary read cleanly on unmount without unhandled rejections', async () => {
+  const reviewId = 'w94-r3-abort-review';
+  const runId = '55555555-5555-4555-8555-555555555553';
+  const operations: WorkflowStorageOperation[] = [];
+  let capturedSignal: AbortSignal | null | undefined;
+  let resolveStarted: (() => void) | undefined;
+  const readStarted = new Promise<void>(resolve => { resolveStarted = resolve; });
+  const unhandledRejections: unknown[] = [];
+  const onUnhandledRejection = (reason: unknown) => { unhandledRejections.push(reason); };
+  process.on('unhandledRejection', onUnhandledRejection);
+
+  fixture = await createSessionFilesViewFixture({
+    serverUrl: 'https://w94-r3-abort.test',
+    accountId: 'alice',
+    request: async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
+      if (path !== '/v3/automations/runs/workflow-storage') return Response.json({}, { status: 404 });
+      const input = JSON.parse(String(init?.body)) as WorkflowStorageOperation;
+      operations.push(input);
+      if (input.operation === 'list') {
+        capturedSignal = init?.signal;
+        resolveStarted?.();
+        return await new Promise<Response>((_resolve, reject) => {
+          const abort = () => reject(new DOMException('Aborted', 'AbortError'));
+          if (init?.signal?.aborted) {
+            abort();
+            return;
+          }
+          init?.signal?.addEventListener('abort', abort, { once: true });
+        });
+      }
+      return Response.json({}, { status: 404 });
+    },
+  });
+
+  const artifact = createRunningReviewArtifact({ reviewId, runId, sourceServerId: fixture.scope.serverId });
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+
+  const { ReviewDetailHost } = await import('./ReviewDetailHost');
+  const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
+  try {
+    await vi.waitFor(() => expect(operations.length).toBeGreaterThan(0));
+    expect(operations.filter(op => op.operation === 'get')).toHaveLength(0);
+    await readStarted;
+    expect(capturedSignal).toBeDefined();
+    expect(capturedSignal?.aborted).toBe(false);
+
+    await screen.unmount();
+
+    expect(capturedSignal?.aborted).toBe(true);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const { getStorage } = await import('@/sync/domains/state/storage');
+    const { workflowRunStoreKey } = await import('@/sync/store/domains/workflowRuns');
+    const scope = { serverId: fixture.scope.serverId, accountId: 'alice' };
+    expect(getStorage().getState().workflowRunsById[workflowRunStoreKey(runId, scope)]).toBeUndefined();
+    expect(unhandledRejections).toEqual([]);
+  } finally {
+    process.off('unhandledRejection', onUnhandledRejection);
+  }
+});

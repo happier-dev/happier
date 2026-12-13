@@ -83,8 +83,7 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { useWorkflowRun } from '@/sync/store/hooks';
-import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
-import { publishOpenedWorkflowRunDetail } from '@/sync/engine/workflows/refreshWorkflowRun';
+import { refreshWorkflowRunsByIds } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { useWorkflowInlineRunControls } from '@/components/workflows/run/useWorkflowInlineRunControls';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { formatReviewRequesterByline, reviewRequesterPrincipal } from '../reviewRequesterPresentation';
@@ -1057,9 +1056,7 @@ function ReviewRunStop(props: Readonly<{ runId: string; sourceServerId: string |
   React.useEffect(() => {
     if (known || !lifetime) return;
     const controller = new AbortController();
-    void createWorkflowRunDetailActions({ accountLifetime: lifetime }).getRun(props.runId, controller.signal, { includeUsage: false }).then(detail => {
-      if (!controller.signal.aborted && lifetime.isCurrent()) publishOpenedWorkflowRunDetail(detail, lifetime.scope);
-    }, () => undefined);
+    void refreshWorkflowRunsByIds([props.runId], { accountLifetime: lifetime, fence: lifetime, signal: controller.signal }).catch(() => undefined);
     return () => controller.abort();
   }, [known, lifetime, props.runId]);
   React.useEffect(() => () => props.onAction(null), [props.onAction]);

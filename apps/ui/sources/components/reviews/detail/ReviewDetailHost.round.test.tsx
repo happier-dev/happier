@@ -271,6 +271,7 @@ it.each([true, false])('stops a secondary Home Review through its source Account
       const input: unknown = JSON.parse(String(init?.body));
       sourceOperations.push(input);
       const operation = input && typeof input === 'object' && 'operation' in input ? input.operation : null;
+      if (operation === 'list') return Response.json(stored);
       if (operation === 'get') return Response.json({ run, acceptedEnvelope: stored.acceptedEnvelopesByRunId[runId],
         checkpointEnvelope: null, resultEnvelope: null, keyCensus: stored.keyCensusByRunId[runId] });
       if (operation === 'invocations.list') return Response.json({ invocations: [], parentRevision: run.revision,
@@ -307,6 +308,7 @@ it.each([true, false])('stops a secondary Home Review through its source Account
     expect(sourceOperations).not.toContainEqual(expect.objectContaining({ operation: 'invocations.list' }));
     expect(activeOperations).toEqual([]);
     expect(getStorage().getState().workflowRunsById[workflowRunStoreKey(runId, activeScope)]?.summary).toEqual(activeRun);
-    expect(sourceOperations.some(input => input && typeof input === 'object' && 'operation' in input && input.operation === 'get')).toBe(!cached);
+    expect(sourceOperations.some(input => input && typeof input === 'object' && 'operation' in input && input.operation === 'list')).toBe(!cached);
+    expect(sourceOperations.some(input => input && typeof input === 'object' && 'operation' in input && input.operation === 'get')).toBe(false);
   } finally { await screen.unmount(); await source.dispose(); }
 });
