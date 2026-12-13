@@ -5,11 +5,13 @@ import { resolveConfiguredNativeHomePath } from '@happier-dev/plugin-sdk/fs';
 import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import { devinNativeHome } from '../agent/connectedAccount.js';
 import { DEVIN_NATIVE_FILE, parseDevinNativeCredentials } from './nativeCredentials.js';
+import { readDevinAccountQuota } from './quota.js';
 import { devinConnectedAccountRuntime as portable } from './runtime.js';
 
 /** Only explicit selected-Machine import reads a native file; Account UI has no filesystem edge. */
 export const devinNativeConnectedAccountRuntime: ConnectedAccountRuntime = {
   ...portable,
+  quota: readDevinAccountQuota,
   authentication: { modes: { ...portable.authentication.modes,
     'native-import': { kind: 'manual', async complete(input, context, options) {
       const failure = () => ({ status: 'unavailable' as const, diagnostic: {

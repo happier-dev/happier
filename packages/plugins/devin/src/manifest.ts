@@ -1,5 +1,6 @@
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { definePlugin } from '@happier-dev/plugin-sdk';
+import { DEVIN_DEFAULT_API_SERVER } from './connectedAccounts/nativeCredentials.js';
 import { devinNativeConnectedAccountRuntime } from './connectedAccounts/nativeRuntime.js';
 import { DEVIN_PERSONAL_ACCESS_TOKEN_KEY, DEVIN_PERSONAL_ACCESS_TOKEN_MODE } from './connectedAccounts/runtime.js';
 import { DEVIN_CONNECTED_ACCOUNT_LAUNCH, DEVIN_NATIVE_PURPOSE } from './agent/connectedAccount.js';
@@ -37,6 +38,11 @@ export const DEVIN_PLUGIN = definePlugin({
       capability: 'network',
       reason: 'Authenticate Devin accounts and operate Sessions through the Devin Cloud API.',
       scope: { targets: [{ kind: 'fixedOrigin', origin: DEVIN_REST_ORIGIN }], methods: ['GET', 'POST'] },
+    }, {
+      id: 'devin-usage',
+      capability: 'network',
+      reason: 'Read usage limits for the selected Devin CLI account.',
+      scope: { targets: [{ kind: 'fixedOrigin', origin: DEVIN_DEFAULT_API_SERVER }], methods: ['POST'] },
     }, {
       id: 'devin-process',
       capability: 'process',
@@ -80,6 +86,14 @@ export const DEVIN_PLUGIN = definePlugin({
     'devin-account': {
       declaration: {
         title: 'Devin',
+        capabilities: ['usage'],
+        accountStatusConsent: {
+          notice: {
+            key: 'connectedServices.accountStatusConsent.devinNoticeBody',
+            fallback: "Sends your Devin CLI sign-in credential to Devin’s account service to read usage limits.",
+          },
+          learnMoreUrl: 'https://docs.devin.ai/cli/enterprise/devin-auth',
+        },
         ui: { iconResourceId: 'agent-mark' },
         authentication: {
           account: { artifactId: 'connected-account-authentication', exportName: 'activate' },

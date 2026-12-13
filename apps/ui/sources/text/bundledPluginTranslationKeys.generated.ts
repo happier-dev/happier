@@ -59,6 +59,7 @@ export type BundledPluginTranslationKey =
     | 'channels.telegram.setup.description'
     | 'channels.telegram.setup.submit'
     | 'channels.telegram.setup.title'
+    | 'connectedServices.accountStatusConsent.devinNoticeBody'
     | 'connectedServices.accountStatusConsent.googleAccountServiceNotice'
     | 'discord.automation.messageSource.setup.channel'
     | 'discord.automation.messageSource.setup.channel.description'
@@ -5412,6 +5413,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "channels.telegram.setup.description",
   "channels.telegram.setup.submit",
   "channels.telegram.setup.title",
+  "connectedServices.accountStatusConsent.devinNoticeBody",
   "connectedServices.accountStatusConsent.googleAccountServiceNotice",
   "discord.automation.messageSource.setup.channel",
   "discord.automation.messageSource.setup.channel.description",

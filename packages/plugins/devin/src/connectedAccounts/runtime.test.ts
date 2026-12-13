@@ -19,21 +19,80 @@ async function runtime() {
   if (!result) throw new Error('Devin account runtime is not registered');
   return result;
 }
-function context(status = 200, payload: unknown = { token: 'eyJ.fake.session' }, profile?: unknown) {
+function context(status = 200, payload: unknown = { token: 'eyJ.fake.session' }, profile?: unknown, headers = {}) {
   const credentials = store();
-  const requests: Array<{ url: string; body?: Uint8Array; headers?: Readonly<Record<string, string>> }> = [];
+  const requests: Array<{ url: string; body?: Uint8Array; headers?: Readonly<Record<string, string>>; redirect?: string }> = [];
   // HTTP is the external boundary; the complete registered plugin path remains real.
   const ctx = { attempt: { kind: 'connect', attemptId: 'fake-attempt' }, service: { pluginId: 'happier.agent.devin', localId: 'devin-account' },
     attemptCredentials: credentials, signal: new AbortController().signal,
     configuration: { target: { kind: 'attempt', attemptId: 'fake-attempt', service: { pluginId: 'happier.agent.devin', localId: 'devin-account' }, modeId: 'browser-session' }, revision: '1', values: {}, async getSecret() { return null; } },
     services: { http: { async request(request: typeof requests[number]) { requests.push(request);
-      return { status: request.url.endsWith('/self') ? profile ? 200 : 503 : status, finalUrl: request.url, headers: {},
+      return { status: request.url.endsWith('/self') ? profile ? 200 : 503 : status, finalUrl: request.url, headers,
         body: new TextEncoder().encode(JSON.stringify(request.url.endsWith('/self') ? profile : payload)) }; } } },
   } as ConnectedAccountAuthenticationContext;
   return { ctx, credentials, requests };
 }
 const completion = { code: 'fake-code', callbackUrl: 'http://localhost:53100/callback', state: 'fake-state', pkceVerifier: 'fake-verifier' };
 describe('Devin connected account through registered plugin', () => {
+  it('reads the first quota from the selected native login and does not send its REST PAT', async () => {
+    const owner = await runtime();
+    const { ctx, credentials, requests } = context(200, {
+      userStatus: {
+        userId: 'native-user',
+        planStatus: {
+          dailyQuotaRemainingPercent: 80, dailyQuotaResetAtUnix: 1_795_939_200,
+          weeklyQuotaRemainingPercent: 50, weeklyQuotaResetAtUnix: '1796457600',
+          planInfo: { planName: 'Pro' },
+        },
+      },
+    });
+    const read = {
+      ...ctx, credentials, invokedAtMs: 42, account: { service: ctx.service, accountId: 'saved-account' },
+    } as Parameters<NonNullable<ConnectedAccountRuntime['quota']>>[0];
+    const declaration = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.find(service => service.id === 'devin-account');
+    expect(declaration).toMatchObject({ capabilities: ['usage'], accountStatusConsent: { notice: expect.anything() } });
+    expect(owner.quota).toBeTypeOf('function');
+    await credentials.set('credentialMode', 'personal-access-token');
+    await credentials.set('personalAccessToken', 'cog_unused');
+    await expect(owner.quota!(read)).rejects.toMatchObject({ quotaFetchErrorCode: 'missing_auth' });
+    expect(requests).toHaveLength(0);
+
+    await credentials.set('credentialMode', 'session');
+    await credentials.set('sessionToken', 'devin-session-token$fixture');
+    await credentials.set('apiServerUrl', 'http://example.test');
+    await expect(owner.quota!(read)).rejects.toMatchObject({ quotaFetchErrorCode: 'malformed' });
+    expect(requests).toHaveLength(0);
+    await credentials.set('apiServerUrl', 'https://server.codeium.com');
+    const snapshot = await owner.quota!(read);
+    expect(snapshot).toMatchObject({
+      observedAtMs: 42, planLabel: 'Pro',
+      limits: [
+        { id: 'daily', remainingPct: 80, resetsAtMs: 1_795_939_200_000 },
+        { id: 'weekly', remainingPct: 50, resetsAtMs: 1_796_457_600_000 },
+      ],
+    });
+    expect(requests).toEqual([expect.objectContaining({
+      url: 'https://server.codeium.com/exa.seat_management_pb.SeatManagementService/GetUserStatus', redirect: 'error',
+    })]);
+    expect(JSON.parse(new TextDecoder().decode(requests[0]?.body))).toMatchObject({
+      metadata: { apiKey: 'devin-session-token$fixture' },
+    });
+  });
+
+  it('returns the provider retry delay on a rate-limited quota read', async () => {
+    const owner = await runtime();
+    const { ctx, credentials } = context(429, { internal: 'private response' }, undefined, { 'retry-after': '3600' });
+    await credentials.set('credentialMode', 'session');
+    await credentials.set('sessionToken', 'devin-session-token$fixture');
+    const read = {
+      ...ctx, credentials, invokedAtMs: 42, account: { service: ctx.service, accountId: 'native-user' },
+    } as Parameters<NonNullable<ConnectedAccountRuntime['quota']>>[0];
+    await expect(owner.quota!(read)).rejects.toMatchObject({
+      quotaFetchErrorCode: 'provider_backoff', retryAfterMs: 3_600_000,
+      message: expect.not.stringContaining('private response'),
+    });
+  });
+
   it('accepts a Saved Secret reference for the Devin Cloud service-user token field', () => {
     const declaration = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.find(service => service.id === DEVIN_CLOUD_ACCOUNT);
     const mode = declaration?.authentication?.modes.find(candidate => candidate.id === 'token');

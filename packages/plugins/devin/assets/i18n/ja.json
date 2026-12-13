@@ -3,5 +3,6 @@
   "profiles.aiBackend.devinSubtitleExperimental": "Devin CLI（実験的）",
   "sessionInfo.devinSessionId": "Devin セッション ID",
   "sessionInfo.devinSessionIdCopied": "Devin セッション ID をコピーしました",
-  "settingsAgents.plugins.devin.title": "Devin"
+  "settingsAgents.plugins.devin.title": "Devin",
+  "connectedServices.accountStatusConsent.devinNoticeBody": "使用量の上限を確認するため、Devin CLI のログイン認証情報を Devin のアカウントサービスに送信します。"
 }

@@ -3,5 +3,6 @@
   "profiles.aiBackend.devinSubtitleExperimental": "Devin CLI (expérimental)",
   "sessionInfo.devinSessionId": "Identifiant de session Devin",
   "sessionInfo.devinSessionIdCopied": "Identifiant de session Devin copié",
-  "settingsAgents.plugins.devin.title": "Devin"
+  "settingsAgents.plugins.devin.title": "Devin",
+  "connectedServices.accountStatusConsent.devinNoticeBody": "Envoie l’identifiant de connexion de la CLI Devin au service de comptes Devin pour consulter les limites d’utilisation."
 }

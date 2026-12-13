@@ -61,6 +61,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "channels.telegram.setup.description": "Wybierz połączone konto bota Telegram, aby je zweryfikować.",
   "channels.telegram.setup.submit": "Zweryfikuj bota",
   "channels.telegram.setup.title": "Skonfiguruj kanały Telegram",
+  "connectedServices.accountStatusConsent.devinNoticeBody": "Wysyła dane logowania Devin CLI do usługi kont Devin, aby odczytać limity użycia.",
   "connectedServices.accountStatusConsent.googleAccountServiceNotice": "Odczytuje użycie z usługi kont Google. Google oficjalnie nie obsługuje dostępu firm trzecich do tych usług; włączenie tej opcji pozostaje Twoją decyzją.",
   "discord.automation.messageSource.setup.channel": "Identyfikator kanału",
   "discord.automation.messageSource.setup.channel.description": "Podaj identyfikator kanału Discord, który bot może już czytać.",

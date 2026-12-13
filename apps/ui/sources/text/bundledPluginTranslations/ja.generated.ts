@@ -61,6 +61,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "channels.telegram.setup.description": "確認する Telegram Bot の接続済みアカウントを選択してください。",
   "channels.telegram.setup.submit": "Bot を確認",
   "channels.telegram.setup.title": "Telegram チャンネルを設定",
+  "connectedServices.accountStatusConsent.devinNoticeBody": "使用量の上限を確認するため、Devin CLI のログイン認証情報を Devin のアカウントサービスに送信します。",
   "connectedServices.accountStatusConsent.googleAccountServiceNotice": "Google のアカウントサービスから使用量を読み取ります。Google はこれらのサービスへのサードパーティからのアクセスを公式にはサポートしていません。有効にするかどうかはご自身の判断でお決めください。",
   "discord.automation.messageSource.setup.channel": "チャンネル ID",
   "discord.automation.messageSource.setup.channel.description": "ボットがすでに読み取れる Discord チャンネル ID を入力します。",

@@ -3,5 +3,6 @@
   "profiles.aiBackend.devinSubtitleExperimental": "Devin CLI（实验性）",
   "sessionInfo.devinSessionId": "Devin 会话 ID",
   "sessionInfo.devinSessionIdCopied": "已复制 Devin 会话 ID",
-  "settingsAgents.plugins.devin.title": "Devin"
+  "settingsAgents.plugins.devin.title": "Devin",
+  "connectedServices.accountStatusConsent.devinNoticeBody": "将 Devin CLI 登录凭据发送到 Devin 账户服务，以读取用量限额。"
 }
