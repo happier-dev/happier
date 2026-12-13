@@ -84,6 +84,7 @@ const SECTION_ORDER = ['fail', 'unread', 'pass', 'inapplicable'] as const;
 function projectGradeRowWithLiveUpdates(
   row: Row,
   updates: MachineUpdatesObservation | null,
+  machineId?: string,
 ): Row {
   if (row.check !== 'osUpdates') return row;
   if (updates === null) {
@@ -95,7 +96,7 @@ function projectGradeRowWithLiveUpdates(
   if ((updates.pendingSecurity ?? 0) > 0 && row.state === 'pass') {
     return {
       check: 'osUpdates', state: 'fail', risk: 'gap',
-      repair: { actionId: 'machines.setup.plan', target: 'osUpdates', inputHints: { scope: 'security' } },
+      ...(machineId ? { repair: { actionId: 'machines.setup.plan', target: { machineId }, inputHints: { scope: 'security' } } } : {}),
     };
   }
   return row;
@@ -110,6 +111,7 @@ export function MachineSecurityGradeSummary(
   props: Readonly<{
     view: MachineSecurityGradeView;
     machineName: string;
+    machineId?: string;
     fix: MachineSecurityFixControls;
     /** Live package counts belong to the pushed setup observation, not the grade's RPC snapshot. */
     updates: MachineUpdatesObservation | null;
@@ -126,7 +128,7 @@ export function MachineSecurityGradeSummary(
       />
     );
   }
-  const projectedRows = view.result.rows.map((row) => projectGradeRowWithLiveUpdates(row, props.updates));
+  const projectedRows = view.result.rows.map((row) => projectGradeRowWithLiveUpdates(row, props.updates, props.machineId));
   const visible = projectedRows.filter(
     (row) => row.state !== 'inapplicable',
   );

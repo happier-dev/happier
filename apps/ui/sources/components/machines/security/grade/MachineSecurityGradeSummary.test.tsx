@@ -340,7 +340,7 @@ describe('Machine Security grade summary', () => {
           check: 'osUpdates' as const,
           state: 'fail' as const,
           risk: 'gap' as const,
-          repair: { actionId: 'machines.setup.plan' as const, target: 'osUpdates' as const, inputHints: { scope: 'security' as const } },
+          repair: { actionId: 'machines.setup.plan' as const, target: { machineId: 'shop-prod' }, inputHints: { scope: 'security' as const } },
         },
         { check: 'firewall' as const, state: 'pass' as const },
       ],
@@ -375,11 +375,18 @@ describe('Machine Security grade summary', () => {
     };
     const drifted = { status: 'drifted' as const, pendingSecurity: 3, pendingAll: 5, rebootNeeded: false };
     const driftedScreen = await renderScreen(
-      <MachineSecurityGradeSummary view={{ kind: 'ready', result: stalePass }} machineName="shop-prod" updates={drifted} fix={fix} />,
+      <MachineSecurityGradeSummary view={{ kind: 'ready', result: stalePass }} machineName="shop-prod" machineId="shop-prod" updates={drifted} fix={fix} />,
     );
     const failGroup = driftedScreen.findByTestId('machine-security-grade-fail');
     expect(failGroup?.findAll((node) => node.props?.testID === 'machine-security-grade-row-osUpdates').length).toBeGreaterThan(0);
-    expect(driftedScreen.findByTestId('machine-security-grade-fix-osUpdates')).toBeTruthy();
+    const driftedFix = driftedScreen.findByTestId('machine-security-grade-fix-osUpdates');
+    expect(driftedFix).toBeTruthy();
+    await act(async () => { driftedFix?.props.onPress(); });
+    expect(fix.onFix).toHaveBeenCalledWith({
+      actionId: 'machines.setup.plan',
+      target: { machineId: 'shop-prod' },
+      inputHints: { scope: 'security' },
+    });
     const passAfterDrift = driftedScreen.findByTestId('machine-security-grade-pass');
     expect(passAfterDrift?.findAll((node) => node.props?.testID === 'machine-security-grade-row-osUpdates')).toEqual([]);
   });

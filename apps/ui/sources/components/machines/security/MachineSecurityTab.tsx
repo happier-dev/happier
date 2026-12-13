@@ -166,7 +166,7 @@ export function MachineSecurityTab(props: MachinePageTabBodyProps) {
           else if (repair.actionId === MACHINE_AGENT_ISOLATION_ACTION_IDS[1]) open('isolation');
         }}
         renderGrade={gradeView ? (fix) => (
-          <MachineSecurityGradeSummary view={gradeView} machineName={machineName} fix={fix} updates={security.updates.observation}
+          <MachineSecurityGradeSummary view={gradeView} machineName={machineName} machineId={props.machineId} fix={fix} updates={security.updates.observation}
             administratorCheck={administratorCheck} />
         ) : undefined}
         reach={
