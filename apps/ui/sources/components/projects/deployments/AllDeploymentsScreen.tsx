@@ -35,7 +35,6 @@ import { LIST_EXTENSION_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/pr
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useAppShellPluginUiDeclarationProjection, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useActiveDeploymentAccountLifetime, useServicesDeploymentInventory } from './useDeploymentProject';
-import { isDeploymentEnvironmentRemoved } from './DeploymentEnvironmentCollection';
 import { readServicesView, SERVICES_VIEWS, ServicesDatabasesView, ServicesDomainsView, ServicesPaging, servicesCountTone, ServicesViewTabs, type ServicesView, type ServicesViewCount, type ServicesViewNeedYou } from './ServicesViews';
 import { deploymentEnvironmentRowState, deploymentReadIssue } from './deploymentPresentation';
 import { ServicesWatchedView } from './ServicesChecks';
@@ -151,8 +150,7 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
     && (items.length > 0 || notBackedUpOnly && pagedRead);
   const filtering = showBackupFilter && notBackedUpOnly;
   const readinessItems = filtering ? matchingItems : NO_ITEMS;
-  const environments = React.useMemo(() => readinessItems.filter(item => !isDeploymentEnvironmentRemoved(item))
-    .map(item => item.environment), [readinessItems]);
+  const environments = React.useMemo(() => readinessItems.map(item => item.environment), [readinessItems]);
   const backups = useVisibleBackupCoverage(props.lifetime ?? null, environments, filtering);
   const uncovered = React.useMemo(() => new Set(backups.coverage?.rows
     .filter(row => row.status === 'uncovered').map(row => row.environment.id)), [backups.coverage]);

@@ -243,8 +243,6 @@ describe('deployment ProjectSource scope', () => {
         const runtime = createDeploymentTargetLinkHeaderV1();
         const archived = createDeploymentEnvironmentHeaderV1({ id: 'removed-env', serverId, projectSourceId: 'removed-project',
             deletedAtMs: 1000, contentArtifactId: 'removed-artifact', owner: { kind: 'account', accountId: 'alice' } });
-        if (services) await account.createArtifactDocument({ artifactId: archived.contentArtifactId,
-            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Archived app' }, body: '{}' });
         await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
             header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'App inventory' }, body: '{}' });
         let sourceName = 'Saved Source on another device';
@@ -262,13 +260,12 @@ describe('deployment ProjectSource scope', () => {
             const controller = hook.getCurrent().controller;
             expect(controller).not.toBeNull();
             expect(controller!.scope.projectSourceId).toBeUndefined();
-            const observed = controller!.acquireCollection(services ? { includeDeleted: true } : {}, demand);
+            const observed = controller!.acquireCollection({}, demand);
             try {
                 await act(async () => { await waitForTestEvent(observed.subscribe, observed.getSnapshot, snapshot => snapshot.status === 'ready'); });
             } finally { observed.release(); }
             expect(hook.getCurrent().snapshot).toMatchObject({ status: 'ready', value: {
-                items: [{ environment, title: 'App inventory', projectSourceName: sourceName, runtimeTargetLink: runtime },
-                    ...(services ? [{ environment: archived, title: 'Archived app', projectSourceName: 'Archived Source' }] : [])],
+                items: [{ environment, title: 'App inventory', projectSourceName: sourceName, runtimeTargetLink: runtime }],
                 coverage: 'partial', hasNextPage: true, hasPreviousPage: false,
             } });
             const reads = homes.requests.filter(request => request.path.split('?')[0] === '/v1/deployments/environments');

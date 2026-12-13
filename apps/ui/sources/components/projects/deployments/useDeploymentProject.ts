@@ -229,12 +229,12 @@ export function useDeploymentInventory(lifetime: ServerAccountScopeLifetime | nu
     return React.useMemo(() => ({ ...read, controller }), [read, controller]);
 }
 
-/** Services keeps Projects with retained removal history reachable in both the rail and the Apps list. */
+/** Services reads live Environments for the sidebar, Apps list, and counts; deleted tombstones stay readable only in history. */
 export function useServicesDeploymentInventory(lifetime: ServerAccountScopeLifetime | null, demand: DeploymentReadDemandV1) {
     // The blocking dialog owns the interaction while it is open. The retained inventory follows
     // Home invalidations and reconciles once when the rail or page becomes interactive again.
     const foreground = useModalFocusEligibility();
-    return useDeploymentInventory(lifetime, { ...demand, focused: demand.focused && foreground }, { includeDeleted: true }, true);
+    return useDeploymentInventory(lifetime, { ...demand, focused: demand.focused && foreground }, {}, true);
 }
 
 /** Exact children of P44's admitted template relation, never an Account inventory scan. */

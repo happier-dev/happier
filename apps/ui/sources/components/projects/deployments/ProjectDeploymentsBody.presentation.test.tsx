@@ -224,11 +224,11 @@ describe('Environment detail in a split pane', () => {
         }
     });
 
-    it.each([true, false])('lists removed Environments under their own Removed group so their removal Receipt stays reachable (live sibling %s, R20-D4)', async live => {
+    it.each([true, false])('excludes removed Environments from the Project list and does not request includeDeleted (live sibling %s)', async live => {
         const detail = createDeploymentEnvironmentDetailV1();
         const removed = { ...detail.environment, id: 'env-removed', deletedAtMs: 1_700_000_000_000 };
         const queries: unknown[] = [];
-        // The Home returns removed Environments only to a Project read that asks for them (`includeDeleted`).
+        // The Home returns removed Environments only when a read explicitly asks for `includeDeleted`.
         const transport: DeploymentReadTransportV1 = {
             listEnvironments: async (_scope, query) => {
                 queries.push(query);
@@ -247,16 +247,12 @@ describe('Environment detail in a split pane', () => {
         try {
             const ids = screen.tree.findAll((node: { props: Record<string, unknown> }) => typeof node.props.testID === 'string')
                 .map((node: { props: Record<string, unknown> }) => node.props.testID as string);
-            expect(screen.findByTestId('project-deployments.empty')).toBeNull();
-            const group = ids.indexOf('project-deployments.project.removed');
-            expect(group).toBeGreaterThan(-1);
-            expect(ids.indexOf('project-deployments.project.removedRows.row.env-removed')).toBeGreaterThan(group);
-            // A removed Environment is not one of the Project's Environments: it is never counted or listed with them.
+            expect(screen.findByTestId('project-deployments.empty') !== null).toBe(!live);
+            expect(ids).not.toContain('project-deployments.project.removed');
+            expect(ids).not.toContain('project-deployments.project.removedRows.row.env-removed');
             expect(ids).not.toContain('project-deployments.project.environments.row.env-removed');
-            if (live) expect(group).toBeGreaterThan(ids.indexOf(`project-deployments.project.environments.row.${detail.environment.id}`));
-            // With no live Environment left, no empty live table header sits above Removed (R22-D7).
-            expect(ids.includes('project-deployments.project.environments')).toBe(live);
-            expect(queries.every(query => (query as { includeDeleted?: true }).includeDeleted === true)).toBe(true);
+            expect(ids.includes(`project-deployments.project.environments.row.${detail.environment.id}`)).toBe(live);
+            expect(queries.every(query => (query as { includeDeleted?: true }).includeDeleted === undefined)).toBe(true);
         } finally {
             await screen.unmount(); controller.retire();
         }
