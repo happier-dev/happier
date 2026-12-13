@@ -388,6 +388,7 @@ it('preserves signed requester external-execution authorization path and per-ite
         );
 
         const makeAuth = (failId?: string): ExternalActionExecutionAuthorizationV1 => ({
+            v: 1,
             token: 'ext-token',
             binding: {
                 actionId: PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1,
