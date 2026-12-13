@@ -3039,7 +3039,15 @@ async function runHostedSessionRuntime(
   let nativeAttachmentRequester: import('@/rpc/handlers/fileSystem/sessionAttachmentIntake').SessionAttachmentRequester | undefined;
   let nativeMcpLaunchMaterial: HostSessionRuntimeFactoryParams['mcpLaunchMaterial'];
   const mcpPreparation = traceCapabilityPreparation('mcp_preparation', async () => {
-    const activeRunnerMcpAccountSnapshot = receivesUserMcpServers && !managedMcpExplicitlyEmpty
+    const readAdmittedMcp = protectedRequesterLaunch?.projection.sessionId === currentLifecycleSession.sessionId
+      && receivesUserMcpServers && !managedMcpExplicitlyEmpty && !config.resolvedMcpServers;
+    const admittedManagedMcp = readAdmittedMcp
+      ? await daemonTurnContributionsBridge?.readAdmittedFacts?.({ kind: 'selected_mcp' }, startupRegistrationLifetime.signal)
+      : undefined;
+    if (readAdmittedMcp && admittedManagedMcp?.kind !== 'selected_mcp') {
+      throw new Error('requester_admitted_facts_unavailable');
+    }
+    const activeRunnerMcpAccountSnapshot = !readAdmittedMcp && receivesUserMcpServers && !managedMcpExplicitlyEmpty
       ? await resolveSessionAccountSettingsSnapshot({ mcpServerCatalog: true }) : null;
     const runnerMcpSavedSecretResources = activeRunnerMcpAccountSnapshot?.savedSecretResources;
     const runnerMcpSession = applyRunnerMcpSessionContext(currentLifecycleSession, {
@@ -3140,9 +3148,10 @@ async function runHostedSessionRuntime(
     ? await runWithServerHttpBaseUrl(sessionOpenContext.home.serverUrl, () => resolveRunnerMcpServersFn({
       session: runnerMcpSession,
       credentials: runtimeAuthority.sessionCredentials,
-      accountCredentials: runtimeAuthority.accountCredentials,
+      accountCredentials: admittedManagedMcp?.kind === 'selected_mcp' ? null : runtimeAuthority.accountCredentials,
       accountSettings: effectiveRunnerMcpAccountSettings,
       accountSettingsSnapshot: activeRunnerMcpAccountSnapshot,
+      ...(admittedManagedMcp?.kind === 'selected_mcp' ? { admittedManagedMcp } : {}),
       operationContext: readSessionOpenAccountOperation(),
       ...(runtimeOpts.accountSettingsContext?.sessionHostLaunchOnly
         ? { persistCapabilityNoticeInOwnerMetadata: false } : {}),

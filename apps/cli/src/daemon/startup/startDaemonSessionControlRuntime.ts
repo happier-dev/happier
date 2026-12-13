@@ -13642,7 +13642,10 @@ export async function startDaemonSessionControlRuntime(
             });
           }, undefined, signal);
         },
-        dispatch: async (request, context) => {
+        dispatch: async function dispatch(
+          request: AgentRuntimeDaemonServiceRequestV1,
+          context: Parameters<AgentRuntimeDaemonServiceRoutes['dispatch']>[1],
+        ): Promise<AgentRuntimeDaemonServiceResponseV1> {
           const { sessionId, runner, trackedSession } = context;
           if (request.operation.kind === 'admitted_facts.read' || request.operation.kind === 'workflow_origin.delivery') {
             const operation = request.operation;
@@ -13692,6 +13695,93 @@ export async function startDaemonSessionControlRuntime(
               return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readAdmittedSessionProjectPrompt({
                 sessionId, machineId: params.machineId, bootstrap, signal: context.signal, isCurrent,
               }));
+            }
+            if (demand.kind === 'selected_mcp') {
+              const signal = context.signal;
+              if (!signal || !trackedSession.hostedSession) return unavailable;
+              const { prepareAdmittedSessionMcp } = await import('../agentRuntime/prepareAdmittedSessionMcp');
+              const { publishLocalSessionCapabilityNotice } = await import('@/session/transport/rpc/localSessionRpcChannel');
+              const isRuntimeCurrent = () => !isRuntimePublicationQuiescing()
+                && !shutdownCancellationDomains.daemonWorkSignal.aborted
+                && trackedSession.requesterSessionRuntimeContext === requester
+                && trackedSession.reportMarkerCustody?.retiring !== true
+                && trackedSession.stopRequestedAtMs === undefined
+                && isCurrentTrackedSession(params.trackedSessionsByKey, trackedSession)
+                && bootstrap.getBoundSessionId() === sessionId
+                && authorizeTrackedRunnerAgentDaemonServiceOperation({ tracked: trackedSession, sessionId, runner,
+                  retainedAgent: context.retainedAgent, witness: undefined, allowIdleCurrentGeneration: true });
+              const lifetime = new AbortController();
+              const resourceSignal = AbortSignal.any([lifetime.signal, shutdownCancellationDomains.daemonWorkSignal]);
+              const dispatchRequestAuth = async (operation: Extract<AgentRuntimeDaemonServiceRequestV1['operation'],
+                { kind: 'mcp.request_auth.open' | 'mcp.request_auth.close' }>) => {
+                if (operation.kind === 'mcp.request_auth.open' && !isRuntimeCurrent()) {
+                  throw new PluginError({ code: 'mcp_request_auth_not_active', message: 'MCP request-auth is unavailable' });
+                }
+                const response = await dispatch({ ...request, operation }, {
+                  ...context, signal: resourceSignal, isCurrent: async () => isRuntimeCurrent(),
+                });
+                if (!response.ok) throw new PluginError({ code: response.error.code, message: response.error.message });
+                return response.result;
+              };
+              const cancelPreparation = () => lifetime.abort();
+              signal.addEventListener('abort', cancelPreparation, { once: true });
+              const registry = await acquireDaemonPluginRuntimeRegistryLease();
+              let keep = false;
+              try {
+                if (!isRuntimeCurrent() || !await isCurrent()) return unavailable;
+                const prepared = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => prepareAdmittedSessionMcp({
+                  sessionId, bootstrap, signal, isCurrent, machineId: params.machineId, directory: context.invocationContext.cwd,
+                  agentId: context.retainedAgent.agentId, registry: registry.registry,
+                  lifetime: resourceSignal,
+                  isPlacementIsolated: params.agentIsolation?.read()?.enabled === true,
+                  isRuntimeCurrent: async currentSignal => isRuntimeCurrent() && await bootstrap.isCurrent(currentSignal),
+                  authorizeTurn: async (witness, currentSignal) => isRuntimeCurrent()
+                    && authorizeTrackedRunnerAgentDaemonServiceOperation({ tracked: trackedSession, sessionId, runner,
+                      retainedAgent: context.retainedAgent, witness, allowIdleCurrentGeneration: false })
+                    && await bootstrap.isCurrent(currentSignal),
+                  publishNotice: notice => publishLocalSessionCapabilityNotice({
+                    sessionId, notice, expectedHostPid: trackedSession.pid, signal,
+                  }),
+                  requestAuth: {
+                    async open(input) {
+                      const result = await dispatchRequestAuth({ kind: 'mcp.request_auth.open', requestId: randomUUID(), ...input });
+                      if (result.kind !== 'mcp.request_auth') throw new Error('mcp_request_auth_unavailable');
+                      return { capabilityFile: result.capabilityFile, resource: result.resource };
+                    },
+                    async close(input) {
+                      await dispatchRequestAuth({ kind: 'mcp.request_auth.close', requestId: randomUUID(), ...input });
+                    },
+                  },
+                }));
+                if (!prepared) return unavailable;
+                const cleanup = async () => {
+                  lifetime.abort();
+                  try { await prepared.dispose(); } finally { await registry.release(); }
+                };
+                const registered = registerSessionSpawnResourceCleanup({
+                  trackingKey: trackedSession.trackingKey, label: demand.kind,
+                  spawnResourceCleanupByKey: params.spawnResourceCleanupByKey,
+                  isCurrentOwner: () => !signal.aborted && isRuntimeCurrent(),
+                  cleanup,
+                });
+                if (!registered) {
+                  await prepared.dispose();
+                  return unavailable;
+                }
+                keep = true;
+                return { ok: true as const, result: { kind: 'admitted_facts' as const, facts: prepared.facts } };
+              } catch (error) {
+                if (!isPluginError(error)) throw error;
+                return { ok: false as const, error: {
+                  code: error.code, message: 'Selected MCP preparation was refused', retryable: error.retryable,
+                } };
+              } finally {
+                signal.removeEventListener('abort', cancelPreparation);
+                if (!keep) {
+                  lifetime.abort();
+                  await registry.release();
+                }
+              }
             }
             if (demand.kind !== 'workspace_worker_preferences') return unavailable;
             const placement = trackedSession.launchPlacement;

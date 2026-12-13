@@ -1,5 +1,6 @@
 import { WorkflowOriginDaemonDemandSchema, WorkflowOriginDaemonResultSchema } from './workflowOriginDaemonProtocol';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
+import { SelectedMcpFactsSchema } from './selectedSessionMcpFacts';
 import { z } from 'zod/mini';
 import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { AgentSessionConnectedAccountIdentityObservedEventV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
@@ -180,12 +181,14 @@ const AgentRuntimeDaemonServiceRequestContextV1Schema = z.strictObject({
 // stays within the compiler's serialization limit (TS7056): the exported schema
 // is annotated with `AgentRuntimeDaemonServiceRequestV1`, which names each group.
 const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('selected_mcp') }),
   z.strictObject({ kind: z.literal('session_home') }),
   z.strictObject({ kind: z.literal('session_project_prompt') }),
   z.strictObject({ kind: z.literal('workspace_worker_preferences') }),
   z.strictObject({ kind: z.literal('session_settings'), minimumVersion: z.nullable(z.int().check(z.gte(0))) }),
 ]);
 const AdmittedFactsSchema = z.discriminatedUnion('kind', [
+  SelectedMcpFactsSchema,
   z.strictObject({ kind: z.literal('session_home'), homeServerIdentityId: OpaqueIdSchema, serverHttpBaseUrl: CanonicalOriginSchema }),
   z.strictObject({ kind: z.literal('session_project_prompt'), blocks: z.array(z.string()),
     designPrompt: z.nullable(z.string()) }),

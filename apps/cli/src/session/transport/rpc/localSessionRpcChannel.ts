@@ -13,6 +13,7 @@ import { dirname, join } from 'node:path';
 import { AccountEncryptionCurrentnessResponseSchema, type AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountActivityDeliveryPresenceV1Schema } from '@happier-dev/protocol/sessions/follow/accountActivityDeliveryPresenceV1';
 import { z } from 'zod/mini';
+import { SessionCapabilityNoticeV1Schema, type SessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { SessionAccountChangesCheckpointSchema, type SessionAccountChangesCheckpoint } from '@/api/client/accountChangesCheckpoint';
 import { readAuthTokenProvenance, type AuthTokenKind } from '@happier-dev/protocol/auth/authToken';
 import { resolveSocketRpcCallerAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -58,6 +59,7 @@ const CALL_PATH = '/v1/session-rpc/call';
 const CANCEL_PATH = '/v1/session-rpc/cancel';
 /** The daemon hands a hosted Session a secret before serving it to that Session's Agent. */
 const TRANSCRIPT_SECRETS_PATH = '/v1/session-rpc/transcript-secrets';
+const CAPABILITY_NOTICE_PATH = '/v1/session-rpc/capability-notice';
 /** Ordinary Session RPC fields, including Home request diagnostics discarded on this hop. */
 const LOCAL_PACKET_FIELDS: ReadonlySet<string> = new Set([
   'method', 'params', 'requestId', 'traceId', 'requestOrigin', 'timeoutMs', 'waitForResultOnCancel', 'authorization',
@@ -102,6 +104,7 @@ export type LocalSessionRpcTarget = Readonly<{
    * credentials) in this Session's transcript scope, for the Session's life.
    */
   registerTranscriptSecrets?: (values: readonly string[]) => void;
+  publishCapabilityNotice?: (notice: SessionCapabilityNoticeV1) => Promise<boolean>;
   /**
    * False when this runtime writes the Session's transcript but its Session RPC must keep the
    * server admission (another person's runtime of a shared Session). Restricted credential kinds
@@ -304,7 +307,7 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
     return;
   }
   if (request.method !== 'POST' || (request.url !== CALL_PATH && request.url !== CANCEL_PATH
-    && request.url !== TRANSCRIPT_SECRETS_PATH)) {
+    && request.url !== TRANSCRIPT_SECRETS_PATH && request.url !== CAPABILITY_NOTICE_PATH)) {
     reply(response, 404, { error: 'Not found', errorCode: 'local_session_unavailable' });
     return;
   }
@@ -334,6 +337,26 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
     }
     registered.target.registerTranscriptSecrets(values);
     reply(response, 200, { ok: true });
+    return;
+  }
+  if (request.url === CAPABILITY_NOTICE_PATH) {
+    const { sessionId, notice } = (body && typeof body === 'object' ? body : {}) as { sessionId?: unknown; notice?: unknown };
+    const registered = typeof sessionId === 'string' ? current.targets.get(sessionId) : undefined;
+    if (!registered?.target.publishCapabilityNotice) {
+      reply(response, 404, { error: 'Session is not hosted on this local channel', errorCode: 'local_session_unavailable' });
+      return;
+    }
+    if (!await isTrustedCaller(registered.target, request)) {
+      reply(response, 403, { error: 'Only the daemon of this host may call it', errorCode: LOCAL_SESSION_PEER_REFUSED });
+      return;
+    }
+    const parsed = SessionCapabilityNoticeV1Schema.safeParse(notice);
+    if (!parsed.success) {
+      reply(response, 400, { error: 'Invalid capability notice', errorCode: 'RPC_FORBIDDEN' });
+      return;
+    }
+    const persisted = await registered.target.publishCapabilityNotice(parsed.data);
+    reply(response, persisted ? 200 : 503, { ok: persisted });
     return;
   }
   if (request.url === CANCEL_PATH) {
@@ -701,6 +724,19 @@ export class SessionTranscriptRuntimeUnavailableError extends Error {
   constructor() {
     super("The runtime that writes this Session's transcript is not reachable, so its credential is not served");
   }
+}
+
+export async function publishLocalSessionCapabilityNotice(input: Readonly<{
+  sessionId: string;
+  expectedHostPid: number;
+  notice: SessionCapabilityNoticeV1;
+  signal: AbortSignal;
+}>): Promise<void> {
+  const descriptor = readDescriptor(input.sessionId);
+  if (!descriptor || descriptor.pid !== input.expectedHostPid) throw new SessionTranscriptRuntimeUnavailableError();
+  const response = await postJson(descriptor, CAPABILITY_NOTICE_PATH,
+    { sessionId: input.sessionId, notice: input.notice }, input.signal);
+  if (response.status !== 200) throw new SessionTranscriptRuntimeUnavailableError();
 }
 
 let localSessionRpcCallerEnabled = false;

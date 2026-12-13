@@ -76,6 +76,7 @@ function projectToolCallFailure(error: unknown): Extract<CustomCallResult, { ok:
 type CustomCallAdmission = Extract<CustomCallResult, { ok: false }> | Readonly<{
   ok: true;
   recordUsage?: (startMs: number, endMs: number) => void;
+  projectRequestMetadata?: (metadata: RequestMeta | undefined) => RequestMeta | undefined;
 }>;
 // Each unsnapshotted probe can open an external process. Bound the number
 // opened concurrently by one discovery request.
@@ -203,7 +204,8 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
       const startMs = admission.recordUsage ? Date.now() : 0;
       const result = await callMcpToolWithResolvedTimeout({
         client: entry.client, toolName: request.toolName, args: request.args,
-        signal: active, requestMetadata: request.requestMetadata,
+        signal: active, requestMetadata: admission.projectRequestMetadata
+          ? admission.projectRequestMetadata(request.requestMetadata) : request.requestMetadata,
         onprogress: request.onprogress && (progress => request.onprogress!(entry.redactOutput(progress, ProgressSchema) as Progress)),
       });
       admission.recordUsage?.(startMs, Date.now());

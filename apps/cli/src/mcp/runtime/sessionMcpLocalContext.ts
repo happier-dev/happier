@@ -19,6 +19,8 @@ export const SESSION_MCP_TOOL_SOURCES_META_KEY = 'happier/tool-sources';
 export const SESSION_MCP_TOOL_SOURCE_META_KEY = 'happier/tool-source';
 export const SESSION_MCP_TOOL_WARNINGS_META_KEY = 'happier/tool-warnings';
 export const SESSION_MCP_ACTION_REQUEST_ID_META_KEY = 'happier/action-request-id';
+/** Host-to-daemon selected relay only. Never forwarded to a selected MCP server. */
+export const SESSION_MCP_ADMITTED_TURN_META_KEY = 'happier/admitted-mcp-turn';
 export const SESSION_MCP_CODE_MODE_CAPABILITY = 'happier/code-mode';
 
 export function readSessionMcpToolCallId(
@@ -64,7 +66,8 @@ export function sessionActionTransportUnavailable(): Readonly<{ ok: false; error
     return { ok: false, errorCode: 'action_transport_unavailable', error: 'No Session Action transport is available for this caller.' };
 }
 
-const SessionMcpBearerTokenSchema = z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u));
+export const SessionMcpBearerTokenSchema = z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u));
+export const SessionMcpRegistrationIdSchema = z.string().check(z.regex(/^[a-f0-9]{64}$/u));
 
 /**
  * Host-private transient authority; no public SDK or persisted representation. A Unix socket

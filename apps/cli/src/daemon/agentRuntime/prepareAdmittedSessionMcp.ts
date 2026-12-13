@@ -1,0 +1,106 @@
+import type { RunnerAdmittedFacts } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import {
+  AgentRuntimeDaemonServiceTurnWitnessV1Schema,
+  type AgentRuntimeDaemonServiceTurnWitnessInputV1,
+} from '@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
+import { SelectedMcpFactsSchema } from '@/agent/runtime/session/process/selectedSessionMcpFacts';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { refuseMcpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
+import { isPreparedMcpToolApprovalCurrent, projectMcpToolApprovalSettings } from '@/mcp/runtime/resolveMcpToolIdentity';
+import { resolveRunnerMcpServers } from '@/mcp/runtime/resolveRunnerMcpServers';
+import { SESSION_MCP_ADMITTED_TURN_META_KEY } from '@/mcp/runtime/sessionMcpLocalContext';
+import { hasExplicitlyEmptyManagedMcpSelection } from '@/mcp/servers/resolveSessionCapabilitiesForDirectory';
+
+import { readAdmittedSessionCapabilitySource } from './readAdmittedSessionCapabilitySource';
+import { selectHostRequesterExecutionIdentity } from '../agentIsolation/agentIsolationLaunchPolicy';
+
+type SelectedMcpFacts = Extract<RunnerAdmittedFacts, { kind: 'selected_mcp' }>;
+type McpPreparationInput = Parameters<typeof resolveRunnerMcpServers>[0];
+
+/** Prepare upstream connections using the incumbent managed MCP resolver. The
+ * returned relays are private to the admitted runtime that owns user approval. */
+export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdmittedSessionCapabilitySource>[0] & Readonly<{
+  machineId: string;
+  directory: string;
+  agentId: string;
+  lifetime: AbortSignal;
+  isPlacementIsolated: boolean;
+  isRuntimeCurrent(signal?: AbortSignal): Promise<boolean>;
+  authorizeTurn(witness: AgentRuntimeDaemonServiceTurnWitnessInputV1, signal: AbortSignal): Promise<boolean>;
+  nativeStdio?: McpPreparationInput['admittedStdio'];
+  registry?: McpPreparationInput['pluginMcpRuntimeRegistry'];
+  toolControl?: McpPreparationInput['mcpToolControl'];
+  requestAuth?: ReturnType<NonNullable<McpPreparationInput['session']['getMcpRequestAuthPort']>>;
+  publishNotice: NonNullable<McpPreparationInput['publishAdmittedCapabilityNotice']>;
+}>): Promise<Readonly<{ facts: SelectedMcpFacts; dispose(): Promise<void> }> | null> {
+  const { bootstrap, sessionId, machineId, directory, agentId, lifetime } = input;
+  const source = await readAdmittedSessionCapabilitySource(input);
+  if (!source) return null;
+  if (hasExplicitlyEmptyManagedMcpSelection(source.metadata)) {
+    return { facts: { kind: 'selected_mcp', mcpServers: {}, mcpServerIdentities: {}, mcpToolApprovalSettings: {}, mcpServersStrictMode: false },
+      dispose: async () => {} };
+  }
+  const snapshot = await source.readMcpAccountSnapshot();
+  if (!snapshot) return null;
+  const operationContext = bootstrap.savedSecretOperationContext;
+  const serverBinding = { serverId: bootstrap.attribution.serverId, serverUrl: bootstrap.serverHttpBaseUrl };
+  let publishedFacts: SelectedMcpFacts | undefined;
+  const result = await resolveRunnerMcpServers({
+    session: {
+      sessionId, getServerBinding: () => serverBinding, getRuntimeLifetimeSignal: () => lifetime,
+      getMcpRequestAuthPort: () => input.requestAuth,
+      rpcHandlerManager: new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain', logger: () => {} }),
+      enqueueSessionEventCommitted: async () => ({ persisted: false, delivered: false }),
+      updateMetadata: () => { throw new Error('Selected MCP does not own Session metadata writes'); },
+    },
+    credentials: bootstrap.credentials, accountCredentials: bootstrap.credentials, accountSettings: snapshot.settings,
+    operationContext, sessionMetadata: source.metadata, agentId, machineId, directory,
+    pluginMcpRuntimeRegistry: input.registry, mcpToolControl: input.toolControl, includeHappierMcpServer: false,
+    agentAcceptsUserMcp: true, persistCapabilityNoticeInOwnerMetadata: false,
+    publishAdmittedCapabilityNotice: input.publishNotice,
+    ...(!bootstrap.allowNativeAccountCredentials ? { detectedMcpServers: [] } : {}),
+    admittedStdio: input.nativeStdio, isolationEnabled: input.isPlacementIsolated,
+    readExecutionSource: async signal => {
+      const homeServerIdentityId = bootstrap.homeServerIdentityId;
+      if (!homeServerIdentityId || !await input.isRuntimeCurrent(signal)) return refuseMcpExecutionSource('requester_authority_unavailable');
+      const identity = selectHostRequesterExecutionIdentity({ sessionRequester: bootstrap.attribution,
+        sessionRequesterHomeServerIdentityId: homeServerIdentityId, hostHomeServerIdentityId: homeServerIdentityId,
+        sessionCustodianAccountId: operationContext.machineAdmission?.custodianAccountId });
+      return { kind: 'requester', identity, credentials: bootstrap.credentials, hostHomeServerIdentityId: homeServerIdentityId };
+    },
+    async authorizePreparedRelay(request, signal) {
+      const { [SESSION_MCP_ADMITTED_TURN_META_KEY]: rawWitness, ...metadata } = request.requestMetadata ?? {};
+      const witness = AgentRuntimeDaemonServiceTurnWitnessV1Schema.safeParse(rawWitness);
+      if (!witness.success || !await input.authorizeTurn(witness.data, signal)) {
+        return { ok: false, errorCode: 'permission_denied', error: 'The prepared MCP relay has no current tool approval.' };
+      }
+      const identity = publishedFacts && Object.hasOwn(publishedFacts.mcpServerIdentities, request.source)
+        ? publishedFacts.mcpServerIdentities[request.source] : undefined;
+      if (!publishedFacts || !identity || !isPreparedMcpToolApprovalCurrent({
+        settings: publishedFacts.mcpToolApprovalSettings, snapshot: operationContext.readSnapshot()?.mcpServerCatalog ?? null,
+        identity, tool: request.selectedTool,
+      })) {
+        return { ok: false, errorCode: 'permission_denied', error: 'MCP tool approval settings changed. Restart the Session to reload them.' };
+      }
+      return { ok: true, projectRequestMetadata: () => metadata };
+    },
+  });
+  const dispose = () => Promise.resolve(result.happierMcpServer.stop());
+  try {
+    lifetime.throwIfAborted();
+    input.signal.throwIfAborted();
+    if (!await input.isCurrent()) {
+      await dispose();
+      return null;
+    }
+    const identities = result.mcpServerIdentities ?? {};
+    publishedFacts = SelectedMcpFactsSchema.parse({ kind: 'selected_mcp', mcpServers: result.mcpServers,
+      mcpServerIdentities: identities, mcpToolPolicy: result.mcpToolPolicy,
+      mcpToolApprovalSettings: projectMcpToolApprovalSettings(operationContext.readSnapshot()?.mcpServerCatalog ?? null, identities),
+      mcpServersStrictMode: result.mcpServersStrictMode ?? snapshot.settings.mcpServersStrictMode === true });
+    return { facts: publishedFacts, dispose };
+  } catch (error) {
+    await dispose();
+    throw error;
+  }
+}

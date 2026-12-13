@@ -183,6 +183,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readCommittedLaunchOwnerProof } from '@/agent/runtime/sessionAttachPayload';
 import type { AdmittedSessionOwnerRead } from '@/daemon/agentIsolation/agentIsolationAccountCustody';
 import { registerLocalSessionRpcTarget } from '@/session/transport/rpc/localSessionRpcChannel';
+import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { readPublishedDaemonProcessBirth } from '@/persistence';
 import { readStartedByArg } from '@/cli/readStartedByArg';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
@@ -2038,6 +2039,15 @@ export class ApiSessionClient extends EventEmitter {
                 const diagnostic = registerSensitiveDiagnosticValues(values);
                 this.servedSecretReleases.push(() => diagnostic.close());
                 for (const value of values) this.servedSecretReleases.push(registerSessionTranscriptSecret(value));
+            }),
+            publishCapabilityNotice: bindToHostedSessionScope(async notice => {
+                if (this.closed) return false;
+                const result = await this.enqueueSessionEventCommitted({
+                    type: 'message',
+                    message: notice.items.map(item => `${item.name} couldn't start · ${item.detail ?? item.code}`).join('\n'),
+                    [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]: notice,
+                }, undefined, { awaitDelivery: false });
+                return result.persisted;
             }),
         }).catch((error: unknown) => {
             logger.warn('[API] Local Session RPC channel unavailable; same-machine calls use the server', {

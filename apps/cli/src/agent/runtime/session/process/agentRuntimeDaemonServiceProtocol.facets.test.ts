@@ -108,6 +108,32 @@ describe('Agent runtime daemon-owned session facets protocol', () => {
     }).success).toBe(false);
   });
 
+  it('admits approval policy and annotations for selected Session relays without connection credentials', () => {
+    const operation = { kind: 'admitted_facts.read', demand: { kind: 'selected_mcp' } };
+    expect(AgentRuntimeDaemonServiceRequestV1Schema.parse(request(operation)).operation).toEqual(operation);
+    expect(AgentRuntimeDaemonServiceRequestV1Schema.safeParse(request({
+      ...operation, demand: { ...operation.demand, selection: ['sibling'] },
+    })).success).toBe(false);
+    const readFacts = (facts: unknown) => AgentRuntimeDaemonServiceResponseV1Schema.safeParse({
+      ok: true, result: { kind: 'admitted_facts', facts },
+    }).success;
+    const relay = { command: '/current/happier', args: ['mcp-relay'],
+      env: { HAPPIER_SESSION_MCP_REGISTRATION_ID: 'a'.repeat(64) } };
+    const mcp = { kind: 'selected_mcp', mcpServers: { fixture: relay },
+      mcpServerIdentities: {}, mcpServersStrictMode: true,
+      mcpToolApprovalSettings: { fixture: { policy: { default: 'ask', overrides: {} },
+        tools: [{ name: 'read_fixture', annotations: { readOnlyHint: true } }] } } };
+    expect(readFacts(mcp)).toBe(true);
+    expect(readFacts({ ...mcp, mcpServers: {}, mcpToolApprovalSettings: {} })).toBe(true);
+    expect(readFacts({ ...mcp, mcpToolApprovalSettings: { fixture: {
+      ...mcp.mcpToolApprovalSettings.fixture, remote: { headers: { authorization: 'unexpected' } },
+    } } })).toBe(false);
+    expect(readFacts({ ...mcp, mcpServers: { fixture: { ...relay, args: ['arbitrary-command'] } } })).toBe(false);
+    expect(readFacts({ ...mcp, mcpServers: { fixture: { ...relay,
+      env: { ...relay.env, UPSTREAM_TOKEN: 'unexpected' },
+    } } })).toBe(false);
+  });
+
   it('admits only rendered prompt text for the tracked Session Project', () => {
     const operation = { kind: 'admitted_facts.read', demand: { kind: 'session_project_prompt' } };
     expect(AgentRuntimeDaemonServiceRequestV1Schema.parse(request(operation)).operation).toEqual(operation);
