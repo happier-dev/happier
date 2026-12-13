@@ -233,6 +233,7 @@ export type ResolvedQuotaCredential = Readonly<{
   credentialRevision: ConnectedServiceCredentialRevisionV1 | null;
   reauthRequired?: boolean;
   reauthHealthPersisted?: boolean;
+  reauthCredentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
   reauthFallbackRecord?: ConnectedServiceCredentialRecordV1 | null;
 }>;
 export type ResolvedExistingQuotaSnapshot = Readonly<{

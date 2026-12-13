@@ -13854,98 +13854,235 @@ describe('ConnectedServiceQuotasCoordinator', () => {
   });
 
   it('honors probe deadline signal when near-expiry credential refresh stalls in probeGroupQuotaSnapshots', async () => {
-    const startWallClock = Date.now();
-    const credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    } satisfies Credentials;
-    const expiringRecord = buildConnectedServiceCredentialRecord({
-      now: startWallClock - 3_600_000,
-      serviceId: 'claude-subscription',
-      profileId: 'backup',
-      kind: 'oauth',
-      expiresAt: startWallClock + 60_000,
-      oauth: {
-        accessToken: 'access-expiring',
-        refreshToken: 'refresh-expiring',
-        idToken: null,
-        scope: CLAUDE_SUBSCRIPTION_OAUTH_SCOPE,
-        tokenType: 'Bearer',
-        providerAccountId: 'acct-backup',
-        providerEmail: 'backup@example.com',
-        raw: { claudeAiOauth: { organizationUuid: 'org-backup' } },
-      },
-    });
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
-      getAccountEncryptionModeUncached: vi.fn(async () => 'plain' as const),
-      getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => null),
-      getConnectedServiceCredentialPlain: vi.fn(async () => ({ content: { t: 'plain' as const, v: expiringRecord } })),
-      getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-      getConnectedServiceAuthGroup: vi.fn(async () => ({
-        v: 1 as const,
-        serviceId: 'claude-subscription' as const,
-        groupId: 'pool-a',
-        displayName: 'Pool A',
-        generation: 1,
-        runtimeStateRevision: 1,
-        activeProfileId: 'primary',
-        policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1,
-        state: { v: 1 as const },
-        members: ['primary', 'backup'].map((profileId, index) => ({
+    vi.useFakeTimers();
+    try {
+      const startWallClock = 1_700_000_000_000;
+      vi.setSystemTime(startWallClock);
+      const credentials = {
+        token: 'happy-token',
+        encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
+      } satisfies Credentials;
+      const expiringRecord = buildConnectedServiceCredentialRecord({
+        now: startWallClock - 3_600_000,
+        serviceId: 'claude-subscription',
+        profileId: 'backup',
+        kind: 'oauth',
+        expiresAt: startWallClock + 60_000,
+        oauth: {
+          accessToken: 'access-expiring',
+          refreshToken: 'refresh-expiring',
+          idToken: null,
+          scope: CLAUDE_SUBSCRIPTION_OAUTH_SCOPE,
+          tokenType: 'Bearer',
+          providerAccountId: 'acct-backup',
+          providerEmail: 'backup@example.com',
+          raw: { claudeAiOauth: { organizationUuid: 'org-backup' } },
+        },
+      });
+      const api = {
+        getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
+        getAccountEncryptionModeUncached: vi.fn(async () => 'plain' as const),
+        getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => null),
+        getConnectedServiceCredentialPlain: vi.fn(async () => ({ content: { t: 'plain' as const, v: expiringRecord } })),
+        getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
+        getConnectedServiceCredentialSealed: vi.fn(async () => null),
+        getConnectedServiceAuthGroup: vi.fn(async () => ({
           v: 1 as const,
           serviceId: 'claude-subscription' as const,
           groupId: 'pool-a',
-          profileId,
-          priority: index,
-          enabled: true,
-          state: {},
+          displayName: 'Pool A',
+          generation: 1,
+          runtimeStateRevision: 1,
+          activeProfileId: 'primary',
+          policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1,
+          state: { v: 1 as const },
+          members: ['primary', 'backup'].map((profileId, index) => ({
+            v: 1 as const,
+            serviceId: 'claude-subscription' as const,
+            groupId: 'pool-a',
+            profileId,
+            priority: index,
+            enabled: true,
+            state: {},
+            createdAt: 1,
+            updatedAt: 1,
+          })),
           createdAt: 1,
           updatedAt: 1,
         })),
-        createdAt: 1,
-        updatedAt: 1,
-      })),
-    } as unknown as QuotaApi;
+      } as unknown as QuotaApi;
 
-    let releaseStalledRefresh!: () => void;
-    const stalledRefresh = new Promise<{ record: null; reauthRequired: false }>((resolve) => {
-      releaseStalledRefresh = () => resolve({ record: null, reauthRequired: false });
-    });
-    const fetcher: ConnectedServiceQuotaFetcher = {
-      serviceId: 'claude-subscription',
-      fetch: vi.fn(async () => null),
-    };
-    const refreshConnectedServiceCredentialForQuota = vi.fn(async () => await stalledRefresh);
+      let markRefreshStarted!: () => void;
+      const refreshStarted = new Promise<void>((resolve) => {
+        markRefreshStarted = resolve;
+      });
+      let releaseStalledRefresh!: () => void;
+      const stalledRefresh = new Promise<{ record: null; reauthRequired: false }>((resolve) => {
+        releaseStalledRefresh = () => resolve({ record: null, reauthRequired: false });
+      });
+      const fetcher: ConnectedServiceQuotaFetcher = {
+        serviceId: 'claude-subscription',
+        fetch: vi.fn(async () => null),
+      };
+      const refreshConnectedServiceCredentialForQuota = vi.fn(async () => {
+        markRefreshStarted();
+        return await stalledRefresh;
+      });
 
-    const coordinator = new ConnectedServiceQuotasCoordinator({
-      api,
-      credentials,
-      runtimeQuotaSnapshots: new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
-      quotaFetchers: [fetcher],
-      now: () => Date.now(),
-      randomBytes: (length: number) => randomBytes(length),
-      credentialRefreshWindowMs: 10 * 60_000,
-      refreshConnectedServiceCredentialForQuota,
-    });
+      const coordinator = new ConnectedServiceQuotasCoordinator({
+        api,
+        credentials,
+        runtimeQuotaSnapshots: new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
+        quotaFetchers: [fetcher],
+        now: () => Date.now(),
+        randomBytes: (length: number) => randomBytes(length),
+        credentialRefreshWindowMs: 10 * 60_000,
+        refreshConnectedServiceCredentialForQuota,
+      });
 
-    const probeResult = await coordinator.probeGroupQuotaSnapshots({
-      serviceId: 'claude-subscription',
-      groupId: 'pool-a',
-      profileIds: ['backup'],
-      deadlineAtMs: Date.now() + 40,
-    });
+      const probePromise = coordinator.probeGroupQuotaSnapshots({
+        serviceId: 'claude-subscription',
+        groupId: 'pool-a',
+        profileIds: ['backup'],
+        deadlineAtMs: startWallClock + 40,
+      });
 
-    expect(refreshConnectedServiceCredentialForQuota).toHaveBeenCalledTimes(1);
-    expect(probeResult).toMatchObject({
-      status: 'incomplete',
-      reason: 'deadline_exceeded',
-      completedProfileCount: 0,
-      completedProfileIds: [],
-    });
-    expect(fetcher.fetch).not.toHaveBeenCalled();
-    releaseStalledRefresh();
+      await refreshStarted;
+      await vi.advanceTimersByTimeAsync(50);
+      const probeResult = await probePromise;
+
+      expect(refreshConnectedServiceCredentialForQuota).toHaveBeenCalledTimes(1);
+      expect(probeResult).toMatchObject({
+        status: 'incomplete',
+        reason: 'deadline_exceeded',
+        completedProfileCount: 0,
+        completedProfileIds: [],
+      });
+      expect(fetcher.fetch).not.toHaveBeenCalled();
+      releaseStalledRefresh();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('honors probe deadline signal when forced auth_failure refresh stalls after a 401 in probeGroupQuotaSnapshots', async () => {
+    vi.useFakeTimers();
+    try {
+      const startWallClock = 1_700_000_000_000;
+      vi.setSystemTime(startWallClock);
+      const credentials = {
+        token: 'happy-token',
+        encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
+      } satisfies Credentials;
+      const expiredRecord = buildConnectedServiceCredentialRecord({
+        now: startWallClock - 3_600_000,
+        serviceId: 'claude-subscription',
+        profileId: 'backup',
+        kind: 'oauth',
+        expiresAt: startWallClock - 60_000,
+        oauth: {
+          accessToken: 'access-expired',
+          refreshToken: 'refresh-expired',
+          idToken: null,
+          scope: CLAUDE_SUBSCRIPTION_OAUTH_SCOPE,
+          tokenType: 'Bearer',
+          providerAccountId: 'acct-backup',
+          providerEmail: 'backup@example.com',
+          raw: { claudeAiOauth: { organizationUuid: 'org-backup' } },
+        },
+      });
+      const updateHealth = vi.fn(async () => {});
+      const api = {
+        getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
+        getAccountEncryptionModeUncached: vi.fn(async () => 'plain' as const),
+        getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => null),
+        getConnectedServiceCredentialPlain: vi.fn(async () => ({
+          revisionSemantics: 'revisioned' as const,
+          credentialRevision: 'csr_backup0000000000000001',
+          content: { t: 'plain' as const, v: expiredRecord },
+        })),
+        getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
+        getConnectedServiceCredentialSealed: vi.fn(async () => null),
+        updateConnectedServiceCredentialHealth: updateHealth,
+        getConnectedServiceAuthGroup: vi.fn(async () => ({
+          v: 1 as const,
+          serviceId: 'claude-subscription' as const,
+          groupId: 'pool-a',
+          displayName: 'Pool A',
+          generation: 1,
+          runtimeStateRevision: 1,
+          activeProfileId: 'primary',
+          policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1,
+          state: { v: 1 as const },
+          members: ['primary', 'backup'].map((profileId, index) => ({
+            v: 1 as const,
+            serviceId: 'claude-subscription' as const,
+            groupId: 'pool-a',
+            profileId,
+            priority: index,
+            enabled: true,
+            state: {},
+            createdAt: 1,
+            updatedAt: 1,
+          })),
+          createdAt: 1,
+          updatedAt: 1,
+        })),
+      } as unknown as QuotaApi;
+
+      let markAuthProbeStarted!: () => void;
+      const authProbeStarted = new Promise<void>((resolve) => {
+        markAuthProbeStarted = resolve;
+      });
+      let releaseStalledAuthProbe!: () => void;
+      const stalledAuthProbe = new Promise<{ record: null; reauthRequired: true }>((resolve) => {
+        releaseStalledAuthProbe = () => resolve({ record: null, reauthRequired: true });
+      });
+      const fetcher: ConnectedServiceQuotaFetcher = {
+        serviceId: 'claude-subscription',
+        fetch: vi.fn(async () => {
+          throw Object.assign(new Error('provider auth failed'), { quotaFetchErrorCode: 'auth_failure', status: 401 });
+        }),
+      };
+      const refreshConnectedServiceCredentialForQuota = vi.fn(async (input: { reason: string }) => {
+        if (input.reason === 'near_expiry') return null;
+        markAuthProbeStarted();
+        return await stalledAuthProbe;
+      });
+
+      const coordinator = new ConnectedServiceQuotasCoordinator({
+        api,
+        credentials,
+        runtimeQuotaSnapshots: new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
+        quotaFetchers: [fetcher],
+        now: () => Date.now(),
+        randomBytes: (length: number) => randomBytes(length),
+        credentialRefreshWindowMs: 10 * 60_000,
+        refreshConnectedServiceCredentialForQuota,
+      });
+
+      const probePromise = coordinator.probeGroupQuotaSnapshots({
+        serviceId: 'claude-subscription',
+        groupId: 'pool-a',
+        profileIds: ['backup'],
+        deadlineAtMs: startWallClock + 40,
+      });
+
+      await authProbeStarted;
+      await vi.advanceTimersByTimeAsync(50);
+      const probeResult = await probePromise;
+
+      expect(probeResult).toMatchObject({
+        status: 'incomplete',
+        reason: 'deadline_exceeded',
+        completedProfileCount: 0,
+        completedProfileIds: [],
+      });
+      expect(updateHealth).not.toHaveBeenCalled();
+      releaseStalledAuthProbe();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('settles pending manual refreshRequestedAt without probing /api/oauth/usage when near-expiry refresh returns reauthRequired', async () => {
@@ -14176,5 +14313,76 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     forcePending = true;
     await coordinator.tickOnce();
     expect(refreshConnectedServiceCredentialForQuota).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not publish needs_reauth fallback against a newer replacement revision when near-expiry refresh reports an older reauthCredentialRevision', async () => {
+    const now = 1_700_000_000_000;
+    const credentials = {
+      token: 'happy-token',
+      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
+    } satisfies Credentials;
+    const replacementRecord = buildConnectedServiceCredentialRecord({
+      now: now - 3_500_000,
+      serviceId: 'claude-subscription',
+      profileId: 'backup',
+      kind: 'oauth',
+      expiresAt: now + 60_000,
+      oauth: {
+        accessToken: 'access-replacement-b',
+        refreshToken: 'refresh-replacement-b',
+        idToken: null,
+        scope: CLAUDE_SUBSCRIPTION_OAUTH_SCOPE,
+        tokenType: 'Bearer',
+        providerAccountId: 'acct-backup',
+        providerEmail: 'backup@example.com',
+        raw: { claudeAiOauth: { organizationUuid: 'org-backup' } },
+      },
+    });
+    const updateHealth = vi.fn(async () => {});
+    const api = {
+      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
+      getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => null),
+      getConnectedServiceCredentialPlain: vi.fn(async () => ({
+        revisionSemantics: 'revisioned' as const,
+        credentialRevision: 'csr_replacement_bbbbbbbb0002',
+        content: { t: 'plain' as const, v: replacementRecord },
+      })),
+      getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
+      getConnectedServiceCredentialSealed: vi.fn(async () => null),
+      updateConnectedServiceCredentialHealth: updateHealth,
+    } as unknown as QuotaApi;
+
+    const fetcher: ConnectedServiceQuotaFetcher = {
+      serviceId: 'claude-subscription',
+      fetch: vi.fn(async () => null),
+    };
+    const refreshConnectedServiceCredentialForQuota = vi.fn(async () => ({
+      record: null,
+      reauthRequired: true,
+      healthPersisted: false,
+      reauthCredentialRevision: 'csr_superseded_aaaaaaaaa0001',
+    }));
+
+    const coordinator = new ConnectedServiceQuotasCoordinator({
+      api,
+      credentials,
+      quotaFetchers: [fetcher],
+      now: () => now,
+      randomBytes: (length: number) => randomBytes(length),
+      credentialRefreshWindowMs: 10 * 60_000,
+      refreshConnectedServiceCredentialForQuota,
+    });
+    coordinator.registerSpawnTarget({
+      pid: 123,
+      connectedServicesBindingsRaw: {
+        v: 1,
+        bindingsByServiceId: { 'claude-subscription': { source: 'connected', profileId: 'backup' } },
+      },
+    });
+
+    await coordinator.tickOnce();
+
+    expect(updateHealth).not.toHaveBeenCalled();
+    expect(fetcher.fetch).toHaveBeenCalledTimes(1);
   });
 });

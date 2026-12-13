@@ -2808,6 +2808,7 @@ export class ConnectedServiceQuotasCoordinator {
     credentialExpired?: boolean;
     error: unknown;
     now: number;
+    signal?: AbortSignal;
   }>): Promise<ConnectedServiceCredentialHealthV1['status'] | null> {
     if (!isQuotaAuthFailure(input.error)) return null;
     const updateHealth = this.api.updateConnectedServiceCredentialHealth;
@@ -2829,16 +2830,26 @@ export class ConnectedServiceQuotasCoordinator {
       let probe: ConnectedServiceQuotaCredentialRefreshOutcome | null = null;
       if (refreshProbe) {
         try {
-          probe = await refreshProbe({
-            serviceId: input.serviceId,
-            profileId: input.profileId,
-            force: true,
-            reason: 'auth_failure',
-            ...(input.credentialExpired === true && input.expectedCredentialRevision
-              ? { expectedCredentialRevision: input.expectedCredentialRevision }
-              : {}),
-          });
+          const probed = await awaitWithAbortSignal(
+            refreshProbe({
+              serviceId: input.serviceId,
+              profileId: input.profileId,
+              force: true,
+              reason: 'auth_failure',
+              ...(input.credentialExpired === true && input.expectedCredentialRevision
+                ? { expectedCredentialRevision: input.expectedCredentialRevision }
+                : {}),
+            }),
+            input.signal,
+          );
+          if (probed === QUOTA_CREDENTIAL_ABORTED || input.signal?.aborted) {
+            return null;
+          }
+          probe = probed;
         } catch {
+          if (input.signal?.aborted) {
+            return null;
+          }
           // A failed probe is inconclusive. Keep the quota failure retryable and
           // let the bounded probe counter decide when reconnection is required.
         }
@@ -3322,7 +3333,9 @@ export class ConnectedServiceQuotasCoordinator {
             credentialExpired,
             error,
             now,
+            signal: deadlineAtMs === null ? undefined : deadlineController.signal,
           }).catch(() => false);
+          if (deadlineExceeded()) return;
           if (!deferUntilBackoff()) {
             this.applyFailureBackoff({
               now: this.now(), key: bindingKey,
@@ -3475,14 +3488,20 @@ export class ConnectedServiceQuotasCoordinator {
     now: number;
   }>): Promise<void> {
     if (!input.credential.reauthRequired || input.credential.reauthHealthPersisted !== false) return;
+    if (
+      input.credential.reauthCredentialRevision
+      && input.credential.credentialRevision
+      && input.credential.reauthCredentialRevision !== input.credential.credentialRevision
+    ) {
+      return;
+    }
     const updateHealth = this.api.updateConnectedServiceCredentialHealth;
     if (typeof updateHealth !== 'function') return;
+    const expectedCredentialRevision = input.credential.reauthCredentialRevision ?? input.credential.credentialRevision;
     await updateHealth.call(this.api, {
       serviceId: input.serviceId,
       profileId: input.profileId,
-      ...(input.credential.credentialRevision
-        ? { expectedCredentialRevision: input.credential.credentialRevision }
-        : {}),
+      ...(expectedCredentialRevision ? { expectedCredentialRevision } : {}),
       health: {
         v: 1,
         status: 'needs_reauth',
@@ -3702,16 +3721,25 @@ export class ConnectedServiceQuotasCoordinator {
           }
           if (refreshed?.reauthRequired) {
             this.nearExpiryRefreshRetryAtByKey.delete(bindingKey);
-            return {
-              ...credential,
-              record: null,
-              credentialRevision: refreshed.credentialRevision ?? credential.credentialRevision,
-              reauthRequired: true,
-              reauthHealthPersisted: refreshed.healthPersisted,
-              reauthFallbackRecord: currentRecord,
-            };
-          }
-          if (refreshed?.record) {
+            const staleRevisionResult = Boolean(
+              refreshed.reauthCredentialRevision
+              && credential.credentialRevision
+              && refreshed.reauthCredentialRevision !== credential.credentialRevision,
+            );
+            if (staleRevisionResult) {
+              credential = await this.readCurrentCredentialForQuota(input);
+            } else {
+              return {
+                ...credential,
+                record: null,
+                credentialRevision: refreshed.credentialRevision ?? credential.credentialRevision,
+                reauthRequired: true,
+                reauthHealthPersisted: refreshed.healthPersisted,
+                reauthCredentialRevision: refreshed.reauthCredentialRevision ?? credential.credentialRevision,
+                reauthFallbackRecord: currentRecord,
+              };
+            }
+          } else if (refreshed?.record) {
             this.nearExpiryRefreshRetryAtByKey.delete(bindingKey);
             credential = {
               ...credential,
@@ -3749,18 +3777,30 @@ export class ConnectedServiceQuotasCoordinator {
         if (refreshed === QUOTA_CREDENTIAL_ABORTED || input.signal?.aborted) {
           return { ...credential, record: null };
         }
-        if (refreshed?.record || refreshed?.reauthRequired) {
+        if (refreshed?.reauthRequired) {
+          const staleRevisionResult = Boolean(
+            refreshed.reauthCredentialRevision
+            && credential.credentialRevision
+            && refreshed.reauthCredentialRevision !== credential.credentialRevision,
+          );
+          if (staleRevisionResult) {
+            credential = await this.readCurrentCredentialForQuota(input);
+          } else {
+            credential = {
+              ...credential,
+              record: null,
+              credentialRevision: refreshed.credentialRevision ?? null,
+              reauthRequired: true,
+              reauthHealthPersisted: refreshed.healthPersisted,
+              reauthCredentialRevision: refreshed.reauthCredentialRevision ?? credential.credentialRevision,
+              reauthFallbackRecord: currentRecord,
+            };
+          }
+        } else if (refreshed?.record) {
           credential = {
             ...credential,
-            record: refreshed.reauthRequired ? null : refreshed.record,
+            record: refreshed.record,
             credentialRevision: refreshed.credentialRevision ?? null,
-            ...(refreshed.reauthRequired
-              ? {
-                  reauthRequired: true,
-                  reauthHealthPersisted: refreshed.healthPersisted,
-                  reauthFallbackRecord: currentRecord,
-                }
-              : {}),
           };
         }
       } catch {
