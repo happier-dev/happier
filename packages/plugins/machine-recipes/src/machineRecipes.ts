@@ -20,7 +20,18 @@ import { auditLogging } from './auditLogging.js';
 import { boundedJournal } from './boundedJournal.js';
 import { tailscaleServer } from './tailscaleServer.js';
 
-export const machineRecipes = {
+/**
+ * Spelled out because an inferred registry type expands the SDK recipe type structurally, which declaration emit cannot
+ * name portably. Every recipe must appear here and in the registry: a missing or extra one is a compile error.
+ */
+export type MachineRecipeName =
+  | 'automatic-security-updates' | typeof SSH_HARDENING_RECIPE_REF_V1.recipeId | 'ssh-fail2ban' | 'audit-logging'
+  | 'bounded-journal' | 'tailscale-server' | typeof DOCKER_ENGINE_RECIPE_REF_V1.recipeId
+  | typeof RAILPACK_RECIPE_REF_V1.recipeId | typeof CLOUDFLARED_RECIPE_REF_V1.recipeId
+  | 'coolify' | 'dokploy' | 'caddy' | 'coder' | 'firewall' | 'binfmt-qemu' | 'backup-receiver' | 'repair-access'
+  | 'journal-reader' | 'install-package' | 'google-chrome' | 'fonts' | 'ffmpeg' | 'virtual-display';
+
+export const machineRecipes: Readonly<Record<MachineRecipeName, Omit<MachineRecipeV1, 'id'>>> = {
   'automatic-security-updates': automaticSecurityUpdates,
   [SSH_HARDENING_RECIPE_REF_V1.recipeId]: sshHardening,
   'ssh-fail2ban': sshFail2ban,
@@ -75,4 +86,4 @@ export const machineRecipes = {
       { name: 'xvfb' }, { name: 'openbox' }, { name: 'at-spi2-core' }, { name: 'dbus' }, { name: 'libglib2.0-bin' },
     ] }],
   },
-} satisfies Record<string, Omit<MachineRecipeV1, 'id'>>;
+};
