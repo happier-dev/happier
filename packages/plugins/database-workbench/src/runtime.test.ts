@@ -4,7 +4,7 @@ import { reserveEphemeralPort } from '../../../../apps/cli/src/testkit/http/port
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -406,9 +406,11 @@ describe('semantic database Action runtime', () => {
         const storage: StorageService = { account, daemon: daemonStorage, ephemeral: scopeStorage, daemonSession: scopeStorage };
         let acquisitions = 0;
         const missingPath = join(directory, 'missing.sqlite');
+        const invalidPath = join(directory, 'invalid.sqlite');
+        await writeFile(invalidPath, 'This file is not a SQLite database.');
         const secrets = { async readSavedSecret(ref: string) {
             acquisitions++;
-            return pathToFileURL(ref === 'missing' ? missingPath : path).toString();
+            return pathToFileURL(ref === 'missing' ? missingPath : ref === 'invalid' ? invalidPath : path).toString();
         },
             saveShared: unavailable, status: unavailable, get: unavailable, set: unavailable, delete: unavailable };
         const invocation = { requesterAccount: { accountId: 'alice' }, chosenMachine: { machineId: 'machine', installationId: 'installation' },
@@ -439,6 +441,13 @@ describe('semantic database Action runtime', () => {
                 data: { failureCause: { phase: 'database.connection.open', nativeErrorCode: 'ENOENT' } },
             });
             expect(existsSync(missingPath)).toBe(false);
+            const invalid = await kit.invokeAction(databaseActionLocalIdV1(DATABASE_TARGETS_CONNECT_ACTION_ID_V1),
+                { scope, savedSecretRef: 'invalid', label: 'Invalid SQLite file' }, invocation).catch((error: unknown) => error);
+            expect(invalid).toMatchObject({
+                code: 'database_engine_error',
+                data: { failureCause: { phase: 'database.connection.open', nativeErrorCode: '26' } },
+            });
+            expect(JSON.stringify(invalid)).not.toContain(invalidPath);
             const beforeList = acquisitions;
             const beforeRowReads = control.getCallCount();
             expect(await kit.invokeAction(databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1), { scope: catalog }, invocation))

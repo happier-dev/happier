@@ -22,12 +22,19 @@ export interface SqliteConnection {
 
 type SqliteWorkerRequest = { kind: 'execute'; input: DatabaseOperationInputV1; cancellation: SharedArrayBuffer } | { kind: 'close' };
 type SqliteWorkerResponse = { kind: 'ready' } | { kind: 'result'; result: DatabaseOperationResultV1 }
-    | { kind: 'closed' } | { kind: 'open_error'; message: string } | { kind: 'file_missing'; nativeErrorCode: 'ENOENT' };
+    | { kind: 'closed' } | { kind: 'open_error'; nativeErrorCode?: string };
 type SqliteWorkerData = { kind: 'happier.database-workbench.sqlite'; filePath: string; readOnly: boolean };
 
 function cancelled(): DatabaseOperationResultV1 { return { ok: false, status: 'cancelled', code: 'database_cancelled' }; }
 function connectionUnavailable(): DatabaseOperationResultV1 {
     return { ok: false, status: 'failed', code: 'database_connection_unavailable', reason: 'Reopen the database connection' };
+}
+
+function sqliteNativeErrorCode(error: unknown): string | undefined {
+    if (!(error instanceof Error)) return undefined;
+    if ('errcode' in error && typeof error.errcode === 'number') return String(error.errcode);
+    if ('code' in error && typeof error.code === 'string') return error.code;
+    return undefined;
 }
 
 export async function openSqliteConnection(filePath: string, options: { readOnly: boolean }): Promise<SqliteConnection> {
@@ -53,18 +60,22 @@ export async function openSqliteConnection(filePath: string, options: { readOnly
     });
     try {
         const response = await exchange();
-        if (response.kind === 'file_missing') {
-            const code = 'database_target_unavailable';
+        if (response.kind === 'open_error') {
+            const missing = response.nativeErrorCode === 'ENOENT';
+            const code = missing ? 'database_target_unavailable' : 'database_engine_error';
             throw new PluginError({
                 code,
-                message: 'Happier couldn’t find the SQLite file on this Machine. Check the file path and try again.',
+                message: missing
+                    ? 'Happier couldn’t find the SQLite file on this Machine. Check the file path and try again.'
+                    : 'Happier couldn’t open the SQLite database. Check that the selected file is a readable SQLite database.',
                 failureCause: {
                     phase: 'database.connection.open', errorClass: 'Error', errorCode: code,
-                    httpStatus: null, nativeErrorCode: response.nativeErrorCode,
+                    httpStatus: null,
+                    ...(response.nativeErrorCode === undefined ? {} : { nativeErrorCode: response.nativeErrorCode }),
                 },
             });
         }
-        if (response.kind !== 'ready') throw new Error(response.kind === 'open_error' ? response.message : 'SQLite worker did not open');
+        if (response.kind !== 'ready') throw new Error('SQLite worker did not open');
     } catch (error) { await exit; throw error; }
     return {
         normalizeStatementShape: sql => normalizeSqliteStatement(sql).shape,
@@ -170,8 +181,7 @@ function openNativeSqliteConnection(filePath: string, options: { readOnly: boole
                 if (signal.aborted) return cancelled();
                 if (error instanceof SqliteOperationError) return error.failure;
                 if (error instanceof DatabaseStatementError) return { ok: false, status: 'failed', code: error.code, reason: error.reason };
-                const nativeCode = error instanceof Error && 'errcode' in error && typeof error.errcode === 'number' ? String(error.errcode)
-                    : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'SQLITE_ERROR';
+                const nativeCode = sqliteNativeErrorCode(error) ?? 'SQLITE_ERROR';
                 const cause: DatabaseFailureCauseV1 = { source: 'engine', code: nativeCode, message: error instanceof Error ? error.message : 'SQLite operation failed',
                     ...(error instanceof Error && 'statementIndex' in error && typeof error.statementIndex === 'number' ? { statementIndex: error.statementIndex } : {}) };
                 return { ok: false, status: 'failed', code: 'database_engine_error', cause };
@@ -192,10 +202,7 @@ if (!isMainThread && sqliteWorkerData?.kind === 'happier.database-workbench.sqli
         });
         port.postMessage({ kind: 'ready' } satisfies SqliteWorkerResponse);
     } catch (error) {
-        const response: SqliteWorkerResponse = error instanceof Error && 'code' in error && error.code === 'ENOENT'
-            ? { kind: 'file_missing', nativeErrorCode: error.code }
-            : { kind: 'open_error', message: error instanceof Error ? error.message : 'SQLite connection unavailable' };
-        port.postMessage(response);
+        port.postMessage({ kind: 'open_error', nativeErrorCode: sqliteNativeErrorCode(error) } satisfies SqliteWorkerResponse);
         port.close();
     }
 }
