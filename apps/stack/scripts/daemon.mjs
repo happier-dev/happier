@@ -817,18 +817,19 @@ function resolveDaemonCommandSpec({
   // The admitted command owns execution. A runtime snapshot's separate Node
   // entrypoint supplies dist-closure inspection, not a replacement launcher.
   const explicitCommand = String(cliCommand ?? '').trim();
+  const explicitEntrypoint = String(cliEntrypoint ?? '').trim();
   if (explicitCommand) {
     if (isJavaScriptEntrypoint(explicitCommand) && javaScriptRuntime) {
       return {
         command: javaScriptRuntime,
         argsPrefix: ['--no-warnings', '--no-deprecation', explicitCommand, ...Array.isArray(cliCommandArgs) ? cliCommandArgs.map((value) => String(value)) : []],
-        mode: 'node',
+        entrypoint: explicitCommand,
       };
     }
     return {
       command: explicitCommand,
       argsPrefix: Array.isArray(cliCommandArgs) ? cliCommandArgs.map((value) => String(value)) : [],
-      mode: explicitCommand === process.execPath ? 'node' : 'binary',
+      entrypoint: explicitCommand === process.execPath ? explicitEntrypoint : explicitCommand,
     };
   }
   const explicitNodeEntrypoint = String(cliNodeEntrypoint ?? '').trim();
@@ -836,22 +837,21 @@ function resolveDaemonCommandSpec({
     return {
       command: javaScriptRuntime,
       argsPrefix: ['--no-warnings', '--no-deprecation', explicitNodeEntrypoint],
-      mode: 'node',
+      entrypoint: explicitNodeEntrypoint,
     };
   }
-  const explicitEntrypoint = String(cliEntrypoint ?? '').trim();
   if (explicitEntrypoint && javaScriptRuntime) {
     return {
       command: javaScriptRuntime,
       argsPrefix: ['--no-warnings', '--no-deprecation', explicitEntrypoint],
-      mode: 'node',
+      entrypoint: explicitEntrypoint,
     };
   }
   if (isCliDirectExecutableCommand(cliBin)) {
     return {
       command: cliBin,
       argsPrefix: [],
-      mode: 'binary',
+      entrypoint: cliBin,
     };
   }
   const { guardedDist, activeDist, resolvedDist } = resolveGuardedLocalCliDistSelection({ cliBin, activeCliDir });
@@ -863,7 +863,7 @@ function resolveDaemonCommandSpec({
     return {
       command: javaScriptRuntime,
       argsPrefix: ['--no-warnings', '--no-deprecation', distEntrypoint],
-      mode: 'node',
+      entrypoint: distEntrypoint,
     };
   }
   if (!guardedDist.ok && activeCliDir) {
@@ -878,7 +878,7 @@ function resolveDaemonCommandSpec({
   return {
     command: process.execPath,
     argsPrefix: [cliBin],
-    mode: 'node',
+    entrypoint: cliBin,
   };
 }
 
@@ -2822,11 +2822,10 @@ export async function startLocalDaemonWithAuth({
       }
       daemonCommand = resolveDaemonCommandForClosure(currentDistClosure);
     }
-    const launchedEntrypoint = daemonCommand.mode === 'node'
-      ? daemonCommand.argsPrefix.find((arg) => !arg.startsWith('-'))
-      : daemonCommand.command;
+    const launchedEntrypoint = daemonCommand.entrypoint;
     const sourceRuntime = runtimeStatePath ? await readStackRuntimeStateFile(runtimeStatePath) : null;
-    const launchedSourceIdentity = recordsDefaultSourceIdentity && sourceRuntime?.sourceRuntimeLaunch?.entrypoint === launchedEntrypoint
+    const launchedSourceIdentity = recordsDefaultSourceIdentity && launchedEntrypoint
+      && sourceRuntime?.sourceRuntimeLaunch?.entrypoint === launchedEntrypoint
       ? sourceRuntime.sourceRuntimeIdentities?.daemon?.selected : null;
     const proc = spawnProc('daemon', daemonCommand.command, [...daemonCommand.argsPrefix, 'daemon', 'start'], daemonEnv, {
       stdio: ['ignore', 'pipe', 'pipe'],

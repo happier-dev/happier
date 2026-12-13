@@ -40,6 +40,7 @@ import { installWorkspaceAdmissionProcessFixture } from './testkit/core/native_a
 import { spawnTestProcess } from './testkit/core/spawn_test_process.mjs';
 import { installSourceAdmissionFixture, installSourcePreparationInputs } from './testkit/core/source_runtime_fixture.mjs';
 import { isAlive, waitForProcessExit } from './testkit/stack_stop_sweeps_testkit.mjs';
+import { SOURCE_REVISION_TREE_MARKER } from '../../../packages/cli-common/sourceRuntimeDependencies.mjs';
 
 const CLI_DIST_BUILD_MANIFEST_MODULE_URL = new URL(
   '../../../packages/cli-common/cliDistBuildManifest.cjs',
@@ -1523,11 +1524,11 @@ process.exit(0);
   };
 }
 
-async function writeRuntimeSnapshotHappyCliJsCommand({ snapshotDir }) {
+async function writeRuntimeSnapshotHappyCliJsCommand({ snapshotDir, emittedDist = false }) {
   const cliDir = join(snapshotDir, 'cli');
-  await mkdir(cliDir, { recursive: true });
   const cliBin = join(cliDir, 'happier');
-  const cliCommand = join(cliDir, 'happier.mjs');
+  const cliCommand = emittedDist ? join(cliDir, 'dist', 'index.mjs') : join(cliDir, 'happier.mjs');
+  await mkdir(dirname(cliCommand), { recursive: true });
 
   const distScript = `
 import { spawn } from 'node:child_process';
@@ -3081,22 +3082,24 @@ test('startLocalDaemonWithAuth accepts a runtime snapshot cli executable without
   }
 });
 
-for (const { matchingLaunch, nativeLauncher } of [
+for (const { matchingLaunch, nativeLauncher, sourceTree = false, changeSelection = false } of [
   { matchingLaunch: true, nativeLauncher: true },
   { matchingLaunch: true, nativeLauncher: false },
   { matchingLaunch: false, nativeLauncher: false },
+  { matchingLaunch: true, nativeLauncher: false, sourceTree: true },
+  { matchingLaunch: true, nativeLauncher: false, sourceTree: true, changeSelection: true },
 ]) {
-  test(`manual source daemon start consumes and attests its recorded launch (matching=${matchingLaunch}, native=${nativeLauncher})`, async () => {
+  test(`manual source daemon start consumes and attests its recorded launch (matching=${matchingLaunch}, native=${nativeLauncher}, sourceTree=${sourceTree}, changeSelection=${changeSelection})`, async () => {
     const tmp = await mkdtemp(join(tmpdir(), 'hstack-source-daemon-attestation-'));
     const cliHomeDir = join(tmp, 'stack', 'cli');
     const { internalServerUrl, publicServerUrl } = await reserveLoopbackServerUrls();
     const launch = nativeLauncher
       ? { cliBin: await writeRuntimeSnapshotHappyCli({ snapshotDir: join(tmp, 'bundle') }) }
-      : await writeRuntimeSnapshotHappyCliJsCommand({ snapshotDir: join(tmp, 'bundle') });
+      : await writeRuntimeSnapshotHappyCliJsCommand({ snapshotDir: join(tmp, 'bundle'), emittedDist: matchingLaunch && !sourceTree });
     const cliBin = launch.cliBin;
     const cliCommand = launch.cliCommand ?? cliBin;
     const runtimeStatePath = join(tmp, 'stack.runtime.json');
-    const env = buildDaemonDistGuardEnv({ HAPPIER_STACK_CLI_BUILD: '0' });
+    const env = buildDaemonDistGuardEnv({ HAPPIER_STACK_CLI_BUILD: '0', HAPPIER_STACK_REPO_DIR: tmp });
     try {
       await mkdir(cliHomeDir, { recursive: true });
       await writeFile(join(cliHomeDir, 'access.key'), 'dummy\n');
@@ -3108,8 +3111,34 @@ for (const { matchingLaunch, nativeLauncher } of [
         : null;
       // A stale caller may carry a native launcher, but the source producer
       // retains emitted JavaScript, never that launcher's shell wrapper.
-      const selectedEntrypoint = otherLaunch?.cliCommand
+      let selectedEntrypoint = otherLaunch?.cliCommand
         ?? (nativeLauncher ? join(dirname(cliBin), 'runtime-cli.mjs') : cliCommand);
+      const preloadedPath = join(tmp, 'preloaded');
+      if (sourceTree) {
+        const tree = join(tmp, 'tree');
+        const sourceEntrypoint = join(tree, 'apps', 'cli', 'src', 'index.mjs');
+        const preloader = join(tree, 'packages', 'cli-common', 'registerSourceRuntime.mjs');
+        await mkdir(dirname(sourceEntrypoint), { recursive: true });
+        await mkdir(dirname(preloader), { recursive: true });
+        await writeFile(join(tree, SOURCE_REVISION_TREE_MARKER), '{}\n');
+        await writeFile(preloader, `
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+
+if (process.argv[2] === 'daemon' && process.argv[3] === 'start') {
+  writeFileSync(${JSON.stringify(preloadedPath)}, 'preloaded');
+  if (${changeSelection}) {
+    const path = ${JSON.stringify(runtimeStatePath)};
+    const state = JSON.parse(readFileSync(path, 'utf8'));
+    state.sourceRuntimeIdentities.daemon.selected = 'new-selection';
+    const next = path + '.next';
+    writeFileSync(next, JSON.stringify(state));
+    renameSync(next, path);
+  }
+}
+`);
+        await cp(selectedEntrypoint, sourceEntrypoint);
+        selectedEntrypoint = sourceEntrypoint;
+      }
       const startsPath = join(tmp, 'launch-starts');
       if (otherLaunch) {
         for (const [command, identity] of [[cliCommand, 'stale'], [otherLaunch.cliCommand, 'selected']]) {
@@ -3122,12 +3151,14 @@ ${source}`);
       await recordStackRuntimeStart(runtimeStatePath, { stackName: 'source-attestation', ownerPid: process.pid,
         sourceRuntimeIdentities: { daemon: { selected: 'prepared-source', loaded: null } },
         sourceRuntimeLaunch: { entrypoint: selectedEntrypoint,
-          cliDir: dirname(selectedEntrypoint), env: {} } });
+          cliDir: dirname(selectedEntrypoint), env: {} } }, { env });
       const result = await startLocalDaemonWithAuth({ cliBin, cliCommand, cliHomeDir, internalServerUrl, publicServerUrl,
         runtimeStatePath, env, stackName: 'source-attestation', isShuttingDown: () => false });
       assert.equal(result.started, true);
-      assert.equal((await readStackRuntimeStateFile(runtimeStatePath)).sourceRuntimeIdentities.daemon.loaded,
-        'prepared-source');
+      if (sourceTree) assert.equal(await readFile(preloadedPath, 'utf8'), 'preloaded');
+      const { daemon } = (await readStackRuntimeStateFile(runtimeStatePath)).sourceRuntimeIdentities;
+      assert.equal(daemon.selected, changeSelection ? 'new-selection' : 'prepared-source');
+      assert.equal(daemon.loaded, changeSelection ? null : 'prepared-source');
       if (otherLaunch) {
         const starts = await readFile(startsPath, 'utf8');
         assert.match(starts, /selected/);
