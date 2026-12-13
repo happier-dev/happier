@@ -85,7 +85,12 @@ import {
   logMemberRuntimeStatePositiveEvidenceClear,
   reconcileMemberRuntimeStateWithFreshQuotaEvidence,
 } from '../accountGroups/memberRuntimeState';
-import { ConnectedServiceQuotaFetchError, type ConnectedServiceQuotaFetcher, type ConnectedServiceSubscriptionFetcher } from './types';
+import {
+  ConnectedServiceQuotaFetchError,
+  type ConnectedServiceQuotaFetcher,
+  type ConnectedServiceQuotaFetchErrorCode,
+  type ConnectedServiceSubscriptionFetcher,
+} from './types';
 import {
   buildQuotaPersistenceKey,
   resolveQuotaPersistenceAccountScope,
@@ -261,6 +266,32 @@ type QuotaSnapshotFetchResult =
 
 export const DEFAULT_CONNECTED_SERVICE_QUOTA_FETCH_TIMEOUT_MS = 15_000;
 const CONNECTED_SERVICE_GROUP_QUOTA_PROBE_MAX_CONCURRENCY = 4;
+const QUOTA_CREDENTIAL_ABORTED = Symbol('quota_credential_aborted');
+
+async function awaitWithAbortSignal<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal,
+): Promise<T | typeof QUOTA_CREDENTIAL_ABORTED> {
+  if (!signal) return await promise;
+  if (signal.aborted) return QUOTA_CREDENTIAL_ABORTED;
+  return await new Promise<T | typeof QUOTA_CREDENTIAL_ABORTED>((resolve, reject) => {
+    const onAbort = (): void => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(QUOTA_CREDENTIAL_ABORTED);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
 
 export type AutomaticQuotaResetContext = Readonly<{ groupId: string; sessionId?: string; providerLimitIds?: ReadonlyArray<string> }>;
 export type AutomaticQuotaResetConsumedEvent = AutomaticQuotaResetContext & Readonly<{
@@ -334,6 +365,11 @@ export class ConnectedServiceQuotasCoordinator {
   private readonly sameAccountFanoutMinIntervalMs: number;
   private readonly runtimeRegistry: ConnectedServiceRuntimeRegistry;
   private readonly failureStateByBindingKey = new Map<string, FailureState>();
+  private readonly nearExpiryRefreshRetryAtByKey = new Map<string, Readonly<{
+    credentialRevision: string | null;
+    consecutiveFailures: number;
+    nextAllowedAt: number;
+  }>>();
   /** Enabled pool members per pool-consent service, re-read on the discovery cadence. */
   private readonly poolMemberProfileIdsByServiceId = new Map<ConnectedServiceId, ReadonlySet<string>>();
   private lastPoolMembershipLoadAt = 0;
@@ -2798,6 +2834,9 @@ export class ConnectedServiceQuotasCoordinator {
             profileId: input.profileId,
             force: true,
             reason: 'auth_failure',
+            ...(input.credentialExpired === true && input.expectedCredentialRevision
+              ? { expectedCredentialRevision: input.expectedCredentialRevision }
+              : {}),
           });
         } catch {
           // A failed probe is inconclusive. Keep the quota failure retryable and
@@ -2805,6 +2844,7 @@ export class ConnectedServiceQuotasCoordinator {
         }
       }
       if (probe?.reauthRequired === true) {
+        this.nearExpiryRefreshRetryAtByKey.delete(bindingKey);
         // The refresh coordinator (canonical owner of refresh-failure health) proved this
         // credential needs reconnection — permanent provider auth failure (e.g. 401
         // refresh_token_invalidated) or an existing needs_reauth latch — and already persisted
@@ -2814,6 +2854,7 @@ export class ConnectedServiceQuotasCoordinator {
         return 'needs_reauth';
       }
       if (probe?.record) {
+        this.nearExpiryRefreshRetryAtByKey.delete(bindingKey);
         // The refresh owner already persisted connected health for the newly
         // committed revision. The quota failure belongs to the predecessor
         // credential and must not overwrite that successful refresh result.
@@ -3406,21 +3447,152 @@ export class ConnectedServiceQuotasCoordinator {
     }));
   }
 
+  private armNearExpiryRefreshBackoff(
+    bindingKey: string,
+    credentialRevision: string | null,
+    now: number,
+  ): void {
+    const previous = this.nearExpiryRefreshRetryAtByKey.get(bindingKey);
+    const consecutiveFailures = (
+      previous && previous.credentialRevision === credentialRevision
+        ? previous.consecutiveFailures
+        : 0
+    ) + 1;
+    const minMs = Math.max(0, this.failureBackoffMinMs);
+    const maxMs = Math.max(minMs, this.failureBackoffMaxMs);
+    const delayMs = Math.min(maxMs, minMs * Math.pow(2, Math.min(6, consecutiveFailures - 1)));
+    this.nearExpiryRefreshRetryAtByKey.set(bindingKey, {
+      credentialRevision,
+      consecutiveFailures,
+      nextAllowedAt: now + delayMs,
+    });
+  }
+
+  private async persistReauthHealthFallbackIfNeeded(input: Readonly<{
+    serviceId: ConnectedServiceId;
+    profileId: string;
+    credential: ResolvedQuotaCredential;
+    now: number;
+  }>): Promise<void> {
+    if (!input.credential.reauthRequired || input.credential.reauthHealthPersisted !== false) return;
+    const updateHealth = this.api.updateConnectedServiceCredentialHealth;
+    if (typeof updateHealth !== 'function') return;
+    await updateHealth.call(this.api, {
+      serviceId: input.serviceId,
+      profileId: input.profileId,
+      ...(input.credential.credentialRevision
+        ? { expectedCredentialRevision: input.credential.credentialRevision }
+        : {}),
+      health: {
+        v: 1,
+        status: 'needs_reauth',
+        reconnectRequired: true,
+        lastRefreshAttemptAt: input.now,
+        lastRefreshFailureAt: input.now,
+        lastRefreshFailureKind: 'provider_401',
+        providerHttpStatus: 401,
+        providerErrorCode: 'invalid_grant',
+      },
+    }).catch(() => {
+      logger.infoFile('[ConnectedServices] Quota credential health persistence unavailable', {
+        serviceId: input.serviceId,
+        profileId: input.profileId,
+      });
+    });
+  }
+
+  private async recordQuotaFailureOutcome(input: Readonly<{
+    serviceId: ConnectedServiceId;
+    profileId: string;
+    bindingKey: string;
+    storageMode: ResolvedQuotaStorageMode | null;
+    failureCredential: ConnectedServiceCredentialRecordV1 | null;
+    recordsRefreshOutcome: boolean;
+    staleSnapshotForFallback: ConnectedServiceQuotaSnapshotV1 | null;
+    staleSnapshotVerifiedCredentialFingerprint: string | null | undefined;
+    code: ConnectedServiceQuotaFetchErrorCode;
+    status: number | null;
+    completeScheduledRefresh?: () => void;
+  }>): Promise<void> {
+    if (input.recordsRefreshOutcome && input.failureCredential && input.storageMode !== null) {
+      const identity = readCredentialAccountIdentity(input.failureCredential);
+      const failureAt = Math.max(0, Math.trunc(this.now()));
+      const retryAt = this.failureStateByBindingKey.get(input.bindingKey)?.nextAllowedAt;
+      const failureSnapshot: ConnectedServiceQuotaSnapshotV1 = input.staleSnapshotForFallback ?? {
+        v: 1,
+        serviceId: input.serviceId,
+        profileId: input.profileId,
+        fetchedAt: 0,
+        staleAfterMs: Math.max(1, this.quotaLifecycleFreshnessMs),
+        planLabel: null,
+        accountLabel: identity?.accountLabel ?? null,
+        ...(identity?.providerAccountId ? { activeAccountId: identity.providerAccountId } : {}),
+        ...(identity?.providerOrganizationId ? { providerOrganizationId: identity.providerOrganizationId } : {}),
+        meters: [],
+      };
+      // Runtime fallback is presentation only; persistence owns the error state.
+      this.recordRuntimeProfileSnapshot({
+        serviceId: input.serviceId,
+        profileId: input.profileId,
+        snapshot: annotateSnapshotAsStale(failureSnapshot),
+        verifiedCredentialFingerprint: input.staleSnapshotVerifiedCredentialFingerprint,
+      });
+      try {
+        await this.recordFetchedQuotaSnapshotAsAccountUsage({
+          serviceId: input.serviceId,
+          profileId: input.profileId,
+          snapshot: failureSnapshot,
+          now: failureAt,
+          accountMode: input.storageMode,
+          sourceProviderAccountId: identity?.providerAccountId ?? null,
+          refreshError: {
+            kind: 'provider_http',
+            code: input.code,
+            observedAtMs: failureAt,
+            ...(input.status !== null ? { status: input.status } : {}),
+            ...(retryAt !== undefined ? { headers: { 'retry-after': new Date(retryAt).toUTCString() } } : {}),
+          },
+          onPersistenceAccepted: input.completeScheduledRefresh,
+        });
+      } catch {
+        logger.infoFile('[ConnectedServices] Quota refresh outcome persistence unavailable', {
+          serviceId: input.serviceId,
+          profileId: input.profileId,
+        });
+      }
+      return;
+    }
+    if (input.staleSnapshotForFallback) {
+      this.recordRuntimeProfileSnapshot({
+        serviceId: input.serviceId,
+        profileId: input.profileId,
+        snapshot: annotateSnapshotAsStale(input.staleSnapshotForFallback),
+        verifiedCredentialFingerprint: input.staleSnapshotVerifiedCredentialFingerprint,
+      });
+    }
+  }
+
   private async readExistingQuotaSnapshot(input: Readonly<{
     accountMode: ConnectedServiceAccountMode;
     serviceId: ConnectedServiceId;
     profileId: string;
     signal?: AbortSignal;
+    bypassNearExpiryRefreshBackoff?: boolean;
   }>): Promise<ResolvedExistingQuotaSnapshot> {
     const admit = async (resolved: ResolvedExistingQuotaSnapshot): Promise<ResolvedExistingQuotaSnapshot> => {
       if (!connectedServiceUsageRequiresOrganizationId(input.serviceId)) return resolved;
-      const credential = await this.readCredentialForQuota(input);
+      const credential = await this.readCredentialForQuota({
+        ...input,
+        bypassNearExpiryRefreshBackoff: input.bypassNearExpiryRefreshBackoff === true
+          || this.shouldForceQuotaRefresh(resolved.existing, resolved.preopenedSnapshot),
+      });
       const snapshot = this.openExistingQuotaSnapshot({ ...resolved, serviceId: input.serviceId, profileId: input.profileId });
-      const identity = credential.record ? readCredentialAccountIdentity(credential.record) : null;
+      const identityRecord = credential.record ?? (credential.reauthRequired ? credential.reauthFallbackRecord ?? null : null);
+      const identity = identityRecord ? readCredentialAccountIdentity(identityRecord) : null;
       const contextMatches = snapshot && isProviderAccountUsageOrganizationContextMatch(snapshot, identity);
       // Hydrate the selector's canonical runtime projection only after the same credential/org
       // authority proves the persisted observation belongs to this profile.
-      if (snapshot && contextMatches) {
+      if (credential.record && snapshot && contextMatches) {
         this.runtimeQuotaSnapshots?.recordProfileSnapshot({
           serviceId: input.serviceId,
           profileId: input.profileId,
@@ -3491,9 +3663,11 @@ export class ConnectedServiceQuotasCoordinator {
     serviceId: ConnectedServiceId;
     profileId: string;
     signal?: AbortSignal;
+    bypassNearExpiryRefreshBackoff?: boolean;
   }>): Promise<ResolvedQuotaCredential> {
     let credential = await this.readCurrentCredentialForQuota(input);
     const currentRecord = credential.record;
+    const bindingKey = this.makeBindingKey({ serviceId: input.serviceId, profileId: input.profileId });
     if (
       currentRecord?.kind === 'oauth'
       && typeof currentRecord.expiresAt === 'number'
@@ -3501,46 +3675,98 @@ export class ConnectedServiceQuotasCoordinator {
       && currentRecord.expiresAt - this.now() <= this.credentialRefreshWindowMs
       && this.refreshConnectedServiceCredentialForQuota
     ) {
-      try {
-        const refreshed = await this.refreshConnectedServiceCredentialForQuota({
-          serviceId: input.serviceId,
-          profileId: input.profileId,
-          force: false,
-          reason: 'near_expiry',
-        });
-        if (refreshed?.reauthRequired) {
-          return {
-            ...credential,
-            record: null,
-            credentialRevision: refreshed.credentialRevision ?? credential.credentialRevision,
-          };
-        }
-        if (refreshed?.record) {
-          credential = {
-            ...credential,
-            record: refreshed.record,
-            credentialRevision: refreshed.credentialRevision ?? credential.credentialRevision,
-          };
-        }
-      } catch {
-        logger.infoFile('[ConnectedServices] Near-expiry quota credential refresh unavailable', {
-          serviceId: input.serviceId,
-          profileId: input.profileId,
-        });
+      const retryEntry = this.nearExpiryRefreshRetryAtByKey.get(bindingKey);
+      if (retryEntry && retryEntry.credentialRevision !== credential.credentialRevision) {
+        this.nearExpiryRefreshRetryAtByKey.delete(bindingKey);
       }
+      const activeRetry = this.nearExpiryRefreshRetryAtByKey.get(bindingKey);
+      const backoffActive = Boolean(
+        activeRetry
+        && activeRetry.credentialRevision === credential.credentialRevision
+        && this.now() < activeRetry.nextAllowedAt
+        && !input.bypassNearExpiryRefreshBackoff,
+      );
+      if (!backoffActive) {
+        try {
+          const refreshed = await awaitWithAbortSignal(
+            this.refreshConnectedServiceCredentialForQuota({
+              serviceId: input.serviceId,
+              profileId: input.profileId,
+              force: false,
+              reason: 'near_expiry',
+            }),
+            input.signal,
+          );
+          if (refreshed === QUOTA_CREDENTIAL_ABORTED || input.signal?.aborted) {
+            return { ...credential, record: null };
+          }
+          if (refreshed?.reauthRequired) {
+            this.nearExpiryRefreshRetryAtByKey.delete(bindingKey);
+            return {
+              ...credential,
+              record: null,
+              credentialRevision: refreshed.credentialRevision ?? credential.credentialRevision,
+              reauthRequired: true,
+              reauthHealthPersisted: refreshed.healthPersisted,
+              reauthFallbackRecord: currentRecord,
+            };
+          }
+          if (refreshed?.record) {
+            this.nearExpiryRefreshRetryAtByKey.delete(bindingKey);
+            credential = {
+              ...credential,
+              record: refreshed.record,
+              credentialRevision: refreshed.credentialRevision ?? credential.credentialRevision,
+            };
+          } else {
+            this.armNearExpiryRefreshBackoff(bindingKey, credential.credentialRevision, this.now());
+          }
+        } catch {
+          if (input.signal?.aborted) {
+            return { ...credential, record: null };
+          }
+          this.armNearExpiryRefreshBackoff(bindingKey, credential.credentialRevision, this.now());
+          logger.infoFile('[ConnectedServices] Near-expiry quota credential refresh unavailable', {
+            serviceId: input.serviceId,
+            profileId: input.profileId,
+          });
+        }
+      }
+    }
+    if (input.signal?.aborted) {
+      return { ...credential, record: null };
     }
     if (!connectedServiceUsageRequiresOrganizationId(input.serviceId)) return credential;
     if (credential.record && !readCredentialAccountIdentity(credential.record)?.providerOrganizationId
       && this.refreshConnectedServiceCredentialForQuota) {
       try {
-        const refreshed = await this.refreshConnectedServiceCredentialForQuota({
-          serviceId: input.serviceId, profileId: input.profileId, force: false, reason: 'provider_context',
-        });
+        const refreshed = await awaitWithAbortSignal(
+          this.refreshConnectedServiceCredentialForQuota({
+            serviceId: input.serviceId, profileId: input.profileId, force: false, reason: 'provider_context',
+          }),
+          input.signal,
+        );
+        if (refreshed === QUOTA_CREDENTIAL_ABORTED || input.signal?.aborted) {
+          return { ...credential, record: null };
+        }
         if (refreshed?.record || refreshed?.reauthRequired) {
-          credential = { ...credential, record: refreshed.reauthRequired ? null : refreshed.record,
-            credentialRevision: refreshed.credentialRevision ?? null };
+          credential = {
+            ...credential,
+            record: refreshed.reauthRequired ? null : refreshed.record,
+            credentialRevision: refreshed.credentialRevision ?? null,
+            ...(refreshed.reauthRequired
+              ? {
+                  reauthRequired: true,
+                  reauthHealthPersisted: refreshed.healthPersisted,
+                  reauthFallbackRecord: currentRecord,
+                }
+              : {}),
+          };
         }
       } catch {
+        if (input.signal?.aborted) {
+          return { ...credential, record: null };
+        }
         logger.infoFile('[ConnectedServices] Provider quota context refresh unavailable', {
           serviceId: input.serviceId, profileId: input.profileId,
         });
@@ -4640,14 +4866,28 @@ export class ConnectedServiceQuotasCoordinator {
             profileId,
             directTargets: directGroupTargets,
           });
-          const existing = await this.readExistingQuotaSnapshot({ accountMode, serviceId, profileId });
           const scheduledRefreshes = this.listScheduledCurrentSourceRefreshesForBinding({ serviceId, profileId });
+          const existing = await this.readExistingQuotaSnapshot({
+            accountMode,
+            serviceId,
+            profileId,
+            bypassNearExpiryRefreshBackoff: scheduledRefreshes.length > 0,
+          });
           completeScheduledRefresh = scheduledRefreshes.length > 0
             ? () => this.clearScheduledCurrentSourceRefreshes(scheduledRefreshes) : undefined;
           const forcedRefresh = this.shouldForceQuotaRefresh(existing.existing, existing.preopenedSnapshot)
             || scheduledRefreshes.length > 0;
           recordsRefreshOutcome = forcedRefresh;
           failureStorageMode = existing.storageMode;
+          if (existing.credential?.reauthRequired) {
+            await this.persistReauthHealthFallbackIfNeeded({
+              serviceId,
+              profileId,
+              credential: existing.credential,
+              now,
+            });
+            profileHealthByProfileId.set(profileId, 'needs_reauth');
+          }
 
           const failureState = this.failureStateByBindingKey.get(bindingKey);
           const quotaFresh = fetcher && (this.isExistingQuotaSnapshotFresh({ existing: existing.existing, preopenedSnapshot: existing.preopenedSnapshot, now, fetcher, forcedRefresh })
@@ -4720,10 +4960,46 @@ export class ConnectedServiceQuotasCoordinator {
             accountMode,
             serviceId,
             profileId,
+            bypassNearExpiryRefreshBackoff: forcedRefresh,
           });
           expectedCredentialRevision = credential.credentialRevision;
           const record = credential.record;
-          if (!record) continue;
+          if (!record) {
+            if (credential.reauthRequired) {
+              await this.persistReauthHealthFallbackIfNeeded({
+                serviceId,
+                profileId,
+                credential,
+                now,
+              });
+              profileHealthByProfileId.set(profileId, 'needs_reauth');
+              if (quotaDue) {
+                if ((this.failureStateByBindingKey.get(bindingKey)?.nextAllowedAt ?? 0) <= this.now()) {
+                  this.applyFailureBackoff({
+                    now,
+                    key: bindingKey,
+                    retryAfterMs: null,
+                    retryAfterBackoffMinMs: fetcher?.pollPolicy?.retryAfterBackoffMinMs,
+                    suspendAtCap: true,
+                  });
+                }
+                await this.recordQuotaFailureOutcome({
+                  serviceId,
+                  profileId,
+                  bindingKey,
+                  storageMode: credential.storageMode,
+                  failureCredential: credential.reauthFallbackRecord ?? null,
+                  recordsRefreshOutcome,
+                  staleSnapshotForFallback,
+                  staleSnapshotVerifiedCredentialFingerprint,
+                  code: 'auth_failure',
+                  status: 401,
+                  completeScheduledRefresh,
+                });
+              }
+            }
+            continue;
+          }
           failureCredential = record;
           failureStorageMode = credential.storageMode;
 
@@ -4820,41 +5096,19 @@ export class ConnectedServiceQuotasCoordinator {
           // The fetch error message is a fixed reason code (e.g. antigravity_quota_malformed:<check>), never response data.
           const reason = error instanceof ConnectedServiceQuotaFetchError ? error.message : null;
           logger.infoFile('[ConnectedServices] Quota refresh unavailable', { serviceId, profileId, code, status, reason });
-          if (quotaAttemptStarted && recordsRefreshOutcome && failureCredential && failureStorageMode !== null) {
-            const identity = readCredentialAccountIdentity(failureCredential);
-            const failureAt = Math.max(0, Math.trunc(this.now()));
-            const retryAt = this.failureStateByBindingKey.get(bindingKey)?.nextAllowedAt;
-            const failureSnapshot: ConnectedServiceQuotaSnapshotV1 = staleSnapshotForFallback ?? {
-              v: 1, serviceId, profileId, fetchedAt: 0,
-              staleAfterMs: Math.max(1, this.quotaLifecycleFreshnessMs),
-              planLabel: null, accountLabel: identity?.accountLabel ?? null,
-              ...(identity?.providerAccountId ? { activeAccountId: identity.providerAccountId } : {}),
-              ...(identity?.providerOrganizationId ? { providerOrganizationId: identity.providerOrganizationId } : {}),
-              meters: [],
-            };
-            // Runtime fallback is presentation only; persistence owns the error state.
-            this.recordRuntimeProfileSnapshot({ serviceId, profileId,
-              snapshot: annotateSnapshotAsStale(failureSnapshot),
-              verifiedCredentialFingerprint: staleSnapshotVerifiedCredentialFingerprint });
-            try {
-              await this.recordFetchedQuotaSnapshotAsAccountUsage({
-                serviceId, profileId, snapshot: failureSnapshot, now: failureAt,
-                accountMode: failureStorageMode,
-                sourceProviderAccountId: identity?.providerAccountId ?? null,
-                refreshError: { kind: 'provider_http', code, observedAtMs: failureAt,
-                  ...(status !== null ? { status } : {}),
-                  ...(retryAt !== undefined ? { headers: { 'retry-after': new Date(retryAt).toUTCString() } } : {}),
-                },
-                onPersistenceAccepted: completeScheduledRefresh,
-              });
-            } catch {
-              logger.infoFile('[ConnectedServices] Quota refresh outcome persistence unavailable', { serviceId, profileId });
-            }
-          } else if (staleSnapshotForFallback) {
-            this.recordRuntimeProfileSnapshot({ serviceId, profileId,
-              snapshot: annotateSnapshotAsStale(staleSnapshotForFallback),
-              verifiedCredentialFingerprint: staleSnapshotVerifiedCredentialFingerprint });
-          }
+          await this.recordQuotaFailureOutcome({
+            serviceId,
+            profileId,
+            bindingKey,
+            storageMode: failureStorageMode,
+            failureCredential: quotaAttemptStarted ? failureCredential : null,
+            recordsRefreshOutcome,
+            staleSnapshotForFallback,
+            staleSnapshotVerifiedCredentialFingerprint,
+            code,
+            status,
+            completeScheduledRefresh,
+          });
           // Best-effort only.
           continue;
         } finally {

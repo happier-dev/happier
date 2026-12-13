@@ -8929,6 +8929,11 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                       executionAuthority: notification.executionAuthority,
                       signal: notification.signal,
                     });
+                    if (connectedServiceRefreshCoordinator) {
+                      await connectedServiceRefreshCoordinator.handleProjectedCredentialBoundariesChanged(
+                        projectionDelta.changedCredentialBoundaries,
+                      );
+                    }
                   }
                   notification.signal.throwIfAborted();
                   // The global changed-scope owners just reconciled every currently registered

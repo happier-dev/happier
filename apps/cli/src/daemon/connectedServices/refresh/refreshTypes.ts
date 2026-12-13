@@ -73,6 +73,8 @@ export type ConnectedServiceQuotaCredentialRefreshOutcome = Readonly<{
   record: ConnectedServiceCredentialRecordV1 | null;
   reauthRequired: boolean;
   credentialRevision?: string;
+  /** Whether the refresh coordinator persisted health (only reported when relevant to `reauthRequired`). */
+  healthPersisted?: boolean;
 }>;
 
 export type ConnectedServiceCredentialHealthNotificationStatus =

@@ -180,12 +180,26 @@ describe('diffConnectedServiceProjectionSnapshots', () => {
           },
         ],
       }],
-      connectedServiceCredentialRevisionsV1: [],
+      connectedServiceCredentialRevisionsV1: [
+        { serviceId: 'claude-subscription', profileId: 'backup', credentialRevision: 'csr_backuprev00000000000001' },
+      ],
     });
 
     expect(snapshot.listAccountPoolOauthProfiles()).toEqual([
-      { serviceId: 'claude-subscription', profileId: 'backup', status: 'connected', expiresAt: 5_000 },
-      { serviceId: 'claude-subscription', profileId: 'primary', status: 'connected', expiresAt: 10_000 },
+      {
+        serviceId: 'claude-subscription',
+        profileId: 'backup',
+        status: 'connected',
+        expiresAt: 5_000,
+        credentialRevision: 'csr_backuprev00000000000001',
+      },
+      {
+        serviceId: 'claude-subscription',
+        profileId: 'primary',
+        status: 'connected',
+        expiresAt: 10_000,
+        credentialRevision: null,
+      },
     ]);
   });
 });

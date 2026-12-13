@@ -40,6 +40,7 @@ export type ConnectedServiceProjectedAccountPoolOauthProfile = Readonly<{
   profileId: string;
   status: ConnectedServiceCredentialHealthStatusV1;
   expiresAt: number | null;
+  credentialRevision?: string | null;
 }>;
 
 export type ConnectedServiceProjectionSnapshot = Readonly<{
@@ -161,19 +162,10 @@ export function parseConnectedServiceProjectionSnapshot(input: Readonly<{
       }
     }
   }
-  const accountPoolOauthProfiles: ConnectedServiceProjectedAccountPoolOauthProfile[] = [];
   for (const service of profile.connectedServicesV2) {
     for (const credential of service.profiles) {
       const key = credentialScopeKey(service.serviceId, credential.profileId);
       healthByScope.set(key, classifyPresentConnectedServiceProfileHealth(credential.status));
-      if (credential.kind === 'oauth' && poolMemberKeys.has(key)) {
-        accountPoolOauthProfiles.push({
-          serviceId: service.serviceId,
-          profileId: credential.profileId,
-          status: credential.status,
-          expiresAt: credential.expiresAt ?? null,
-        });
-      }
       credentialsByScope.set(key, {
         serviceId: service.serviceId,
         profileId: credential.profileId,
@@ -185,10 +177,6 @@ export function parseConnectedServiceProjectionSnapshot(input: Readonly<{
       });
     }
   }
-  accountPoolOauthProfiles.sort((left, right) => (
-    credentialScopeKey(left.serviceId, left.profileId)
-      .localeCompare(credentialScopeKey(right.serviceId, right.profileId))
-  ));
   for (const credential of profile.connectedServiceCredentialRevisionsV1) {
     credentialsByScope.set(credentialScopeKey(credential.serviceId, credential.profileId), {
       serviceId: credential.serviceId,
@@ -200,6 +188,28 @@ export function parseConnectedServiceProjectionSnapshot(input: Readonly<{
       },
     });
   }
+  const accountPoolOauthProfiles: ConnectedServiceProjectedAccountPoolOauthProfile[] = [];
+  for (const service of profile.connectedServicesV2) {
+    for (const credential of service.profiles) {
+      const key = credentialScopeKey(service.serviceId, credential.profileId);
+      if (credential.kind !== 'oauth' || !poolMemberKeys.has(key)) continue;
+      const boundary = credentialsByScope.get(key)?.boundary;
+      const credentialRevision = boundary?.status === 'present' && boundary.revisionSemantics === 'revisioned'
+        ? boundary.credentialRevision
+        : null;
+      accountPoolOauthProfiles.push({
+        serviceId: service.serviceId,
+        profileId: credential.profileId,
+        status: credential.status,
+        expiresAt: credential.expiresAt ?? null,
+        credentialRevision,
+      });
+    }
+  }
+  accountPoolOauthProfiles.sort((left, right) => (
+    credentialScopeKey(left.serviceId, left.profileId)
+      .localeCompare(credentialScopeKey(right.serviceId, right.profileId))
+  ));
   const credentials = [...credentialsByScope.values()].sort((left, right) => (
     credentialScopeKey(left.serviceId, left.profileId)
       .localeCompare(credentialScopeKey(right.serviceId, right.profileId))
