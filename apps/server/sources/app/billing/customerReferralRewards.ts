@@ -388,6 +388,8 @@ export async function settlePolarCustomerReferralCreditsInTx(
     }
 }
 
+const availablePolarCredit = { state: 'qualified', appleCodeDigest: null, playDeferralEndsAt: null } as const;
+
 /** One earned credit can cover one invoice across the eligible monthly products. */
 export async function preparePolarCustomerReferralCredit(
     polar: Pick<PolarReferralDiscountClient, 'createReferralDiscount'>,
@@ -399,7 +401,7 @@ export async function preparePolarCustomerReferralCredit(
         price.interval === 'month' && price.currency.toLowerCase() === 'usd' && price.amountMinor > 0 && price.polarProductId
             ? [{ productId: price.polarProductId, amountMinor: price.amountMinor }] : []);
     if (!prices.some(price => price.productId === productId)) return null;
-    const availableCredit = { referrerId: accountId, state: 'qualified', appleCodeDigest: null, playDeferralEndsAt: null };
+    const availableCredit = { ...availablePolarCredit, referrerId: accountId };
     const reward = await db.customerReferralReward.findFirst({
         where: availableCredit,
         orderBy: [{ earnedAt: 'asc' }, { firstOrderId: 'asc' }],
@@ -452,7 +454,18 @@ export async function schedulePolarReferralCreditsForRenewal(
         createReferralDiscount: polar.createReferralDiscount,
         setReferralDiscount: polar.setReferralDiscount,
     };
+    const needsSubscriptions = Array.from(referrers).flatMap(([accountId, subscriptions]) =>
+        subscriptions === null ? [accountId] : []);
+    const accountsWithCredits = new Set<string>();
+    for (const accountIds of portableQueryChunks({ values: needsSubscriptions, bindingsPerValue: 1, fixedBindings: 3 })) {
+        const eligible = await db.customerReferralReward.groupBy({
+            by: ['referrerId'],
+            where: { ...availablePolarCredit, referrerId: { in: [...accountIds] } },
+        });
+        for (const { referrerId } of eligible) accountsWithCredits.add(referrerId);
+    }
     for (const [accountId, knownSubscriptions] of referrers) {
+        if (knownSubscriptions === null && !accountsWithCredits.has(accountId)) continue;
         try {
             const subscriptions = knownSubscriptions ?? await polar.listSubscriptionsForRef(accountId);
             await preparePolarReferralCreditForRenewal(discountClient, accountId, config, subscriptions, env);

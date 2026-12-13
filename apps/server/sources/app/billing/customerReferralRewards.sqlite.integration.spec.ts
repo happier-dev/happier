@@ -1,12 +1,15 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { PlansConfigV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
+
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { db } from '@/storage/db';
 import { registerAccountPlanRoute } from '@/app/plans/registerAccountPlanRoute';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
 import { billingRoutes } from './registerBillingRoutes';
+import { schedulePolarReferralCreditsForRenewal } from './customerReferralRewards';
 
 const productId = '11111111-1111-4111-8111-111111111102';
 const plusProductId = '11111111-1111-4111-8111-111111111103';
@@ -36,6 +39,34 @@ describe('settled customer referral rewards', () => {
     beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-referral-reward-' }); }, 120_000);
     beforeEach(() => harness.resetEnv());
     afterAll(async () => harness?.close());
+
+    it('reads Polar subscriptions only for referrers with available renewal credits', async () => {
+        const [rewarded, unrewarded] = await Promise.all([
+            db.account.create({ data: { id: randomUUID(), encryptionMode: 'plain', plan: 'max', planSource: 'polar' } }),
+            db.account.create({ data: { id: randomUUID(), encryptionMode: 'plain', plan: 'max', planSource: 'polar' } }),
+        ]);
+        const firstOrderId = randomUUID();
+        await db.customerReferralReward.create({ data: {
+            firstOrderId, referrerId: rewarded.id, state: 'qualified', friendAmountMinor: 3_900, earnedAt: new Date(),
+        } });
+        const subscriptionId = randomUUID();
+        const discountId = randomUUID();
+        const listSubscriptionsForRef = vi.fn(async (_accountId: string) => [{
+            id: subscriptionId, product_id: productId, status: 'active', recurring_interval: 'month',
+            currency: 'usd', cancel_at_period_end: false, discount_id: null,
+        }]);
+        const setReferralDiscount = vi.fn(async (_subscriptionId: string, _discountId: string | null) => {});
+        await schedulePolarReferralCreditsForRenewal({
+            listSubscriptionsForRef, createReferralDiscount: async () => discountId, setReferralDiscount,
+        }, PlansConfigV1Schema.parse(JSON.parse(env.HAPPIER_PLANS__CONFIG)), new Map([
+            [unrewarded.id, null], [rewarded.id, null],
+        ]), env);
+
+        expect(setReferralDiscount.mock.calls).toEqual([[subscriptionId, discountId]]);
+        await expect(db.customerReferralReward.findUnique({ where: { firstOrderId } }))
+            .resolves.toMatchObject({ polarDiscountId: discountId, state: 'qualified' });
+        expect(listSubscriptionsForRef.mock.calls).toEqual([[rewarded.id]]);
+    });
 
     it.each([
         { source: 'app_store', scenario: 'revokes an unused reward on a full refund', dispute: false },
