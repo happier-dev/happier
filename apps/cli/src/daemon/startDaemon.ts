@@ -8843,10 +8843,11 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   error: serializeAxiosErrorForLog(error),
                 });
               });
-              connectedApiMachine.onProviderAccountUsageRefreshRequested(() => {
+              const wakeNativeUsageRefresh = () => {
                 connectedServiceQuotasCoordinator?.requestNativeUsageRefresh();
                 connectedServiceQuotasLoopHandle?.wake();
-              });
+              };
+              connectedApiMachine.onProviderAccountUsageRefreshRequested(wakeNativeUsageRefresh);
               connectedApiMachine.onConnectedServicesProjectionChange((notification) => {
                 const reconciliation = connectedServiceGenerationReconciliationTail.then(async () => {
                   notification.signal.throwIfAborted();
@@ -9192,7 +9193,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   {
                     name: 'connectedServiceQuotasLoop',
                     pause: () => connectedServiceQuotasLoopHandle?.pause(),
-                    resume: () => connectedServiceQuotasLoopHandle?.resume(),
+                    resume: () => {
+                      wakeNativeUsageRefresh();
+                      connectedServiceQuotasLoopHandle?.resume();
+                    },
                   },
                   ...(connectedServiceRefreshLoopHandle
                     ? [{

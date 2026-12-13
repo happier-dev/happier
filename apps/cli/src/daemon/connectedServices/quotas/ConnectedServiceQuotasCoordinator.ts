@@ -304,6 +304,7 @@ export class ConnectedServiceQuotasCoordinator {
   private readonly nativeQuotaByServiceId = new Map<ConnectedServiceId, Readonly<{
     nextReadAt: number;
     recordId?: string;
+    refreshRequested?: boolean;
   }>>();
   private readonly runtimeQuotaSnapshots: ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore | null;
   private readonly accountUsageStore: AccountUsageStoreForQuotaPolicy | null;
@@ -4379,12 +4380,17 @@ export class ConnectedServiceQuotasCoordinator {
     });
     if (admitted.length === 0) return;
 
+    const listFailureKey = 'native-usage-refresh-requests';
+    const listFailure = this.failureStateByBindingKey.get(listFailureKey);
     let pending = new Set<string>();
-    if (this.nativeUsageRefreshRequested) {
+    if (this.nativeUsageRefreshRequested && (!listFailure || now >= listFailure.nextAllowedAt)) {
       this.nativeUsageRefreshRequested = false;
       try {
         pending = new Set(await this.api.listProviderAccountUsageRefreshRequests?.() ?? []);
+        this.failureStateByBindingKey.delete(listFailureKey);
       } catch {
+        this.nativeUsageRefreshRequested = true;
+        this.applyFailureBackoff({ now, key: listFailureKey, retryAfterMs: null });
         logger.infoFile('[ConnectedServices] Native account usage refresh requests unavailable');
       }
     }
@@ -4392,11 +4398,19 @@ export class ConnectedServiceQuotasCoordinator {
     for (const fetcher of admitted) {
       const { serviceId, readNativeCredentialForUsage } = fetcher;
       const previous = this.nativeQuotaByServiceId.get(serviceId);
-      const forced = previous?.recordId ? pending.has(previous.recordId) : false;
+      const forced = previous?.recordId ? previous.refreshRequested === true || pending.has(previous.recordId) : false;
       const failureKey = `native-usage\u0000${serviceId}`;
       const failure = this.failureStateByBindingKey.get(failureKey);
-      if (failure && now < failure.nextAllowedAt) continue;
+      if (failure && now < failure.nextAllowedAt) {
+        if (forced && previous && !previous.refreshRequested) {
+          this.nativeQuotaByServiceId.set(serviceId, { ...previous, refreshRequested: true });
+        }
+        continue;
+      }
       if (!forced && previous && now < previous.nextReadAt) continue;
+      if (previous?.refreshRequested) {
+        this.nativeQuotaByServiceId.set(serviceId, { ...previous, refreshRequested: false });
+      }
 
       try {
         const record = await readNativeCredentialForUsage?.(now);
@@ -4414,7 +4428,9 @@ export class ConnectedServiceQuotasCoordinator {
         // without a source link masquerading as a selectable connected credential.
         const usage = buildProviderAccountUsageSnapshotFromConnectedServiceQuotaObservation({ snapshot });
         this.accountUsageStore?.recordSnapshot(usage);
-        await persistence.recordInBandSnapshot(usage, { forceFreshness: pending.has(usage.recordId) });
+        await persistence.recordInBandSnapshot(usage, {
+          forceFreshness: pending.has(usage.recordId) || (forced && usage.recordId === previous?.recordId),
+        });
         this.nativeQuotaByServiceId.set(serviceId, {
           recordId: usage.recordId,
           nextReadAt: now + Math.max(snapshot.staleAfterMs, fetcher.pollPolicy?.minPollIntervalMs ?? 0),

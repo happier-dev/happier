@@ -234,6 +234,7 @@ export type AgentCore = Readonly<{
         serviceId: ConnectedServiceId;
         defaultEnabled: boolean;
         confirmBeforeEnabling: boolean;
+        consentNoticeKind?: 'native_cli_token';
         learnMoreUrl?: string;
         /**
          * Model families whose models share the service's usage windows (quota meters carry the

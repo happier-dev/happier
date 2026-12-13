@@ -7,6 +7,7 @@ import {
   type ConnectedServiceCredentialRecordV1,
 } from '@happier-dev/protocol';
 import { expandHomeDirPath, resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
+import { parseRetryAfterHeader } from '@/daemon/connectedServices/quotas/normalization';
 import { buildNativeProviderAccountUsageSourceProfileId } from '@/daemon/connectedServices/accountUsage/nativeSourceIdentity';
 
 import {
@@ -239,6 +240,7 @@ export function createDevinQuotaFetcher(host: ConnectedServiceQuotaFetcherHostPa
         }
         throw new ConnectedServiceQuotaFetchError(`Devin user status failed (${response.status})`, {
           status: response.status, quotaFetchErrorCode: 'provider_backoff',
+          retryAfterMs: parseRetryAfterHeader(response.headers.get('retry-after'), { nowMs: now }).retryAfterMs,
         });
       }
       let snapshot: ConnectedServiceQuotaSnapshotV1 | null;

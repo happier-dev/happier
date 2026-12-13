@@ -392,7 +392,7 @@ export const AGENTS_CORE = {
         connectedServices: {
             supportedServiceIds: [],
             accountUsageReads: [{
-                serviceId: 'devin', defaultEnabled: false, confirmBeforeEnabling: true,
+                serviceId: 'devin', defaultEnabled: false, confirmBeforeEnabling: true, consentNoticeKind: 'native_cli_token',
                 learnMoreUrl: 'https://docs.devin.ai/cli/enterprise/devin-auth',
             }],
         },

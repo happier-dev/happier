@@ -132,6 +132,21 @@ describe('createDevinQuotaFetcher', () => {
     });
   });
 
+  it('exposes the provider retry delay without exposing the response body', async () => {
+    vi.stubGlobal('fetch', async () => new Response('private response', {
+      status: 429, headers: { 'Retry-After': '3600' },
+    }));
+    const fetcher = createDevinQuotaFetcher({ env: {}, staleAfterMs: 60_000 });
+    const record = buildConnectedServiceCredentialRecord({
+      now: 1, serviceId: 'devin', profileId: 'native', kind: 'token',
+      token: { token: 'fixture', providerAccountId: null, providerEmail: null },
+    });
+    await expect(fetcher.fetch({ record, now: 1, signal: new AbortController().signal })).rejects.toMatchObject({
+      quotaFetchErrorCode: 'provider_backoff', retryAfterMs: 3_600_000,
+      message: expect.not.stringContaining('private response'),
+    });
+  });
+
   it('classifies an expired Devin session token as an auth failure', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 401 })));
     const fetcher = createDevinQuotaFetcher({ env: {} as NodeJS.ProcessEnv, staleAfterMs: 60_000 });

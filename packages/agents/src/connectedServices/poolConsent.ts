@@ -11,6 +11,7 @@ export type ConnectedServiceAccountUsageReadsDeclaration = Readonly<{
     defaultEnabled: boolean;
     /** Turning the switch on (or creating a pool of the service) first asks in a confirm dialog. */
     confirmBeforeEnabling: boolean;
+    consentNoticeKind?: 'native_cli_token';
     /** Provider page the confirm dialog links to, when the provider declares one. */
     learnMoreUrl: string | null;
 }>;
@@ -25,6 +26,7 @@ export type ConnectedServiceAccountUsageReadSettings = Readonly<{
 export type ConnectedServicePoolConsentPolicy = Readonly<{
     /** Provider-account features run only for accounts that are members of a pool of this service. */
     required: boolean;
+    consentNoticeKind?: ConnectedServiceAccountUsageReadsDeclaration['consentNoticeKind'];
     /** Provider page the one-time pool notice links to, when the provider declares one. */
     learnMoreUrl: string | null;
 }>;
@@ -39,6 +41,7 @@ function normalizeDeclaration(
         defaultEnabled: entry.defaultEnabled,
         confirmBeforeEnabling: entry.confirmBeforeEnabling,
         learnMoreUrl: entry.learnMoreUrl ?? null,
+        ...(entry.consentNoticeKind ? { consentNoticeKind: entry.consentNoticeKind } : {}),
     };
 }
 
@@ -69,7 +72,11 @@ export function resolveConnectedServiceAccountUsageReads(serviceId: ConnectedSer
 export function resolveConnectedServicePoolConsentPolicy(serviceId: ConnectedServiceId): ConnectedServicePoolConsentPolicy {
     const declared = resolveConnectedServiceAccountUsageReads(serviceId);
     if (!declared || declared.defaultEnabled) return NOT_REQUIRED;
-    return { required: true, learnMoreUrl: declared.learnMoreUrl };
+    return {
+        required: true,
+        learnMoreUrl: declared.learnMoreUrl,
+        ...(declared.consentNoticeKind ? { consentNoticeKind: declared.consentNoticeKind } : {}),
+    };
 }
 
 /** The account-usage switches an agent's settings show: the services its manifest declares. */

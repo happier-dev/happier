@@ -17,18 +17,26 @@ describe('native account usage collection', () => {
     await mkdir(data);
     await writeFile(join(data, 'credentials.toml'), 'windsurf_api_key = "devin-session-token$fixture"');
     let allowed = false;
+    let rejectPendingList = false;
+    let rejectUntil = 0;
     let subject = 'devin-user';
     let now = Date.now();
     const credentials = { token: 'test', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(9) } };
     const published: ProviderAccountUsageSnapshotV1[] = [];
     let pending: string[] = [];
-    const network = vi.fn(async () => Response.json({
-      userStatus: { userId: subject, planStatus: { dailyQuotaRemainingPercent: 80, dailyQuotaResetAtUnix: 1_795_939_200 } },
-    }));
+    const network = vi.fn(async () => {
+      if (now < rejectUntil) return new Response(null, { status: 429, headers: { 'Retry-After': '60' } });
+      return Response.json({
+        userStatus: { userId: subject, planStatus: { dailyQuotaRemainingPercent: 80, dailyQuotaResetAtUnix: 1_795_939_200 } },
+      });
+    });
     vi.stubGlobal('fetch', network);
     const api = {
       getAccountEncryptionMode: async () => mode,
-      listProviderAccountUsageRefreshRequests: async () => pending,
+      listProviderAccountUsageRefreshRequests: async () => {
+        if (rejectPendingList) throw new Error('Temporary service outage');
+        return pending;
+      },
       getConnectedServiceCredentialSealed: async () => null,
       getConnectedServiceQuotaSnapshotSealed: async () => null,
       registerProviderAccountUsageSnapshotPlain: async (input: { content: { v: ProviderAccountUsageSnapshotV1 } }) => {
@@ -43,9 +51,10 @@ describe('native account usage collection', () => {
     const persistence = createProviderAccountUsagePersistenceScheduler({ api, credentials, randomBytes, now: () => now });
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api, credentials, randomBytes, accountUsageStore: store, accountUsagePersistence: persistence,
-      quotaFetchers: [createDevinQuotaFetcher({ env: { XDG_DATA_HOME: home }, staleAfterMs: 300_000 })],
+      quotaFetchers: [createDevinQuotaFetcher({ env: { HAPPIER_DEVIN_CREDENTIALS_PATH: join(data, 'credentials.toml') }, staleAfterMs: 300_000 })],
       readAccountUsageReadSettings: () => allowed ? { byServiceId: { devin: true } } : null,
       now: () => now,
+      failureBackoffMinMs: 1_000, failureBackoffJitterPct: 0,
     });
     try {
       await coordinator.tickOnce();
@@ -70,15 +79,42 @@ describe('native account usage collection', () => {
       await persistence.flush(1000);
       expect(published[1]).toMatchObject({ recordId: first.recordId, fetchedAtMs: now });
 
+      rejectPendingList = true;
+      coordinator.requestNativeUsageRefresh();
+      now += 1_000;
+      await coordinator.tickOnce();
+      await persistence.flush(1000);
+      expect(published).toHaveLength(2);
+      rejectPendingList = false;
+      now += 1_000;
+      await coordinator.tickOnce();
+      await persistence.flush(1000);
+      expect(published[2]).toMatchObject({ recordId: first.recordId, fetchedAtMs: now });
+
+      rejectUntil = now + 61_000;
+      now += 1_000;
+      coordinator.requestNativeUsageRefresh();
+      await coordinator.tickOnce();
+      now += 1_000;
+      coordinator.requestNativeUsageRefresh();
+      await coordinator.tickOnce();
+      await persistence.flush(1000);
+      expect(published).toHaveLength(3);
+      now = rejectUntil;
+      await coordinator.tickOnce();
+      await persistence.flush(1000);
+      expect(published[3]).toMatchObject({ recordId: first.recordId, fetchedAtMs: now });
+
+      const lastSameSubject = now;
       subject = 'other-devin-user';
       now += 1_000;
       coordinator.requestNativeUsageRefresh();
       await coordinator.tickOnce();
       await persistence.flush(1000);
-      expect(published[2]?.recordId).not.toBe(first.recordId);
-      expect(published[2]?.recordKey.accountSubjectId).toBe(subject);
+      expect(published[4]?.recordId).not.toBe(first.recordId);
+      expect(published[4]?.recordKey.accountSubjectId).toBe(subject);
       expect(published.filter(({ recordId }) => recordId === first.recordId).map(({ fetchedAtMs }) => fetchedAtMs))
-        .toEqual([first.fetchedAtMs, now - 1_000]);
+        .toEqual([first.fetchedAtMs, first.fetchedAtMs + 1_000, first.fetchedAtMs + 3_000, lastSameSubject]);
     } finally {
       coordinator.dispose();
       persistence.dispose();

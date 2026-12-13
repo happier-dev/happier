@@ -15,11 +15,11 @@ export async function presentConnectedServiceAccountStatusConsent(
     serviceIds: ReadonlyArray<ConnectedServiceId>,
 ): Promise<boolean> {
     const policies = serviceIds
-        .map((serviceId) => ({ serviceId, ...resolveConnectedServicePoolConsentPolicy(serviceId) }))
+        .map(resolveConnectedServicePoolConsentPolicy)
         .filter((policy) => policy.required);
     if (policies.length === 0) return true;
     const learnMoreUrl = policies.find((policy) => policy.learnMoreUrl)?.learnMoreUrl ?? null;
-    const notice = [...new Set(policies.map(({ serviceId }) => serviceId === 'devin'
+    const notice = [...new Set(policies.map(({ consentNoticeKind }) => consentNoticeKind === 'native_cli_token'
         ? t('connectedServices.accountStatusConsent.devinNoticeBody')
         : t('connectedServices.accountStatusConsent.noticeBody')))].join('\n\n');
 
