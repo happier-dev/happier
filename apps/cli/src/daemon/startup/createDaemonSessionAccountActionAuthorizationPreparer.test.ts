@@ -4,6 +4,7 @@ import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-pro
 import { AccountProfileSchema, AccountSettingsSchema, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ActionId } from '@happier-dev/protocol/actions';
+import { SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
@@ -140,6 +141,39 @@ describe('native Session command workspace admission', () => {
         expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
       }
     });
+});
+
+describe('native Session recovery authorization', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeEnable,
+    SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow,
+  ])('binds %s to the addressed Session while retaining the caller and its Machine', async actionId => {
+    const { run } = prepareFrom(sessionMachineId, true);
+    const addressedSessionId = 'stopped-session';
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      switch (new URL(String(url)).pathname) {
+        case '/v1/account/profile': return { status: 200, data: { id: 'owner' } };
+        case '/v1/account/encryption/currentness':
+          return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+        default: throw new Error('Unexpected Home read');
+      }
+    });
+    const mint = vi.spyOn(axios, 'post').mockResolvedValue({ status: 403, data: { error: 'credential_scope_denied' } });
+
+    const result = await run(actionId, { sessionId: addressedSessionId });
+
+    const call = mint.mock.calls.find(([url]) => new URL(String(url)).pathname ===
+      bindExternalActionExecutionAuthorizationHttpPathV1(actionId));
+    expect(call?.[1]).toMatchObject({
+      machineId: sessionMachineId,
+      sessionActionSource: { machineId: sessionMachineId },
+      sessionActionOrigin: { caller: { sessionId: 'agent-session' } },
+      envelope: { target: { kind: 'session', sessionId: addressedSessionId }, input: { sessionId: addressedSessionId } },
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+  });
 });
 
 describe('createDaemonSessionAccountActionAuthorizationPreparer deployment read placement', () => {
