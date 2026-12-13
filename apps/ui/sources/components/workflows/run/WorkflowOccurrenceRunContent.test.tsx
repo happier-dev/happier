@@ -2,6 +2,8 @@ import React from 'react';
 import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import { HOSTED_DATA_VIEW_RESULT_PATH_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
+import { FOLDER_FILE_ARRIVED_EVENT_REF_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
+import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -18,7 +20,7 @@ import { AutomationSourceSelectorIdV1Schema} from '@happier-dev/protocol/automat
 import { AutomationTriggerIdSchema} from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AutomationV3RunDetailSchema, type AutomationV3RunDetail, type AutomationV3RunListItem } from '@happier-dev/protocol/automations/automationApiV3';
 import { createCanonicalJsonSigningInput} from '@happier-dev/protocol/crypto/canonicalJson';
-import { deriveAutomationOccurrenceKeyV1} from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { deriveAutomationOccurrenceKeyV1, type AutomationTriggerOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { materializeAutomationRunExecutionRecipeV1, serializeAutomationRunExecutionRecipeV1} from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { sealAutomationRunResultStoredEnvelopeV1} from '@happier-dev/protocol/automations/automationReplyHandoffStoredContent';
 import { sealAutomationRunFailureDetailStoredEnvelopeV1} from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
@@ -219,11 +221,14 @@ function detail(row: AutomationV3RunListItem, overrides: Partial<AutomationV3Run
 }
 
 /** Producer-owned codecs create stored bytes; the screen opens them through real Sync. */
-function privateDetail(row = run(), prefix = 'The admitted issue') {
+function privateDetail(row = run(), prefix = 'The admitted issue', observation?: Readonly<{
+    eventRef: { pluginId: string; localId: string }; sourceInstanceId: string; payload: AutomationTriggerOccurrenceEvidenceV1['payload'];
+}>) {
     const evidence = { v: 1 as const, kind: 'pluginEvent' as const,
-        eventRef: { pluginId: 'happier.scm.github', localId: 'pull-request-opened-v1' },
+        eventRef: observation?.eventRef ?? { pluginId: 'happier.scm.github', localId: 'pull-request-opened-v1' },
         sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('11111111-1111-4111-8111-111111111111'), occurrenceId: 'occurrence-1',
-        occurredAt: 10, payload: { issue: { number: 42 } }, sourceInstanceId: 'repository-acme-example',
+        occurredAt: 10, payload: observation?.payload ?? { issue: { number: 42 } },
+        sourceInstanceId: observation?.sourceInstanceId ?? 'repository-acme-example',
         sourceContractVersion: 1, observationReceivedAt: 11, filter: { version: 1 as const, result: 'matched' as const } };
     const triggerId = AutomationTriggerIdSchema.parse('trigger-1');
     const cause = { kind: 'trigger' as const, triggerId, triggerRevision: 3,
@@ -1181,7 +1186,11 @@ describe('canonical Run page occurrence target', () => {
         await waitForHomeGovernance(() => expect(routerPushSpy).toHaveBeenCalledTimes(1));
     });
 
-    it.each(['focused', 'addressed'] as const)('previews the edited filter against the exact retained Event on the %s Home without running the Workflow', async home => {
+    it.each([
+        { home: 'focused', provider: 'GitHub' },
+        { home: 'addressed', provider: 'GitHub' },
+        { home: 'addressed', provider: 'Folder' },
+    ] as const)('previews the edited $provider filter against the exact retained Event on the $home Home without running the Workflow', async ({ home, provider }) => {
         const { WorkflowTriggerSection } = await import('../triggers/WorkflowTriggerSection');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const { areServerProfileIdentifiersEquivalent } = await import('@/sync/domains/server/serverProfiles');
@@ -1192,22 +1201,27 @@ describe('canonical Run page occurrence target', () => {
         const lifetime = addressedAccount?.accountLifetime ?? captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Expected the active draft Account');
         expect(areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, eventHome)).toBe(true);
-        const retained = privateDetail(run({ updatedAt: 12 }));
+        const folder = provider === 'Folder' ? {
+            eventRef: FOLDER_FILE_ARRIVED_EVENT_REF_V1, sourceInstanceId: 'watched-folder',
+            payload: { relativePath: 'selected-invoice.pdf', sizeBytes: 2400, arrivedAt: 10, sourceInstanceId: 'watched-folder' },
+        } : undefined;
+        const retained = privateDetail(run({ updatedAt: 12 }), undefined, folder);
         const body = detail(retained, {
             triggerEvidenceEnvelope: retained.triggerEvidenceEnvelope,
             workflowRun: { recipeKind: 'workflow-v2', workflowRunId: retained.id },
         });
         if (body.cause.kind !== 'trigger' || body.cause.triggerKind !== 'pluginEvent') throw new Error('Expected Event cause');
         const { eventRef } = body.cause.evidence;
-        const source = { eventRef, sourceInstanceId: 'repository-acme-example', sourceContractVersion: 1 };
+        const source = { eventRef, sourceInstanceId: folder?.sourceInstanceId ?? 'repository-acme-example', sourceContractVersion: 1 };
+        const field = folder ? '/sizeBytes' : '/issue/number';
         harness.answer(eventHome, DETAIL_PATH, { body });
         const screen = await renderScreen(<WorkflowTriggerSection testIDPrefix="observed" set={null}
             accountLifetime={lifetime} retainedEvent={{ ...source, automationId: body.automationId, runId: body.id,
                 occurrenceKey: body.cause.occurrenceKey }}
             draft={{ adds: [{ clientId: 'repo', trigger: { ...source, kind: 'pluginEvent', enabled: false,
-                sourceConfig: {}, displayLabel: 'Repository', maximumObservationAgeMs: null,
-                filter: { v: 1, all: [{ field: '/issue/number', op: 'eq', value: 99 }] },
-                observationTransport: { kind: 'socket', watcherMaterializationRef: {
+                sourceConfig: {}, displayLabel: provider, maximumObservationAgeMs: null,
+                filter: { v: 1, all: [{ field, op: 'eq', value: 99 }] },
+                observationTransport: { kind: folder ? 'checkpointedPull' : 'socket', watcherMaterializationRef: {
                     machineId: 'machine-1', pluginId: eventRef.pluginId, materializationId: 'repo-watcher',
                 } },
             } }], updates: {}, removes: [] }}
@@ -1215,9 +1229,14 @@ describe('canonical Run page occurrence target', () => {
             whereTarget={null} whereSummary={null} inputs={[]} />);
         try {
             expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(0);
+            if (folder) expect(screen.getTextContent()).not.toContain(folder.payload.relativePath);
             await screen.pressByTestIdAsync('observed-trigger:new:repo-test');
-            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('/issue/number'));
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(field));
             expect(screen.getTextContent()).toContain('workflows.triggers.activity.filterRejected');
+            if (folder) {
+                expect(screen.getTextContent()).toContain(folder.payload.relativePath);
+                expect(screen.getTextContent()).toContain(formatHappierDataBytes(folder.payload.sizeBytes, { kind: 'storage' }));
+            }
             expect(harness.requestsFor(DETAIL_PATH).map(request => request.serverId)).toEqual([eventHome]);
             expect(harness.requestsFor(LIST_PATH)).toHaveLength(0);
             expect(harness.requestsFor('/v3/automations/runs/workflow-storage')).toHaveLength(0);

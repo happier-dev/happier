@@ -6,6 +6,8 @@ import {
     type AutomationEventTestResultV1,
 } from '@happier-dev/protocol/automations/automationEventTestV1';
 import { evaluateAutomationEventFilterResultV1 } from '@happier-dev/protocol/automations/automationEventV1';
+import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
+import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { buildPluginEventAutomationPayloadBrowser } from '@/components/automations/editor/pluginEventAutomationPayloadBrowser';
 
 import { Item } from '@/components/ui/lists/Item';
@@ -55,6 +57,7 @@ export function TriggerEventDiagnostic(props: Readonly<{
         lifetime: ServerAccountScopeLifetime;
         result: AutomationEventTestResultV1['result'] | 'filterRejected';
         field?: string;
+        fileSummary?: string;
     }> | null>(null);
     const current = React.useRef({ trigger, addressedLifetime, observationSource, disabled: props.disabled });
     current.current = { trigger, addressedLifetime, observationSource, disabled: props.disabled };
@@ -85,10 +88,15 @@ export function TriggerEventDiagnostic(props: Readonly<{
                     void Modal.alert(t('common.error'), t('workflows.events.eventDraftUnavailable'));
                     return;
                 }
-                const match = evaluateAutomationEventFilterResultV1(trigger.filter, privateContent.event.evidence.payload);
+                const { eventRef, payload } = privateContent.event.evidence;
+                const match = evaluateAutomationEventFilterResultV1(trigger.filter, payload);
                 const field = !match.matched && match.filterRuleIndex !== undefined
                     ? trigger.filter?.all[match.filterRuleIndex]?.field : undefined;
-                setTested({ trigger, observationSource, lifetime, result: match.matched ? 'matched' : 'filterRejected', field });
+                const fileSummary = isFolderFileArrivedEventRefV1(eventRef)
+                    && payload !== null && typeof payload === 'object' && !Array.isArray(payload)
+                    && typeof payload.relativePath === 'string' && typeof payload.sizeBytes === 'number'
+                    ? `${payload.relativePath} · ${formatHappierDataBytes(payload.sizeBytes, { kind: 'storage' })}` : undefined;
+                setTested({ trigger, observationSource, lifetime, result: match.matched ? 'matched' : 'filterRejected', field, fileSummary });
                 return;
             }
             let testedTrigger = trigger;
@@ -135,7 +143,7 @@ export function TriggerEventDiagnostic(props: Readonly<{
         {tested && tested.trigger === trigger && tested.observationSource === observationSource && tested.lifetime.isCurrent()
             && (addressedLifetime === undefined || tested.lifetime === addressedLifetime)
             ? <Text testID={`${props.testID}-result`} accessibilityLiveRegion="polite" style={styles.testResult}>
-                {`${t(`workflows.triggers.activity.${tested.result}`)}${tested.field ? ` · ${tested.field}` : ''}`}
+                {[t(`workflows.triggers.activity.${tested.result}`), tested.field, tested.fileSummary].filter(Boolean).join(' · ')}
             </Text> : null}
     </>;
 }
