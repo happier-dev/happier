@@ -90,6 +90,16 @@ function wrapRuntimeWithCounters(base: EntityDragDropRuntime) {
                 unsub();
             };
         },
+        // A source's drop-outcome listener registers through its keyed subscription, not the global one.
+        subscribeSource: base.subscribeSource && ((sourceId, listener) => {
+            subscribeCalls += 1;
+            activeSubscribe += 1;
+            const unsub = base.subscribeSource!(sourceId, listener);
+            return () => {
+                activeSubscribe -= 1;
+                unsub();
+            };
+        }),
         subscribePointer: (listener) => {
             subscribePointerCalls += 1;
             activeSubscribePointer += 1;
