@@ -343,7 +343,8 @@ Art-directed imagery and narrative surfaces may need locally owned visual tokens
   described column row is 48; a catalog row 60. A column groups by
   proximity, never by rules: a section label stands 16 above its rows and 4 over its first row; a folder's
   label is one block with its rows (nothing between), 12 after another folder's rows and flush under its
-  section's label; the Bots row ends 16 above the next section. Cards take the radius scale's card step, as sheets do.
+  section's label; the Bots row stands one section gap, 12, from the
+  header above and the first section below (First Open A4, 2026-12-12). Cards take the radius scale's card step, as sheets do.
 - **Shell grid.** On the desktop, every column's title (a sidebar, a list column) and the page title sit
   on one title row: the centre of the pane band, level with the rail's first icon. The title row is one
   horizontal axis; every element is vertically centred on it. A two-line identity (title + subtitle) is
