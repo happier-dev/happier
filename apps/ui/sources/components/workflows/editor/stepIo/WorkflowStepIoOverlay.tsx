@@ -41,6 +41,7 @@ import { workflowBlockKindLabel, workflowBlockReferenceLabel } from '@/sync/doma
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowPinnedOutput } from '@/sync/domains/workflows/workflowPinnedOutputs';
 import { t } from '@/text';
+import { DefaultBackButton } from '@/components/navigation/Header';
 import type { WorkflowDebugOccurrence } from '@/sync/domains/workflows/workflowDebugRunSeed';
 
 import { formatWorkflowValueOptionLabel, type WorkflowConditionValueOption, type WorkflowValueContext } from '../workflowConditionValueOptions';
@@ -183,6 +184,8 @@ export function WorkflowStepIoOverlay(
   const cut = props.debugCut && workflowEditorBlockIdForRunOccurrence(props.debugCut.fromOccurrencePath) === blockId
     ? props.debugCut : null;
   const occurrence = cut?.fromOccurrencePath ?? found?.path ?? draftOccurrence;
+  // A phone's step page is pushed over its workflow: Back names the page it returns to (lab `io › phone`).
+  const workflowName = useWorkflowEditorSelector(draftStore, (draft) => draft.name.trim());
   const invocationId = cut ? cut.sourceAttemptId : found?.fact.id;
   const seed = invocationId && props.runId && props.canSeedRun
     ? { seededFromRunId: props.runId, sourceAttemptId: invocationId } : undefined;
@@ -367,6 +370,7 @@ export function WorkflowStepIoOverlay(
       compact={props.compact}
       anchorRef={props.anchorRef}
       onClose={props.onClose}
+      backLabel={workflowName.length > 0 ? workflowName : t('workflows.page.untitled')}
       header={header}
       inputPane={inputPane}
       outputPane={outputPane}
@@ -375,6 +379,11 @@ export function WorkflowStepIoOverlay(
       {...(props.topInsetPx === undefined ? {} : { topInsetPx: props.topInsetPx })}
     />
   );
+}
+
+function StepIoBack(props: Readonly<{ label: string; onPress: () => void; testID: string }>) {
+  const { theme } = useUnistyles();
+  return <DefaultBackButton label={props.label} tintColor={theme.colors.text.primary} onPress={props.onPress} testID={props.testID} />;
 }
 
 function StepIoMark(props: Readonly<{ name: IconName; testID?: string }>) {
@@ -394,6 +403,8 @@ export function WorkflowStepIoFrame(props: Readonly<{
   compact: boolean;
   anchorRef: React.RefObject<View | null>;
   onClose: () => void;
+  /** On a phone the step is a page pushed over this one: its Back carries the page's name instead of a Close. */
+  backLabel?: string;
   header?: React.ReactNode;
   /** A fixed heading's mark and the kind under its name, where the subject brings no `header` of its own. */
   glyph?: IconName;
@@ -456,7 +467,14 @@ export function WorkflowStepIoFrame(props: Readonly<{
       ? renderStepTab(navigation)
       : typeof props.settings === 'function' ? props.settings(navigation) : props.settings;
 
+  const pushed = tabs && props.backLabel !== undefined;
   const header = (
+    <>
+    {pushed ? (
+      <View style={[styles.backLine, props.compact ? styles.headerCompact : null]}>
+        <StepIoBack label={props.backLabel!} onPress={props.onClose} testID={`${id}-close`} />
+      </View>
+    ) : null}
     <View style={[styles.header, props.compact ? styles.headerCompact : null]}>
       {props.header ?? (
         <>
@@ -481,15 +499,18 @@ export function WorkflowStepIoFrame(props: Readonly<{
           testID={`${id}-expand`}
         />
       )}
-      <IconButton
-        iconName="x"
-        variant="plain"
-        accessibilityLabel={t('common.close')}
-        tooltip={t('common.close')}
-        onPress={props.onClose}
-        testID={`${id}-close`}
-      />
+      {pushed ? null : (
+        <IconButton
+          iconName="x"
+          variant="plain"
+          accessibilityLabel={t('common.close')}
+          tooltip={t('common.close')}
+          onPress={props.onClose}
+          testID={`${id}-close`}
+        />
+      )}
     </View>
+    </>
   );
 
   const fitted =
@@ -673,6 +694,7 @@ const styles = StyleSheet.create((theme) => ({
     borderBottomColor: theme.colors.border.default,
   },
   headerCompact: { paddingHorizontal: theme.space.s12 },
+  backLine: { flexDirection: 'row', alignItems: 'center', paddingTop: theme.space.s8 },
   title: { flex: 1, minWidth: 0 },
   titleText: {
     ...Typography.variant('heading', 'semiBold'),

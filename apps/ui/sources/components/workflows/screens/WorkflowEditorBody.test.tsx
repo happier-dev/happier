@@ -558,6 +558,10 @@ it.each([1440, 390])('opens the debugged step automatically at %s px and lets th
         runId: 'failed-run', fromOccurrencePath: { blockId: 'analyze', scope: [] }, sourceAttemptId: 'failed-attempt',
     } });
     expect(screen.findHostByTestId('workflow-editor-step-io-close')).not.toBeNull();
+    // A phone opens the step as a page pushed over the workflow (I08): its way out is Back, named for the workflow.
+    const backText = screen.findHostByTestId('workflow-editor-step-io-close')
+        ?.findAll((node) => typeof node.props?.children === 'string').map((node) => node.props.children as string) ?? [];
+    expect(backText.includes('Review')).toBe(width === 390);
     await screen.pressByTestIdAsync('workflow-editor-step-io-close');
     expect(screen.findHostByTestId('workflow-editor-step-io-close')).toBeNull();
     await screen.unmount();
