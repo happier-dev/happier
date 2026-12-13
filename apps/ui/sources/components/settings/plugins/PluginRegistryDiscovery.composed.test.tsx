@@ -510,6 +510,8 @@ it('names the vendor-declared repository, folder and ref, and what it uses, in t
             { name: 'review-tools', source: { source: 'github', repo: 'acme/review-tools', path: 'plugins/review', ref: 'v2.1.0' },
                 skills: ['./skills/review', './skills/summarize'], mcpServers: { tracker: { url: 'https://mcp.acme.test' } } },
             { name: 'lint-tools', source: { source: 'github', repo: 'acme/lint-tools' }, skills: ['./skills/lint'] },
+            // In the marketplace's own repository: it follows the marketplace's default branch, which pins nothing.
+            { name: 'docs-tools', source: './plugins/docs', skills: ['./skills/docs'] },
         ] }) : null });
     const { StoreListingBody } = await import('@/components/store/StoreListing');
     const renderVendorListing = (itemId: string) => renderSettingsView(<AppPaneProvider><StoreListingBody reference={{
@@ -536,6 +538,13 @@ it('names the vendor-declared repository, folder and ref, and what it uses, in t
     expect(unpinned.findByTestId('settings.plugins.listing.declaredRef')).toBeNull();
     expect(unpinned.findByTestId('settings.plugins.listing.declaredFolder')).toBeNull();
     await unpinned.unmount();
+    // A plugin inside the marketplace repository follows its default branch (the reader's HEAD): a folder, no pin.
+    const followsDefault = await renderVendorListing('docs-tools');
+    await waitForHomeGovernance(() => expect(followsDefault.findByTestId('settings.plugins.listing.consent')).not.toBeNull());
+    expect(followsDefault.root.findAll(node => node.props.testID === 'settings.plugins.listing.declaredFolder'
+        && typeof node.props.detail === 'string')[0]?.props.detail).toBe('plugins/docs');
+    expect(followsDefault.findByTestId('settings.plugins.listing.declaredRef')).toBeNull();
+    await followsDefault.unmount();
 });
 
 it('opens a vendor suggestion through its Use control and the same mounted agent command, writing nothing', async () => {

@@ -1041,13 +1041,17 @@ export function pluginGitRepositoryLabel(locator: string): string {
   return url.hostname === 'github.com' ? path : `${url.host}/${path}`;
 }
 
-/** A declared ref as a person reads it: a tag or branch as written, a full commit as its short form. */
-export function describePluginGitRef(ref: string): string {
+/**
+ * A declared pin as a person reads it: a tag or branch as written, a full commit as its short form. `HEAD` (what a
+ * reader records for a marketplace's default branch) pins nothing, so it reads as no pin.
+ */
+export function describePluginGitRef(ref: string | undefined): string | null {
+  if (!ref || ref === 'HEAD') return null;
   return /^[0-9a-f]{40}$/i.test(ref) ? ref.slice(0, 7) : ref;
 }
 
-/** A Git coordinate as a person reads it: the repository, then its folder and declared ref when present. */
+/** A Git coordinate as a person reads it: the repository, then its folder and declared pin when present. */
 export function describePluginGitCoordinate(source: Pick<PluginGitCatalogSourceV1, 'locator' | 'subdirectory'> & Partial<Pick<PluginGitCatalogSourceV1, 'ref'>>): string[] {
   return [pluginGitRepositoryLabel(source.locator), ...(source.subdirectory ? [source.subdirectory] : []),
-    ...(source.ref ? [describePluginGitRef(source.ref)] : [])];
+    ...[describePluginGitRef(source.ref)].filter((ref): ref is string => ref !== null)];
 }

@@ -199,6 +199,7 @@ export function PluginListingFacts(props: PluginCatalogListingFactsProps | Brows
 function PluginCatalogListingFacts(props: PluginCatalogListingFactsProps) {
   const { theme } = useUnistyles();
   const { entry } = props;
+  const pinnedRef = describePluginGitRef(entry.gitSource?.ref);
   const links = [
     {
       id: 'homepage',
@@ -256,10 +257,9 @@ function PluginCatalogListingFacts(props: PluginCatalogListingFactsProps) {
           <Item testID="settings.plugins.listing.declaredFolder" title={t('settingsPlugins.surfaces.listingFolder')}
             detail={entry.gitSource.subdirectory} mode="info" showChevron={false} />
         ) : null}
-        {entry.gitSource?.ref ? (
+        {pinnedRef ? (
           <Item testID="settings.plugins.listing.declaredRef" title={t('settingsPlugins.surfaces.listingPinnedTo')}
-            detail={describePluginGitRef(entry.gitSource.ref)}
-            mode="info" showChevron={false} />
+            detail={pinnedRef} mode="info" showChevron={false} />
         ) : null}
         {entry.categories.length > 0 ? (
           <Item
