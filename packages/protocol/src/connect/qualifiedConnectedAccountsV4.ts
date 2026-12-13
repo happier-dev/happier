@@ -78,6 +78,7 @@ export {
   QualifiedConnectedAccountServiceRefSchema,
   sameQualifiedConnectedAccountGroupRef,
   isQualifiedConnectedAccountProfileActiveV4,
+  qualifiedConnectedAccountMayHoldOauthGrantV4,
   isQualifiedConnectedAccountProfileUsableV4,
   resolveQualifiedConnectedAccountGroupActiveAccountV4,
   type QualifiedConnectedAccountGroupRef,

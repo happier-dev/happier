@@ -47,7 +47,7 @@ describe('Slack Connected Account runtime', () => {
   it('stores both credentials only after bot identity and Socket Mode credential verification', async () => {
     const stored = new Map<string, string>();
     await expect(complete({ fields: { botToken: ' xoxb-test ', appToken: ' xapp-test ' } }, context(stored))).resolves.toEqual({
-      status: 'connected', accountId: 'team:T1:app:A1:bot:U1',
+      status: 'connected', credentialKind: 'token', accountId: 'team:T1:app:A1:bot:U1',
       providerIdentity: { accountId: 'T1:A1:U1' }, displayName: 'Happier', scopes: [],
     });
     expect(stored).toEqual(new Map([['botToken', 'xoxb-test'], ['appToken', 'xapp-test']]));

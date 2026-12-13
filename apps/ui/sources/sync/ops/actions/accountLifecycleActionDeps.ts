@@ -5,6 +5,7 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/
 import { ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { qualifiedConnectedAccountMayHoldOauthGrantV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentListResultV1Schema, DeploymentTargetUnlinkResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { detachConfirmedAbsentDeploymentTargetsForAccountErasureV1, listDeploymentTargetsFromManifestsV1, selectDeploymentTargetObserveActionIdV1 } from '@happier-dev/deployments';
@@ -178,7 +179,7 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
                 });
                 const profile = response.ok && AccountProfileSchema.safeParse(await response.json());
                 if (!profile || !profile.success || profile.data.id !== account.accountId) return false;
-                const oauthAccounts = profile.data.connectedAccountsV4.filter(row => row.kind !== 'token');
+                const oauthAccounts = profile.data.connectedAccountsV4.filter(qualifiedConnectedAccountMayHoldOauthGrantV4);
                 if (oauthAccounts.length === 0) return true;
                 const machineIds = storage.getState().machineListByServerId[account.serverId]?.map(machine => machine.id) ?? [];
                 const confirmations = await Promise.all(oauthAccounts.map(async (connected: (typeof oauthAccounts)[number]) => {

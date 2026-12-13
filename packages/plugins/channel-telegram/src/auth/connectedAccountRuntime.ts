@@ -112,6 +112,7 @@ const telegramConnectedAccountRuntimeDefinition: PluginConnectedAccountRuntime =
           await context.attemptCredentials.set(TELEGRAM_BOT_TOKEN_CREDENTIAL_KEY, token, options);
           return {
             status: 'connected',
+            credentialKind: 'token',
             accountId: `bot:${result.identity.id}`,
             providerIdentity: { accountId: result.identity.id },
             displayName: result.identity.displayName,

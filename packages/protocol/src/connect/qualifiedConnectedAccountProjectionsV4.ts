@@ -489,6 +489,18 @@ export function isQualifiedConnectedAccountProfileActiveV4(
 }
 
 /**
+ * Whether the account may hold an upstream OAuth grant that Account erasure must
+ * see revoked. A known token or API-key account holds none, so it is never
+ * revoked or warned about. An account whose kind is unknown stays a grant:
+ * omission is unknown, and a real unconfirmed revocation must still warn.
+ */
+export function qualifiedConnectedAccountMayHoldOauthGrantV4(
+  account: Pick<QualifiedConnectedAccountProfileV4, 'kind' | 'accessMode'>,
+): boolean {
+  return account.kind !== 'token' && account.accessMode !== 'apiKey';
+}
+
+/**
  * Determines whether a current V4 credential can be used for a purpose under
  * the exact descriptor mode that created it. `configurationReady` reports the
  * presence of a stored configuration revision.

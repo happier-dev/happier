@@ -86,6 +86,7 @@ const discordConnectedAccountRuntimeDefinition: PluginConnectedAccountRuntime = 
           await context.attemptCredentials.set(DISCORD_BOT_TOKEN_CREDENTIAL_KEY, token, options);
           return {
             status: 'connected',
+            credentialKind: 'token',
             accountId: `bot:${result.identity.botUserId}`,
             providerIdentity: { accountId: result.identity.botUserId },
             displayName: result.identity.botLabel,

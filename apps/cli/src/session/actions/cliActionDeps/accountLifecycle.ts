@@ -11,6 +11,7 @@ import {
   AccountErasureRequestV1Schema,
   AccountErasureResponseV1Schema,
 } from '@happier-dev/protocol/auth/accountErasure';
+import { qualifiedConnectedAccountMayHoldOauthGrantV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, AccountErasurePreviewResponseV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchAccountProfile } from '@/api/accountProfile';
@@ -30,7 +31,7 @@ async function revokeOauthBeforeErasure(params: Readonly<{ credentials: StoredCr
     const profile = await runWithServerHttpBaseUrl(params.serverUrl,
       () => fetchAccountProfile({ token: params.credentials.token, projection: 'connected-accounts', signal: params.signal }));
     if (profile.id !== params.accountId) return false;
-    const accounts = profile.connectedAccountsV4.filter(row => row.kind !== 'token');
+    const accounts = profile.connectedAccountsV4.filter(qualifiedConnectedAccountMayHoldOauthGrantV4);
     if (accounts.length === 0) return true;
     const machines = await fetchAccountMachineReplacements({ credentials: params.credentials, serverUrl: params.serverUrl });
     if (!machines?.length) return false;

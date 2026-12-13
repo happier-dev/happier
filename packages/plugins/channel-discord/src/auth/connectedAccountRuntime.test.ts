@@ -44,6 +44,7 @@ describe('Discord bot Connected Account runtime', () => {
       },
     } as Parameters<typeof mode.complete>[1])).resolves.toEqual({
       status: 'connected',
+      credentialKind: 'token',
       accountId: 'bot:bot-1',
       providerIdentity: { accountId: 'bot-1' },
       displayName: 'Happier',

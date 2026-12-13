@@ -73,6 +73,7 @@ describe('Telegram connected account runtime', () => {
       },
     }))).resolves.toEqual({
       status: 'connected',
+      credentialKind: 'token',
       accountId: 'bot:123',
       providerIdentity: { accountId: '123' },
       displayName: 'Happier Bot',

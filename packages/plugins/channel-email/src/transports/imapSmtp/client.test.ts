@@ -1004,7 +1004,7 @@ describe('IMAP/SMTP transport against real TLS protocol servers', () => {
     } as unknown as ConnectedAccountAuthenticationContext;
     const fields: Record<string, string> = modeId === 'password' ? { password: 'testpass' } : { tenantId: 'tenant', clientId: 'app', clientSecret: 'application-secret' };
     const result = await mode.complete({ fields }, context);
-    expect(result).toMatchObject({ status: 'connected', accountId: mailbox });
+    expect(result).toMatchObject({ status: 'connected', credentialKind: 'token', accountId: mailbox });
     expect(imap.sessionCounter).toBeGreaterThan(0);
     const readContext = { ...context, credentials } as unknown as ConnectedAccountReadContext;
     const materialized = await runtime.materialize({ kind: 'environment', keys: ['HAPPIER_EMAIL_IMAP_SMTP_ACCOUNT', 'UNRELATED'] }, readContext);

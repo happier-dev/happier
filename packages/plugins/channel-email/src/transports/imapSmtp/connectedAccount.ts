@@ -210,7 +210,7 @@ async function complete(mode: AuthenticationMode, withResend: boolean, input: Co
       ['authenticationMode', mode] as const,
     ];
     await Promise.all(entries.map(([key, value]) => context.attemptCredentials.set(key, value, { signal })));
-    return { status: 'connected', accountId: account.mailbox, providerIdentity: { accountId: account.mailbox }, displayName: account.mailbox, scopes: [] };
+    return { status: 'connected', credentialKind: 'token', accountId: account.mailbox, providerIdentity: { accountId: account.mailbox }, displayName: account.mailbox, scopes: [] };
   } catch (error) {
     signal.throwIfAborted();
     if (rejected(error)) return { status: 'rejected', diagnostic: diagnostic('email_mailbox_login_failed') };

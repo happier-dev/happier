@@ -82,7 +82,7 @@ async function completeCredentials(
   ]);
   const identity = result.identity;
   return {
-    status: 'connected', accountId: `team:${identity.teamId}:app:${identity.appId}:bot:${identity.botUserId}`,
+    status: 'connected', credentialKind: 'token', accountId: `team:${identity.teamId}:app:${identity.appId}:bot:${identity.botUserId}`,
     providerIdentity: { accountId: `${identity.teamId}:${identity.appId}:${identity.botUserId}` },
     displayName: identity.label, scopes: [],
   };

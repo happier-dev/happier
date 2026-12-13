@@ -88,6 +88,52 @@ describe('CLI Account self-deletion', () => {
         account }) }) }));
   });
 
+  describe('upstream revocation notice', () => {
+    const connectedAccount = (accountId: string, extra: Record<string, unknown> = {}) => ({
+      ref: { service: { pluginId: 'example.provider', localId: 'service' }, accountId },
+      status: 'connected', authenticationModeId: null, revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: true,
+      configurationRevision: '1', scopes: [], ...extra,
+    });
+    const revokeAs = async (outcome: (account: unknown) => unknown) => {
+      const transport = await import('@/session/transport/rpc/machineRpc');
+      return vi.spyOn(transport, 'callMachineRpc').mockImplementation(async (call) => {
+        return outcome((call.request as { command: { account: unknown } }).command.account);
+      });
+    };
+    const erase = async (rows: unknown[], machines: unknown[] = [{ id: 'machine-a' }]) => {
+      const { serverId, action } = await setup({ machines, profile: { id: 'owner', connectedAccountsV4: rows } });
+      return await action({ actionId: 'account.delete', input: { serverId, accountId: 'owner' }, context: terminal });
+    };
+
+    it('stays silent for API-key and token credentials and never asks a Machine to revoke them', async () => {
+      const rpc = await revokeAs(() => { throw new Error('no provider grant to revoke'); });
+      const result = await erase([
+        connectedAccount('cursor-key', { accessMode: 'apiKey' }),
+        connectedAccount('bot-token', { kind: 'token' }),
+      ], []);
+      expect(result).toEqual({ ok: true, result: { status: 'deleted' } });
+      expect(rpc).not.toHaveBeenCalled();
+    });
+
+    it('stays silent when the only OAuth provider confirmed revocation, beside an API-key account', async () => {
+      const rpc = await revokeAs(account => ({ status: 'remoteOnly', remoteStatus: 'remoteRevoked', account }));
+      const result = await erase([connectedAccount('grant', { kind: 'oauth' }),
+        connectedAccount('cursor-key', { accessMode: 'apiKey' })]);
+      expect(result).toEqual({ ok: true, result: { status: 'deleted' } });
+      expect(rpc).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      ['the provider cannot revoke remotely', { status: 'remoteOnly', remoteStatus: 'remoteUnsupported' }],
+      ['the revocation outcome is unknown', { status: 'outcomeUnknown' }],
+    ])('warns when %s for a connected OAuth grant', async (_label, outcome) => {
+      await revokeAs(account => ({ ...outcome, account }));
+      const result = await erase([connectedAccount('grant', { kind: 'oauth' }), connectedAccount('cursor-key', { accessMode: 'apiKey' })]);
+      expect(result).toMatchObject({ ok: true, result: { status: 'deleted', manualRevokeNotice: expect.stringContaining('provider') } });
+    });
+  });
+
   it('reports retained local sign-in after a confirmed deletion as cleanup pending', async () => {
     const { serverId, action } = await setup({ retire: async () => { throw new Error('daemon stop incomplete'); } });
     await expect(action({ actionId: 'account.delete', input: { serverId, accountId: 'owner' }, context: terminal }))
