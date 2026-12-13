@@ -14,7 +14,6 @@ import { isRecord, normalizeNonEmptyString, resolveConnectedServiceQuotaAccountL
 import { parseRetryAfterHeader } from '@/daemon/connectedServices/quotas/normalization';
 import { createOpenAiCodexSubscriptionFetcher } from './subscriptionFetcher';
 import { mapCodexRateLimitPayloadToQuotaMeters } from './mapCodexRateLimitSnapshot';
-import { createCodexNativeQuotaCredentialReader } from './readNativeQuotaCredential';
 
 function resolveAccountLabel(record: ConnectedServiceCredentialRecordV1): string | null {
   return resolveConnectedServiceQuotaAccountLabel(record);
@@ -108,8 +107,6 @@ export function createOpenAiCodexQuotaFetcher(params?: Readonly<{
 
   return {
     serviceId: 'openai-codex',
-    nativeUsageProviderId: 'codex',
-    readNativeCredentialForUsage: disablePrivateEndpoint ? undefined : createCodexNativeQuotaCredentialReader(params?.env ?? process.env),
     pollPolicy: {
       minPollIntervalMs: 5 * 60_000,
     },

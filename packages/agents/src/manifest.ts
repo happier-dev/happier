@@ -391,8 +391,7 @@ export const AGENTS_CORE = {
         cloudConnect: null,
         connectedServices: {
             supportedServiceIds: [],
-            usageServiceIds: ['devin'],
-            sessionAuthSwitch: undefined,
+            accountUsageReads: [{ serviceId: 'devin', defaultEnabled: false, confirmBeforeEnabling: true }],
         },
         resume: { vendorResume: 'supported', vendorResumeIdField: 'devinSessionId' },
         sessionStorage: { direct: true, persisted: true },

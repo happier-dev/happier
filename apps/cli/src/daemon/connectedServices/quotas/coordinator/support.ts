@@ -126,7 +126,7 @@ export type ConnectedServicesBindingsV1Like = Readonly<{
   bindingsByServiceId?: Record<string, unknown>;
 }>;
 
-export type QuotaApi = Partial<Pick<ApiClient, 'listProviderAccountUsageRefreshRequests' | 'getProviderAccountUsageSnapshotPlain' | 'getProviderAccountUsageSnapshotSealed'>> & Readonly<{
+export type QuotaApi = Partial<Pick<ApiClient, 'listProviderAccountUsageRefreshRequests'>> & Readonly<{
   getAccountEncryptionMode?: () => Promise<ConnectedServiceAccountMode>;
   getAccountEncryptionModeUncached?: (options?: Readonly<{ signal?: AbortSignal }>) => Promise<ConnectedServiceAccountMode>;
   getConnectedServiceQuotaSnapshotSealed: (args: Readonly<{ serviceId: ConnectedServiceId; profileId: string; signal?: AbortSignal }>) => Promise<

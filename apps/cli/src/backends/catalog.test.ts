@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { AGENT_IDS, DEFAULT_AGENT_ID } from '@happier-dev/agents';
-import { AGENTS_CORE } from '@happier-dev/agents';
+import { AGENTS_CORE, type AgentCore } from '@happier-dev/agents';
 import { buildConnectedServiceCredentialRecord } from '@happier-dev/protocol';
 import type { ConnectedServicesProviderMaterializer } from '@/daemon/connectedServices/materialize/providerMaterializerTypes';
 
@@ -160,7 +160,8 @@ describe('AGENTS', () => {
 
   it('keeps the shared account-switch timing declaration equal to each provider lifecycle fact', async () => {
     for (const id of AGENT_IDS) {
-      const switchCapability = AGENTS_CORE[id].connectedServices?.sessionAuthSwitch;
+      const agent: AgentCore = AGENTS_CORE[id];
+      const switchCapability = agent.connectedServices?.sessionAuthSwitch;
       if (!switchCapability) continue;
       const descriptor = await catalog.resolveConnectedServiceCredentialLifecycleDescriptor(id);
       const midTurn = 'accountSwitchTiming' in switchCapability && switchCapability.accountSwitchTiming === 'mid_turn';

@@ -31,6 +31,7 @@ describe("connectRoutes (provider account usage canonical routes)", () => {
     });
 
     afterEach(async () => {
+        vi.useRealTimers();
         for (const connection of connections.splice(0)) eventRouter.removeConnection(connection.userId, connection);
         await closeProviderAccountUsageTrackedApps();
         harness.resetEnv();
@@ -68,7 +69,9 @@ describe("connectRoutes (provider account usage canonical routes)", () => {
         expect(pending.statusCode).toBe(200);
         expect(pending.json()).toEqual({ recordIds: [snapshot.recordId] });
         expect((await app.inject({ method: "GET", url: "/v2/connect/provider-account-usage/refresh-requests", headers: { "x-test-user-id": other.id } })).json()).toEqual({ recordIds: [] });
-        const fresh = createUsageSnapshot({ fetchedAt: Date.now() + 1 });
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(Date.now() + 1_000);
+        const fresh = createUsageSnapshot({ fetchedAt: Date.now() });
         expect((await app.inject({ method: "POST", url: `/v3/connect/provider-account-usage/${snapshot.recordId}`, headers,
             payload: createV3ProviderAccountUsagePayload({ snapshot: fresh }) })).statusCode).toBe(200);
         expect((await list()).json()).toEqual({ recordIds: [] });

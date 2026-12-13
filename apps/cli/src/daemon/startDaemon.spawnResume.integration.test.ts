@@ -370,6 +370,7 @@ const harness = vi.hoisted(() => {
         }
       };
     }),
+    onProviderAccountUsageRefreshRequested: vi.fn(() => () => {}),
     onConnectedServicesProjectionChange: vi.fn(() => () => {}),
     onConnectionStateChange: vi.fn(() => () => {}),
     onMachineTransferEnvelope: vi.fn(() => () => {}),

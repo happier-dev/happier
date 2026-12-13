@@ -300,6 +300,11 @@ export class ConnectedServiceQuotasCoordinator {
   private readonly discoveryEnabled: boolean;
   private readonly discoveryIntervalMs: number;
   private readonly readAccountUsageReadSettings: () => ConnectedServiceAccountUsageReadSettings | null;
+  private nativeUsageRefreshRequested = true;
+  private readonly nativeQuotaByServiceId = new Map<ConnectedServiceId, Readonly<{
+    nextReadAt: number;
+    recordId?: string;
+  }>>();
   private readonly runtimeQuotaSnapshots: ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore | null;
   private readonly accountUsageStore: AccountUsageStoreForQuotaPolicy | null;
   private readonly accountUsagePersistence: Pick<ProviderAccountUsagePersistenceScheduler, 'recordInBandSnapshot'> | null;
@@ -4357,11 +4362,80 @@ export class ConnectedServiceQuotasCoordinator {
     }
   }
 
+  public requestNativeUsageRefresh(): void {
+    this.nativeUsageRefreshRequested = true;
+  }
+
+  private async refreshNativeAccountUsage(now: number): Promise<void> {
+    const persistence = this.accountUsagePersistence;
+    if (!persistence) return;
+
+    const settings = this.readAccountUsageReadSettings();
+    const readers = [...this.quotaFetchersByServiceId.values()].filter((fetcher) => fetcher.readNativeCredentialForUsage);
+    const admitted = readers.filter(({ serviceId }) => {
+      const allowed = isConnectedServiceAccountReadConsented({ serviceId, poolMember: false, settings });
+      if (!allowed) this.nativeQuotaByServiceId.delete(serviceId);
+      return allowed;
+    });
+    if (admitted.length === 0) return;
+
+    let pending = new Set<string>();
+    if (this.nativeUsageRefreshRequested) {
+      this.nativeUsageRefreshRequested = false;
+      try {
+        pending = new Set(await this.api.listProviderAccountUsageRefreshRequests?.() ?? []);
+      } catch {
+        logger.infoFile('[ConnectedServices] Native account usage refresh requests unavailable');
+      }
+    }
+
+    for (const fetcher of admitted) {
+      const { serviceId, readNativeCredentialForUsage } = fetcher;
+      const previous = this.nativeQuotaByServiceId.get(serviceId);
+      const forced = previous?.recordId ? pending.has(previous.recordId) : false;
+      const failureKey = `native-usage\u0000${serviceId}`;
+      const failure = this.failureStateByBindingKey.get(failureKey);
+      if (failure && now < failure.nextAllowedAt) continue;
+      if (!forced && previous && now < previous.nextReadAt) continue;
+
+      try {
+        const record = await readNativeCredentialForUsage?.(now);
+        const result = record ? await this.runFetcherWithTimeout({ fetcher, record, now, force: forced }) : null;
+        if (result?.type === 'timeout') {
+          throw new ConnectedServiceQuotaFetchError('Native usage request timed out', { quotaFetchErrorCode: 'network' });
+        }
+        const snapshot = result?.snapshot;
+        if (!snapshot) {
+          this.nativeQuotaByServiceId.set(serviceId, { nextReadAt: now + this.discoveryIntervalMs });
+          continue;
+        }
+        this.failureStateByBindingKey.delete(failureKey);
+        // A native login has no connected profile. Persist its provider-authenticated subject
+        // without a source link masquerading as a selectable connected credential.
+        const usage = buildProviderAccountUsageSnapshotFromConnectedServiceQuotaObservation({ snapshot });
+        this.accountUsageStore?.recordSnapshot(usage);
+        await persistence.recordInBandSnapshot(usage, { forceFreshness: pending.has(usage.recordId) });
+        this.nativeQuotaByServiceId.set(serviceId, {
+          recordId: usage.recordId,
+          nextReadAt: now + Math.max(snapshot.staleAfterMs, fetcher.pollPolicy?.minPollIntervalMs ?? 0),
+        });
+      } catch (error) {
+        this.applyFailureBackoff({ now, key: failureKey, retryAfterMs: readQuotaRetryAfterMs(error) });
+        logger.infoFile('[ConnectedServices] Native account usage unavailable', {
+          serviceId,
+          code: error instanceof ConnectedServiceQuotaFetchError ? error.quotaFetchErrorCode : 'network',
+        });
+      }
+    }
+  }
+
   public async tickOnce(): Promise<void> {
     const now = Math.max(0, Math.trunc(this.now()));
     if (this.checkQuotaWorkGate('tick').status !== 'open') return;
     const accountMode = await resolveConnectedServiceAccountMode(this.api);
     if (accountMode === 'unknown') return;
+
+    await this.refreshNativeAccountUsage(now);
 
     const bindingsByServiceId = new Map<ConnectedServiceId, Set<string>>();
     const groupSwitchTargetsByBindingKey = new Map<string, ActiveGroupQuotaSwitchTarget[]>();
@@ -4533,6 +4607,7 @@ export class ConnectedServiceQuotasCoordinator {
       if (discoveryDue) {
         let discoverySucceeded = true;
         for (const serviceId of new Set([...this.quotaFetchersByServiceId.keys(), ...this.subscriptionFetchersByServiceId.keys()])) {
+          if (this.quotaFetchersByServiceId.get(serviceId)?.readNativeCredentialForUsage) continue;
           const profiles = await loadProfileHealth(serviceId);
           if (profileHealthLoadFailures.has(serviceId)) {
             discoverySucceeded = false;
@@ -4564,7 +4639,7 @@ export class ConnectedServiceQuotasCoordinator {
     for (const [serviceId, profileIds] of bindingsByServiceId.entries()) {
       const fetcher = this.quotaFetchersByServiceId.get(serviceId);
       const subscriptionFetcher = this.subscriptionFetchersByServiceId.get(serviceId);
-      if (!fetcher && !subscriptionFetcher) continue;
+      if (fetcher?.readNativeCredentialForUsage || (!fetcher && !subscriptionFetcher)) continue;
       const profileHealthByProfileId = await loadProfileHealth(serviceId);
 
       for (const profileId of profileIds) {

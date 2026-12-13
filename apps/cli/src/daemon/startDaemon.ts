@@ -8844,6 +8844,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 });
               });
               connectedApiMachine.onProviderAccountUsageRefreshRequested(() => {
+                connectedServiceQuotasCoordinator?.requestNativeUsageRefresh();
                 connectedServiceQuotasLoopHandle?.wake();
               });
               connectedApiMachine.onConnectedServicesProjectionChange((notification) => {

@@ -41,6 +41,7 @@ const harness = vi.hoisted(() => {
         setRPCHandlers: vi.fn(),
         onUpdate: vi.fn(),
         onAccountSettingsVersionHint: vi.fn(() => () => {}),
+        onProviderAccountUsageRefreshRequested: vi.fn(() => () => {}),
         onConnectedServicesProjectionChange: vi.fn(() => () => {}),
         onConnectionStateChange: vi.fn(() => () => {}),
         onPendingSessionActivationHint: vi.fn(() => () => {}),
