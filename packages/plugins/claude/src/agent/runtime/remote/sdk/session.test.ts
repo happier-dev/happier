@@ -56,6 +56,20 @@ type SessionParamsWithCredentials =
     }>;
   }>;
 
+async function acknowledgeSdkFlagSettings(
+  exec: ReturnType<typeof createSdkExecFixture>,
+  settings: Readonly<{ model?: string; effortLevel?: string }>,
+): Promise<void> {
+  const requestId = await vi.waitFor(() => {
+    const request = exec.written.find(record => record !== null && typeof record === 'object'
+      && Reflect.get(record, 'type') === 'control_request'
+      && Reflect.get(record, 'request')?.subtype === 'apply_flag_settings');
+    expect(request).toMatchObject({ request: { settings }, request_id: expect.any(String) });
+    return Reflect.get(request as object, 'request_id');
+  });
+  await exec.emit({ type: 'control_response', response: { subtype: 'success', request_id: requestId } });
+}
+
 describe('bindClaudeAgentSdkFallbackSession', () => {
   it('rewinds workspace files to the admitted native prompt and keeps the conversation usable', async () => {
     const exec = createSdkExecFixture();
@@ -1137,7 +1151,9 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledOnce());
       expect(exec.spawnClient.mock.calls[0]?.[0].launch.args).toEqual(expect.arrayContaining(['--model', requestedModel, '--effort', 'low']));
       expect(readBaseModel()?.modelOptions?.find(option => option.id === 'reasoning_effort')?.currentValue).toBe('high');
-      await operations.updateProviderConfiguration({ configOption: { id: 'reasoning_effort', value: 'medium' } });
+      const update = operations.updateProviderConfiguration({ configOption: { id: 'reasoning_effort', value: 'medium' } });
+      await acknowledgeSdkFlagSettings(exec, { effortLevel: 'medium' });
+      await expect(update).resolves.toEqual({ status: 'applied', timing: 'current_window' });
       await exec.emit({ type: 'system', subtype: 'init', model: runtimeModel, session_id: 'sdk-effort-native' });
       expect(modelSource?.read().currentModelId).toBeNull();
       expect(readBaseModel()?.modelOptions?.find(option => option.id === 'reasoning_effort')?.currentValue).toBe('high');
@@ -1419,20 +1435,10 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       operations.beginProviderTurn();
       await expect(operations.sendProviderTurnPrompt('first prompt')).resolves.toEqual({ kind: 'accepted' });
       await exec.emit({ type: 'system', subtype: 'init', session_id: 'live-settings-native' });
-      const readRequest = () => exec.written.find(record => record !== null && typeof record === 'object'
-        && Reflect.get(record, 'type') === 'control_request'
-        && Reflect.get(record, 'request')?.subtype === 'apply_flag_settings');
       const update = operations.updateProviderConfiguration({
         modelId: 'sonnet', configOption: { id: 'reasoning_effort', value: 'high' },
       });
-      const request = await vi.waitFor(() => {
-        const record = readRequest();
-        expect(record).toMatchObject({ request: { settings: { model: 'sonnet', effortLevel: 'high' } } });
-        return record;
-      });
-      await exec.emit({ type: 'control_response', response: {
-        subtype: 'success', request_id: Reflect.get(request as object, 'request_id'),
-      } });
+      await acknowledgeSdkFlagSettings(exec, { model: 'sonnet', effortLevel: 'high' });
       await expect(update).resolves.toEqual({ status: 'applied', timing: 'current_window' });
       expect(operations.isTurnInFlight()).toBe(true);
       expect(exec.spawnClient).toHaveBeenCalledTimes(1);
@@ -2251,7 +2257,9 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         message: { id: 'child-request', role: 'assistant', model: 'claude-haiku-4-5', content: [], usage: { input_tokens: 20, output_tokens: 3 } } });
       await exec.emit({ type: 'assistant', uuid: 'unknown-child-record', session_id: 'native-session', parent_tool_use_id: 'task-tool',
         message: { id: 'unknown-child-request', role: 'assistant', content: [], usage: { input_tokens: 5, output_tokens: 1 } } });
-      await operations.updateProviderConfiguration({ modelId: 'claude-haiku-4-5' });
+      const update = operations.updateProviderConfiguration({ modelId: 'claude-haiku-4-5' });
+      await acknowledgeSdkFlagSettings(exec, { model: 'claude-haiku-4-5' });
+      await expect(update).resolves.toEqual({ status: 'applied', timing: 'current_window' });
       const completion = expect(operations.waitForProviderTurnCompletion()).rejects.toThrow();
       await exec.emit({ type: 'result', subtype: 'error_max_turns', is_error: true, uuid: 'failed-summary', session_id: 'native-session',
         num_turns: 2, total_cost_usd: 0.2, duration_ms: 10, duration_api_ms: 8,
@@ -6645,13 +6653,6 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
           startedBy: 'host',
         }),
         expect.objectContaining({
-          kind: 'transcript-agent-message-committed',
-          sessionId: 'happy-session-1',
-          agentId: 'claude',
-          localId: 'claude-sdk-assistant-auth-error',
-          body: { type: 'message', message: 'Not logged in · Please run /login' },
-        }),
-        expect.objectContaining({
           kind: 'turn-failed',
           sessionId: 'happy-session-1',
           turnId: 'claude-agent-sdk-turn-1',
@@ -6663,6 +6664,10 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
           }),
         }),
       ]));
+      expect(runtimeEvents).not.toContainEqual(expect.objectContaining({
+        kind: 'transcript-agent-message-committed',
+        localId: 'claude-sdk-assistant-auth-error',
+      }));
       expect(runtimeEvents.filter((event) => (
         event as { kind?: string }
       ).kind === 'turn-failed')).toHaveLength(1);
