@@ -31,7 +31,7 @@ import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_
 import { selectEnvironmentVariableBindingsForPhaseV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { createNativeComposeLifecycle, type NativeComposeActivatedProject, type NativeComposeEnvironmentProject, type NativeComposeProjectRender } from '@/daemon/local/services/launch/nativeComposeLifecycle';
 import { withNativeBackupRepositoryForHost } from '@/daemon/local/services/launch/nativeResticCommand';
-import { nativeComposeActivationPhases, type NativeComposeActivationPhase } from '@/daemon/local/services/launch/nativeComposeProgress';
+import { nativeComposeActivationPhases, settleNativeComposeActivationPhaseState, type NativeComposeActivationPhase } from '@/daemon/local/services/launch/nativeComposeProgress';
 import { normalizeNativeComposePlatform } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
 import { DeploymentNativeCleanupWarningV1Schema, type DeploymentNativeCleanupWarningV1 } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
 import { produceEnvironmentProjectServices } from '@/daemon/local/services/launch/projectDeclarations';
@@ -1752,6 +1752,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     const onPhase = input.phase === 'activate' && !parentApproval.buildServices?.length
                         ? (phase: NativeComposeActivationPhase) => {
                             if (currentPhase && phases.indexOf(phase) <= phases.indexOf(currentPhase)) return;
+                            if (phase === 'pull' && receipt.content.steps.some(step => step.id === 'pull' && step.state === 'succeeded')) {
+                                currentPhase = 'pull';
+                                return;
+                            }
                             writePhase(phase, 'running', currentPhase);
                             currentPhase = phase;
                             if (phase === 'pull' || phase === 'health') {
@@ -1826,7 +1830,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     };
                     const project = await activate().then(async project => {
                         if (currentPhase) writePhase(currentPhase,
-                            project.health === 'healthy' ? 'succeeded' : 'outcome_unknown');
+                            settleNativeComposeActivationPhaseState(currentPhase, project.health));
                         await phaseWrites;
                         return project;
                     }, async (error: unknown) => {

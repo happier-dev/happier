@@ -13,6 +13,14 @@ export const nativeComposeActivationPhases = {
 export type NativeComposeActivationPhase = keyof typeof nativeComposeActivationPhases;
 export type NativeComposeActivationProgress = (phase: NativeComposeActivationPhase) => void;
 
+/** A missing healthcheck settles Check health as not applicable (skipped), never failed or unknown. */
+export function settleNativeComposeActivationPhaseState(
+    phase: NativeComposeActivationPhase,
+    health: 'healthy' | 'unverified',
+): 'succeeded' | 'skipped' {
+    return phase === 'health' && health === 'unverified' ? 'skipped' : 'succeeded';
+}
+
 const containerPhases = new Map<string, NativeComposeActivationPhase>([
     ['Creating', 'create'], ['Created', 'create'], ['Recreating', 'create'], ['Recreated', 'create'],
     ['Starting', 'start'], ['Started', 'start'], ['Waiting', 'health'], ['Healthy', 'health'],

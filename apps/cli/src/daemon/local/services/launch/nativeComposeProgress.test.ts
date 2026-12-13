@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createNativeComposeProgressOutput } from './nativeComposeProgress';
+import { createNativeComposeProgressOutput, settleNativeComposeActivationPhaseState } from './nativeComposeProgress';
 
 function capture() {
     const output = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
@@ -73,5 +73,12 @@ describe('native Compose resource progress', () => {
         const diagnostic = Buffer.from('a long-running diagnostic without a newline');
         captured.progress.onChunk('stderr', diagnostic);
         expect(captured.read('stderr')).toEqual(diagnostic);
+    });
+
+    it('settles Check health as skipped (not applicable) when an image or Compose deploy has no healthcheck', () => {
+        expect(settleNativeComposeActivationPhaseState('health', 'unverified')).toBe('skipped');
+        expect(settleNativeComposeActivationPhaseState('health', 'healthy')).toBe('succeeded');
+        expect(settleNativeComposeActivationPhaseState('start', 'unverified')).toBe('succeeded');
+        expect(settleNativeComposeActivationPhaseState('start', 'healthy')).toBe('succeeded');
     });
 });

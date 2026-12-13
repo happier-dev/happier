@@ -9,13 +9,14 @@ export type DeploymentSourceProgress = 'export' | 'materialize';
 
 /** These closed phase facts contain no source paths, contents or native output.
  * The operation file is already open before export; no buffered copy is needed. */
-export async function recordDeploymentSourceProgress(output: Pick<OwnServerDeploymentStageLogWriter, 'appendRedacted' | 'assertWritten' | 'beginStep'>,
+export async function recordDeploymentSourceProgress(output: Pick<OwnServerDeploymentStageLogWriter, 'appendRedacted' | 'assertWritten' | 'beginStep' | 'provenance'>,
     context: Pick<ActionExecutorContext, 'operationProgress'>, phase: DeploymentSourceProgress): Promise<void> {
-    await output.beginStep({ stepId: 'source' });
     const label = phase === 'export' ? 'Exporting exact source' : 'Materializing exact source';
+    context.operationProgress?.update({ phase: 'sync', label });
+    if (output.provenance.steps?.some(step => step.ref === 'source' && step.range.end !== null)) return;
+    await output.beginStep({ stepId: 'source' });
     output.appendRedacted('stdout', Buffer.from(`${label}\n`));
     output.assertWritten();
-    context.operationProgress?.update({ phase: 'sync', label });
 }
 
 const refuse = (): never => { throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_log_unavailable', error: 'Deployment stage log custody changed' }); };
