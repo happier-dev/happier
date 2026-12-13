@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { createServer, type ServerResponse } from 'node:http';
 import { setImmediate } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
@@ -15,6 +16,39 @@ import { normalizeCliActionThrownError, projectCliActionFailure } from '@/cli/co
 const sessionId = 'c123456789012345678901234';
 
 describe('fresh Session transport HTTP resolution', () => {
+  it('uses the exact protected Session material without opening the Account envelope', async () => {
+    const dataEncryptionKey = randomBytes(32);
+    const server = createServer((request, response) => {
+      response.setHeader('Content-Type', 'application/json');
+      if (request.url === '/v1/account/encryption/currentness') {
+        response.end(JSON.stringify({ mode: 'e2ee', version: 1,
+          updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null }));
+      } else if (request.url === `/v2/sessions/${sessionId}`) {
+        response.end(JSON.stringify(V2SessionByIdResponseSchema.parse({ session: createSessionRecordFixture({
+          id: sessionId, active: true, encryptionMode: 'e2ee', dataEncryptionKey: null,
+        }) })));
+      } else {
+        response.writeHead(404).end('{}');
+      }
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Loopback HTTP address unavailable');
+    const request = { reason: 'session-control' as const, credentials: { token: 'bound-session-host', encryption: null },
+      idOrPrefix: sessionId, serverFeaturesSnapshot: { status: 'unsupported' as const, reason: 'endpoint_missing' as const } };
+    const read = (heldSessionId: string) => runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, () =>
+      resolveSessionTransportContext({ ...request, exactSessionMaterial: { sessionId: heldSessionId,
+        material: { mode: 'e2ee', dataEncryptionKey } } }));
+    try {
+      await expect(read(sessionId)).resolves.toMatchObject({ ok: true, sessionId, mode: 'e2ee',
+        ctx: { encryptionKey: new Uint8Array(dataEncryptionKey), encryptionVariant: 'dataKey' } });
+      await expect(read('different-session')).resolves.toMatchObject({ ok: false, code: 'encryption_material_unavailable' });
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+  });
+
   it('does not turn a missing exact daemon mutation target into tag or inventory scans', async () => {
     const requests: string[] = [];
     const server = createServer((request, response) => {

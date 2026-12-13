@@ -1615,6 +1615,7 @@ export class ApiSessionClient extends EventEmitter {
                 signal: this.terminalPendingSettlementOperationAbortController.signal,
             });
         };
+        const protectedLaunch = readHostedSessionScope()?.protectedRequesterLaunch?.projection;
         this.transcriptApi = createSessionClientTranscriptApi({
             env: this.environment,
             serverUrl: this.transport.serverUrl,
@@ -1783,6 +1784,12 @@ export class ApiSessionClient extends EventEmitter {
                         })
                     : undefined;
                 const protectedAdmission = inputAdmission ?? buildTrustedHostSessionInputAdmissionV1('ui');
+                const crypto = this.storedContentCrypto;
+                const protectedHostRun = recipient?.kind === 'execution_run'
+                    && protectedLaunch?.sessionId === this.sessionId;
+                const exactSessionMaterial = protectedHostRun && crypto.mode === 'e2ee' && crypto.ctx.encryptionVariant === 'dataKey'
+                    ? { sessionId: this.sessionId, material: { mode: 'e2ee' as const, dataEncryptionKey: crypto.ctx.encryptionKey } }
+                    : undefined;
                 const sourceEvidence = this.captureSessionFollowRuleEvidence({ kind: 'person_wrote' });
                 const sourceMeta = prepareSessionFollowHumanInputMetadata({ meta, admission: protectedAdmission,
                     evidence: sourceEvidence });
@@ -1802,6 +1809,8 @@ export class ApiSessionClient extends EventEmitter {
                     ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders } : {}),
                     credentials,
                     idOrPrefix: this.sessionId,
+                    ...(exactSessionMaterial ? { exactSessionMaterial } : {}),
+                    ...(exactSessionMaterial && options.localMachineId ? { targetMachineId: options.localMachineId } : {}),
                     serverId: this.serverBinding.serverId,
                     serverIdentityId: this.getServerIdentityId(),
                     message: text,
@@ -1865,7 +1874,6 @@ export class ApiSessionClient extends EventEmitter {
                 encryptionKey: this.storedContentCrypto.ctx.encryptionKey,
                 encryptionVariant: this.storedContentCrypto.ctx.encryptionVariant,
             };
-        const protectedLaunch = readHostedSessionScope()?.protectedRequesterLaunch?.projection;
         const protectedSessionRunRequester = protectedLaunch?.sessionId === this.sessionId && protectedLaunch.homeServerIdentityId
             ? { accountId: protectedLaunch.accountId, homeServerIdentityId: protectedLaunch.homeServerIdentityId }
             : undefined;

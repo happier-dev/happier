@@ -14,9 +14,11 @@ import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorization
 import type {
     SessionEncryptionContext,
     SessionStoredContentEncryptionMode,
+    SessionTransportEncryptionMaterial,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import {
     openSessionEncryptionContextFromCredentials,
+    resolveSessionTransportContextFromMaterial,
     resolveSessionStoredContentEncryptionMode,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { type ResolveSessionIdResult, resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
@@ -117,6 +119,8 @@ export async function resolveSessionTransportContext(params: Readonly<{
     actionRequestId?: string;
     /** The daemon already owns this exact effect target; never search for a substitute. */
     exact?: true;
+    /** A hosting Session can lend its own content material without lending Account custody. */
+    exactSessionMaterial?: Readonly<{ sessionId: string; material: SessionTransportEncryptionMaterial }>;
     /** Host-only exact routing fact retained from Action admission, never authored input. */
     expectedSessionAddress?: ActionSessionAddressV1;
     resolveAuthorizationHeaders?: (request: Readonly<{
@@ -147,6 +151,10 @@ export async function resolveSessionTransportContext(params: Readonly<{
         phaseStartedAt = now;
     };
     params.signal?.throwIfAborted();
+    const exactMaterial = params.exactSessionMaterial;
+    if (exactMaterial && params.idOrPrefix !== exactMaterial.sessionId) {
+        return { ok: false, code: 'encryption_material_unavailable' };
+    }
     const currentnessAuthorizationHeaders = params.resolveAuthorizationHeaders?.({
         method: 'GET', path: '/v1/account/encryption/currentness',
     });
@@ -231,7 +239,7 @@ export async function resolveSessionTransportContext(params: Readonly<{
         reason: params.reason,
         credentials: params.credentials,
         idOrPrefix: params.idOrPrefix,
-        ...(params.exact || params.expectedSessionAddress ? { exact: true as const } : {}),
+        ...(params.exact || params.expectedSessionAddress || exactMaterial ? { exact: true as const } : {}),
         ...(params.resolveAuthorizationHeaders
             ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
             : {}),
@@ -279,6 +287,16 @@ export async function resolveSessionTransportContext(params: Readonly<{
         };
     }
 
+    if (exactMaterial) {
+        if (rawSession.id !== exactMaterial.sessionId) {
+            return { ok: false, code: 'encryption_material_unavailable', sessionId: resolved.sessionId };
+        }
+        const material = resolveSessionTransportContextFromMaterial({ rawSession, material: exactMaterial.material });
+        phase('encryption_material');
+        return material.ok
+            ? { ...material, sessionId: resolved.sessionId, rawSession, accountEncryptionCurrentness }
+            : { ...material, sessionId: resolved.sessionId };
+    }
     const mode = resolveSessionStoredContentEncryptionMode(rawSession);
     if (mode === 'plain') {
         return {

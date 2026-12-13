@@ -253,6 +253,8 @@ type SendSessionMessageParams = Readonly<{
   serverIdentityId?: string | null;
   /** Existing host-admitted routing tuple; never message metadata or a wire option. */
   expectedSessionAddress?: ActionSessionAddressV1;
+  /** Content authority already bound to the exact hosting Session. */
+  exactSessionMaterial?: Parameters<typeof resolveSessionTransportContext>[0]['exactSessionMaterial'];
   message: string;
   wait: boolean;
   timeoutMs: number;
@@ -1452,6 +1454,7 @@ export async function sendSessionMessage(
       credentials: params.credentials,
       idOrPrefix: params.idOrPrefix,
       ...(params.expectedSessionAddress ? { expectedSessionAddress: params.expectedSessionAddress } : {}),
+      ...(params.exactSessionMaterial ? { exactSessionMaterial: params.exactSessionMaterial } : {}),
       ...(params.resolveAuthorizationHeaders
         ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
         : {}),
