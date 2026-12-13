@@ -2990,10 +2990,13 @@ async function executeActionBlock(
   let workspace = row.workspace?.descriptor;
   let workspaceForAdmission: { descriptor: WorkflowWorkspaceDescriptorV1 } | undefined;
   const fail = async (code: string, state: 'failed' | 'outcome_uncertain' = 'failed', collectable = false,
-    result?: WorkflowJsonValue, failureCause?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause'], message?: string) => {
+    result?: WorkflowJsonValue, failureCause?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause'], message?: string,
+    refusalBeforeEffect?: WorkflowJsonValue) => {
     if (!persisted) await ensurePersisted();
     row = await context.deps.store.commitFact({ key: row!.key, lifecycle: state, reason: code,
       ...(workspaceForAdmission ? { workspace: workspaceForAdmission } : {}),
+      ...(refusalBeforeEffect !== undefined && row!.execution?.kind === 'action'
+        ? { execution: { ...row!.execution, output: refusalBeforeEffect } } : {}),
       ...(result === undefined ? {} : { result }), ...(failureCause === undefined ? {} : { failureCause }),
       ...(message === undefined ? {} : { reasonMessage: message }) });
     // An admitted Action keeps its failed/uncertain leaf for exact invocation recovery,
@@ -3030,6 +3033,7 @@ async function executeActionBlock(
     captureResult = await readCaptureResult(target ? formatQualifiedPluginActionId(target) : actionId);
   }
   let noRunsLaunched = false;
+  let refusalBeforeEffect: WorkflowJsonValue | undefined;
   let readOnlyAction = builtinActionId.success && getActionSpec(builtinActionId.data).sideEffectClass === 'read';
   const prepareCompletion = async (invoked: ActionExecuteResult, serverId?: string | null) => {
     const spec = builtinActionId.success ? getActionSpec(builtinActionId.data) : undefined;
@@ -3047,6 +3051,11 @@ async function executeActionBlock(
     } else if (phase.kind !== 'awaiting') {
       completed = phase;
       noRunsLaunched = phase.kind === 'failed' && 'noRunsLaunched' in phase && phase.noRunsLaunched === true;
+      // A failure that did not start a child can still have attempted the effect.
+      // Retain the producer's positive pre-effect refusal with the failed leaf.
+      if (noRunsLaunched && !invoked.ok && invoked.effectAttempted === false) {
+        refusalBeforeEffect = { ok: false, errorCode: invoked.errorCode, error: invoked.error, effectAttempted: false };
+      }
     }
   };
   if (row.lifecycle === 'pending' || setupConsentHold) {
@@ -3438,7 +3447,7 @@ async function executeActionBlock(
             ?.launched(completionState.output).failed.length === 0)));
     return await fail(completed.errorCode, collectable ? 'failed' : 'outcome_uncertain', collectable,
       completed.kind === 'failed' ? completed.value : undefined, completed.kind === 'failed' ? completed.failureCause : undefined,
-      completed.kind === 'failed' ? completed.error : undefined);
+      completed.kind === 'failed' ? completed.error : undefined, refusalBeforeEffect);
   }
   const outputSchema = readWorkflowActionOutputSchemaV1(frozen.actionContract);
   if (!isWorkflowJsonObject(outputSchema)) return await fail('schema_mismatch');

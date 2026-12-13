@@ -1,4 +1,4 @@
-import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentEnvironmentHeaderV1, WorkflowDefinitionV1 } from '@happier-dev/protocol';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import type { WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -59,6 +59,10 @@ export async function readPreviewCloseWorkflowForHost(host: PreviewCloseWorkflow
                         // Settlement retains the approval request unless the Deploy captured preview cleanup.
                         if (invocation.index.lifecycle === 'waiting_for_approval'
                             || ActionApprovalRequestCreatedResultSchema.safeParse(output).success) continue;
+                        if (invocation.index.lifecycle === 'failed') {
+                            const refusal = ActionExecuteFailureSchema.safeParse(output);
+                            if (refusal.success && refusal.data.effectAttempted === false) continue;
+                        }
                         const result = DeploymentReceiptResultV1Schema.parse(output);
                         if (result.ok && 'state' in result && result.state === 'succeeded'
                             && result.environmentId === header.id && result.previewCleanup) nativeCleanup = result.previewCleanup;

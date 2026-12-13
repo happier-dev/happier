@@ -2,9 +2,9 @@ import { expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { createActionExecutor, type ActionExecuteFailure } from '@happier-dev/protocol/actions';
 import { createWorkflowAccountRunActionOwner, openWorkflowAcceptedSnapshotStoredEnvelopeV1,
-  parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1,
+  parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1, type WorkflowAccountRunActionDeps } from '@happier-dev/protocol';
-import { WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowActionOutputSchemasV1, WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -15,6 +15,8 @@ import { DeploymentDeployInputV1Schema } from '@happier-dev/protocol/deployments
 import { DeploymentTeardownNothingDeployedInputV1Schema, DeploymentTeardownRequestInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createWorkflowCoordinator } from './coordinator';
+import { observeWorkflowInvocationRecoveryEvidence } from './invocationRecoveryObserver';
+import { DurableWorkflowCoordinatorStore } from './production';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 
@@ -124,6 +126,9 @@ it.each(['machine_unavailable', 'RPC_FORBIDDEN', 'invalid_input'] as const)(
 
 it('settles pre-effect deployments.deploy target refusal as failed/interrupted without replay instead of outcome_uncertain', async () => {
   const machineId = 'deploy-machine';
+  const accountId = 'account-1';
+  const runId = randomUUID();
+  const rootRecordId = randomUUID();
   const input = DeploymentDeployInputV1Schema.parse({
     serverId: 'home',
     environmentId: 'prod-env',
@@ -184,9 +189,51 @@ it('settles pre-effect deployments.deploy target refusal as failed/interrupted w
     deploymentAction: transport,
     resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(transport),
   });
-  const store = createInMemoryWorkflowCoordinatorStore();
-  const coordinator = createTestWorkflowCoordinator({
+  const boundary = createWorkflowRunStorageTestkit({ runId, accountId, machineId, origin: { kind: 'direct' } });
+  const witness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+  const owner = createWorkflowAccountRunActionOwner({ storage: { execute: async (operation, options) => {
+    if (operation.operation === 'get' && operation.prepareAdmission && !boundary.acceptedEnvelope()) {
+      return { run: null, keyCensus: createPlainWorkflowRunKeyCensusFixture({ runId, accountId }) };
+    }
+    return boundary.execute(operation, options);
+  } }, resolveAccountId: async () => accountId,
+  definitions: { get: async () => { throw new Error('No external Workflow definition'); } },
+  resolveEncryption: async () => ({ kind: 'available', witness }),
+  normalizeAbsolutePath: path => path.startsWith('/') ? path : null,
+  randomBytes: () => { throw new Error('Plain Account'); },
+  resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true,
+    readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } }),
+  prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }),
+  observeRecovery: ({ progress }) => observeWorkflowInvocationRecoveryEvidence({
+    runId, credentials: { token: 'test-token', encryption: null }, machineId, progress,
+    getRun: async () => { throw new Error('Pre-effect refusal launched no work'); },
+  }) });
+  const caller = { surface: 'cli' as const, authority: 'present_user' as const, callerPermissionMode: 'default' as const,
+    serverId: 'home', externalActionTarget: { kind: 'machine' as const, machineId, project: { machineId, directory: '/repo' } } };
+  await owner.execute({ actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse({ runId,
+    source: { kind: 'inline', definition } }), context: caller });
+  const envelope = boundary.acceptedEnvelope();
+  if (!envelope) throw new Error('Expected the admitted Deploy Workflow');
+  const snapshot = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ envelope: parseWorkflowStoredContentEnvelopeV1(envelope),
+    mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId } });
+  if (snapshot.kind !== 'available') throw new Error(snapshot.kind);
+  const checkpoint = { kind: 'happier.workflow-checkpoint.v1' as const, rootRecordId, nextSequence: '1',
+    frontier: { nextBlockOrdinal: 0, paused: false } };
+  const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({ mode: 'plain',
+    binding: { v: 1, purpose: 'checkpoint', accountId, runId }, checkpoint }));
+  const root = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+    binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: rootRecordId,
+      sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+    progress: { kind: 'happier.workflow-progress.v1', blockKind: 'root', invocationPath: { blockId: '$root', scope: [] },
+      attempt: '0', logicalInvocationRecordId: rootRecordId } }));
+  await boundary.execute({ operation: 'initialize', runId, expectedRevision: boundary.run().revision,
+    checkpointEnvelope, rootInvocation: { id: rootRecordId, contentEnvelope: root } });
+  const store = await DurableWorkflowCoordinatorStore.load({ accountId, runId, machineId, parentAttempt: 0,
+    rootRecordId, checkpoint, revision: boundary.run().revision, encryption: { witness, runCrypto: { mode: 'plain' } },
+    authoredDefinition: snapshot.content.authoredDefinition, definition: snapshot.content.definition, storage: boundary });
+  const coordinator = createWorkflowCoordinator({
     store,
+    rootInvocationRecordId: rootRecordId,
     executeStep: async () => { throw new Error('No Agent step'); },
     resolveWorkspace: async () => ({ ok: true, workspace: { machineId, directory: '/repo', checkoutRootPath: '/repo' } }),
     action: {
@@ -196,26 +243,22 @@ it('settles pre-effect deployments.deploy target refusal as failed/interrupted w
       observeOperation: async () => { throw new Error('No operation launched on pre-effect refusal'); },
     },
   });
-  const runInput = {
-    runId: randomUUID(),
-    definition,
-    inputs: {},
-    executionTarget: { kind: 'session' as const },
-    authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const },
-    originSessionId: 'origin',
-  };
+  const runInput = { ...snapshot.content, runId };
   const first = await coordinator.run(runInput);
   expect(first).toMatchObject({ state: 'interrupted', reason: 'native_failed' });
-  expect(store.list().find(row => row.blockId === 'deploy')).toMatchObject({
-    lifecycle: 'failed',
-    reason: 'native_failed',
-    reasonMessage: preEffectRefusal.error,
-    result: details,
-    failureCause,
-  });
+  const failed = boundary.rows().find(row => row.index.lifecycle === 'failed');
+  if (!failed) throw new Error('Expected the retained Deploy invocation');
   expect(deployCalls).toBe(1);
   // Re-entering the same Run never auto-replays the failed attempt.
   expect(await coordinator.run(runInput)).toMatchObject({ state: 'interrupted', reason: 'native_failed' });
+  expect(deployCalls).toBe(1);
+  await boundary.execute({ operation: 'transition', runId, expectedRevision: boundary.run().revision,
+    state: 'interrupted', checkpointEnvelope: boundary.checkpointEnvelope() });
+  const exact = WorkflowActionOutputSchemasV1['workflow.run.invocations.get'].parse(await owner.execute({
+    actionId: 'workflow.run.invocations.get', input: { runId, invocationId: failed.index.id }, context: caller }));
+  expect(exact.invocation).toMatchObject({ index: { lifecycle: 'failed' },
+    progress: { reason: { code: 'native_failed', message: preEffectRefusal.error, failureCause }, result: details },
+    recoveryAvailability: { retry: { kind: 'available', causalInvocationIds: [failed.index.id] } } });
   expect(deployCalls).toBe(1);
 });
 

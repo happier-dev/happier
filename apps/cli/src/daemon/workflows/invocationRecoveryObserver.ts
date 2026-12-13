@@ -23,7 +23,7 @@ import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import { ActionOperationCompletionOutputV1Schema, resumeActionCompletionV1, readActionCompletionRunObservationV1, isActionCompletionRunObservationPendingV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readProjectSetupConsentHoldV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { DaemonAgentInstallStartResponseSchema, MachinesAgentsInstallInputSchema } from '@happier-dev/protocol/daemon/agentInstallJobs';
 import { isMachineSetupOperationActionIdV1, SESSION_AGENT_READINESS_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -264,6 +264,14 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
       if (approval) return { activity: approval.kind === 'unresolved' ? 'unknown' : 'not_active',
         canReattach: approval.kind !== 'unresolved' || approval.code === 'approval_required', canContinueConversation: false };
       const reason = params.progress.reason;
+      if (params.progress.blockKind === 'action' && reason && !execution.awaitedRuns?.length
+        && !execution.awaitedOperations?.length && !execution.awaitedWorkflows?.length) {
+        const preEffectRefusal = ActionExecuteFailureSchema.safeParse(execution.output);
+        if (preEffectRefusal.success && preEffectRefusal.data.errorCode === reason.code
+          && preEffectRefusal.data.effectAttempted === false) {
+          return { activity: 'not_active', canReattach: false, canContinueConversation: false };
+        }
+      }
       const refusal = params.progress.result;
       if (parseQualifiedPluginActionId(execution.actionId) && isPluginErrorData(refusal)
         && refusal.code === reason?.code && readPluginActionFailureAuthorPayload(refusal).effectAttempted === false) {

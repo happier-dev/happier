@@ -50,7 +50,7 @@ it.each([false, true])('closes the main preview before removing its catalog comp
     expect(actions).toHaveLength(alreadyRemoved ? 2 : 4);
 });
 
-it.each(['reviewed', 'omitted', 'approval-pending', 'approval-completed', 'foreign', 'other-child', 'other-target'] as const)('closes native previews through existing exact-volume teardown: %s', async selection => {
+it.each(['reviewed', 'omitted', 'approval-pending', 'approval-completed', 'pre-effect-refusal', 'foreign', 'other-child', 'other-target'] as const)('closes native previews through existing exact-volume teardown: %s', async selection => {
     const child = createDeploymentEnvironmentDetailV1();
     child.environment.purpose = 'preview';
     child.environment.controllerMachineId = 'controller-machine';
@@ -61,7 +61,8 @@ it.each(['reviewed', 'omitted', 'approval-pending', 'approval-completed', 'forei
     child.content.previewCreationRunId = 'native-creation-run';
     const cleanup = { machines: ['machine-a'], volumes: [{ name: selectedName, disposition: 'delete', confirmation: selectedName }] };
     const index = { id: 'native-provision', runId: 'native-creation-run', sequence: '0', parentRecordId: null,
-        memberOrdinal: '0', attempt: '0', contentRevision: '0', lifecycle: selection === 'approval-pending' ? 'waiting_for_approval' : 'completed',
+        memberOrdinal: '0', attempt: '0', contentRevision: '0', lifecycle: selection === 'approval-pending' ? 'waiting_for_approval'
+            : selection === 'pre-effect-refusal' ? 'failed' : 'completed',
         createdAt: '2026-11-10T00:00:00.000Z', updatedAt: '2026-11-10T00:00:01.000Z' };
     const page = WorkflowInvocationListResultV1Schema.parse({ invocations: [index], parentRevision: 1,
         invocationDetails: [{ index, parentRevision: 1, progress: { kind: 'happier.workflow-progress.v1', blockKind: 'action',
@@ -73,6 +74,8 @@ it.each(['reviewed', 'omitted', 'approval-pending', 'approval-completed', 'forei
                     targetLinkId: selection === 'other-target' ? 'another-runtime' : link.id, services: ['postgres'] },
                 ...(selection === 'omitted' ? {} : selection === 'approval-pending' || selection === 'approval-completed'
                     ? { output: { kind: 'approval_request_created', artifactId: 'deploy-approval', actionId: 'deployments.deploy' } }
+                    : selection === 'pre-effect-refusal'
+                    ? { output: { ok: false, errorCode: 'deployment_source_checkout_required', error: 'checkout required', effectAttempted: false } }
                     : { output: { ok: true, environmentId: child.environment.id,
                     revision: child.environment.revision, deploymentId: 'native-receipt', deploymentRevision: 1,
                     state: 'succeeded', previewCleanup: cleanup } }) } } }] });
@@ -84,7 +87,7 @@ it.each(['reviewed', 'omitted', 'approval-pending', 'approval-completed', 'forei
         .map(async ([name, binding]) => [name, await resolveWorkflowActionFieldBinding(binding,
             { inputs: {}, resolveResult: async () => { throw new Error('Unexpected result reference'); },
                 resolveWorkspace: async () => { throw new Error('Unexpected workspace reference'); } })]))));
-    const retained = selection === 'omitted' || selection === 'approval-pending' || selection === 'approval-completed'
+    const retained = selection === 'omitted' || selection === 'approval-pending' || selection === 'approval-completed' || selection === 'pre-effect-refusal'
         || selection === 'other-child' || selection === 'other-target';
     expect(request.volumes).toEqual(retained ? undefined
         : [{ name: selectedName, disposition: 'delete', confirmation: selectedName }]);
