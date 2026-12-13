@@ -1,7 +1,7 @@
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
-import { readSessionWorkspaceWritesV1, resolveRoleSelectionV1, resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import { readSessionWorkspaceWritesV1, resolveRoleDefinitionV1, resolveRoleSelectionV1, resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { RoleEngineV1, ResolvedRolesSnapshotV1, SessionRolePromptContextV1, V2SessionByIdResponse } from '@happier-dev/protocol';
 import type { RoleSelectionRefusalV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
@@ -59,16 +59,17 @@ export function createSessionRoleContext(params: Readonly<{
   }, signal);
   const resolveCurrentRoles = async (signal?: AbortSignal, complete = true, roleIds?: readonly string[], snapshotInputs?: Readonly<{
     defaultEngine: RoleEngineV1; availableAgentTargetKeys: readonly string[];
-  }>) => {
+  }>, preparedOverrides?: AccountRoleOverridesReadV1) => {
     if (complete && !snapshotInputs) throw Object.assign(new Error('role_target_unavailable'), { code: 'role_target_unavailable' });
-    await prepare(signal, complete);
+    if (preparedOverrides) signal?.throwIfAborted();
+    else await prepare(signal, complete);
     const source = await params.readRoleSources(signal, roleIds === undefined ? undefined : { roleIds }).catch((error: unknown) => {
       signal?.throwIfAborted();
       throw classifyHomeReadPreparationError(error);
     });
     signal?.throwIfAborted();
     if (complete && source.status !== 'ready') throw Object.assign(new Error('role_source_incomplete'), { code: 'role_source_incomplete' });
-    const overrides = await readAccountOverrides(signal);
+    const overrides = preparedOverrides ?? await readAccountOverrides(signal);
     if (overrides.status !== 'ready') throw Object.assign(new Error('role_overrides_unavailable'), {
       code: 'role_overrides_unavailable', reason: overrides.reason,
     });
@@ -112,8 +113,21 @@ export function createSessionRoleContext(params: Readonly<{
         if (resolved.ok) roles[roleId] = resolved.selection;
       }
     } else {
-      let current = await resolveCurrentRoles(signal, false, [beforeRoles.roleId]);
-      if (current.roles[beforeRoles.roleId]?.canDelegateToOtherRoles === true) {
+      const builtInRole = Object.hasOwn(BUILT_IN_ROLES_V1, beforeRoles.roleId);
+      let preparedOverrides: AccountRoleOverridesReadV1 | undefined;
+      let effectiveBuiltInRole: ReturnType<typeof resolveRoleDefinitionV1> | undefined;
+      if (builtInRole && options?.modality !== 'voice') {
+        await prepare(signal, true);
+        preparedOverrides = params.readAccountRoleOverrides();
+        if (preparedOverrides.status === 'ready') effectiveBuiltInRole = resolveRoleDefinitionV1({
+          roleId: beforeRoles.roleId, settingsOverrides: preparedOverrides.overrides, sessionRoles: beforeRoles,
+          defaultEngine: params.readDefaultEngine?.(),
+        });
+      }
+      const readsCompleteInventory = effectiveBuiltInRole?.ok === true
+        && effectiveBuiltInRole.selection.canDelegateToOtherRoles === true;
+      let current = await resolveCurrentRoles(signal, false, readsCompleteInventory ? undefined : [beforeRoles.roleId], undefined, preparedOverrides);
+      if (options?.modality !== 'voice' && !readsCompleteInventory && current.roles[beforeRoles.roleId]?.canDelegateToOtherRoles === true) {
         current = await resolveCurrentRoles(signal, false);
       }
       roles = current.roles;

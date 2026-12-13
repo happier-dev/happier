@@ -147,6 +147,56 @@ describe('session role prompt-plan context', () => {
     expect(boundary.costs).toEqual({ pages: 6, bodies: 2_004 });
   });
 
+  it('reads the full built-in delegating Role inventory once for the Prompt Stack', async () => {
+    const calls: (readonly string[] | undefined)[] = [];
+    const owner = createSessionRoleContext({
+      readMetadata: () => ({ work: { sessionRolesV1: { roleId: 'orchestrator', overrides: {}, sessionRoles: {}, notes: '' } } }),
+      readOrganization: async () => ({}),
+      readRoleSources: async (_signal, options) => {
+        calls.push(options?.roleIds);
+        return { status: 'ready', entries: [], diagnostics: [] };
+      },
+      readAccountRoleOverrides: () => ({ status: 'ready', overrides: {} }),
+      readDefaultEngine: () => defaultEngine,
+    });
+
+    await expect(owner.resolvePromptContext()).resolves.toMatchObject({ role: { roleId: 'orchestrator' } });
+    expect(calls).toEqual([undefined]);
+  });
+
+  it.each(['settings', 'session'] as const)('keeps a built-in delegator with a %s override selected-only', async layer => {
+    const boundary = createPromptRoleInventoryBoundary();
+    const override = { orchestrator: { roleId: 'orchestrator', canDelegateToOtherRoles: false } };
+    const owner = createSessionRoleContext({
+      readMetadata: () => ({ work: { sessionRolesV1: {
+        roleId: 'orchestrator', overrides: layer === 'session' ? override : {}, sessionRoles: {}, notes: '',
+      } } }),
+      readOrganization: async () => ({}),
+      readRoleSources: boundary.read,
+      readAccountRoleOverrides: () => ({ status: 'ready', overrides: layer === 'settings' ? override : {} }),
+      readDefaultEngine: () => defaultEngine,
+    });
+
+    expect(renderSessionRoleBlockV1((await owner.resolvePromptContext())!)).not.toContain('Available roles');
+    expect(boundary.costs).toEqual({ pages: 0, bodies: 0 });
+  });
+
+  it('keeps a voice built-in delegator selected-only because Voice does not render available Roles', async () => {
+    const boundary = createPromptRoleInventoryBoundary();
+    const owner = createSessionRoleContext({
+      readMetadata: () => ({ work: { sessionRolesV1: { roleId: 'orchestrator', overrides: {}, sessionRoles: {}, notes: '' } } }),
+      readOrganization: async () => ({}),
+      readRoleSources: boundary.read,
+      readAccountRoleOverrides: () => ({ status: 'ready', overrides: {} }),
+      readDefaultEngine: () => defaultEngine,
+    });
+
+    const context = await owner.resolvePromptContext(undefined, { modality: 'voice' });
+    expect(context).not.toBeNull();
+    expect(renderSessionRoleBlockV1({ ...context!, modality: 'voice' })).not.toContain('Available roles');
+    expect(boundary.costs).toEqual({ pages: 0, bodies: 0 });
+  });
+
   it.each(['plain', 'e2ee'] as const)('opens selected %s Roles without unrelated inventory and preserves fresh mode refusal', async mode => {
     const secret = randomBytes(32);
     const credentials = { token: 'selected-role-token', encryption: mode === 'plain' ? null : {
