@@ -103,20 +103,34 @@ export function useSessionSurfaceEntityDrag(binding: SessionSurfaceEntityBinding
             if (runtime.getSnapshot().phase !== 'idle') runtime.refresh();
         });
     }, [runtime]);
+    const serverId = binding?.scope.serverId;
+    const accountId = binding?.scope.accountId;
+    const hasBinding = binding !== null;
+    const hasTarget = binding?.target !== undefined;
+    // The runtime indexes a target by its kinds, so the target re-registers when the kinds' contents change; a
+    // factory that rebuilds an equal array each render must not (a source unregister retires the active carry).
+    const targetKinds = binding?.target?.acceptedKinds.join('\n');
+    const current = React.useCallback(() => {
+        const live = latest.current;
+        return !!live && live.scope.serverId === serverId && live.scope.accountId === accountId && live.isCurrent();
+    }, [serverId, accountId]);
+    // The source registration lives only as long as the source itself: a target rerender never reaches it.
     React.useEffect(() => {
-        if (!binding) return;
-        const scope = binding.scope;
-        const current = () => latest.current?.scope.serverId === scope.serverId
-            && latest.current.scope.accountId === scope.accountId && latest.current.isCurrent();
-        const source = runtime.registerSource({ id: sourceId, scope, isCurrent: current,
+        if (!hasBinding || serverId === undefined || accountId === undefined) return;
+        return runtime.registerSource({ id: sourceId, scope: { serverId, accountId }, isCurrent: current,
             getItem: () => latest.current?.getItem() ?? null, describe: () => {
-                const current = latest.current;
-                return current ? { title: current.title, ...(current.subtitle ? { subtitle: current.subtitle } : {}),
-                    ...(current.renderMark ? { renderMark: current.renderMark } : {}) } : null;
+                const live = latest.current;
+                return live ? { title: live.title, ...(live.subtitle ? { subtitle: live.subtitle } : {}),
+                    ...(live.renderMark ? { renderMark: live.renderMark } : {}) } : null;
             } });
-        const target = binding.target ? runtime.registerTarget({ id: targetId, scope, getBounds: aimBounds, isCurrent: current,
+    }, [runtime, sourceId, hasBinding, serverId, accountId, current]);
+    React.useEffect(() => {
+        const kinds = latest.current?.target?.acceptedKinds;
+        if (!hasTarget || !kinds || serverId === undefined || accountId === undefined) return;
+        const scope = { serverId, accountId };
+        return runtime.registerTarget({ id: targetId, scope, getBounds: aimBounds, isCurrent: current,
             get parentId() { return latest.current?.target?.parentId; },
-            acceptedKinds: binding.target.acceptedKinds,
+            acceptedKinds: kinds,
             listDestinations: item => latest.current?.target?.listDestinations?.(item) ?? [],
             resolve: context => {
                 const rectangle = bounds();
@@ -132,9 +146,8 @@ export function useSessionSurfaceEntityDrag(binding: SessionSurfaceEntityBinding
                 : latest.current?.target?.execute(effect, context) ?? Promise.resolve({ status: 'refused', reason: { code: 'target-gone', message: t('entityDragDrop.reasons.gone') } }),
             autoscroll: pointer => latest.current?.target?.autoscroll?.(pointer),
             containsPointer: (pointer, bounds) => latest.current?.target?.containsPointer?.(pointer, bounds) !== false,
-        }) : null;
-        return () => { source(); target?.(); };
-    }, [runtime, sourceId, targetId, binding?.scope.serverId, binding?.scope.accountId, binding !== null, binding?.target !== undefined, binding?.target?.acceptedKinds, aimBounds]);
+        });
+    }, [runtime, targetId, hasTarget, serverId, accountId, targetKinds, current, aimBounds, bounds]);
     const adapter = React.useRef<ReturnType<typeof createEntityDragGestureAdapter> | null>(null);
     const gesture = React.useMemo(() => Gesture.Pan().minDistance(6).runOnJS(true).enabled(!domCarry)
         .onStart(event => {
