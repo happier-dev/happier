@@ -32,6 +32,11 @@ export function RelationHeader(
     /** The row actions, in Data. */
     trailing?: React.ReactNode;
     /**
+     * The row actions as page operations beside Refresh, where a phone's navigation folds them (lab dbBrowse/gridp:
+     * the toolbar keeps the view and the filter on one line).
+     */
+    operations?: React.ReactNode;
+    /**
      * The rows have no key, so they can be added but not changed or removed: said once beside the toolbar, before
      * a row is opened (lab dbBrowse/noPk). `insert` says whether adding is still offered.
      */
@@ -135,11 +140,14 @@ export function RelationHeader(
             : []),
         ]}
         actions={
-          <IconButton
-            accessibilityLabel={translate('plugins.database.refresh', 'Refresh')}
-            icon={<Icon name="refresh" />}
-            onPress={() => instance.refresh(props.targetKey, relation)}
-          />
+          <>
+            {props.operations}
+            <IconButton
+              accessibilityLabel={translate('plugins.database.refresh', 'Refresh')}
+              icon={<Icon name="refresh" />}
+              onPress={() => instance.refresh(props.targetKey, relation)}
+            />
+          </>
         }
       />
       {/* The toolbar stands on the page's text edge with the title and section titles (DESIGN "one set of measures"). */}

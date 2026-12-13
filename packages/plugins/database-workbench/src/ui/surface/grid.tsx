@@ -130,6 +130,13 @@ export function namingColumnIndex(columns: readonly GridColumn[], uniqueColumns:
 const NO_UNIQUE: readonly string[] = [];
 
 /**
+ * Every result table (browse and Console) reads as named records below a phone's widest page (430 px less its
+ * gutters) and in a narrow Session details pane (lab dbBrowse/gridp, dbConsole/consolep); wider, the grid scrolls
+ * sideways. The Collection's `minListWidth`.
+ */
+export const GRID_MIN_TABLE_WIDTH = 400;
+
+/**
  * One anatomy for every database result table (browse and Console): a data grid. Every column stays, each as wide as
  * its header and the values on screen need within its kind's bounds (the first, the row's identity, no wider), the
  * type under each name, and a table wider than its room scrolls sideways. A phone's row is named by the column that
@@ -166,6 +173,9 @@ export function useGridAnatomy<Row extends GridRow, Column extends GridColumn = 
             columnsOverflow: 'scroll',
             ...(lead ? { titleMinWidth: columnWidths[0] ?? gridColumnWidth(lead, 0), titleSubtitle: lead.typeLabel } : {}),
             title: leadTitle,
+            // The table's first column reads like every other value (lab dbBrowse/grid: the key "48212" is a figure
+            // like customer_id, end-aligned); the phone row keeps the record-name title.
+            ...(lead ? { titleCell: { render: (row: Row) => renderCell(row, lead, 0), align: lead.kind === 'number' ? 'end' as const : 'start' as const } } : {}),
             // Narrow (phone), the row is a record named by the value that tells rows apart, not by its key (lab
             // dbBrowse/gridp "INV-2026-04812"); the table keeps the key as its first column.
             listTitle: row => namedTitle(row) ?? leadTitle(row),

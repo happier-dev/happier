@@ -49,17 +49,21 @@ function usePanelCatalogue(hostApi: RenderContext['hostApi'], launch: WorkbenchL
   return catalogue;
 }
 
-/** The title of a discovered service database already names the service and variable. */
+/** Under the database's name: its engine, where it was found or who connected it, and its address (lab dbFind/devservers). */
 function targetSubtitle(
   target: WorkbenchTarget,
   translate: PluginTranslate,
 ): string {
-  const origin = target.connectedBy === null ? null : translate(
-    'plugins.database.target.connectedBy',
-    'connected by {name}',
-    { name: target.connectedBy },
-  );
-  return [target.engineLabel, target.databaseName, origin, target.endpointLabel]
+  const origin = target.foundIn !== null
+    ? translate('plugins.database.overview.foundIn', '{variable} in {place}', target.foundIn)
+    : target.connectedBy === null ? null : translate(
+      'plugins.database.target.connectedBy',
+      'connected by {name}',
+      { name: target.connectedBy },
+    );
+  // The name is the database's own unless the address carries none; then the subtitle keeps it.
+  const databaseName = target.databaseName === target.name ? null : target.databaseName;
+  return [target.engineLabel, databaseName, origin, target.endpointLabel]
     .filter(Boolean)
     .join(' · ');
 }

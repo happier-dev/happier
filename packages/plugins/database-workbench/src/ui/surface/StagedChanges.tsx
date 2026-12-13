@@ -343,10 +343,15 @@ export function StagedReview(
     <Stack gap="large" grow>
       {/* The Review stands in the page's column, so its title is a page title on the content edge; Cancel ends it. */}
       <PageHeader
+        // On Production the title is the confirmation itself (lab dbEdit/production): the verb, the count and where.
         title={
-          total === 1
-            ? translate('plugins.database.review.titleOne', 'Review 1 change')
-            : translate('plugins.database.review.titleCount', 'Review {count} changes', { count })
+          production
+            ? total === 1
+              ? translate('plugins.database.review.titleProductionOne', 'Apply 1 change to Production')
+              : translate('plugins.database.review.titleProductionCount', 'Apply {count} changes to Production', { count })
+            : total === 1
+              ? translate('plugins.database.review.titleOne', 'Review 1 change')
+              : translate('plugins.database.review.titleCount', 'Review {count} changes', { count })
         }
         // The one guarantee the review states (D22): one transaction everywhere; on MySQL, writes that triggers make to
         // non-transactional (MyISAM) tables are the exception, said here rather than in a second note.

@@ -3014,7 +3014,9 @@ describe('Database workbench surfaces', () => {
       // Each staged value reads inline (lab dbEdit-review), never as a unified file diff.
       expect(document.querySelector('[aria-label="id set to 1201"]')).toBeTruthy();
       expect(document.body.textContent).not.toContain('@@');
-      expect(await fixture.getByRole('heading', { name: 'Review 1 change' })).toBeTruthy();
+      // On Production the title is the confirmation (lab dbEdit/production); elsewhere it reviews.
+      const reviewTitle = environment === 'production' ? 'Apply 1 change to Production' : 'Review 1 change';
+      expect(await fixture.getByRole('heading', { name: reviewTitle })).toBeTruthy();
       expect(document.body.textContent).toContain(`in ${environmentName}`);
       if (environment === 'production') expect(document.body.textContent).toContain('on Production');
       expect(/triggers.*MyISAM/i.test(document.body.textContent ?? '')).toBe(engine === 'mysql');
@@ -3025,10 +3027,10 @@ describe('Database workbench surfaces', () => {
 
       if (engine === 'mysql') {
         await fixture.press(await fixture.getByRole('button', { name: 'Cancel' }));
-        expect(await fixture.queryByRole('heading', { name: 'Review 1 change' })).toBeUndefined();
+        expect(await fixture.queryByRole('heading', { name: reviewTitle })).toBeUndefined();
         expect(executeAction).not.toHaveBeenCalled();
         await fixture.press(await fixture.getByRole('button', { name: 'Review' }));
-        expect(await fixture.getByRole('heading', { name: 'Review 1 change' })).toBeTruthy();
+        expect(await fixture.getByRole('heading', { name: reviewTitle })).toBeTruthy();
       }
       // Take back names the row it takes back.
       await fixture.press(await fixture.getByRole('button', { name: 'Take back New row' }));
@@ -3099,7 +3101,7 @@ describe('Database workbench surfaces', () => {
       await fixture.press(await fixture.getByRole('button', { name: 'Review' }));
       await act(async () => control.press('Apply to Production'));
       expect(await fixture.getByRole('button', { name: 'Back up now' })).toBeTruthy();
-      expect(await fixture.getByRole('heading', { name: 'Review 1 change' })).toBeTruthy();
+      expect(await fixture.getByRole('heading', { name: 'Apply 1 change to Production' })).toBeTruthy();
       expect(write).toHaveBeenCalledTimes(1);
       if (!hasSetup) {
         await settle(20);
@@ -3517,6 +3519,32 @@ describe('Database workbench surfaces', () => {
       });
       await fixture.press(await fixture.findByRole('button', { name: 'Review' }));
       expect(document.querySelector('[aria-label="note changed from Net 30 to Revised draft"]')).toBeTruthy();
+    } finally { await fixture.dispose(); }
+  });
+  it('folds New row and Export into the phone navigation actions and keeps the toolbar to its view and filter (lab dbBrowse/gridp)', async () => {
+    const connected = { ...descriptor, access: { canRead: true, canWrite: true } };
+    // A phone stack header shows the title and draws the page's actions in its own band (the host folds them).
+    const phoneChrome = { showsTitle: true, publishTitle: () => {},
+      renderNavigationActions: (actions: ReactNode) => <div data-testid="phone-navigation-actions">{actions}</div> };
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'phone-row-actions', mountNonce: 'phone-row-actions' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <HappierPageChromeProvider chrome={phoneChrome}>{renderPage(context)}</HappierPageChromeProvider>,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: connected }), subPath: 'data/public/invoices',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: { ...connectionResourceHandlers(connected), executeAction: daemonAnswers([connected], true) },
+    });
+    try {
+      const newRow = await fixture.findByRole('button', { name: 'New row' });
+      const navigation = document.querySelector('[data-testid="phone-navigation-actions"]');
+      expect(navigation?.textContent).toContain('New row');
+      expect(navigation?.textContent).toContain('Export…');
+      // One way to each: the toolbar no longer draws its own triggers beside the view and the filter.
+      expect((await fixture.getAllByRole('button')).filter(button => button.name === 'New row')).toHaveLength(1);
+      await fixture.press(newRow);
+      expect(await fixture.getByRole('button', { name: 'Stage row' })).toBeTruthy();
     } finally { await fixture.dispose(); }
   });
   it('keeps the staged row and shows the transport cause when Apply cannot confirm settlement', async () => {

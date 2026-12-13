@@ -219,12 +219,21 @@ const SPACED_BEFORE_PAREN = new Set(['and', 'as', 'by', 'exists', 'from', 'in', 
  * parenthesis against its name. Comparison operators stay together and quoted names keep their own spaces.
  */
 const SQL_SHAPE_TOKEN_RE = /"(?:[^"]|"")*"|`(?:[^`]|``)*`|\S+/g;
+/**
+ * The words read in capitals (lab dbInsights: "SELECT * FROM invoice_lines WHERE …"). A shape is lowercased for its
+ * key; names stay as the shape has them, and a quoted name is never a keyword.
+ */
+const DISPLAY_KEYWORDS = new Set([...SPACED_BEFORE_PAREN, 'update', 'delete', 'insert', 'limit', 'offset', 'order',
+    'group', 'having', 'distinct', 'case', 'end', 'is', 'null', 'like', 'ilike', 'between', 'left', 'right', 'inner',
+    'outer', 'full', 'cross', 'desc', 'asc', 'begin', 'commit', 'rollback', 'true', 'false', 'lateral', 'intersect',
+    'except', 'recursive', 'cast', 'interval', 'truncate', 'create', 'drop', 'alter']);
+const keywordCase = (token: string) => DISPLAY_KEYWORDS.has(token) ? token.toUpperCase() : token;
 const SQL_IDENT_RE = /^[A-Za-z_][\w$]*$/;
 
 export function displayDatabaseStatementShape(shape: string): string {
     const tokens = shape.match(SQL_SHAPE_TOKEN_RE);
     if (!tokens || tokens.length === 0) return '';
-    let text = tokens[0]!;
+    let text = keywordCase(tokens[0]!);
     for (let index = 1; index < tokens.length; index += 1) {
         const token = tokens[index]!;
         const previous = tokens[index - 1]!;
@@ -233,7 +242,8 @@ export function displayDatabaseStatementShape(shape: string): string {
             || TIGHT_AFTER.has(previous)
             || ((prevChar === 60 || prevChar === 62 || prevChar === 33) && COMPOUND_COMPARISONS.has(previous + token))
             || (token === '(' && SQL_IDENT_RE.test(previous) && !SPACED_BEFORE_PAREN.has(previous.toLowerCase()));
-        text += tight ? token : ` ${token}`;
+        const shown = keywordCase(token);
+        text += tight ? shown : ` ${shown}`;
     }
     return text;
 }

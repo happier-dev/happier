@@ -73,7 +73,7 @@ describe('the public capture renderers', () => {
       </PluginUiProvider>,
     );
     try {
-      expect(view.container.textContent).toContain('select ?::integer as id');
+      expect(view.container.textContent).toContain('SELECT ?::integer AS id');
       expect(query.shape).toBe('select ? : : integer as id');
       expect(view.container.textContent).toContain('Statement');
     } finally {
@@ -82,8 +82,8 @@ describe('the public capture renderers', () => {
   });
 
   it.each([
-    ['select ? : : integer as id , count ( * )', 'select ?::integer as id, count(*)'],
-    ['select ? : : integer where id in ( ? : : integer , ? : : integer )', 'select ?::integer where id in (?::integer, ?::integer)'],
+    ['select ? : : integer as id , count ( * )', 'SELECT ?::integer AS id, count(*)'],
+    ['select ? : : integer where id in ( ? : : integer , ? : : integer )', 'SELECT ?::integer WHERE id IN (?::integer, ?::integer)'],
   ])('formats the retained database span shape in waterfall labels', (shape, label) => {
     expect(requestLabelOf({ id: 'database-span', worktree: 'worktree', kind: 'query', source: 'otlp', at: 0, shape }))
       .toBe(label);

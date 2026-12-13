@@ -5,13 +5,13 @@ describe('Statement shape display', () => {
   it('keeps comparison operators together in a normalized shape', () => {
     const shape = 'select a . pid from pg_stat_activity a where a . pid > = ? and a . state < > ? and a . pid < = ? and a . pid ! = ?';
     expect(displayDatabaseStatementShape(shape))
-      .toBe('select a.pid from pg_stat_activity a where a.pid >= ? and a.state <> ? and a.pid <= ? and a.pid != ?');
+      .toBe('SELECT a.pid FROM pg_stat_activity a WHERE a.pid >= ? AND a.state <> ? AND a.pid <= ? AND a.pid != ?');
   });
 
   it('keeps SQL punctuation and quoted names readable', () => {
     const shape = 'select a . pid : : text as key , count ( * ) from pg_stat_activity a where a . state in ( ? , ? ) group by a . pid';
     expect(displayDatabaseStatementShape(shape))
-      .toBe('select a.pid::text as key, count(*) from pg_stat_activity a where a.state in (?, ?) group by a.pid');
-    expect(displayDatabaseStatementShape('select "first name" , x . y from t')).toBe('select "first name", x.y from t');
+      .toBe('SELECT a.pid::text AS key, count(*) FROM pg_stat_activity a WHERE a.state IN (?, ?) GROUP BY a.pid');
+    expect(displayDatabaseStatementShape('select "first name" , x . y from t')).toBe('SELECT "first name", x.y FROM t');
   });
 });

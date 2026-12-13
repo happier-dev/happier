@@ -408,6 +408,12 @@ export type CollectionAnatomy<Item> = Readonly<{
    * rows. Omitted: columns drop by priority as the table narrows and the title takes the rest.
    */
   columnsOverflow?: 'scroll';
+  /**
+   * A data grid's first column drawn like its fields (`columnsOverflow: 'scroll'`, where the title is a column like
+   * the others): the table's title cell renders this value at the field's alignment instead of the record-name label.
+   * The list row and the accessible name still read `title`.
+   */
+  titleCell?: Readonly<{ render: (item: Item) => ReactNode; align?: 'start' | 'end' }>;
   /** Column titles for the table header, one per slot the anatomy declares. */
   columnTitles: Readonly<{ title: string; where?: string; reason?: string; signal?: string; agent?: string; age?: string; titleMeta?: string }>;
   /** The title column's second header line (`CollectionField.subtitle`). */
@@ -1132,7 +1138,7 @@ function fitColumns<Item>(
     minWidth: (anatomy.titleMinWidth ?? TABLE.titleMinWidth) * textScale,
     priority: Number.POSITIVE_INFINITY,
     flex: true,
-    align: 'start',
+    align: anatomy.titleCell?.align ?? 'start',
     render: null,
     fieldKey: null,
     sortable: false,
@@ -1609,7 +1615,8 @@ function TableCells<Item>(props: Readonly<{
         const selected = isCell && props.cursorColumn !== undefined && props.cursorColumn === cellKey;
         const press = isCell ? pressCell(cellKey) : undefined;
         const value = item === null ? null : column.render === null
-          ? props.withTitle ? <TableTitle item={item} anatomy={anatomy} /> : null
+          ? !props.withTitle ? null : anatomy.titleCell === undefined ? <TableTitle item={item} anatomy={anatomy} />
+            : <TableCellValue value={anatomy.titleCell.render(item)} tabular={false} />
           : <TableCellValue value={column.render(item)} tabular={column.key === 'age'} />;
         return (
           <View key={column.key} pointerEvents={column.render === null ? layer?.content : column.control === true ? layer?.control : layer?.leaf}

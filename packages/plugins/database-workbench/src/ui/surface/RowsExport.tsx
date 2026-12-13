@@ -65,6 +65,8 @@ export function RowsExportTrigger(
     selection: ListMultiSelectionStore;
     /** A filter narrows the rows: the estimate is then of the rows that match, not of the table. */
     filtered: boolean;
+    /** Opened from a phone's navigation actions through `controller`, so it draws no trigger of its own. */
+    folded?: boolean;
   }>,
 ) {
   const translate = usePluginTranslation();
@@ -121,7 +123,7 @@ export function RowsExportTrigger(
         : translate('plugins.database.export.partial', '{count} loaded rows · not the whole table', { count });
   return (
     <Popover open={ui.open} onOpenChange={controller.setOpen} trigger={label}
-      triggerHidden={chosen.isSelectionMode && chosen.count > 0}
+      triggerHidden={props.folded === true || (chosen.isSelectionMode && chosen.count > 0)}
       triggerAccessibilityLabel={label} triggerAppearance="control" triggerSize="small">
       <Stack gap="small">
         <Select

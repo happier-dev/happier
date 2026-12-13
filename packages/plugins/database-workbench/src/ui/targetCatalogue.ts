@@ -20,10 +20,11 @@ export async function readTargetCatalogue(
         const source = descriptor.target.kind === 'worktree' ? descriptor.target.source : undefined;
         return { targetKey, target: descriptor.target, name: descriptor.label,
             engineLabel: databaseEngineName(descriptor.engine, descriptor.engineVersion), databaseName: descriptor.databaseName,
-            // A service's or an env file's database is already named by its service or file and variable, so its origin
-            // would repeat the title (".env · DATABASE_URL · connected by .env").
             facts: databaseFacts(descriptor),
+            // A discovered database says where it was found ("DATABASE_URL in web"); only a connected one says who.
             connectedBy: source?.kind === 'service' || source?.kind === 'env_file' ? null : descriptor.origin.label,
+            foundIn: source?.kind === 'service' || source?.kind === 'env_file'
+                ? { variable: source.variable, place: descriptor.origin.label } : null,
             endpointLabel: descriptor.endpointLabel ?? null, relationCount: null };
     });
     return { targets, looked: result.dotenvFilesRead ?? [], completeness: result.completeness, dotenvUnavailable: result.dotenvUnavailable };
@@ -69,6 +70,8 @@ function equalWorkbenchTarget(previous: WorkbenchTarget, next: WorkbenchTarget):
         && previous.databaseName === next.databaseName
         && previous.facts === next.facts
         && previous.connectedBy === next.connectedBy
+        && previous.foundIn?.variable === next.foundIn?.variable
+        && previous.foundIn?.place === next.foundIn?.place
         && previous.endpointLabel === next.endpointLabel
         && previous.relationCount === next.relationCount
         && equalJsonStructure(previous.target, next.target);

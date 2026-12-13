@@ -36,7 +36,7 @@ import { projectColumn } from '../projections.js';
 import { CellText } from './cells.js';
 import { ConsoleParameters } from './ConsoleParameters.js';
 import { ExplainResult } from './ExplainResult.js';
-import { gridRowKey, isIdentifierColumn, useGridAnatomy, type GridColumn, type GridRow } from './grid.js';
+import { GRID_MIN_TABLE_WIDTH, gridRowKey, isIdentifierColumn, useGridAnatomy, type GridColumn, type GridRow } from './grid.js';
 import { databaseWriteAccessReason } from './databaseAccessCopy.js';
 import { renderWorkbenchWriteSetup } from './writeSetup.js';
 import { useWorkbenchReadRecovery } from './readRecovery.js';
@@ -90,7 +90,7 @@ const ResultRows = React.memo(function ResultRows(
       presentation="table"
       detail="none"
       collapsedGroups={EMPTY_SET}
-      minListWidth={320}
+      minListWidth={GRID_MIN_TABLE_WIDTH}
       minDetailWidth={320}
       preferredListRatio={1}
       empty={

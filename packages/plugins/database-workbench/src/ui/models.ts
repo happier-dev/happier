@@ -49,6 +49,8 @@ export type WorkbenchTarget = Readonly<{
     /** The one facts line under the name (engines.ts `databaseFacts`): the rail tab's picker says what the page header says. */
     facts: string;
     connectedBy: string | null;
+    /** Where discovery found a service's or an env file's database ("DATABASE_URL in web"); null otherwise. */
+    foundIn: Readonly<{ variable: string; place: string }> | null;
     endpointLabel: string | null; relationCount: string | null;
 }>;
 export type DatabaseTargets = Readonly<{

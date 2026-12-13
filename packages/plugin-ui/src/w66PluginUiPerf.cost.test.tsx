@@ -93,7 +93,7 @@ describe('W66-PKGS-SDK-MCP-P5 plugin-ui cost contracts', () => {
     // AFTER: ctor-identity guard invalidates stale entries once and reuses the new constructor (dtCalls === 1, nfCalls === 1).
     expect(dtCalls).toBe(1);
     expect(nfCalls).toBe(1);
-    expect(displayDatabaseStatementShape('select count ( * ) from "users" where id >= ?')).toBe('select count(*) from "users" where id >= ?');
+    expect(displayDatabaseStatementShape('select count ( * ) from "users" where id >= ?')).toBe('SELECT count(*) FROM "users" WHERE id >= ?');
   });
 
   it('avoids O(N^2) Array.prototype.includes scanning in layoutHappierSunburst', () => {

@@ -152,7 +152,8 @@ export function createWorktreeDatabaseTargets(): Readonly<{
             ? entries.get(entryKey({ scope, serviceId: source.serviceId }))?.serviceName ?? source.serviceId
             : source.path;
         const machine = workspace.kind === 'managed' ? workspace.controller : workspace;
-        const label = source.kind === 'sqlite_file' ? source.path : `${origin} · ${source.variable}`;
+        // A database is named by itself (lab dbFind/devservers "billing_dev"); where it was found reads under the name.
+        const label = source.kind === 'sqlite_file' ? source.path : selected.databaseName ?? `${origin} · ${source.variable}`;
         return { target, label, ...selected, capabilities: [...selected.capabilities],
             origin: { label: origin, environment: 'development' },
             placement: { serverId: workspace.serverId, accountId: target.accountId,

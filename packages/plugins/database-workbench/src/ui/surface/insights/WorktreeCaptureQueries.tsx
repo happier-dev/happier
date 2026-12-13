@@ -20,7 +20,7 @@ import {
 } from '@happier-dev/plugin-sdk/database';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
-import { Action, Badge, Button, ContentInset, Item, ItemGroup, LoadingState, Row, Stack, Text, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
+import { Action, Badge, Button, CodeBlock, ContentInset, Item, ItemGroup, LoadingState, Metric, Row, Stack, Text, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 import {
   CaptureQueries, CaptureQueryDetail as CapturedQueryDetail, Collection, displayDatabaseStatementShape,
   formatHappierDataValue, formatHappierDuration, useHappierCollection, type CollectionAnatomy,
@@ -345,21 +345,37 @@ function CaptureGroupDetail({ selection, group, isPage, onDetailIsPageChange }: 
   </Stack>;
   const next = page?.nextCursor;
   const example = group.likelyNPlusOne ? group.exampleRequest : null;
-  const exampleRoute = requestRoute(example);
-  return <Stack gap="medium">
-    {example ? <ContentInset>
-      <Stack gap="small">
-        {group.executionsPerRequest === null ? null : <Text variant="meta" value={t(
-          'plugins.database.capture.perRequestValue', '{count} per request',
-          { count: formatHappierDataValue(group.executionsPerRequest, locale) },
-        )} />}
-        {group.callsite ? <Text variant="code" value={group.callsite} /> : null}
-        {exampleRoute ? <Text variant="meta" value={t(
-          'plugins.database.capture.exampleRequest', 'Example request: {route}', { route: exampleRoute },
-        )} /> : null}
-        <CaptureRequestDetail selection={selection} traceId={example.traceId} example={{ shape, spanId: example.spanId }} />
+  const exampleRoute = requestRoute(group.exampleRequest);
+  const statement = group.shape === null ? null : displayDatabaseStatementShape(group.shape);
+  // One statement reads like the Statements detail (lab dbInsights/localN1): the SQL, what it costs, where it is
+  // called from, the request evidence, then its executions.
+  return <Stack gap="large">
+    {statement ? <CodeBlock code={statement} language="sql" wrap
+      copyLabel={t('plugins.database.insights.copyStatement', 'Copy statement')}
+      copiedLabel={t('plugins.database.insights.copied', 'Copied')} /> : null}
+    <ContentInset>
+      <Stack gap="large">
+        <Row gap="large" wrap>
+          <Metric size="stat" showLabel label={t('plugins.database.capture.calls', 'Calls')}
+            value={formatHappierDataValue(group.calls, locale)} />
+          <Metric size="stat" showLabel label={t('plugins.database.capture.p95', 'p95')}
+            value={formatDuration(group.p95Ms) ?? '—'} />
+          {group.executionsPerRequest === null ? null : <Metric size="stat" showLabel
+            label={t('plugins.database.capture.perRequest', 'Per request')}
+            value={formatHappierDataValue(group.executionsPerRequest, locale)} />}
+        </Row>
+        {group.callsite || exampleRoute ? <Stack gap="small">
+          {group.callsite ? <Stack gap="xsmall">
+            <Text variant="meta" tone="secondary" value={t('plugins.database.capture.calledFrom', 'Called from')} />
+            <Text variant="code" value={group.callsite} />
+          </Stack> : null}
+          {exampleRoute ? <Text variant="meta" tone="secondary" value={t(
+            'plugins.database.capture.exampleRequest', 'Example request: {route}', { route: exampleRoute },
+          )} /> : null}
+        </Stack> : null}
+        {example ? <CaptureRequestDetail selection={selection} traceId={example.traceId} example={{ shape, spanId: example.spanId }} /> : null}
       </Stack>
-    </ContentInset> : null}
+    </ContentInset>
     <ContentInset><Text variant="label" value={t('plugins.database.capture.executions', 'Executions')} /></ContentInset>
     <CaptureQueries items={items} loading={state.kind === 'pending'} locale={locale} onOpen={setSelected}
       more={next ? { onPress: () => setHistory({ before: next, items }), busy: false }

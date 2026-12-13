@@ -95,10 +95,14 @@ export function NewRow(props: Readonly<{
   columns: readonly DatabaseColumnV1[];
   targetKey: string;
   relation: DatabaseRelationV1;
+  /** Opened from elsewhere (a phone's navigation actions), its own trigger hidden (lab dbBrowse/gridp). */
+  control?: Readonly<{ open: boolean; onOpenChange: (open: boolean) => void; triggerHidden: boolean }>;
 }>) {
   const translate = usePluginTranslation();
   const instance = useWorkbenchInstance();
-  const [open, setOpen] = React.useState(false);
+  const [ownOpen, setOwnOpen] = React.useState(false);
+  const open = props.control?.open ?? ownOpen;
+  const setOpen = props.control?.onOpenChange ?? setOwnOpen;
   const [fields, setFields] = React.useState<ReadonlyMap<string, Field>>(EMPTY_FIELDS);
   const controlId = React.useId();
   const nextRow = React.useRef(0);
@@ -114,6 +118,7 @@ export function NewRow(props: Readonly<{
       change: { kind: 'insert' as const, values: row.values },
     };
     instance.drafts.stage(instance.draftKey(proposal), proposal);
+    setFields(EMPTY_FIELDS);
     setOpen(false);
   };
   // Stage row is the sheet's footer: the phone sheet pins it under the fields however many columns there are, and the
@@ -121,8 +126,9 @@ export function NewRow(props: Readonly<{
   const footer = row && <Button size="small" title={translate('plugins.database.row.stage', 'Stage row')}
     disabled={row.invalid.size > 0} onPress={stage} />;
   return (
-    <SheetMenu open={open} onOpenChange={next => { if (next) setFields(EMPTY_FIELDS); setOpen(next); }}
-      trigger={label} triggerAccessibilityLabel={label}
+    // A row starts empty each time it is offered, however the sheet was opened.
+    <SheetMenu open={open} onOpenChange={next => { if (!next) setFields(EMPTY_FIELDS); setOpen(next); }}
+      trigger={label} triggerAccessibilityLabel={label} triggerHidden={props.control?.triggerHidden === true}
       triggerAppearance="control" triggerSize="small" placement="auto" sheet={{ title: label, footer }}
       content={({ sheet }) => row && <NewRowFields columns={props.columns}
         heading={sheet ? null : label} fields={fields} invalid={row.invalid}

@@ -35,6 +35,7 @@ import {
   Collection,
   useHappierCollection,
   useListMultiSelectionController,
+  useHappierPageChrome,
   usePluginUiFocusTarget,
   type CollectionTableCell,
   type CollectionTableColumnResize,
@@ -52,7 +53,7 @@ import { sameWorkbenchRowQuery } from '../location.js';
 import type { WorkbenchChange, WorkbenchLocation } from '../models.js';
 import { CellText, presentCell } from './cells.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
-import { gridRowKey, isIdentifierColumn, namingColumnIndex, useGridAnatomy } from './grid.js';
+import { GRID_MIN_TABLE_WIDTH, gridRowKey, isIdentifierColumn, namingColumnIndex, useGridAnatomy } from './grid.js';
 import { NewRow } from './NewRow.js';
 import { RelationHeader } from './RelationHeader.js';
 import { RowFilters } from './RowFilters.js';
@@ -670,6 +671,10 @@ export function RelationData(
     rows: 'collection',
   });
   const exportController = useRowsExportController();
+  // A phone's stack header shows the title and folds the header's actions into its band: New row and Export… go
+  // there, and the toolbar keeps the view and the filter on one line (lab dbBrowse/gridp).
+  const folded = useHappierPageChrome()?.showsTitle === true;
+  const [newRowOpen, setNewRowOpen] = React.useState(false);
   const sortKey = location.sort[0];
   const sort = React.useMemo(
     () => ({
@@ -861,17 +866,26 @@ export function RelationData(
               <Action.Failure execution={navigate.execution} />
             </Stack>
           }
+          {...(folded ? { operations: <>
+            {page.capabilities.insert && page.insertColumns
+              ? <Button title={translate('plugins.database.row.new', 'New row')} onPress={() => setNewRowOpen(true)} /> : null}
+            {page.rows.length > 0 && page.exportInput
+              ? <Button title={translate('plugins.database.export.title', 'Export…')} onPress={() => exportController.setOpen(true)} />
+              : null}
+          </> } : {})}
           trailing={
             <Row gap="small">
               {page.capabilities.insert && page.insertColumns ? (
                 <NewRow key={JSON.stringify([location.targetKey, props.relation])}
-                  columns={page.insertColumns} targetKey={location.targetKey} relation={props.relation} />
+                  columns={page.insertColumns} targetKey={location.targetKey} relation={props.relation}
+                  {...(folded ? { control: { open: newRowOpen, onOpenChange: setNewRowOpen, triggerHidden: true } } : {})} />
               ) : null}
               <RowsExportTrigger
                 controller={exportController}
                 page={page}
                 selection={selection}
                 filtered={location.conditions !== undefined}
+                folded={folded}
               />
             </Row>
           }
@@ -884,9 +898,7 @@ export function RelationData(
           <ContentInset>{footer}</ContentInset>
         </Stack>
       }
-      // Below a phone's widest page (430 px less its gutters) and in a narrow Session details pane, a row reads as a
-      // named record with its values in one line (lab dbBrowse/gridp); wider, the grid scrolls sideways.
-      minListWidth={400}
+      minListWidth={GRID_MIN_TABLE_WIDTH}
       minDetailWidth={320}
       preferredListRatio={0.66}
       detailHeader={detailHeader}

@@ -64,7 +64,7 @@ type _AuthorCollectionAnatomyKeysAreCurated = Assert<IsEqual<keyof CollectionAna
   | 'titlePending' | 'reason' | 'listFact' | 'listDetail' | 'signal'
   | 'agent' | 'age' | 'titleMeta' | 'titleMetaAlign' | 'titleMetaCaption'
   | 'fields' | 'peek' | 'preview' | 'previewAspectRatio' | 'description' | 'descriptionLines' | 'action' | 'accessibilityLabel' | 'accessibilityHint'
-  | 'testID' | 'titleMinWidth' | 'columnsOverflow' | 'columnTitles' | 'titleSubtitle'
+  | 'testID' | 'titleMinWidth' | 'columnsOverflow' | 'titleCell' | 'columnTitles' | 'titleSubtitle'
 >>;
 type _AuthorCollectionRowRoleIsPublic = Assert<IsEqual<
   NonNullable<CollectionAnatomy<unknown>['rowRole']>, HappierCollectionRowRole

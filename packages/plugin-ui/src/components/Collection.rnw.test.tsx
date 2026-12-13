@@ -747,6 +747,20 @@ describe('Collection table', () => {
     }
   });
 
+  it('draws a data grid\'s first column like its fields instead of the record-name title (lab dbBrowse/grid)', async () => {
+    const grid = { ...anatomy, columnsOverflow: 'scroll' as const, title: (entry: Entry) => `row ${entry.id}`,
+      titleCell: { render: (entry: Entry) => <span data-testid={`key:${entry.id}`}>{entry.id}</span>, align: 'end' as const } };
+    const view = mount({ anatomy: grid, detail: 'none', reducedMotion: true });
+    try {
+      view.measure(1200);
+      expect(view.query('key:a')).not.toBeNull();
+      // The record-name title is not drawn in the table; it stays the row's list title and accessible name.
+      expect(view.container.textContent).not.toContain('row a');
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('selects and edits the focused row field with the keyboard without opening the row', async () => {
     const onEdit = vi.fn(() => true);
     const onSelect = vi.fn();

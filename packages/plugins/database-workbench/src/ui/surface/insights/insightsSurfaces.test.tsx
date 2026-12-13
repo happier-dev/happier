@@ -425,7 +425,7 @@ describe('Database Insights surfaces', () => {
       detailRefused = false;
       await page.press(await page.getByRole('button', { name: 'Try again' }));
       await settle();
-      expect(await page.queryByText('select ?::integer as id')).toBeTruthy();
+      expect(await page.queryByText('SELECT ?::integer AS id')).toBeTruthy();
       expect(await page.queryByText('[REDACTED]')).toBeTruthy();
       expect(await page.queryByText('Statement canceled')).toBeTruthy();
       expect(reads(DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1)).toBe(2);

@@ -134,5 +134,8 @@ describe('readTargetCatalogue', () => {
         const read = await readTargetCatalogue({ targets: async () => ({ targets, completeness: { complete: true } }) } as never,
             { kind: 'worktree' } as never, new AbortController().signal, new Map());
         expect(read.targets.map(target => target.connectedBy)).toEqual([null, null, 'Alex']);
+        // A discovered database is named by itself; where it was found reads under it (lab "from DATABASE_URL in web").
+        expect(read.targets.map(target => target.foundIn)).toEqual([
+            { variable: 'DATABASE_URL', place: '.env' }, { variable: 'DATABASE_URL', place: 'web' }, null]);
     });
 });

@@ -4,7 +4,7 @@ import { captureSummaryFailed, type DatabaseCaptureEndpointV1, type DatabaseCapt
 import { formatHappierDataValue, formatHappierDuration } from '../../presentation/data/dataModel.js';
 import type { CollectionAnatomy, CollectionField, CollectionRowActions } from '../Collection.js';
 import { ItemGroup } from '../List.js';
-import { Stack } from '../Layout.js';
+import { ContentInset, Stack } from '../Layout.js';
 import { usePluginTranslation, type PluginTranslate } from '../PluginUiProvider.js';
 import { Text } from '../Text.js';
 import {
@@ -318,16 +318,19 @@ export function CaptureLogs(
 ) {
   const text = usePluginTranslation();
   if (props.items.length === 0) {
+    // The line stands on the page's text edge, as the Endpoints and Traces empty rows do.
     return (
-      <Text
-        testID="telemetry.capture.logs.empty"
-        tone="secondary"
-        value={
-          props.loading
-            ? text('plugins.telemetry.capture.reading', 'Reading…')
-            : text('plugins.telemetry.capture.noLogs', 'No log lines in this window')
-        }
-      />
+      <ContentInset>
+        <Text
+          testID="telemetry.capture.logs.empty"
+          tone="secondary"
+          value={
+            props.loading
+              ? text('plugins.telemetry.capture.reading', 'Reading…')
+              : text('plugins.telemetry.capture.noLogs', 'No log lines in this window')
+          }
+        />
+      </ContentInset>
     );
   }
   return (

@@ -132,7 +132,7 @@ function railwayPath(engine: 'postgresql' | 'mysql'): string {
 // A deep link to the database a stopped dev server provides (D2): the database refuses with its typed cause.
 function stoppedServicePath(): string {
   const target = { ...BILLING_SCOPE, source: { kind: 'service', serviceId: 'project-service:billing-web', variable: 'DATABASE_URL' } };
-  const display = { engine: 'postgresql', label: 'web · DATABASE_URL', origin: 'web' };
+  const display = { engine: 'postgresql', label: 'billing_dev', origin: 'web' };
   return 'target/' + encodeBase64(new TextEncoder().encode(JSON.stringify({ target, display })), 'base64url');
 }
 /** The lab's billing database, addressed with its display facts, that refuses its connection (`?review=target-unavailable`). */

@@ -295,9 +295,10 @@ export function DeploymentDatabasePage(
         ?? null;
     })() : null;
   const managedResource = dataLink ? readPlatformResourceName(dataLink.content) : null;
+  // A database on a Machine is named by its service ("billing-db"); its engine reads in the facts under it.
   const title =
     database.kind === 'selfHosted'
-      ? databaseEngineTitle(database.data)
+      ? database.data.service
       : database.link.content.data ? databaseEngineTitle(database.link.content.data)
       : managedPlatform ?? t('projects.deployments.services.columnDatabase');
   // The removal owner decides which choices exist and where the review starts (created: Delete; linked: Unlink).
@@ -338,10 +339,10 @@ export function DeploymentDatabasePage(
             key: 'where',
             text: target
               ? t('projects.deployments.databaseWhere', {
-                  service: database.data.service,
+                  service: databaseEngineTitle(database.data),
                   machine: machineName(target.machineId),
                 })
-              : database.data.service,
+              : databaseEngineTitle(database.data),
           },
         ]
       // Where it lives, as the header's identity fact ("Railway · orders-service"): the platform, then its resource.
