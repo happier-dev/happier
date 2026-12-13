@@ -217,9 +217,12 @@ export async function writeProviderPlanCandidatesInTx(tx: Tx, accountId: string,
         interval: candidate.interval,
         nextInterval: candidate.nextInterval,
     })) });
-    const previous = await tx.simpleCache.findUnique({ where: { key }, select: { value: true } });
     if (subscriberTerms) await writeSubscriberTermsInTx(tx, "account", accountId, subscriberTerms);
-    if (previous?.value === value) return;
+    // The verified provider read carries fresh Queue timestamps. Local floor repairs can be unchanged.
+    if (!queue?.polar && !queue?.revenueCat) {
+        const previous = await tx.simpleCache.findUnique({ where: { key }, select: { value: true } });
+        if (previous?.value === value) return;
+    }
     await tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
 }
 

@@ -7,11 +7,12 @@ import { readAccountPlanEntitlementInTx } from "@/app/plans/accountPlanEntitleme
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { deleteAccountForErasure } from "@/app/plugins/data/accountDataErase";
 
 import { readBillingQueueFactsInTx } from "./billingQueueFacts";
 import type { PolarClient } from "./polarClient";
-import { readDueAccountBillingIds } from "./providerPlanCandidates";
+import { providerPlanCandidatesKeyPrefix, readDueAccountBillingIds } from "./providerPlanCandidates";
 import { reconcileBillingForRef, reconcileLocalBillingInTx } from "./reconcileBilling";
 
 const DAY_MS = 86_400_000;
@@ -58,6 +59,32 @@ describe("Billing & entitlement follow-ups (grace vs Team precedence, cross-repl
             polar: { lastVerifiedAt: polarVerifiedAt.toISOString() },
             revenueCat: { lastVerifiedAt: storeVerifiedAt.toISOString() },
         });
+    });
+
+    it("refreshes verified Queue facts without a candidate comparison read", async () => {
+        const env = { HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
+        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+        const polar: PolarClient = { listSubscriptionsForRef: async () => [], listOrdersForRef: async () => [] };
+        const previous = new Date("2026-12-04T20:00:00Z");
+        const current = new Date("2026-12-04T20:00:01Z");
+        await reconcileBillingForRef(account.id, { env, polar, now: () => previous });
+
+        const candidateKey = `${providerPlanCandidatesKeyPrefix}${account.id}`;
+        let candidateReads = 0;
+        const stop = observeSqliteRequests({ before: ({ model, action, args }) => {
+            if (model === "SimpleCache" && action === "findUnique" && JSON.stringify(args).includes(`"${candidateKey}"`)) {
+                candidateReads++;
+            }
+        } });
+        try {
+            await reconcileBillingForRef(account.id, { env, polar, now: () => current });
+        } finally {
+            stop();
+        }
+
+        const [row] = await inTx(tx => readBillingQueueFactsInTx(tx, { accountIds: [account.id] }));
+        expect(row.provider).toMatchObject({ state: "verified", polar: { lastVerifiedAt: current.toISOString() } });
+        expect(candidateReads).toBe(0);
     });
 
     it("projects a grant from persisted payer facts without provider HTTP and restores the paid floor on expiry", async () => {
