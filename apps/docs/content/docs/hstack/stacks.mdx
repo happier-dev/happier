@@ -570,17 +570,18 @@ hstack stack happier exp1 -- status
 hstack stack happier exp1 -- daemon status
 ```
 
-When the named stack has a selected runtime snapshot and you want that admitted
-CLI instead of the live source checkout, pass `--runtime` before the separator:
+In 0.3 development, use the commands above for routine access to a source
+stack. To select a controlled stack's recorded source CLI runtime explicitly,
+pass `--runtime=source` before the separator:
 
 ```bash
-node ./apps/stack/scripts/repo_local.mjs stack happier exp1 --runtime -- status
+node ./apps/stack/scripts/repo_local.mjs stack happier exp1 --runtime=source -- status
 ```
 
-This path does not publish or wait for source workspace packages. It is the
-preferred form for controlled stacks because the CLI command and the running
-server/daemon use the same selected snapshot. Omit `--runtime` only when you
-intentionally want the source CLI and its freshness preflight.
+Use `--runtime=built` when you need the native runtime snapshot. Bare
+`--runtime` follows a recorded loaded source identity and requires a native
+snapshot if that identity is missing, including while a source daemon is still
+reporting readiness.
 
 Stack shorthand also works:
 

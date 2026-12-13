@@ -722,13 +722,15 @@ passthrough runs the CLI on that host with the target's stack identity and CLI
 home. Output and exit status return to the caller. A recorded local daemon
 placement takes precedence over a configured remote preference.
 
-Use `hstack stack happier <name> --runtime -- <args>` to follow the active
-runtime. For a running source-snapshot daemon, `--runtime` uses its recorded
-source launch rather than a checkout's potentially stale CLI dist. Missing
-loaded source code produces an error; the command does not rebuild it.
-`--runtime=built` explicitly selects a native runtime snapshot, while `--source`
-explicitly selects checkout source. Filesystem arguments to a remotely executed
-CLI refer to that host's filesystem.
+For routine commands on a source stack, use
+`hstack stack happier <name> -- <args>`. To select the recorded source CLI
+runtime explicitly, use `hstack stack happier <name> --runtime=source -- <args>`.
+Bare `--runtime` selects source only when the daemon has a recorded loaded
+source identity. Otherwise it requires a native runtime snapshot and can fail
+while a source daemon is still reporting readiness. Use `--runtime=built`
+to select a native runtime snapshot or `--source` to select checkout source
+explicitly. Filesystem arguments to a remotely executed CLI refer to that
+host's filesystem.
 
 ## Stack wrappers you can use
 
@@ -932,7 +934,7 @@ hstack env set OPENAI_API_KEY=sk-...
 
 In source development, the TUI keeps the server and Expo available while daemon credentials are missing, so its `a` login action can complete. The daemon waits for authentication before starting; the development runner checks again after credentials are created.
 
-In 0.3 development, a remote source-snapshot or controlled daemon keeps its sign-in in the target's retained Stack home across controller restarts. A controller credential can seed that home, but its absence does not require another sign-in when the target is already authenticated. When authentication is missing, `stack info` reports `sign-in required`; sign in on the daemon host with `hstack stack happier <stack> --runtime -- auth login`. Readiness resumes without restarting the healthy services.
+In 0.3 development, a remote source-snapshot or controlled daemon keeps its sign-in in the target's retained Stack home across controller restarts. A controller credential can seed that home, and an authenticated target keeps its own sign-in. If authentication is missing, `stack info` reports `sign-in required`. Sign in on the daemon host with `hstack stack happier <stack> -- auth login`. Readiness resumes without restarting the healthy services.
 
 In 0.3 development, daemon readiness checkpoints continue while the start wrapper or daemon remains live, including before it writes its state file. Shutdown cancels and joins the owned start wrapper. A failed `hstack stack daemon <stack> start` or `restart` exits nonzero; a returned startup failure produces `ok: false` with its reason in JSON mode. The long-running TUI can remain available after the attempt fails.
 
