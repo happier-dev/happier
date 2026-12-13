@@ -1181,6 +1181,94 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
     } finally { modalShow.mockRestore(); modalConfirm.mockRestore(); standardCleanup(); account.dispose(); storage.setState(previous); }
   });
 
+  it('passes removeEmptyProject when discarding a draft that created its Project and rotates the Project requestKey (R4-6)', async () => {
+    const serverId = await homes.addHome({ name: 'Deploy discard new project', serverUrl: 'https://draft-steps-discard-new-project.test',
+      accountId: 'alice', serverIdentityId: `srv_${'a'.repeat(32)}`, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    const deleted: unknown[] = [];
+    const createdProjectKeys: string[] = [];
+    const frames: DeploymentDraftFrame[] = [];
+    try {
+      homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
+      await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
+        actionId: 'deployments.environments.create', tokenEpoch: 0, execute: (input) => {
+          if (typeof input === 'object' && input !== null && 'mode' in input) {
+            const parsed = DeploymentEnvironmentCreateIntentInputV1Schema.parse(input);
+            if (parsed.newProject?.requestKey) createdProjectKeys.push(parsed.newProject.requestKey);
+            const { mode: _mode, name: _name, definition: _definition, firstTargetLink: _link, ...selectors } = parsed;
+            return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: { ...selectors, controllerMachineId: 'runtime',
+              contentArtifactId: 'reviewed-content', contentHeaderVersion: 1, contentBodyVersion: 1 },
+              review: { creationDefaults: { values: { controllerMachineId: 'runtime', retainPreviousDeployments: 1 },
+                sources: { controllerMachineId: 'builtin', retainPreviousDeployments: 'builtin' } } } });
+          }
+          return { ok: true, environmentId: 'created-environment', projectSourceId: 'created-project', revision: 1, runtimeTargetLinkId: 'runtime-link' };
+        } });
+      const saved = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({
+        id: 'created-environment', revision: 1, serverId: `srv_${'a'.repeat(32)}`, controllerMachineId: 'runtime' }) });
+      homes.answer(serverId, 'GET /v1/deployments/environments/created-environment', { body: {
+        ok: true, environment: saved.environment, targetLinks: saved.targetLinks.map(item => item.targetLink) } });
+      homes.answer(serverId, 'POST /v1/deployments/environments/created-environment/delete', { select: body => {
+        deleted.push(body);
+        return { body: { ok: true, environmentId: 'created-environment', revision: 2, detached: false } };
+      } });
+      await publishMachineInventoryForTest(account.accountLifetime.scope,
+        [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
+      const real = createDeploymentActions(account.accountLifetime);
+      const steps: DeploymentDraftSteps = {
+        onFrame: (next) => { frames.push(next); },
+        onExit: () => {},
+        onDeploying: () => {},
+        onOpenEnvironment: () => {},
+      };
+      const actions = {
+        ...real,
+        deploy: async (...[input, , confirmation]: Parameters<typeof real.deploy>) => {
+          const confirmed = await confirmation!({ actionId: 'deployments.deploy', input,
+            preview: { actionId: 'deployments.deploy', actionArgs: input,
+              deploymentReview: DeploymentApprovalReviewV1Schema.parse({ inspection: 'complete',
+                environment: { id: 'created-environment', name: 'Production' },
+                revision: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'c'.repeat(64)}` }, machineId: 'runtime',
+                services: [{ name: 'web', replicas: 1, resources: { cpus: null, memory: null }, restartPolicy: 'unless-stopped',
+                  healthcheck: 'configured', ports: [], mounts: [] }],
+                risks: [{ kind: 'privileged', service: 'web' }],
+                target: { engine: 'native', requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' } }) },
+            context: {} as Parameters<NonNullable<typeof confirmation>>[0]['context'] });
+          if (!confirmed) throw Object.assign(new Error('declined'), { code: 'approval_canceled' });
+          return { ok: true as const, environmentId: input.environmentId, revision: 1, deploymentId: 'first-deploy', deploymentRevision: 1, state: 'succeeded' as const };
+        },
+      };
+      function SteppedDraft() {
+        const projectChoice = useDeploymentProjectChoice({ lifetime: account.accountLifetime, initiallyNew: true });
+        return <DeploymentEnvironmentDraft lifetime={account.accountLifetime} serverId={serverId}
+          projectChoice={projectChoice} source={null} sourceRevision={1}
+          definitionKind="compose" phone={false} actions={actions} steps={steps}
+          onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />;
+      }
+      const screen = await renderScreen(<SteppedDraft />);
+      const frame = () => frames[frames.length - 1]!;
+      const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
+      await settle(() => expect(frame().primary.disabled).toBe(false));
+      await act(async () => frame().press());
+      await settle(() => expect(frame().step).toBe('configure'));
+      await act(async () => field(screen, 'project-deployments.draft.project.newName').props.onChangeText('Field notes'));
+      await act(async () => field(screen, 'project-deployments.draft.composeDocument').props.onChangeText('services:\n  web:\n    image: nginx\n'));
+      await settle(() => expect(frame().primary.disabled).toBe(false));
+      await act(async () => { void frame().press(); });
+      await settle(() => expect(screen.findByTestId('project-deployments.draft.deployAsk')).not.toBeNull());
+      await act(async () => frame().secondary!.press());
+      await settle(() => expect(deleted).toHaveLength(1));
+      expect(deleted[0]).toMatchObject({ environmentId: 'created-environment', expectedRevision: 1, removeEmptyProject: true });
+      await settle(() => expect(screen.findByTestId('project-deployments.draft.deployAsk')).toBeNull());
+      // Re-submitting with the same Project name must rotate newProject.requestKey so it does not replay the deleted Project.
+      await act(async () => { void frame().press(); });
+      await settle(() => expect(screen.findByTestId('project-deployments.draft.deployAsk')).not.toBeNull());
+      expect(createdProjectKeys.length).toBeGreaterThanOrEqual(2);
+      expect(createdProjectKeys[createdProjectKeys.length - 1]).not.toBe(createdProjectKeys[0]);
+      await screen.unmount();
+    } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
+  });
+
   it('Setup is the review: when Deploy’s carried review names only what Setup showed, Setup’s one press creates and deploys (R6 D4)', async () => {
     const serverId = await homes.addHome({ name: 'Deploy setup review', serverUrl: 'https://draft-steps-deploy-setup-review.test',
       accountId: 'alice', serverIdentityId: `srv_${'e'.repeat(32)}`, currentAccount: true });

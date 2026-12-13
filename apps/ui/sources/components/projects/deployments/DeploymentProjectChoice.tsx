@@ -53,6 +53,11 @@ export function useDeploymentProjectChoice(input: Readonly<{ lifetime: ServerAcc
     ? { kind: 'team' as const, teamId: ownerId.slice('team:'.length) }
     : { kind: 'account' as const, accountId }, [accountId, ownerId]);
   const newProjectKey = React.useRef<Readonly<{ identity: string; requestKey: string }> | null>(null);
+  const [newProjectGeneration, setNewProjectGeneration] = React.useState(0);
+  const resetNewProjectRequestKey = React.useCallback(() => {
+    newProjectKey.current = null;
+    setNewProjectGeneration((generation) => generation + 1);
+  }, []);
   const source = fixed ? fixedProject : newProject ? null : sources.rows.find((row) => row.id === sourceId) ?? null;
   const selection = React.useMemo((): DeploymentProjectSelection | null => {
     if (!fixed && newProject) {
@@ -63,7 +68,7 @@ export function useDeploymentProjectChoice(input: Readonly<{ lifetime: ServerAcc
       return { newProject: { name, owner, requestKey: newProjectKey.current.requestKey } };
     }
     return source ? { projectSourceId: source.id, sourceRevision: source.revision } : null;
-  }, [fixed, newProject, newProjectName, owner, source]);
+  }, [fixed, newProject, newProjectGeneration, newProjectName, owner, source]);
   const missing = fixed
     ? fixedProject ? null : t(projectRead.status === 'initial' || projectRead.status === 'loading'
       ? 'capabilities.store.appPage.projectsLoading' : 'common.unavailable')
@@ -71,7 +76,8 @@ export function useDeploymentProjectChoice(input: Readonly<{ lifetime: ServerAcc
     ? !newProjectName.trim() ? t('capabilities.store.appPage.nameProject') : null
     : !source ? t('capabilities.store.appPage.chooseProject') : null;
   return { selection, missing, newProject, newProjectName, setNewProject, setNewProjectName, sourceId, setSourceId,
-    ownerId, setOwnerId, demandTeams, sources, teams: teamsDirectory.rows, serverId, fixed, fixedProject };
+    ownerId, setOwnerId, demandTeams, sources, teams: teamsDirectory.rows, serverId, fixed, fixedProject,
+    resetNewProjectRequestKey };
 }
 
 export type DeploymentProjectChoiceModel = ReturnType<typeof useDeploymentProjectChoice>;

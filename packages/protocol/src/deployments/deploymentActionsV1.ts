@@ -232,6 +232,7 @@ export const DeploymentEnvironmentControllerSetInputV1Schema = lazyZodSchema(() 
 export const DeploymentEnvironmentDeleteInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...environment, ...intent,
   detachKeepRunning: z.optional(z.boolean()),
+  removeEmptyProject: z.optional(z.boolean()),
   teardownDeploymentIds: z.optional(z.array(DeploymentIdentifierV1Schema).check(
     z.refine(ids => new Set(ids).size === ids.length, { message: 'Teardown receipts must be unique.' }))),
 }).check(z.refine(input => input.detachKeepRunning !== true || input.teardownDeploymentIds === undefined,

@@ -28,7 +28,7 @@ import { loadDeploymentTargetRowsInTx, projectDeploymentTargetHeader, readDeploy
 import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { publishSavedSecretUsageChangesInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { prepareDeploymentAppMachineRevocationInTx } from './deploymentAppRevocation';
-import { resolveProjectSourceAudienceInTx, sourceOwner } from '@/app/projects/sources/projectSourceService';
+import { deleteProjectSourceInTx, resolveProjectSourceAudienceInTx, sourceOwner } from '@/app/projects/sources/projectSourceService';
 import { recordHostedAnalyticsEnvironmentErasureInTx } from './hostedAnalyticsService';
 
 type DispositionInput = Pick<DeploymentEnvironmentDeleteInputV1,
@@ -379,6 +379,25 @@ export async function deleteDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
     const revision = await removeAdmittedDeploymentEnvironmentInTx(tx, { environment: loaded.row,
         source: loaded.admission.source, now, detachKeepRunning: input.detachKeepRunning, transferredLinkIds, forwardManagedWebhook });
     if (typeof revision !== 'number') return revision;
+    if (input.removeEmptyProject) {
+        // Discarding a draft whose save created its Project removes that Project only when no other active Environment remains,
+        // through the canonical Project Source delete owner so cross-person and Team management authority are enforced identically.
+        const remainingEnvironment = await tx.deploymentEnvironment.findFirst({
+            where: { projectSourceId: loaded.row.projectSourceId, deletedAt: null },
+            select: { id: true },
+        });
+        if (!remainingEnvironment) {
+            const removedSource = await deleteProjectSourceInTx(tx, actorAccountId, {
+                serverId: input.serverId,
+                sourceId: loaded.row.projectSourceId,
+                expectedRevision: loaded.admission.source.revision,
+            }, authentication);
+            if (!removedSource.ok && removedSource.error !== 'source_unavailable'
+                && removedSource.error !== 'source_conflict' && removedSource.error !== 'source_access_denied') {
+                throw new Error(`Project Source cleanup failed: ${removedSource.error}`);
+            }
+        }
+    }
     await saveRepeatKey(tx, key, `${digest}:${revision}:0:${input.detachKeepRunning ? 1 : 0}`, defaultRepeatKeyExpiresAt(now));
     return { ok: true as const, environmentId: loaded.row.id, revision, detached: input.detachKeepRunning === true };
 }

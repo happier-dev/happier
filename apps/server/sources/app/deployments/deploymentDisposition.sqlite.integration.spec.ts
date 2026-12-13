@@ -15,6 +15,7 @@ import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceSer
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { unlinkDeploymentTargetInTx, deleteDeploymentEnvironmentInTx, hasCompleteTeardownInTx } from './deploymentDispositionService';
+import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { createDeploymentInTx, requestCancelDeploymentInTx, transitionDeploymentInTx } from './deploymentService';
 import { linkDeploymentTargetInTx } from './deploymentTargetLinkService';
 import { createDeploymentAcceptedExecution, deploymentAcceptedExecutionColumns } from './deploymentAcceptedExecution';
@@ -1034,4 +1035,53 @@ it('publishes a machine change for telemetryMachineId when unlinking a selected 
     expect(await db.accountChange.findFirst({ where: {
         accountId: withoutPending.owner.id, kind: 'machine', entityId: idleTelemetryMachine.id,
     } })).toBeNull();
+});
+
+it('removes an empty newly created Project through deleteEnvironment when removeEmptyProject is set, keeping non-empty and default deletes intact (R4-6)', async () => {
+    // 1. Single-environment Project with removeEmptyProject: true removes both Environment and Project Source (personal and team).
+    for (const isTeam of [false, true]) {
+        const f = await fixture(isTeam);
+        // Foreign actor and non-manager reader are refused and leave both Environment and Project intact.
+        expect(await inTx(tx => deleteDeploymentEnvironmentInTx(tx, f.foreign.id, {
+            ...f.base, removeEmptyProject: true,
+        }))).toMatchObject({ ok: false });
+        expect(await inTx(tx => deleteDeploymentEnvironmentInTx(tx, f.reader.id, {
+            ...f.base, removeEmptyProject: true,
+        }))).toMatchObject({ ok: false });
+        expect((await db.projectSource.findUniqueOrThrow({ where: { id: f.source.id } })).deletedAt).toBeNull();
+
+        const beforeCursor = (await db.account.findUniqueOrThrow({ where: { id: f.owner.id }, select: { seq: true } })).seq;
+        const deleted = await inTx(tx => deleteDeploymentEnvironmentInTx(tx, f.owner.id, {
+            ...f.base, removeEmptyProject: true,
+        }));
+        expect(deleted).toMatchObject({ ok: true, environmentId: f.environment.id, detached: false });
+        expect((await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environment.id } })).deletedAt).toBeInstanceOf(Date);
+        expect((await db.projectSource.findUniqueOrThrow({ where: { id: f.source.id } })).deletedAt).toBeInstanceOf(Date);
+        expect(await db.accountChange.findFirst({ where: {
+            accountId: f.owner.id, entityId: PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1, cursor: { gt: beforeCursor },
+        } })).not.toBeNull();
+    }
+
+    // 2. Project with another active Environment keeps the Project Source alive even when removeEmptyProject is true.
+    const shared = await fixture(false);
+    await db.deploymentEnvironment.create({ data: {
+        projectSourceId: shared.source.id,
+        createdByAccountId: shared.owner.id,
+        protection: 'nonProduction',
+        purpose: 'standard',
+        deployerMode: 'managers',
+        controllerMachineId: shared.machine.id,
+        ...await shared.content('deployment-environment.v1'),
+    } });
+    const sharedDeleted = await inTx(tx => deleteDeploymentEnvironmentInTx(tx, shared.owner.id, {
+        ...shared.base, removeEmptyProject: true,
+    }));
+    expect(sharedDeleted).toMatchObject({ ok: true, environmentId: shared.environment.id });
+    expect((await db.projectSource.findUniqueOrThrow({ where: { id: shared.source.id } })).deletedAt).toBeNull();
+
+    // 3. Default delete (without removeEmptyProject) keeps an empty Project Source alive.
+    const defaultDelete = await fixture(false);
+    expect(await inTx(tx => deleteDeploymentEnvironmentInTx(tx, defaultDelete.owner.id, defaultDelete.base)))
+        .toMatchObject({ ok: true, environmentId: defaultDelete.environment.id });
+    expect((await db.projectSource.findUniqueOrThrow({ where: { id: defaultDelete.source.id } })).deletedAt).toBeNull();
 });

@@ -655,6 +655,7 @@ export type DeploymentsActionInputById = {
         expectedRevision: number;
         serverId: string;
         detachKeepRunning?: boolean | undefined;
+        removeEmptyProject?: boolean | undefined;
         teardownDeploymentIds?: string[] | undefined;
     };
     readonly "deployments.deploy": ActionDtoShape_9b082cc70c955cd5 | {

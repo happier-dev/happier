@@ -454,7 +454,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     // When Deploy's carried review must ask (R7 #2): every fact Setup did not show, named in one line (SEC-BATCH-7 L1/L2);
     // Use <Environment> asks because that Environment's own settings were never on Setup.
     const [deployAsk, setDeployAsk] = React.useState<Readonly<{ facts: readonly DeployReviewFact[]; existing: boolean;
-      environmentId: string; revision?: number }> | null>(null);
+      environmentId: string; revision?: number; createdProject?: boolean }> | null>(null);
     const [deployAskOpen, setDeployAskOpen] = React.useState(false);
     // The already-linked stop on the place's card, said again where a phone's press is (R7 #3).
     const [placeStop, setPlaceStop] = React.useState<string | null>(null);
@@ -857,6 +857,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       if (!retryLink) setRefusal(null);
       setNameConflict(null);
       let createdEnvironment: SavedEnvironment | null = retryLink?.saved ?? null;
+      let createdNewProject = false;
       let attemptedLink: PlatformLinkInput | undefined;
       let run = prepared?.run ?? null;
       let resolvedPastedSource: ProjectSourceV1 | null = savedPastedSourceRef.current;
@@ -906,6 +907,10 @@ export const DeploymentEnvironmentDraft = React.memo(
           // A folder is opened on its Machine (Open's attach) only now, on the person's Save; the definition names it.
           const folderWorkspaceId = definitionKind === 'folder' && folderPath !== null
             ? await openDeploymentFolderWorkspace(props.lifetime, { machineId: place.machine.id, path: folderPath }) : null;
+          createdNewProject = Boolean(
+            (projectSelection && 'newProject' in projectSelection)
+            || (!projectSelection && resolvedPastedSource !== null),
+          );
           const next = await actions.prepareCreate({
             ...(projectSelection && 'newProject' in projectSelection ? { newProject: projectSelection.newProject }
               : projectSelection ? { projectSourceId: projectSelection.projectSourceId }
@@ -1036,7 +1041,8 @@ export const DeploymentEnvironmentDraft = React.memo(
               const facts = readDeployReviewNews({ actionId, input, preview }, { ...setupFacts,
                 ...(reviewedProviderNotice ? { renderedProviderNotice: reviewedProviderNotice } : {}) });
               if (facts.length === 0) return Promise.resolve(true);
-              setDeployAsk({ facts, existing: false, environmentId: setupFacts.environmentId, revision: createdRevision });
+              setDeployAsk({ facts, existing: false, environmentId: setupFacts.environmentId, revision: createdRevision,
+                createdProject: createdNewProject });
               // A Machine's inspected review (services, risks, ports) stands as the ask's items; its full record and the
               // other asks' facts wait behind Technical details (lab f-d12).
               setDeployAskOpen(false);
@@ -1345,9 +1351,19 @@ export const DeploymentEnvironmentDraft = React.memo(
       const ask = deployAsk;
       if (!discardable || !ask || ask.revision === undefined || !deleteEnvironment) return;
       answerStepConfirmation(false);
-      const result = await deleteEnvironment({ environmentId: ask.environmentId, expectedRevision: ask.revision,
-        requestKey: randomUUID(), teardownDeploymentIds: [] }, { confirmed: true })
+      const result = await deleteEnvironment({
+        environmentId: ask.environmentId,
+        expectedRevision: ask.revision,
+        requestKey: randomUUID(),
+        teardownDeploymentIds: [],
+        ...(ask.createdProject ? { removeEmptyProject: true } : {}),
+      }, { confirmed: true })
         .catch((error: unknown) => readDeploymentActionError(error));
+      if ('ok' in result && result.ok && ask.createdProject) {
+        props.projectChoice?.resetNewProjectRequestKey?.();
+        savedPastedSourceRef.current = null;
+        setSavedPastedSource(null);
+      }
       // Deleted, nothing the declined deploy left (its refusal naming the saved Environment) still stands.
       setRefusal(!('ok' in result) ? result : result.ok ? null : readDeploymentActionResult(result, 'refused'));
     });
