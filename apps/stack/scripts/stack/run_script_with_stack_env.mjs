@@ -303,11 +303,14 @@ export async function waitForBackgroundStackReadiness({
       daemonReadyStartedAt = Date.now();
     }
     const remoteDaemon = resolveRuntimeRemoteServiceObservation(runtimeState, 'daemon');
+    const remoteDaemonTarget = runtimeState?.remoteTargets?.[remoteDaemon.target];
+    // The native supervisor still publishes "starting" while it waits for
+    // daemon attestation after preparation. That wait uses the ready budget.
     const preparationObservation =
       observesSourcePreparation
       && !preparationCompleted
       && (remoteDaemon.target
-        ? remoteDaemon.status === 'starting'
+        ? remoteDaemon.status === 'starting' && remoteDaemonTarget?.phase !== 'daemon-readiness'
         : await isDaemonPreparationActiveImpl({ env }));
     const preparationActive = typeof preparationObservation === 'object'
       ? preparationObservation?.active === true
@@ -332,9 +335,8 @@ export async function waitForBackgroundStackReadiness({
       if (publication.status === 'published' && publication.readiness === 'sign-in-required') {
         return withoutDaemon({ status: publication.readiness });
       }
-      const target = runtimeState.remoteTargets?.[remoteDaemon.target];
       const identity = runtimeState.sourceRuntimeIdentities?.daemon;
-      const remoteIdentity = target?.sourceRuntimeIdentities?.daemon;
+      const remoteIdentity = remoteDaemonTarget?.sourceRuntimeIdentities?.daemon;
       // The supervisor publishes per-service readiness after the native probe.
       // Source starts also require its loaded identity in the new lifecycle's
       // publication; inherited target status alone cannot admit a replacement.
@@ -343,7 +345,7 @@ export async function waitForBackgroundStackReadiness({
         && remoteIdentity?.selected === identity.selected && remoteIdentity.loaded === identity.selected);
       const ownerAuthenticated = sourceOwnerAuthenticated(runtimeState);
       if (!runtimeState.stopRequest && ownerAuthenticated && sourceLoaded
-        && remoteDaemon.running && target?.serviceStatus?.daemon === 'running') return;
+        && remoteDaemon.running && remoteDaemonTarget?.serviceStatus?.daemon === 'running') return;
       lastObservation = { target: remoteDaemon.target, status: remoteDaemon.status, sourceLoaded, ownerAuthenticated };
       await delay(Math.min(250, remainingMs));
       continue;

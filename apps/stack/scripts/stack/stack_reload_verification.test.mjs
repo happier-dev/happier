@@ -166,6 +166,31 @@ test('a remote daemon sign-in refusal reports an incumbent stopped by restart', 
   });
 });
 
+test('a prepared remote daemon that never attests exhausts the existing readiness budget', async t => {
+  const storage = await mkdtemp(join(tmpdir(), 'hstack-reload-daemon-readiness-'));
+  t.after(() => rm(storage, { recursive: true, force: true }));
+  const runtimeStatePath = join(storage, 'stack.runtime.json');
+  const sourceRuntimeIdentities = {
+    server: { selected: 'server', loaded: 'server' },
+    daemon: { selected: 'daemon', loaded: null },
+  };
+  const expectedRuntimeState = await recordStackRuntimeStart(runtimeStatePath, {
+    stackName: 'qa', ownerPid: process.pid, runtimeMode: 'source-snapshot',
+    placement: { server: 'worker', daemon: 'worker' }, sourceRuntimeIdentities,
+    remoteTargets: { worker: {
+      phase: 'daemon-readiness', status: 'starting', services: { server: true, daemon: true },
+      serviceStatus: { server: 'running', daemon: 'starting' }, sourceRuntimeIdentities,
+    } },
+  }, { env: { HAPPIER_STACK_REPO_DIR: storage } });
+  let livenessChecks = 0;
+  await assert.rejects(waitForBackgroundStackReadiness({
+    stackName: 'qa', scriptPath: 'run.mjs', env: { HAPPIER_STACK_STORAGE_DIR: storage },
+    runtimeStatePath, expectedRuntimeState, internalServerUrl: 'http://localhost:3101',
+    timeoutMs: 20,
+    isRunnerAlive: () => ++livenessChecks < 3,
+  }), { code: 'ESTACKREADINESSPENDING' });
+});
+
 test('reload verdict requires loaded source entries and authenticated control, not just live processes', () => {
   const info = readyInfo();
   const input = { info, beforeManagedCli: info.runtime.managedCli, auth: { authenticated: true }, agent: { status: 'ready' }, ...validity() };
