@@ -1,0 +1,135 @@
+import { spawn } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { Duplex } from 'node:stream';
+import { describe, expect, it } from 'vitest';
+import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
+import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { createStablePluginExecService, issueAgentNativeLaunchQualifierForHost } from '@/plugins/runtime/invocation/services/exec';
+import { SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { spawnSupervisedPluginProcess } from '@/plugins/runtime/exec/processSupervisor';
+import { prepareTargetAgentLaunch } from '@/subprocess/supervision/sessionTargetRelay';
+import type { SessionHolderTarget } from '@/subprocess/supervision/sessionHolder';
+import { awaitTrackedRunnerAgentSessionOpen } from '@/daemon/agentRuntime/runnerAgentSessionOpenAttestation';
+import { AgentRuntimeDaemonServiceSessionOpenAttestationV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import type { TrackedSession } from '@/daemon/types';
+import { createSessionStartupProjectSpawn } from '@/session/actions/lifecycle/sessionStartupProjectOperation';
+import { createExternalContributionFixtures, createLease, createNativeAgentRuntimeSessionPlanFixture,
+    createNativeSessionClientTestPort, createSessionHostServiceOwners } from './nativeAgentSession.composed.testkit';
+
+const holderExecutable = resolveSessionHolderExecutablePath();
+
+describe.skipIf(process.platform === 'win32')('placed client-start failure cause', () => {
+    it.each(['ENOENT', 'EACCES', 'exit'] as const)('retains a real holder %s through native open, observation and retirement', async errno => {
+        // A missing artifact must fail this fixture, rather than silently skip its proof.
+        expect(holderExecutable).toBeTruthy();
+        const directory = await mkdtemp('/tmp/mach04-');
+        const binary = join(directory, 'mach04-agent');
+        if (errno === 'EACCES') await writeFile(binary, '#!/bin/sh\nexit 0\n', { mode: 0o600 });
+        const target: SessionHolderTarget = {
+            id: 'mach04-target', holderPath: holderExecutable!, socketDirectory: directory,
+            // Only the remote provider transport is replaced by local OS operations.
+            exec: command => new Promise((resolve, reject) => {
+                const child = spawn('sh', ['-c', command], { stdio: ['ignore', 'pipe', 'pipe'] });
+                let stdout = ''; let stderr = '';
+                child.stdout.on('data', chunk => { stdout += String(chunk); });
+                child.stderr.on('data', chunk => { stderr += String(chunk); });
+                child.once('error', reject);
+                child.once('close', status => resolve({ status: status ?? 1, stdout, stderr }));
+            }),
+            openChannel: argv => {
+                const child = spawn(argv[0]!, argv.slice(1), { stdio: ['pipe', 'pipe', 'ignore'] });
+                const channel = Duplex.from({ readable: child.stdout!, writable: child.stdin! });
+                child.once('close', () => channel.destroy());
+                return channel;
+            },
+            prepareLaunch: async request => prepareTargetAgentLaunch({
+                executables: { 'fixture-agent': binary }, env: { MACH04_SECRET: 'mach04-private-env-value' },
+                runtimeHome: directory, workspace: { hostRoot: directory, targetRoot: directory },
+            }, request),
+        };
+        const sessionId = 'mach04-startup';
+        const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(process.pid),
+            startedBy: 'daemon', pid: process.pid, happySessionId: sessionId,
+            agentRuntimeDaemonServiceAuthorityFilePath: join(directory, 'authority') };
+        let sessions = [tracked];
+        let retired = false;
+        const contributions = createExternalContributionFixtures('mach04-fixture');
+        let nativeFailure: unknown;
+        const plan = await createNativeAgentRuntimeSessionPlanFixture({
+            runtime: { sessions: { open: async () => {
+                if (errno === 'exit') {
+                    const launch = prepareTargetAgentLaunch({ executables: { 'fixture-agent': process.execPath },
+                        env: { MACH04_SECRET: 'mach04-private-env-value' },
+                        workspace: { hostRoot: directory, targetRoot: directory },
+                    }, { command: 'fixture-agent', args: ['-e',
+                        'process.stderr.write("diagnostic token=" + process.env.MACH04_SECRET + " " + "x".repeat(8000), () => process.exit(23))'], cwd: directory });
+                    const exec = createStablePluginExecService({ environment: launch.env as Record<string, string>,
+                        signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+                        prepareAgentNativeLaunch: async () => {},
+                        resolveExecutable: async () => ({ command: launch.command }), resolvePath: async () => directory });
+                    const client = await exec.clients.spawn({ kind: 'jsonRpc', launch: {
+                        executable: { kind: 'systemTool', id: 'fixture.agent' }, args: [...launch.args],
+                    } }, { nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
+                    try { await client.client.request('initialize'); }
+                    catch (error) { nativeFailure = error; throw error; }
+                    finally { await client.dispose(); }
+                    throw new Error('The exited binary unexpectedly initialized');
+                }
+                const supervised = spawnSupervisedPluginProcess({ command: 'fixture-agent', args: [], cwd: directory,
+                    sessionHolder: { kind: 'spawn', executablePath: holderExecutable!,
+                        socketPath: join(directory, 'agent.sock'), role: 'primary', target } });
+                try {
+                    await new Promise<void>((resolve, reject) => {
+                        supervised.child.once('spawn', resolve);
+                        supervised.child.once('error', reject);
+                    });
+                    throw new Error('The invalid binary unexpectedly started');
+                } catch (error) { nativeFailure = error; throw error; }
+                finally { await supervised.handle.wait(); }
+            } } },
+            lease: createLease('mach04-fixture'), backend: contributions.backend, agent: contributions.agent,
+            createSessionHostServiceOwners, createInvocationServices: async () => createUnavailablePluginServices(),
+            attestSessionOpen: async input => {
+                if (input.phase === 'refused') tracked.agentRuntimeDaemonServiceSessionOpenAttestation =
+                    AgentRuntimeDaemonServiceSessionOpenAttestationV1Schema.parse({
+                        request: input.request, providerSessionId: input.providerSessionId, failure: input.failure });
+            },
+            sessionInput: buildPluginSessionBindingInput({ credentials: {
+                token: 'fixture-token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+                directory, backendTarget: { kind: 'backend', backendId: 'mach04-fixture' } }),
+        });
+        try {
+            const start = createSessionStartupProjectSpawn({ context: undefined,
+                spawnSession: async () => {
+                    await expect(plan.config.createSessionRuntime({ directory, metadata: {}, machineId: 'mach04-machine',
+                        session: createNativeSessionClientTestPort(sessionId), transcriptSession: {}, messageBuffer: {},
+                        mcpServers: {}, permissionHandler: {}, getPermissionMode: () => 'default',
+                        setThinking: () => undefined, memoryRecallGuidanceEnabled: false,
+                    } as never)).rejects.toBeDefined();
+                    return { type: 'success', sessionId };
+                },
+                awaitAgentSessionOpen: input => awaitTrackedRunnerAgentSessionOpen({ ...input,
+                    getTrackedSessions: () => sessions, subscribeChanges: () => () => {} }),
+                stopSession: async () => { retired = true; sessions = []; return true; },
+            });
+            const result = await start({ directory, existingSessionId: sessionId });
+            expect(nativeFailure).toMatchObject(errno === 'exit'
+                ? { code: 'PLUGIN_EXEC_CLIENT_EXITED' } : { code: errno, syscall: 'spawn' });
+            expect(retired).toBe(true);
+            expect(result).toMatchObject({ type: 'error', errorDetail: { kind: 'launch_error',
+                failureCause: { phase: 'client_start', providerErrorCode: errno === 'exit' ? 'PLUGIN_EXEC_CLIENT_EXITED' : errno,
+                    providerErrorMessage: expect.any(String) } } });
+            if (result.type !== 'error') throw new Error('Expected projected startup error');
+            expect(result.errorMessage).toContain(errno === 'exit' ? 'exit code 23' : errno);
+            if (errno === 'exit' && result.errorDetail?.kind === 'launch_error') {
+                expect(result.errorDetail.failureCause?.providerErrorMessage).toContain('diagnostic');
+                expect(result.errorDetail.failureCause?.providerErrorMessage?.length)
+                    .toBeLessThanOrEqual(SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH);
+            }
+            expect(JSON.stringify(result)).not.toContain('mach04-private-env-value');
+        } finally { await rm(directory, { recursive: true, force: true }); }
+    });
+});

@@ -18,6 +18,7 @@ import { nativeIdleCompactionOpenPreference, resolveSessionIdleCompactionSeed } 
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import { AsyncLock } from '@/utils/lock';
 import { unwrapTerminalHostCreationError } from '@/integrations/terminal/host/errors';
+import { PluginExecClientError } from '@/plugins/runtime/exec/errors';
 import { probeMcpStdioServerTools } from '@/mcp/servers/probeMcpStdioServerTools';
 import { isToolAllowedForSession } from '@/agent/permissions/permissionToolIdentifier';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
@@ -6735,8 +6736,13 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                             exceptionDiagnostic = nativeMessage && /^[$\p{ID_Start}][$\p{ID_Continue}]* is not defined$/u.test(nativeMessage)
                                 ? `ReferenceError: ${redactTranscriptSecrets(nativeMessage)}` : 'ReferenceError';
                         }
+                        const nativeProcessFailure = failure instanceof PluginExecClientError
+                            || (failure instanceof Error && 'syscall' in failure && failure.syscall === 'spawn');
                         const failureCause = issue.failureCause && {
-                            ...projectedCause, ...issue.failureCause, providerErrorMessage: exceptionDiagnostic,
+                            ...projectedCause, ...issue.failureCause,
+                            // Native codes carry the existing owner's redacted, bounded diagnostic.
+                            providerErrorMessage: exceptionDiagnostic ?? (nativeProcessFailure
+                                ? issue.failureCause.providerErrorMessage : undefined),
                             ...(internalException ? { actionCause: {
                                 ...internalException, phase: 'session.launch.client_start', errorCode: issue.code,
                             } } : actionCause && 'reasoningEffort' in actionCause && actionCause.reasoningEffort ? { actionCause } : {}),
