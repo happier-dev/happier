@@ -10,6 +10,7 @@ import {
   type ConnectedServiceUsageSourceV1,
   type ProviderAccountUsageRecordId,
   type ProviderAccountUsageSnapshotV1,
+  type ProviderAccountUsageSourceLinkOutcome,
   type SealedProviderAccountUsageSnapshotV1,
 } from '@happier-dev/protocol';
 
@@ -43,14 +44,14 @@ export type ProviderAccountUsageApi = Readonly<{
     source?: ConnectedServiceUsageSourceV1;
     content: { t: 'plain'; v: ProviderAccountUsageSnapshotV1 };
     metadata: ProviderAccountUsagePersistenceMetadata;
-  }>) => Promise<void>;
+  }>) => Promise<void | ProviderAccountUsageSourceLinkOutcome>;
   registerProviderAccountUsageSnapshotSealed?: (args: Readonly<{
     recordId: ProviderAccountUsageRecordId;
     recordKey: ProviderAccountUsageSnapshotV1['recordKey'];
     source?: ConnectedServiceUsageSourceV1;
     sealed: SealedProviderAccountUsageSnapshotV1;
     metadata: ProviderAccountUsagePersistenceMetadata;
-  }>) => Promise<void>;
+  }>) => Promise<void | ProviderAccountUsageSourceLinkOutcome>;
 }>;
 
 type ProviderAccountUsagePersistenceMaterialState = Readonly<{
@@ -216,7 +217,7 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
   );
   const stateByPersistenceKey = new Map<string, ProviderAccountUsagePersistenceMaterialState>();
 
-  async function persistPayload(_key: string, payload: ProviderAccountUsagePersistencePayload): Promise<void> {
+  async function persistPayload(payload: ProviderAccountUsagePersistencePayload): Promise<void | ProviderAccountUsageSourceLinkOutcome> {
     const accountMode = await params.api.getAccountEncryptionMode();
     const metadata: ProviderAccountUsagePersistenceMetadata = {
       fetchedAt: payload.snapshot.fetchedAtMs,
@@ -226,14 +227,13 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
     };
 
     if (accountMode === 'plain' && params.api.registerProviderAccountUsageSnapshotPlain) {
-      await params.api.registerProviderAccountUsageSnapshotPlain({
+      const source = await params.api.registerProviderAccountUsageSnapshotPlain({
         recordId: payload.recordId,
         ...(payload.source ? { source: payload.source } : {}),
         content: { t: 'plain', v: payload.snapshot },
         metadata,
       });
-      stateByPersistenceKey.set(_key, payload.materialState);
-      return;
+      return source;
     }
 
     if (accountMode !== 'e2ee' || !params.api.registerProviderAccountUsageSnapshotSealed) {
@@ -253,7 +253,7 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
       randomBytes: params.randomBytes,
     });
     const refreshErrorAt = getProviderAccountUsageRefreshErrorAt(payload.snapshot);
-    await params.api.registerProviderAccountUsageSnapshotSealed({
+    const source = await params.api.registerProviderAccountUsageSnapshotSealed({
       recordId: payload.recordId,
       recordKey: payload.snapshot.recordKey,
       ...(payload.source ? { source: payload.source } : {}),
@@ -262,7 +262,7 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
       // servers derive failure completion from the already-supported snapshot diagnostics.
       metadata: { ...metadata, ...(refreshErrorAt !== undefined ? { refreshErrorAt } : {}) },
     });
-    stateByPersistenceKey.set(_key, payload.materialState);
+    return source;
   }
 
   // Existence checks can share any write for the key. A refresh outcome must
@@ -271,29 +271,31 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
     confirm: () => void;
     material?: ProviderAccountUsagePersistenceMaterialState;
   }>;
+  const coversObservation = (persisted: ProviderAccountUsagePersistenceMaterialState, requested: ProviderAccountUsagePersistenceMaterialState) => (
+    persisted.fingerprint === requested.fingerprint && persisted.fetchedAt >= requested.fetchedAt
+  );
   const persistedCallbacksByKey = new Map<string, Map<string, PersistenceConfirmation>>();
-  function releasePersistedCallbacks(key: string, persisted: ProviderAccountUsagePersistenceMaterialState): void {
+  function releasePersistedCallbacks(key: string, persisted: ProviderAccountUsagePersistenceMaterialState, source: void | ProviderAccountUsageSourceLinkOutcome): void {
     const callbacks = persistedCallbacksByKey.get(key);
     if (!callbacks) return;
     for (const [confirmationKey, { confirm, material }] of callbacks) {
-      if (material && (material.fingerprint !== persisted.fingerprint || material.fetchedAt > persisted.fetchedAt)) continue;
+      if (material && !coversObservation(persisted, material)) continue;
       callbacks.delete(confirmationKey);
-      confirm();
+      if (!material || source?.status !== 'skipped') confirm();
     }
     if (callbacks.size === 0) persistedCallbacksByKey.delete(key);
   }
 
   const scheduler = createConnectedServiceQuotaPersistenceScheduler<string, ProviderAccountUsagePersistencePayload>({
     run: async (key, payload) => {
-      try {
-        await persistPayload(key, payload);
-      } catch (error) {
+      const source = await persistPayload(payload).catch((error: unknown) => {
         // Keep scheduler retries and confirmation callbacks intact while making transport
         // failures observable without logging account identifiers or provider payloads.
         logger.warnFile('[accountUsage] Failed to persist provider account usage; queued for retry');
         throw error;
-      }
-      releasePersistedCallbacks(key, payload.materialState);
+      });
+      if (source?.status !== 'skipped') stateByPersistenceKey.set(key, payload.materialState);
+      releasePersistedCallbacks(key, payload.materialState, source);
     },
     maxConcurrent: 2,
     minKeyIntervalMs: 0,
@@ -346,10 +348,11 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
           minFreshnessMs,
           nowMs: normalizeNonNegativeInteger(params.now()),
         });
-        if (!decision.persist && !(options?.forceFreshness && decision.reason === 'unchanged')) {
+        const alreadyCoversObservation = previous && coversObservation(previous, materialState);
+        if (!decision.persist && !(decision.reason === 'unchanged' && (options?.forceFreshness || (confirmsSource && !alreadyCoversObservation)))) {
           lastSuppressionReason = decision.reason;
           if (previous) confirmedSuppressionReason = decision.reason;
-          if (confirmsSource && decision.reason === 'unchanged') confirmOnce();
+          if (confirmsSource && alreadyCoversObservation) confirmOnce();
           continue;
         }
 

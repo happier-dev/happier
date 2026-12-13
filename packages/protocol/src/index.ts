@@ -587,6 +587,8 @@ export {
   isProviderAccountUsageRefreshRequestSettled,
   ProviderAccountUsageQuotaScopeV1Schema,
   ProviderAccountUsageRecordIdSchema,
+  ProviderAccountUsageSourceLinkOutcomeSchema,
+  type ProviderAccountUsageSourceLinkOutcome,
   ProviderAccountUsageRecordKeyV1Schema,
   ProviderAccountUsageSnapshotV1Schema,
   ProviderAccountUsageSourceV1Schema,

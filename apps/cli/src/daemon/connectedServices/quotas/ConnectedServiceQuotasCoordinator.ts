@@ -2354,6 +2354,7 @@ export class ConnectedServiceQuotasCoordinator {
     materialFingerprint?: string;
     sourceProviderAccountId?: string | null;
     refreshError?: ProviderAccountUsageDiagnosticV1;
+    requireProfileSource?: boolean;
   }>): Promise<void> {
     const run = async (payload: typeof input): Promise<void> => {
       const accountMode = payload.accountMode ?? await resolveConnectedServiceAccountMode(this.api, { refresh: true });
@@ -2361,10 +2362,13 @@ export class ConnectedServiceQuotasCoordinator {
         invalidateConnectedServiceAccountMode(this.api);
         throw new UnknownAccountModeQuotaPersistenceError();
       }
-      await this.persistQuotaSnapshot({
+      const source = await this.persistQuotaSnapshot({
         ...payload,
         accountMode,
       });
+      if (payload.requireProfileSource && source?.status === 'skipped') {
+        throw new Error('provider_account_usage_profile_source_skipped');
+      }
     };
 
     if (this.quotaPersistenceServerWorkScheduler) {
@@ -2391,7 +2395,7 @@ export class ConnectedServiceQuotasCoordinator {
     materialFingerprint?: string;
     sourceProviderAccountId?: string | null;
     refreshError?: ProviderAccountUsageDiagnosticV1;
-  }>): Promise<void> {
+  }>) {
     const observedSnapshot = buildProviderAccountUsageSnapshotFromConnectedServiceQuotaObservation({
       snapshot: input.snapshot,
       observedAtMs: input.refreshError?.observedAtMs ?? input.snapshot.fetchedAtMs ?? input.snapshot.fetchedAt,
@@ -2412,7 +2416,7 @@ export class ConnectedServiceQuotasCoordinator {
       if (typeof this.api.registerProviderAccountUsageSnapshotPlain !== 'function') {
         throw new Error('Provider account usage plaintext persistence route unavailable');
       }
-      await this.api.registerProviderAccountUsageSnapshotPlain({
+      return await this.api.registerProviderAccountUsageSnapshotPlain({
         recordId: providerAccountUsageSnapshot.recordId,
         ...(canPersistSourceLink ? {
           source: {
@@ -2429,7 +2433,6 @@ export class ConnectedServiceQuotasCoordinator {
           materialFingerprint,
         },
       });
-      return;
     }
 
     const sealed = sealProviderAccountUsageSnapshot({
@@ -2440,7 +2443,7 @@ export class ConnectedServiceQuotasCoordinator {
     if (typeof this.api.registerProviderAccountUsageSnapshotSealed !== 'function') {
       throw new Error('Provider account usage sealed persistence route unavailable');
     }
-    await this.api.registerProviderAccountUsageSnapshotSealed({
+    return await this.api.registerProviderAccountUsageSnapshotSealed({
       recordId: providerAccountUsageSnapshot.recordId,
       recordKey: providerAccountUsageSnapshot.recordKey,
       ...(canPersistSourceLink ? {
@@ -2901,14 +2904,17 @@ export class ConnectedServiceQuotasCoordinator {
         });
       }
     }
-    const settlement = await updateHealth.call(this.api, {
+    if (input.signal?.aborted) return null;
+    const settlement = await awaitWithAbortSignal(updateHealth.call(this.api, {
       serviceId: input.serviceId,
       profileId: input.profileId,
       ...(input.expectedCredentialRevision
         ? { expectedCredentialRevision: input.expectedCredentialRevision }
         : {}),
       health,
-    });
+      ...(input.signal ? { signal: input.signal } : {}),
+    }), input.signal);
+    if (settlement === QUOTA_CREDENTIAL_ABORTED || input.signal?.aborted) return null;
     const superseded = isRecord(settlement) && 'error' in settlement;
     return {
       status: health.status,
@@ -4897,12 +4903,13 @@ export class ConnectedServiceQuotasCoordinator {
             directTargets: directGroupTargets,
           });
           const scheduledRefreshes = this.listScheduledCurrentSourceRefreshesForBinding({ serviceId, profileId });
+          const waitingOnPersistence = this.pendingManualUsageSettlementBindings.get(bindingKey)?.queuedObservation !== undefined;
           const existing = await this.readExistingQuotaSnapshot({
             accountMode,
             serviceId,
             profileId,
             bypassNearExpiryRefreshBackoff: scheduledRefreshes.length > 0,
-            skipCredentialRefresh: profileMarkedNeedsReauth,
+            skipCredentialRefresh: profileMarkedNeedsReauth || waitingOnPersistence,
           });
           const pendingSettlement = this.pendingManualUsageSettlementBindings.get(bindingKey);
           const forcedRefresh = existing.manualRefreshRequestedAt !== undefined || scheduledRefreshes.length > 0;
@@ -4921,7 +4928,7 @@ export class ConnectedServiceQuotasCoordinator {
           const settlementToken = forcedRefresh
             ? (!queued && pendingSettlement ? pendingSettlement.settlementToken : ++this.manualUsageSettlementSequence)
             : 0;
-          let resolvedCredential = existing.credential;
+          let resolvedCredential = waitingOnPersistence && !profileMarkedNeedsReauth ? undefined : existing.credential;
           let failureToSettle = null;
           if (profileMarkedNeedsReauth) {
             if (!forcedRefresh) continue;

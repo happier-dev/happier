@@ -6,6 +6,7 @@ import {
     ProviderAccountUsageRecordIdSchema,
     ProviderAccountUsageRecordKeyV1Schema,
     ProviderAccountUsageSnapshotV1Schema,
+    ProviderAccountUsageSourceLinkOutcomeSchema,
     ProviderAccountSubscriptionV1Schema,
     SealedProviderAccountUsageSnapshotV1Schema,
     buildProviderAccountUsageRecordId,
@@ -71,19 +72,9 @@ export const ProviderAccountUsageInvalidParamsResponseSchema = z.union([
     }).passthrough(),
 ]);
 
-export const ProviderAccountUsageSourceLinkOutcomeResponseSchema = z.union([
-    z.object({
-        status: z.literal("linked"),
-    }).strict(),
-    z.object({
-        status: z.literal("skipped"),
-        reason: z.enum(["binding_unavailable", "ownership_unproven"]),
-    }).strict(),
-]);
-
 export const ProviderAccountUsageWriteSuccessResponseSchema = z.object({
     success: z.literal(true),
-    source: ProviderAccountUsageSourceLinkOutcomeResponseSchema.optional(),
+    source: ProviderAccountUsageSourceLinkOutcomeSchema.optional(),
 }).strict();
 
 export const UpsertConnectedServiceUsageSourceSchema = z.object({

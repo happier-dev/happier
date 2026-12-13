@@ -32,6 +32,7 @@ type RecordFetchedQuotaSnapshotContext = Readonly<{
     materialFingerprint?: string;
     sourceProviderAccountId?: string | null;
     refreshError?: ProviderAccountUsageDiagnosticV1;
+    requireProfileSource?: boolean;
   }>): Promise<void>;
   handleAccountUsageChanged(input: Readonly<{
     sessionId: string;
@@ -199,6 +200,7 @@ export async function recordFetchedQuotaSnapshotAsAccountUsage(
             snapshot: input.snapshot,
             ...(input.refreshError ? { refreshError: input.refreshError } : {}),
             ...(input.sourceProviderAccountId ? { sourceProviderAccountId: input.sourceProviderAccountId } : {}),
+            ...(input.onPersistenceSettled && authorizedProfileObservation?.sources?.length ? { requireProfileSource: true } : {}),
             materialFingerprint: computeProviderAccountUsageSnapshotFingerprint(latest, context.quotaFingerprintHmacKey),
           });
           if (authorizedProfileObservation?.sources?.length) {

@@ -30,6 +30,15 @@ const encoder = new TextEncoder();
 export const ProviderAccountUsageRecordIdSchema = lazySchema(() => z.string().regex(/^paug_v1_[A-Za-z0-9_-]{8,}$/));
 export type ProviderAccountUsageRecordId = z.infer<typeof ProviderAccountUsageRecordIdSchema>;
 
+export const ProviderAccountUsageSourceLinkOutcomeSchema = lazySchema(() => z.discriminatedUnion('status', [
+  z.object({ status: z.literal('linked') }).strict(),
+  z.object({
+    status: z.literal('skipped'),
+    reason: z.enum(['binding_unavailable', 'ownership_unproven']),
+  }).strict(),
+]));
+export type ProviderAccountUsageSourceLinkOutcome = Readonly<z.infer<typeof ProviderAccountUsageSourceLinkOutcomeSchema>>;
+
 const PROVIDER_ACCOUNT_USAGE_OPAQUE_REF_PART_MAX_LENGTH = 102;
 const ProviderAccountUsageOpaqueRefPartSchema = lazySchema(() => z.string()
   .trim()

@@ -11897,7 +11897,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const source = { serviceId: 'claude-subscription', profileId: 'work', bindingKind: 'profile' } as const;
     const credentials = { token: 'happy-token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) } } satisfies Credentials;
     const record = buildConnectedServiceCredentialRecord({
-      now, serviceId: source.serviceId, profileId: source.profileId, kind: 'oauth', expiresAt: now + 3_600_000,
+      now, serviceId: source.serviceId, profileId: source.profileId, kind: 'oauth', expiresAt: now + 60_000,
       oauth: { accessToken: 'access', refreshToken: 'refresh', idToken: null, scope: CLAUDE_SUBSCRIPTION_OAUTH_SCOPE,
         tokenType: null, providerAccountId: 'acct', providerEmail: null,
         raw: { claudeAiOauth: { organizationUuid: 'org' } } },
@@ -11923,9 +11923,11 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       activeAccountId: 'acct', providerOrganizationId: 'org', fetchedAt: now,
       staleAfterMs: 300_000, planLabel: 'pro', accountLabel: null, meters: [],
     }));
+    const refresh = vi.fn(async () => null);
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api, credentials, accountUsageStore: createProviderAccountUsageStore(), accountUsagePersistence,
       quotaFetchers: [{ serviceId: source.serviceId, fetch }], now: () => now, randomBytes,
+      credentialRefreshWindowMs: 120_000, refreshConnectedServiceCredentialForQuota: refresh,
     });
     coordinator.scheduleCurrentSourceRefresh([source]);
 
@@ -11935,6 +11937,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       now += 1_000;
       await coordinator.tickOnce();
       expect(fetch).toHaveBeenCalledTimes(1);
+      expect(refresh).toHaveBeenCalledTimes(1);
 
       release.resolve();
       if (relayUnavailable) {
@@ -14041,7 +14044,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     }
   });
 
-  it('honors probe deadline signal when forced auth_failure refresh stalls after a 401 in probeGroupQuotaSnapshots', async () => {
+  it.each(['refresh', 'health'] as const)('honors the group probe deadline when the %s request stalls after a 401', async (stalledPhase) => {
     vi.useFakeTimers();
     try {
       const startWallClock = 1_700_000_000_000;
@@ -14067,7 +14070,12 @@ describe('ConnectedServiceQuotasCoordinator', () => {
           raw: { claudeAiOauth: { organizationUuid: 'org-backup' } },
         },
       });
-      const updateHealth = vi.fn(async () => {});
+      const healthStarted = createDeferred<void>();
+      const releaseHealth = createDeferred<void>();
+      const updateHealth = vi.fn(async () => {
+        healthStarted.resolve();
+        if (stalledPhase === 'health') await releaseHealth.promise;
+      });
       const api = {
         getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
         getAccountEncryptionModeUncached: vi.fn(async () => 'plain' as const),
@@ -14123,7 +14131,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       const refreshConnectedServiceCredentialForQuota = vi.fn(async (input: { reason: string }) => {
         if (input.reason === 'near_expiry') return null;
         markAuthProbeStarted();
-        return await stalledAuthProbe;
+        return stalledPhase === 'refresh' ? await stalledAuthProbe : null;
       });
 
       const coordinator = new ConnectedServiceQuotasCoordinator({
@@ -14144,9 +14152,13 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         deadlineAtMs: startWallClock + 40,
       });
 
-      await authProbeStarted;
+      let completed: Awaited<typeof probePromise> | undefined;
+      void probePromise.then(result => { completed = result; });
+      await (stalledPhase === 'refresh' ? authProbeStarted : healthStarted.promise);
       await vi.advanceTimersByTimeAsync(50);
-      const probeResult = await probePromise;
+      const probeResult = completed;
+      releaseStalledAuthProbe();
+      releaseHealth.resolve();
 
       expect(probeResult).toMatchObject({
         status: 'incomplete',
@@ -14154,8 +14166,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         completedProfileCount: 0,
         completedProfileIds: [],
       });
-      expect(updateHealth).not.toHaveBeenCalled();
-      releaseStalledAuthProbe();
+      if (stalledPhase === 'refresh') expect(updateHealth).not.toHaveBeenCalled();
+      else expect(updateHealth).toHaveBeenCalledWith(expect.objectContaining({ signal: expect.any(AbortSignal) }));
     } finally {
       vi.useRealTimers();
     }
@@ -15094,6 +15106,9 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     let currentRevision = revA;
     let currentRecord = expiredARecord;
     let manualRefreshPending = true;
+    let refreshRequestedAt = now - 500;
+    const firstObservedAt = now;
+    const existingFetchedAt = now - 10_000;
     const getAccountEncryptionMode = vi.fn(async () => 'plain' as const);
     const api = {
       getAccountEncryptionMode,
@@ -15111,7 +15126,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
             v: 1,
             serviceId: 'claude-subscription',
             profileId: 'backup',
-            fetchedAt: now - 10_000,
+            fetchedAt: existingFetchedAt,
             staleAfterMs: 300_000,
             planLabel: 'Max',
             accountLabel: 'backup@example.com',
@@ -15121,10 +15136,10 @@ describe('ConnectedServiceQuotasCoordinator', () => {
           },
         },
         metadata: {
-          fetchedAt: now - 10_000,
+          fetchedAt: existingFetchedAt,
           staleAfterMs: 300_000,
           status: 'ok' as const,
-          ...(manualRefreshPending ? { refreshRequestedAt: now - 500 } : {}),
+          ...(manualRefreshPending ? { refreshRequestedAt } : {}),
         },
       })),
       getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
@@ -15194,19 +15209,18 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     try {
       // Tick 1: 403 missing scope marks needs_reauth; queued usage persistence exhausts retries and pauses.
       await coordinator.tickOnce();
-      await accountUsagePersistence.flush(1_000);
+      expect(await accountUsagePersistence.flush(1_000)).toMatchObject({ drained: false });
       expect(persisted).toHaveLength(0);
 
       // Tick 2: health listing is now needs_reauth, usage write is now available, so coordinator enqueues revA's new error without flush().
       tickPhase = 2;
       allowUsageWrite = true;
       now += 60_000;
-      const tick2Now = now;
       await coordinator.tickOnce();
-      await accountUsagePersistence.flush(1_000);
+      await vi.waitFor(() => expect(persisted).toHaveLength(1));
       expect(persisted).toHaveLength(1);
       expect(persisted[0]!.metadata).toMatchObject({ status: 'error' });
-      expect(persisted[0]!.content.v).toMatchObject({ observedAtMs: tick2Now });
+      expect(persisted[0]!.content.v).toMatchObject({ observedAtMs: firstObservedAt });
 
       // Tick 3: once persistence confirmed settlement, the needs_reauth standby profile is skipped cleanly.
       const snapshotReadsAfterSettle = (api.getConnectedServiceQuotaSnapshotPlain as ReturnType<typeof vi.fn>).mock.calls.length;
@@ -15216,6 +15230,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
 
       // Now verify superseded terminal auth error on revA does NOT publish against replacement revB.
       manualRefreshPending = true;
+      refreshRequestedAt = now;
       currentRevision = revA;
       currentRecord = expiredARecord;
       persisted.length = 0;

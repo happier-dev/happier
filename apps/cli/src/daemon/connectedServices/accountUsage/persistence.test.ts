@@ -5,6 +5,7 @@ import {
   type ConnectedServiceUsageSourceV1,
   type ProviderAccountUsageRecordKeyV1,
   type ProviderAccountUsageSnapshotV1,
+  type ProviderAccountUsageSourceLinkOutcome,
 } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -23,7 +24,7 @@ type AccountUsageApi = Readonly<{
       status: 'ok' | 'unavailable' | 'estimated' | 'error';
       materialFingerprint?: string;
     };
-  }>) => Promise<void>;
+  }>) => Promise<void | ProviderAccountUsageSourceLinkOutcome>;
   registerProviderAccountUsageSnapshotSealed?: (args: Readonly<{
     recordId: string;
     source?: ConnectedServiceUsageSourceV1;
@@ -443,6 +444,37 @@ describe('provider account usage persistence', () => {
         bindingKind: 'profile',
       },
     }));
+  });
+
+  it('settles only after the requested profile observation is stored and linked', async () => {
+    const module = await loadPersistenceModule();
+    expect(module).not.toBeNull();
+    const snapshot = createSnapshot();
+    const source = { serviceId: 'openai-codex', profileId: 'work', bindingKind: 'profile' } as const;
+    const write = vi.fn<NonNullable<AccountUsageApi['registerProviderAccountUsageSnapshotPlain']>>(async () => ({ status: 'linked' }));
+    const scheduler = module!.createProviderAccountUsagePersistenceScheduler({
+      api: { getAccountEncryptionMode: async () => 'plain', registerProviderAccountUsageSnapshotPlain: write },
+      now: () => snapshot.fetchedAtMs + 1_000,
+      fingerprintKey: new Uint8Array(32).fill(9),
+    });
+    const confirm = vi.fn();
+    const options = { source, confirmationSource: source, confirmationKey: 'quota_refresh', onPersisted: confirm };
+    try {
+      await scheduler.recordInBandSnapshot(snapshot, { source });
+      await scheduler.flush(1_000);
+
+      const recent = { ...snapshot, fetchedAtMs: snapshot.fetchedAtMs + 1_000, observedAtMs: snapshot.observedAtMs + 1_000 };
+      write.mockResolvedValueOnce({ status: 'skipped', reason: 'binding_unavailable' });
+      await scheduler.recordInBandSnapshot(recent, options);
+      await scheduler.flush(1_000);
+      expect(write).toHaveBeenNthCalledWith(2, expect.objectContaining({ source, metadata: expect.objectContaining({ fetchedAt: recent.fetchedAtMs }) }));
+      expect(confirm).not.toHaveBeenCalled();
+
+      await scheduler.recordInBandSnapshot(recent, options);
+      await scheduler.flush(1_000);
+      expect(write).toHaveBeenCalledTimes(3);
+      expect(confirm).toHaveBeenCalledOnce();
+    } finally { scheduler.dispose(); }
   });
 
   it('persists every connected-service source relation for a provider-account usage record', async () => {

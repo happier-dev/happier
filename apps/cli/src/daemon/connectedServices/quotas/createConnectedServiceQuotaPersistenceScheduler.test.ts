@@ -120,6 +120,34 @@ describe('createConnectedServiceQuotaPersistenceScheduler', () => {
     expect(attempts).toEqual(['initial', 'initial', 'initial', 'initial', 'initial', 'latest-same-material']);
   });
 
+  it('resumes the same paused write after another key releases capacity', async () => {
+    vi.useFakeTimers();
+    let unavailable = true;
+    const releaseCapacity = createDeferred<void>();
+    const writes: string[] = [];
+    const scheduler = createScheduler({
+      now: () => Date.now(), maxKeys: 1, maxConsecutiveFailures: 1,
+      run: async (key, payload) => {
+        if (key === 'other') await releaseCapacity.promise;
+        else if (unavailable) throw new Error('relay unavailable');
+        writes.push(payload.value);
+      },
+    });
+    try {
+      scheduler.enqueue('profile', { materialFingerprint: 'fp', value: 'original' });
+      await vi.advanceTimersByTimeAsync(0);
+      scheduler.enqueue('other', { materialFingerprint: 'other', value: 'held' });
+      scheduler.resumePendingKey('profile');
+      releaseCapacity.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+
+      unavailable = false;
+      scheduler.resumePendingKey('profile');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(writes).toEqual(['held', 'original']);
+    } finally { scheduler.dispose(); }
+  });
+
   it('suppresses same-fingerprint work after a non-retryable failure without blocking flush', async () => {
     vi.useFakeTimers();
     let nowMs = 0;
