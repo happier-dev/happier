@@ -14,6 +14,7 @@ import type { PluginUiThemeV1 } from './hostApi.js';
 import { applyPluginUiThemeCssVariables, type PluginUiThemeVariableTarget } from './themeCssVariables.js';
 import { createHostedWebNegotiation } from './hostedWebNegotiation.js';
 import { PLUGIN_UI_HOST_API_CLIENT_BOOTSTRAP_KEY } from './clientBootstrapKey.js';
+import { PLUGIN_UI_PRIVATE_HOSTED_WEB_GUEST_CONTROLLER_KEY } from './privateCarrierKeys.js';
 import type { PluginUiHostApiClientBootstrap } from './clientBootstrap.js';
 
 type HostedWebMessageEvent = Readonly<{
@@ -84,7 +85,7 @@ type HostedWebBootstrapController = Readonly<{
 
 // Shared by independently bundled SDK copies in this browsing realm. V1's
 // private contract is awaitReady(options?) -> the accepted client bootstrap.
-const HOSTED_WEB_GUEST_CONTROLLER_KEY = Symbol.for('happier.pluginUi.hostedWebGuestController.v1');
+const HOSTED_WEB_GUEST_CONTROLLER_KEY = PLUGIN_UI_PRIVATE_HOSTED_WEB_GUEST_CONTROLLER_KEY;
 
 function readHostedWebBootstrapController(realm: HostedWebPluginUiClientRealm): HostedWebBootstrapController | undefined {
     const value: unknown = Reflect.get(realm, HOSTED_WEB_GUEST_CONTROLLER_KEY);

@@ -9,6 +9,7 @@ import {
 import type { HappierPortableStyle, HappierStyleProp } from '../portableTypes.js';
 import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
 import { HappierText } from '../text/Text.js';
+import { HAPPIER_FLOW_SHEET_PLACEMENT } from './pageMetrics.js';
 import {
   resolveHappierTypeScale,
   HAPPIER_TYPE_WEIGHT,
@@ -65,7 +66,7 @@ export const HAPPIER_MODAL_HEADER_METRICS = Object.freeze({
       topInsetPx: 11,
       titleGapPx: 21,
       bodyGapPx: 20,
-      gutterPx: 20,
+      gutterPx: HAPPIER_FLOW_SHEET_PLACEMENT.phoneGutterPx,
       closeTopPx: -2,
       closeRightPx: 22,
       backLeftPx: 12,

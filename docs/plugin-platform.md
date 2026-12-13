@@ -6,12 +6,117 @@ Plugin UI's additive `FlowSheet` component delegates to the optional
 `renderFlowSheet` presentation-host binding. The app binds it to `CustomModal`
 and its real `ModalCardFrame`, retaining the host's question head, medium width,
 per-step content fit, phone bottom sheet, footer and BaseModal dismissal/focus
-owners. No plugin-owned sheet or browser Back handler is introduced. Hosts
-without the binding render the open head, body and footer in place. This adds
+owners. No plugin-owned sheet or browser Back handler is introduced. A hosted
+guest document (one whose realm holds the SDK bootstrap's controller) has no
+presentation host, so Plugin UI draws the same framed sheet there: a native modal
+dialog (focus containment, the Escape and platform Back close request, and the
+top layer) around the question head, bounded body and pinned footer, with a
+phone's bottom sheet, the scrim closing it and an exit motion that reduced
+motion skips. Its geometry comes from `resolveHappierFlowSheetGeometry` and
+`HAPPIER_FLOW_SHEET_PLACEMENT`, which the app's `ModalCardFrame` reads too. Runtimes
+with neither binding render the open head, body and footer in place. This adds
 no Host API method, runtime ABI version or wire epoch; matching development
 hosts and Plugin UI builds supply the modal presentation. Generated Plugin UI
 API records remain the public export authority. See the
 [authoring guide](../apps/docs/content/docs/plugins/ui/react-native.mdx#open-a-flow-sheet-03-development).
+
+## Private service launch preparation (unreleased 0.3)
+
+`serviceLaunchEnvironments` contributions prepare private defaults or replacements
+through `PluginServiceLaunchEnvironmentInputV1`. Project owns the final environment
+composition and supplies one lazy declared-name dotenv snapshot; contributions
+receive original values rather than another contribution's rewritten upstream.
+Successful contribution cleanup stays with the actual service process lifetime.
+Unavailable capture leaves the ordinary service usable with a visible diagnostic.
+A replacement may include the same typed warning when a sibling listener fails.
+The host applies the available bindings, keeps their lease for the service
+lifetime, and projects each optional contribution warning on the running Service.
+A contribution can supply a public `diagnostic` with a code and a message. Its
+`reason` stays private. Omitted diagnostics use the ordinary optional integration
+warning. Telemetry supplies public capture reasons such as an occupied listener
+port. A Worktree Start owned by native Compose marks daemon loopback unverified
+in the private launch input. Capture returns `unsupported_execution_placement`
+without binding listeners or changing the original launch environment. Start
+continues and the running Service shows the Capture warning.
+
+The required `physicalRootIdentity` is the execution source's physical root in
+the worktree-port owner's canonical comparison form. Retain it verbatim: the
+settled removal fact's `worktreePath` uses that same identity, including for an
+unassociated worktree, so cleanup needs no filesystem lookup after deletion.
+
+The same private preparation carries the admitted requester and Project identity.
+Its optional `readAccountKv` accessor reads the contribution's own Account KV
+through the requester's admitted Account, including for Agent Session starts.
+Telemetry reads the saved Capture preference once during Start preparation.
+Project passes the selected service's declaration name or native target label as
+the readable launch name. Telemetry uses it to supply a default
+`OTEL_SERVICE_NAME` when the workload has not provided one.
+Its optional `readDeclaredEnvironment()` reads the original declared config values
+and provenance through the existing dotenv preparation, excluding secret bindings.
+The database workbench observes that projection to discover launched-service
+targets for the selected Account and worktree. It retains only the preparation's
+private reader until the service releases it; connection URLs do not enter target
+metadata or persistent associations. This is unreleased 0.3 source behavior.
+
+Discovery also supplies the exact Worktree service-variable address to capture
+in the same private launch. Each service variable gets its own listener from the
+Worktree port owner, so the port a connection arrived on names its database
+member, including when a web service and a worker share one database. Telemetry
+also checks the database name in the Startup message against that member's: a
+connection to another database, or to a listener shared by several members,
+keeps its queries as Worktree evidence.
+Retained queries from before attribution and unmatched OTLP are Worktree
+evidence as well. Selected database access still uses the database target's
+ordinary admission. At Start, the daemon's own Account can admit the selected
+database for Worktree finding Events through that same read admission. Capture
+keeps the eligible binding for the service's lifetime and offers committed
+findings to the existing Machine publisher. Each Worktree Event uses its
+committed evidence identity for Workflow deduplication. Environment capture groups
+findings by normalized SQL shape on the admitted binding. A guest's findings
+stay in the guest's Workbench capture. A change to agent access takes effect for Event
+publication at the next Start.
+
+Target listing can also discover network database URLs before any service starts.
+The daemon resolves the requesting Account's accepted checkout, reads its
+effective Project definition and prepares one dotenv snapshot for the declared
+config variables. The target list uses that snapshot even when a missing required
+binding would stop a launch. When discovery finds no matching database, the
+Project services and Session rail can show the relative filenames under
+**Where Happier looked**. Private dotenv values stay on the Machine. A launched
+service database takes precedence for the same variable. Opening a listed dotenv
+target uses the same reader and requires the file to match the variable's winning
+source. The workbench refuses
+SQLite file URLs supplied as a dotenv target. The private input is available to
+Actions and daemon resource demand. The descriptor carries the
+source, variable name and database capabilities. Cold listing requires the daemon
+and Database Workbench plugin from matching 0.3 development source.
+
+An exact Worktree target with a `sqlite_file` source resolves an existing file
+through the admitted checkout's filesystem boundary. The standard SQLite
+engine opens that file. The descriptor retains the selected path operand and
+keeps the resolved Machine filesystem path private.
+
+Read-only launch observers may return `unchanged` with a `release` hook. The
+launch owner calls that hook at the usual release boundary and leaves the child
+environment and launch readiness unchanged.
+
+The optional `requestListenerPorts(keys)` operation returns Protocol's existing
+`WorktreePortsResultV1`. The host binds the admitted execution root and launch
+signal to B's worktree port owner. A contribution requests its own named listeners
+only after opting in and determining eligible inputs; disabled contributions do
+no listener allocation. Initial `assignedPorts` remains available, including when
+ordinary Project port assignment is disabled. Contributions bind those assigned
+ports and never choose substitute ports. Listener keys and capture configuration
+belong to the contributing plugin.
+The contribution host qualifies each local key with the plugin and contribution
+identity before assignment, then projects the result back to local listener keys.
+
+This private host operation adds no serialized field, wire epoch or persistence
+format. SDK package SemVer remains separate from runtime ABI version 1. The
+optional operation is safely omitted by an older host; contributions needing it
+report capture unavailable and retain ordinary launch. Matching development
+source is required for listener demand; it does not establish released availability.
+
 ### Database capture development source
 
 The public Plugin UI `LogLine` owns row presentation for native service

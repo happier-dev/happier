@@ -18,7 +18,7 @@ import { PopoverBoundaryProvider, usePopoverBoundary } from '@/components/ui/pop
 import { ModalCardHeader } from './ModalCardHeader';
 import { ModalCardFlowBackContext, type ModalCardFlowBack } from './ModalCardFooterActions';
 import { SheetDragHandlersProvider, SheetDragZone, SheetGrabber, useIsBottomSheet, useSheetDismiss, useSheetDrag } from './sheetDragDismiss';
-import { HAPPIER_MODAL_HEADER_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { resolveHappierFlowSheetGeometry } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { ModalCardShownHeightContext, type ModalCardShownHeight } from './modalCardShownHeight';
 import { useBottomFooterReport } from './bottomFooterExtent';
 import { useModalCardDimensions, type ModalCardDimensionOptions, type ModalCardSizePreset } from './useModalCardDimensions';
@@ -30,9 +30,9 @@ import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/Cor
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { resolveVerticalScrollEdgeMaskStyle } from '@/components/ui/scroll/resolveScrollEdgeMaskStyle';
 
-/** A flow sheet's one gutter: a phone bottom sheet's 20 (the question head's words stand on it too), else 24. */
-function resolveFlowSheetGutterPx(theme: Readonly<{ space: Readonly<{ s24: number }> }>, bottomSheet: boolean): number {
-    return bottomSheet ? HAPPIER_MODAL_HEADER_METRICS.question.compact.gutterPx : theme.space.s24;
+/** A flow sheet's one gutter, footer padding and phone body room: the geometry a hosted guest's sheet reads too. */
+function resolveFlowSheetGeometry(theme: Readonly<{ space: Readonly<{ s12: number; s16: number; s20: number; s24: number }> }>, bottomSheet: boolean) {
+    return resolveHappierFlowSheetGeometry(theme.space, bottomSheet);
 }
 
 /**
@@ -41,7 +41,7 @@ function resolveFlowSheetGutterPx(theme: Readonly<{ space: Readonly<{ s24: numbe
  */
 export function useFlowSheetGutterPx(): number {
     const { theme } = useUnistyles();
-    return resolveFlowSheetGutterPx(theme, useIsBottomSheet());
+    return resolveFlowSheetGeometry(theme, useIsBottomSheet()).gutterPx;
 }
 
 /** The rail an `aside` takes beside the card's own width (plans-system r2: 300 beside the 560 sheet). */
@@ -183,13 +183,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingHorizontal: theme.space.s16,
         paddingVertical: theme.space.s12,
     },
-    // A flow sheet's footer stands on its body's gutter (`useFlowSheetGutterPx`), 24 below the last field
-    // (deploy-flow-final: every scene); the body adds no bottom padding of its own. A phone uses 12 above (after the body's own 16) / 24 below, with the home-indicator strip
-    // added under it by `SheetSafeAreaFoot`.
-    questionFooter: {
-        paddingTop: theme.space.s24,
-        paddingBottom: theme.space.s20,
-    },
     bodyScrollView: {
         flexGrow: 1,
         flexShrink: 1,
@@ -246,14 +239,13 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     const framed = props.framed !== false;
     const scrollHost = framed ? props.scrollHost ?? 'overlay' : 'overlay';
     const sheet = framed && props.presentation === 'sheet';
-    // A phone sheet's footer keeps this much under its actions: the flow footer's room, whatever the sheet's header.
-    const sheetFooterBottomPx = theme.space.s24;
     const fullscreen = framed && props.presentation === 'fullscreen';
     const bodyScroll = framed ? props.bodyScroll ?? 'none' : 'none';
     // `bounded` sizes to its content up to the viewport bound; `body` and fullscreen take the bound as their height.
     const bounded = framed && scrollHost === 'bounded' && !fullscreen;
     const fixedHeight = framed && (scrollHost === 'body' || fullscreen);
     const reducedMotion = useReducedMotionPreference();
+    const flowSheetGeometry = resolveFlowSheetGeometry(theme, sheet);
     // A card that scrolls its own body is the scroll source of the lists inside it; otherwise they keep the modal's.
     const bodyScrollRef = React.useRef<ScrollView | null>(null);
     const inheritedScrollSource = usePopoverScrollSourceRef();
@@ -421,7 +413,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                     : null,
                     // A phone flow sheet's footer stands 12 under the body, so the body keeps 16 of its own below its
                     // last field (deploy-flow-final `.wb3.p`); inside the scroll, a scrolled body shows it only at its end.
-                    sheet && props.header === 'question' ? { paddingBottom: theme.space.s16 } : null,
+                    sheet && props.header === 'question' ? { paddingBottom: flowSheetGeometry.bodyBottomPx } : null,
                     props.bodyStyle]}>
                 <PopoverBoundaryProvider boundaryRef={ownsPopoverBoundary ? frameRef : inheritedPopoverBoundary?.ref ?? NO_POPOVER_BOUNDARY}
                     axis={ownsPopoverBoundary ? 'horizontal' : inheritedPopoverBoundary?.axis ?? 'horizontal'}>
@@ -522,7 +514,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                 {/* A card (not fullscreen) is a contained scope: page lists inside take its width (R-APP-7). */}
                 {/* A flow sheet's lists stand on its one gutter, the footer's edge (deploy-flow-final: 24 wide, 20 on a phone). */}
                 <ContainedPageScopeProvider contained={framed && !fullscreen}
-                    gutterPx={props.header === 'question' ? resolveFlowSheetGutterPx(theme, sheet) : undefined}>
+                    gutterPx={props.header === 'question' ? flowSheetGeometry.gutterPx : undefined}>
                     {!usesScrollView ? (
                         <View testID={boundsContent ? 'modal-card-body-viewport' : undefined}
                             style={boundsContent ? styles.bodyBounded : styles.bodyUnscrolled}
@@ -548,9 +540,12 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                 </ContainedPageScopeProvider>
 
                 {framed && props.footer != null ? (
-                    <View testID="modal-card-footer" onLayout={onFooterLayout} style={[styles.footer, props.header === 'question'
-                        ? [styles.questionFooter, { paddingHorizontal: resolveFlowSheetGutterPx(theme, sheet), ...(sheet ? { paddingTop: theme.space.s12, paddingBottom: sheetFooterBottomPx } : null) }]
-                        : sheet ? { paddingBottom: sheetFooterBottomPx } : null, props.footerStyle]}>
+                    // A flow sheet's footer stands on its body's gutter (`useFlowSheetGutterPx`), 24 below the last field
+                    // (deploy-flow-final: every scene); a phone uses 12 above (after the body's own 16) / 24 below, with
+                    // the home-indicator strip added under it by `SheetSafeAreaFoot`.
+                    // Any phone sheet's footer keeps the flow footer's room under its actions (header or not).
+                    <View testID="modal-card-footer" onLayout={onFooterLayout} style={[styles.footer, props.header === 'question' ? flowSheetGeometry.footerPadding
+                        : sheet ? { paddingBottom: flowSheetGeometry.footerPadding.paddingBottom } : null, props.footerStyle]}>
                         {/* Dialog actions are one `normal`-tier family: primary, secondary and destructive all take
                             the same `label` words and geometry a WebAlert action uses. */}
                         <ModalCardFlowBackContext.Provider value={headBack === null ? props.back ?? null : null}>

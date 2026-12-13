@@ -437,3 +437,37 @@ export function isHappierPageRowAccessoryStacked(input: Readonly<{
   }
   return overflows || (isHappierPageRowNarrow(rowWidthPx) && input.menuRow !== true);
 }
+
+/**
+ * A flow sheet's frame numbers, host-only (not re-exported by the public barrel). The app's modal card
+ * (`useModalCardDimensions`, `ModalCardFrame`) and a hosted guest's sheet both read them, so the two cannot drift:
+ * the card's least width and tallest height, the window margin beside it, the lab offset of a top-placed card, a
+ * phone sheet's top bound and its gutter.
+ */
+export const HAPPIER_FLOW_SHEET_PLACEMENT = Object.freeze({
+  cardMinWidthPx: 320,
+  cardMaxHeightPx: 760,
+  viewportMarginPx: 40,
+  topGapPx: 40,
+  phoneTopBoundPx: 54,
+  phoneGutterPx: 20,
+});
+
+/**
+ * Where a flow sheet's body and footer stand, for the card and for a phone's bottom sheet: one gutter for the
+ * body's fields, the footer and the question head's words (24 wide, 20 on a phone), the footer's padding and the
+ * room the body keeps under its last field on a phone. `space` is the host's density-scaled steps or
+ * `HAPPIER_SPACE_STEPS`.
+ */
+export function resolveHappierFlowSheetGeometry(space: Readonly<{ s12: number; s16: number; s20: number; s24: number }>, bottomSheet: boolean) {
+  const gutterPx = bottomSheet ? HAPPIER_FLOW_SHEET_PLACEMENT.phoneGutterPx : space.s24;
+  return {
+    gutterPx,
+    footerPadding: {
+      paddingHorizontal: gutterPx,
+      paddingTop: bottomSheet ? space.s12 : space.s24,
+      paddingBottom: bottomSheet ? space.s24 : space.s20,
+    },
+    bodyBottomPx: bottomSheet ? space.s16 : 0,
+  } as const;
+}

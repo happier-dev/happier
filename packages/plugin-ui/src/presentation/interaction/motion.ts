@@ -27,6 +27,8 @@ export const HAPPIER_MOTION_V1 = Object.freeze({
   baseMs: 220,
   slowMs: 320,
   overlayExitMs: 120,
+  /** A dialog or flow sheet: it fades in, scales a little and travels `fromTranslateY`; the app's modal and a hosted guest's sheet read it. */
+  modal: Object.freeze({ enterMs: 200, exitMs: 160, fromScale: 0.98, fromTranslateY: 10, backdropMaxOpacity: 0.5 }),
   standardBezier: STANDARD_BEZIER,
   standardEasingCss: `cubic-bezier(${STANDARD_BEZIER.join(', ')})`,
 });

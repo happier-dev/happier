@@ -64,13 +64,7 @@ export const motionTokens = {
          * Popovers and menus grow from their trigger and leave faster than they arrive; dialogs fade
          * and scale a little. Under reduced motion both become a short cross-fade (`reducedMotionFadeMs`).
          */
-        modal: {
-            enterMs: 200,
-            exitMs: 160,
-            fromScale: 0.98,
-            fromTranslateY: 10,
-            backdropMaxOpacity: 0.5,
-        },
+        modal: HAPPIER_MOTION_V1.modal,
         /**
          * A panel that slides in from the edge it stands on, as a layer over what is there (the
          * rail's column peek): a short travel in, a quicker way out, and a fade alone under reduced

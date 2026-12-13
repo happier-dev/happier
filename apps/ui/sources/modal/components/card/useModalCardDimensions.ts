@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useWindowDimensions } from 'react-native';
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
+import { HAPPIER_FLOW_SHEET_PLACEMENT, HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { useModalContentViewport } from '../../context/ModalBoundaryContext';
 
 export type ModalCardSizePreset = 'dialog' | 'md' | 'lg';
@@ -35,16 +35,16 @@ type ModalCardDimensionPreset = Readonly<{
 }>;
 
 const DEFAULT_MODAL_CARD_VIEWPORT_MARGIN = {
-    horizontal: 40,
+    horizontal: HAPPIER_FLOW_SHEET_PLACEMENT.viewportMarginPx,
     vertical: 48,
 } as const;
 
 const MODAL_CARD_MIN_VERTICAL_VIEWPORT_MARGIN = DEFAULT_MODAL_CARD_VIEWPORT_MARGIN.vertical;
 
 /** The shared lab offset for top-placed web sheets, also reserved below the card. */
-export const MODAL_CARD_TOP_PLACEMENT_GAP_PX = 40;
+export const MODAL_CARD_TOP_PLACEMENT_GAP_PX = HAPPIER_FLOW_SHEET_PLACEMENT.topGapPx;
 /** Deploy flow phone lab: the sheet starts immediately below the status area. */
-export const MODAL_SHEET_TOP_BOUND_PX = 54;
+export const MODAL_SHEET_TOP_BOUND_PX = HAPPIER_FLOW_SHEET_PLACEMENT.phoneTopBoundPx;
 /** How far a top-placed card opened over another sits below it: the card beneath keeps its title band in view (lab dt13). */
 export const MODAL_CARD_TOP_PLACEMENT_STACK_STEP_PX = 40;
 
@@ -65,10 +65,10 @@ const MODAL_CARD_PRESETS: Record<ModalCardSizePreset, ModalCardDimensionPreset> 
         heightRatio: MODAL_CARD_DIALOG_HEIGHT_RATIO,
     },
     md: {
-        minWidth: 320,
+        minWidth: HAPPIER_FLOW_SHEET_PLACEMENT.cardMinWidthPx,
         maxWidth: HAPPIER_PAGE_METRICS.dialogWidthPx.wide,
         minHeight: 280,
-        maxHeight: 760,
+        maxHeight: HAPPIER_FLOW_SHEET_PLACEMENT.cardMaxHeightPx,
         heightRatio: 0.85,
     },
     lg: {

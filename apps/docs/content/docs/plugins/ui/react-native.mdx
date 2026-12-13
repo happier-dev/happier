@@ -2372,9 +2372,14 @@ Keep the component mounted while closed so the host can finish its exit motion.
 
 This is an additive Developer Preview presentation contract in unreleased 0.3.
 It adds no Host API method or wire epoch. Use matching development Plugin UI and
-host builds for the sheet presentation. A runtime without the optional
-`renderFlowSheet` presentation binding renders the open head, body and footer
-in place; it does not provide modal focus containment or modal dismissal.
+host builds for the sheet presentation. A hosted web guest draws the same sheet
+in its own document as a modal dialog: focus stays inside it, Escape (and a
+phone's Back gesture), the backdrop and the close control call
+`onOpenChange(false)`, and it leaves with its exit motion unless the person
+prefers reduced motion. A runtime with neither the `renderFlowSheet`
+presentation binding nor a hosted guest document renders the open head, body
+and footer in place; it does not provide modal focus containment or modal
+dismissal.
 
 ### Pin a Popover footer (0.3 development)
 
