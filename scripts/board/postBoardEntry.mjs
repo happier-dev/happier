@@ -15,7 +15,7 @@ export const ARCHIVED_BOARD_PATH = '.project/reviews/2026-10-02-lane12-replan/HA
 const CHARTER_PATH = path.join(path.dirname(BOARD_PATH), 'CHARTER.md');
 const ACTIVE_LEADS_PATH = path.join(path.dirname(BOARD_PATH), 'ACTIVE-LEADS.md');
 const LIVE_LOOKBACK_MS = 24 * 60 * 60 * 1000;
-const actionAddressee = entry => /\(act\)$/iu.test(entry.raw);
+const actionAddressee = entry => entry.role === 'act';
 const liveNameKey = name => name.trim().toLowerCase();
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
 /** The canonical board in the checkout that holds this script. */
@@ -103,7 +103,8 @@ export function addresseeEntries(to) {
     const list = /^(.*?)\s*\(([^()]*)\)$/.exec(raw);
     const members = list?.[2].includes(',') ? list[2].split(',').map((name) => name.trim()).filter(Boolean) : [];
     const base = list ? list[1] : raw;
-    return { raw, base, members, names: new Set([raw, base, ...members]) };
+    const role = list?.[2].toLowerCase();
+    return { raw, base, members, names: new Set([raw, base, ...members]), role: role === 'act' || role === 'info' ? role : undefined };
   });
 }
 
@@ -267,6 +268,7 @@ function validateEntry(entry) {
     const match = /^### \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC — (.+?) → (.+?) — (CLAIM|ASK|URGENT|RULING|HOLD|INFO) — .+$/.exec(heading);
     if (!match) throw new Error('Use a board heading: ### YYYY-MM-DD HH:MM UTC — SENDER → ADDRESSEE — CLAIM|ASK|URGENT|RULING|HOLD — subject');
     const [, sender, addressees, type] = match;
+    if (addressees.includes(';')) throw new Error('Separate board recipients with commas.');
     if (type === 'INFO' && (sender !== 'P03-COMMIT-CHECKS' || /\(act\)/iu.test(addressees))) {
       throw new Error('INFO is reserved for rolling check verdicts without action addressees.');
     }

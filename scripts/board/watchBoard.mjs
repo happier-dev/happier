@@ -204,11 +204,13 @@ async function main() {
         seen.add(heading);
         if (silent) continue;
         process.stdout.write(heading + '\n');
-        // Informational cc posts remain delivered/seen, but cannot end this watch alone.
-        const informationalCc = !addressed(entries[0]) && ['RESULT', 'CLAIM'].includes(kind);
+        const isRoleTagged = entries.some((entry) => entry.role);
         const elsewhere = broadcast && !entries.some(addressed) && !concerns(content, heading);
-        const wakesNow = !informationalCc && (addressed(entries[0])
-          || (!elsewhere && ['ASK', 'URGENT', 'HOLD', 'LIFTED', 'RULING'].includes(kind)) || wakeRegex?.test(heading));
+        // Keep legacy untagged delivery and resource broadcasts on their existing rules.
+        const wakesNow = isRoleTagged && (!broadcast || entries.some(addressed))
+          ? entries.some((entry) => entry.role === 'act' && addressed(entry))
+          : !(!addressed(entries[0]) && ['RESULT', 'CLAIM'].includes(kind)) && (addressed(entries[0])
+            || (!elsewhere && ['ASK', 'URGENT', 'HOLD', 'LIFTED', 'RULING'].includes(kind)) || wakeRegex?.test(heading));
         if (!selfNames.has(sender) && wakesNow) wake = true;
       }
     }

@@ -1,6 +1,6 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -403,4 +403,37 @@ test('append traffic reads only new board bytes and the changed report', async (
   assert.equal(bytes(f.board), Buffer.byteLength(baseline + appended + next));
   assert.equal(bytes(unchanged), Buffer.byteLength('STATUS: RUNNING\n'));
   assert.equal(bytes(changed), Buffer.byteLength('STATUS: RUNNING\nSTATUS: DONE\n'));
+});
+
+test('writer and watcher deliver tagged recipients once and wake every action recipient', async (t) => {
+  const f = await fixture(t);
+  const roster = path.join(f.root, '.project/plans/2026-10-26-implementation');
+  await fs.mkdir(roster, { recursive: true });
+  await fs.writeFile(path.join(roster, 'ACTIVE-LEADS.md'), '- Programme\n- LANE\n- Other\n');
+  const writer = fileURLToPath(new URL('./postBoardEntry.mjs', import.meta.url));
+  const postFile = path.join(f.root, 'entry.md');
+  const post = async (line) => {
+    await fs.writeFile(postFile, line + '\n');
+    return execFileSync(process.execPath, [writer, f.board, postFile], { cwd: f.root, stdio: 'pipe' });
+  };
+  const claim = heading('Programme (info), LANE (act), Other (act)', 'CLAIM', 'Railway');
+  const ruling = heading('Programme (info), LANE (act), Other (act)', 'RULING', 'home_descriptor_conflict');
+  await post(claim);
+  await post(ruling);
+  for (const name of ['Programme', 'LANE', 'Other']) {
+    const replay = { ...f, seen: path.join(f.root, name + '.jsonl') };
+    const expected = name === 'Programme' ? [ruling, claim, 'HEARTBEAT'] : [ruling, claim];
+    assert.deepEqual(await start(t, replay, ['--wake-regex', 'Railway'], 150, true, [name]).done, expected, name);
+    assert.deepEqual(await start(t, replay, [], 80, true, [name]).done, ['HEARTBEAT']);
+  }
+});
+
+test('writer refuses a semicolon between role-tagged recipients', async (t) => {
+  const f = await fixture(t);
+  const writer = fileURLToPath(new URL('./postBoardEntry.mjs', import.meta.url));
+  const postFile = path.join(f.root, 'entry.md');
+  await fs.writeFile(postFile, heading('LANE (act); Programme (info)', 'ASK', 'macOS Folder') + '\n');
+  const before = await fs.readFile(f.board, 'utf8');
+  assert.throws(() => execFileSync(process.execPath, [writer, f.board, postFile], { cwd: f.root, stdio: 'pipe' }), { status: 1 });
+  assert.equal(await fs.readFile(f.board, 'utf8'), before);
 });
