@@ -282,7 +282,9 @@ import { SCM_REVIEWED_MARKS_KV_PREFIX, buildScmReviewedMarksKey } from '@happier
 import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { accountUsageRoutePaths } from '@/app/api/routes/account/accountUsageRoutePaths';
-import { USAGE_HISTORY_ACTION_IDS, USAGE_PRICE_ACTION_IDS, isUsageAppCallsReadParentActionIdV1, isUsagePriceActionIdV1, isUsagePublicRecapActionIdV1, isUsagePrivateRecapActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { USAGE_COACH_APPLY_ACTION_ID, USAGE_COACH_DISMISS_ACTION_ID, USAGE_COACH_SNOOZE_ACTION_ID, USAGE_COACH_UNDO_ACTION_ID,
+    USAGE_HISTORY_ACTION_IDS, USAGE_PRICE_ACTION_IDS, isUsageAppCallsReadParentActionIdV1, isUsagePriceActionIdV1,
+    isUsagePublicRecapActionIdV1, isUsagePrivateRecapActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { buildUsageSourceDismissalsKvKey, isUsageSourceDismissalsKvKey,
     USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID } from '@happier-dev/protocol/usage/usageSources';
 import { KvMutationRequestSchema } from '@/app/kv/kvMutate';
@@ -1822,8 +1824,8 @@ function isPersonalUsageReadEffect(binding: ExternalActionExecutionAuthorization
     if (rootActionId === 'usage.calendar.export') return effectActionId === 'connectedServices.quota.get';
     return (rootActionId === 'usage.query' || rootActionId === 'usage.export'
         || isUsagePrivateRecapActionIdV1(rootActionId)
-        || rootActionId === 'usage.coach.dismiss' || rootActionId === 'usage.coach.snooze'
-        || rootActionId === 'usage.coach.apply' || rootActionId === 'usage.coach.undo')
+        || rootActionId === USAGE_COACH_DISMISS_ACTION_ID || rootActionId === USAGE_COACH_SNOOZE_ACTION_ID
+        || rootActionId === USAGE_COACH_APPLY_ACTION_ID || rootActionId === USAGE_COACH_UNDO_ACTION_ID)
         && (effectActionId === 'usage.query' || effectActionId === 'connectedServices.quota.get');
 }
 
@@ -5117,7 +5119,7 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     if (isPublicProfilePreparationActionIdV1(root) && root !== 'account.public_profile.preview') {
         return verified.effectActionId === root && isPublicProfilePreparedMutationHttpPurpose(root, proof);
     }
-    if ((root === 'usage.coach.dismiss' || root === 'usage.coach.snooze') && verified.effectActionId === root) {
+    if ((root === USAGE_COACH_DISMISS_ACTION_ID || root === USAGE_COACH_SNOOZE_ACTION_ID) && verified.effectActionId === root) {
         if (isUsageCoachSuppressionsHttpRead(proof)) return true;
         if (proof.method.toUpperCase() === 'GET' && proof.body === undefined
             && ['/v1/account/encryption/currentness', '/v2/account/settings'].includes(proof.path)
