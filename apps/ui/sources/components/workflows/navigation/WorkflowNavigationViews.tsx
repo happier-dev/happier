@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { resolveDetailPhoneNavigationItem } from '@/components/appShell/rightSidebar/detailNavigationItems';
+import { resolveDetailNavigationProjection, resolveDetailPhoneNavigationItem } from '@/components/appShell/rightSidebar/detailNavigationItems';
 import { useUnistyles } from 'react-native-unistyles';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -38,8 +38,12 @@ function useWorkflowPageNavigationContent(navigation: ReturnType<typeof useWorkf
     const experience = useSetting('mobileWorkspaceExperienceV1');
     const { model } = navigation;
     const placement = useDetailPhonePlacement(model.items, workflowNavigationAddress(model.pageKind, 'phone'), model.pageKind);
+    const classicPages = React.useMemo(() => phone && experience !== 'cockpit'
+        ? resolveDetailNavigationProjection(navigation.pages, 'mobile').phone
+        : null, [phone, experience, navigation.pages]);
     if (phone && experience === 'cockpit') return placement.topPages.length ? { kind: 'strip' as const, topPages: placement.topPages } : null;
-    return navigation.pages.length <= 1 ? null : { kind: 'tabs' as const };
+    if ((classicPages ?? navigation.pages).length <= 1) return null;
+    return { kind: 'tabs' as const, pages: classicPages ?? navigation.placements.pinned };
 }
 
 export function useWorkflowPageNavigationShown(navigation: ReturnType<typeof useWorkflowNavigation>, phone: boolean): boolean {
@@ -63,11 +67,10 @@ export const WorkflowPageNavigation = React.memo(function WorkflowPageNavigation
     const tab = (item: WorkflowNavigationModel['items'][number]) => ({ id: item.id, label: item.title,
         icon: <Icon name={item.icon} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
         disabled: Boolean(item.disabledReason), unavailableReason: item.disabledReason ?? undefined });
-    const pages = props.phone ? props.navigation.pages : placements.pinned;
     return <SegmentedTabBar {...(props.presentation === 'band' ? { presentation: 'segmented' as const, compact: true, trackAlign: 'end' as const } : { presentation: 'plain' as const })}
         segmentSizing="content" iconPlacement="leading"
         testIDPrefix={props.testIDPrefix} accessibilityLabel={t('navigationPlacement.pageTabsTitle')}
-        tabs={pages.map(tab)} activeTabId={model.activeId} onSelectTab={props.onSelect}
+        tabs={content.pages.map(tab)} activeTabId={model.activeId} onSelectTab={props.onSelect}
         {...(props.phone ? {} : { overflow: { label: t('common.more'), items: placements.overflow.map(tab), orderedIds: placements.ordered.map(item => item.id),
             actions: [{ id: 'customize', label: t('navigationPlacement.customizeTabs'), onPress: () => { void openWorkflowNavigationCustomizer(model); } }] } })} />;
 });

@@ -112,11 +112,13 @@ it.each(['workflowEditor', 'workflowRun'] as const)('detail-navigation.%s floati
     expect(floating!.shown.every(item => item.navigation.kind === 'companion')).toBe(true);
     expect(floating!.behindMore.map(item => item.id)).toEqual(native!.behindMore.map(item => item.id));
     expect(floating!.behindMore.some(item => item.id === 'steps')).toBe(pageKind === 'workflowRun');
+    await act(async () => { floating!.openMore(); native!.openMore(); });
     const menus = screen.findAllByType(DropdownMenu);
     expect(menus).toHaveLength(2);
-    for (const menu of menus) expect(menu.props.items.filter((item: { id: string }) => item.id === 'customize')).toHaveLength(1);
-    await act(async () => { floating!.openMore(); native!.openMore(); });
-    expect(screen.findAllByType(DropdownMenu).every(menu => menu.props.open === true)).toBe(true);
+    for (const menu of menus) {
+        expect(menu.props.open).toBe(true);
+        expect(menu.props.items.filter((item: { id: string }) => item.id === 'customize')).toHaveLength(1);
+    }
     expect(selectPage).not.toHaveBeenCalled();
     expect(selectCompanion).not.toHaveBeenCalled();
     await screen.unmount();
@@ -163,6 +165,27 @@ it('keeps the desktop page tabs still while the page around them re-renders for 
     const after = tabProps();
     expect(after.filter((props, index) => props !== before[index])).toHaveLength(0);
     await screen.unmount();
+});
+
+it.each([
+    { pageKind: 'workflowEditor', visible: ['steps', 'sentence'] },
+    { pageKind: 'workflowRun', visible: ['flow', 'steps', 'activity'] },
+] as const)('shows the catalog phone pages in the classic $pageKind selector', async ({ pageKind, visible }) => {
+    storage.setState(state => ({ settings: { ...state.settings, mobileWorkspaceExperienceV1: 'classic' } }));
+    const selectPage = vi.fn();
+    const activeId = pageKind === 'workflowEditor' ? 'steps' : 'flow';
+    function Fixture() {
+        const navigation = useWorkflowNavigation({ pageKind, identity: 'one', scope: null, phone: true, presented: true,
+            activeId, selectPage });
+        return <WorkflowPageNavigation navigation={navigation} phone onSelect={selectPage} testIDPrefix="classic-pages" />;
+    }
+    const screen = await renderScreen(<PresentedDetailNavigationProvider><Fixture /></PresentedDetailNavigationProvider>);
+    for (const id of visible) expect(screen.findByTestId('classic-pages:' + id)).not.toBeNull();
+    if (pageKind === 'workflowEditor') {
+        expect(screen.findByTestId('classic-pages:flow')).toBeNull();
+        await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab: 'flow' });
+        expect(selectPage).toHaveBeenCalledWith('flow');
+    }
 });
 
 it('keeps Live Events in phone More after moving authoring to Side Chat', () => {

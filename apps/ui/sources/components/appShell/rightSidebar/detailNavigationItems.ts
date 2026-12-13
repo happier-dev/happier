@@ -169,7 +169,7 @@ export function resolveDetailNavigationItems(input: MachineNavigationInput | Wor
         });
         const descriptors: DetailPageNavigationItem[] = input.scope === 'workflowEditor'
             ? [page('steps', t('workflows.tabs.steps'), 'list'),
-                { ...page('flow', t('workflows.tabs.flow'), 'graph'), navigation: { kind: 'both', page: 'flow', companion: 'flow', desktop: 'tabs' } },
+                { ...page('flow', t('workflows.tabs.flow'), 'graph'), phonePlacement: 'none', navigation: { kind: 'both', page: 'flow', companion: 'flow', desktop: 'tabs' } },
                 // The whole workflow as one sentence (round 1116c): the same definition, read and changed in place.
                 page('sentence', t('workflows.tabs.sentence'), 'article'),
                 ...(input.agentAvailable ? [companion('agent', t('workflows.authoring.agent'), 'sparkle')] : []),
@@ -177,8 +177,9 @@ export function resolveDetailNavigationItems(input: MachineNavigationInput | Wor
                 companion('events', t('workflows.events.liveEvents'), 'pulse')]
             : [page('flow', t('workflows.tabs.map'), 'graph'), page('steps', t('workflows.tabs.steps'), 'list'),
                 page('activity', t('workflows.tabs.activity'), 'pulse')];
+        const primaryPageId = input.scope === 'workflowEditor' ? 'steps' : 'flow';
         return Object.freeze(descriptors.map((item, phoneOrder) => Object.freeze({ ...item, phoneOrder,
-            ...(phoneOrder === 0 ? { allowedPlacements: ['pinned'] as const } : {}),
+            ...(item.id === primaryPageId ? { allowedPlacements: ['pinned'] as const } : {}),
         })));
     }
     if (input.scope === 'machine') return Object.freeze(input.pages.map(({ folded, ...page }, index) => Object.freeze({ ...page,
