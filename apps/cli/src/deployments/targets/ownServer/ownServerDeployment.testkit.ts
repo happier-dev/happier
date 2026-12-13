@@ -722,10 +722,16 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
     const mounts = args.flatMap((arg, index) => arg === '--mount' ? [Object.fromEntries(args[index + 1].split(',').map(field => {
         const equals = field.indexOf('='); return equals < 0 ? [field, true] : [field.slice(0, equals), field.slice(equals + 1)];
     }))] : []);
+    const image = args.find(arg => imageFor(arg));
+    if (!image) throw new Error('fixture_missing_operation_image');
+    const isolatedHelper = !args.includes('--repo') && args.includes('--read-only') && args[args.indexOf('--network') + 1] === 'none';
+    const sqliteHelper = isolatedHelper && imageFor(image).image.service === 'sqlite' && args.includes('-batch') && args.includes('-bail');
     for (const mount of mounts) {
         const repository = mount.type === 'bind' && mount.target === '/run/happier/backup/repository';
         const restoreStage = mount.type === 'volume' && mount.target === '/happier/staging';
-        if (!repository && !restoreStage && mount.readonly !== true) throw new Error('fixture_writable_backup_mount');
+        const sqliteWalSource = sqliteHelper && args.includes('-readonly') && mount.type === 'volume'
+            && mount.target === '/happier/source' && mount['volume-nocopy'] === true;
+        if (!repository && !restoreStage && !sqliteWalSource && mount.readonly !== true) throw new Error('fixture_writable_backup_mount');
         if (mount.type === 'bind' && !(repository ? fs.statSync(mount.source).isDirectory() : fs.statSync(mount.source).isFile())) {
             throw new Error('fixture_missing_bind_source');
         }
@@ -733,13 +739,9 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
     const environment = Object.fromEntries(args.flatMap((arg, index) => arg === '--env' ? [args[index + 1]] : []).map(entry => {
         const equal = entry.indexOf('='); return equal < 0 ? [entry, process.env[entry]] : [entry.slice(0, equal), entry.slice(equal + 1)];
     }));
-    const image = args.find(arg => imageFor(arg));
-    if (!image) throw new Error('fixture_missing_operation_image');
     const password = mounts.find(mount => mount.type === 'bind' && mount.target === environment.RESTIC_PASSWORD_FILE);
     const entrypoint = args[args.indexOf('--entrypoint') + 1];
     const archiveTool = entrypoint === '/bin/tar';
-    const isolatedHelper = !args.includes('--repo') && args.includes('--read-only') && args[args.indexOf('--network') + 1] === 'none';
-    const sqliteHelper = isolatedHelper && imageFor(image).image.service === 'sqlite' && args.includes('-batch') && args.includes('-bail');
     const stageReader = isolatedHelper && entrypoint === '/bin/cat' && imageFor(image).image.service === 'restic'
         && mounts.some(mount => mount.type === 'volume' && mount.target === '/happier/staging');
     if (!password && !archiveTool && !sqliteHelper && !stageReader) throw new Error('fixture_missing_operation_credentials');

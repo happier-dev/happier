@@ -5028,9 +5028,13 @@ one `source`: a repository snapshot (`kind: 'repository'`, `snapshotId`, and
 optional `backupOperationId` and `origin`) or a completed finite upload
 (`kind: 'upload'`, `transferId`). Upload references are scoped to the requester
 and destination Environment; callers never supply a daemon-local file path.
-The optional `destination` selects a database or logical named volume. Native
-execution support is separate from this input contract: SQLite and uploaded
-imports remain incomplete.
+The optional `destination` selects a database or logical named volume. The
+native SQLite path takes a consistent `VACUUM INTO` copy, checks the staged
+database and restores it with the writers stopped. SQLite opens the live
+database read-only for inspection and capture. On a writable service mount,
+it can maintain WAL sidecars even after the last writer has closed. SQLite
+remains unavailable in shipped runtimes until release automation publishes
+and pins the helper image.
 
 Cross-Environment copy uses the repository source's explicit `origin`. Home admits Manage
 on both Environments once and binds the source capture to the signed root's

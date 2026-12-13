@@ -166,10 +166,13 @@ export async function admitNativeResticCommand(input: NativeResticCommandInput, 
                 || mount.type === 'bind' && actual.Source !== mount.source) return refuse();
             const helperPath = posix.join(RESTIC_VOLUME_SOURCE_PATH_V1, posix.relative(mount.target, path));
             const command = sqlite ? nativeSqliteCommand(sqlite.operation, helperPath) : undefined;
-            if (command?.writesLive && services.some(row => row.state !== 'exited' && row.state !== 'dead'
+            const writesDatabase = command?.sourceAccess === 'writeDatabase';
+            if (writesDatabase && services.some(row => row.state !== 'exited' && row.state !== 'dead'
                 && row.mounts.some(value => record(value) && value.Type === actual.Type && value.Source === actual.Source && value.RW !== false))) return refuse();
+            // SQLite opens the database read-only but may need to create WAL sidecars after the last writer closes.
+            const writableMount = writesDatabase || (command?.sourceAccess === 'walSidecars' && actual.RW === true);
             mounts.push('--mount', ['type='+mount.type, `source=${mount.type === 'volume' ? String(actual.Name) : actual.Source}`,
-                `target=${RESTIC_VOLUME_SOURCE_PATH_V1}`, ...(command?.writesLive ? [] : ['readonly']),
+                `target=${RESTIC_VOLUME_SOURCE_PATH_V1}`, ...(writableMount ? [] : ['readonly']),
                 ...(mount.type === 'volume' ? ['volume-nocopy'] : [])].map(csv).join(','));
             argv = command?.argv ?? (file?.mode === 'exists' ? ['test', '-e', helperPath] : ['-e', helperPath]);
         }

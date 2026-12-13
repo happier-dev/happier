@@ -13,19 +13,19 @@ const literal = (value: string) => `'${value.replaceAll("'", "''")}'`;
 /** livePath is produced by P41's admitted service-mount resolution. Stage names
  * are fixed here; no SQL or arbitrary container argv enters this codec. */
 export function nativeSqliteCommand(operation: NativeSqliteOperation, livePath: string): Readonly<{
-    argv: readonly string[]; writesLive: boolean;
+    argv: readonly string[]; sourceAccess: 'readOnly' | 'walSidecars' | 'writeDatabase';
 }> {
     const prefix = ['-batch', '-bail'];
     switch (operation.kind) {
         case 'snapshot': return { argv: [...prefix, '-readonly', livePath,
-            `VACUUM INTO ${literal(files[operation.destination])};`], writesLive: false };
-        case 'pageSize': return { argv: [...prefix, '-readonly', livePath, 'PRAGMA page_size;'], writesLive: false };
+            `VACUUM INTO ${literal(files[operation.destination])};`], sourceAccess: 'walSidecars' };
+        case 'pageSize': return { argv: [...prefix, '-readonly', livePath, 'PRAGMA page_size;'], sourceAccess: 'walSidecars' };
         case 'integrity': return { argv: [...prefix, '-readonly', operation.database === 'live' ? livePath : files[operation.database],
-            'PRAGMA integrity_check;'], writesLive: false };
+            'PRAGMA integrity_check;'], sourceAccess: operation.database === 'live' ? 'walSidecars' : 'readOnly' };
         // SQLite's backup API cannot change page size in an existing WAL DB.
         // Normalize only the operation-owned stage; the live journal mode stays intact.
         case 'normalize': return { argv: [...prefix, files.restore,
-            `PRAGMA journal_mode=DELETE; PRAGMA page_size=${operation.pageSize}; VACUUM;`], writesLive: false };
-        case 'activate': return { argv: [...prefix, livePath, `.restore ${files[operation.source]}`], writesLive: true };
+            `PRAGMA journal_mode=DELETE; PRAGMA page_size=${operation.pageSize}; VACUUM;`], sourceAccess: 'readOnly' };
+        case 'activate': return { argv: [...prefix, livePath, `.restore ${files[operation.source]}`], sourceAccess: 'writeDatabase' };
     }
 }

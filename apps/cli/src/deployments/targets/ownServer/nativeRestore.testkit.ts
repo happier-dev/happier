@@ -134,7 +134,7 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
             if (JSON.stringify(argv) !== JSON.stringify(['-batch', '-bail', '-readonly', '/happier/source/database.sqlite',
                 "VACUUM INTO '/happier/staging/backup.sqlite';"])) throw new Error('unexpected_sqlite_snapshot');
             const source = request.find(value => value.includes('target=/happier/source'));
-            if (!source || !source.includes('readonly')) throw new Error('missing_sqlite_readonly_source');
+            if (!source) throw new Error('missing_sqlite_source');
             const physicalName = /source=([^,]+)/.exec(source)[1];
             fs.mkdirSync(stagingPath, {recursive:true});
             const { DatabaseSync } = require('node:sqlite');

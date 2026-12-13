@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { DeploymentImageV1, DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { runDeploymentBackupV1 } from '@happier-dev/deployments';
+import { runDeploymentBackupV1, verifyDeploymentBackupV1 } from '@happier-dev/deployments';
 import { createDeploymentSourceMaterializationPort } from './exactCommitRelease';
 import { createDeploymentExecEnvPortForHost, prepareDeploymentBackupEnvironmentForHost } from '@/deployments/secrets/deploymentExecEnvPort';
 import { prepareEnvironmentSecretBindingsForLaunch } from '@/deployments/secrets/prepareEnvironmentSecretBindingsForLaunch';
@@ -26,8 +26,9 @@ import * as adapter from './nativeRestore';
 import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 const artifactDirectory = process.env.HAPPIER_SQLITE_TEST_ARTIFACT_DIR;
+const dockerExecutable = process.env.HAPPIER_TEST_NATIVE_DATABASE_DOCKER_COMMAND;
 // Vitest deliberately isolates HOME. The real Docker boundary needs its OS
-// user's installed plugins/context, while all Happier state stays test-owned.
+// user's installed plugins/context and an explicitly selected tool outside the test PATH.
 const nativeEnvironment = { ...Object.fromEntries(Object.entries(process.env)
     .filter((entry): entry is [string, string] => entry[1] !== undefined)), HOME: userInfo().homedir };
 
@@ -38,12 +39,22 @@ type Artifact = Readonly<{ indexDigest: string; sqliteVersion: string; ociArchiv
 
 function docker(args: readonly string[]): Promise<Buffer> {
     return new Promise((resolve, reject) => {
-        execFile('docker', [...args], { encoding: 'buffer', env: nativeEnvironment }, (error, stdout) => error ? reject(error) : resolve(stdout));
+        execFile(dockerExecutable ?? 'docker', [...args], { encoding: 'buffer', env: nativeEnvironment },
+            (error, stdout) => error ? reject(error) : resolve(stdout));
     });
 }
 
 describe.skipIf(!artifactDirectory)('native SQLite on the retained original OCI', () => {
-    it('preserves committed WAL and sibling data through backup, staged import and recovery', async () => {
+    // The real Docker/repository replay reached its first upload observation
+    // at the previous five-minute test budget on the shared Linux worker.
+    it('preserves committed WAL and sibling data through backup, staged import and recovery', async ({ onTestFailed }) => {
+        const startedAt = performance.now();
+        const phases: Array<{ phase: string; seconds: number }> = [];
+        const enterPhase = (phase: string) => {
+            phases.push({ phase, seconds: Math.round((performance.now() - startedAt) / 1000) });
+        };
+        enterPhase('compose admission');
+        onTestFailed(() => { console.error('Native SQLite fixture phases:', phases); });
         const root = await mkdtemp(join(tmpdir(), 'happier-native-sqlite-'));
         const controller = new AbortController();
         const incumbent = tryAcquireAuthoritativePluginRuntimeRegistryLease();
@@ -65,6 +76,10 @@ describe.skipIf(!artifactDirectory)('native SQLite on the retained original OCI'
             const helperImage = { ...variant, service: 'sqlite' };
             const document = JSON.stringify({ services: { worker: { image: metadata.indexDigest,
                 stdin_open: true, tty: true, command: ['/data/database.sqlite'],
+                network_mode: 'none',
+                stop_grace_period: '1s',
+                healthcheck: { test: ['CMD', '/usr/bin/sqlite3', '-batch', '-bail', ':memory:', 'SELECT 1;'],
+                    start_period: '5s', start_interval: '100ms', interval: '10s', timeout: '1s' },
                 volumes: [{ type: 'volume', source: 'data', target: '/data' }] } }, volumes: { data: { name: volume } } });
             const source = await createDeploymentSourceMaterializationPort({ async admit() {
                 return { environmentId: 'native-sqlite-environment', environmentInstanceId: `sqlite-${randomUUID()}`,
@@ -78,7 +93,8 @@ describe.skipIf(!artifactDirectory)('native SQLite on the retained original OCI'
             const environment = nativeEnvironment;
             const exec = createStablePluginExecService({ environment, signal: controller.signal, isOccurrenceCurrent: () => true,
                 systemTools: createPluginExecSystemToolResolver({ baseEnv: environment,
-                    definitions: [{ toolId: 'docker', displayName: 'Docker', lookupNames: ['docker'] }], registerGrant() {} }),
+                    definitions: [{ toolId: 'docker', displayName: 'Docker', lookupNames: ['docker'],
+                        ...(dockerExecutable ? { executablePath: dockerExecutable } : {}) }], registerGrant() {} }),
                 async resolveExecutable() { throw new Error('The native tool owner resolves Docker'); }, resolvePath: async path => String(path) });
             const seed = new Uint8Array(32).fill(67);
             const environmentPort = (phase: 'build' | 'runtime') => createDeploymentExecEnvPortForHost({ source, phase, signal: controller.signal,
@@ -87,6 +103,7 @@ describe.skipIf(!artifactDirectory)('native SQLite on the retained original OCI'
                     installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed, phase, bindings: [], grants: [], assertCurrent: source.assertCurrent }) });
             const envPort = environmentPort('runtime');
             let failNextResume = false;
+            let workerIds: readonly string[] = [];
             const io: ProjectNativeToolchainIo = { async resolveTool() { return null; }, run(request) {
                 return new Promise((resolve, reject) => {
                     const child = execFile(request.command, [...request.args], { cwd: request.cwd, env: request.env,
@@ -94,10 +111,11 @@ describe.skipIf(!artifactDirectory)('native SQLite on the retained original OCI'
                         if (error && typeof error.code !== 'number') { reject(error); return; }
                         // A real external service crash after resume exercises the
                         // existing recovery owner; no domain lifecycle is mocked.
-                        if (failNextResume && request.args.includes('compose') && request.args.includes('start')) {
+                        if (!error && failNextResume && workerIds.length > 0
+                            && request.args.at(-workerIds.length - 1) === 'start'
+                            && workerIds.every(id => request.args.includes(id))) {
                             failNextResume = false;
-                            try { await docker(['compose', '--project-directory', source.rootPath, '-f', join(source.rootPath, 'compose.yaml'),
-                                '--project-name', physicalProjectName!, 'stop', 'worker']); }
+                            try { await docker(['container', 'kill', ...workerIds]); }
                             catch (failure) { reject(failure); return; }
                         }
                         resolve({ exitCode: typeof error?.code === 'number' ? error.code : 0, stdout, stderr });
@@ -126,13 +144,15 @@ describe.skipIf(!artifactDirectory)('native SQLite on the retained original OCI'
             physicalProjectName = render.projectName;
             const activation = await machineNativeEffectAdmission.run({ operation: { operationId: 'sqlite-seed', kind: 'deploy' },
                 keys: render.keys, settleNative: project.settleNative }, context => project.activate({ render, context }));
+            workerIds = activation.nativeIdsForService('worker');
             await source.commit();
+            enterPhase('seed SQLite and start the WAL writer');
             const mount = `type=volume,source=${volume},target=/data`;
             const sqlite = async (path: string, sql: string) => (await docker(['run', '--rm', '--mount', mount,
                 metadata.indexDigest, '-batch', '-bail', path, sql])).toString('utf8').trim();
             await sqlite('/data/database.sqlite', "PRAGMA journal_mode=WAL; CREATE TABLE records(value TEXT); INSERT INTO records VALUES('baseline');");
             await sqlite('/data/sibling.sqlite', "CREATE TABLE records(value TEXT); INSERT INTO records VALUES('sibling');");
-            writer = spawn('docker', ['run', '--rm', '-i', '--mount', mount, metadata.indexDigest,
+            writer = spawn(dockerExecutable ?? 'docker', ['run', '--rm', '-i', '--mount', mount, metadata.indexDigest,
                 '-batch', '-bail', '/data/database.sqlite'], { stdio: ['pipe', 'ignore', 'pipe'], env: nativeEnvironment });
             const ready = new Promise<void>((resolve, reject) => {
                 let stderr = '';
@@ -157,8 +177,9 @@ describe.skipIf(!artifactDirectory)('native SQLite on the retained original OCI'
             const target = { service: 'worker', adapter: 'sqlite-v1' as const, path: '/data/database.sqlite' };
             const data = [{ engine: 'postgres' as const, service: 'unused' }, { engine: 'sqlite' as const, service: 'worker',
                 logicalBackup: { adapter: 'sqlite-v1' as const, path: target.path } }];
-            const withInput = <T>(phase: string, effect: (input: adapter.OwnServerNativeRestoreInput) => Promise<T>) => {
-                const operationId = `${phase}-${randomUUID()}`; operationIds.add(operationId);
+            const withInput = <T>(operation: string, effect: (input: adapter.OwnServerNativeRestoreInput) => Promise<T>) => {
+                enterPhase(operation);
+                const operationId = `${operation}-${randomUUID()}`; operationIds.add(operationId);
                 return machineNativeEffectAdmission.run({ operation: { operationId, kind: 'backup', signal: controller.signal },
                     keys: render.keys, settleNative: project.settleNative }, async context => {
                 const backup = await prepareDeploymentBackupEnvironmentForHost({ repository, local: { path: repository }, databaseBindings: [],
@@ -181,6 +202,13 @@ describe.skipIf(!artifactDirectory)('native SQLite on the retained original OCI'
                     expect(writer!.exitCode).toBeNull();
                     expect((await docker(['inspect', '--format', '{{.State.Running}}', ...activation.nativeIdsForService('worker')]))
                         .toString('utf8').trim()).toBe('true');
+                    const capture = result.restoreCaptures?.[0];
+                    if (!capture || capture.sourceFormat !== 'sqlite') throw new Error('The verified SQLite source has no restore capture');
+                    const verified = await withInput('sqlite-verify', input => adapter.withOwnServerNativeBackup(input, [], native =>
+                        verifyDeploymentBackupV1({ environmentId: source.environmentId, configRevision: configuration.configRevision,
+                            manifest: capture.source, level: 'repositoryCheck', access: native.access, signal: native.signal, execute: native.executeBackup })));
+                    expect(verified).toMatchObject({ kind: 'verified', level: 'repositoryCheck', manifest: capture.source });
+                    enterPhase('write after capture and close the WAL writer');
                     const nextCommit = new Promise<void>((resolve, reject) => {
                         let stderr = '';
                         const onData = (bytes: Buffer) => {
@@ -189,6 +217,7 @@ describe.skipIf(!artifactDirectory)('native SQLite on the retained original OCI'
                         };
                         writer!.stderr!.on('data', onData);
                         writer!.once('error', reject);
+                        writer!.once('exit', code => reject(new Error(`The WAL fixture exited before its next commit (${code})`)));
                     });
                     writer!.stdin!.write("INSERT INTO records VALUES('after-vacuum');\n.output /dev/stderr\n.print SQLITE_AFTER_BACKUP_READY\n.output stdout\n");
                     await nextCommit;
@@ -208,8 +237,6 @@ describe.skipIf(!artifactDirectory)('native SQLite on the retained original OCI'
                             target: { ...target, path: '/data/absent.sqlite' } }));
                     expect(absent.hasMeaningfulData).toBe(false);
                     await sqlite('/data/database.sqlite', "INSERT INTO records VALUES('after-backup');");
-                    const capture = result.restoreCaptures?.[0];
-                    if (!capture || capture.sourceFormat !== 'sqlite') throw new Error('The verified SQLite source has no restore capture');
                     const safetyBackup = { environmentId: source.environmentId, configuration, data };
                     const prepared = await withInput<adapter.OwnServerNativeRestorePrepareReceipt>('sqlite-prepare', input => adapter.prepareOwnServerNativeRestore(input,
                         { operationId: repositoryOperation, ...capture, destination, safetyBackup }));
@@ -280,5 +307,5 @@ describe.skipIf(!artifactDirectory)('native SQLite on the retained original OCI'
                 await rm(root, { recursive: true, force: true });
             }
         }
-    }, 300_000);
+    }, 900_000);
 });
