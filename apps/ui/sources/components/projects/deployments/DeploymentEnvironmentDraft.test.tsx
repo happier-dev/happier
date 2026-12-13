@@ -1110,13 +1110,21 @@ describe('Environment draft Machine Home', () => {
         phone={phone} actions={createDeploymentActions(account.accountLifetime, 'source-app')}
         onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />);
       const header = () => screen.findAllByType(PageHeader)[0]!;
-      const save = () => phone ? screen.findByTestId('project-deployments.draft.save.phone')!.props : header().props.primaryAction;
+      const save = () => {
+        if (!phone) return header().props.primaryAction;
+        const { accessibilityState, accessibilityHint, onPress } = screen.findByTestId('project-deployments.draft.save.phone')!.props;
+        return { disabled: accessibilityState?.disabled, disabledReason: accessibilityHint, onPress };
+      };
       await act(async () => header().props.titleEditor.onChangeText('Web'));
       await waitForTestEvent(screen.subscribe, () => screen.findByTestId('project-deployments.draft.composeDocument'), node => node !== null);
       expect(save().disabled, 'a stored definition needs the person’s Compose document').toBe(true);
       // A greyed Save says why (UI-FIDELITY-R2 F5b): the first thing still missing, on desktop and phone alike.
       const { t } = await import('@/text');
       expect(save().disabledReason).toBe(t('newApp.deploy.configureNeeds.compose'));
+      if (phone) {
+        await screen.pressByTestIdAsync('project-deployments.draft.save.phone');
+        expect(authored).toBeUndefined();
+      }
       expect(screen.findByTestId('project-deployments.draft.ref')).toBeNull();
       const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
       const field = () => screen.findAllByType(FieldTextInput).find(node => node.props.testID === 'project-deployments.draft.composeDocument')!;

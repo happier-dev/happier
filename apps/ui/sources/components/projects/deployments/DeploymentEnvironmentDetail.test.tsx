@@ -3635,7 +3635,10 @@ describe('Project deployments page', () => {
     const base = environmentDetailForHome();
     const detail = { ...base, targetLinks: base.targetLinks.map(item => ({ ...item,
       targetLink: { ...item.targetLink, activeDeploymentId: undefined } })) };
-    const { controller } = controllerFor({ detail });
+    const { controller } = controllerFor({ detail, observeEnvironmentHealth: (_scope, admitted, publish) => {
+      publish({ environmentId: admitted.environment.id, status: 'ready', members: [] });
+      return () => {};
+    } });
     const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
       demand={shown} accountId="account-owner" serverId={scope.serverId} phone={false} deploy={null} review={noReview}
       onOpenReceipt={() => {}} />);
