@@ -165,8 +165,6 @@ function SessionAuthoringOptionChip(props: Readonly<{
     onSelect: (optionId: string) => void;
     /** The value's identity mark (the Agent's), leading a bordered chip. */
     leading?: React.ReactNode;
-    /** Fields only: `row` when its row stacks the field under the label. */
-    fieldSpan?: 'content' | 'row';
     /** Mounted only while the picker is open (the engine picker's readiness read). */
     openDemand?: React.ReactNode;
     testID: string;
@@ -281,8 +279,9 @@ function SessionAuthoringOptionChip(props: Readonly<{
                             open,
                             detailColor: theme.colors.text.primary,
                             chevronColor: theme.colors.text.secondary,
-                            // Stacked under its label in a settings row, the field spans the row (E1).
-                            ...(props.fieldSpan === undefined ? {} : { fieldSpan: props.fieldSpan }),
+                            // A page select: beside its label it takes the field's width, beneath it on a narrow row it
+                            // spans the column (AGENTS.md "field selects are adaptive"; R3-12).
+                            fieldSpan: 'column',
                             // The field box carries the keyboard focus ring.
                             field: resolveFieldBoxColors(theme, state.focused ? 'focused' : 'idle'),
                         })}
@@ -402,7 +401,6 @@ function SessionAuthoringFieldControl(props: Readonly<{
             const chip = (
                 <SessionAuthoringOptionChip
                     controlId={control.field}
-                    fieldSpan="row"
                     {...(props.presentation === 'selects' && control.field === 'permissionMode'
                         ? { leading: <SessionAuthoringFieldMark name={PERMISSION_CONTROL_ICON} /> }
                         : props.presentation === 'chips' && chipMark !== undefined ? { leading: chipMark } : {})}
@@ -815,7 +813,7 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
                         // The Session list's own agent mark, read on the picker's Machine (it knows Machine-contributed Agents).
                         {...(leadingSelection === null && agentId !== null ? { leading: <SessionAgentCatalogIdentityIcon agentId={agentId}
                             machineId={facts.agentPickerContext?.machineId ?? null} serverId={facts.agentPickerContext?.serverId ?? null} size={14} /> } : {})}
-                        disabled={props.disabled} presentation={presentation} fieldSpan="row"
+                        disabled={props.disabled} presentation={presentation}
                         changed={isChanged('agentTarget') || isChanged('modelSelection')}
                         {...(props.overriddenAccessibilityHint === undefined ? {} : { changedAccessibilityHint: props.overriddenAccessibilityHint })}
                         {...(props.resetOverride === undefined ? {} : { reset: { label: props.resetOverride.label,
@@ -825,7 +823,9 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
                     />;
                     return presentation !== 'fields' || props.engineFieldTitle === null ? <React.Fragment key={field}>{rendered}</React.Fragment>
                         : <Item key={field} testID={`${testIDPrefix}-${engineField}-row`}
-                            title={props.engineFieldTitle === undefined ? t('workflows.page.sections.agentTitle') : props.engineFieldTitle} mode="info" accessoryLayout="stacked" rightElement={rendered}
+                            title={props.engineFieldTitle === undefined ? t('workflows.page.sections.agentTitle') : props.engineFieldTitle} mode="info"
+                            // A select sits beside its label and moves beneath it on a narrow row (R3-12).
+                            accessoryLayout="adaptive" fieldAccessory rightElement={rendered}
                             {...(props.engineFieldDescription === undefined ? {} : { subtitle: props.engineFieldDescription,
                                 subtitleTestID: `${testIDPrefix}-${engineField}-description` })}
                             titleMeta={props.fieldMeta?.[engineField]} />;
@@ -889,7 +889,10 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
                             ? { subtitle: control.preserved.repair, subtitleTestID: `${testIDPrefix}-${field}-repair` }
                             : {})}
                         mode="info"
-                        accessoryLayout="stacked"
+                        // A select sits beside its label and moves beneath it on a narrow row; a text input, a tool
+                        // list or a set of selects needs the row's width (R3-12).
+                        {...(control.kind === 'options' ? { accessoryLayout: 'adaptive' as const, fieldAccessory: true }
+                            : { accessoryLayout: 'stacked' as const })}
                         rightElement={rendered}
                         titleMeta={props.fieldMeta?.[field]}
                     />

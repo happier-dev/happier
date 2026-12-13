@@ -587,6 +587,24 @@ describe('SessionAuthoringControls', () => {
     await fields.screen.unmount();
   });
 
+  // R3-12 (UI-FIDELITY-R3/R4 Deploy reviews): Settings › Deployments "Agent for app suggestions" stood as a full-width
+  // stacked select at 1440 while every other page select sits beside its label. A select row is adaptive (beside its
+  // label, beneath it on a narrow row); a field that needs the row's width stays stacked (apps/ui AGENTS.md).
+  it('lays a field row\'s select beside its label, adaptively', async () => {
+    const { screen } = await renderControls({
+      presentation: 'fields',
+      fields: ['agentTarget', 'modelSelection', 'permissionMode'],
+      facts: { agentTargets: [directCapableClaude()] },
+      onChangeFields: () => {},
+    });
+    try {
+      const layoutOf = (testID: string) => screen.root.findAll((node) =>
+        node.props?.testID === testID && node.props?.accessoryLayout !== undefined)[0]?.props.accessoryLayout;
+      expect(layoutOf('session-authoring-control-agentTarget-row')).toBe('adaptive');
+      expect(layoutOf('session-authoring-control-permissionMode-row')).toBe('adaptive');
+    } finally { await screen.unmount(); }
+  });
+
   it('presents one field model as chips or as labelled field rows, and marks a changed field', async () => {
     const chips = await renderControls({
       fields: ['permissionMode', 'transcriptStorage'],
