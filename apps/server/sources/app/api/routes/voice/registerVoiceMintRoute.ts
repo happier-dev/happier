@@ -165,26 +165,28 @@ export function registerVoiceMintRoute(
                 }
 
                 const { periodKey, maxSessionSeconds, maxConcurrentSessions, admissionSeconds } = quota;
-                if (admissionSeconds <= 0) {
+                const atConcurrencyLimit = quota.activeSessions >= maxConcurrentSessions;
+                const occupied = quota.activeSessions > 0 && atConcurrencyLimit;
+                if (admissionSeconds <= 0 && !occupied) {
                     const reason = quota.monthlySessionLimitReached ? "quota_exceeded"
                         : quota.balance.status === "no_minutes_on_plan" ? "voice_no_allowance" : "voice_balance_depleted";
                     return { ok: false as const, statusCode: 403 as const, reason: reason satisfies VoiceDenyReason };
                 }
 
-                const dailyRemainingSeconds = maxMinutesPerDay > 0
+                const dailyRemainingSeconds = admissionSeconds > 0 && maxMinutesPerDay > 0
                     ? maxMinutesPerDay * 60 - await readDailyHostedVoiceUsage(tx, now, userId)
                     : Infinity;
                 if (dailyRemainingSeconds <= 0) {
                     return { ok: false as const, statusCode: 403 as const, reason: "voice_daily_cap_reached" satisfies VoiceDenyReason };
                 }
-                const creditDurationSeconds = hostedVoiceMaxDurationSeconds(admissionSeconds, purpose);
 
-                if (quota.activeSessions >= maxConcurrentSessions) {
+                if (atConcurrencyLimit) {
                     return { ok: false as const, statusCode: 429 as const, reason: "too_many_sessions" satisfies VoiceDenyReason };
                 }
 
                 // Serializable admission makes this census and its new reservation one
                 // operation across accounts. Settlement transfers usage under the same isolation.
+                const creditDurationSeconds = hostedVoiceMaxDurationSeconds(admissionSeconds, purpose);
                 const globalRemainingSeconds = Number.isFinite(globalCapSeconds)
                     ? globalCapSeconds - await readDailyHostedVoiceUsage(tx, now)
                     : Infinity;

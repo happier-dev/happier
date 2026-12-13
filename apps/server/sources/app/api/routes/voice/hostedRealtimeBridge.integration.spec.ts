@@ -106,8 +106,8 @@ it("meters a Cloud Plus Voice session through the included balance hard stop", a
         expect(await plan()).toMatchObject({ plan: { id: "plus" }, limits: { voiceMinutesPerMonth: 20, voiceConcurrentSessions: 1 },
             quota: { meters: expect.arrayContaining([{ metric: "voice_seconds", used: 0, baseLimit: 1200, granted: 0, limit: 1200, remaining: 1200 }]) } });
         const mint = () => app.inject({ method: "POST", url: "/v1/voice/token", headers, payload: {} });
-        const finishAtDeadline = async (lease: { leaseId: string; expiresAtMs: number }, durationSeconds: number) => {
-            const { leaseId, expiresAtMs } = lease;
+        const settle = async (lease: { leaseId: string }, durationSeconds: number, whileActive?: () => Promise<void>) => {
+            const { leaseId } = lease;
             const sessionId = randomUUID();
             const callback = (action: string, payload: object) => internalApp.inject({
                 method: "POST", url: `/internal/voice/leases/${leaseId}/${action}`,
@@ -115,8 +115,10 @@ it("meters a Cloud Plus Voice session through the included balance hard stop", a
             });
             const startedAtMs = Date.now();
             expect((await callback("claim", {})).statusCode).toBe(200);
-            vi.setSystemTime(expiresAtMs);
-            expect((await callback("close", { startedAtMs, endedAtMs: expiresAtMs, durationSeconds })).statusCode).toBe(200);
+            await whileActive?.();
+            const endedAtMs = startedAtMs + durationSeconds * 1000;
+            vi.setSystemTime(endedAtMs);
+            expect((await callback("close", { startedAtMs, endedAtMs, durationSeconds })).statusCode).toBe(200);
             const completed = await app.inject({ method: "POST", url: "/v1/voice/session/complete", headers,
                 payload: { leaseId, providerConversationId: sessionId } });
             expect(completed.json()).toEqual({ ok: true, durationSeconds });
@@ -125,14 +127,27 @@ it("meters a Cloud Plus Voice session through the included balance hard stop", a
         expect(short.statusCode).toBe(200);
         expect(short.json()).toMatchObject({ reservedSeconds: 60, deadlineCause: "voice_session_cap_reached" });
         expect((await mint()).json()).toEqual({ allowed: false, reason: "too_many_sessions" });
-        await finishAtDeadline(short.json(), 60);
+        await settle(short.json(), 60);
 
         process.env.VOICE_MAX_SESSION_SECONDS = "1800";
         const remainder = await mint();
         expect(remainder.statusCode).toBe(200);
         expect(remainder.json()).toMatchObject({ reservedSeconds: 1140, deadlineCause: "voice_balance_depleted" });
-        await finishAtDeadline(remainder.json(), 1140);
-        expect((await mint()).json()).toEqual({ allowed: false, reason: "voice_balance_depleted" });
+        await settle(remainder.json(), 30, async () => {
+            const balance = await app.inject({ method: "GET", url: "/v1/voice/balance", headers });
+            expect(balance.json()).toMatchObject({ remainingSeconds: 0 });
+            const occupied = await mint();
+            expect(occupied.json()).toEqual({ allowed: false, reason: "too_many_sessions" });
+            expect(occupied.statusCode).toBe(429);
+            expect(await db.voiceSessionLease.count({ where: { accountId: account.id, endedAt: null } })).toBe(1);
+        });
+        const releasedCredit = await mint();
+        expect(releasedCredit.statusCode).toBe(200);
+        expect(releasedCredit.json()).toMatchObject({ reservedSeconds: 1110, deadlineCause: "voice_balance_depleted" });
+        await settle(releasedCredit.json(), 1110);
+        const depleted = await mint();
+        expect(depleted.statusCode).toBe(403);
+        expect(depleted.json()).toEqual({ allowed: false, reason: "voice_balance_depleted" });
         expect(await plan()).toMatchObject({ quota: { meters: expect.arrayContaining([
             { metric: "voice_seconds", used: 1200, baseLimit: 1200, granted: 0, limit: 1200, remaining: 0 },
         ]) } });
@@ -749,12 +764,12 @@ it("claims the lease once across replicas and settles its durable heartbeat afte
         const mint = () => post("/v1/voice/token", {});
         const results = await Promise.all([mint(), mint()]);
         const bodies = await Promise.all(results.map(response => response.json()));
-        expect(results.map(response => response.status).sort(), JSON.stringify(bodies)).toEqual([200, 403]);
+        expect(results.map(response => response.status).sort()).toEqual([200, 429]);
         const admission = z.object({
             allowed: z.literal(true), token: z.string(), leaseId: z.string(), bindingNonce: z.string(),
             expiresAtMs: z.number(), endpointUrl: z.literal(endpointUrl), reservedSeconds: z.literal(30),
         }).parse(bodies[results.findIndex(response => response.status === 200)]);
-        expect(bodies[results.findIndex(response => response.status === 403)]).toEqual({ allowed: false, reason: "voice_balance_depleted" });
+        expect(bodies[results.findIndex(response => response.status === 429)]).toEqual({ allowed: false, reason: "too_many_sessions" });
         expect(jwt.verify(admission.token, signingSecret, { algorithms: ["HS256"] })).toMatchObject({
             leaseId: admission.leaseId, exp: admission.expiresAtMs / 1000,
             personaId: "clara", purpose: "conversation",
