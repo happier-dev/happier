@@ -1,7 +1,7 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { appendFile, mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -137,6 +137,9 @@ async function createCopyFixture(t, targetSessionCount, targetAccountCount = 0, 
   });
   await writeFile(join(serverDir, 'sources', 'storage', 'openPgliteDatabase.ts'),
     'export async function openPgliteDatabase() { return { async close() {} }; }\n');
+  const serverModules = join(serverDir, 'sources', 'modules');
+  await mkdir(serverModules, { recursive: true });
+  await copyFile(new URL('../../server/sources/modules/serverKeyring.ts', import.meta.url), join(serverModules, 'serverKeyring.ts'));
   await writeFile(join(serverDir, 'sources', 'storage', 'pgliteFramedSocketServer.mjs'), `
     export class FramedPgliteSocketServer {
       async start() {}
@@ -231,6 +234,23 @@ test('light-to-server preserves the startup signing and storage keyrings with th
   assert.equal(result.code, 0, result.stderr);
   assert.deepEqual(readServerKeyrings(await readEnvObjectFromFile(fixture.toEnvPath), 'source-secret'), { signing, storage });
   assert.equal((await stat(fixture.toEnvPath)).mode & 0o077, 0);
+});
+
+test('light-to-server refuses a recovery set that would make the target fail to start', { skip: process.platform === 'win32' }, async (t) => {
+  const fixture = await createCopyFixture(t, 0);
+  const signing = JSON.stringify({ active: { id: 'auth-current', secret: 'shared-secret' } });
+  const storage = JSON.stringify({ active: { id: 'storage-current', secret: 'shared-secret' } });
+  await appendFile(fixture.fromEnvPath, `HAPPIER_SERVER_AUTH_KEYRING=${signing}\n`);
+  await appendFile(fixture.toEnvPath, `HAPPIER_SERVER_STORAGE_KEYRING=${storage}\n`);
+  const targetEnvBefore = await readFile(fixture.toEnvPath, 'utf8');
+
+  const result = await runMigration(fixture);
+
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /Auth signing key must differ from storage sealing keys/);
+  assert.equal(await readFile(fixture.toEnvPath, 'utf8'), targetEnvBefore);
+  assert.equal(await readFile(fixture.targetSecretPath, 'utf8'), 'target-secret\n');
+  await assert.rejects(readFile(fixture.copiedSessionPath), { code: 'ENOENT' });
 });
 
 test('light-to-server preserves the startup signing and storage keyrings of an occupied target with a different sealing key', { skip: process.platform === 'win32' }, async (t) => {

@@ -170,7 +170,7 @@ function matchesLockedDestination(env, { databaseUrl, unpinnedPostgresPort }) {
   });
 }
 
-async function publishRecovery({ envPath, baseDir, keyrings, sourceSecret }, occupied, target) {
+async function publishRecovery({ envPath, baseDir, keyrings, sourceSecret }, occupied, target, access) {
   const targetEnv = parseEnvToObject(await readFile(envPath, 'utf8'));
   if (!matchesLockedDestination(targetEnv, target)) {
     throw new Error('[migrate] target database configuration changed during staging');
@@ -198,15 +198,20 @@ async function publishRecovery({ envPath, baseDir, keyrings, sourceSecret }, occ
   }
 
   const updates = [];
+  const startupKeyrings = {};
   for (const { key, sourceValue, sourcePath, targetPath } of keyrings) {
     const source = await readKeyringForMigration({ raw: sourceValue, path: sourcePath, key });
-    if (source === undefined) continue;
     const raw = getEnvValue(targetEnv, key);
-    const target = await readKeyringForMigration({ raw, path: targetPath, key });
-    if (target !== undefined && !isDeepStrictEqual(source, target)) {
+    const existing = await readKeyringForMigration({ raw, path: targetPath, key });
+    if (source !== undefined && existing !== undefined && !isDeepStrictEqual(source, existing)) {
       throw new Error(`[migrate] target ${key} differs from the source keyring`);
     }
-    if (!raw) updates.push({ key, value: JSON.stringify(source) });
+    startupKeyrings[key] = JSON.stringify(source === undefined ? existing : source);
+    if (source !== undefined && !raw) updates.push({ key, value: startupKeyrings[key] });
+  }
+  if (access.kind === 'owner') {
+    const { readServerKeyrings } = await import(pathToFileURL(join(serverDir, 'sources', 'modules', 'serverKeyring.ts')).href);
+    readServerKeyrings(startupKeyrings, sourceSecret);
   }
   const mode = updates.length ? 0o600 : undefined;
   if (secretFile) {
@@ -251,7 +256,7 @@ async function copyLightToServer(sourceDb, targetDb, { force, access, recovery, 
       '[migrate] The source contains Team-linked Sessions. Keep them on the source stack to preserve their Team sharing policy.',
     ), { code: 'EMIGRATIONTEAMSESSIONS' });
   }
-  if (recovery) await publishRecovery(recovery, occupied, target);
+  if (recovery) await publishRecovery(recovery, occupied, target, access);
   const copyAll = async (model) => {
     const rows = await sourceDb[model].findMany();
     if (rows.length) await targetDb[model].createMany({ data: rows, skipDuplicates: true });
