@@ -1,6 +1,9 @@
-import { join } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { attachPrecomputedDeclarationFields, defineDeferredDeclarationField } from '@happier-dev/protocol/plugins/contributions/deferredDeclarationFields';
+import { PluginIdJsonSchema } from '@happier-dev/protocol/plugins/pluginId';
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
+import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import { ingestCanonicalPluginManifest, type CanonicalPluginManifestIngestionResult } from '@/plugins/manifest/ingest';
 import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
 import {
@@ -192,6 +195,89 @@ export function readBundledPluginManifest(locator: BundledManifestLocator, runti
         }
         return manifest;
     });
+}
+
+const PLUGIN_ID_REGEX = new RegExp(PluginIdJsonSchema.pattern, 'u');
+
+export type BundledPluginActivationHeader = Readonly<{
+    id: string;
+    daemonEntrypoint: string | null;
+}>;
+
+function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Resolve and enforce both lexical and physical (realpath) disk containment of a
+ * file-backed bundled plugin manifest inside `runtimeRoot`.
+ */
+export function resolveContainedBundledPluginManifestPath(
+    locator: Readonly<{ manifestRelativePath: string }>,
+    runtimeRoot?: string,
+): string {
+    if (!runtimeRoot) {
+        return resolveCliRuntimeAssetPath(locator.manifestRelativePath);
+    }
+    const resolvedRuntimeRoot = resolve(runtimeRoot);
+    const resolvedManifestPath = resolve(resolvedRuntimeRoot, locator.manifestRelativePath);
+    if (!isCanonicalAbsolutePathInsideRoot(resolvedRuntimeRoot, resolvedManifestPath)) {
+        throw new Error(`Bundled plugin manifest escapes the CLI runtime root: '${locator.manifestRelativePath}'`);
+    }
+    const canonicalRuntimeRoot = realpathSync(resolvedRuntimeRoot);
+    const canonicalManifestPath = realpathSync(resolvedManifestPath);
+    if (!isCanonicalAbsolutePathInsideRoot(canonicalRuntimeRoot, canonicalManifestPath)) {
+        throw new Error(`Bundled plugin manifest escapes the CLI runtime root: '${locator.manifestRelativePath}'`);
+    }
+    return resolvedManifestPath;
+}
+
+function parseBundledPluginActivationHeader(rawManifest: unknown): BundledPluginActivationHeader | null {
+    if (!isPlainRecord(rawManifest)) return null;
+    const rawId = rawManifest.id;
+    if (
+        typeof rawId !== 'string'
+        || rawId.length < PluginIdJsonSchema.minLength
+        || rawId.length > PluginIdJsonSchema.maxLength
+        || !PLUGIN_ID_REGEX.test(rawId)
+    ) {
+        return null;
+    }
+
+    const rawEntrypoints = rawManifest.entrypoints;
+    if (rawEntrypoints === undefined) {
+        return Object.freeze({ id: rawId, daemonEntrypoint: null });
+    }
+    if (!isPlainRecord(rawEntrypoints)) return null;
+    for (const key of Object.keys(rawEntrypoints)) {
+        if (key !== 'daemon' && key !== 'development') return null;
+    }
+    if (rawEntrypoints.development !== undefined) {
+        if (typeof rawEntrypoints.development !== 'string' || rawEntrypoints.development.trim().length === 0) {
+            return null;
+        }
+    }
+    const rawDaemon = rawEntrypoints.daemon;
+    if (rawDaemon === undefined) {
+        return Object.freeze({ id: rawId, daemonEntrypoint: null });
+    }
+    if (typeof rawDaemon !== 'string') return null;
+    const daemonEntrypoint = rawDaemon.trim();
+    if (daemonEntrypoint.length === 0) return null;
+    return Object.freeze({ id: rawId, daemonEntrypoint });
+}
+
+/**
+ * Read only `{ id, daemonEntrypoint }` from a build-admitted bundled declaration
+ * header without deferring Action schemas, sharing repeated subtrees, or
+ * normalizing contribution families.
+ */
+export function readBundledPluginActivationHeader(
+    locator: Readonly<{ manifestRelativePath: string }>,
+    runtimeRoot?: string,
+): BundledPluginActivationHeader | null {
+    const manifestPath = resolveContainedBundledPluginManifestPath(locator, runtimeRoot);
+    return withIndexedBundledDeclaration(manifestPath, header => parseBundledPluginActivationHeader(header.manifest));
 }
 
 /** Server-compatible release-less declaration digest, without materializing schemas. */

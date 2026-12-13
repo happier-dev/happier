@@ -10,7 +10,12 @@ import { defaultCanImportFirstPartyPluginSource, resolveAuthoritativePackagedRun
 import { projectPathFromModuleUrl } from '@/projectPath';
 import { ingestCanonicalPluginManifest } from '@/plugins/manifest/ingest';
 import { readBundledPluginManifest, loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
-import { ingestBundledPluginManifest } from '@/plugins/projection/registry/builtIn/manifestFile';
+import {
+    ingestBundledPluginManifest,
+    readBundledPluginActivationHeader,
+    resolveContainedBundledPluginManifestPath,
+    type BundledPluginActivationHeader,
+} from '@/plugins/projection/registry/builtIn/manifestFile';
 import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
 import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
 import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS, BUNDLED_FIRST_PARTY_PLUGIN_METADATA,
@@ -113,6 +118,48 @@ function parseContainedManifestModulePath(modulePath: string): readonly string[]
     return segments;
 }
 
+type ImmutablePackagedActivationHeaderCache = Map<string, BundledPluginActivationHeader>;
+
+// Immutable packaged runtime roots (`cli_version_root`, `pinned_runner_snapshot`)
+// ship fixed build-admitted declarations. Cache only `{ id, daemonEntrypoint }`
+// keyed by canonical root identity; source/dev and unattested roots re-read from disk.
+const immutablePackagedActivationHeadersByRootIdentity = new Map<string, ImmutablePackagedActivationHeaderCache>();
+
+function tryRealpathSync(pathLike: string): string | null {
+    try {
+        return realpathSync(pathLike);
+    } catch {
+        return null;
+    }
+}
+
+function resolveImmutablePackagedRuntimeRootIdentity(
+    runtimeRoot: string,
+    canonicalRuntimeRoot: string | null,
+    custody: AuthoritativePackagedRuntimeCustody | null | undefined,
+): string | null {
+    if (!custody || !canonicalRuntimeRoot) return null;
+    if (
+        custody.provenance !== 'packaged-module'
+        && custody.provenance !== 'packaged-snapshot'
+        && custody.provenance !== 'packaged-launch'
+        && custody.provenance !== 'packaged-shim'
+    ) {
+        return null;
+    }
+    const custodyIdentity = custody.packagedRuntime.kind === 'cli_version_root'
+        ? `cli_version_root:${custody.packagedRuntime.versionRootId.trim()}`
+        : custody.packagedRuntime.kind === 'pinned_runner_snapshot'
+            ? `pinned_runner_snapshot:${custody.packagedRuntime.snapshotId.trim()}`
+            : null;
+    if (!custodyIdentity || custodyIdentity.endsWith(':')) return null;
+    const canonicalCustodyRoot = resolve(custody.root) === runtimeRoot
+        ? canonicalRuntimeRoot
+        : tryRealpathSync(custody.root);
+    if (!canonicalCustodyRoot || canonicalRuntimeRoot !== canonicalCustodyRoot) return null;
+    return `${canonicalRuntimeRoot}\u0000${custody.provenance}\u0000${custodyIdentity}`;
+}
+
 /**
  * Resolves first-party packaged activation bytes directly inside the exact
  * runtime closure that contains the executing CLI. Semantic generated
@@ -124,6 +171,7 @@ export function resolvePackagedBundledActivationPaths(params: Readonly<{
     activationTargets: readonly BundledExecutablePluginTarget[];
     metadata: readonly BundledPackagedPluginMetadata[];
     locators: readonly BundledPackagedPluginLocator[];
+    packagedRuntime?: AuthoritativePackagedRuntimeCustody | null;
 }>): Readonly<{
     entryPathsByPackageName: ReadonlyMap<string, string>;
     rootPathsByPackageName: ReadonlyMap<string, string>;
@@ -144,6 +192,16 @@ export function resolvePackagedBundledActivationPaths(params: Readonly<{
         locatorByPluginId.set(locator.pluginId, locator);
     }
 
+    const canonicalRuntimeRoot = tryRealpathSync(runtimeRoot);
+    const immutableRootIdentity = resolveImmutablePackagedRuntimeRootIdentity(
+        runtimeRoot,
+        canonicalRuntimeRoot,
+        params.packagedRuntime,
+    );
+    let cachedHeadersByManifestPath = immutableRootIdentity
+        ? immutablePackagedActivationHeadersByRootIdentity.get(immutableRootIdentity)
+        : undefined;
+
     const entryPathsByPackageName = new Map<string, string>();
     const rootPathsByPackageName = new Map<string, string>();
     for (const target of params.activationTargets) {
@@ -153,14 +211,38 @@ export function resolvePackagedBundledActivationPaths(params: Readonly<{
         ) continue;
         const metadata = metadataByPluginId.get(target.pluginId);
         const locator = locatorByPluginId.get(target.pluginId);
-        const admission = locator ? ingestBundledPluginManifest(locator, readBundledPluginManifest(locator, runtimeRoot)) : null;
-        const manifest = admission?.ok ? admission.manifest : null;
-        const daemonEntrypoint = manifest?.entrypoints?.daemon;
+        let manifestId: string | null = null;
+        let daemonEntrypoint: string | null = null;
+        let freshFileHeader: BundledPluginActivationHeader | null = null;
+        if (locator) {
+            if ('manifest' in locator) {
+                const admission = ingestBundledPluginManifest(locator, locator.manifest);
+                const manifest = admission.ok ? admission.manifest : null;
+                manifestId = manifest?.id ?? null;
+                daemonEntrypoint = manifest?.entrypoints?.daemon ?? null;
+            } else {
+                const cachedHeader = cachedHeadersByManifestPath?.get(locator.manifestRelativePath) ?? null;
+                let header: BundledPluginActivationHeader | null;
+                if (cachedHeader) {
+                    // Enforce manifest disk containment on every lookup, including warm
+                    // hits from an immutable packaged runtime root header cache.
+                    resolveContainedBundledPluginManifestPath(locator, runtimeRoot);
+                    header = cachedHeader;
+                } else {
+                    header = readBundledPluginActivationHeader(locator, runtimeRoot);
+                    if (header) {
+                        freshFileHeader = header;
+                    }
+                }
+                manifestId = header?.id ?? null;
+                daemonEntrypoint = header?.daemonEntrypoint ?? null;
+            }
+        }
         if (
             !metadata
             || metadata.packageName !== target.daemonEntryPath
-            || !manifest
-            || manifest.id !== target.pluginId
+            || !manifestId
+            || manifestId !== target.pluginId
             || !daemonEntrypoint
         ) {
             throw new Error(`Bundled plugin packaged activation metadata is invalid for '${target.pluginId}'`);
@@ -179,6 +261,35 @@ export function resolvePackagedBundledActivationPaths(params: Readonly<{
             || !isCanonicalAbsolutePathInsideRoot(packageRoot, entryPath)
         ) {
             throw new Error(`Bundled plugin packaged activation escapes the CLI runtime root for '${target.pluginId}'`);
+        }
+        if (canonicalRuntimeRoot) {
+            const canonicalPackageRoot = tryRealpathSync(packageRoot);
+            if (
+                canonicalPackageRoot
+                && !isCanonicalAbsolutePathInsideRoot(canonicalRuntimeRoot, canonicalPackageRoot)
+            ) {
+                throw new Error(`Bundled plugin packaged activation escapes the CLI runtime root for '${target.pluginId}'`);
+            }
+            const canonicalEntryPath = tryRealpathSync(entryPath);
+            if (canonicalEntryPath) {
+                const containmentPackageRoot = canonicalPackageRoot ?? packageRoot;
+                if (
+                    !isCanonicalAbsolutePathInsideRoot(canonicalRuntimeRoot, canonicalEntryPath)
+                    || !isCanonicalAbsolutePathInsideRoot(containmentPackageRoot, canonicalEntryPath)
+                ) {
+                    throw new Error(`Bundled plugin packaged activation escapes the CLI runtime root for '${target.pluginId}'`);
+                }
+            }
+        }
+        if (freshFileHeader && immutableRootIdentity && locator && !('manifest' in locator)) {
+            if (!cachedHeadersByManifestPath) {
+                cachedHeadersByManifestPath = new Map();
+                immutablePackagedActivationHeadersByRootIdentity.set(
+                    immutableRootIdentity,
+                    cachedHeadersByManifestPath,
+                );
+            }
+            cachedHeadersByManifestPath.set(locator.manifestRelativePath, freshFileHeader);
         }
         entryPathsByPackageName.set(metadata.packageName, entryPath);
         rootPathsByPackageName.set(metadata.packageName, packageRoot);
@@ -353,7 +464,7 @@ export function createRuntimeBundledActivationSourceResolver(params: Readonly<{
 }>) {
     const runtime = params.packagedRuntime === undefined ? resolveAuthoritativePackagedRuntimeCustody() : params.packagedRuntime;
     const paths = runtime ? resolvePackagedBundledActivationPaths({
-        runtimeRoot: runtime.root, activationTargets: params.activationTargets,
+        runtimeRoot: runtime.root, packagedRuntime: runtime, activationTargets: params.activationTargets,
         metadata: BUNDLED_FIRST_PARTY_PLUGIN_METADATA, locators: BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS,
     }) : null;
     return createBundledActivationSourceResolver({

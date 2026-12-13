@@ -34,7 +34,7 @@ export async function applyAgentLaunchAccountSettings(payload: AgentLaunchPayloa
   }
   const packaged = resolveAgentLaunchRuntimeCustody(payload);
   const paths = packaged ? resolvePackagedBundledActivationPaths({ runtimeRoot: packaged.root,
-    activationTargets: [declaration], metadata: BUNDLED_FIRST_PARTY_PLUGIN_METADATA,
+    packagedRuntime: packaged, activationTargets: [declaration], metadata: BUNDLED_FIRST_PARTY_PLUGIN_METADATA,
     locators: BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS }) : null;
   const resolveSource = createBundledActivationSourceResolver({
     bundledPackageNames: [declaration.sourceSpec.locator], bundledDeclarations: [declaration], signal,
