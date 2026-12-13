@@ -13094,10 +13094,9 @@ describe('deployment children retain their controller Action authority', () => {
                     },
                 });
             };
-            // (a) Observer root with matching consumer operationId must be refused before any broker credential opens.
+            // (a) Observer root with matching consumer operationId must be refused explicitly at actionBrokerAdmission (401) before entering openTeamCredentialActionBroker.
             const observeOpen = await postBroker(observeAuth.token, observeActionId, observeRequestId);
-            expect(observeOpen.statusCode).toBe(200);
-            expect(observeOpen.json()).toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
+            expect(observeOpen.statusCode).toBe(401);
             expect(observeOpen.json()).not.toHaveProperty('authority');
             // (b) Ungranted Team member's active deploy root with matching consumer operationId must be refused before any broker credential opens.
             const ungrantedDeployOpen = await postBroker(f.authorization.token, f.authorization.binding.actionId, f.authorization.binding.requestId);
@@ -13112,6 +13111,10 @@ describe('deployment children retain their controller Action authority', () => {
             const grantedDeployOpen = await postBroker(f.authorization.token, f.authorization.binding.actionId, f.authorization.binding.requestId);
             expect(grantedDeployOpen.statusCode, grantedDeployOpen.body).toBe(200);
             expect(grantedDeployOpen.json()).toMatchObject({ ok: false, reasonCode: 'action_not_declared' });
+            // (d) Granted observer root must still be refused explicitly at actionBrokerAdmission (401), never reaching openTeamCredentialActionBroker even when the actor holds a brokered grant.
+            const grantedObserveOpen = await postBroker(observeAuth.token, observeActionId, observeRequestId);
+            expect(grantedObserveOpen.statusCode).toBe(401);
+            expect(grantedObserveOpen.json()).not.toHaveProperty('authority');
         }, { authentication: 'real' });
     });
 

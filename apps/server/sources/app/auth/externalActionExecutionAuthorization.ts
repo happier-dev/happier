@@ -2745,7 +2745,8 @@ async function verifyCommon(
         ? { ...actionMaterialPurpose, rootActionId: binding.actionId, machineId: binding.machineId,
             ...(proof.reviewedChild ? { admittedReviewedChildActionId: proof.reviewedChild.actionId } : {}) } : undefined;
     const actionBrokerPurpose = effectActionId.data === binding.actionId ? readActionBrokerHttpPurpose(proof) : null;
-    const actionBrokerAdmission = actionBrokerPurpose?.consumer.operationId === binding.requestId
+    const actionBrokerAdmission = binding.actionId !== DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1
+        && actionBrokerPurpose?.consumer.operationId === binding.requestId
         && actionBrokerPurpose.initiatorMachineId === binding.machineId
         ? { ...actionBrokerPurpose, rootActionId: binding.actionId, machineId: binding.machineId,
             ...(proof.reviewedChild ? { admittedReviewedChildActionId: proof.reviewedChild.actionId } : {}) } : undefined;
@@ -2902,8 +2903,7 @@ async function verifyCommon(
             ...(targetRetentionPurpose ? { deploymentTargetRetentionAdmission: targetRetentionPurpose } : {}),
             ...(actionMaterialAdmission ? { actionMaterialAdmission } : {}),
             ...(actionBrokerAdmission ? { actionBrokerAdmission: { ...actionBrokerAdmission,
-                ...(binding.actionId !== DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1
-                    ? { acceptedDeployment: { deploymentId: acceptedDeployment.id, environmentId: acceptedDeployment.environmentId } } : {}) } } : {}),
+                acceptedDeployment: { deploymentId: acceptedDeployment.id, environmentId: acceptedDeployment.environmentId } } } : {}),
             ...(proof.reviewedChild ? { reviewedChildAdmission: proof.reviewedChild } : {}),
             ...(signedChildPurpose.rolloutRecoveryScope ? { rolloutRecoveryScope: signedChildPurpose.rolloutRecoveryScope } : {}) } : refuse('principal');
     }
