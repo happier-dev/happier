@@ -99,8 +99,7 @@ it('F12-known-good-enabled-workbench then disable and re-enable through lifecycl
     const disabledPid = fixture.machine.daemon.state.pid;
     expect(disabledPid).not.toBe(enabledPid);
     const refused = await fixture.executeDatabase(DATABASE_ROWS_READ_ACTION_ID_V1, input);
-    // Disabling the Workbench removes its Action from Machine dispatch.
-    expect(refused).toMatchObject({ ok: false, errorCode: 'contributed_action_unavailable' });
+    expect(refused).toMatchObject({ ok: false, errorCode: 'plugin_disabled' });
     const captureStatus = await capture(DATABASE_CAPTURE_STATUS_ACTION_ID_V1, { source: captureSource });
     if (!captureStatus.ok) throw new Error(`F12 Capture status refused (${captureStatus.errorCode})`);
     expect(DatabaseCaptureStatusResultV1Schema.parse(captureStatus.result)).toMatchObject({ ok: true, enabled: true });
