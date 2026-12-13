@@ -13,6 +13,7 @@ import { attachDesignFrameRenderer } from './renderDesignFrame.js';
 import { resolveDesignRenderScene } from './resolveDesignRenderScene.js';
 
 const previewCss = `
+.design-preview__empty{color:var(--fg)}
 .design-preview{position:relative;flex:1 1 auto;min-width:0;min-height:0;display:flex;flex-direction:column;container-type:inline-size;color:var(--fg)}
 .design-preview__stage{flex:1 1 30rem;min-height:0;overflow:auto;background-color:var(--fill);background-image:radial-gradient(var(--line) 1px,transparent 1.5px);background-size:16px 16px;cursor:grab}
 .design-preview__stage[data-panning]{cursor:grabbing;user-select:none}
@@ -93,11 +94,15 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
             body.kind === 'binary' ? body.bytes : undefined, { admit: 'work-or-preview' });
         const frameIds = work.roots.flatMap(id => frameIdsUnder(work, id));
         const document = root.ownerDocument;
+        const stylesheet = document.createElement('link');
+        stylesheet.rel = 'stylesheet';
+        stylesheet.href = designStylesheetDataUri(previewCss);
         if (frameIds.length === 0) {
             const empty = document.createElement('p');
             empty.textContent = 'This preview has no frames.';
-            root.replaceChildren(empty);
-            return () => empty.remove();
+            empty.className = 'design-preview__empty';
+            root.replaceChildren(stylesheet, empty);
+            return () => { stylesheet.remove(); empty.remove(); };
         }
 
         const viewerAbort = new AbortController();
@@ -115,9 +120,6 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
 
         const preview = document.createElement('div');
         preview.className = 'design-preview';
-        const stylesheet = document.createElement('link');
-        stylesheet.rel = 'stylesheet';
-        stylesheet.href = designStylesheetDataUri(previewCss);
         const stage = document.createElement('div');
         stage.className = 'design-preview__stage';
         stage.setAttribute('role', 'region');
