@@ -1,8 +1,116 @@
+import * as React from 'react';
 import type { SelectionListOption } from '@/components/ui/selectionList';
+import {
+    createSessionProjectKeyResolverV1, createWorkspaceRefResolverV1, projectWorkspaceRefV1, resolveWorkspacePathBasenameV1,
+} from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { projectSessionFolderPickerRows, type SessionFolderPickerRow } from '@/sync/domains/session/organization/sections';
+import { buildSessionFolderWorkspaceRefKey } from '@/sync/domains/session/folders/workspaceRefs';
+import { buildProjectGroupDisplayIndex, projectGroupIdentityKey, readSessionListProjectDisplay } from '@/sync/domains/workspaces/projectGroupDisplay';
+import { readProjectAccountWorkspaceRefs, useProjectAccountRows, type ProjectAccountRowsSnapshot } from '@/sync/domains/workspaces/projectAccountRows';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
 import { t } from '@/text';
 
-export type SessionFolderSelectionTarget = Readonly<{ folderId: string; title: string; depth: number }>;
-export type SessionFolderSelectionOption = Readonly<{ id: string; folderId: string | null; label: string; depth: number }>;
+type SessionFolderSelectionGroup = Readonly<{ key: string; title: string; kind: 'sections' | 'project' }>;
+export type SessionFolderSelectionTarget = Readonly<{
+    folderId: string; title: string; depth: number; group?: SessionFolderSelectionGroup;
+}>;
+export type SessionFolderSelectionOption = Readonly<{
+    id: string; folderId: string | null; label: string; depth: number; group?: SessionFolderSelectionGroup;
+}>;
+
+type FolderProjectRows = Pick<ProjectAccountRowsSnapshot, 'workspaceRefs' | 'organizations' | 'sessionProjectKeyResolver'>;
+
+export function buildSessionFolderProjectDisplay(rows: FolderProjectRows) {
+    const context = workspaceRefResolutionContextV1();
+    return {
+        resolveCheckout: createWorkspaceRefResolverV1(rows.workspaceRefs, context),
+        resolveProject: rows.sessionProjectKeyResolver ?? createSessionProjectKeyResolverV1(rows.workspaceRefs, context),
+        byKey: buildProjectGroupDisplayIndex(rows.workspaceRefs, rows.organizations),
+    };
+}
+
+type ProjectDisplay = ReturnType<typeof buildSessionFolderProjectDisplay>;
+
+/** Project titles come from the opened Account's existing projection. */
+export function useSessionFolderProjectDisplay(serverId: string | null, enabled: boolean): ProjectDisplay | undefined {
+    const rows = useProjectAccountRows(rows => rows && areServerProfileIdentifiersEquivalent(rows.scope.serverId, serverId)
+        && readProjectAccountWorkspaceRefs({ projectAccountRows: rows }) ? rows : null, enabled);
+    const workspaceRefs = rows?.workspaceRefs;
+    const organizations = rows?.organizations;
+    const sessionProjectKeyResolver = rows?.sessionProjectKeyResolver;
+    return React.useMemo(() => workspaceRefs && organizations
+        ? buildSessionFolderProjectDisplay({ workspaceRefs, organizations, sessionProjectKeyResolver })
+        : undefined, [workspaceRefs, organizations, sessionProjectKeyResolver]);
+}
+
+function readProjectGroup(
+    workspace: NonNullable<SessionFolderPickerRow['section']['project']>,
+    serverId: string,
+    key: string,
+    projects?: ProjectDisplay,
+    projectTitle?: string | null,
+): SessionFolderSelectionGroup {
+    const checkout = workspace.t === 'workspaceRef'
+        ? projects?.resolveCheckout({ id: workspace.workspaceRefId, serverId })
+        : undefined;
+    const ref = checkout?.kind === 'resolved' ? checkout.ref : null;
+    const scoped = workspace.t === 'workspaceScope'
+        ? projects?.resolveProject({ machineId: workspace.machineId, path: workspace.rootPath }, serverId)
+        : undefined;
+    const projectKey = ref ? projectWorkspaceRefV1(ref)
+        : scoped?.kind === 'resolved' ? scoped.projectKey
+            : workspace.t === 'workspaceRef' ? { serverId, projectKey: workspace.workspaceRefId } : null;
+    const admittedTitle = projectKey && projects ? readSessionListProjectDisplay({ projectKey }, projects.byKey)?.title : null;
+    const path = workspace.t === 'workspaceScope' ? workspace.rootPath : ref?.rootPath;
+    return {
+        key: projectKey ? projectGroupIdentityKey(projectKey) : key,
+        title: projectTitle?.trim() || admittedTitle || (path ? resolveWorkspacePathBasenameV1(path) : null)
+            || t('common.unavailable'),
+        kind: 'project',
+    };
+}
+
+/** Filing options and library headings consume the same ordered folder and Project facts. */
+export function projectSessionFolderSelectionTargets(
+    sections: Parameters<typeof projectSessionFolderPickerRows>[0],
+    serverId: string,
+    project?: Parameters<typeof projectSessionFolderPickerRows>[2],
+    options?: Parameters<typeof projectSessionFolderPickerRows>[3],
+    projects?: ProjectDisplay,
+    projectTitle?: string | null,
+): readonly (SessionFolderPickerRow & Readonly<{ group: SessionFolderSelectionGroup }>)[] {
+    const rows = projectSessionFolderPickerRows(sections, serverId, project, options);
+    const sectionsGroup: SessionFolderSelectionGroup = { key: 'sections', title: t('sessionsList.sectionsMenuTitle'), kind: 'sections' };
+    const byWorkspace = new Map<string, SessionFolderSelectionGroup>();
+    const targets = rows.map(row => {
+        const workspace = row.section.project;
+        if (!workspace) return { ...row, group: sectionsGroup };
+        const home = workspace.serverId ?? row.section.address.serverId;
+        const key = buildSessionFolderWorkspaceRefKey({ ...workspace, serverId: home });
+        let group = byWorkspace.get(key);
+        if (!group) {
+            group = readProjectGroup(workspace, home, key, projects, projectTitle);
+            byWorkspace.set(key, group);
+        }
+        return { ...row, group };
+    });
+    return targets;
+}
+
+export function groupSessionFolderSelectionTargets<T extends Readonly<{ group?: SessionFolderSelectionGroup }>>(
+    targets: readonly T[],
+): readonly Readonly<{ group?: SessionFolderSelectionGroup; targets: readonly T[] }>[] {
+    const groups = new Map<string, { group?: SessionFolderSelectionGroup; targets: T[] }>();
+    for (const target of targets) {
+        const key = target.group?.key ?? '';
+        const group = groups.get(key);
+        if (group) group.targets.push(target);
+        else groups.set(key, { group: target.group, targets: [target] });
+    }
+    const ordered = [...groups.values()];
+    return [...ordered.filter(entry => entry.group?.kind !== 'project'), ...ordered.filter(entry => entry.group?.kind === 'project')];
+}
 
 /** The no-folder choice's option id; a folder id never takes this value. */
 export const SESSION_FOLDER_SELECTION_ROOT_ID = 'root';
@@ -16,7 +124,7 @@ export function buildSessionFolderSelectionOptions(
 ): readonly SessionFolderSelectionOption[] {
     return [
         { id: SESSION_FOLDER_SELECTION_ROOT_ID, folderId: null, label: t('sessionsList.moveToWorkspaceRoot'), depth: 0 },
-        ...folderTargets.map((folder) => ({ id: folder.folderId, folderId: folder.folderId, label: folder.title, depth: folder.depth })),
+        ...folderTargets.map((folder) => ({ id: folder.folderId, folderId: folder.folderId, label: folder.title, depth: folder.depth, group: folder.group })),
     ];
 }
 

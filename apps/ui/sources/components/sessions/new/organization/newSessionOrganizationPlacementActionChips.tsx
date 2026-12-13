@@ -4,7 +4,7 @@ import { View } from 'react-native';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
 import type { SelectionListStep } from '@/components/ui/selectionList';
 import { buildSessionTagsMenuContent } from '@/components/sessions/organization/SessionTagsMenuContent';
-import { buildSessionFolderSelectionListOption } from '@/components/sessions/organization/sessionFolderSelectionOptions';
+import { buildSessionFolderSelectionListOption, groupSessionFolderSelectionTargets, projectSessionFolderSelectionTargets, type SessionFolderSelectionTarget } from '@/components/sessions/organization/sessionFolderSelectionOptions';
 import { resolveSessionSectionIcon } from '@/components/sessions/organization/sessionSectionIcons';
 import { resolveSessionSectionChoiceLabel, type SectionAddress, type SessionSection } from '@/sync/domains/session/organization/sections';
 import type { IconName } from '@/components/ui/icons/Icon';
@@ -128,7 +128,7 @@ export function createNewSessionOrganizationPlacementActionChips(params: Readonl
     tagIds: readonly string[];
     /** Readable sections on the chosen Account; foreign or unavailable ones are not offered. */
     sections: readonly SessionSection[];
-    folderTargets?: readonly Readonly<{ section: SessionSection; depth: number }>[];
+    folderTargets?: readonly (Pick<SessionFolderSelectionTarget, 'depth' | 'group'> & Readonly<{ section: SessionSection }>)[];
     tags: readonly Readonly<{ id: string; label: string }>[];
     iconColor: string;
     onSectionSelect: (next: SectionAddress | null) => void;
@@ -139,7 +139,7 @@ export function createNewSessionOrganizationPlacementActionChips(params: Readonl
 }>): readonly AgentInputExtraActionChip[] {
     if (!params.enabled) return [];
     const unavailableLabel = t('common.unavailable');
-    const choices = params.folderTargets ?? params.sections.filter(section => section.display.status === 'available').map(section => ({ section, depth: 0 }));
+    const choices = params.folderTargets ?? projectSessionFolderSelectionTargets(params.sections, params.sections[0]?.address.serverId ?? '');
     const selected = params.sectionAddress
         ? params.sections.find(section => section.address.serverId === params.sectionAddress?.serverId
             && section.address.sectionId === params.sectionAddress.sectionId) ?? null
@@ -149,22 +149,24 @@ export function createNewSessionOrganizationPlacementActionChips(params: Readonl
     const sectionRoot: SelectionListStep = {
         id: 'new-session-section-root',
         title: t('sessionsList.sectionTitle'),
-        sections: [{
-            kind: 'static',
-            id: 'new-session-sections',
-            options: [
+        sections: [
+            { kind: 'static', id: 'new-session-unfiled', options: [
                 { id: NO_SECTION_OPTION_ID, label: t('sessionsList.noSection'),
                     icon: () => normalizeNodeForView(<Icon name="folder" size={AGENT_INPUT_MENU_ICON_SIZE_PX} color={params.iconColor} />),
                     onSelect: () => params.onSectionSelect(null) },
-                ...choices.map(({ section, depth }) => buildSessionFolderSelectionListOption({
+            ] },
+            ...groupSessionFolderSelectionTargets(choices).map(({ group, targets }) => ({
+                kind: 'static' as const, id: `new-session-folders:${group?.key ?? 'sections'}`,
+                title: group?.title ?? t('sessionsList.sectionsMenuTitle'),
+                options: targets.map(({ section, depth }) => buildSessionFolderSelectionListOption({
                     id: section.address.sectionId,
                     label: resolveSessionSectionChoiceLabel(section, { unavailableLabel }).choiceLabel,
                     icon: () => normalizeNodeForView(<Icon name={resolveSessionSectionIcon(section.display.status === 'available'
                         ? section.display.value.icon : null)} size={AGENT_INPUT_MENU_ICON_SIZE_PX} color={params.iconColor} />),
                     onSelect: () => params.onSectionSelect(section.address),
                 }, depth)),
-            ],
-        }],
+            })),
+        ],
     };
     const tagContent = buildSessionTagsMenuContent({
         tags: params.tags,

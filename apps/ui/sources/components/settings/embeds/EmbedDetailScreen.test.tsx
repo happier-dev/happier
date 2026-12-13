@@ -161,6 +161,11 @@ describe('Settings → Embeds detail (create, real token controller)', () => {
         });
         storage.getState().applySessionOrganizationSnapshot(harness.scope.serverId, {
             ...snapshot, folders: [...folders,
+                { ...folders[0]!, folderId: 'child', folderKey: 'child', parentFolderId: 'leads', parentFolderKey: 'leads',
+                    displayState: { status: 'available', value: { name: 'Hotfixes', icon: null } } },
+                { ...folders[0]!, folderId: 'project', folderKey: 'project',
+                    displayState: { status: 'available', value: { name: 'Relay', icon: null,
+                        workspace: { t: 'workspaceScope', serverId: harness.scope.serverId, machineId: 'first-machine', rootPath: '/work/Customer Portal' } } } },
                 { ...folders[0]!, folderId: 'locked', folderKey: 'locked',
                     displayState: { status: 'locked', reason: 'account_key_unavailable' } },
                 { ...folders[0]!, folderId: 'archived', folderKey: 'archived', archivedAt: 2 },
@@ -176,8 +181,10 @@ describe('Settings → Embeds detail (create, real token controller)', () => {
             sessions.onChange(setEmbedSessions(sessions.draft, { machineId: 'first-machine', agentTargetKey: 'agent:happier.agent.codex/codex' }));
         });
         const picker = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'settings-embed-folder')!;
-        expect(picker().props.items).toContainEqual({ id: 'leads', title: 'Leads' });
-        expect(picker().props.items).toContainEqual({ id: 'locked', title: t('sessionsList.lockedSection') });
+        expect(picker().props.items).toContainEqual(expect.objectContaining({ id: 'leads', title: 'Leads' }));
+        expect(picker().props.items).toContainEqual(expect.objectContaining({ id: 'child', title: 'Hotfixes', treeDepth: 1 }));
+        expect(picker().props.items).toContainEqual(expect.objectContaining({ id: 'project', title: 'Relay', category: 'Customer Portal' }));
+        expect(picker().props.items).toContainEqual(expect.objectContaining({ id: 'locked', title: t('sessionsList.lockedSection') }));
         const choiceIds = picker().props.items.map((item: { id: string }) => item.id);
         expect(choiceIds).not.toContain('foreign');
         expect(choiceIds).not.toContain('archived');

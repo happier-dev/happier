@@ -17,7 +17,7 @@ import {
     createSessionOrganizationTagWithLabel,
     requireSessionOrganizationMutationScope,
 } from '@/sync/ops/sessionOrganization';
-import { projectSessionFolderPickerRows } from '@/sync/domains/session/organization/sections';
+import { buildSessionFolderProjectDisplay, projectSessionFolderSelectionTargets, type SessionFolderSelectionTarget } from '@/components/sessions/organization/sessionFolderSelectionOptions';
 import { resolveSessionProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
@@ -70,7 +70,7 @@ export function useNewSessionOrganizationPlacement(params: Readonly<{
     sections: readonly SessionSection[];
     setSectionAddress: (next: SectionAddress | null) => void;
     /** Readable sections in the chosen Account, for hosts that present a placement field. */
-    folderTargets: readonly Readonly<{ folderId: string; title: string; depth: number }>[];
+    folderTargets: readonly SessionFolderSelectionTarget[];
     actionChips: readonly AgentInputExtraActionChip[];
     setFolderId: (folderId: string | null) => void;
     setTagIds: (tagIds: readonly string[]) => void;
@@ -111,20 +111,21 @@ export function useNewSessionOrganizationPlacement(params: Readonly<{
     const projectRows = useProjectAccountRows(rows => rows?.coverage === 'complete'
         && areServerAccountScopesEqual(rows.scope, binding?.scope) ? rows : null,
     enabled && params.directoryKind !== 'managed' && Boolean(machineId && params.directory));
+    const projectDisplay = React.useMemo(() => projectRows ? buildSessionFolderProjectDisplay(projectRows) : undefined, [projectRows]);
     const folderTargets = React.useMemo(() => {
         const metadata = { machineId, path: params.directory };
         const project = machineId && params.directory && projectRows
             ? projectRows.sessionProjectKeyResolver?.(metadata, serverId)
                 ?? resolveSessionProjectKeyV1(metadata, serverId, projectRows.workspaceRefs, workspaceRefResolutionContextV1())
             : null;
-        return projectSessionFolderPickerRows(sections, serverId, {
+        return projectSessionFolderSelectionTargets(sections, serverId, {
             projectKey: project?.kind === 'resolved' ? project.projectKey : null,
             workspaceId: project?.kind === 'resolved' ? project.ref?.id : null,
             workspace: normalizeSessionFolderWorkspaceRef(params.directoryKind === 'managed'
                 ? { t: 'managedSessions', serverId, machineId }
                 : { t: 'workspaceScope', serverId, machineId, rootPath: params.directory }),
-        });
-    }, [sections, serverId, machineId, params.directoryKind, params.directory, projectRows]);
+        }, undefined, projectDisplay);
+    }, [sections, serverId, machineId, params.directoryKind, params.directory, projectRows, projectDisplay]);
     const placementTargets = React.useMemo(() => folderTargets.map(folder => ({ folderId: folder.folderId, serverId })),
         [folderTargets, serverId]);
     const tags = React.useMemo(() => {

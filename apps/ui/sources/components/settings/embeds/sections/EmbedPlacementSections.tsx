@@ -11,6 +11,9 @@ import { buildSessionTagsMenuContent } from '@/components/sessions/organization/
 import {
     SESSION_FOLDER_SELECTION_ROOT_ID,
     buildSessionFolderSelectionOptions,
+    groupSessionFolderSelectionTargets,
+    projectSessionFolderSelectionTargets,
+    useSessionFolderProjectDisplay,
     resolveSessionFolderSelectionLabel,
     type SessionFolderSelectionTarget,
 } from '@/components/sessions/organization/sessionFolderSelectionOptions';
@@ -25,7 +28,6 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Item } from '@/components/ui/lists/Item';
 import { Typography } from '@/constants/Typography';
 import { buildSessionOrganizationListViewState } from '@/sync/domains/session/organization/viewState';
-import { resolveSessionSectionChoiceLabels } from '@/sync/domains/session/organization/sections';
 import { buildSessionOrganizationTagLabelById } from '@/sync/domains/session/organization/tagLabels';
 import { useSessionOrganizationProjection, useSetting, useActiveMachineFacts } from '@/sync/store/hooks';
 import { resolveMachinePickerPresence } from '@/sync/domains/machines/identity/resolveMachinePickerPresence';
@@ -94,18 +96,19 @@ function EmbedConnectedAccountControl(props: Readonly<{
 function resolveEmbedFolderTargets(
     projection: ReturnType<typeof useSessionOrganizationProjection>,
     serverId: string | null,
+    projects?: ReturnType<typeof useSessionFolderProjectDisplay>,
 ): readonly SessionFolderSelectionTarget[] {
     if (!serverId) return [];
     const { sections } = buildSessionOrganizationListViewState({ serverId, projection });
-    const labels = resolveSessionSectionChoiceLabels(sections, { unavailableLabel: t('common.unavailable') });
-    return sections.map(section => ({ folderId: section.address.sectionId, title: labels.get(section.address.sectionId)!, depth: 0 }));
+    return projectSessionFolderSelectionTargets(sections, serverId, {}, { includeAllProjects: true, includeLocked: true }, projects);
 }
 
 function useEmbedFolderTargets(props: OrganizationContext): readonly SessionFolderSelectionTarget[] {
     const projection = useSessionOrganizationProjection(props.serverId);
+    const projects = useSessionFolderProjectDisplay(props.serverId, Boolean(props.serverId));
     return React.useMemo(
-        () => resolveEmbedFolderTargets(projection, props.serverId),
-        [projection, props.serverId],
+        () => resolveEmbedFolderTargets(projection, props.serverId, projects),
+        [projection, props.serverId, projects],
     );
 }
 
@@ -164,7 +167,10 @@ export const EmbedOrganizationSection = React.memo(function EmbedOrganizationSec
                     open={folderOpen}
                     onOpenChange={(next) => setFolderOpen(props.disabled ? false : next)}
                     selectedId={organization.folderId ?? SESSION_FOLDER_SELECTION_ROOT_ID}
-                    items={buildSessionFolderSelectionOptions(folderTargets).map((option) => ({ id: option.id, title: option.label }))}
+                    items={groupSessionFolderSelectionTargets(buildSessionFolderSelectionOptions(folderTargets)).flatMap(({ targets }) => targets.map(option => ({
+                        id: option.id, title: option.label, ...(option.group ? { category: option.group.title } : {}),
+                        ...(option.depth ? { treeDepth: option.depth } : {}),
+                    })))}
                     onSelect={(id) => {
                         setFolderOpen(false);
                         setOrganization({ ...organization, folderId: id === SESSION_FOLDER_SELECTION_ROOT_ID ? null : id });

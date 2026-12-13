@@ -3,7 +3,8 @@ import * as React from 'react';
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { useUnistyles } from 'react-native-unistyles';
-import { projectSessionFolderPickerRows, type SessionSection } from '@/sync/domains/session/organization/sections';
+import type { SessionSection } from '@/sync/domains/session/organization/sections';
+import { groupSessionFolderSelectionTargets, projectSessionFolderSelectionTargets, type useSessionFolderProjectDisplay } from './sessionFolderSelectionOptions';
 import type { SessionFolderProjectFactsV1 } from '@happier-dev/protocol/sessions/organization/folders';
 import { t } from '@/text';
 
@@ -47,6 +48,7 @@ export type SessionSectionMoveMenuInput = Readonly<{
     canCreate: boolean;
     project?: SessionFolderProjectFactsV1;
     entityKind?: 'session' | 'workflow';
+    projects?: ReturnType<typeof useSessionFolderProjectDisplay>;
 }>;
 
 /**
@@ -55,21 +57,22 @@ export type SessionSectionMoveMenuInput = Readonly<{
  * the same choices, so every entry point files through the same places with the same names.
  */
 export function buildSessionSectionMoveMenuItems(input: SessionSectionMoveMenuInput): (DropdownMenuItem & { depth?: number })[] {
-    const rows = projectSessionFolderPickerRows(input.sections, input.serverId, input.project, {
+    const projectTitle = input.projectTitle?.trim() || null;
+    const rows = projectSessionFolderSelectionTargets(input.sections, input.serverId, input.project, {
         includeAllProjects: input.entityKind === 'workflow',
-    });
+    }, input.projects, input.entityKind === 'workflow' ? null : projectTitle);
+    const groups = groupSessionFolderSelectionTargets(rows);
     const allIn = (sectionId: string | null) => input.currentSectionIds.length > 0
         && input.currentSectionIds.every((current) => current === sectionId);
-    const category = t('sessionsList.sectionsMenuTitle');
-    const items: (DropdownMenuItem & { depth?: number })[] = rows.map(({ section, title, depth }) => ({
+    const items: (DropdownMenuItem & { depth?: number })[] = groups.flatMap(({ targets }) => targets.map(({ section, title, depth, group }) => ({
         id: `${SECTION_ITEM_PREFIX}${section.address.sectionId}`,
         title,
         depth,
-        category,
+        category: group.title,
         icon: <MoveIcon name={resolveSessionSectionIcon(section.display.status === 'available' ? section.display.value.icon : null)}
             color={input.iconColor} />,
         ...(allIn(section.address.sectionId) ? { checked: true } : {}),
-    }));
+    })));
     if (input.canCreate) {
         items.push({ id: NEW_ITEM_ID, title: t('sessionsList.newSectionEllipsis'),
             icon: <MoveIcon name="plus" color={input.iconColor} /> });

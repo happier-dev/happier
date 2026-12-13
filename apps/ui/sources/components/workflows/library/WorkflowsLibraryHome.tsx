@@ -88,7 +88,7 @@ import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScop
 import { AccountWorkflowRowAnchor, isAccountWorkflowOff, isAccountWorkflowReviewRequired,
     type AccountWorkflowLibraryRow } from './AccountWorkflowRowAnchor';
 import { useWorkflowLibraryView, workflowLibraryRowTitle as rowTitle, type WorkflowLibraryRow } from './useWorkflowLibraryView';
-import { projectSessionFolderPickerRows } from '@/sync/domains/session/organization/sections';
+import { groupSessionFolderSelectionTargets, projectSessionFolderSelectionTargets, useSessionFolderProjectDisplay } from '@/components/sessions/organization/sessionFolderSelectionOptions';
 import { useWorkflowLibrarySpaceHeader } from './useWorkflowLibrarySpaceHeader';
 import { WorkflowLibraryFreshness } from './WorkflowLibraryFreshness';
 import { WorkflowCollectionSelection } from './WorkflowCollectionSelection';
@@ -225,13 +225,17 @@ export function WorkflowsLibraryHome(): React.ReactElement {
         && (libraryView.inventoryPending || (needle.length === 0 && library.status !== 'loaded'));
     const projects = libraryView.projectsByWorkflow;
     const { workflowSections } = libraryView;
+    const folderServerId = workflowSections.sections[0]?.address.serverId ?? null;
+    const folderProjects = useSessionFolderProjectDisplay(folderServerId, workflowSections.sections.some(folder => Boolean(folder.project)));
     const groups = React.useMemo(() => {
         const source = display.groupBy === 'source' ? LIBRARY_GROUPS : workflowLibraryProjectAxis(projects);
-        const serverId = workflowSections.sections[0]?.address.serverId;
-        const folderRows = serverId ? projectSessionFolderPickerRows(workflowSections.sections, serverId, {}, { includeLocked: true, includeAllProjects: true }) : [];
-        const sectionGroups = new Map(folderRows.map(folder => [folder.folderId, {
-            key: `section:${folder.folderId}`, title: folder.title,
-        }]));
+        const folderRows = folderServerId ? projectSessionFolderSelectionTargets(workflowSections.sections, folderServerId, {},
+            { includeLocked: true, includeAllProjects: true }, folderProjects) : [];
+        const sectionGroups = new Map(groupSessionFolderSelectionTargets(folderRows).flatMap(({ targets }) =>
+            targets.map(folder => [folder.folderId, {
+                key: `section:${folder.folderId}`, title: folder.path.join(' / '),
+                section: { key: folder.group.key, title: folder.group.title },
+            }] as const)));
         const groupOf = (row: LibraryRow) => {
             const folderId = 'definition' in row ? workflowSections.assignmentFor(row.definition.definitionId) : null;
             return (folderId ? sectionGroups.get(folderId)?.key : undefined) ?? source.groupOf(row);
@@ -248,7 +252,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
             groupOf,
             ...(reserveLibrary ? { retainEmpty: true } : {}),
         };
-    }, [display.groupBy, libraryLoading, projects, rows, workflowSections]);
+    }, [display.groupBy, folderProjects, folderServerId, libraryLoading, projects, rows, workflowSections]);
     const model = useHappierCollection<LibraryRow>({
         selection: 'multiple',
         items: rows,

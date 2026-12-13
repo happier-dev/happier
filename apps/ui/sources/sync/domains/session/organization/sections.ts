@@ -112,6 +112,7 @@ export type SessionFolderPickerRow = Readonly<{
     folderId: string;
     title: string;
     depth: number;
+    path: readonly string[];
 }>;
 
 /** Ordered filing destinations for one Home. A Project branch is offered only in that Project. */
@@ -129,13 +130,14 @@ export function projectSessionFolderPickerRows(
             parentId: section.parentId ?? null, workspace, sortKey: section.sortKey ?? undefined }];
     });
     const rows: SessionFolderPickerRow[] = [];
-    const append = (node: SessionFolderTreeNode<(typeof folders)[number]>) => {
+    const append = (node: SessionFolderTreeNode<(typeof folders)[number]>, parentPath: readonly string[]) => {
+        const path = [...parentPath, node.name];
         if (options.includeLocked || node.section.display.status === 'available') {
-            rows.push({ section: node.section, folderId: node.id, title: node.name, depth: node.depth });
+            rows.push({ section: node.section, folderId: node.id, title: node.name, depth: node.depth, path });
         }
-        node.children.forEach(append);
+        node.children.forEach(child => append(child, path));
     };
-    buildSessionFolderTreeFromFilteredFolders(folders).rootNodes.forEach(append);
+    buildSessionFolderTreeFromFilteredFolders(folders).rootNodes.forEach(node => append(node, []));
     return rows;
 }
 

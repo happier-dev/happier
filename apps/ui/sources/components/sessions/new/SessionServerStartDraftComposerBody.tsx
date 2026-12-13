@@ -14,7 +14,7 @@ import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
 import { Typography } from '@/constants/Typography';
-import { SESSION_FOLDER_SELECTION_ROOT_ID, buildSessionFolderSelectionListOption, resolveSessionFolderSelectionLabel } from '@/components/sessions/organization/sessionFolderSelectionOptions';
+import { SESSION_FOLDER_SELECTION_ROOT_ID, buildSessionFolderSelectionListOption, groupSessionFolderSelectionTargets, resolveSessionFolderSelectionLabel } from '@/components/sessions/organization/sessionFolderSelectionOptions';
 import type { SessionServerStartDraftSeed } from './serverStartDraftComposer';
 import type { SessionServerStartDraftRecipe } from './useSessionServerStartDraftRecipe';
 import { SessionPlacementChips } from './placement/SessionPlacementChips';
@@ -218,8 +218,10 @@ function ComposerFields(props: Readonly<{
                             id: 'server-start-draft-folder',
                             title: t('settingsSession.sessionPlacement.title'),
                             inputPlaceholder: t('sessionsList.moveSheetSearchPlaceholder'),
-                            sections: [{ kind: 'static', id: 'folders', options: folderOptions.map(option =>
-                                buildSessionFolderSelectionListOption({ id: option.id, label: option.label }, option.depth)) }],
+                            sections: groupSessionFolderSelectionTargets(folderOptions).map(({ group, targets }) => ({
+                                kind: 'static', id: group?.key ?? 'root', ...(group ? { title: group.title } : {}),
+                                options: targets.map(option => buildSessionFolderSelectionListOption({ id: option.id, label: option.label }, option.depth)),
+                            })),
                         }}
                         onSelect={id => {
                             const choice = folderOptions.find(option => option.id === id);

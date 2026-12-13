@@ -52,6 +52,26 @@ describe('qualified Session Section selection', () => {
         await screen.unmount();
     });
 
+    it('shows Project folders under their Project when filing a Workflow', async () => {
+        const project = { t: 'workspaceScope', serverId: 'home', rootPath: '/work/Customer Portal', machineId: 'machine' } as const;
+        const hotfixes: SessionSection = { address: { serverId: 'home', sectionId: 'hotfixes' }, project,
+            parentId: null, sortKey: null, display: { status: 'available', value: { name: 'Hotfixes', icon: null } } };
+        const relay: SessionSection = { ...hotfixes, address: { serverId: 'home', sectionId: 'relay' }, parentId: 'hotfixes',
+            display: { status: 'available', value: { name: 'Relay', icon: null } } };
+        const screen = await renderScreen(<ModalProvider children={null} />);
+        let selection!: Promise<SectionAddress | null | undefined>;
+        await act(async () => { selection = openSessionFolderSelection({
+            sourceLabel: 'Workflow', serverId: 'home', sections: [...sections, hotfixes, relay], value: null, entityKind: 'workflow',
+        }); });
+        const labels = screen.getTextContent();
+        expect(labels).toContain('Customer Portal');
+        expect(labels.indexOf('Customer Portal')).toBeLessThan(labels.indexOf('Hotfixes'));
+        expect(labels.indexOf('Hotfixes')).toBeLessThan(labels.indexOf('Relay'));
+        await screen.pressByTestIdAsync('session-folder-selection:root:option:session.section.move:section:relay');
+        await expect(selection).resolves.toEqual(relay.address);
+        await screen.unmount();
+    });
+
     it.each(['project', 'section:id:with:separators'])('returns the canonical %s target through the mounted shared list', async (choice) => {
         const screen = await renderScreen(<ModalProvider children={null} />);
         let selection!: Promise<SectionAddress | null | undefined>;

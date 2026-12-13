@@ -471,17 +471,70 @@ describe('workflow library page anatomy', () => {
             const { HostCollection } = await import('@happier-dev/plugin-ui');
             const library = () => screen.findAllByType(HostCollection).find(node => node.props.testID === 'workflows-home:collection')!;
             await vi.waitFor(() => expect(library().props.model.keys).toEqual([definitionId]));
+            await vi.waitFor(() => expect(storage.getState().organizationWorkflowFolderAssignmentsByServerId[scope.serverId]).toBeDefined());
             const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
             await act(async () => {
                 expect(await createDefaultActionExecutor().execute('session.folder.set', {
                     entityKind: 'workflow', entityId: definitionId, folderId: subfolder.folderId,
                 }, { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId })).toMatchObject({ ok: true });
             });
-            await vi.waitFor(() => expect(library().props.model.sections).toEqual(expect.arrayContaining([
-                expect.objectContaining({ group: expect.objectContaining({ title: 'Hotfixes' }),
-                    items: [expect.objectContaining({ key: definitionId })] }),
-            ])));
+            const filedGroup = (library().props.model.sections as readonly {
+                items: readonly { key: string }[];
+                group: unknown;
+            }[]).find(section => section.items.some(item => item.key === definitionId))?.group;
+            expect(filedGroup).toMatchObject({
+                title: 'Delivery / Hotfixes', section: { key: 'sections' },
+            });
             expect(assigned).toBe(subfolder.folderId);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('shows a filed Workflow under its qualified folder path and Project', async () => {
+        windowSize.width = 1440;
+        const scope = storage.getState().profileScope!;
+        const definitionId = '10000000-0000-4000-8000-000000000098';
+        const workspace = { t: 'workspaceScope', serverId: scope.serverId, machineId: 'qa-machine', rootPath: '/work/Customer Portal' };
+        const release = {
+            folderId: 'delivery', folderKey: 'delivery', archivedAt: null, sortKey: null,
+            parentFolderId: null, parentFolderKey: null, createdAt: 1, updatedAt: 1,
+            display: { t: 'plain', v: { name: 'Delivery', icon: null, workspace } },
+        };
+        const hotfixes = { ...release, folderId: 'hotfixes', folderKey: 'hotfixes',
+            parentFolderId: release.folderId, parentFolderKey: release.folderKey,
+            display: { t: 'plain', v: { name: 'Hotfixes', icon: null, workspace } } };
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [{
+                kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
+                metadata: { title: 'Release notes' }, ownerAccountId: scope.accountId, access: 'owner',
+                contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null,
+            }] } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            return { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' };
+        });
+        const boundary = httpBoundary!;
+        const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        setRuntimeFetch((input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v2/session-organization' && url.searchParams.get('entityKind') === 'workflow') {
+                return Promise.resolve(Response.json({ snapshot: {
+                    schemaVersion: 1, version: 1, folders: [release, hotfixes], folderAssignments: [], pins: [],
+                    tags: [], tagAssignments: [], orderEntries: [], labels: [],
+                    entityFolderAssignments: [{ entityKind: 'workflow', entityId: definitionId, folderId: hotfixes.folderId }],
+                } }));
+            }
+            return boundary.request(input, init);
+        });
+        const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
+        try {
+            const { HostCollection } = await import('@happier-dev/plugin-ui');
+            const collection = () => screen.findAllByType(HostCollection).find(node => node.props.testID === 'workflows-home:collection')!;
+            await vi.waitFor(() => expect(collection().props.model.sections).toEqual(expect.arrayContaining([
+                expect.objectContaining({ group: expect.objectContaining({
+                    title: 'Delivery / Hotfixes', section: expect.objectContaining({ title: 'Customer Portal' }),
+                }), items: [expect.objectContaining({ key: definitionId })] }),
+            ])));
         } finally {
             await screen.unmount();
         }

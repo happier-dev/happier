@@ -3,7 +3,7 @@ import { SelectionList, type SelectionListStep } from '@/components/ui/selection
 import { Modal } from '@/modal';
 import type { SectionAddress, SessionSection } from '@/sync/domains/session/organization/sections';
 import type { SessionFolderProjectFactsV1 } from '@happier-dev/protocol/sessions/organization/folders';
-import { buildSessionFolderSelectionListOption } from './sessionFolderSelectionOptions';
+import { buildSessionFolderSelectionListOption, useSessionFolderProjectDisplay } from './sessionFolderSelectionOptions';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { t } from '@/text';
 import { buildSessionSectionMoveMenuItems, readSessionSectionMoveMenuChoice } from './sessionSectionMoveMenu';
@@ -27,12 +27,13 @@ export type SessionSectionChooserProps = Readonly<{
 
 /** Controlled Info/bulk chooser. Loading, Account lifetime and writes remain with its host. */
 export function SessionSectionChooser(props: SessionSectionChooserProps): React.ReactElement {
+    const projects = useSessionFolderProjectDisplay(props.serverId, props.entityKind === 'workflow');
     const items = buildSessionSectionMoveMenuItems({
         serverId: props.serverId, sections: props.sections,
         currentSectionIds: props.currentSectionIds ?? [props.value?.serverId === props.serverId ? props.value.sectionId : null],
         projectTitle: props.projectTitle ?? null, canCreate: Boolean(props.onCreate),
         unassignedLabel: props.unassignedLabel,
-        project: props.project, entityKind: props.entityKind,
+        project: props.project, entityKind: props.entityKind, projects,
     });
     const [busy, select] = useHappyAction(async (id: string) => {
         if (props.disabledReason) return;
@@ -49,17 +50,23 @@ export function SessionSectionChooser(props: SessionSectionChooserProps): React.
             if (section) props.onChange(section.address);
         }
     });
+    const grouped = new Map<string | undefined, typeof items>();
+    for (const item of items) {
+        const group = grouped.get(item.category);
+        if (group) group.push(item);
+        else grouped.set(item.category, [item]);
+    }
     const rootStep: SelectionListStep = {
         id: 'root',
         title: t('sessionsList.moveSheetTitle', { item: props.sourceLabel }),
         inputPlaceholder: t('sessionsList.moveSheetSearchPlaceholder'),
         emptyStateLabel: props.disabledReason ?? t('sessionsList.moveSheetEmpty'),
-        sections: [{
-            kind: 'static', id: 'folders',
-            options: items.map(item => buildSessionFolderSelectionListOption({ id: item.id, label: item.title,
+        sections: [...grouped].map(([title, choices], index) => ({
+            kind: 'static', id: `folders:${index}`, ...(title ? { title } : {}),
+            options: choices.map(item => buildSessionFolderSelectionListOption({ id: item.id, label: item.title,
                 disabled: busy || Boolean(props.disabledReason) || item.disabled || item.checked,
                 ...(item.icon ? { icon: item.icon } : {}) }, item.depth)),
-        }],
+        })),
     };
     return <SelectionList rootStep={rootStep}
         onSelect={select}

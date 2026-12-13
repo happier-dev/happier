@@ -41,10 +41,13 @@ describe('createNewSessionOrganizationPlacementActionChips', () => {
         expect(chips.map((chip) => chip.key)).toEqual(['organization-folder', 'organization-tags']);
         expect(chips[0]?.collapsedOptionsPopover?.label).toBe('Launch 0.3');
         expect(chips[0]?.collapsedOptionsPopover?.selectedOptionId).toBe('section-a');
-        const folderSection = chips[0]?.collapsedOptionsPopover?.rootStep?.sections[0];
-        if (!folderSection || folderSection.kind !== 'static') throw new Error('Expected section choices');
-        folderSection.options[0]?.onSelect?.();
-        folderSection.options[1]?.onSelect?.();
+        // "No section" leads; the Account's sections follow in their own titled group.
+        const folderSections = chips[0]?.collapsedOptionsPopover?.rootStep?.sections ?? [];
+        const folderOptions = folderSections.flatMap(section => section.kind === 'static' ? section.options : []);
+        expect(folderSections.map(section => section.kind === 'static' ? section.title ?? null : null))
+            .toEqual([null, t('sessionsList.sectionsMenuTitle')]);
+        folderOptions[0]?.onSelect?.();
+        folderOptions[1]?.onSelect?.();
         expect(onSectionSelect.mock.calls).toEqual([[null], [launch.address]]);
 
         const tagStep = chips[1]?.collapsedOptionsPopover?.rootStep;
