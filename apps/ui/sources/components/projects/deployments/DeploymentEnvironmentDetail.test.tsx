@@ -1425,6 +1425,38 @@ describe('Project deployments page', () => {
     }
   });
 
+  it('omits owner-only app-source catalog check and Set it up agent actions when capabilities.manage is false', async () => {
+    const base = environmentDetailForHome();
+    const detail = {
+      ...base,
+      environment: {
+        ...base.environment,
+        capabilities: { ...base.environment.capabilities, manage: false, manageBindings: false, manageTargets: false, deploy: false },
+      },
+      content: {
+        ...base.content,
+        template: {
+          templateRef: { sourceId: 'src-missing', templateId: 'postgres', version: '1.0.0' },
+          installedAtMs: 1,
+        },
+      },
+    };
+    const { controller } = controllerFor({ detail });
+    const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+      demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null}
+      review={noReview} onOpenReceipt={() => {}} />);
+    try {
+      await waitForContent(screen, 'project-deployments.environment.menu');
+      const { DeploymentEnvironmentAgentActions } = await import('./DeploymentEnvironmentAgentActions');
+      expect(screen.findAllByType(DeploymentEnvironmentAgentActions)).toHaveLength(0);
+      expect(screen.findByTestId('project-deployments.environment.attention.catalogUpdate')).toBeNull();
+      expect(screen.findByTestId('project-deployments.environment.attention.catalogUpdate.loading')).toBeNull();
+    } finally {
+      await screen.unmount();
+      await act(async () => { controller.retire(); });
+    }
+  });
+
   it('draws no setup control and opens no prompt-only authoring until the person has a record for Environments', async () => {
     const base = environmentDetailForHome();
     const detail = { ...base, content: { ...base.content, definition: { kind: 'repository' as const, ref: 'main' } },

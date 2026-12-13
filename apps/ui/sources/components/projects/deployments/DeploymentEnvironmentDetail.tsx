@@ -494,7 +494,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     [backupConfigured, props.serverId, props.environmentId]);
     const navigationScope = React.useMemo(() => ({ serverId: props.serverId, accountId: props.accountId }), [props.serverId, props.accountId]);
     const catalogUpdate = useRegistryAppUpdate(detail,
-      overview && props.demand.mounted && props.demand.visible && props.demand.focused,
+      overview && Boolean(detail?.environment.capabilities.manage) && props.demand.mounted && props.demand.visible && props.demand.focused,
       props.lifetime?.scope ?? navigationScope);
     const onNavigate = props.onNavigate ?? setOwnDestination;
     // Automations sit under the Settings panel; a link to them (Project defaults) scrolls there (D16, F8).
@@ -786,13 +786,13 @@ export const DeploymentEnvironmentDetail = React.memo(
       receipt: active.snapshot.value !== null ? 'ready' : active.snapshot.status,
       history: history.snapshot.value !== null ? 'ready' : history.snapshot.status });
     const offline = ready && machineOnline === false;
-    const environmentAgentActions = (
+    const environmentAgentActions = detail.environment.capabilities.manage ? (
       <DeploymentEnvironmentAgentActions serverId={props.serverId} environmentId={detail.environment.id}
         controllerMachineId={controllerMachineId ?? undefined}
         preparation={!props.preparationInList && props.lifetime && detail.content.definition.kind === 'repository'
           ? { lifetime: props.lifetime, projectSourceId: detail.environment.projectSourceId } : undefined}
         compact={props.phone} emphasis={ready ? 'secondary' : 'primary'} placement={ready ? 'section' : 'facts'} />
-    );
+    ) : null;
     const { review, environmentId } = props;
     // Turn the page on or off for the whole Environment. Each Domain's replacement keeps its own review: a held one opens
     // the page's approval, and the first refused Domain is the press's outcome.
@@ -1242,7 +1242,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       reviewPending,
       latest,
       health: overview ? detail.healthAggregate ?? null : null,
-      catalogUpdate: overview && Boolean(templateRef && (catalogUpdatePending || catalogUpdate.upstream
+      catalogUpdate: overview && detail.environment.capabilities.manage && Boolean(templateRef && (catalogUpdatePending || catalogUpdate.upstream
         && catalogUpdate.upstream.state !== 'current' || catalogUpdate.error)),
       maintenance: maintenanceOn,
     });
