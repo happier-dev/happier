@@ -112,7 +112,7 @@ export function startHomeMonitorWorker(options: Readonly<{
     const triggerSelect = {
         id: true, automationId: true, revision: true, scheduledAt: true, kind: true,
         eventPluginId: true, eventLocalId: true, sourceSelectorId: true, definitionEnvelope: true, subjectKind: true, subjectKey: true,
-        automation: { select: { accountId: true } },
+        automation: { select: { accountId: true, scopeSessionId: true } },
     } as const;
 
     function findNextTrigger() {
@@ -177,7 +177,7 @@ export function startHomeMonitorWorker(options: Readonly<{
                 const updated = await tx.automationTrigger.updateMany({ where: claimed,
                     data: { definitionEnvelope: JSON.stringify(retained) } });
                 if (updated.count === 0 || fence.status !== 'ready') return;
-                const result = await admitHomeMonitorTransitionInTx({ tx, accountId, trigger, definition: state.definition, bundledMachineId,
+                const result = await admitHomeMonitorTransitionInTx({ tx, accountId, trigger, scopeSessionId: trigger.automation.scopeSessionId, definition: state.definition, bundledMachineId,
                     due: new Date(pending.dueMs), transition: pending.transition, now: new Date(checkedAt) });
                 if (!result || result.kind === 'ineligible') {
                     if (!state.pending) warn({ module: 'home-monitor', triggerId: trigger.id,

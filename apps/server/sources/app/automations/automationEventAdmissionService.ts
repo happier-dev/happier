@@ -21,7 +21,7 @@ import type { Prisma } from "@prisma/client";
 
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
-import { resolveWorkflowOverlapAdmissionV1 } from "@/app/workflows/workflowPreflightAndDedupe";
+import { resolveWorkflowOverlapAdmissionV1, type WorkflowOverlapAdmissionResultV1 } from "@/app/workflows/workflowPreflightAndDedupe";
 import { type DeclarationIntentIdentity } from "@/app/plugins/availability/declarationReadRows";
 import {
     validateCurrentPluginWebhookInvocationReferenceTxV1,
@@ -116,7 +116,7 @@ export async function admitHomeMonitorTransitionInTx(params: {
     tx: Tx; accountId: string; trigger: {
         id: string; automationId: string; kind: string; eventPluginId: string | null;
         eventLocalId: string | null; revision: number; sourceSelectorId: string | null;
-    }; definition: HomeMonitorDefinitionV1; bundledMachineId?: string; transition: 'failed' | 'recovered'; due: Date; now: Date;
+    }; scopeSessionId: string | null; definition: HomeMonitorDefinitionV1; bundledMachineId?: string; transition: 'failed' | 'recovered'; due: Date; now: Date;
 }) {
     const { tx, accountId, trigger, definition, transition, due, now } = params;
     if (!isHomeMonitorTrigger(trigger)) throw new Error('Home monitor transition requires a Home trigger');
@@ -130,6 +130,9 @@ export async function admitHomeMonitorTransitionInTx(params: {
     });
     const [result] = await admitAutomationRunsTx({
         tx, accountId, admissions: [{ automationId: trigger.automationId, now,
+            queuedRunDisposition: resolveWorkflowOverlapAdmissionV1({
+                triggerKind: 'pluginEvent', scopeSessionId: params.scopeSessionId, activeRuns: [],
+            }).queuedRunDisposition,
             triggerEvidenceEnvelope: encodePlainAutomationOccurrenceEvidence(evidence),
             executionTriggerEvidenceEnvelope: encodeExecutionTriggerEvidence({
                 ...evidence, sourceInstanceId: trigger.id, sourceContractVersion: 1,
@@ -166,6 +169,7 @@ export class AutomationEventAdmissionError extends Error {
 type Candidate = Readonly<{
     groupKey: string;
     automationId: string;
+    scopeSessionId: string | null;
     triggerId: AutomationTriggerId;
     triggerRevision: number;
     occurrenceKey: AutomationOccurrenceKeyV1;
@@ -182,6 +186,7 @@ type Candidate = Readonly<{
 type EncryptedCandidate = Readonly<{
     group: DefinitionGroup<EncryptedDefinition>;
     automationId: string;
+    scopeSessionId: string | null;
     triggerId: AutomationTriggerId;
     triggerRevision: number;
     occurrenceKey: AutomationOccurrenceKeyV1;
@@ -961,6 +966,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             candidates.push({
                 group,
                 automationId: automation.id,
+                scopeSessionId: automation.scopeSessionId,
                 triggerId: AutomationTriggerIdSchema.parse(trigger.id),
                 triggerRevision: trigger.revision,
                 occurrenceKey: definition.occurrenceKey,
@@ -982,17 +988,18 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 .map((candidate) => candidate.triggerId),
         )];
         const activeRunsByTriggerId = await readActiveAutomationRunsByTriggerId(tx, overlapTriggerIds);
-        const settledCandidates: EncryptedCandidate[] = candidates.map((candidate) => {
+        const settledCandidates = candidates.map((candidate) => {
             const subjectKey = candidate.workflowSubject?.subjectKey ?? null;
             const overlap = resolveWorkflowOverlapAdmissionV1({
                 triggerKind: "pluginEvent",
+                scopeSessionId: candidate.scopeSessionId,
                 overlapPolicy: candidate.overlapPolicy,
                 subjectKey,
                 activeRuns: activeRunsByTriggerId.get(candidate.triggerId) ?? [],
             });
             return overlap.action === "skip"
-                ? { ...candidate, terminalSkippedReason: "overlap_coalesced" as const }
-                : candidate;
+                ? { ...candidate, queuedRunDisposition: overlap.queuedRunDisposition, terminalSkippedReason: "overlap_coalesced" as const }
+                : { ...candidate, queuedRunDisposition: overlap.queuedRunDisposition };
         });
 
         const now = new Date();
@@ -1029,6 +1036,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 triggerEvidenceEnvelope: candidate.triggerEvidenceEnvelope,
                 occurrenceEvidenceEqualityTag: candidate.occurrenceEvidenceEqualityTag,
                 predecessorOccurrenceEvidenceEqualityTag: candidate.predecessorOccurrenceEvidenceEqualityTag,
+                queuedRunDisposition: candidate.queuedRunDisposition,
                 ...(candidate.terminalSkippedReason ? { terminalSkippedReason: candidate.terminalSkippedReason } : {}),
             })),
         });
@@ -1267,6 +1275,9 @@ async function admitVerifiedWebhookIngressEventInTx(params: Readonly<{
             admissions: missing.map((item) => ({
                 automationId: item.trigger.automationId,
                 now,
+                queuedRunDisposition: resolveWorkflowOverlapAdmissionV1({
+                    triggerKind: 'pluginEvent', scopeSessionId: item.trigger.automation.scopeSessionId, activeRuns: [],
+                }).queuedRunDisposition,
                 triggerEvidenceEnvelope: encodePlainAutomationOccurrenceEvidence(item.evidence),
                 executionTriggerEvidenceEnvelope: encodeExecutionTriggerEvidence({
                     ...item.evidence,
@@ -1532,10 +1543,11 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
     )];
     const activeRunsByTriggerId = await readActiveAutomationRunsByTriggerId(tx, overlapTriggerIds);
 
-    const admissibleCandidates: SepCandidate[] = [];
+    const admissibleCandidates: Array<SepCandidate & Pick<WorkflowOverlapAdmissionResultV1, 'queuedRunDisposition'>> = [];
     for (const candidate of candidates) {
         const overlap = resolveWorkflowOverlapAdmissionV1({
             triggerKind: "pluginEvent",
+            scopeSessionId: candidate.item.trigger.automation.scopeSessionId,
             overlapPolicy: candidate.overlapPolicy,
             subjectKey: null,
             activeRuns: activeRunsByTriggerId.get(candidate.item.triggerId) ?? [],
@@ -1544,7 +1556,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             skipTrigger(candidate.item.trigger, "overlap_coalesced");
             continue;
         }
-        admissibleCandidates.push(candidate);
+        admissibleCandidates.push({ ...candidate, queuedRunDisposition: overlap.queuedRunDisposition });
     }
 
     let anyAdmitted = false;
@@ -1565,6 +1577,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             admissions: admissibleCandidates.map((candidate) => ({
                 automationId: candidate.item.trigger.automationId,
                 now,
+                queuedRunDisposition: candidate.queuedRunDisposition,
                 triggerEvidenceEnvelope: encodePlainAutomationOccurrenceEvidence(candidate.item.evidence),
                 executionTriggerEvidenceEnvelope: encodeExecutionTriggerEvidence({
                     ...candidate.item.evidence,
@@ -2119,6 +2132,7 @@ export async function admitAutomationEventV1(
             candidates.push({
                 groupKey: group.key,
                 automationId: automation.id,
+                scopeSessionId: automation.scopeSessionId,
                 triggerId: AutomationTriggerIdSchema.parse(trigger.id),
                 triggerRevision: trigger.revision,
                 occurrenceKey,
@@ -2140,10 +2154,11 @@ export async function admitAutomationEventV1(
                 .map((candidate) => candidate.triggerId),
         )];
         const activeRunsByTriggerId = await readActiveAutomationRunsByTriggerId(tx, overlapTriggerIds);
-        const admissibleCandidates: Candidate[] = [];
+        const admissibleCandidates: Array<Candidate & Pick<WorkflowOverlapAdmissionResultV1, 'queuedRunDisposition'>> = [];
         for (const candidate of candidates) {
             const overlap = resolveWorkflowOverlapAdmissionV1({
                 triggerKind: "pluginEvent",
+                scopeSessionId: candidate.scopeSessionId,
                 overlapPolicy: candidate.overlapPolicy,
                 subjectKey: candidate.workflowSubject?.subjectKey ?? null,
                 activeRuns: activeRunsByTriggerId.get(candidate.triggerId) ?? [],
@@ -2153,7 +2168,7 @@ export async function admitAutomationEventV1(
                 assignGroupResult(results, group, skipped("overlap_coalesced"));
                 continue;
             }
-            admissibleCandidates.push(candidate);
+            admissibleCandidates.push({ ...candidate, queuedRunDisposition: overlap.queuedRunDisposition });
         }
 
         const now = new Date();
@@ -2190,6 +2205,7 @@ export async function admitAutomationEventV1(
                 triggerEvidenceEnvelope: candidate.triggerEvidenceEnvelope,
                 executionTriggerEvidenceEnvelope: candidate.executionTriggerEvidenceEnvelope,
                 occurrenceEvidenceEqualityTag: candidate.occurrenceEvidenceEqualityTag,
+                queuedRunDisposition: candidate.queuedRunDisposition,
             })),
         });
         for (const [index, candidate] of admissibleCandidates.entries()) {

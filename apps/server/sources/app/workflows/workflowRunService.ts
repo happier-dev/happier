@@ -1396,7 +1396,7 @@ export async function admitWorkflowInvocations(params: Readonly<{
             ? await resolveOriginDeliverySignalFromRowTx(tx, params.accountId, params.runId, current)
             : null;
         const storedCheckpoint = encodeStoredText(params.checkpointEnvelope);
-        const changed = await tx.automationRun.updateMany({ where: { ...workflowInputAdmissionWhere(params), revision: params.expectedRevision }, data: { workflowCheckpointEnvelope: storedCheckpoint.value, workflowCheckpointEnvelopeBytes: storedCheckpoint.bytes, revision: { increment: 1 } } });
+        const changed = await tx.automationRun.updateMany({ where: { ...workflowInputAdmissionWhere({ ...params, allowCancelCleanup: true }), revision: params.expectedRevision }, data: { workflowCheckpointEnvelope: storedCheckpoint.value, workflowCheckpointEnvelopeBytes: storedCheckpoint.bytes, revision: { increment: 1 } } });
         if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
         for (const chunk of portableQueryChunks({ values: replacements, bindingsPerValue: 7, fixedBindings: 4 })) {
             const superseded = await tx.workflowRunInvocation.updateMany({
@@ -3335,8 +3335,11 @@ export async function getCurrentWorkflowRunInvocation(params: Readonly<{
 
 /** The parent predicate shared by allocation and the final input-admission fact. */
 function workflowInputAdmissionWhere(params: Readonly<{
-    accountId: string; runId: string; machineId: string; parentAttempt: number; cancelCleanup?: true;
+    accountId: string; runId: string; machineId: string; parentAttempt: number; allowCancelCleanup?: boolean;
 }>): Prisma.AutomationRunWhereInput {
+    const blockedRootLifecycles: WorkflowInvocationLifecycleV1[] = params.allowCancelCleanup
+        ? ["cancelled", "outcome_uncertain"]
+        : ["cancel_requested", "cancelled", "outcome_uncertain"];
     return {
         id: params.runId,
         accountId: params.accountId,
@@ -3344,14 +3347,16 @@ function workflowInputAdmissionWhere(params: Readonly<{
         attempt: params.parentAttempt,
         assignments: { some: { machineId: params.machineId } },
         workflowCustodyState: "pending",
-        state: { in: ["claimed", "running", ...(params.cancelCleanup ? ["pause_requested" as const] : [])] },
-        ...(params.cancelCleanup ? {
-            workflowHasCleanup: true,
-            workflowInvocations: { some: { parentRecordId: null, lifecycle: "cancel_requested" } },
-        } : { workflowInvocations: { none: {
+        ...(params.allowCancelCleanup ? { OR: [
+            { state: { in: ["claimed" as const, "running" as const] },
+                workflowInvocations: { none: { parentRecordId: null, lifecycle: "cancel_requested" as const } } },
+            { state: { in: ["claimed" as const, "running" as const, "pause_requested" as const] }, workflowHasCleanup: true,
+                workflowInvocations: { some: { parentRecordId: null, lifecycle: "cancel_requested" as const } } },
+        ] } : { state: { in: ["claimed", "running"] } }),
+        workflowInvocations: { none: {
             parentRecordId: null,
-            lifecycle: { in: ["cancel_requested", "cancelled", "outcome_uncertain"] },
-        } } }),
+            lifecycle: { in: blockedRootLifecycles },
+        } },
     };
 }
 
@@ -3482,7 +3487,7 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
             runId: params.runId, machineId: params.machineId, expectedRevision: parentCurrentness })
             : inputAdmission ? workflowInputAdmissionWhere({
                 accountId: params.accountId, runId: params.runId, machineId: params.machineId,
-                parentAttempt: parentCurrentness, cancelCleanup: params.cancelCleanup,
+                parentAttempt: parentCurrentness, allowCancelCleanup: true,
             }) : {
             id: params.runId, accountId: params.accountId,
             assignments: { some: { machineId: params.machineId } }, workflowCustodyState: "pending",

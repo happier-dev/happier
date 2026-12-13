@@ -307,22 +307,24 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
 
         const eligible = matched.flatMap<(typeof matched)[number] & {
             terminalSkippedReason?: "overlap_coalesced";
+            queuedRunDisposition?: AutomationRunAdmissionRequest['queuedRunDisposition'];
         }>((item) => {
-            if (!item.oneOpen && item.overlapPolicy === undefined) return [item];
             const activeRuns = (openRunsByTriggerId.get(item.trigger.id) ?? []).filter(
                 (run) => run.automationId === item.trigger.automationId && run.occurrenceKey !== item.occurrenceKey,
             );
-            if (activeRuns.length === 0) return [item];
             const overlap = resolveWorkflowOverlapAdmissionV1({
                 triggerKind: "schedule",
+                scopeSessionId: item.trigger.automation.scopeSessionId,
                 overlapPolicy: item.overlapPolicy,
                 activeRuns,
             });
-            if (overlap.action === "admit" || (!item.oneOpen && overlap.coalescedFollowUp)) return [item];
+            if (overlap.action === "admit" || (!item.oneOpen && overlap.coalescedFollowUp)) {
+                return [{ ...item, queuedRunDisposition: overlap.queuedRunDisposition }];
+            }
             // Explicit overlapPolicy records a canonical terminal skipped Run and advances
             // nextRunAt; legacy schedules without overlapPolicy keep one-open suppression.
             if (item.overlapPolicy !== undefined) {
-                return [{ ...item, terminalSkippedReason: "overlap_coalesced" }];
+                return [{ ...item, queuedRunDisposition: overlap.queuedRunDisposition, terminalSkippedReason: "overlap_coalesced" }];
             }
             return [];
         });
@@ -331,6 +333,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
             const admissions: AutomationRunAdmissionRequest[] = eligible.map((item) => ({
                 automationId: item.trigger.automationId,
                 now: params.now,
+                queuedRunDisposition: item.queuedRunDisposition,
                 cause: {
                     kind: "trigger",
                     triggerId: item.triggerId,

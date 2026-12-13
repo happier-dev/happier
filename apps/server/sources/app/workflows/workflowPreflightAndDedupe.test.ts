@@ -6,6 +6,15 @@ import {
 } from './workflowRunService';
 
 describe('Workflow overlap policy', () => {
+    it.each(['allow_concurrent', 'queue_all'] as const)('keeps latest pending scoped subjectless Events and schedules with %s', (overlapPolicy) => {
+        for (const triggerKind of ['pluginEvent', 'schedule'] as const) {
+            expect(resolveWorkflowOverlapAdmissionV1({
+                triggerKind, overlapPolicy, scopeSessionId: 'session-1',
+                activeRuns: [{ runId: 'run-1' }],
+            })).toMatchObject({ action: 'admit', queuedRunDisposition: 'replace' });
+        }
+    });
+
     it('round-trips Schedule overlap policy and preserves a legacy null envelope', () => {
         expect(encodeScheduleTriggerPolicyEnvelopeV1({}, null)).toBeNull();
         expect(decodeScheduleTriggerPolicyEnvelopeV1(null)).toEqual({});
@@ -29,6 +38,7 @@ describe('Workflow overlap policy', () => {
             state: 'skipped',
             skippedReason: 'overlap_coalesced',
             coalescedFollowUp: true,
+            queuedRunDisposition: 'replace',
         });
 
         // Distinct event subjects both admit while identical active subject coalesces
@@ -37,7 +47,7 @@ describe('Workflow overlap policy', () => {
             subjectKey: 'sentry:issue-2',
             activeRuns: [{ runId: 'run-1', subjectKey: 'sentry:issue-1' }],
         });
-        expect(distinctEvent).toEqual({ action: 'admit', preserveScheduleNextRunAt: false });
+        expect(distinctEvent).toEqual({ action: 'admit', preserveScheduleNextRunAt: false, queuedRunDisposition: 'keep' });
 
         const duplicateEvent = resolveWorkflowOverlapAdmissionV1({
             triggerKind: 'pluginEvent',
@@ -49,6 +59,7 @@ describe('Workflow overlap policy', () => {
             state: 'skipped',
             skippedReason: 'overlap_coalesced',
             coalescedFollowUp: false,
+            queuedRunDisposition: 'keep',
         });
 
         // run_now always admits and preserves schedule nextRunAt
@@ -56,6 +67,6 @@ describe('Workflow overlap policy', () => {
             triggerKind: 'run_now',
             activeRuns: [{ runId: 'run-1' }],
         });
-        expect(runNow).toEqual({ action: 'admit', preserveScheduleNextRunAt: true });
+        expect(runNow).toEqual({ action: 'admit', preserveScheduleNextRunAt: true, queuedRunDisposition: 'keep' });
     });
 });

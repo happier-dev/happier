@@ -35,6 +35,7 @@ import {
   WorkflowProgressEnvelopeV1Schema,
   WorkflowRunSummaryV1Schema,
   WorkflowActionOutputSchemasV1,
+  sealWorkflowRunAcceptedEnvelopesV1,
   WorkflowStepSchema,
   openWorkflowAcceptedSnapshotStoredEnvelopeV1,
   openWorkflowCheckpointStoredEnvelopeV1,
@@ -698,6 +699,143 @@ function fanOutDefinition(failurePolicy: 'collect_outcomes' | 'fail_stop'): Work
     finalOutput: { kind: 'result', producer: { blockId: 'summary', scope: { kind: 'current' } }, path: [] },
   };
 }
+
+it.each(['root', 'group'] as const)('runs Always once after Run Cancel reaches the real %s On Failure Session executor', async placement => {
+  const channel = await createRequesterCurrentnessSocketHarness();
+  onTestFinished(() => channel.close());
+  const runId = 'c4545454-5454-4454-8454-545454545454';
+  const directory = await projectDirectory();
+  const work = step('work', { result: { kind: 'json', schema: { type: 'object' } } });
+  const handlers = [step('failure'), step('failure-later')];
+  const definition: WorkflowDefinitionV1 = placement === 'root'
+    ? { version: 1, inputs: [], defaults: retainedConversationDefaults(),
+      blocks: [work], onRunFailure: handlers, alwaysAtEnd: [step('cleanup')] }
+    : { version: 1, inputs: [], defaults: retainedConversationDefaults(),
+      blocks: [{ kind: 'group', id: 'group', body: [{ ...work, onFailure: { then: 'stop', steps: handlers } }], always: [step('cleanup')] }] };
+  const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+    binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+    envelope: parseWorkflowStoredContentEnvelopeV1(await sealDirectAccepted({ runId, definition, directory })) });
+  if (opened.kind !== 'available') throw new Error('Expected the admitted Workflow snapshot');
+  const { acceptedEnvelope, hasCleanup } = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain', accountId, runId,
+    acceptedSnapshot: opened.content });
+  const kit = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope, hasCleanup });
+  const transcripts: TranscriptMessageLookupResult[] = [];
+  const turns: SessionTurnV1[] = [];
+  const admissions: string[] = [];
+  const discarded: string[] = [];
+  let failureLocalId: string | undefined;
+  let failureObserved = () => {};
+  const observingFailure = new Promise<void>(resolve => { failureObserved = resolve; });
+  let claimed = false;
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname.endsWith('/v3/automations/worker/assignments')) return { data: { assignments: [],
+      settings: { maxActiveRunsPerMachine: DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE } } };
+    if (parsed.pathname.endsWith('/v3/automations/worker/run-lifecycle')) return { data: { sources: [] } };
+    if (parsed.pathname.endsWith(`/v1/sessions/${sessionId}/turns`)) return { status: 200,
+      data: SessionTurnsProjectionV1Schema.parse(buildSessionTurnsProjectionV1({ sessionId, updatedAt: Date.now(), turns })) };
+    if (parsed.pathname.endsWith('/reply')) return await readSessionReadiness(String(url));
+    if (parsed.pathname.includes('/messages/by-local-id/')) {
+      const localId = decodeURIComponent(parsed.pathname.split('/').at(-1)!);
+      if (localId === failureLocalId) failureObserved();
+      return { status: 200, data: { message: transcripts.find(row => row.localId === localId) ?? null } };
+    }
+    if (parsed.pathname.endsWith(`/v1/sessions/${sessionId}/messages`)) return { status: 200,
+      data: { hasMore: false, messages: transcripts.filter(row => row.seq > Number(parsed.searchParams.get('afterSeq') ?? 0)) satisfies TranscriptRow[] } };
+    if (parsed.pathname.endsWith(`/v2/sessions/${sessionId}/pending`)) return { status: 200,
+      data: { pending: failureLocalId && !discarded.includes(failureLocalId)
+        ? [{ localId: failureLocalId, status: 'queued', requestedAction: { v: 1, kind: 'send_now' } }] : [] } };
+    return await readSessionReadiness(String(url));
+  });
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    if (String(url).endsWith('/discard')) {
+      const localId = decodeURIComponent(new URL(String(url)).pathname.split('/').at(-2)!);
+      expect(localId).toBe(failureLocalId);
+      expect(body).toEqual({ reason: 'session_input_cancelled' });
+      discarded.push(localId);
+      return { status: 200, data: { ok: true } };
+    }
+    if (!String(url).endsWith('/v3/automations/runs/claim')) return await writeSessionReadiness(String(url), body);
+    if (claimed) return { data: { run: null, automation: null, accountCurrentness: null } };
+    claimed = true;
+    return { data: AutomationV3WorkerClaimResponseSchema.parse({ run: { id: runId, automationId: null,
+      attempt: 1, leaseExpiresAt: Date.now() + 120_000, revision: kit.run().revision,
+      recipeKind: 'workflow-v2', triggerRetired: false, origin: { kind: 'direct' }, triggerId: null,
+      workflowAcceptedSnapshotEnvelope: acceptedEnvelope }, automation: null, accountCurrentness: currentness }) };
+  });
+  const machine = new ApiMachineClient('token', { id: machineId, encryptionMode: 'plain', metadata: null,
+    metadataVersion: 0, daemonState: null, daemonStateVersion: 0, dataEncryptionKey: 'plain' });
+  Reflect.set(machine, 'socket', createApiSessionSocketStub({ connected: true, emitWithAck: (event, payload) => {
+    if (event !== SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1) throw new Error(`Unexpected Machine event: ${event}`);
+    const request = SessionPendingEnqueueByMachineRequestV1Schema.parse(payload);
+    if (request.content.t !== 'plain') throw new Error('Expected plaintext Session input');
+    const record = request.content.v;
+    if (!record || typeof record !== 'object' || Array.isArray(record) || !('content' in record)
+      || !record.content || typeof record.content !== 'object' || Array.isArray(record.content)
+      || !('text' in record.content) || typeof record.content.text !== 'string') throw new Error('Expected text Session input');
+    const blockId = record.content.text.split('\n')[0];
+    admissions.push(blockId);
+    if (blockId === 'failure') {
+      // A real admitted Pending input remains unmaterialized until Run Cancel
+      // reaches cancelSessionInput and the HTTP Pending owner retires it.
+      failureLocalId = request.localId;
+    } else {
+      const now = Date.now();
+      const seq = transcripts.length + 1;
+      transcripts.push({ id: `message-${seq}`, seq, localId: request.localId, sidechainId: null,
+        createdAt: now, updatedAt: now, content: request.content });
+      transcripts.push({ id: `message-${seq + 1}`, seq: seq + 1, localId: null, sidechainId: null,
+        createdAt: now + 1, updatedAt: now + 1, content: { t: 'plain', v: { role: 'agent', content: { type: 'output', data: {
+          type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: blockId === 'work' ? 'invalid JSON' : 'cleaned' }], stop_reason: 'end_turn' },
+        } } } } });
+      turns.push({ turnId: `turn-${seq}`, status: 'completed', startedAt: now, updatedAt: now + 1, terminalAt: now + 1,
+        transcriptAnchors: { startUserMessageSeq: seq, userMessageSeqs: [seq], finalAssistantMessageSeq: seq + 1, endSeqInclusive: seq + 1 } });
+    }
+    return SessionPendingEnqueueByMachineResponseV1Schema.parse({ v: 1, result: { status: 'accepted', localId: request.localId } });
+  } }));
+  const processOptions = { storage: kit, directory, readActualConversation: true,
+    machineAdmissionTransport: (request: Parameters<ApiMachineClient['enqueueSessionPendingByMachine']>[0],
+      options: Parameters<ApiMachineClient['enqueueSessionPendingByMachine']>[1]) => machine.enqueueSessionPendingByMachine(request, options) };
+  const worker = startAutomationWorker({ token: 'token', credentials: { token: 'token', encryption: null }, machineId,
+    coordinateWorkflowRun: workflowDaemonProcess(processOptions) });
+  try {
+    await worker.refreshAssignments();
+    worker.handleServerUpdate({ id: 'queued', seq: 1, createdAt: 1, body: {
+      t: 'automation-run-updated', runId, automationId: null, state: 'queued', scheduledAt: 1,
+      startedAt: null, finishedAt: null, updatedAt: 1, machineId: null, targetMachineId: machineId,
+    } });
+    await observingFailure;
+    expect(openRowProgress(kit, rowFor(kit, 'work')!)).toMatchObject({ reason: { code: 'invalid_result_contract' } });
+    const owner = createWorkflowRunActionOwner({ resolveAccountId: async () => accountId, storage: kit,
+      definitions: { get: async () => { throw new Error('unexpected_definition_read'); } },
+      resolveEncryption: async () => ({ kind: 'available', witness: currentness }) });
+    const actions = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: async () => true,
+      definitions: unexpectedWorkflowDefinitions(), runs: owner });
+    const cancelled = WorkflowActionOutputSchemasV1['workflow.run.cancel'].parse(await actions({ actionId: 'workflow.run.cancel',
+      input: { runId, expectedRevision: kit.run().revision },
+      context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo' } }));
+    if (cancelled.intent !== 'cancel_requested') throw new Error('Run Cancel did not request cancellation');
+    // Deliver the persisted owner's intent across the genuine server-push boundary.
+    worker.handleServerUpdate({ id: 'cancel', seq: 2, createdAt: 2, body: {
+      t: 'automation-run-updated', runId, automationId: null, state: 'running', scheduledAt: 1,
+      startedAt: 1, finishedAt: null, updatedAt: 2, machineId, targetMachineId: machineId,
+      attempt: 1, workflowControl: cancelled.intent,
+    } });
+    await expect.poll(async () => (await worker.liveWorkProducer.read()).items.length).toBe(0);
+    expect(kit.run(), JSON.stringify({ admissions, discarded,
+      rows: kit.rows().map(row => openRowProgress(kit, row.index)) })).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });
+    expect(admissions).toEqual(['work', 'failure', 'cleanup']);
+    expect(discarded).toEqual([failureLocalId]);
+    expect(rowFor(kit, 'failure')).toMatchObject({ lifecycle: 'cancelled' });
+    expect(openRowProgress(kit, rowFor(kit, 'failure')!)).toMatchObject({ reason: { code: 'session_input_pending_retired' } });
+    expect(rowFor(kit, 'cleanup')).toMatchObject({ lifecycle: 'completed' });
+    expect(rowFor(kit, 'failure-later')).toBeUndefined();
+    await workflowDaemonProcess(processOptions)({ runId, attempt: 1, expectedRevision: kit.run().revision,
+      accountCurrentness: currentness, acceptedEnvelope });
+    expect(admissions).toEqual(['work', 'failure', 'cleanup']);
+  } finally { worker.stop(); await machine.shutdown(); }
+});
 
 it.each(['ordinary', 'claim-lost-during-startup'] as const)('delivers a saved three-step Test through Session spawn, Machine admission and exact-turn observation (%s)', async mode => {
   const channel = await createRequesterCurrentnessSocketHarness();

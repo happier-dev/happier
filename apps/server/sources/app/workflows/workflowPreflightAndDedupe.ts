@@ -5,14 +5,16 @@ import {
 } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
-export type WorkflowOverlapAdmissionResultV1 =
+export type WorkflowOverlapAdmissionResultV1 = Readonly<{
+    queuedRunDisposition: 'keep' | 'replace';
+}> & (
     | Readonly<{ action: 'admit'; preserveScheduleNextRunAt: boolean }>
     | Readonly<{
         action: 'skip';
         state: 'skipped';
         skippedReason: Extract<WorkflowSkippedReasonV1, 'overlap_coalesced'>;
         coalescedFollowUp: boolean;
-    }>;
+    }>);
 
 export type WorkflowActiveRunSnapshotV1 = Readonly<{
     runId: string;
@@ -29,21 +31,28 @@ export type WorkflowActiveRunSnapshotV1 = Readonly<{
 export function resolveWorkflowOverlapAdmissionV1(params: Readonly<{
     triggerKind: 'schedule' | 'pluginEvent' | 'sessionLifecycle' | 'run_now' | string;
     overlapPolicy?: AutomationOverlapPolicyV1 | null;
+    scopeSessionId?: string | null;
     subjectKey?: string | null;
     activeRuns: readonly WorkflowActiveRunSnapshotV1[];
 }>): WorkflowOverlapAdmissionResultV1 {
     if (params.triggerKind === 'run_now') {
-        return { action: 'admit', preserveScheduleNextRunAt: true };
+        return { action: 'admit', preserveScheduleNextRunAt: true, queuedRunDisposition: 'keep' };
     }
 
     const policy = params.overlapPolicy ?? resolveDefaultAutomationOverlapPolicyV1(params.triggerKind);
+    // Scoped automatic firings retain only the latest pending occurrence unless
+    // admission identified a distinct Event subject. Admission policy still
+    // decides whether this occurrence is admitted or coalesced below.
+    const queuedRunDisposition = policy === 'keep_latest'
+        || (params.scopeSessionId != null && (params.triggerKind === 'schedule' || !params.subjectKey))
+        ? 'replace' : 'keep';
 
     if (policy === 'allow_concurrent') {
-        return { action: 'admit', preserveScheduleNextRunAt: false };
+        return { action: 'admit', preserveScheduleNextRunAt: false, queuedRunDisposition };
     }
 
     if (params.activeRuns.length === 0) {
-        return { action: 'admit', preserveScheduleNextRunAt: false };
+        return { action: 'admit', preserveScheduleNextRunAt: false, queuedRunDisposition };
     }
 
     if (policy === 'queue_all') {
@@ -51,16 +60,17 @@ export function resolveWorkflowOverlapAdmissionV1(params: Readonly<{
         if (params.subjectKey !== undefined && params.subjectKey !== null && params.subjectKey.length > 0) {
             const sameSubjectActive = params.activeRuns.some((run) => run.subjectKey === params.subjectKey);
             if (!sameSubjectActive) {
-                return { action: 'admit', preserveScheduleNextRunAt: false };
+                return { action: 'admit', preserveScheduleNextRunAt: false, queuedRunDisposition };
             }
             return {
                 action: 'skip',
                 state: 'skipped',
                 skippedReason: 'overlap_coalesced',
                 coalescedFollowUp: false,
+                queuedRunDisposition,
             };
         }
-        return { action: 'admit', preserveScheduleNextRunAt: false };
+        return { action: 'admit', preserveScheduleNextRunAt: false, queuedRunDisposition };
     }
 
     if (policy === 'keep_latest') {
@@ -69,6 +79,7 @@ export function resolveWorkflowOverlapAdmissionV1(params: Readonly<{
             state: 'skipped',
             skippedReason: 'overlap_coalesced',
             coalescedFollowUp: true,
+            queuedRunDisposition,
         };
     }
 
@@ -78,6 +89,7 @@ export function resolveWorkflowOverlapAdmissionV1(params: Readonly<{
         state: 'skipped',
         skippedReason: 'overlap_coalesced',
         coalescedFollowUp: false,
+        queuedRunDisposition,
     };
 }
 

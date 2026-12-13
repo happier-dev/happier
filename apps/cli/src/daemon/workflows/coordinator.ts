@@ -630,7 +630,7 @@ function createResolutionRuntime(
   const binding = createWorkflowProducerBinding({ runId, frame, store });
   const readResultProducer = async (producer: WorkflowAuthoredProducerRef) => {
     const record = await binding.resolve(producer);
-    if (frame.readsPriorOutcomes && (!record || record.lifecycle === 'skipped')) {
+    if (record?.lifecycle === 'skipped' || (frame.readsPriorOutcomes && !record)) {
       throw new WorkflowInputResolutionError('referenced_step_did_not_run');
     }
     return record;
@@ -1777,8 +1777,15 @@ async function executeWorkflowHandlers(params: Readonly<{
     }
   };
   if (params.onFailure && failure) {
-    recovered = await settleHandler(params.onFailure, params.context) && params.recover === true;
-    if (recovered) failure = undefined;
+    try {
+      recovered = await settleHandler(params.onFailure, params.context) && params.recover === true;
+      if (recovered) failure = undefined;
+    } catch (error) {
+      if (!isWorkflowCancellationBoundary(error) || !params.always
+        || classifyWorkflowAbort(params.context.signal) === 'interrupted') throw error;
+      terminalControl = error;
+      cancelCleanup = true;
+    }
   }
   if (params.always) {
     const alwaysContext = cancelCleanup ? createCancelCleanupContext(params.context) : params.context;

@@ -10356,7 +10356,8 @@ only the latest applicable Run per demanded trigger. No persisted format changes
 
 Session-scoped schedules use the same latest-pending coalescer as other scoped
 automatic firings: the active Run stays intact, and a newer firing replaces the
-older queued occurrence. Their cadence cursor advances at admission through the
+older queued occurrence. In unreleased 0.3 source, distinct admitted Event subjects
+keep their own queued Run. Their cadence cursor advances at admission through the
 existing exact trigger-revision/cursor CAS. An older terminal Run cannot move a
 newer cursor. Unscoped recurring schedules retain one-open-Run suppression and
 advance their cursor at terminal settlement.

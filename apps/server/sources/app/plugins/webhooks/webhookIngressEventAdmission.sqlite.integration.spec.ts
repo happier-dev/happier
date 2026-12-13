@@ -249,6 +249,48 @@ describe("verified webhook/channel ingress -> admitAutomationEventV1 (Gate 2 pt 
         ]);
     });
 
+    it("keeps only the latest pending scoped subjectless verified webhook delivery and rejoins its replay", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const presetId = randomUUID();
+        await seedHostedPreset(account.id, presetId);
+        const secret = "scoped-delivery-secret";
+        const { route, endpoint } = await seedTelegramPresetEndpoint({
+            accountId: account.id, presetId, opaqueRouteId: "scoped-subjectless-delivery",
+            secret, sourceInstanceId: "telegram-chat-101",
+        });
+        const { automation } = await seedPresetBackedAutomationAndTrigger({
+            accountId: account.id, presetId, endpointId: endpoint.id,
+            pluginId: "happier.channel.telegram", eventLocalId: "telegram-message", name: "Scoped deliveries",
+        });
+        const session = await db.session.create({ data: {
+            accountId: account.id, tag: randomUUID(), encryptionMode: "plain", metadata: "{}",
+        } });
+        await db.automation.update({ where: { id: automation.id }, data: { scopeSessionId: session.id } });
+        const send = async (updateId: number) => await ingestPluginWebhookV1({
+            opaqueRouteId: route.opaqueRouteId,
+            rawBody: new TextEncoder().encode(JSON.stringify({ update_id: updateId, message: {
+                message_id: updateId, date: 1796320000, chat: { id: 101, type: "private" },
+                from: { id: 555, is_bot: false, first_name: "Ada" }, text: "Handle this delivery",
+            } })),
+            headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": secret }, now: NOW,
+        });
+        const first = await send(91001);
+        const second = await send(91002);
+        expect(first).toMatchObject({ kind: "accepted", duplicate: false });
+        expect(second).toMatchObject({ kind: "accepted", duplicate: false });
+        if (first.kind !== "accepted" || second.kind !== "accepted") throw new Error("Expected accepted deliveries");
+        const firstDelivery = await db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: first.deliveryId } });
+        const secondDelivery = await db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: second.deliveryId } });
+        expect(firstDelivery.automationRunId).not.toBeNull();
+        expect(secondDelivery.automationRunId).not.toBeNull();
+        expect(await db.automationRun.findMany({ where: { automationId: automation.id, state: "queued" }, select: { id: true } }))
+            .toEqual([{ id: secondDelivery.automationRunId }]);
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: firstDelivery.automationRunId! }, select: { state: true } }))
+            .toEqual({ state: "skipped" });
+        expect(await send(91002)).toEqual({ kind: "accepted", duplicate: true, deliveryId: second.deliveryId });
+        expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(2);
+    });
+
     it("admits a controllerless preset-backed Telegram delivery via admitAutomationEventV1, replays idempotently, and settles reply on the existing delivery record", async () => {
         Object.assign(process.env, { HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX: "10" });
         const account = await db.account.create({ data: { encryptionMode: "plain" } });

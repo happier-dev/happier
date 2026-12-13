@@ -499,8 +499,10 @@ export async function materializeWorkflowStepInput(params: Readonly<{
       const token = tokens.get(index);
       resolvedInputs.push({ ...(token === undefined ? {} : { token }), reference, value });
     } catch (error) {
-      if ((reference.kind === 'trigger_event' || (reference.kind === 'result' && reference.optional === true))
-        && error instanceof WorkflowInputResolutionError && error.code === 'missing_reference') continue;
+      if (error instanceof WorkflowInputResolutionError
+        && ((reference.kind === 'trigger_event' && error.code === 'missing_reference')
+          || (reference.kind === 'result' && reference.optional === true
+            && (error.code === 'missing_reference' || error.code === 'referenced_step_did_not_run')))) continue;
       throw error;
     }
   }

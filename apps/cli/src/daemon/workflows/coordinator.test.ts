@@ -1320,6 +1320,56 @@ describe('workflow coordinator', () => {
     expect(selected).toEqual([['0:A'], ['1:A']]);
   });
 
+  it.each([false, true])('settles a required ordinary Result reference when its producer ran=%s', async ran => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const executed: string[] = [];
+    const workflow = definition([
+      { ...freshStep('source'), onlyWhen: { kind: 'compare', operator: 'eq',
+        left: { kind: 'literal', value: ran }, right: { kind: 'literal', value: true } } },
+      { ...freshStep('reader'), input: [{ kind: 'result', producer: { blockId: 'source', scope: { kind: 'current' } }, path: [] }] },
+    ]);
+    expect(validateWorkflowDefinition(workflow)).toMatchObject({ valid: true });
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
+      executeStep: async ({ step: current, input }) => {
+        executed.push(current.id);
+        if (current.id === 'reader') expect(input.values).toEqual(['source output']);
+        return { kind: 'completed', result: 'source output' };
+      },
+    });
+    const outcome = await coordinator.run({ runId: `required-skipped-${ran}`, definition: workflow, inputs: {}, executionTarget, authorization });
+    expect(outcome).toEqual(ran ? { state: 'succeeded' } : { state: 'failed', reason: 'referenced_step_did_not_run' });
+    expect(executed).toEqual(ran ? ['source', 'reader'] : []);
+    expect(store.list().find(row => row.blockId === 'reader')).toMatchObject(ran
+      ? { lifecycle: 'completed' } : { lifecycle: 'failed', reason: 'referenced_step_did_not_run' });
+  });
+
+  it('omits optional Results whose producer was never reached in On Failure and Always', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const executed: string[] = [];
+    const optionalInput = [{ kind: 'result' as const,
+      producer: { blockId: 'source', scope: { kind: 'current' as const } }, path: [], optional: true }];
+    const workflow = definition([
+      freshStep('work'),
+      freshStep('source'),
+    ]);
+    workflow.onRunFailure = [{ ...freshStep('failure-reader'), input: optionalInput }];
+    workflow.alwaysAtEnd = [{ ...freshStep('cleanup-reader'), input: optionalInput }];
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
+      executeStep: async ({ step: current, input }) => {
+        executed.push(current.id);
+        if (current.id === 'work') return { kind: 'failed', code: 'work_failed' };
+        expect(input.values).toEqual([]);
+        return { kind: 'completed', result: current.id };
+      },
+    });
+    expect(await coordinator.run({ runId: 'optional-handler-result', definition: workflow, inputs: {}, executionTarget, authorization }))
+      .toEqual({ state: 'failed', reason: 'work_failed' });
+    expect(executed).toEqual(['work', 'failure-reader', 'cleanup-reader']);
+    expect(store.list().find(row => row.blockId === 'source')).toBeUndefined();
+    expect(store.list().filter(row => row.blockId.endsWith('-reader')).map(row => row.lifecycle))
+      .toEqual(['completed', 'completed']);
+  });
+
   it('omits only absent optional results and counts committed trailing loop results across rejoin', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const inputs: unknown[] = [];

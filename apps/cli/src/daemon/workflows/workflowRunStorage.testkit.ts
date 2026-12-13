@@ -95,6 +95,8 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
   accountId?: string;
   keyCensus?: WorkflowRunRecipientCensusResponseV1;
   acceptedEnvelope?: string;
+  /** Public metadata from sealWorkflowRunAcceptedEnvelopesV1, as persisted by Home. */
+  hasCleanup?: boolean;
   state?: WorkflowRunStateV1;
   originDeliveryAckRevision?: WorkflowRunSummaryV1['originDeliveryAckRevision'];
   /** Bounded page size so paged discovery of off-page rows is actually exercised. */
@@ -111,6 +113,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
   const publishChange = () => { for (const observer of changeObservers) observer(); };
 
   let acceptedEnvelope: string | null = params.acceptedEnvelope ?? null;
+  let hasCleanup = params.hasCleanup;
   let managedCreationId: string | null = null;
   let checkpointEnvelope: string | null = null;
   let resultEnvelope: string | null = null;
@@ -142,6 +145,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
     machineId: params.machineId,
     workflowCustodyState: custodyState,
     attentionRequired: requiresAttention(),
+    ...(hasCleanup === undefined ? {} : { hasCleanup }),
     heldCount: state === 'cancelled' ? 0 : [...rows.values()].filter(row => row.index.lifecycle === 'waiting_for_review').length,
     originDeliveryAckRevision,
     availability: {
@@ -189,10 +193,13 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
     const expectRevision = () => {
       if (operation.expectedRevision !== revision) throw storageError('currentness_conflict');
     };
-    const expectInputAdmissionOpen = () => {
-      const cancelledRoot = [...rows.values()].some((row) => row.index.parentRecordId === null
-        && (row.index.lifecycle === 'cancel_requested' || row.index.lifecycle === 'cancelled'));
-      if ((state !== 'claimed' && state !== 'running') || cancelledRoot) throw storageError('currentness_conflict');
+    const expectInputAdmissionOpen = (allowCancelCleanup = false) => {
+      const roots = [...rows.values()].filter(row => row.index.parentRecordId === null);
+      const cancelRequested = roots.some(row => row.index.lifecycle === 'cancel_requested');
+      const cancelledRoot = roots.some(row => row.index.lifecycle === 'cancelled' || row.index.lifecycle === 'outcome_uncertain')
+        || (cancelRequested && !allowCancelCleanup);
+      const pausedCleanup = state === 'pause_requested' && allowCancelCleanup && cancelRequested;
+      if ((state !== 'claimed' && state !== 'running' && !pausedCleanup) || cancelledRoot) throw storageError('currentness_conflict');
     };
     switch (kind) {
       case 'run-key.census':
@@ -203,6 +210,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
           managedCreationId = operation.managedCreation === undefined ? null
             : SessionManagedCreationV1Schema.parse(operation.managedCreation).managedId;
           acceptedEnvelope = String(operation.acceptedEnvelope);
+          hasCleanup = typeof operation.hasCleanup === 'boolean' ? operation.hasCleanup : undefined;
           const delivery = operation.resultDelivery;
           if (delivery && typeof delivery === 'object' && 'kind' in delivery
             && delivery.kind === 'originating_session') originDeliveryAckRevision = 0;
@@ -219,6 +227,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
         if (acceptedEnvelope === null) {
           retainAdmissionKeys(operation);
           acceptedEnvelope = String(operation.acceptedEnvelope);
+          hasCleanup = typeof operation.hasCleanup === 'boolean' ? operation.hasCleanup : undefined;
           revision += 1;
         }
         return { disposition, acceptedEnvelope, run: summary(), ...(disposition === 'created' ? { keyCensus } : {}) };
@@ -269,7 +278,8 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
           return { disposition: 'existing', parentRevision: revision, invocations: requests.map((item) => rows.get(String(item.id))!.index) };
         }
         expectRevision();
-        expectInputAdmissionOpen();
+        // Home permits the accepted recipe's Always allocation while Cancel unwinds.
+        expectInputAdmissionOpen(hasCleanup === true);
         for (const item of requests) {
           const replaces = item.replaces as Readonly<{ id: string; attempt: string; contentRevision: string }> | undefined;
           if (!replaces) continue;
@@ -419,7 +429,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
         if (row.index.lifecycle !== operation.expectedLifecycle) throw storageError('currentness_conflict');
         if (row.index.attempt !== operation.invocationAttempt) throw storageError('currentness_conflict');
         if (row.index.contentRevision !== operation.expectedContentRevision) throw storageError('currentness_conflict');
-        if (operation.lifecycle === 'admitting') expectInputAdmissionOpen();
+        if (operation.lifecycle === 'admitting') expectInputAdmissionOpen(hasCleanup === true);
         const contentEnvelope = String(operation.contentEnvelope);
         if (row.index.lifecycle === operation.lifecycle && row.contentEnvelope === contentEnvelope) return { ...row.index, parentRevision: revision };
         const resolvesObservedTerminal = operation.resolution === 'observed_terminal_execution'

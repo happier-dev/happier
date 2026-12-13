@@ -1586,14 +1586,18 @@ describe("workflowRunService (integration)", () => {
             resultDelivery: deliver ? undefined : { kind: "originating_session" } })).rejects.toMatchObject({ code: "currentness_conflict" });
     });
 
-    async function seedPendingAdmission(withOrigin = false, nextBlockOrdinal?: number) {
+    async function seedPendingAdmission(withOrigin = false, nextBlockOrdinal?: number, hasCleanup = false) {
         const seeded = await seed();
         const runId = randomUUID();
         const rootId = randomUUID();
         const invocationId = randomUUID();
         const origin = { kind: "direct" as const, ...(withOrigin ? { originSessionId: seeded.sessionId } : {}) };
         await admitWorkflowRun({ ...seeded, runId, origin, acceptedEnvelope: await acceptedEnvelope({ ...seeded, runId,
+            ...(hasCleanup ? { definition: { ...definition, blocks: [{ kind: "group", id: "cleanup-group", body: definition.blocks,
+                always: [{ kind: "wait", id: "cleanup", document: { text: "Release temporary work", references: [], attachments: [] } }],
+            }] } } : {}),
             ...(withOrigin ? { originSessionId: seeded.sessionId, deliver: true } : {}) }),
+            ...(hasCleanup ? { hasCleanup: true } : {}),
             ...(withOrigin ? { resultDelivery: { kind: "originating_session" as const } } : {}) });
         await initializeWorkflowRunExecution({ accountId: seeded.accountId, runId, expectedRevision: 0,
             checkpointEnvelope: checkpointEnvelope(seeded.accountId, runId, rootId, 1n),
@@ -2686,6 +2690,62 @@ describe("workflowRunService (integration)", () => {
             await expect(admitWorkflowInvocationsWithClaim({ ...request, expectedRevision })).rejects.toMatchObject({ code: "currentness_conflict" });
         }
         expect(await db.workflowRunInvocation.count({ where: { id } })).toBe(0);
+    });
+
+    it("admits cleanup after real Pause then Cancel while refusing ordinary paused input", async () => {
+        const seeded = await seedPendingAdmission(false, undefined, true);
+        await db.machine.update({ where: { id: seeded.machineId }, data: { active: true, lastActiveAt: new Date() } });
+        await db.automationRun.update({ where: { id: seeded.runId }, data: { leaseExpiresAt: new Date(Date.now() + 30_000) } });
+        const paused = await pauseWorkflowRun({ accountId: seeded.accountId, runId: seeded.runId, expectedRevision: 2 });
+        expect(paused.run.state).toBe("pause_requested");
+        const id = randomUUID();
+        const contentEnvelope = progressEnvelope({ ...seeded, id, sequence: 2n, parentRecordId: seeded.rootId, memberOrdinal: 1n });
+        const admission = { accountId: seeded.accountId, runId: seeded.runId,
+            checkpointEnvelope: checkpointEnvelope(seeded.accountId, seeded.runId, seeded.rootId, 3n),
+            invocations: [{ id, sequence: 2n, parentRecordId: seeded.rootId, memberOrdinal: 1n, contentEnvelope }],
+        };
+        await expect(admitWorkflowInvocationsWithClaim({ ...admission, expectedRevision: paused.run.revision }))
+            .rejects.toMatchObject({ code: "currentness_conflict" });
+        const stopped = await cancelWorkflowRun({ accountId: seeded.accountId, runId: seeded.runId, expectedRevision: paused.run.revision });
+        expect(stopped).toMatchObject({ intent: "cancel_requested", run: { state: "pause_requested" } });
+        expect(await db.workflowRunInvocation.findUniqueOrThrow({ where: { id: seeded.rootId }, select: { lifecycle: true } }))
+            .toEqual({ lifecycle: "cancel_requested" });
+        await expect(admitWorkflowInvocationsWithClaim({ ...admission, expectedRevision: stopped.run.revision }))
+            .resolves.toMatchObject({ disposition: "created" });
+        await expect(commitWorkflowInvocationFact({ ...seeded.fact, invocationId: id, contentEnvelope }))
+            .resolves.toMatchObject({ id, lifecycle: "admitting" });
+    });
+
+    it.each(["cancelled", "outcome_uncertain"] as const)("admits fresh cleanup input after real Cancel and refuses a terminal %s root", async (terminalRoot) => {
+        const seeded = await seedPendingAdmission(false, undefined, true);
+        await db.machine.update({ where: { id: seeded.machineId }, data: { active: true, lastActiveAt: new Date() } });
+        await db.automationRun.update({ where: { id: seeded.runId }, data: { leaseExpiresAt: new Date(Date.now() + 30_000) } });
+        const stopped = await cancelWorkflowRun({ accountId: seeded.accountId, runId: seeded.runId, expectedRevision: 2 });
+        expect(stopped).toMatchObject({ intent: "cancel_requested", run: { state: "running" } });
+        expect(await db.workflowRunInvocation.findUniqueOrThrow({ where: { id: seeded.rootId }, select: { lifecycle: true } }))
+            .toEqual({ lifecycle: "cancel_requested" });
+        const id = randomUUID();
+        const contentEnvelope = progressEnvelope({ ...seeded, id, sequence: 2n, parentRecordId: seeded.rootId, memberOrdinal: 1n });
+        await expect(admitWorkflowInvocationsWithClaim({ accountId: seeded.accountId, runId: seeded.runId,
+            expectedRevision: stopped.run.revision,
+            checkpointEnvelope: checkpointEnvelope(seeded.accountId, seeded.runId, seeded.rootId, 3n),
+            invocations: [{ id, sequence: 2n, parentRecordId: seeded.rootId, memberOrdinal: 1n, contentEnvelope }],
+        })).resolves.toMatchObject({ disposition: "created" });
+        const fact = { ...seeded.fact, invocationId: id, contentEnvelope };
+        await expect(commitWorkflowInvocationFact(fact)).resolves.toMatchObject({ id, lifecycle: "admitting" });
+        await commitWorkflowInvocationFact({ ...seeded.fact, invocationId: seeded.rootId,
+            expectedLifecycle: "cancel_requested", lifecycle: terminalRoot,
+            contentEnvelope: progressEnvelope({ ...seeded, id: seeded.rootId, sequence: 0n, parentRecordId: null, memberOrdinal: 0n }),
+        });
+        await expect(commitWorkflowInvocationFact({ ...fact, expectedLifecycle: "admitting" }))
+            .rejects.toMatchObject({ code: "currentness_conflict" });
+        const nextId = randomUUID();
+        await expect(admitWorkflowInvocationsWithClaim({ accountId: seeded.accountId, runId: seeded.runId,
+            expectedRevision: stopped.run.revision + 1,
+            checkpointEnvelope: checkpointEnvelope(seeded.accountId, seeded.runId, seeded.rootId, 4n),
+            invocations: [{ id: nextId, sequence: 3n, parentRecordId: seeded.rootId, memberOrdinal: 2n,
+                contentEnvelope: progressEnvelope({ ...seeded, id: nextId, sequence: 3n, parentRecordId: seeded.rootId, memberOrdinal: 2n }) }],
+        })).rejects.toMatchObject({ code: "currentness_conflict" });
     });
 
     it("keeps sibling allocation and valid sibling facts independent of admission facts", async () => {

@@ -1,15 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
+  prepareWorkflowRunDataKeyV1,
   sealWorkflowProgressStoredEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1,
   type WorkflowRunInvocationIndexV1,
 } from '@happier-dev/protocol/workflows';
 
-import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
+import { createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import type { WorkflowRunStorageOperation } from './workflowRunStorageClient';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { prepareWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows';
 
 const runId = 'run-current-slot';
 const parentRecordId = 'root-current-slot';
@@ -35,22 +37,32 @@ function sealProgress(index: WorkflowRunInvocationIndexV1): string {
 
 describe('Workflow storage boundary current slot', () => {
   it('retains the direct admission owner key in the opaque Run census', async () => {
+    const contentRoot = new Uint8Array(32).fill(9);
+    const publicKey = await deriveAccountXWingDraft11PublicKey(contentRoot);
     const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-      material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } });
+      material: { type: 'legacy', secret: new Uint8Array(32).fill(7), contentRoot } });
     const witness = { mode: 'e2ee' as const, version: 1,
       contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) };
     const prepared = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1',
-      encryption: { kind: 'available', witness, material }, randomBytes: length => new Uint8Array(length).fill(3) });
+      encryption: { kind: 'available', witness, material },
+      census: { ...createPlainWorkflowRunKeyCensusFixture({ runId }), encryptionMode: 'e2ee',
+        ownerAccountCurrentness: witness, ownerWriteRecipient: { kind: 'other',
+          publicKey: Buffer.from(publicKey).toString('base64'), bindingFingerprint: computeContentPublicKeyFingerprint(publicKey) } },
+      randomBytes: length => new Uint8Array(length).fill(3) });
+    const ownerKey = prepared.recipientKeyEnvelopes[0]!.encryptedDataKey;
     const storage = createWorkflowRunStorageTestkit({ runId, machineId: 'machine-1', origin: { kind: 'direct' } });
     await storage.execute({ operation: 'admit', runId, machineId: 'machine-1', origin: { kind: 'direct' },
       accountCurrentness: witness, acceptedEnvelope: 'opaque-accepted', recipientKeyEnvelopes: prepared.recipientKeyEnvelopes });
-    const ownerKey = prepared.recipientKeyEnvelopes[0]!.encryptedDataKey;
     await expect(storage.execute({ operation: 'run-key.census', runId })).resolves.toMatchObject({
       encryptionMode: 'e2ee', ownerAccountCurrentness: witness,
       dataEncryptionKey: ownerKey, callerDataEncryptionKey: ownerKey });
   });
-  it.each(['pause_requested', 'cancel_requested'] as const)('fences input admission and new slots after %s without blocking an owned completion fact', async (control) => {
-    const storage = createWorkflowRunStorageTestkit({ runId, machineId: 'machine-1', origin: { kind: 'direct' }, acceptedEnvelope: 'accepted' });
+  it.each([
+    { control: 'pause_requested', hasCleanup: false },
+    { control: 'pause_requested', hasCleanup: true },
+    { control: 'cancel_requested', hasCleanup: false },
+  ] as const)('fences input admission and new slots after $control with cleanup metadata $hasCleanup without blocking an owned completion fact', async ({ control, hasCleanup }) => {
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId: 'machine-1', origin: { kind: 'direct' }, acceptedEnvelope: 'accepted', hasCleanup });
     await storage.execute({ operation: 'initialize', runId, expectedRevision: 0, checkpointEnvelope: 'checkpoint',
       rootInvocation: { id: parentRecordId, contentEnvelope: 'root' } });
     await storage.execute({ operation: 'invocations.admit', runId, expectedRevision: 1, checkpointEnvelope: 'checkpoint',
@@ -66,6 +78,25 @@ describe('Workflow storage boundary current slot', () => {
       .rejects.toMatchObject({ response: { status: 409, data: { error: 'currentness_conflict' } } });
     await expect(storage.execute({ operation: 'invocations.fact', runId, invocationId: 'leaf', invocationAttempt: '0',
       expectedLifecycle: leaf.lifecycle, expectedContentRevision: leaf.contentRevision, lifecycle: 'completed', contentEnvelope: 'completed' })).resolves.toMatchObject({ lifecycle: 'completed' });
+  });
+
+  it('admits persisted cleanup allocation and its input fact after Pause then Cancel', async () => {
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId: 'machine-1', origin: { kind: 'direct' },
+      acceptedEnvelope: 'accepted', hasCleanup: true });
+    await storage.execute({ operation: 'initialize', runId, expectedRevision: 0, checkpointEnvelope: 'checkpoint',
+      rootLifecycle: 'running', rootInvocation: { id: parentRecordId, contentEnvelope: 'root' } });
+    storage.requestControl('pause_requested');
+    storage.requestControl('cancel_requested');
+    expect(storage.run().state).toBe('pause_requested');
+    expect(storage.rowById(parentRecordId)?.index.lifecycle).toBe('cancel_requested');
+    await storage.execute({ operation: 'invocations.admit', runId, expectedRevision: storage.run().revision,
+      checkpointEnvelope: 'cleanup-checkpoint', invocations: [{ id: 'cleanup', sequence: '1',
+        parentRecordId, memberOrdinal: '0', contentEnvelope: 'cleanup' }] });
+    const cleanup = storage.rowById('cleanup')!.index;
+    await expect(storage.execute({ operation: 'invocations.fact', runId, invocationId: cleanup.id,
+      invocationAttempt: cleanup.attempt, expectedLifecycle: cleanup.lifecycle,
+      expectedContentRevision: cleanup.contentRevision, lifecycle: 'admitting', contentEnvelope: 'cleanup-admitting' }))
+      .resolves.toMatchObject({ lifecycle: 'admitting' });
   });
 
   it('returns an empty slot with the unchanged parent revision and refuses a foreign Run', async () => {

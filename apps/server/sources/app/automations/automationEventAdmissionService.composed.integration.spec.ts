@@ -2687,6 +2687,9 @@ describe("Automation Event admission", () => {
     ] as const)("uses $policy overlap admission for an E2EE Event (subject = $withSubject)", async ({ policy, withSubject }) => {
         await seed();
         const { e2ee } = await configureE2eeEventAutomation();
+        const session = await db.session.create({ data: {
+            accountId: ACCOUNT_ID, tag: randomUUID(), encryptionMode: "e2ee", metadata: "{}",
+        } });
         const fixture = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Handle encrypted Event" });
         if (fixture.workflow.t !== "plain") throw new Error("Expected a plain Workflow fixture");
         const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
@@ -2700,7 +2703,7 @@ describe("Automation Event admission", () => {
         });
         if (recipe.kind !== "available") throw new Error("Expected an encrypted Workflow fixture");
         await db.automation.update({ where: { id: AUTOMATION_ID }, data: {
-            templateCiphertext: recipe.serialized, targetType: null,
+            templateCiphertext: recipe.serialized, targetType: null, scopeSessionId: session.id,
         } });
         if (policy === "retained preview") {
             const source = await db.projectSource.create({ data: {
@@ -2748,6 +2751,7 @@ describe("Automation Event admission", () => {
             : { kind: "admitted" });
         if (second?.kind === "admitted") {
             expect(second.runId).not.toBe(first.runId);
+            await expect(db.automationRun.count({ where: { automationId: AUTOMATION_ID, state: "queued" } })).resolves.toBe(withSubject ? 2 : 1);
             await expect(admit("another-encrypted-event")).resolves.toMatchObject({
                 results: [{ kind: "rejoined", runId: second.runId }],
             });
@@ -3434,7 +3438,7 @@ describe("Automation Event admission", () => {
         })).resolves.toEqual({ automationId: SECOND_AUTOMATION_ID });
     });
 
-    it("indexes the qualified entry when the admitted Event creates a Workflow Run", async () => {
+    it("retains distinct qualified Event subjects while a scoped Session is busy and coalesces its active subject", async () => {
         await seed({ payloadSchema: { type: "object", properties: { reviewTarget: { type: "object" } },
             required: ["reviewTarget"], additionalProperties: false } });
         const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2(
@@ -3443,8 +3447,17 @@ describe("Automation Event admission", () => {
         await db.automation.update({ where: { id: AUTOMATION_ID }, data: {
             templateCiphertext: recipe.serialized, targetType: null,
         } });
+        const session = await db.session.create({ data: {
+            accountId: ACCOUNT_ID, tag: randomUUID(), encryptionMode: "plain", metadata: "{}",
+        } });
+        await db.automation.update({ where: { id: AUTOMATION_ID }, data: { scopeSessionId: session.id } });
         const entryRef = { source: { pluginId: PLUGIN_ID, localId: "forge" },
             kindId: "pull-request", collisionScope: "repository:77", entryId: "12" };
+        await admitAutomationEventV1({ accountId: ACCOUNT_ID, caller,
+            input: input({ payload: { reviewTarget: { entryRef: { ...entryRef, entryId: "11" } } }, occurrenceId: "busy-entry" }) });
+        const busy = await claimAutomationRun({ accountId: ACCOUNT_ID, machineId: MACHINE_ID,
+            leaseDurationMs: 30_000, expectedTriggerKind: "pluginEvent" });
+        expect(busy.run).not.toBeNull();
         const event = input({ payload: { reviewTarget: { entryRef } } });
         const request = { accountId: ACCOUNT_ID, caller, input: event };
         const result = await admitAutomationEventV1(request);
@@ -3470,8 +3483,23 @@ describe("Automation Event admission", () => {
             ...request, input: input({ payload: { reviewTarget: { entryRef: otherEntry } }, occurrenceId: "different-entry" }),
         })).resolves.toMatchObject({ results: [{ kind: "admitted" }] });
         await expect(db.automationRun.count({ where: { automationId: AUTOMATION_ID, state: "queued" } })).resolves.toBe(2);
-        await expect(listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID }))
-            .resolves.toEqual([expect.objectContaining({ disposition: "no_matching_event", reasonCode: "overlap_coalesced" })]);
+        await expect(claimAutomationRun({ accountId: ACCOUNT_ID, machineId: MACHINE_ID,
+            leaseDurationMs: 30_000, expectedTriggerKind: "pluginEvent" })).resolves.toMatchObject({ run: null });
+        await db.automationRun.update({ where: { id: busy.run!.id }, data: { state: "succeeded", finishedAt: new Date() } });
+        const claimedIds = new Set<string>();
+        for (const _ of [entryRef, otherEntry]) {
+            const claimed = await claimAutomationRun({ accountId: ACCOUNT_ID, machineId: MACHINE_ID,
+                leaseDurationMs: 30_000, expectedTriggerKind: "pluginEvent" });
+            expect(claimed.run).not.toBeNull();
+            claimedIds.add(claimed.run!.id);
+            await db.automationRun.update({ where: { id: claimed.run!.id }, data: { state: "succeeded", finishedAt: new Date() } });
+        }
+        expect(claimedIds.size).toBe(2);
+        expect(claimedIds.has(first.runId)).toBe(true);
+        const dispositions = await listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID });
+        expect(dispositions.filter(item => item.reasonCode === "overlap_coalesced"))
+            .toEqual([expect.objectContaining({ disposition: "no_matching_event" })]);
+        expect(dispositions.filter(item => item.disposition === "admitted_ran")).toHaveLength(3);
     });
 
     it("commits an Event Run wake and hands its initial revision to the incumbent claim owner", async () => {

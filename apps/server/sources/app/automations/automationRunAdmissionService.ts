@@ -52,6 +52,7 @@ import { automationPullRequestWatchDeadlineId, isPullRequestWatchDeadlineId } fr
 import { emitAutomationScheduleWake } from "./automationScheduleWake";
 import { matchScopedAutomationConversationTriggersBatchTx } from "./automationConversationTargetVerificationService";
 import { applyAutomationRunTerminalEffectsTx, supersedeQueuedAutomationRunsTx } from "./automationRunSucceeded";
+import type { WorkflowOverlapAdmissionResultV1 } from "@/app/workflows/workflowPreflightAndDedupe";
 import {
     decodeAutomationRunCause,
     encodeAutomationRunCause,
@@ -149,12 +150,16 @@ export type AutomationRunAdmissionRequest = Readonly<{
     scopedConversationTrigger?: AutomationConversationScopedTriggerRefV1 | Omit<AutomationConversationScopedTriggerRefV1, 'pullRequest'>;
     /** Coalesced occurrences settle without acquiring a worker. */
     terminalSkippedReason?: "overlap_coalesced";
+    /** The overlap owner already decided whether pending scoped occurrences survive. */
+    queuedRunDisposition?: WorkflowOverlapAdmissionResultV1['queuedRunDisposition'];
 }>;
 
-/** Material Action requests and admitted PR feedback retain each queued occurrence. */
-function preservesDistinctScopedOccurrences(request: AutomationRunAdmissionRequest, cause: AutomationRunCause): boolean {
-    return (cause.kind === "trigger" && cause.triggerKind === "action")
-        || (cause.kind === "conversation" && request.scopedConversationTrigger !== undefined);
+function replacesQueuedScopedOccurrences(request: AutomationRunAdmissionRequest, cause: AutomationRunCause): boolean {
+    if (request.queuedRunDisposition !== undefined) return request.queuedRunDisposition === 'replace';
+    // Causes without a Workflow overlap decision retain their established latest-pending
+    // behavior, except immutable Action requests and admitted PR feedback.
+    return !((cause.kind === "trigger" && cause.triggerKind === "action")
+        || (cause.kind === "conversation" && request.scopedConversationTrigger !== undefined));
 }
 
 function parseTriggerEvidenceEnvelope(raw: string | null | undefined): unknown | null {
@@ -717,12 +722,8 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
     const botPaused = terminal?.state === 'skipped';
     const executionInputEnvelope = botPaused ? null : params.admission.executionInputEnvelope;
     const triggerId = cause.kind === "manual" ? undefined : cause.triggerId;
-    // Material Action requests and PR feedback are distinct immutable occurrences,
-    // including while the Session is busy. Other scoped triggers keep their existing
-    // latest-pending policy. The scoped correspondence was admitted above;
-    // encrypted event bodies are never inspected to choose this policy.
     let invalidatedReviewSessionIds: ReadonlySet<string> = new Set();
-    if (!botPaused && automation.scopeSessionId !== null && triggerId && !preservesDistinctScopedOccurrences(request, cause)) {
+    if (!botPaused && automation.scopeSessionId !== null && triggerId && replacesQueuedScopedOccurrences(request, cause)) {
         invalidatedReviewSessionIds = await supersedeQueuedAutomationRunsTx({
             tx: params.tx,
             accountId: params.accountId,
@@ -994,7 +995,7 @@ export async function admitAutomationRunsTx(params: Readonly<{
         cause: AutomationRunCauseSchema.parse(request.cause),
     }));
     const supersededTriggerIds = parsedAdmissions.flatMap(({ request, cause }) => {
-        if (cause.kind === 'manual' || !cause.triggerId || preservesDistinctScopedOccurrences(request, cause)) {
+        if (cause.kind === 'manual' || !cause.triggerId || !replacesQueuedScopedOccurrences(request, cause)) {
             return [];
         }
         const preloaded = params.preloadedTriggers?.get(cause.triggerId);

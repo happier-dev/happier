@@ -364,7 +364,7 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
         });
     });
 
-    it.each([undefined, "keep_latest"] as const)("retains only the newest pending Session schedule tick (%s)", async (overlapPolicy) => {
+    it.each([undefined, "keep_latest", "allow_concurrent", "queue_all"] as const)("retains only the newest pending Session schedule tick (%s)", async (overlapPolicy) => {
         const session = await db.session.create({
             data: { accountId, tag: randomUUID(), metadata: "{}", active: true },
         });
