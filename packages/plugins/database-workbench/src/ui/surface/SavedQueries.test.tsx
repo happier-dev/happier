@@ -3,7 +3,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { act, Profiler } from 'react';
+import { act, Profiler, type ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import { DATABASE_TARGETS_LIST_ACTION_ID_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
@@ -26,6 +27,7 @@ import {
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
+import { usePluginUiSurfaceBridge } from '@happier-dev/plugin-ui/advanced';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { TEAM_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/plugin-sdk/resources';
@@ -44,7 +46,7 @@ import { WorkbenchProvider } from '../hooks.js';
 import type { WorkbenchInstance } from '../workbench.js';
 import { DatabaseConsole } from './DatabaseConsole.js';
 import { databaseTargetKey, useWorkbenchMount } from './mount.js';
-import { SavedQueriesRailGroup, useSavedQueryList } from './SavedQueries.js';
+import { SavedQueriesRailGroup, useSavedQueryList, useSavedQueryMenu } from './SavedQueries.js';
 import { decodeWorkbenchSubPath } from './subPath.js';
 import { WORKBENCH_PAGE_VIEW_ID } from './views.js';
 import { renderSurface as renderPage } from './WorkbenchPage.js';
@@ -199,9 +201,18 @@ function connectionDescriptor(): DatabaseDescriptorV1 {
   };
 }
 
+/** What the Console puts in its header, as the phone bar receives it: the surface's own contexts, nothing of the page's. */
+const headerBarMenu: { current: ReactNode } = { current: null };
+function HeaderBarProbe(props: Readonly<{ targetKey: string }>) {
+  const bridge = usePluginUiSurfaceBridge();
+  headerBarMenu.current = bridge(useSavedQueryMenu({ targetKey: props.targetKey, onShare() {}, onEditDefaults() {}, onNew() {} }));
+  return null;
+}
+
 async function mountConsole(
   options: Readonly<{
     sql: string;
+    headerBar?: boolean;
     teams?: readonly { id: string; name: string }[];
     showRail?: boolean;
     readRailPage?: (cursor?: string) => Promise<JsonValue>;
@@ -265,6 +276,7 @@ async function mountConsole(
             ? <SavedQueriesRailGroup targetKey={targetKey} selected={false} onOpened={() => {}} />
             : null}
           {options.readRailPage ? null : <DatabaseConsole targetKey={targetKey} />}
+          {options.headerBar ? <HeaderBarProbe targetKey={targetKey} /> : null}
         </WorkbenchProvider>
       )
     );
@@ -419,6 +431,27 @@ describe('saved queries in the Console', () => {
 
     const saved = remote.invoked.find(call => call.action === 'queries/save');
     expect(saved?.input).toMatchObject({ sql, parameters: [{ name: '?1' }] });
+  });
+
+  it('draws the saved-query menu where the phone navigation bar mounts it, outside the Workbench provider', async () => {
+    const sql = 'SELECT 1 AS answer';
+    const { remote, instance, targetKey } = await mountConsole({ sql, headerBar: true });
+    const saved = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
+      label: 'Answer', connectionRef, sql, parameters: [],
+    }));
+    await act(async () => { await instance.console(targetKey).openSaved({ ...saved, sql }); });
+    await settle();
+    expect(headerBarMenu.current).not.toBeNull();
+    const barHost = document.createElement('div');
+    document.body.append(barHost);
+    const bar = createRoot(barHost);
+    try {
+      await act(async () => bar.render(headerBarMenu.current));
+      expect(barHost.querySelector('[aria-label="More"]')).not.toBeNull();
+    } finally {
+      await act(async () => bar.unmount());
+      barHost.remove();
+    }
   });
 
   it('saves the Console statement as a draft, runs it as itself, verifies it, and drops trust on an edit', async () => {

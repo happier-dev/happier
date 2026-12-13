@@ -2,7 +2,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Dimensions, View } from 'react-native';
+import { Dimensions, Platform, View } from 'react-native';
 import { expect, it, vi } from 'vitest';
 
 (
@@ -49,6 +49,8 @@ vi.mock('react-native-keyboard-controller', () => ({
 
 const { useNavigationHeaderActions } =
   await import('../NavigationHeaderActions');
+const { PageHeaderMenu } = await import('../PageHeaderEntityParts');
+const { Button: PluginButton } = await import('../../../../../../../packages/plugin-ui/src/components/Button');
 
 // The page's own React context, the way a plugin's Workbench provider sits around its page. The navigation bar is
 // mounted by the navigator, outside the page, so it is a second React root here.
@@ -141,4 +143,36 @@ it('keeps the page\'s React context for a control the phone bar keeps in its "Mo
     pageHost.remove();
     barHost.remove();
   }
+});
+
+// On native the bar's menu is drawn by the overlay host, which has no page context either, and React Native has no
+// portal that keeps it. A page's controls reach the phone bar as rows that call back into the page tree.
+it('on native, folds a page\'s plain controls into rows that call back with the page\'s context and mounts nothing in the bar', async () => {
+    const chosen = vi.fn();
+    function PageActions() {
+        const context = React.useContext(PageContext);
+        // Built in the page tree: the closure carries the page's context.
+        return <>{useNavigationHeaderActions({ enabled: true, primary: null, actions: (
+            <View><PluginButton variant="plain" title="New query" onPress={() => chosen(context)} /></View>
+        ) })}</>;
+    }
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    const platform = Object.getOwnPropertyDescriptor(Platform, 'OS');
+    Object.defineProperty(Platform, 'OS', { value: 'ios', configurable: true });
+    try {
+        await act(async () => root.render(<PageContext.Provider value="workbench"><PageActions /></PageContext.Provider>));
+        const options = navigation.setOptions.mock.calls.at(-1)?.[0] as { headerRight: () => React.ReactElement<{ children: React.ReactNode }> };
+        const row = options.headerRight().props.children as React.ReactElement<{ children: React.ReactNode }>;
+        const menu = React.Children.toArray(row.props.children).flatMap(child => React.isValidElement(child)
+            ? React.Children.toArray((child.props as { children?: React.ReactNode }).children) : [])
+            .find((child): child is React.ReactElement<React.ComponentProps<typeof PageHeaderMenu>> => React.isValidElement(child) && child.type === PageHeaderMenu);
+        expect(menu).toBeDefined();
+        expect(menu!.props.content).toBeUndefined();
+        await act(async () => { await menu!.props.actions.find(action => action.title === 'New query')!.onSelect(); });
+        expect(chosen).toHaveBeenCalledWith('workbench');
+    } finally {
+        if (platform) Object.defineProperty(Platform, 'OS', platform);
+        await act(async () => root.unmount());
+    }
 });

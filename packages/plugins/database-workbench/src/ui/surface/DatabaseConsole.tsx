@@ -28,7 +28,7 @@ import {
 } from '@happier-dev/plugin-ui/components';
 import { isPluginActionConfirmationDeclined, projectPluginActionControlExecutionV1, useHostDatabaseWorkbench, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
 import { useDatabaseAccess, useDatabaseConsole, useDatabaseConsoleEditor, useDatabaseConsoleParameters, useDatabaseMachineDisplayName, useDatabaseSavedQuery, useWorkbenchInstance } from '../hooks.js';
-import { SaveQueryFlow, SavedQueryMenu, ShareSavedQuery, savedQueryBadgeWord } from './SavedQueries.js';
+import { SaveQueryFlow, ShareSavedQuery, savedQueryBadgeWord, useSavedQueryMenu } from './SavedQueries.js';
 import type { ConsoleExecution } from '../console.js';
 import type { ConsoleHistoryEntry } from '../consoleState.js';
 import { formatCount } from './sizes.js';
@@ -330,6 +330,8 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; onFlow(flow: '
     ? translate('plugins.database.console.readModeRefusal', 'Read mode only runs statements that leave the database unchanged.')
     : error?.message;
   const savedQuery = useDatabaseSavedQuery(props.targetKey);
+  const savedQueryMenu = useSavedQueryMenu({ targetKey: props.targetKey, onShare: () => props.onFlow('share'),
+    onEditDefaults: () => props.onFlow('save'), onNew: () => sql.setText('') });
   const readRecovery = useWorkbenchReadRecovery(descriptor.target, error?.code, () => {
     if (error) sql.dismissError(error);
   });
@@ -431,8 +433,7 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; onFlow(flow: '
               <Button variant="secondary" title={translate('plugins.database.savedQuery.save', 'Save query')}
                 onPress={() => props.onFlow('save')} />
             ) : null}
-            <SavedQueryMenu targetKey={props.targetKey} onShare={() => props.onFlow('share')}
-              onEditDefaults={() => props.onFlow('save')} onNew={() => sql.setText('')} />
+            {savedQueryMenu}
           </Row>
         }
       />

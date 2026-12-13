@@ -473,10 +473,14 @@ export function ShareSavedQuery(
 /**
  * Owners and editors can Verify or Deprecate the exact saved revision open in the Console.
  * The menu hides these actions for viewers and while the SQL has unsaved edits.
+ *
+ * A hook, called by the Console page: the phone navigation bar mounts what the page puts in its header
+ * outside the page's providers, so the menu reads the Workbench here and hands the header an element that
+ * needs only the surface contexts the bar re-provides. Its plain buttons also fold into the bar's rows.
  */
-export function SavedQueryMenu(
+export function useSavedQueryMenu(
   props: Readonly<{ targetKey: string; onShare(): void; onEditDefaults(): void; onNew(): void }>,
-) {
+): React.ReactElement | null {
   const t = usePluginTranslation();
   const host = usePluginHostApi();
   const instance = useWorkbenchInstance();
