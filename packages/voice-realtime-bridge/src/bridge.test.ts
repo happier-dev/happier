@@ -553,16 +553,68 @@ it.each([undefined, 'voice_session_cap_reached', 'voice_daily_cap_reached', 'voi
   expect(expired.events).toEqual([]);
 });
 
-it.each([
-  [{ maxInstructionsBytes: 4 }, { instructions: 'ééé' }],
-  [{ maxTools: 1 }, { tools: [{ type: 'function', name: 'one' }, { type: 'function', name: 'two' }] }],
-  [{ maxToolSchemaBytes: 4 }, { tools: [{ type: 'function', name: 'one', parameters: { type: 'object' } }] }],
-] as const)('rejects oversized session configuration', async (limits, session) => {
-  const f = await fixture(10_000, false, limits);
+it('rejects a response when the instructions and tools exceed its aggregate context budget', async () => {
+  const f = await fixture(10_000, false, { maxContextBytes: 150 });
   const client = f.connect();
   await client.event('session.created');
-  client.send({ type: 'session.update', session });
-  expect((await client.event('error')).error.code).toBe('voice_session_config_limit');
+  client.send({ type: 'session.update', session: { instructions: 'i'.repeat(80), tools: [{ type: 'function', name: 'lookup' }] } });
+  client.send(user);
+  client.send(create);
+  expect((await client.event('error')).error.code).toBe('voice_context_limit');
+  expect(await client.closed).toBe(1008);
+  expect(f.requests).toHaveLength(0);
+});
+
+it('passes all valid advertised tools in one provider request within the transport and lease budget', async () => {
+  const f = await fixture(10_000, false, {}, false, { maxTokens: 50_000 });
+  const client = f.connect();
+  await client.event('session.created');
+  const tools = Array.from({ length: 65 }, (_, index) => ({
+    type: 'function', name: `valid_tool_${index}`, parameters: { type: 'object' },
+  }));
+  client.send({ type: 'session.update', session: { tools } });
+  client.send(user);
+  client.send(create);
+  await vi.waitFor(() => {
+    expect(f.requests).toHaveLength(1);
+    expect(f.requests[0]?.tools).toHaveLength(tools.length);
+  });
+});
+
+it('passes large instructions and tool schemas within the aggregate context budget', async () => {
+  const f = await fixture(10_000, false, {}, false, { maxTokens: 1_000_000 });
+  const client = f.connect();
+  await client.event('session.created');
+  const instructions = 'i'.repeat(33 * 1024);
+  const description = 'd'.repeat(129 * 1024);
+  client.send({ type: 'session.update', session: { instructions, tools: [{ type: 'function', name: 'lookup', description }] } });
+  client.send(user);
+  client.send(create);
+  await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+  const first = f.requests[0]?.messages[0] as { role: string; content: string } | undefined;
+  expect([first?.role, first?.content === instructions]).toEqual(['system', true]);
+  const tool = f.requests[0]?.tools?.[0] as { function: { name: string; description: string } } | undefined;
+  expect([tool?.function.name, tool?.function.description === description]).toEqual(['lookup', true]);
+});
+
+it('passes a large user message and tool result within the aggregate context budget', async () => {
+  const f = await fixture(10_000, false, {}, false, { maxTokens: 1_000_000 });
+  f.mode('tools');
+  const client = f.connect();
+  await client.event('session.created');
+  client.send({ type: 'session.update', session: { tools: ['lookup', 'summarize'].map(name => ({ type: 'function', name })) } });
+  const text = 'u'.repeat(33 * 1024);
+  client.send({ type: user.type, item: { ...user.item, content: [{ type: 'input_text', text }] } });
+  client.send(create);
+  await client.event('response.done');
+  const output = 'r'.repeat(129 * 1024);
+  for (const call_id of ['a', 'b']) client.send({
+    type: 'conversation.item.create', item: { type: 'function_call_output', call_id, output: call_id === 'a' ? output : 'ok' },
+  });
+  client.send(create);
+  await vi.waitFor(() => expect(f.requests).toHaveLength(2));
+  expect(f.requests[0]?.messages[0]).toEqual({ role: 'user', content: text });
+  expect(f.requests[1]?.messages).toContainEqual({ role: 'tool', tool_call_id: 'a', content: output });
 });
 
 it.each([
@@ -617,21 +669,8 @@ it('creates exactly one response for each user turn and complete tool-result bat
   expect(f.requests[1]?.messages.filter(message => (message as { role: string }).role === 'tool')).toHaveLength(2);
 });
 
-it.each([
-  [{ maxUserMessageBytes: 4 }, user, 'voice_user_message_limit'],
-] as const)('rejects oversized user content before it reaches the provider', async (limits, event, code) => {
-  const f = await fixture(10_000, false, limits);
-  const client = f.connect();
-  await client.event('session.created');
-  client.send(event);
-  client.send(create);
-  expect((await client.event('error')).error.code).toBe(code);
-  expect(await client.closed).toBe(1008);
-  expect(f.requests).toHaveLength(0);
-});
-
 it('trims oldest complete turns before sending the bounded context', async () => {
-  const f = await fixture(10_000, false, { maxToolResultBytes: 4, maxContextBytes: 200 });
+  const f = await fixture(10_000, false, { maxContextBytes: 200 });
   const client = f.connect();
   await client.event('session.created');
   for (let turn = 0; turn < 3; turn++) {
@@ -708,21 +747,6 @@ it('bounds queued tool results before the continuation is requested', async () =
   await vi.waitFor(() => expect(client.events).toContainEqual(expect.objectContaining({
     type: 'error', error: { code: 'voice_context_limit' },
   })));
-  expect(await client.closed).toBe(1008);
-  expect(f.requests).toHaveLength(1);
-});
-
-it('stops oversized tool output before a tool continuation reaches the provider', async () => {
-  const f = await fixture(10_000, false, { maxToolResultBytes: 4 });
-  f.mode('tools');
-  const client = f.connect();
-  await client.event('session.created');
-  client.send({ type: 'session.update', session: { tools: ['lookup', 'summarize'].map(name => ({ type: 'function', name })) } });
-  client.send(user);
-  client.send(create);
-  await client.event('response.done');
-  client.send({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: 'a', output: 'ééé' } });
-  expect((await client.event('error')).error.code).toBe('voice_tool_result_limit');
   expect(await client.closed).toBe(1008);
   expect(f.requests).toHaveLength(1);
 });

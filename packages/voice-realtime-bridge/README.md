@@ -86,12 +86,7 @@ send buffer budget.
 | Environment variable | Default | Applies to |
 | --- | ---: | --- |
 | `VOICE_BRIDGE_MAX_PAYLOAD_BYTES` | 262144 | WebSocket message size |
-| `VOICE_BRIDGE_MAX_INSTRUCTIONS_BYTES` | 32768 | UTF-8 session instructions |
-| `VOICE_BRIDGE_MAX_TOOLS` | 64 | Tools per session update |
-| `VOICE_BRIDGE_MAX_TOOL_SCHEMA_BYTES` | 131072 | Serialized tools per update |
-| `VOICE_BRIDGE_MAX_USER_MESSAGE_BYTES` | 32768 | UTF-8 user/system message or final transcript; reuses the instructions bound |
-| `VOICE_BRIDGE_MAX_TOOL_RESULT_BYTES` | 131072 | UTF-8 tool result; reuses the tool-schema bound |
-| `VOICE_BRIDGE_MAX_CONTEXT_BYTES` | 262144 | Serialized provider messages and tools; reuses the WebSocket payload bound |
+| `VOICE_BRIDGE_MAX_CONTEXT_BYTES` | 262144 | Combined serialized instructions, tools, messages and tool results used for provider requests |
 | `VOICE_BRIDGE_MAX_AUDIO_BYTES_PER_SECOND` | 98304 | Decoded PCM ingress |
 | `VOICE_BRIDGE_MAX_BUFFERED_AUDIO_BYTES` | 5760000 | Decoded PCM per input turn |
 | `VOICE_BRIDGE_MAX_MESSAGES_PER_SECOND` | 60 | Inbound data messages |

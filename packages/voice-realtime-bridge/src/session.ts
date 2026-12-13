@@ -356,7 +356,6 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         stt = undefined;
         return;
       }
-      if (Buffer.byteLength(event.text) > limits.maxUserMessageBytes) return stop('voice_user_message_limit');
       if (event.text) {
         const message = { role: 'user', content: event.text } as const;
         if (!admitContextMessage(message)) return;
@@ -394,12 +393,6 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       switch (event.type) {
         case 'session.update': {
           const update = record(event.session);
-          if ((typeof update.instructions === 'string' && Buffer.byteLength(update.instructions) > limits.maxInstructionsBytes) ||
-              (Array.isArray(update.tools) && (update.tools.length > limits.maxTools ||
-                Buffer.byteLength(JSON.stringify(update.tools)) > limits.maxToolSchemaBytes))) {
-            send('error', { error: { code: 'voice_session_config_limit' } });
-            break;
-          }
           if (typeof update.instructions === 'string') session.instructions = update.instructions;
           if (Array.isArray(update.tools)) {
             session.tools = update.tools.flatMap((raw: unknown) => {
@@ -467,7 +460,6 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           if (item.type === 'function_call_output') {
             const callId = string(item.call_id);
             if (!pendingTools?.calls.some(call => call.id === callId) || typeof item.output !== 'string') throw new Error();
-            if (Buffer.byteLength(item.output) > limits.maxToolResultBytes) return stop('voice_tool_result_limit');
             if (pendingTools.results.has(callId)) break;
             if (!admitContextMessage({ role: 'tool', tool_call_id: callId, content: item.output })) return;
             pendingTools.results.set(callId, item.output);
@@ -475,7 +467,6 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           } else if (item.type === 'message' && (item.role === 'user' || item.role === 'system') && Array.isArray(item.content)) {
             const content = item.content.map(part => string(record(part).text)).filter(Boolean).join(' ');
             if (!content) throw new Error();
-            if (Buffer.byteLength(content) > limits.maxUserMessageBytes) return stop('voice_user_message_limit');
             const message = { role: item.role, content } as const;
             if (!admitContextMessage(message)) return;
             history.push(message);
