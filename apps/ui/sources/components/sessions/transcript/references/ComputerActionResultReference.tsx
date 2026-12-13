@@ -8,7 +8,7 @@ import type { ToolCall } from '@happier-dev/session-core/messages';
 import { openComputerTargetPickerForSession } from '@/components/computer/openComputerTargetPickerForSession';
 import { useOpenSessionComputerScreen } from '@/components/computer/useOpenSessionComputerScreen';
 import { noteSessionComputerMachine } from '@/sync/domains/computer/sessionComputerMachines';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -204,10 +204,7 @@ function MountedComputerActionReference(props: Readonly<{
     const serverId = props.serverId ?? accountLifetime?.scope.serverId ?? null;
     const identity = useBrowserSessionAgentIdentity({ sessionId, serverId });
     const [shared, setShared] = React.useState<ComputerApprovalDisplayV1 | null>(null);
-    const store = getStorage();
-    const readName = React.useCallback(() => readDisplayedMachineName(resolveServerScopedMachine(store.getState(), serverId, reference.machineId)),
-        [reference.machineId, serverId, store]);
-    const cachedMachineName = React.useSyncExternalStore(store.subscribe, readName, readName);
+    const cachedMachineName = useStorage(state => readDisplayedMachineName(resolveServerScopedMachine(state, serverId, reference.machineId)));
     const machineName = reference.kind === 'choose' ? reference.machineName : cachedMachineName;
     // The row is where this device learns the Session uses this machine for computer use.
     React.useEffect(() => {

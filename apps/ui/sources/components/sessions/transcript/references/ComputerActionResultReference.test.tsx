@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createMachineFixture, makeToolCall, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -56,5 +57,29 @@ describe('ComputerActionResultReference Machine identity', () => {
         </SessionViewerSourceAccountScopeProvider>);
         expect(name).toBe('Studio laptop');
         expect(screen.getTextContent()).not.toContain('machine-reference');
+    });
+
+    it('reads the Machine name only when Machine state changes, not on unrelated store writes', async () => {
+        fixture = await createPlainArtifactHomeFixture('https://computer-reference.example.test');
+        const serverId = fixture.home.id;
+        const base = createMachineFixture();
+        const metadata = { ...base.metadata!, displayName: 'Studio laptop', host: 'studio' };
+        let nameReads = 0;
+        const machine = Object.defineProperty(createMachineFixture({ id: 'machine-reference' }), 'metadata', {
+            enumerable: true, get: () => { nameReads += 1; return metadata; },
+        });
+        storage.setState({ machineListByServerId: { [serverId]: [machine] } });
+        await renderScreen(<SessionViewerSourceAccountScopeProvider accountLifetime={captureActiveServerAccountScopeLifetime()}>
+            <ComputerActionResultReference sessionId="reference-session" serverId={serverId} tool={makeToolCall({
+                name: 'mcp__happier__action_execute', state: 'running',
+                input: { actionId: 'computer.capture', input: { machineId: 'machine-reference' } },
+            })} />
+        </SessionViewerSourceAccountScopeProvider>);
+        expect(nameReads).toBeGreaterThan(0);
+        const before = nameReads;
+        await act(async () => {
+            for (let i = 0; i < 5; i += 1) storage.setState({ workflowRunInvocationsByRunId: { ...storage.getState().workflowRunInvocationsByRunId } });
+        });
+        expect(nameReads - before).toBe(0);
     });
 });
