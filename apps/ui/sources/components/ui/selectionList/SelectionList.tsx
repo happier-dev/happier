@@ -334,7 +334,6 @@ function sectionPlanRendersOptions(sectionPlan: SectionRenderPlan): boolean {
  * own unit tests.
  */
 export function SelectionList(props: SelectionListProps): React.ReactElement {
-    const onSelect = useEventCallback(props.onSelect);
     const selection = props.selection ?? {
         kind: 'single' as const,
         selectedId: props.selectedOptionId ?? null,
@@ -349,6 +348,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     ) {
         throw new Error('SelectionList multiple selection cannot be combined with expandedContent');
     }
+    const onSelect = useEventCallback(props.onSelect);
     const themeSurfaceEnabled = useHappierThemeSurfaceOverridesEnabled();
     const containingSurface = useContainingGlassSurfaceGroup();
     const surface = props.surface ?? (containingSurface === 'floating' ? 'none' : 'base');
