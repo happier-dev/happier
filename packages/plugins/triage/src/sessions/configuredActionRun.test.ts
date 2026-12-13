@@ -5,6 +5,7 @@ import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollecti
 import { testkitEntryRef, testkitLocator, testkitSnapshot, testkitViewer } from '../corpus/testkit/observations.test-support.js';
 import type { PluginAccountActionContext, PluginClientActionUi } from '@happier-dev/plugin-sdk/actions';
 import { DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DatabaseInsightBriefBuildInputV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
+import { normalizePluginUiMountedContributedActionReferenceV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { createTriageRunConfiguredActionHandler } from '../actions/configuredActionRun.js';
@@ -258,7 +259,9 @@ describe('configured action execution through the shared Session owner', () => {
             executeAction: async (id: Parameters<PluginClientActionUi['executeAction']>[0], input: JsonValue) => {
                 if (typeof id !== 'string' && id.localId === 'actions/read-v1') return { ...catalog,
                     actions: [{ ...action, actionId: 'investigate', label: 'Investigate' }] };
-                if (id === DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1) {
+                const reference = normalizePluginUiMountedContributedActionReferenceV1({ callerPluginId: 'happier.triage', action: id });
+                if (!reference) throw new PluginError({ code: 'plugin_surface_action_reference_invalid' });
+                if (formatQualifiedPluginActionId(reference) === DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1) {
                     reads.push(input);
                     return status === 'ready' ? { ok: true, brief: { text: ownerText, evidence: ownerEvidence } }
                         : { ok: false, status: 'unavailable', code: 'database_finding_expired', reason: 'row_evicted' };

@@ -11,7 +11,8 @@ import { readTriageActionPlacementV1, resolveTriageActionReferencesV1, resolveTr
 import { triageFailureSubjectEntryV1, triageHealthAlertEntryV1, type TriageSessionHandoffInputV1, type TriageSessionHandoffResultV1 } from '@happier-dev/triage-protocol/v1';
 import { composeSessionInputHandoffV1, resolveSessionInputHandoffDeliveryV1, composeSessionInputV1, SessionMessageSendResultV1ProtocolSchema, type ActionSessionAddressV1, type SessionInputForgeEvidenceV1, type SessionStatusActionResultV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DatabaseFindingBriefBuildResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
+import { DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, DatabaseFindingBriefBuildResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
+import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/plugin-sdk/errors';
 import { PluginError, isPluginError, type JsonValue, type PluginCancellationOptions } from '@happier-dev/plugin-sdk';
 import type { PluginActionInputById, PluginActionResultById, PluginClientActionUi } from '@happier-dev/plugin-sdk/actions';
@@ -244,7 +245,8 @@ export async function runTriageConfiguredHandoffV1(
     if (databaseSource !== undefined && options.resumeStart === undefined) {
         try {
             const read = DatabaseFindingBriefBuildResultV1ProtocolSchema.safeParse(await host.executeAction(
-                DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, projectNativeJsonValueForTransport(databaseSource.source), cancellation));
+                { pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1) },
+                projectNativeJsonValueForTransport(databaseSource.source), cancellation));
             if (options.signal.aborted || read.success && !read.data.ok && read.data.status === 'cancelled') return finish({ kind: 'cancelled' });
             if (!read.success) return unavailable('evidenceInvalid');
             if (!read.data.ok) return finish({ kind: 'unavailable', reason: 'evidenceInvalid' }, undefined, { codes: [read.data.code] });
