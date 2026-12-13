@@ -30,9 +30,10 @@ const preview: LocalServicePreviewResourceV1 = {
 async function createRecipientServer() {
   const app = Fastify({ logger: false });
   app.decorate('authenticate', async () => {});
+  const hostOriginBaseDomain = 'preview.other.test';
   const publicRuntime = createLocalServicePublicRuntime({
     publicBaseUrl: 'https://app.happier.test',
-    hostOriginBaseDomain: 'preview.other.test',
+    hostOriginBaseDomain,
     tokenSecret: 'fixture-key',
     policy: {
       enabled: true,
@@ -62,7 +63,7 @@ async function createRecipientServer() {
     retainMachineAccess: createLocalServicePreviewRuntime({
       tokenSecret: 'fixture-key',
       publicBaseUrl: 'https://app.happier.test',
-      hostOriginBaseDomain: 'preview.other.test',
+      hostOriginBaseDomain,
     }).retainMachineAccess,
     resolvePreview: () => preview,
     createExposure: () => ({ ok: false, reasonCode: 'invalid_policy' }),
@@ -82,7 +83,7 @@ async function createRecipientServer() {
   registerLocalServicePublicRoutes(app as never, options);
   registerLocalServiceHostRoutes(
     app as never,
-    'preview.happier.test',
+    hostOriginBaseDomain,
     (request, reply) =>
       handleLocalServicePublicHttpRequest(request, reply, options),
   );

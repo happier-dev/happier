@@ -39,6 +39,7 @@ import type {
     LocalServicePublicRuntimeCreateResult,
     LocalServicePublicRuntimeExchangeResult,
 } from "@/app/local/services/public/runtime";
+import { resolveLocalServicePublicHostBindingFailure } from "@/app/local/services/public/runtime";
 import {
     localServicePublicTokenCookiePath,
     readLocalServicePublicQueryToken,
@@ -639,12 +640,13 @@ export async function handleLocalServicePublicHttpRequest(
         return undefined;
     }
     if (options.resolveExposureByHost && pathExposureId) {
-        if (!hostExposure) {
+        const failure = resolveLocalServicePublicHostBindingFailure(pathExposureId, hostExposure, options.resolveExposure);
+        if (failure === 'exposure_not_found') {
             sendNotFound(reply);
             return undefined;
         }
-        if (hostExposure.exposureId !== pathExposureId) {
-            sendError(reply, 403, 'public_preview_access_denied', 'exposure_binding_mismatch');
+        if (failure) {
+            sendError(reply, 403, 'public_preview_access_denied', failure);
             return undefined;
         }
     }

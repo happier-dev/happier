@@ -249,8 +249,22 @@ describe('preview HTTP and public WebSocket through the server relay and daemon 
             const isolated = await app.inject({ method: 'GET', url: '/asset.js', headers: { host: url.host, cookie: publicCookie } });
             expect(isolated.statusCode).toBe(401);
             const wrongOrigin = await app.inject({ method: 'GET', url: publicUrl.pathname, headers: { host: new URL(publicBaseUrl).host, cookie: publicCookie } });
-            expect(wrongOrigin.statusCode, 'public content must stay off the API origin').toBe(404);
+            expect(wrongOrigin.statusCode, 'public content must stay off the API origin').toBe(403);
             const listener = new URL(await app.listen({ port: 0, host: '127.0.0.1' }));
+            markPhase('public.upgrade.wrong-origin');
+            const upstreamUpgradeCount = fixtureUpgradeSocketsByPath.size;
+            publicClient = connect(Number(listener.port), '127.0.0.1');
+            const refusedBytes: Buffer[] = [];
+            publicClient.on('data', bytes => refusedBytes.push(bytes));
+            await once(publicClient, 'connect');
+            publicClient.write(`GET ${publicUrl.pathname}/wrong-origin-socket HTTP/1.1\r\nHost: ${new URL(publicBaseUrl).host}\r\nCookie: ${publicCookie}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`);
+            await expect.poll(() => Buffer.concat(refusedBytes).toString(), {
+                timeout: 5000,
+                message: 'the API origin refuses the live public upgrade',
+            }).toContain('403 Forbidden');
+            expect(fixtureUpgradeSocketsByPath.size).toBe(upstreamUpgradeCount);
+            publicClient.destroy();
+
             publicClient = connect(Number(listener.port), '127.0.0.1');
             const publicBytes: Buffer[] = [];
             publicClient.on('data', bytes => publicBytes.push(bytes));

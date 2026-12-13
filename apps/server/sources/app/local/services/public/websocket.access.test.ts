@@ -52,8 +52,8 @@ function socketBoundary(hold = false) {
     return { socket, output, openTunnel, handshake, upstreamWrites };
 }
 
-function upgradeRequest(ip: string) {
-    const headers = { host: 'share.preview.other.test', upgrade: 'websocket', connection: 'Upgrade', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version': '13', 'x-forwarded-for': ip };
+function upgradeRequest(ip: string, host = 'share.preview.other.test') {
+    const headers = { host, upgrade: 'websocket', connection: 'Upgrade', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version': '13', 'x-forwarded-for': ip };
     // Node owns headers through a prototype accessor; a plain object hides lost-header projections.
     const request = new IncomingMessage(new Socket());
     request.url = '/v1/local-services/public/share/socket';
@@ -104,6 +104,13 @@ describe('public WS access lifecycle', () => {
 
     it('closes an existing websocket and refuses a new viewer when its share is revoked', async () => {
         const runtime = createRuntime();
+        const wrongHost = socketBoundary();
+        await handleLocalServicePublicWebSocketUpgrade(upgradeRequest('203.0.113.1', 'home.example.test'), wrongHost.socket, new Uint8Array(), {
+            validateAccess: runtime.validateAccess, resolveExposure: runtime.resolveExposure,
+            resolveExposureByHost: runtime.resolveExposureByHost, openTunnel: wrongHost.openTunnel,
+        });
+        expect(wrongHost.output.join('')).toContain('403 Forbidden');
+
         const boundary = socketBoundary(true);
         const pending = handleLocalServicePublicWebSocketUpgrade(upgradeRequest('203.0.113.1'), boundary.socket, new Uint8Array(), {
             validateAccess: runtime.validateAccess, resolveExposure: runtime.resolveExposure, openTunnel: boundary.openTunnel,
@@ -116,7 +123,8 @@ describe('public WS access lifecycle', () => {
         await pending;
         const next = socketBoundary();
         await handleLocalServicePublicWebSocketUpgrade(upgradeRequest('203.0.113.2'), next.socket, new Uint8Array(), {
-            validateAccess: runtime.validateAccess, resolveExposure: runtime.resolveExposure, openTunnel: next.openTunnel,
+            validateAccess: runtime.validateAccess, resolveExposure: runtime.resolveExposure,
+            resolveExposureByHost: runtime.resolveExposureByHost, openTunnel: next.openTunnel,
         });
         expect(next.output.join('')).toContain('404 Not Found');
     });

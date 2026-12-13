@@ -16,6 +16,7 @@ import {
 } from "@/app/local/services/preview/upgradeClient";
 import type { PeerMediationObservabilityEmitter } from "@/app/api/socket/peer/mediation/observability/events";
 import type { LocalServicePublicRuntimeAccessResult } from "@/app/local/services/public/runtime";
+import { resolveLocalServicePublicHostBindingFailure } from "@/app/local/services/public/runtime";
 import {
     readLocalServicePublicQueryToken,
     readLocalServicePublicTokenCookie,
@@ -104,7 +105,7 @@ function parsePublicUpgradeRoute(
     url: URL,
     headers: Readonly<Record<string, string | readonly string[]>>,
     options: LocalServicePublicWebSocketUpgradeOptions,
-): Readonly<{ route: PublicUpgradeRoute | null; hostname: string | null }> {
+): Readonly<{ route: PublicUpgradeRoute | null; hostname: string | null; hostExposure?: LocalServicePublicExposureV1 }> {
     const hostname = readLocalServiceRequestHostname(headers);
     if (!url.pathname.startsWith(PUBLIC_UPGRADE_ROUTE_PREFIX)) {
         const exposure = hostname ? options.resolveExposureByHost?.(hostname) : null;
@@ -112,6 +113,7 @@ function parsePublicUpgradeRoute(
         const hasQueryToken = Boolean(url.searchParams.get('publicToken'));
         return {
             hostname,
+            hostExposure: exposure,
             route: {
                 exposureId: exposure.exposureId, path: url.pathname,
                 search: serializeUrlSearchWithoutPublicToken(url),
@@ -183,7 +185,7 @@ export async function handleLocalServicePublicWebSocketUpgrade(
     const url = upgradeUrl(request);
     if (!url) return;
     const headers = requestHeadersToRecord(request.headers);
-    const { route, hostname } = parsePublicUpgradeRoute(url, headers, options);
+    const { route, hostname, hostExposure } = parsePublicUpgradeRoute(url, headers, options);
     if (!route && !url.pathname.startsWith(PUBLIC_UPGRADE_ROUTE_PREFIX)) return;
     claimHttpUpgrade(request);
 
@@ -197,12 +199,13 @@ export async function handleLocalServicePublicWebSocketUpgrade(
         return;
     }
     if (options.resolveExposureByHost) {
-        const hostExposure = hostname ? options.resolveExposureByHost(hostname) : null;
-        if (!hostExposure) {
+        const exposure = hostExposure ?? (hostname ? options.resolveExposureByHost(hostname) : null);
+        const failure = resolveLocalServicePublicHostBindingFailure(route.exposureId, exposure, options.resolveExposure);
+        if (failure === 'exposure_not_found') {
             await sendUpgradeError(socket, 404, 'Not Found');
             return;
         }
-        if (hostExposure.exposureId !== route.exposureId) {
+        if (failure) {
             await sendUpgradeError(socket, 403, 'Forbidden');
             return;
         }

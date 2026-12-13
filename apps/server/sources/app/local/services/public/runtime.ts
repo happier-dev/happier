@@ -69,6 +69,16 @@ export type LocalServicePublicRuntimeAccessResult =
     | Readonly<{ ok: true; preview: LocalServicePreviewResourceV1 }>
     | Readonly<{ ok: false; reasonCode: PublicAccessFailureReason }>;
 
+/** Preserve wrong-origin denial for active bindings after ended exposures leave both indexes. */
+export function resolveLocalServicePublicHostBindingFailure(
+    exposureId: string,
+    hostExposure: LocalServicePublicExposureV1 | null | undefined,
+    resolveExposure?: (exposureId: string) => LocalServicePublicExposureV1 | null | undefined,
+): 'exposure_binding_mismatch' | 'exposure_not_found' | null {
+    if (hostExposure?.exposureId === exposureId) return null;
+    return hostExposure || resolveExposure?.(exposureId) ? 'exposure_binding_mismatch' : 'exposure_not_found';
+}
+
 /**
  * `rawToken` is the isolated viewer cookie: the secret link's token, or the viewer-bound
  * token a `people` admission minted. S-5: `clientKey` identifies the requesting client for
