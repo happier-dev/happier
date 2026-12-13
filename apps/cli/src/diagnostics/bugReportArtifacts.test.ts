@@ -2,6 +2,8 @@ import { createServer } from 'node:http';
 import { basename, join } from 'node:path';
 import { writeFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { configuration } from '@/configuration';
+import { resolveServerProfileObservationsPath } from '@/server/serverProfileObservationsFile';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 
 
@@ -45,6 +47,7 @@ const {
 vi.mock('@/configuration', () => ({
   configuration: {
     get happyHomeDir() { return checkpointFixture.homeDir; },
+    get settingsFile() { return join(checkpointFixture.homeDir, 'settings.json'); },
     activeServerId: 'cloud',
     serverUrl: 'https://api.happier.dev',
     publicServerUrl: 'https://api.happier.dev',
@@ -68,7 +71,8 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
     vi.clearAllMocks();
     checkpointFixture.homeDir = await createTempDir('happier-bug-report-cursors-');
     writeFileSync(join(checkpointFixture.homeDir, 'changes-cursors.json'), JSON.stringify({ cloud: { acct_old: 10 } }));
-    writeFileSync(join(checkpointFixture.homeDir, 'server-profile-observations.json'), JSON.stringify({ cloud: 10, local: 20 }));
+    const observationsPath = resolveServerProfileObservationsPath(configuration.settingsFile);
+    writeFileSync(observationsPath, JSON.stringify({ cloud: 10, local: 20 }));
   });
 
   afterEach(async () => { await removeTempDir(checkpointFixture.homeDir); });
@@ -174,11 +178,10 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
     expect(cliContext.invocationSummary?.flags ?? []).toContain('--api-key');
   });
 
-  it('collects only allowlisted context when all automatic log kinds are disabled', async () => {
+  it('collects only allowlisted context by default', async () => {
     const result = await collectBugReportDiagnosticsArtifacts({
       includeDiagnostics: true, acceptedKinds: ['cli', 'daemon', 'stack-service'], maxArtifactBytes: 256_000,
       serverUrl: 'https://api.happier.dev', activeServerId: 'main', rawArgs: [],
-      logSelection: { daemon: false, session: false, provider: false },
     });
     expect(result.artifacts.map(entry => entry.filename).sort()).toEqual(['cli-context.json', 'daemon-summary.json']);
     const context = JSON.parse(result.artifacts.find(entry => entry.filename === 'cli-context.json')!.content);
@@ -235,6 +238,7 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
     try {
       await collectBugReportDiagnosticsArtifacts({
         includeDiagnostics: true,
+        logSelection: { daemon: true },
         acceptedKinds: ['server'],
         maxArtifactBytes: 256_000,
         contextWindowMs: 45_000,
@@ -263,6 +267,7 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
       const result = await Promise.race([
         collectBugReportDiagnosticsArtifacts({
           includeDiagnostics: true,
+          logSelection: { daemon: true },
           acceptedKinds: ['server', 'cli'],
           maxArtifactBytes: 256_000,
           serverUrl: `http://127.0.0.1:${address.port}`,
@@ -296,6 +301,7 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
     try {
       const result = await collectBugReportDiagnosticsArtifacts({
         includeDiagnostics: true,
+        logSelection: { daemon: true },
         acceptedKinds: ['server', 'cli'],
         maxArtifactBytes: 256_000,
         contextWindowMs: 45_000,
@@ -335,7 +341,7 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
     try {
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('Missing test listener');
-      const result = await collectBugReportDiagnosticsArtifacts({ includeDiagnostics: true, acceptedKinds: ['server'],
+      const result = await collectBugReportDiagnosticsArtifacts({ includeDiagnostics: true, logSelection: { daemon: true }, acceptedKinds: ['server'],
         maxArtifactBytes: 256_000, serverUrl: `http://127.0.0.1:${address.port}`, activeServerId: 'main', rawArgs: [] });
       const artifact = result.artifacts.find(entry => entry.filename === 'server-diagnostics.json');
       expect(JSON.parse(String(artifact?.content))).toEqual({ captured: true });

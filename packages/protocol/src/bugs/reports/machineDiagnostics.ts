@@ -76,7 +76,7 @@ export const BugReportLogSelectionSchema = lazyZodSchema(() => z.object({ daemon
 export type BugReportLogSelection = z.infer<typeof BugReportLogSelectionSchema>;
 export const BUG_REPORT_LOG_SOURCE_KINDS = { daemon: 'daemon', session: 'session-log', provider: 'provider-transcript' } as const;
 export function resolveBugReportLogSelection(input?: Partial<BugReportLogSelection>): BugReportLogSelection {
-  return { daemon: input?.daemon !== false, session: input?.session !== false, provider: input?.provider === true };
+  return { daemon: input?.daemon === true, session: input?.session === true, provider: input?.provider === true };
 }
 export const BugReportDiagnosticsRequestSchema = lazyZodSchema(() => z.looseObject({
   sessionId: z.optional(z.string()), logSelection: z.optional(z.partial(BugReportLogSelectionSchema)),

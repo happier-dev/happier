@@ -4,7 +4,7 @@ import { parseBugReportArgs } from './bugReportCommandArgs';
 
 describe('parseBugReportArgs', () => {
   it('supports exact session targeting and independent log consent', () => {
-    expect(parseBugReportArgs([]).logSelection).toEqual({ daemon: true, session: true, provider: false });
+    expect(parseBugReportArgs(['--session-id', 'selected-session', '--include-diagnostics', '--export', 'report.json']).logSelection).toEqual({ daemon: false, session: false, provider: false });
     expect(parseBugReportArgs(['--session-id', 'selected-session', '--no-include-daemon-logs', '--no-include-session-logs', '--include-provider-transcript'])).toMatchObject({ sessionId: 'selected-session', logSelection: { daemon: false, session: false, provider: true } });
   });
 

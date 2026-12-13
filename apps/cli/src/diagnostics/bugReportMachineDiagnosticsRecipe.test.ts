@@ -100,7 +100,7 @@ describe('selected bug report machine diagnostics', () => {
       await writeFile(join(configuration.logsDir, 'newest.log'), 'UNRELATED_RUNNER_BODY');
       writeDaemonState({ pid: process.pid, httpPort: 1, startedAt: 1, startedWithCliVersion: 'fixture', daemonLogPath });
       await writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(12345), pid: 12345, happySessionId: 'selected-session', metadata: { sessionLogPath: selected, summary: { text: 'PRIVATE_METADATA_SUMMARY' } } });
-      const selectedResult = await collectBugReportMachineDiagnosticsSnapshotForBugReport({ sessionId: 'selected-session' });
+      const selectedResult = await collectBugReportMachineDiagnosticsSnapshotForBugReport({ sessionId: 'selected-session', logSelection: { daemon: true, session: true } });
       expect(selectedResult.sessionDiagnostics?.logs.find(entry => entry.kind === 'session')?.artifact?.content).toBe('SELECTED_SESSION_BODY');
       expect(selectedResult.sessionDiagnostics?.logs.find(entry => entry.kind === 'daemon')?.artifact?.content).toBe('SELECTED_DAEMON_BODY');
       expect(selectedResult.sessionDiagnostics?.logs.find(entry => entry.kind === 'provider')?.status).toBe('disabled');
@@ -108,7 +108,7 @@ describe('selected bug report machine diagnostics', () => {
       expect(JSON.stringify(selectedResult)).not.toContain('UNRELATED_RUNNER_BODY');
       const payload = Buffer.from(JSON.stringify({ sub: 'obsolete-account', extras: {} })).toString('base64url');
       await writeCredentialsTokenOnly({ token: `hdr.${payload}.sig` });
-      const reloginResult = await collectBugReportMachineDiagnosticsSnapshotForBugReport({ sessionId: 'selected-session' });
+      const reloginResult = await collectBugReportMachineDiagnosticsSnapshotForBugReport({ sessionId: 'selected-session', logSelection: { daemon: true, session: true } });
       expect(reloginResult.sessionDiagnostics).toEqual(selectedResult.sessionDiagnostics);
 
       const outside = join(homeDir, 'outside.log');
@@ -116,7 +116,7 @@ describe('selected bug report machine diagnostics', () => {
       await writeFile(outside, 'PRIVATE_OUTSIDE_BODY');
       await symlink(outside, link);
       await writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(12345), pid: 12345, happySessionId: 'selected-session', metadata: { sessionLogPath: link } });
-      const refused = await collectBugReportMachineDiagnosticsSnapshotForBugReport({ sessionId: 'selected-session' });
+      const refused = await collectBugReportMachineDiagnosticsSnapshotForBugReport({ sessionId: 'selected-session', logSelection: { daemon: true, session: true } });
       expect(refused.sessionDiagnostics?.logs.find(entry => entry.kind === 'session')?.status).toBe('unavailable');
       expect(JSON.stringify(refused)).not.toContain('PRIVATE_OUTSIDE_BODY');
       const missing = await collectBugReportMachineDiagnosticsSnapshotForBugReport({ sessionId: 'missing-session' });
@@ -144,7 +144,7 @@ describe('selected bug report machine diagnostics', () => {
       const keyedCredentials = { token: 'fixture-token', credentialProvenance: 'stored_session' as const, encryption: { type: 'legacy' as const, secret } };
       // A plain Account is keyless; active E2EE custody would correctly refuse the reported downgrade.
       const credentials = mode === 'plain' ? { ...keyedCredentials, encryption: null } : keyedCredentials;
-      const request = { sessionId, logSelection: { daemon: false } };
+      const request = { sessionId, logSelection: { session: true } };
       const result = await collectBugReportMachineDiagnosticsSnapshotForBugReport(request, { credentials, machineId: 'machine-a' });
       expect(result.sessionDiagnostics?.context.metadataStatus).toBe('available');
       expect(result.sessionDiagnostics?.logs.find(entry => entry.kind === 'session')?.artifact?.content).toBe('EXACT_TRANSPORT_BODY');

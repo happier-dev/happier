@@ -75,7 +75,6 @@ describe('Bug report composer toggles (web)', () => {
         );
         expect(switchNames(screen)).toEqual([
             'Include diagnostics',
-            'bugReports.composer.logOptions.technicalOnly',
             'bugReports.composer.logOptions.daemonTitle',
             'bugReports.composer.logOptions.sessionTitle',
             'bugReports.composer.logOptions.providerTitle',
@@ -85,10 +84,6 @@ describe('Bug report composer toggles (web)', () => {
         expect(daemon.props.disabled).not.toBe(true);
         await act(async () => daemon.props.onValueChange(false));
         expect(changed).toHaveBeenLastCalledWith({ daemon: false, session: true, provider: false });
-        const technicalOnly = screen.findAll(node => node.props.testID === 'bug-report-technical-only'
-            && typeof node.props.onValueChange === 'function')[0]!;
-        await act(async () => technicalOnly.props.onValueChange(true));
-        expect(changed).toHaveBeenLastCalledWith({ daemon: false, session: false, provider: false });
     });
 });
 

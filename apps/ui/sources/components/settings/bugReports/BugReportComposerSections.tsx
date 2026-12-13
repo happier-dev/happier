@@ -1,5 +1,5 @@
 import React from 'react';
-import { resolveBugReportLogSelection, type BugReportLogSelection } from '@happier-dev/protocol/bugs/reports/machineDiagnostics';
+import { type BugReportLogSelection } from '@happier-dev/protocol/bugs/reports/machineDiagnostics';
 import type { collectBugReportDiagnosticsArtifacts } from './bugReportDiagnostics';
 
 import { parseDoctorSnapshotSafe } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
@@ -76,7 +76,6 @@ export function BugReportDiagnosticsSection(props: Readonly<{
     previewDisabled: boolean;
     disabled?: boolean;
 }>): React.JSX.Element {
-    const technicalOnly = !Object.values(props.logSelection).some(Boolean);
     return (
         <ItemGroup
             title={t('bugReports.composer.diagnostics.title')}
@@ -107,22 +106,6 @@ export function BugReportDiagnosticsSection(props: Readonly<{
             />
             {props.includeDiagnostics ? <>
                 {props.collectionStatuses?.scope ? <Item title={t('bugReports.composer.scopeChanged')} titleLines={0} showChevron={false} /> : null}
-                <Item
-                    title={t('bugReports.composer.logOptions.technicalOnly')}
-                    subtitle={t('bugReports.composer.logOptions.technicalOnlyDetail')}
-                    subtitleLines={0}
-                    showChevron={false}
-                    rightElement={<Switch
-                        testID="bug-report-technical-only"
-                        accessibilityLabel={t('bugReports.composer.logOptions.technicalOnly')}
-                        accessibilityHint={t('bugReports.composer.logOptions.technicalOnlyDetail')}
-                        value={technicalOnly}
-                        disabled={props.disabled}
-                        onValueChange={value => props.onLogSelectionChange(value
-                            ? { daemon: false, session: false, provider: false }
-                            : resolveBugReportLogSelection())}
-                    />}
-                />
                 {LOG_OPTIONS.map(option => {
                     const status = props.collectionStatuses?.[option.kind]?.status;
                     return <Item
