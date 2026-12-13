@@ -41,6 +41,7 @@ import { admitDeploymentTargetRoleForHost, type DeploymentTargetRoleEnvironment 
 import { projectDeploymentException, projectDeploymentFailure as failure, projectDeploymentReceiptFailure,
     readProviderTeardownAbsenceFailure } from '../deploymentFailure';
 import { readDeploymentObservationTargetFailure } from '../readObservationForHost';
+import { observePlatformDeploymentReceiptOnceForHost } from '../pendingDeploy';
 import { resolveScmHostingRefForHost, type ExecuteScmSourceReadAction } from '@/scm/hostingProviders/resolveRefForHost';
 import { DeploymentLogsReadSuccessV1Schema, type DeploymentLogsReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadsV1';
 import { hasDeploymentReceiptContentV1, type DeploymentCancelInputV1, type DeploymentEnvironmentGetResultV1,
@@ -174,7 +175,6 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             activeDeploymentId: string | undefined;
             targetTitle: PluginLocalizedStringV2;
             pendingReceiptEvents?: StablePluginEventsBroker;
-            statusIntervalMs?: number;
             admit(input: unknown, phase: 'preparation' | 'execution', receipt?: DeploymentReceiptDetailV1): Promise<void>;
         }>) => Promise<T>, absent?: () => T): Promise<T> {
         if (!host.acquirePluginRuntimeRegistryLease) return refuse('unsupported_action');
@@ -242,7 +242,6 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 generatedDomains: descriptor.generatedDomains === true,
                 gitSource: descriptor.gitSource, gitProviders: descriptor.sources?.gitIntegration,
                 pendingReceiptEvents: descriptor.statusIntervalMs === undefined ? undefined : lease.registry.stableEventsBroker,
-                statusIntervalMs: descriptor.statusIntervalMs,
             });
         } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.contributed_target.cleanup'); }
     }
@@ -574,7 +573,9 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                         ? { providerDeploymentId: content.platform.observation.providerDeploymentId } : {}) });
                 await scope.admit(input, 'execution', receipt);
                 return { children: [{ action: scope.action, role: 'observe', input: normalizeStrictJsonValue(input) }],
-                    executeAdmittedAction: async ({ context }) => {
+                    executeAdmittedAction: async ({ context }) => observePlatformDeploymentReceiptOnceForHost({
+                        serverId: host.serverId, environmentId: request.input.environmentId, deploymentId: request.input.deploymentId,
+                    }, context.signal, async () => {
                         try {
                             if (!context.hostReviewedChild) return failure('unsupported_action');
                             const result = await context.hostReviewedChild.invoke({ action: scope.action, role: 'observe',
@@ -605,7 +606,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                                     && receipt.deployment.cancelRequestedAtMs !== undefined ? scope.common.expectedTargetLinkRevision : undefined });
                             return written.ok ? { ok: true, result: written } : written;
                         } catch (error) { return projectDeploymentException(error, { signal: context.signal }); }
-                    } };
+                    }) };
             });
         } catch (error) { return projectDeploymentException(error, { signal: request.context.signal }); }
     }
@@ -784,7 +785,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 if (request.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 && scope.pendingReceiptEvents && written.ok
                     && deploymentInProgressStates().includes(written.state)
                     && request.context.operationAcceptance?.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1) {
-                    return { pendingPlatformReceipt: written, events: scope.pendingReceiptEvents, statusIntervalMs: scope.statusIntervalMs };
+                    return { pendingPlatformReceipt: written, events: scope.pendingReceiptEvents };
                 }
                 return written;
             });

@@ -19,7 +19,13 @@ import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugi
 import { observePagesDeployment } from '../../../../packages/plugins/deploy-cloudflare/src/platform/pages';
 import { observeVercelDeployment } from '../../../../packages/plugins/deploy-vercel/src/platform/operations';
 import { settleInterruptedDeploymentReceiptForHost } from './receiptRecovery';
-import { waitForPlatformDeploymentReceiptForHost } from './pendingDeploy';
+import {
+    hasRetainedPlatformDeploymentObservationForInput,
+    observePlatformDeploymentReceiptOnceForHost,
+    readRetainedPlatformDeploymentObservationForHost,
+    retainPlatformDeploymentObservationForHost,
+    waitForPlatformDeploymentReceiptForHost,
+} from './pendingDeploy';
 import { createStablePluginEventsBroker } from '@/plugins/runtime/invocation/services/events';
 import { buildDeploymentReceiptCompletionWakeV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
 
@@ -165,38 +171,167 @@ describe('deployment receipt Events through canonical admission', () => {
         }
     });
 
-    it('settles an accepted Deploy via its own observeReceipt fallback when no external observer wake arrives', async () => {
+    it('keeps the accepted Deploy wait on receipt commits and runs one observation per wake through the per-receipt observation owner', async () => {
         const events = createStablePluginEventsBroker();
         const controller = new AbortController();
         const header = createDeploymentReceiptHeaderV1({ state: 'running', revision: 1 });
         const serverId = 'home';
         const environmentId = header.environmentId;
         const deploymentId = header.id;
+        const key = { serverId, environmentId, deploymentId };
         let currentState: 'running' | 'succeeded' = 'running';
-        let observeCalls = 0;
-        const result = waitForPlatformDeploymentReceiptForHost({ serverId, events, statusIntervalMs: 10, context: {
+        let vendorCalls = 0;
+        let releaseVendor!: () => void;
+        const vendorGate = new Promise<void>(resolve => { releaseVendor = resolve; });
+        const releaseRetained = retainPlatformDeploymentObservationForHost([key], {
+            context: { signal: controller.signal },
+            readReceipt: async () => ({
+                ok: true as const,
+                deployment: createDeploymentReceiptHeaderV1({ ...header, state: currentState, revision: currentState === 'succeeded' ? 2 : 1,
+                    ...(currentState === 'succeeded' ? { settledAtMs: 20 } : { settledAtMs: undefined }) }),
+                cancellable: currentState === 'running',
+            }),
+            observeReceipt: async signal => observePlatformDeploymentReceiptOnceForHost(key, signal, async () => {
+                vendorCalls += 1;
+                await vendorGate;
+                currentState = 'succeeded';
+                const change = buildDeploymentAccountChangeV1({ environmentId, deploymentId, revision: 2 });
+                const completion = buildDeploymentReceiptCompletionWakeV1(environmentId, deploymentId, {
+                    state: 'succeeded', revision: 2, occurredAt: 20,
+                });
+                for (const event of await projectDeploymentReceiptInvalidationsForHost({ t: 'account-change',
+                    entityIds: [change.entityId, completion] }, async () => serverId)) events.publishHostEventEnvelope(event);
+                return { ok: true as const, result: { ok: true as const, environmentId, revision: 2, deploymentId, deploymentRevision: 2, state: 'succeeded' as const } };
+            }),
+        });
+        const result = waitForPlatformDeploymentReceiptForHost({ serverId, events, context: {
             signal: controller.signal, operationAcceptance: { operationId: header.actionOperationId, accept() {} },
         }, initial: { ok: true, environmentId, deploymentId, revision: 1, deploymentRevision: 1, state: 'running' } }, {
             readReceipt: async () => createDeploymentReceiptHeaderV1({ ...header, state: currentState, revision: currentState === 'succeeded' ? 2 : 1,
                 ...(currentState === 'succeeded' ? { settledAtMs: 20 } : { settledAtMs: undefined }) }),
             readEnvironmentRevision: async () => 3,
-            observeReceipt: async () => {
-                observeCalls += 1;
-                if (observeCalls >= 2) {
-                    currentState = 'succeeded';
-                    return { ok: true, environmentId, revision: 2, deploymentId, deploymentRevision: 2, state: 'succeeded' };
-                }
-                return { ok: true, environmentId, revision: 1, deploymentId, deploymentRevision: 1, state: 'running' };
-            },
         });
         try {
+            // The Action wait does not poll the vendor target on its own.
+            await new Promise(resolve => setTimeout(resolve, 25));
+            expect(vendorCalls).toBe(0);
+            expect(hasRetainedPlatformDeploymentObservationForInput(key)).toBe(true);
+
+            // Two overlapping observations for the same receipt coalesce to one vendor call.
+            const retained = readRetainedPlatformDeploymentObservationForHost(key);
+            expect(retained).not.toBeNull();
+            const firstWake = retained!.observeReceipt(controller.signal);
+            const secondWake = retained!.observeReceipt(controller.signal);
+            releaseVendor();
+            const [firstOutcome, secondOutcome] = await Promise.all([firstWake, secondWake]);
+            expect(vendorCalls).toBe(1);
+            expect(firstOutcome).toMatchObject({ ok: true, result: { state: 'succeeded', deploymentRevision: 2 } });
+            expect(secondOutcome).toEqual(firstOutcome);
+
+            // The accepted Deploy wait settles from the committed receipt invalidation.
             await expect(result).resolves.toMatchObject({
                 ok: true, environmentId, deploymentId, deploymentRevision: 2, revision: 3, state: 'succeeded',
             });
-            expect(observeCalls).toBe(2);
         } finally {
+            releaseRetained();
             controller.abort();
         }
+        expect(hasRetainedPlatformDeploymentObservationForInput(key)).toBe(false);
+        expect(readRetainedPlatformDeploymentObservationForHost(key)).toBeNull();
+    });
+
+    it('settles an active enrolled receipt after requester withdrawal through the retained observation owner with one observation per wake', async () => {
+        const events = createStablePluginEventsBroker();
+        const controller = new AbortController();
+        const f = fixture(['deployment-failed', 'deployment-succeeded']);
+        const serverId = 'home';
+        const pending = createDeploymentReceiptHeaderV1({ id: 'withdrawn-deploy', environmentId: 'env', targetLinkId: 'target-link-1',
+            state: 'running', revision: 1, requestedAtMs: 1, startedAtMs: 2, settledAtMs: undefined });
+        f.rows.splice(0, f.rows.length, pending);
+        const credentialPrincipal = { kind: 'account' as const, accountId: 'owner',
+            purpose: { consumer: { pluginId: 'happier.deploy.vercel', localId: 'observe' }, purpose: 'deploy.manage' },
+            target: { kind: 'account' as const, account: { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' },
+                accountId: 'provider-account' } } };
+        const periodMs = 1000;
+        f.sources(['deployment-failed', 'deployment-succeeded'].map(event => ({ ...definition(event),
+            sourceConfig: { ...config, targetLinkId: pending.targetLinkId, credentialPrincipal, periodMs } })));
+        let now = 2000;
+        let requesterWithdrawn = false;
+        let vendorCalls = 0;
+        let currentState: 'running' | 'succeeded' = 'running';
+        const key = { serverId, environmentId: pending.environmentId, deploymentId: pending.id };
+        const releaseRetained = retainPlatformDeploymentObservationForHost([key], {
+            context: { signal: controller.signal },
+            readReceipt: async () => ({
+                ok: true as const,
+                deployment: createDeploymentReceiptHeaderV1({ ...pending, state: currentState, revision: currentState === 'succeeded' ? 2 : 1,
+                    ...(currentState === 'succeeded' ? { settledAtMs: now } : { settledAtMs: undefined }) }),
+                cancellable: currentState === 'running',
+            }),
+            observeReceipt: async signal => observePlatformDeploymentReceiptOnceForHost(key, signal, async () => {
+                vendorCalls += 1;
+                if (vendorCalls >= 2) {
+                    currentState = 'succeeded';
+                    f.rows[0] = createDeploymentReceiptHeaderV1({ ...pending, state: 'succeeded', revision: 2, settledAtMs: now });
+                    const change = buildDeploymentAccountChangeV1({ environmentId: pending.environmentId, deploymentId: pending.id, revision: 2 });
+                    const completion = buildDeploymentReceiptCompletionWakeV1(pending.environmentId, pending.id, {
+                        state: 'succeeded', revision: 2, occurredAt: now,
+                    });
+                    for (const event of await projectDeploymentReceiptInvalidationsForHost({ t: 'account-change',
+                        entityIds: [change.entityId, completion] }, async () => serverId)) events.publishHostEventEnvelope(event);
+                    return { ok: true as const, result: { ok: true as const, environmentId: pending.environmentId, revision: 2,
+                        deploymentId: pending.id, deploymentRevision: 2, state: 'succeeded' as const } };
+                }
+                return { ok: true as const, result: { ok: true as const, environmentId: pending.environmentId, revision: 1,
+                    deploymentId: pending.id, deploymentRevision: 1, state: 'running' as const } };
+            }),
+        });
+        const baseExecute = f.execute.getMockImplementation()!;
+        f.execute.mockImplementation(async (id: string, input: Record<string, unknown>) => {
+            if (id === 'deployments.receipts.get' && requesterWithdrawn && input.deploymentId === pending.id) {
+                const retained = readRetainedPlatformDeploymentObservationForHost(key);
+                if (retained && currentState === 'running') return await retained.readReceipt(controller.signal);
+                return { ok: false, error: 'deployment_unavailable' };
+            }
+            if (id === 'deployments.receipts.observe') {
+                const retained = readRetainedPlatformDeploymentObservationForHost(key);
+                if (!retained) return { ok: false, error: 'deployment_unavailable' };
+                const outcome = await retained.observeReceipt(controller.signal);
+                return outcome.ok ? outcome.result : outcome;
+            }
+            return baseExecute(id, input);
+        });
+        const waitPromise = waitForPlatformDeploymentReceiptForHost({ serverId, events, context: {
+            signal: controller.signal, operationAcceptance: { operationId: pending.actionOperationId, accept() {} },
+        }, initial: { ok: true, environmentId: pending.environmentId, deploymentId: pending.id, revision: 1, deploymentRevision: 1, state: 'running' } }, {
+            readReceipt: async () => createDeploymentReceiptHeaderV1({ ...pending, state: currentState, revision: currentState === 'succeeded' ? 2 : 1,
+                ...(currentState === 'succeeded' ? { settledAtMs: now } : { settledAtMs: undefined }) }),
+            readEnvironmentRevision: async () => 3,
+        });
+        const waitFailure = waitPromise.catch(() => undefined);
+        const adapter = createDeploymentReceiptEventSourceAdapter(f.context.services.events.host, () => now);
+        try {
+            // Wake 1 (before withdrawal): exactly one observation, receipt remains running.
+            await runCheckpointedPluginEventObserverV1({ context: f.context, source: adapter, now: () => now, mode: 'once' });
+            expect(vendorCalls).toBe(1);
+
+            // Requester is removed from the Team while the receipt is still running.
+            requesterWithdrawn = true;
+            now += periodMs;
+
+            // Wake 2 (after withdrawal): enrolled follower observes once via retained context and settles the receipt.
+            await runCheckpointedPluginEventObserverV1({ context: f.context, source: adapter, now: () => now, mode: 'once' }).catch(() => undefined);
+            expect(vendorCalls).toBe(2);
+            await expect(waitPromise).resolves.toMatchObject({
+                ok: true, environmentId: pending.environmentId, deploymentId: pending.id, deploymentRevision: 2, revision: 3, state: 'succeeded',
+            });
+        } finally {
+            releaseRetained();
+            controller.abort();
+            await waitFailure;
+        }
+        // Once released, aborted/retired context is no longer retained.
+        expect(hasRetainedPlatformDeploymentObservationForInput(key)).toBe(false);
     });
 
     it('publishes recovered unknown and a later failed observation at their committed times for After Deploy', async () => {

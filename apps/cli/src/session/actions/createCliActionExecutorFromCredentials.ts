@@ -21,6 +21,7 @@ import type { SessionTranscriptActionItem } from '@/api/session/sessionTranscrip
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { createCliDeploymentActionDeps } from '@/deployments/createCliDeploymentActionDeps';
+import { hasRetainedPlatformDeploymentObservationForInput } from '@/deployments/pendingDeploy';
 import { resolveRequesterDeploymentMachine } from '@/deployments/resolveRequesterDeploymentMachine';
 import { isManagedWorkspaceRefV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema, isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionMachineIdV1, resolveDeploymentPreviewExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -1467,7 +1468,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       // Signed children already belong to their receiving execution owner.
       if (context.surface === 'plugin' && context.actionCaller?.kind === 'plugin'
         && !context.externalActionExecutionAuthorization && params.machineId
-        && (params.pluginActionExecutionOwner !== 'current_process' || isDeploymentReceiptObservationActionIdV1(actionId))
+        && (params.pluginActionExecutionOwner !== 'current_process'
+          || isDeploymentReceiptObservationActionIdV1(actionId) && !hasRetainedPlatformDeploymentObservationForInput(input))
         && !isPluginActionExecutionDispatchId(actionId)
         && resolveActionExecutionPlacementForInput(await loadActionSpec(ActionIdSchema.parse(actionId)), input, context.actionCaller, context.surface) === 'machine') {
         const invocation = readExternalActionRequesterInvocation(context);

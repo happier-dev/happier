@@ -1,4 +1,4 @@
-import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readHomeStorageRefusal, refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import {
@@ -205,15 +205,99 @@ export async function waitForPendingDeploymentForHost(request: Readonly<{
     } finally { stopCancellation?.(); await observation.dispose(); }
 }
 
+export type PlatformDeploymentReceiptKey = Readonly<{
+    serverId: string;
+    environmentId: string;
+    deploymentId: string;
+}>;
+
+export type RetainedPlatformDeploymentObservation = Readonly<{
+    context: ActionExecutorContext;
+    readReceipt(signal?: AbortSignal): Promise<unknown>;
+    observeReceipt(signal?: AbortSignal): Promise<ActionExecuteResult>;
+}>;
+
+const retainedPlatformDeploymentObservations = new Map<string, RetainedPlatformDeploymentObservation>();
+const inFlightPlatformReceiptObservations = new Map<string, Promise<ActionExecuteResult>>();
+
+function platformReceiptObservationKey(key: PlatformDeploymentReceiptKey): string {
+    return JSON.stringify([key.serverId, key.environmentId, key.deploymentId]);
+}
+
+export function combinePlatformObservationSignals(
+    primary?: AbortSignal,
+    secondary?: AbortSignal,
+): AbortSignal | undefined {
+    if (primary && secondary) return AbortSignal.any([primary, secondary]);
+    return primary ?? secondary;
+}
+
+/** Retain one active admitted deployment context per pending platform receipt. */
+export function retainPlatformDeploymentObservationForHost(
+    keys: readonly PlatformDeploymentReceiptKey[],
+    entry: RetainedPlatformDeploymentObservation,
+): () => void {
+    const encoded = [...new Set(keys.map(platformReceiptObservationKey))];
+    for (const key of encoded) retainedPlatformDeploymentObservations.set(key, entry);
+    return () => {
+        for (const key of encoded) {
+            if (retainedPlatformDeploymentObservations.get(key) === entry) {
+                retainedPlatformDeploymentObservations.delete(key);
+            }
+        }
+    };
+}
+
+export function readRetainedPlatformDeploymentObservationForHost(
+    key: PlatformDeploymentReceiptKey,
+): RetainedPlatformDeploymentObservation | null {
+    const entry = retainedPlatformDeploymentObservations.get(platformReceiptObservationKey(key));
+    if (!entry || entry.context.signal?.aborted) return null;
+    return entry;
+}
+
+export function hasRetainedPlatformDeploymentObservationForInput(input: unknown): boolean {
+    if (!input || typeof input !== 'object') return false;
+    const candidate = input as Record<string, unknown>;
+    if (typeof candidate.serverId !== 'string' || typeof candidate.environmentId !== 'string'
+        || typeof candidate.deploymentId !== 'string') return false;
+    return readRetainedPlatformDeploymentObservationForHost({
+        serverId: candidate.serverId,
+        environmentId: candidate.environmentId,
+        deploymentId: candidate.deploymentId,
+    }) !== null;
+}
+
+/** Serialize concurrent observations for one receipt before the vendor call. */
+export async function observePlatformDeploymentReceiptOnceForHost(
+    key: PlatformDeploymentReceiptKey,
+    signal: AbortSignal | undefined,
+    observe: () => Promise<ActionExecuteResult>,
+): Promise<ActionExecuteResult> {
+    const encoded = platformReceiptObservationKey(key);
+    let inflight = inFlightPlatformReceiptObservations.get(encoded);
+    if (!inflight) {
+        inflight = (async () => {
+            try {
+                return await observe();
+            } finally {
+                if (inFlightPlatformReceiptObservations.get(encoded) === inflight) {
+                    inFlightPlatformReceiptObservations.delete(encoded);
+                }
+            }
+        })();
+        inFlightPlatformReceiptObservations.set(encoded, inflight);
+    }
+    return await raceWithAbort(inflight, signal);
+}
+
 /** Consume the follower's committed result without starting another provider read. */
 export async function waitForPlatformDeploymentReceiptForHost(request: Readonly<{
     serverId: string; initial: Extract<DeploymentReceiptResultV1, { ok: true; deploymentId: string }>;
     context: ActionExecutorContext; events: StablePluginEventsBroker;
-    statusIntervalMs?: number;
 }>, host: Readonly<{
     readReceipt(signal: AbortSignal): Promise<DeploymentReceiptHeaderV1>;
     readEnvironmentRevision(): Promise<number>;
-    observeReceipt?(signal: AbortSignal): Promise<DeploymentReceiptResultV1 | ActionExecuteFailure>;
 }>) {
     const { context, initial, serverId } = request;
     const { environmentId, deploymentId } = initial;
@@ -267,40 +351,8 @@ export async function waitForPlatformDeploymentReceiptForHost(request: Readonly<
                 invalidated = createDeferred<void>();
             }
         };
-        const waitInterval = (ms: number, abortSignal: AbortSignal) => new Promise<void>((resolve, reject) => {
-            if (abortSignal.aborted) { reject(abortSignal.reason); return; }
-            const onAbort = () => { clearTimeout(timer); reject(abortSignal.reason); };
-            const timer = setTimeout(() => { abortSignal.removeEventListener('abort', onAbort); resolve(); }, ms);
-            abortSignal.addEventListener('abort', onAbort, { once: true });
-        });
-        const observe = host.observeReceipt && request.statusIntervalMs !== undefined
-            ? async () => {
-                const intervalMs = Math.max(1, request.statusIntervalMs!);
-                for (;;) {
-                    await waitInterval(intervalMs, signal);
-                    signal.throwIfAborted();
-                    try {
-                        const observed = await host.observeReceipt!(signal);
-                        if (observed.ok && 'deploymentRevision' in observed) {
-                            const completion = projectDeploymentReceiptCompletionV1(initial.state, {
-                                state: observed.state,
-                                settledAt: observed.state === 'succeeded' || observed.state === 'failed' || observed.state === 'cancelled'
-                                    ? new Date() : null,
-                                cancelRequestedAt: null,
-                            }, observed.deploymentRevision, Date.now());
-                            if (completion) return completion;
-                        }
-                    } catch (error) {
-                        if (signal.aborted) throw error;
-                    }
-                }
-            } : null;
         // A committed wake can settle the receipt even while a catch-up read is in flight.
-        const completion = await raceWithAbort(Promise.race([
-            settled.promise,
-            reconcile(),
-            ...(observe ? [observe()] : []),
-        ]), context.signal);
+        const completion = await raceWithAbort(Promise.race([settled.promise, reconcile()]), context.signal);
         catchUp.abort();
         const terminal = { ...initial, deploymentRevision: completion.revision, state: completion.state };
         // Refresh the Environment revision when available. The Receipt already settled independently.

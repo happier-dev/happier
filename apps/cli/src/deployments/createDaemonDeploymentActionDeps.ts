@@ -176,6 +176,8 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { cancelPendingDeploymentForHost, preparePendingDeploymentForHost, waitForPendingDeploymentForHost, validatePendingDeploymentInputForHost,
     waitForPlatformDeploymentReceiptForHost,
+    combinePlatformObservationSignals,
+    readRetainedPlatformDeploymentObservationForHost, retainPlatformDeploymentObservationForHost,
 } from './pendingDeploy';
 import { readPendingDeploymentRecoveryOperation, readCompactPendingDeploymentRecovery } from './pendingDeploymentRecovery';
 import { createDeploymentArtifactForHost } from './createArtifactForHost';
@@ -1288,20 +1290,44 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             const initial = result.pendingPlatformReceipt;
             const serverId = context.externalActionExecutionAuthorization?.binding.serverIdentityId
                 ?? context.serverIdentityId ?? host.serverId;
+            const releaseObservation = retainPlatformDeploymentObservationForHost([
+                { serverId: host.serverId, environmentId: initial.environmentId, deploymentId: initial.deploymentId },
+                ...(serverId === host.serverId ? [] : [{ serverId, environmentId: initial.environmentId, deploymentId: initial.deploymentId }]),
+            ], {
+                context,
+                readReceipt: async callerSignal => {
+                    const combinedSignal = combinePlatformObservationSignals(context.signal, callerSignal);
+                    return await storage('deployments.receipts.get', {
+                        serverId: host.serverId, environmentId: initial.environmentId, deploymentId: initial.deploymentId,
+                    }, combinedSignal ? { ...context, signal: combinedSignal } : context);
+                },
+                observeReceipt: async callerSignal => {
+                    const combinedSignal = combinePlatformObservationSignals(context.signal, callerSignal);
+                    const effectiveContext = combinedSignal ? { ...context, signal: combinedSignal } : context;
+                    const observeInput = { serverId: host.serverId, environmentId: initial.environmentId, deploymentId: initial.deploymentId };
+                    const prepared = await contributedTarget.prepareObservation({
+                        input: observeInput,
+                        context: effectiveContext,
+                    });
+                    if ('errorCode' in prepared) return prepared;
+                    if (!prepared.executeAdmittedAction) return failure('unsupported_action');
+                    return await prepared.executeAdmittedAction({
+                        actionId: 'deployments.receipts.observe',
+                        input: observeInput,
+                        context: effectiveContext,
+                        execute: async () => failure('unsupported_action'),
+                    });
+                },
+            });
             try {
-                return await waitForPlatformDeploymentReceiptForHost({ serverId, initial, context, events: result.events,
-                    ...(result.statusIntervalMs === undefined ? {} : { statusIntervalMs: result.statusIntervalMs }) }, {
+                return await waitForPlatformDeploymentReceiptForHost({ serverId, initial, context, events: result.events }, {
                     readReceipt: async signal => (await readReceiptMetadata(initial.environmentId, initial.deploymentId, { ...context, signal })).deployment,
                     readEnvironmentRevision: async () => (await readEnvironmentMetadata({ environmentId: initial.environmentId, context })).environment.revision,
-                    observeReceipt: async signal => {
-                        const observed = await contributedTarget.execute({ ...request, receipt: initial, context: { ...context, signal } }, {
-                            environment: environment.environment, link,
-                        });
-                        return 'pendingPlatformReceipt' in observed ? observed.pendingPlatformReceipt : observed;
-                    },
                 });
             } catch (error) {
                 return { ...projectDeploymentException(error, { signal: context.signal }), effectAttempted: true as const };
+            } finally {
+                releaseObservation();
             }
         }
         if (request.actionId !== 'deployments.teardown') {
@@ -2210,8 +2236,15 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             }
             if (request.actionId === 'deployments.receipts.observe') {
                 const input = DeploymentActionInputSchemasV1['deployments.receipts.observe'].safeParse(request.input);
-                return input.success ? contributedTarget.prepareObservation({ input: input.data, context: request.context })
-                    : failure('invalid_parameters');
+                if (!input.success) return failure('invalid_parameters');
+                if (request.context.surface === 'plugin' && request.context.actionCaller?.kind === 'plugin'
+                    && !request.context.externalActionExecutionAuthorization) {
+                    const retained = readRetainedPlatformDeploymentObservationForHost(input.data);
+                    if (retained) {
+                        return { children: [], executeAdmittedAction: ({ context }) => retained.observeReceipt(context.signal) };
+                    }
+                }
+                return contributedTarget.prepareObservation({ input: input.data, context: request.context });
             }
             if (request.actionId === 'deployments.logs.read') {
                 const input = DeploymentActionInputSchemasV1['deployments.logs.read'].safeParse(request.input);
@@ -2328,7 +2361,16 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 const address = requested.environmentId === undefined && boundEnvironmentId !== undefined
                     ? { ...requested, environmentId: boundEnvironmentId } : requested;
                 try {
-                    const result = await storage(actionId, address, context);
+                    let result = await storage(actionId, address, context);
+                    if (context.surface === 'plugin' && context.actionCaller?.kind === 'plugin'
+                        && !context.externalActionExecutionAuthorization && address.environmentId !== undefined
+                        && isRecord(result) && result.ok === false
+                        && (result.error === 'deployment_unavailable' || result.errorCode === 'deployment_unavailable')) {
+                        const retained = readRetainedPlatformDeploymentObservationForHost({
+                            serverId: address.serverId, environmentId: address.environmentId, deploymentId: address.deploymentId,
+                        });
+                        if (retained) result = await retained.readReceipt(context.signal);
+                    }
                     if ('ok' in result && !result.ok && 'errorCode' in result) return result;
                     const detail = DeploymentReceiptGetResultV1Schema.parse(result);
                     if (!detail.ok || projection === undefined && (detail.deployment.state === 'queued'
