@@ -413,18 +413,13 @@ function useNativeDeviceSpeechRecognitionAvailability(
     return availability;
 }
 
-export function useVoiceProviderLocalAvailability(input: Readonly<{
-    daemonModelState?: VoiceDaemonModelAvailability;
-    daemonRuntimeState?: VoiceDaemonRuntimeAvailability;
-    daemonSpeech?: VoiceDaemonSpeechAvailability;
-    daemonMachineId?: string | null;
-}> = {}): VoiceProviderLocalAvailability {
+export function useVoiceProviderLocalAvailabilityInputs(machineId?: string | null) {
     const activeServer = useActiveServerSnapshot();
     const serverFeaturesSnapshot = useServerFeaturesRuntimeSnapshot();
     const serverFeatures = serverFeaturesSnapshot.status === 'ready'
         ? serverFeaturesSnapshot.features
         : null;
-    const daemonMachineId = normalizeId(input.daemonMachineId) ?? '';
+    const daemonMachineId = normalizeId(machineId) ?? '';
     const { credentials } = useAuth();
     const browserSpeechCapability = useBrowserWebSpeechCapability();
     const nativeDeviceSpeechRecognition = useNativeDeviceSpeechRecognitionAvailability();
@@ -446,14 +441,11 @@ export function useVoiceProviderLocalAvailability(input: Readonly<{
     ), [activeServer.serverId, daemonMachineId, serverFeatures, credentials]), { machines: [daemonMachineId] });
 
     return React.useMemo(
-        () => resolveVoiceProviderLocalAvailability({
+        () => ({
             serverFeatures,
             daemonFeatureEnabled,
             daemonFeatureAvailability,
             browserSpeechCapability,
-            daemonModelState: input.daemonModelState,
-            daemonRuntimeState: input.daemonRuntimeState,
-            daemonSpeech: input.daemonSpeech,
             daemonPcmCapture,
             daemonDirectRouteAvailability,
             nativeDeviceSpeechRecognition,
@@ -464,11 +456,21 @@ export function useVoiceProviderLocalAvailability(input: Readonly<{
             daemonFeatureEnabled,
             daemonFeatureAvailability,
             daemonPcmCapture,
-            input.daemonModelState,
-            input.daemonRuntimeState,
-            input.daemonSpeech,
             nativeDeviceSpeechRecognition,
             serverFeatures,
         ],
     );
+}
+
+export function useVoiceProviderLocalAvailability(input: Readonly<{
+    daemonModelState?: VoiceDaemonModelAvailability;
+    daemonRuntimeState?: VoiceDaemonRuntimeAvailability;
+    daemonSpeech?: VoiceDaemonSpeechAvailability;
+    daemonMachineId?: string | null;
+}> = {}): VoiceProviderLocalAvailability {
+    const { daemonModelState, daemonRuntimeState, daemonSpeech } = input;
+    const observed = useVoiceProviderLocalAvailabilityInputs(input.daemonMachineId);
+    return React.useMemo(() => resolveVoiceProviderLocalAvailability({
+        ...observed, daemonModelState, daemonRuntimeState, daemonSpeech,
+    }), [observed, daemonModelState, daemonRuntimeState, daemonSpeech]);
 }

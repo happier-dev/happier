@@ -50,7 +50,7 @@ export type VoiceStatusCardProps = Readonly<{
  * one facts line, the minute meter in Happier Voice mode, and at most one action. Zero upsell: another mode mentions
  * minutes only in one quiet line, and only while some remain.
  *
- * The balance and plan are read while the card is presented; nothing polls.
+ * While presented, the card reads the balance and requests the plan name when its copy uses it.
  */
 export function VoiceStatusCard(props: VoiceStatusCardProps) {
   const mode = resolveVoiceConversationsMode(
@@ -67,6 +67,11 @@ export function VoiceStatusCard(props: VoiceStatusCardProps) {
   );
 }
 
+function hasNoVoiceMinutesOnPlan(minutes: HappierVoiceMinutes | null): boolean {
+  return minutes !== null && minutes.sessionLimitMinutes === undefined
+    && minutes.monthlyIncludedMinutes === 0 && minutes.leftMinutes === 0;
+}
+
 function VoiceStatusCardBody(
   props: Readonly<{
     mode: VoiceConversationsMode;
@@ -76,7 +81,10 @@ function VoiceStatusCardBody(
 ) {
   const presented = useLayoutPresentationActive();
   const minutes = useHappierVoiceMinutes(presented);
-  const planName = useHappierVoicePlanName();
+  const usesPlanName = props.mode === 'hosted'
+    ? hasNoVoiceMinutesOnPlan(minutes)
+    : (minutes?.leftMinutes ?? 0) > 0;
+  const planName = useHappierVoicePlanName(presented && usesPlanName);
   return (
     <VoiceStatusCardView
       mode={props.mode}
@@ -104,8 +112,7 @@ export function VoiceStatusCardView(
   const hosted = props.mode === 'hosted';
   const left = minutes?.leftMinutes ?? 0;
   const sessionLimit = minutes?.sessionLimitMinutes;
-  const noMinutesOnPlan =
-    minutes !== null && sessionLimit === undefined && minutes.monthlyIncludedMinutes === 0 && left === 0;
+  const noMinutesOnPlan = hasNoVoiceMinutesOnPlan(minutes);
   const urgent =
     minutes !== null &&
     (minutes.status === 'low' || minutes.status === 'depleted');

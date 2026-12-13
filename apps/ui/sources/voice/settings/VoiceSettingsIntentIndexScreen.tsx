@@ -24,8 +24,7 @@ import { useVoiceConversationsReadinessModel } from '@/voice/settings/panels/Voi
 import { VoicePipelineCard } from '@/voice/settings/pipeline/VoicePipelineCard';
 import { VoicePipelineView } from '@/voice/settings/pipeline/VoicePipelineView';
 import { buildVoiceConversationsPipeline, buildVoiceDictationPipeline } from '@/voice/settings/pipeline/voicePipelineSteps';
-import { useVoiceExecutionMachinePresentation } from '@/voice/credentials/useExecutionMachinePresentation';
-import { useVoiceSettingsReadinessInputs } from '@/voice/settings/useVoiceSettingsReadinessInputs';
+import { useVoiceHubReadinessInputs } from '@/voice/settings/useVoiceSettingsReadinessInputs';
 import { useVoiceSettingsMutable } from '@/voice/settings/useVoiceSettingsMutable';
 import { VoiceSetupBlockProjection } from '@/voice/settings/setup/VoiceSetupItem';
 import { VoiceStatusCard } from '@/voice/settings/status/VoiceStatusCard';
@@ -74,9 +73,7 @@ export function VoiceSettingsIntentIndexScreen() {
   const [panelOpen, setPanelOpen] = React.useState(false);
   const setupPresentation = React.useMemo(() => ({ panelOpen, setPanelOpen }), [panelOpen]);
   useVoiceProviderDeclarationDemand(panelOpen);
-  const inputs = useVoiceSettingsReadinessInputs(voice, { purpose: 'conversation', probeMachine: panelOpen });
-  const executionMachine = useVoiceExecutionMachinePresentation();
-  const dictationInputs = useVoiceSettingsReadinessInputs(voice, { purpose: 'dictation', probeMachine: false });
+  const { executionMachine, conversation: inputs, dictation: dictationInputs } = useVoiceHubReadinessInputs(voice, panelOpen);
   const conversations = useVoiceConversationsReadinessModel({
     voice,
     setVoice,

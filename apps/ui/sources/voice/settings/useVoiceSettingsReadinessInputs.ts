@@ -2,69 +2,94 @@ import * as React from 'react';
 
 import { useHappierVoiceReadiness } from '@/hooks/server/useHappierVoiceSupport';
 import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
-import { useSelectedVoiceSpeechModelCatalog } from './useSelectedVoiceSpeechModelCatalog';
+import { useVoiceExecutionMachinePresentation, useVoiceExecutionMachineSelection } from '@/voice/credentials/useExecutionMachinePresentation';
+import { projectVoiceDictationRuntimeSettings } from '@/voice/dictation/voiceDictationRuntimeSettings';
+import { parseLocalVoiceSttSettings, parseLocalVoiceTtsSettings, resolveLocalVoiceAdapterSettingsFromVoice } from '@/voice/local/localVoiceSettings';
+import { resolveLocalNeuralExecutionPolicy } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
+import { useDaemonVoiceModelCatalogState } from '@/voice/settings/panels/modelCatalog/useDaemonVoiceModelCatalogState';
 import {
   resolveVoiceDaemonModelAvailabilityFromCatalogState,
   resolveVoiceDaemonModelKindAvailabilityFromCatalogState,
   resolveVoiceDaemonRouteDiagnosticReason,
-  useVoiceProviderLocalAvailability,
+  resolveVoiceProviderLocalAvailability,
+  useVoiceProviderLocalAvailabilityInputs,
 } from '@/voice/settings/voiceProviderLocalAvailability';
 
+type VoiceReadinessPurpose = 'conversation' | 'dictation';
+
+/** Use the same selected speech roles as admission for the surface's purpose. */
+function useSelectedSpeechModels(voice: VoiceSettings, purpose: VoiceReadinessPurpose) {
+  return React.useMemo(() => {
+    const dictation = purpose === 'dictation' ? projectVoiceDictationRuntimeSettings({ voice }) : null;
+    const { config } = resolveLocalVoiceAdapterSettingsFromVoice(dictation?.settings.voice ?? voice);
+    const stt = parseLocalVoiceSttSettings(config.stt);
+    const tts = parseLocalVoiceTtsSettings(config.tts);
+    const requireStt = dictation?.source !== 'hosted' && stt.provider === 'local_neural'
+      && resolveLocalNeuralExecutionPolicy({ requestedExecution: stt.localNeural.execution }).preferredExecution === 'daemon';
+    const requireTts = purpose === 'conversation' && tts.provider === 'local_neural'
+      && resolveLocalNeuralExecutionPolicy({ requestedExecution: tts.localNeural.execution }).preferredExecution === 'daemon';
+    return { selectedSttPackId: stt.localNeural.assetId, selectedTtsPackId: tts.localNeural.assetId, requireStt, requireTts };
+  }, [purpose, voice]);
+}
+
+function useReadinessObservation(machineId: string | null, probeCatalog: boolean) {
+  const { supported: happierVoiceSupported, unavailableCause: hostedVoiceUnavailableCause } = useHappierVoiceReadiness();
+  const daemonModelCatalog = useDaemonVoiceModelCatalogState({ enabled: probeCatalog, refreshKey: machineId });
+  const observed = useVoiceProviderLocalAvailabilityInputs(machineId);
+  return { happierVoiceSupported, hostedVoiceUnavailableCause, daemonModelCatalog, observed };
+}
+
+function useReadinessProjection(
+  observation: ReturnType<typeof useReadinessObservation>,
+  models: ReturnType<typeof useSelectedSpeechModels>,
+) {
+  const { happierVoiceSupported, hostedVoiceUnavailableCause, daemonModelCatalog, observed } = observation;
+  const { loading, errorCode, statuses } = daemonModelCatalog.state;
+  const localAvailability = React.useMemo(() => {
+    const { selectedSttPackId, selectedTtsPackId } = models;
+    const catalog = { loading, errorCode, statuses };
+    const { modelState, runtimeState } = resolveVoiceDaemonModelAvailabilityFromCatalogState({ ...catalog, ...models });
+    return resolveVoiceProviderLocalAvailability({
+      ...observed,
+      daemonModelState: modelState,
+      daemonRuntimeState: runtimeState,
+      daemonSpeech: {
+        stt: resolveVoiceDaemonModelKindAvailabilityFromCatalogState({ ...catalog, kind: 'stt_sherpa', selectedPackId: selectedSttPackId }),
+        tts: resolveVoiceDaemonModelKindAvailabilityFromCatalogState({ ...catalog, kind: 'tts_sherpa', selectedPackId: selectedTtsPackId }),
+      },
+    });
+  }, [observed, loading, errorCode, statuses, models]);
+  return {
+    happierVoiceSupported,
+    hostedVoiceUnavailableCause,
+    daemonModelCatalog,
+    localAvailability,
+    daemonRouteDiagnosticReason: resolveVoiceDaemonRouteDiagnosticReason(localAvailability),
+    requiresDaemonModels: models.requireStt || models.requireTts,
+  };
+}
+
 /**
- * What the Voice readiness models are computed from:
- * server support, the execution machine, the daemon model catalog and this device's speech
- * availability. Hub, Dictation, Conversations and setup share the same observation;
- * each purpose projects only its selected speech roles.
- *
- * `probeMachine: false` keeps a surface passive (Home's setup tile, a hub): the daemon model catalog
- * is not asked. It observes the catalog owner's established facts for this Account and machine,
- * or remains unknown when none exist. The open setup panel and Conversations page pass `true`.
+ * Passive surfaces observe the existing catalog facts. The open setup panel and Conversations
+ * can request a catalog read when their selected speech roles use daemon models.
  */
 export function useVoiceSettingsReadinessInputs(voice: VoiceSettings, options: Readonly<{
   probeMachine: boolean;
-  purpose: 'conversation' | 'dictation';
+  purpose: VoiceReadinessPurpose;
 }>) {
-  const { supported: happierVoiceSupported, unavailableCause: hostedVoiceUnavailableCause } = useHappierVoiceReadiness();
-  const { executionMachine, activeLocalStt, activeLocalTts, requiresDaemonSttModel,
-    requiresDaemonTtsModel, daemonModelCatalog } = useSelectedVoiceSpeechModelCatalog(voice, options);
-  const daemonMachineId = executionMachine.machineId;
-  const daemonModelAvailability = React.useMemo(
-    () => resolveVoiceDaemonModelAvailabilityFromCatalogState({
-      loading: daemonModelCatalog.state.loading,
-      errorCode: daemonModelCatalog.state.errorCode,
-      statuses: daemonModelCatalog.state.statuses,
-      selectedSttPackId: activeLocalStt.localNeural?.assetId ?? null,
-      selectedTtsPackId: activeLocalTts.localNeural?.assetId ?? null,
-      requireStt: requiresDaemonSttModel,
-      requireTts: requiresDaemonTtsModel,
-    }),
-    [
-      activeLocalStt.localNeural?.assetId,
-      activeLocalTts.localNeural?.assetId,
-      daemonModelCatalog.state.errorCode,
-      daemonModelCatalog.state.loading,
-      daemonModelCatalog.state.statuses,
-      requiresDaemonSttModel,
-      requiresDaemonTtsModel,
-    ],
-  );
-  const daemonSpeech = React.useMemo(() => ({
-    stt: resolveVoiceDaemonModelKindAvailabilityFromCatalogState({ ...daemonModelCatalog.state,
-      kind: 'stt_sherpa', selectedPackId: activeLocalStt.localNeural.assetId }),
-    tts: resolveVoiceDaemonModelKindAvailabilityFromCatalogState({ ...daemonModelCatalog.state,
-      kind: 'tts_sherpa', selectedPackId: activeLocalTts.localNeural.assetId }),
-  }), [daemonModelCatalog.state, activeLocalStt.localNeural.assetId, activeLocalTts.localNeural.assetId]);
-  const localAvailability = useVoiceProviderLocalAvailability({
-    daemonModelState: daemonModelAvailability.modelState,
-    daemonRuntimeState: daemonModelAvailability.runtimeState,
-    daemonSpeech,
-    daemonMachineId,
-  });
-  const daemonRouteDiagnosticReason = React.useMemo(
-    () => resolveVoiceDaemonRouteDiagnosticReason(localAvailability),
-    [localAvailability],
-  );
-  /** The selected service keeps speech models on the execution machine (Local neural STT or TTS). */
-  const requiresDaemonModels = requiresDaemonSttModel || requiresDaemonTtsModel;
-  return { happierVoiceSupported, hostedVoiceUnavailableCause, executionMachine, daemonModelCatalog, localAvailability, daemonRouteDiagnosticReason, requiresDaemonModels };
+  const executionMachine = useVoiceExecutionMachineSelection();
+  const models = useSelectedSpeechModels(voice, options.purpose);
+  const observed = useReadinessObservation(executionMachine.machineId, options.probeMachine && (models.requireStt || models.requireTts));
+  return { executionMachine, ...useReadinessProjection(observed, models) };
+}
+
+export function useVoiceHubReadinessInputs(voice: VoiceSettings, panelOpen: boolean) {
+  const executionMachine = useVoiceExecutionMachinePresentation();
+  const conversationModels = useSelectedSpeechModels(voice, 'conversation');
+  const dictationModels = useSelectedSpeechModels(voice, 'dictation');
+  const observed = useReadinessObservation(executionMachine.machineId,
+    panelOpen && (conversationModels.requireStt || conversationModels.requireTts));
+  const conversation = useReadinessProjection(observed, conversationModels);
+  const dictation = useReadinessProjection(observed, dictationModels);
+  return { executionMachine, conversation: { ...conversation, executionMachine }, dictation };
 }

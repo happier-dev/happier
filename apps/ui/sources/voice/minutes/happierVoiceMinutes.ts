@@ -137,7 +137,7 @@ export function useHappierVoiceMinutes(
 const selectPlanName = (entry: AccountPlanEntry): string | null =>
   entry.data ? (entry.data.plan?.name ?? '') : null;
 /** The plan's name for minute copy. Never "Free" after a failed read: an unknown plan is `null`. */
-export function useHappierVoicePlanName(): string | null {
-  const name = useAccountPlan(selectPlanName);
+export function useHappierVoicePlanName(enabled = true): string | null {
+  const name = useAccountPlan(selectPlanName, { enabled });
   return name === null ? null : name || t('planSurface.free');
 }

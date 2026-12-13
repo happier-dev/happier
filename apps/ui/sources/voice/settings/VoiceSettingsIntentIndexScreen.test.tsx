@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
@@ -10,6 +11,11 @@ import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
 const routerMock = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
+const probeNativeSpeech = vi.hoisted(() => vi.fn(() => true));
+
+vi.mock('expo-speech-recognition', () => ({
+  ExpoSpeechRecognitionModule: { isRecognitionAvailable: probeNativeSpeech },
+}));
 
 vi.mock('expo-router', async () => {
   // The page header (SettingsPageHeader) reads the navigation chrome, so the full router boundary is needed.
@@ -26,6 +32,25 @@ vi.mock('expo-audio', async original => ({
 }));
 
 describe('VoiceSettingsIntentIndexScreen', () => {
+  it('probes native speech once for both Voice pipelines', async () => {
+    const originalPlatform = Platform.OS;
+    Platform.OS = 'ios';
+    probeNativeSpeech.mockClear();
+    const { VoiceSettingsIntentIndexScreen } = await import('./VoiceSettingsIntentIndexScreen');
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    try {
+      screen = await renderScreen(<AuthProvider initialCredentials={{ token: 'token-1', secret: 'secret-1' }}>
+        <VoiceSettingsIntentIndexScreen />
+      </AuthProvider>);
+      expect(screen.findByTestId('settings.voice.intent.dictation')).not.toBeNull();
+      expect(screen.findByTestId('settings.voice.intent.conversations')).not.toBeNull();
+      expect(probeNativeSpeech).toHaveBeenCalledTimes(1);
+    } finally {
+      await screen?.unmount();
+      Platform.OS = originalPlatform;
+    }
+  });
+
   it('opens intent cards in the workspace that hosts the hub', async () => {
     const { VoiceSettingsIntentIndexScreen } = await import('./VoiceSettingsIntentIndexScreen');
     for (const [testID, route] of [

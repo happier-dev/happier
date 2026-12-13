@@ -11,6 +11,7 @@ import {
 } from '@happier-dev/protocol/voice/settings/providerSelection';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import {
   createAccountTokenForTests,
   createHomeGovernanceHarness,
@@ -163,6 +164,7 @@ describe('VoiceStatusCard', () => {
   it('in Happier Voice mode shows the minutes, the month and pack meter, and one quiet Add minutes', async () => {
     const screen = await render(voiceIn('hosted'), balance({}), 'Plus');
 
+    expect(homes.requestsFor('/v1/account/plan')).toHaveLength(0);
     expect(text(screen, 'voice-status-card.facts')).toContain(
       t('settingsVoice.pages.minutes.minLeft', { minutes: 78 }),
     );
@@ -183,6 +185,23 @@ describe('VoiceStatusCard', () => {
     expect(actions).toHaveLength(1);
     expect(actions[0]!.props.display).toBe('secondary');
     expect(screen.findAllByTestId('voice-status-card.quiet')).toHaveLength(0);
+  });
+
+  it('only reads the plan when a presented card uses its name', async () => {
+    homes.answer(serverId, '/v1/voice/balance', { body: balance({}) });
+    homes.answer(serverId, '/v1/account/plan', { body: plan('Plus') });
+    const voice = voiceIn('local');
+    const card = (active: boolean) => (
+      <PluginSurfaceFocusEligibilityProvider active={active}>
+        <VoiceStatusCard voice={voice} />
+      </PluginSurfaceFocusEligibilityProvider>
+    );
+    const screen = await renderScreen(card(false));
+    expect(homes.requestsFor('/v1/account/plan')).toHaveLength(0);
+    await screen.update(card(true));
+    await act(async () => { await Promise.resolve(); });
+    expect(homes.requestsFor('/v1/account/plan')).toHaveLength(1);
+    expect(text(screen, 'voice-status-card.quiet')).toContain('Plus');
   });
 
   it('omits the monthly meter and depletion message for renewable Voice', async () => {
