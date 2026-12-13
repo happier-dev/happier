@@ -58,7 +58,7 @@ export const WORKFLOW_SESSION_FIELD_IDS_BESIDE_ENGINE = Object.freeze(WORKFLOW_S
 
 /** Whether a step chooses its own engine (role, Agent, model, mode or effort) rather than the workflow's. */
 export function isWorkflowStepEngineOverridden(step: WorkflowStep): boolean {
-    return workflowSelectionChoosesEngineV1(step.execution)
+    return step.execution?.participant !== undefined || workflowSelectionChoosesEngineV1(step.execution)
         || WORKFLOW_ENGINE_FIELD_IDS.some(field => Object.hasOwn(step.execution ?? {}, field));
 }
 

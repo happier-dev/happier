@@ -461,6 +461,12 @@ function SessionAuthoringFieldControl(props: Readonly<{
  */
 export type SessionAuthoringControlsPresentation = 'chips' | 'fields' | 'selects';
 
+export type SessionAuthoringLeadingEngineOption = Readonly<{
+    option: AgentInputChipPickerOption;
+    selected: boolean;
+    valueLabel: string;
+}>;
+
 export type SessionAuthoringControlsProps = Readonly<{
     metadata?: Metadata | null;
     presentation?: SessionAuthoringControlsPresentation;
@@ -495,7 +501,7 @@ export type SessionAuthoringControlsProps = Readonly<{
     values: WorkflowStepExecutionSelection;
     /** Atomic engine selection (Agent, model, mode and effort/config). */
     onChangeFields?: (fields: Partial<WorkflowStepExecutionSelection>) => void;
-    engine?: WorkflowEngineChoiceV1;
+    engine?: SessionAuthoringEngine;
     workflowRoles?: readonly WorkflowRoleV1[];
     onChangeEngine?: (engine: WorkflowEngineChoiceV1) => void;
     onChangeField: (
@@ -517,11 +523,11 @@ export type SessionAuthoringControlsProps = Readonly<{
     disabled?: boolean;
     testIDPrefix?: string;
     /**
-     * A host choice that leads the engine picker (a background task's Auto). While `selected`, the
-     * engine row reads `valueLabel` and the option is the picker's selection.
+     * Host choices in the shared engine picker, such as Auto or a Run input.
+     * The selected choice supplies the control's value label.
      */
     engineOpenDemand?: React.ReactNode;
-    engineLeadingOption?: Readonly<{ option: AgentInputChipPickerOption; selected: boolean; valueLabel: string }>;
+    engineLeadingOptions?: readonly SessionAuthoringLeadingEngineOption[];
 }>;
 
 /**
@@ -721,11 +727,10 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
         workflowRoles: props.workflowRoles,
         onChange: (roleId: string) => { if (!props.disabled) props.onChangeEngine?.({ roleId }); },
     }, [props.disabled, selectedRoleId, props.onChangeEngine, props.workflowRoles]);
-    const leadingOption = props.engineLeadingOption;
-    const leadingOptions = React.useMemo(() => leadingOption ? [leadingOption.option] : undefined, [leadingOption?.option]);
+    const leadingOptions = React.useMemo(() => props.engineLeadingOptions?.map(entry => entry.option), [props.engineLeadingOptions]);
     const enginePicker = useSessionAuthoringEnginePicker({ values: props.values, facts,
         disabled: props.disabled, onChangeFields: props.onChangeFields, roleSelection, leadingOptions });
-    const leadingSelection = leadingOption?.selected === true ? leadingOption : null;
+    const leadingSelection = props.engineLeadingOptions?.find(entry => entry.selected) ?? null;
     const engineField = props.onChangeFields === undefined ? undefined
         : props.fields.find(field => field === 'agentTarget' || field === 'modelSelection');
 

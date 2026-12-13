@@ -212,7 +212,7 @@ export function LlmTaskRunnerControls(props: LlmTaskRunnerPickerProps & Readonly
         renderDetailContent: () => <LlmTaskRunnerAutoDetail machineId={machineId} state={resolutionState} runner={currentRunner}
             facts={facts} sessionAgentTargetKey={sessionAgentTargetKey} />,
     }, [chooseAuto, currentRunner, leadingSession, machineId, resolutionState, facts, sessionAgentTargetKey]);
-    const engineLeadingOption = React.useMemo(() => ({ option: autoOption, selected: auto, valueLabel: autoLabel }),
+    const engineLeadingOptions = React.useMemo(() => [{ option: autoOption, selected: auto, valueLabel: autoLabel }],
         [autoOption, auto, autoLabel]);
 
     const writeExplicit = React.useCallback((fields: Partial<WorkflowSessionAuthoringSelection>) => {
@@ -239,7 +239,7 @@ export function LlmTaskRunnerControls(props: LlmTaskRunnerPickerProps & Readonly
                 facts={eligibleFacts}
                 {...(props.engineFieldTitle !== undefined ? { engineFieldTitle: props.engineFieldTitle } : {})}
                 {...(props.engineFieldDescription !== undefined ? { engineFieldDescription: props.engineFieldDescription } : {})}
-                engineLeadingOption={engineLeadingOption}
+                engineLeadingOptions={engineLeadingOptions}
                 engineOpenDemand={props.engineOpenDemand}
                 onChangeFields={writeExplicit}
                 onChangeField={onChangeField}

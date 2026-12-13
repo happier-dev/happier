@@ -157,52 +157,50 @@ function StepTabBody(
         </View>
       </View>
       <View style={styles.fieldsSection}>
-        {step.execution?.participant === undefined ? (
-          <View style={[workflowEditorStyles.actionFieldRow, stacked ? workflowEditorStyles.actionFieldRowStacked : null]}>
-            <WorkflowFieldPair
-              label={t('workflows.run.stepIo.agent')}
-              trackKey="agent"
-              labelAlign="control"
-            >
-              <WorkflowStepEngineChip
-                draft={draft}
-                workflowRoles={draft.roles}
-                step={step}
-                effective={effective}
-                engine={engine}
-                editable={props.editable}
-                onChangeExecutionFields={(fields) =>
-                  writeStep((current) => ({
-                    ...current,
-                    execution: withWorkflowAuthoringEngineFields(
-                      current.execution ?? {},
-                      fields,
-                    ),
-                  }))
-                }
-                onChangeEngine={(next) =>
-                  writeStep((current) => ({
-                    ...current,
-                    execution: withWorkflowAuthoringEngine(
-                      current.execution ?? {},
-                      next,
-                    ),
-                  }))
-                }
-                onResetEngine={() =>
-                  writeStep((current) => ({
-                    ...current,
-                    execution: withoutWorkflowStepEngine(current.execution),
-                  }))
-                }
-                {...(props.inspector.authoringFacts === undefined
-                  ? {}
-                  : { authoringFacts: props.inspector.authoringFacts })}
-                testIDPrefix={`${testIDPrefix}-step-engine`}
-              />
-            </WorkflowFieldPair>
-          </View>
-        ) : null}
+        <View style={[workflowEditorStyles.actionFieldRow, stacked ? workflowEditorStyles.actionFieldRowStacked : null]}>
+          <WorkflowFieldPair
+            label={t('workflows.run.stepIo.agent')}
+            trackKey="agent"
+            labelAlign="control"
+          >
+            <WorkflowStepEngineChip
+              draft={draft}
+              workflowRoles={draft.roles}
+              step={step}
+              effective={effective}
+              engine={engine}
+              editable={props.editable}
+              onChangeExecutionFields={(fields) =>
+                writeStep((current) => ({
+                  ...current,
+                  execution: withWorkflowAuthoringEngineFields(
+                    current.execution ?? {},
+                    fields,
+                  ),
+                }))
+              }
+              onChangeEngine={(next) =>
+                writeStep((current) => ({
+                  ...current,
+                  execution: withWorkflowAuthoringEngine(
+                    current.execution ?? {},
+                    next,
+                  ),
+                }))
+              }
+              onResetEngine={() =>
+                writeStep((current) => ({
+                  ...current,
+                  execution: withoutWorkflowStepEngine(current.execution),
+                }))
+              }
+              {...(props.inspector.authoringFacts === undefined
+                ? {}
+                : { authoringFacts: props.inspector.authoringFacts })}
+              testIDPrefix={`${testIDPrefix}-step-engine`}
+            />
+          </WorkflowFieldPair>
+        </View>
         <View style={[workflowEditorStyles.actionFieldRow, stacked ? workflowEditorStyles.actionFieldRowStacked : null]}>
           <WorkflowFieldPair
             label={t('workflows.page.inspector.resultTitle')}

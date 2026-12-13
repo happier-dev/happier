@@ -5,6 +5,8 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID } from '@happier-dev/protocol/inputs/inputTypes';
+import { isWorkflowAgentChoiceInput } from '@/sync/domains/workflows/workflowAuthoringEngineSelection';
 import type { WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -105,6 +107,7 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 const VALUE_TYPES = ['string', 'number', 'boolean', 'json'] as const;
+const AGENT_TYPE = 'agent';
 const PARTICIPANT_TYPE = 'agentParticipant';
 const PARTICIPANT_LIST_TYPE = 'agentParticipantList';
 
@@ -156,6 +159,7 @@ const TYPE_ITEMS = (rowId: string): DropdownMenuItem[] => [
     ...VALUE_TYPES.map((valueType) => ({
         id: valueType, testID: `${rowId}-type-${valueType}`, title: describeWorkflowInputValueType(valueType),
     })),
+    { id: AGENT_TYPE, testID: `${rowId}-type-${AGENT_TYPE}`, title: t('agentInput.agent.sectionTitle') },
     { id: PARTICIPANT_TYPE, testID: `${rowId}-type-${PARTICIPANT_TYPE}`, title: t('workflows.inputs.typeParticipant') },
     { id: PARTICIPANT_LIST_TYPE, testID: `${rowId}-type-${PARTICIPANT_LIST_TYPE}`, title: t('workflows.inputs.typeParticipants') },
 ];
@@ -223,9 +227,17 @@ function WorkflowInputRow(props: Readonly<{
     const moreAnchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
     const typeItems = React.useMemo(() => TYPE_ITEMS(rowId), [rowId]);
     const typeId = input.inputType && 'hostType' in input.inputType && input.inputType.hostType === 'agentParticipant'
-        ? input.multiple ? PARTICIPANT_LIST_TYPE : PARTICIPANT_TYPE : input.valueType;
+        ? input.multiple ? PARTICIPANT_LIST_TYPE : PARTICIPANT_TYPE
+        : isWorkflowAgentChoiceInput(input) ? AGENT_TYPE : input.valueType;
     const selectType = (id: string) => {
         setTypeOpen(false);
+        if (id === AGENT_TYPE) {
+            const { inputType: _inputType, multiple: _multiple, enum: _enum,
+                optionsSourceId: _optionsSourceId, default: _default, defaultFrom: _defaultFrom, ...base } = input;
+            setDefaultText('');
+            props.onChange({ ...base, valueType: 'string', optionsSourceId: EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID });
+            return;
+        }
         if (id === PARTICIPANT_TYPE || id === PARTICIPANT_LIST_TYPE) {
             const { inputType: _inputType, multiple: _multiple, enum: _enum,
                 optionsSourceId: _optionsSourceId, default: _default, defaultFrom: _defaultFrom, ...base } = input;
@@ -237,8 +249,10 @@ function WorkflowInputRow(props: Readonly<{
         const valueType = VALUE_TYPES.find((candidate) => candidate === id);
         if (valueType === undefined) return;
         const nextDefault = parseDefault(valueType, defaultText);
-        const { inputType: _inputType, multiple: _multiple, defaultFrom: _defaultFrom, ...base } = input;
-        props.onChange({ ...base, valueType, ...(nextDefault === undefined ? { default: undefined } : { default: nextDefault }) });
+        const { inputType: _inputType, multiple: _multiple, defaultFrom: _defaultFrom, optionsSourceId, ...base } = input;
+        props.onChange({ ...base, valueType,
+            ...(optionsSourceId === undefined || isWorkflowAgentChoiceInput(input) ? {} : { optionsSourceId }),
+            ...(nextDefault === undefined ? { default: undefined } : { default: nextDefault }) });
     };
     const changeDefault = (text: string) => {
         setDefaultText(text);

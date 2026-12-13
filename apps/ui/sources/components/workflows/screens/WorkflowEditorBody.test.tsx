@@ -1497,6 +1497,78 @@ describe('workflow editor body', () => {
         expect(onChange).toHaveBeenLastCalledWith([{ name: 'reviewer', valueType: 'string', required: true }]);
     });
 
+    it('authors an Agent choice using the existing Run input inventory', async () => {
+        const { WorkflowInputsEditor } = await import('@/components/workflows/editor/WorkflowInputsEditor');
+        const onChange = vi.fn();
+        const screen = await renderScreen(<WorkflowInputsEditor
+            inputs={[{ name: 'runner', valueType: 'string', required: true }]}
+            onChange={onChange} testIDPrefix="workflow-editor" />);
+        const type = dropdownField(screen, 'workflow-editor-input-0-type');
+        expect(type.props.items.some((item) => item.id === 'agent')).toBe(true);
+        await act(async () => { type.props.onSelect('agent'); });
+        expect(onChange).toHaveBeenLastCalledWith([{
+            name: 'runner', valueType: 'string', required: true, optionsSourceId: 'execution.backends.enabled',
+        }]);
+    });
+
+    it('switches the shared Step Agent picker between a named input, a participant, and Workflow inheritance', async () => {
+        const harness = await loadHarness();
+        const { AgentInputChipPickerPopover } = await import('@/components/sessions/agentInput/components/AgentInputChipPickerPopover');
+        const initial = { ...buildDraft(harness), inputs: [
+            { name: 'runner', valueType: 'string', required: true, optionsSourceId: 'execution.backends.enabled' },
+            { name: 'reviewer', valueType: 'json', required: true, inputType: { hostType: 'agentParticipant' } },
+            { name: 'reviewers', valueType: 'json', required: false, inputType: { hostType: 'agentParticipant' }, multiple: true },
+            { name: 'topic', valueType: 'string', required: true },
+        ] } satisfies WorkflowEditorDraft;
+        let latest: WorkflowEditorDraft = initial;
+        function Host() {
+            const [draft, setDraft] = React.useState<WorkflowEditorDraft>(initial);
+            return React.createElement(harness.WorkflowEditorBody, { draft, onChange: (next: WorkflowEditorDraft) => { latest = next; setDraft(next); },
+                machineName: 'Mac Studio', composerScope: MACHINE_COMPOSER_SCOPE, selectedBlockId: 'analyze', onSelectBlock: () => {},
+                onCustomizeBlock: () => {}, view: 'steps', onChangeView: () => {}, inspectorGroupDisclosure: OPEN_SETTINGS_GROUPS } as never);
+        }
+        const screen = await renderScreen(<Host />);
+        await screen.pressByTestIdAsync('workflow-editor-step-analyze-customize');
+        await screen.pressByTestIdAsync('workflow-editor-step-io-centre-tabs:step');
+
+        const picker = () => screen.root.findAllByType(AgentInputChipPickerPopover).find(node => node.props.open);
+        const open = async () => {
+            await screen.pressByTestIdAsync('workflow-editor-step-io-step-engine-agentTarget');
+            const openPicker = picker();
+            if (!openPicker) throw new Error('Expected the Agent picker');
+            return openPicker;
+        };
+        const selection = () => {
+            const step = harness.findWorkflowBlock(latest, 'analyze');
+            if (step?.kind !== 'step') throw new Error('Expected the Agent step');
+            return step.execution ?? {};
+        };
+        const engine = await open();
+        expect(engine.props.options.map(option => option.id)).toEqual(expect.arrayContaining([
+            'workflow-engine-input:runner', 'workflow-participant-input:reviewer',
+        ]));
+        expect(engine.props.options.map(option => option.id)).not.toContain('workflow-participant-input:reviewers');
+        expect(engine.props.options.map(option => option.id)).not.toContain('workflow-engine-input:topic');
+        await act(async () => { engine.props.onSelect('workflow-engine-input:runner'); });
+        expect(selection().engine).toEqual({ kind: 'input', name: 'runner' });
+        await act(async () => { picker()?.props.onRequestClose(); });
+
+        const participant = await open();
+        expect(participant.props.selectedOptionId).toBe('workflow-engine-input:runner');
+        await act(async () => { participant.props.onSelect('workflow-participant-input:reviewer'); });
+        expect(selection().participant).toEqual({ kind: 'input', name: 'reviewer' });
+        expect(selection().engine).toBeUndefined();
+        await act(async () => { picker()?.props.onRequestClose(); });
+
+        const inherited = await open();
+        expect(inherited.props.selectedOptionId).toBe('workflow-participant-input:reviewer');
+        const inherit = inherited.props.options.find(option => option.label === 'workflows.page.useWorkflowsValue');
+        expect(inherit).toBeDefined();
+        await act(async () => { inherited.props.onSelect(inherit!.id); });
+        expect(selection().participant).toBeUndefined();
+        expect(selection().engine).toBeUndefined();
+    });
+
     it('labels parallel branches by localized position without authoring a schema field', async () => {
         const harness = await loadHarness();
         const changed = vi.fn();

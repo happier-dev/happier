@@ -640,7 +640,7 @@ describe('SessionAuthoringControls', () => {
       onChangeFields: () => {}, onChangeEngine: () => {}, workflowRoles: [],
       facts: { agentTargets: [directCapableClaude()] },
       // An unsectioned choice after Roles, as the Agents are.
-      engineLeadingOption: { option: { id: 'auto', label: 'Auto' }, selected: false, valueLabel: 'Auto' },
+      engineLeadingOptions: [{ option: { id: 'auto', label: 'Auto' }, selected: false, valueLabel: 'Auto' }],
       overriddenFields: new Set(['agentTarget']),
       resetOverride: { label: 'Use workflow’s', onResetField: () => {} },
     });

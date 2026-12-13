@@ -1,3 +1,4 @@
+import { EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID } from '../../inputs/inputTypes.js';
 import type { WorkflowDefinitionV1 } from '../workflowV1.js';
 import { agent, document, input, result } from './definitionParts.js';
 
@@ -8,7 +9,7 @@ export const PLAN_WITH_A_PANEL_WORKFLOW_V1: WorkflowDefinitionV1 = {
   inputs: [
     { name: 'request', presentation: { title: { key: 'workflows.builtins.planWithAPanel.inputs.request', fallback: 'Request' },
       placeholder: { key: 'workflows.builtins.planWithAPanel.inputs.requestPlaceholder', fallback: 'What should the panel plan?' } }, valueType: 'string', required: true },
-    { name: 'engines', presentation: { title: { key: 'workflows.builtins.planWithAPanel.inputs.engines', fallback: 'Planners' } }, valueType: 'json', required: false, optionsSourceId: 'execution.backends.enabled' },
+    { name: 'engines', presentation: { title: { key: 'workflows.builtins.planWithAPanel.inputs.engines', fallback: 'Planners' } }, valueType: 'json', required: false, optionsSourceId: EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID },
     { name: 'participants', presentation: { title: { key: 'workflows.builtins.patternInputs.participants', fallback: 'Participants' } }, valueType: 'json', required: false, multiple: true, inputType: { hostType: 'agentParticipant' }, conflictsWith: ['engines'] },
     { name: 'previousRoundContext', presentation: { title: { key: 'workflows.builtins.patternInputs.previousRoundContext', fallback: 'Previous round' } }, valueType: 'json', required: false, default: null },
   ],

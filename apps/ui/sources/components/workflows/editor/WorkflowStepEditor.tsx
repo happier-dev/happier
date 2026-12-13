@@ -20,7 +20,8 @@ import { t } from '@/text';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { isPermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import type { WorkflowStep, WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
-import { readWorkflowEngineChoiceV1, type WorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
+import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
+import type { WorkflowAuthoringEngineChoice } from '@/sync/domains/workflows/workflowAuthoringEngineSelection';
 import type { SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
@@ -258,7 +259,7 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
         value: WorkflowStepExecutionSelection[TField] | undefined,
     ) => void;
     onChangeExecutionFields?: (fields: Partial<WorkflowStepExecutionSelection>) => void;
-    onChangeEngine?: (engine: WorkflowEngineChoiceV1) => void;
+    onChangeEngine?: (engine: WorkflowAuthoringEngineChoice) => void;
     /** Returns the step to the workflow's engine (role, Agent, model, mode and effort together). */
     onResetEngine?: () => void;
     /** The host's Agent and model catalogs for the in-composer engine chip. */
@@ -303,7 +304,6 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
     const optionsSummary = useWorkflowStepOptionsSummary(props.draft, step, props.stepPresentation);
     const effective = resolveEffectiveWorkflowStepExecution({ defaults }, step);
     const agentId = resolveSessionAuthoringAgentId({ agentTarget: effective.agentTarget, facts: props.authoringFacts });
-    // A participant a Run supplies for this step owns its Session and launch: the header names it and offers no Agent choice.
     const participant = step.execution?.participant;
     const engineChoice = React.useMemo(() => readWorkflowEngineChoiceV1(defaults, step.execution),
         [defaults, step.execution]);
@@ -379,7 +379,7 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
                 <WorkflowKindCard
                     testID={`${testIDPrefix}-step-${step.id}-card`}
                     title={readerEngine ?? engineSummary}
-                    {...(readerEngine !== undefined || participant !== undefined ? {} : {
+                    {...(readerEngine !== undefined || (participant !== undefined && !editable) ? {} : {
                         titleControl: (
                             <WorkflowStepEngineChip
                                 draft={props.draft}

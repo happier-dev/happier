@@ -7,13 +7,14 @@ import type {
 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 
-import { SessionAuthoringControls } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
+import { SessionAuthoringControls, type SessionAuthoringLeadingEngineOption } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
 import type {
   SessionAuthoringControlFacts,
   SessionAuthoringFieldId,
 } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { SESSION_COMPOSER_CHIP_FIELDS } from '@/components/sessions/new/sessionComposerChipFields';
 import { SelectionListFilterChip } from '@/components/ui/selectionList';
+import { isWorkflowAgentChoiceInput, type WorkflowAuthoringEngineChoice } from '@/sync/domains/workflows/workflowAuthoringEngineSelection';
 import { listWorkflowStepOverriddenFields } from '@/sync/domains/workflows/workflowAuthoring';
 import { isWorkflowProjectTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
@@ -74,7 +75,7 @@ export function WorkflowStepEngineChip(
     onChangeExecutionFields?: (
       fields: Partial<WorkflowStepExecutionSelection>,
     ) => void;
-    onChangeEngine?: (engine: WorkflowEngineChoiceV1) => void;
+    onChangeEngine?: (engine: WorkflowAuthoringEngineChoice) => void;
     onResetEngine?: () => void;
     authoringFacts?: SessionAuthoringControlFacts;
     testIDPrefix: string;
@@ -88,9 +89,35 @@ export function WorkflowStepEngineChip(
     [],
   );
   const onChangeEngine = React.useCallback(
-    (engine: WorkflowEngineChoiceV1) => latest.current.onChangeEngine?.(engine),
+    (engine: WorkflowAuthoringEngineChoice) => latest.current.onChangeEngine?.(engine),
     [],
   );
+  const inputs = props.draft?.inputs;
+  const participant = props.step.execution?.participant;
+  const leadingOptions = React.useMemo(() => {
+    if (!props.editable || !props.onChangeEngine || !inputs) return undefined;
+    return inputs.flatMap((input): SessionAuthoringLeadingEngineOption[] => {
+      const isParticipant = input.inputType !== undefined && 'hostType' in input.inputType
+        && input.inputType.hostType === 'agentParticipant' && !input.multiple;
+      if (!isParticipant && !isWorkflowAgentChoiceInput(input)) return [];
+      const binding = { kind: 'input', name: input.name } as const;
+      const active = isParticipant ? participant : participant === undefined ? props.engine : undefined;
+      const label = t('workflows.page.blocks.fromInput', { name: input.name });
+      return [{
+        option: {
+          id: `workflow-${isParticipant ? 'participant' : 'engine'}-input:${input.name}`,
+          label,
+          sectionId: isParticipant ? 'workflow-participants' : 'workflow-agent-inputs',
+          sectionLabel: isParticipant ? t('workflows.inputs.typeParticipant') : t('workflows.inputs.title'),
+          onSelectImmediate: () => onChangeEngine(isParticipant ? { participant: binding } : binding),
+        },
+        selected: active !== undefined && 'kind' in active && active.kind === 'input'
+          && active.name === input.name && (active.path?.length ?? 0) === 0,
+        valueLabel: label,
+      }];
+    });
+  }, [inputs, onChangeEngine, participant, props.editable, props.engine, props.onChangeEngine]);
+  const engine = participant ?? props.engine;
   // A changed engine's picker leads with the way back to the workflow's.
   const resetOverride = React.useMemo(() => ({
     label: t('workflows.page.useWorkflowsValue'),
@@ -101,7 +128,8 @@ export function WorkflowStepEngineChip(
       presentation="chips"
       fields={ENGINE_FIELDS}
       values={props.effective}
-      {...(props.engine === undefined ? {} : { engine: props.engine })}
+      {...(engine === undefined ? {} : { engine })}
+      {...(leadingOptions === undefined ? {} : { engineLeadingOptions: leadingOptions })}
       workflowRoles={props.workflowRoles ?? props.draft?.roles}
       onChangeFields={onChangeFields}
       onChangeEngine={onChangeEngine}
