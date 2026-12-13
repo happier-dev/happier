@@ -14977,4 +14977,202 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       accountUsagePersistence.dispose();
     }
   });
+
+  it('retains manual settlement ownership when queued usage persistence pauses and avoids publishing stale auth errors across replacement', async () => {
+    let now = 1_700_000_000_000;
+    const credentials: Credentials = {
+      token: 'happy-token',
+      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
+    };
+    const revA = 'csr_manualaaaaaaaaaaaa0001';
+    const revB = 'csr_manualbbbbbbbbbbbb0002';
+    const expiredARecord = buildConnectedServiceCredentialRecord({
+      now: now - 3_600_000,
+      serviceId: 'claude-subscription',
+      profileId: 'backup',
+      kind: 'oauth',
+      expiresAt: now - 60_000,
+      oauth: {
+        accessToken: 'access-expired-a',
+        refreshToken: 'refresh-revoked-a',
+        idToken: null,
+        scope: CLAUDE_SUBSCRIPTION_OAUTH_SCOPE,
+        tokenType: 'Bearer',
+        providerAccountId: 'acct-backup',
+        providerEmail: 'backup@example.com',
+        raw: { claudeAiOauth: { organizationUuid: 'org-backup' } },
+      },
+    });
+    const healthyBRecord = buildConnectedServiceCredentialRecord({
+      ...expiredARecord,
+      kind: 'oauth',
+      now,
+      expiresAt: now + 3_600_000,
+      oauth: {
+        ...expiredARecord.oauth!,
+        accessToken: 'access-healthy-b',
+        refreshToken: 'refresh-healthy-b',
+        raw: { claudeAiOauth: { organizationUuid: 'org-backup' } },
+      },
+    });
+    const persisted: ProviderUsageRegisterPlainArgs[] = [];
+    let allowUsageWrite = false;
+    const registerProviderAccountUsageSnapshotPlain = vi.fn(async (args: ProviderUsageRegisterPlainArgs) => {
+      if (!allowUsageWrite) throw new Error('relay_unavailable');
+      persisted.push(args);
+    });
+    let tickPhase = 1;
+    let currentRevision = revA;
+    let currentRecord = expiredARecord;
+    let manualRefreshPending = true;
+    const getAccountEncryptionMode = vi.fn(async () => 'plain' as const);
+    const api = {
+      getAccountEncryptionMode,
+      listConnectedServiceProfiles: vi.fn(async () => ({
+        serviceId: 'claude-subscription' as const,
+        profiles: [{
+          profileId: 'backup',
+          status: tickPhase === 1 ? ('connected' as const) : ('needs_reauth' as const),
+        }],
+      })),
+      getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => ({
+        content: {
+          t: 'plain' as const,
+          v: {
+            v: 1,
+            serviceId: 'claude-subscription',
+            profileId: 'backup',
+            fetchedAt: now - 10_000,
+            staleAfterMs: 300_000,
+            planLabel: 'Max',
+            accountLabel: 'backup@example.com',
+            activeAccountId: 'acct-backup',
+            providerOrganizationId: 'org-backup',
+            meters: [],
+          },
+        },
+        metadata: {
+          fetchedAt: now - 10_000,
+          staleAfterMs: 300_000,
+          status: 'ok' as const,
+          ...(manualRefreshPending ? { refreshRequestedAt: now - 500 } : {}),
+        },
+      })),
+      getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
+      getConnectedServiceCredentialPlain: vi.fn(async () => ({
+        revisionSemantics: 'revisioned' as const,
+        credentialRevision: currentRevision,
+        content: { t: 'plain' as const, v: currentRecord },
+      })),
+      getConnectedServiceCredentialSealed: vi.fn(async () => null),
+      updateConnectedServiceCredentialHealth: vi.fn(async () => ({ success: true })),
+      registerProviderAccountUsageSnapshotPlain,
+    } as unknown as QuotaApi;
+
+    const accountUsageStore = createProviderAccountUsageStore();
+    const accountUsagePersistence = createProviderAccountUsagePersistenceScheduler({
+      api: { getAccountEncryptionMode, registerProviderAccountUsageSnapshotPlain },
+      now: () => now,
+      fingerprintKey: new Uint8Array(32).fill(1),
+    });
+    const fetchMock = vi.fn(async ({ record }: Parameters<ConnectedServiceQuotaFetcher['fetch']>[0]) => {
+      if (record.kind === 'oauth' && record.oauth.accessToken === 'access-expired-a') {
+        throw new ConnectedServiceQuotaFetchError('forbidden_scope', {
+          quotaFetchErrorCode: 'auth_failure',
+          status: 403,
+        });
+      }
+      return {
+        v: 1 as const,
+        serviceId: 'claude-subscription' as const,
+        profileId: 'backup',
+        fetchedAt: now,
+        staleAfterMs: 300_000,
+        planLabel: 'Max',
+        accountLabel: 'backup@example.com',
+        activeAccountId: 'acct-backup',
+        providerOrganizationId: 'org-backup',
+        meters: [],
+      };
+    });
+    const fetcher: ConnectedServiceQuotaFetcher = {
+      serviceId: 'claude-subscription',
+      fetch: fetchMock,
+    };
+    const refreshConnectedServiceCredentialForQuota = vi.fn(async () => {
+      throw new Error('transient refresh probe unavailable');
+    });
+
+    const coordinator = new ConnectedServiceQuotasCoordinator({
+      api,
+      credentials,
+      accountUsageStore,
+      accountUsagePersistence,
+      quotaFetchers: [fetcher],
+      now: () => now,
+      randomBytes: (length: number) => randomBytes(length),
+      credentialRefreshWindowMs: 10 * 60_000,
+      refreshConnectedServiceCredentialForQuota,
+    });
+    coordinator.registerSpawnTarget({
+      pid: 123,
+      connectedServicesBindingsRaw: {
+        v: 1,
+        bindingsByServiceId: { 'claude-subscription': { source: 'connected', profileId: 'backup' } },
+      },
+    });
+
+    try {
+      // Tick 1: 403 missing scope marks needs_reauth; queued usage persistence exhausts retries and pauses.
+      await coordinator.tickOnce();
+      await accountUsagePersistence.flush(1_000);
+      expect(persisted).toHaveLength(0);
+
+      // Tick 2: health listing is now needs_reauth, usage write is now available, so coordinator enqueues revA's new error without flush().
+      tickPhase = 2;
+      allowUsageWrite = true;
+      now += 60_000;
+      const tick2Now = now;
+      await coordinator.tickOnce();
+      await accountUsagePersistence.flush(1_000);
+      expect(persisted).toHaveLength(1);
+      expect(persisted[0]!.metadata).toMatchObject({ status: 'error' });
+      expect(persisted[0]!.content.v).toMatchObject({ observedAtMs: tick2Now });
+
+      // Tick 3: once persistence confirmed settlement, the needs_reauth standby profile is skipped cleanly.
+      const snapshotReadsAfterSettle = (api.getConnectedServiceQuotaSnapshotPlain as ReturnType<typeof vi.fn>).mock.calls.length;
+      now += 60_000;
+      await coordinator.tickOnce();
+      expect(api.getConnectedServiceQuotaSnapshotPlain).toHaveBeenCalledTimes(snapshotReadsAfterSettle);
+
+      // Now verify superseded terminal auth error on revA does NOT publish against replacement revB.
+      manualRefreshPending = true;
+      currentRevision = revA;
+      currentRecord = expiredARecord;
+      persisted.length = 0;
+      tickPhase = 1;
+      let replacedDuringHealthWrite = false;
+      (api.updateConnectedServiceCredentialHealth as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
+        replacedDuringHealthWrite = true;
+        currentRevision = revB;
+        currentRecord = healthyBRecord;
+        return { error: 'credential_revision_conflict' };
+      });
+
+      now += 60_000;
+      await coordinator.tickOnce();
+      await accountUsagePersistence.flush(1_000);
+      expect(replacedDuringHealthWrite).toBe(true);
+      expect(persisted).toHaveLength(0);
+
+      // Next tick fetches with revB and settles status: 'ok' instead of revA's auth error.
+      now += 60_000;
+      await coordinator.tickOnce();
+      await accountUsagePersistence.flush(1_000);
+      expect(persisted).toHaveLength(1);
+      expect(persisted[0]!.metadata).toMatchObject({ status: 'ok' });
+    } finally {
+      accountUsagePersistence.dispose();
+    }
+  });
 });

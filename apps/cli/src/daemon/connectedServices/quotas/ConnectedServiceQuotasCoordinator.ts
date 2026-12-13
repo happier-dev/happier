@@ -365,9 +365,11 @@ export class ConnectedServiceQuotasCoordinator {
   private readonly sameAccountFanoutMinIntervalMs: number;
   private readonly runtimeRegistry: ConnectedServiceRuntimeRegistry;
   private readonly failureStateByBindingKey = new Map<string, FailureState>();
+  private manualUsageSettlementSequence = 0;
   private readonly pendingManualUsageSettlementBindings = new Map<string, Readonly<{
     serviceId: ConnectedServiceId;
     profileId: string;
+    settlementToken: number;
     failure: Readonly<{
       credentialRevision: ConnectedServiceCredentialRevisionV1;
       code: ConnectedServiceQuotaFetchErrorCode;
@@ -2497,6 +2499,8 @@ export class ConnectedServiceQuotasCoordinator {
     persistDurably?: boolean;
     refreshError?: ProviderAccountUsageDiagnosticV1;
     onPersistenceAccepted?: () => void;
+    onPersistenceSettled?: () => void;
+    confirmationSessionId?: string;
     forceFreshness?: boolean;
   }>): Promise<ProviderAccountUsageSnapshotV1 | null> {
     return await recordFetchedQuotaSnapshotAsAccountUsage({
@@ -2816,6 +2820,7 @@ export class ConnectedServiceQuotasCoordinator {
   }>): Promise<Readonly<{
     status: ConnectedServiceCredentialHealthV1['status'];
     reauthCredentialRevision?: string | null;
+    healthSuperseded?: boolean;
   }> | null> {
     if (!isQuotaAuthFailure(input.error)) return null;
     const updateHealth = this.api.updateConnectedServiceCredentialHealth;
@@ -2888,7 +2893,7 @@ export class ConnectedServiceQuotasCoordinator {
           status: 'needs_reauth',
           reconnectRequired: true,
         };
-        await updateHealth.call(this.api, {
+        const settlement = await updateHealth.call(this.api, {
           serviceId: input.serviceId,
           profileId: input.profileId,
           ...(input.expectedCredentialRevision
@@ -2896,14 +2901,22 @@ export class ConnectedServiceQuotasCoordinator {
             : {}),
           health: reconnectHealth,
         });
-        return { status: reconnectHealth.status, reauthCredentialRevision: input.expectedCredentialRevision };
+        const superseded = isRecord(settlement) && 'error' in settlement;
+        return {
+          status: reconnectHealth.status,
+          ...(superseded
+            ? { healthSuperseded: true }
+            : input.expectedCredentialRevision
+              ? { reauthCredentialRevision: input.expectedCredentialRevision }
+              : {}),
+        };
       }
       this.failureStateByBindingKey.set(bindingKey, {
         ...(existingFailureState ?? { consecutiveFailures: 0, nextAllowedAt: input.now }),
         inconclusiveRefreshProbeCount,
       });
     }
-    await updateHealth.call(this.api, {
+    const settlement = await updateHealth.call(this.api, {
       serviceId: input.serviceId,
       profileId: input.profileId,
       ...(input.expectedCredentialRevision
@@ -2911,7 +2924,15 @@ export class ConnectedServiceQuotasCoordinator {
         : {}),
       health,
     });
-    return { status: health.status };
+    const superseded = isRecord(settlement) && 'error' in settlement;
+    return {
+      status: health.status,
+      ...(superseded
+        ? { healthSuperseded: true }
+        : health.status === 'needs_reauth' && input.expectedCredentialRevision
+          ? { reauthCredentialRevision: input.expectedCredentialRevision }
+          : {}),
+    };
   }
 
   private async maybeRequestActiveGroupSwitchForSnapshot(input: Readonly<{
@@ -3477,6 +3498,7 @@ export class ConnectedServiceQuotasCoordinator {
     code: ConnectedServiceQuotaFetchErrorCode;
     status: number | null;
     completeScheduledRefresh?: () => void;
+    clearPendingManualSettlement?: () => void;
   }>): Promise<void> {
     if (input.recordsRefreshOutcome && input.failureCredential && input.storageMode !== null) {
       const identity = readCredentialAccountIdentity(input.failureCredential);
@@ -3517,6 +3539,7 @@ export class ConnectedServiceQuotasCoordinator {
             ...(retryAt !== undefined ? { headers: { 'retry-after': new Date(retryAt).toUTCString() } } : {}),
           },
           onPersistenceAccepted: input.completeScheduledRefresh,
+          onPersistenceSettled: input.clearPendingManualSettlement,
         });
       } catch {
         logger.infoFile('[ConnectedServices] Quota refresh outcome persistence unavailable', {
@@ -4880,6 +4903,7 @@ export class ConnectedServiceQuotasCoordinator {
         let quotaAttemptStarted = false;
         let recordsRefreshOutcome = false;
         let completeScheduledRefresh: (() => void) | undefined;
+        let clearPendingManualSettlement: (() => void) | undefined;
         try {
           const directGroupTargets = groupSwitchTargetsByBindingKey.get(bindingKey) ?? [];
           const groupContexts = await resolveGroupContextsForFetchedProfile({
@@ -4900,6 +4924,9 @@ export class ConnectedServiceQuotasCoordinator {
           if (!forcedRefresh) this.pendingManualUsageSettlementBindings.delete(bindingKey);
           recordsRefreshOutcome = forcedRefresh;
           failureStorageMode = existing.storageMode;
+          const settlementToken = forcedRefresh
+            ? (pendingSettlement?.settlementToken ?? ++this.manualUsageSettlementSequence)
+            : 0;
           let resolvedCredential = existing.credential;
           let failureToSettle = null;
           if (profileMarkedNeedsReauth) {
@@ -4921,6 +4948,7 @@ export class ConnectedServiceQuotasCoordinator {
             this.pendingManualUsageSettlementBindings.set(bindingKey, {
               serviceId,
               profileId,
+              settlementToken,
               failure: reauthRevision
                 ? { credentialRevision: reauthRevision, code: 'auth_failure', status: 401 }
                 : credential?.record && credential.credentialRevision !== previousFailure?.credentialRevision
@@ -4931,8 +4959,12 @@ export class ConnectedServiceQuotasCoordinator {
           rememberPendingSettlement(resolvedCredential);
           if (forcedRefresh) {
             completeScheduledRefresh = () => {
-              this.pendingManualUsageSettlementBindings.delete(bindingKey);
               this.clearScheduledCurrentSourceRefreshes(scheduledRefreshes);
+            };
+            clearPendingManualSettlement = () => {
+              if (this.pendingManualUsageSettlementBindings.get(bindingKey)?.settlementToken === settlementToken) {
+                this.pendingManualUsageSettlementBindings.delete(bindingKey);
+              }
             };
           }
           const failureState = this.failureStateByBindingKey.get(bindingKey);
@@ -4996,6 +5028,7 @@ export class ConnectedServiceQuotasCoordinator {
                 groupContexts,
                 groupTargets: directGroupTargets,
                 onPersistenceAccepted: completeScheduledRefresh,
+                onPersistenceSettled: clearPendingManualSettlement,
               });
               pendingSoftSwitchTargets.push(...directGroupTargets);
               this.failureStateByBindingKey.delete(bindingKey);
@@ -5035,6 +5068,7 @@ export class ConnectedServiceQuotasCoordinator {
                 code: failureToSettle?.code ?? 'auth_failure',
                 status: failureToSettle ? failureToSettle.status : 401,
                 completeScheduledRefresh,
+                clearPendingManualSettlement,
               });
             }
             continue;
@@ -5096,6 +5130,7 @@ export class ConnectedServiceQuotasCoordinator {
             groupTargets: directGroupTargets,
             forceFreshness: forcedRefresh,
             onPersistenceAccepted: completeScheduledRefresh,
+            onPersistenceSettled: clearPendingManualSettlement,
           });
           pendingSoftSwitchTargets.push(...directGroupTargets);
           void recordedAccountUsage;
@@ -5121,6 +5156,29 @@ export class ConnectedServiceQuotasCoordinator {
             || (credentialHealth?.reauthCredentialRevision && credentialHealth.reauthCredentialRevision !== expectedCredentialRevision)) {
             continue;
           }
+          const code = error instanceof ConnectedServiceQuotaFetchError ? error.quotaFetchErrorCode : 'network';
+          const status = error instanceof ConnectedServiceQuotaFetchError ? error.status : null;
+          if (expectedCredentialRevision && (credentialHealth?.status === 'needs_reauth' || credentialHealth?.healthSuperseded)) {
+            const canonical = await this.readCurrentCredentialForQuota({ accountMode, serviceId, profileId }).catch(() => null);
+            const revisionMismatch = canonical?.credentialRevision
+              ? canonical.credentialRevision !== expectedCredentialRevision
+              : false;
+            if (!canonical?.record || revisionMismatch) {
+              if (recordsRefreshOutcome && quotaAttemptStarted) {
+                const pendingToken = this.pendingManualUsageSettlementBindings.get(bindingKey)?.settlementToken
+                  ?? ++this.manualUsageSettlementSequence;
+                this.pendingManualUsageSettlementBindings.set(bindingKey, {
+                  serviceId,
+                  profileId,
+                  settlementToken: pendingToken,
+                  failure: canonical?.record
+                    ? null
+                    : { credentialRevision: expectedCredentialRevision, code, status },
+                });
+              }
+              continue;
+            }
+          }
           if ((this.failureStateByBindingKey.get(bindingKey)?.nextAllowedAt ?? 0) <= this.now()) {
             this.applyFailureBackoff({
               now,
@@ -5132,12 +5190,13 @@ export class ConnectedServiceQuotasCoordinator {
           }
           // Failure completes the attempt, never the provider observation. The same
           // PAU owner publishes old meters and empty first-read failures alike.
-          const code = error instanceof ConnectedServiceQuotaFetchError ? error.quotaFetchErrorCode : 'network';
-          const status = error instanceof ConnectedServiceQuotaFetchError ? error.status : null;
           if (recordsRefreshOutcome && quotaAttemptStarted && expectedCredentialRevision) {
+            const pendingToken = this.pendingManualUsageSettlementBindings.get(bindingKey)?.settlementToken
+              ?? ++this.manualUsageSettlementSequence;
             this.pendingManualUsageSettlementBindings.set(bindingKey, {
               serviceId,
               profileId,
+              settlementToken: pendingToken,
               failure: { credentialRevision: expectedCredentialRevision, code, status },
             });
           }
@@ -5156,6 +5215,7 @@ export class ConnectedServiceQuotasCoordinator {
             code,
             status,
             completeScheduledRefresh,
+            clearPendingManualSettlement,
           });
           // Best-effort only.
           continue;

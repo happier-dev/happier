@@ -60,6 +60,8 @@ export async function recordFetchedQuotaSnapshotAsAccountUsage(
     persistDurably?: boolean;
     refreshError?: ProviderAccountUsageDiagnosticV1;
     onPersistenceAccepted?: () => void;
+    onPersistenceSettled?: () => void;
+    confirmationSessionId?: string;
     forceFreshness?: boolean;
   }>,
 ): Promise<ProviderAccountUsageSnapshotV1 | null> {
@@ -178,16 +180,35 @@ export async function recordFetchedQuotaSnapshotAsAccountUsage(
       }
     }
 
-    if (latest && (effectiveMutationRecorded || input.onPersistenceAccepted) && input.persistDurably !== false) {
+    if (latest && (effectiveMutationRecorded || input.onPersistenceAccepted || input.onPersistenceSettled) && input.persistDurably !== false) {
       try {
         if (context.accountUsagePersistence) {
-          const result = await context.accountUsagePersistence.recordInBandSnapshot(latest, {
-            sources: [...persistenceSourcesByKey.values()],
+          let settledInBand = false;
+          const sources = [...persistenceSourcesByKey.values()];
+          const baseOptions = {
+            sources,
             forceFreshness: input.forceFreshness,
-          });
+          };
+          const inBandOptions = input.onPersistenceSettled && authorizedProfileObservation?.sources?.length
+            ? {
+              ...baseOptions,
+              confirmationSessionId: input.confirmationSessionId ?? `quota_coordinator:${input.serviceId}:${input.profileId}`,
+              onPersisted: () => {
+                settledInBand = true;
+                input.onPersistenceSettled?.();
+              },
+            }
+            : baseOptions;
+          const result = await context.accountUsagePersistence.recordInBandSnapshot(latest, inBandOptions);
           // Only an authorized source write transfers source-repair ownership to persistence.
-          if (authorizedProfileObservation?.sources?.length
-            && (result.status === 'enqueued' || result.reason === 'unchanged')) input.onPersistenceAccepted?.();
+          if (authorizedProfileObservation?.sources?.length) {
+            if (result.status === 'enqueued' || result.reason === 'unchanged') {
+              input.onPersistenceAccepted?.();
+            }
+            if (result.status === 'already_persisted' && result.reason === 'unchanged' && !settledInBand) {
+              input.onPersistenceSettled?.();
+            }
+          }
         } else if (input.accountMode === 'plain' || input.accountMode === 'e2ee') {
           await context.persistQuotaSnapshotWithServerWork({
             accountMode: input.accountMode,
@@ -198,7 +219,10 @@ export async function recordFetchedQuotaSnapshotAsAccountUsage(
             ...(input.sourceProviderAccountId ? { sourceProviderAccountId: input.sourceProviderAccountId } : {}),
             materialFingerprint: computeProviderAccountUsageSnapshotFingerprint(latest, context.quotaFingerprintHmacKey),
           });
-          if (authorizedProfileObservation?.sources?.length) input.onPersistenceAccepted?.();
+          if (authorizedProfileObservation?.sources?.length) {
+            input.onPersistenceAccepted?.();
+            input.onPersistenceSettled?.();
+          }
         }
       } catch {
         // Persistence is best effort; its failure must not suppress local quota policy.

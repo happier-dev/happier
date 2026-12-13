@@ -368,18 +368,25 @@ export class ConnectedServiceRefreshCoordinator {
       const binding: BoundProfile = { serviceId: profile.serviceId, profileId: profile.profileId };
       const key = bindingKey(binding);
       if (unique.has(key)) continue;
-      if (isReconnectRequiredProfileStatus(profile.status)) continue;
       const projectedRevision = profile.credentialRevision ?? null;
-      const reprobe = this.credentialHealthReprobeState.get(key);
+      let reprobe = this.credentialHealthReprobeState.get(key);
       if (reprobe) {
         if (projectedRevision !== null && reprobe.credentialRevision !== projectedRevision) {
           this.resetCredentialHealthReprobe(binding);
           this.scheduledRetryBackoffByKey.delete(key);
           this.verifiedScheduledExpiryByKey.delete(key);
-        } else if (now < reprobe.nextProbeAt) {
+          reprobe = undefined;
+        } else if (reprobe.pendingHealth) {
+          // Retry a pending health settlement for the same revision even if projected health
+          // already flipped to needs_reauth or expiry is no longer near-term.
+          if (now >= reprobe.nextProbeAt) {
+            unique.set(key, binding);
+          }
           continue;
         }
       }
+      if (isReconnectRequiredProfileStatus(profile.status)) continue;
+      if (reprobe && now < reprobe.nextProbeAt) continue;
       const verifiedExpiry = this.verifiedScheduledExpiryByKey.get(key);
       if (verifiedExpiry && projectedRevision !== null && verifiedExpiry.credentialRevision !== projectedRevision) {
         this.verifiedScheduledExpiryByKey.delete(key);
@@ -1244,6 +1251,8 @@ export class ConnectedServiceRefreshCoordinator {
       } else {
         this.armScheduledRetryBackoff(binding, this.params.now(), result.credentialRevision ?? null);
       }
+    } else if (result.status === 'lease_not_acquired') {
+      this.armScheduledRetryBackoff(binding, this.params.now(), result.credentialRevision ?? null);
     } else if (result.status === 'credential_missing' || result.status === 'blocked_by_credential_health') {
       this.verifiedScheduledExpiryByKey.delete(key);
     }
@@ -1444,6 +1453,10 @@ export class ConnectedServiceRefreshCoordinator {
     const previousReprobe = this.credentialHealthReprobeState.get(bindingKey(binding));
     // A pushed healthy status can predate our failure. The exact credential read
     // establishes whether this attempt still uses the revision whose reprobe is armed.
+    if (previousReprobe && source.revisionSemantics === 'revisioned'
+      && previousReprobe.credentialRevision !== source.credentialRevision) {
+      this.resetCredentialHealthReprobe(binding);
+    }
     const currentReprobe = previousReprobe?.credentialRevision === source.credentialRevision ? previousReprobe : undefined;
     let isCredentialHealthReprobe = false;
     if (shouldBlockRefreshForCredentialHealth(options.reason)
@@ -1507,6 +1520,7 @@ export class ConnectedServiceRefreshCoordinator {
       return {
         status: 'lease_not_acquired',
         credential: null,
+        credentialRevision: source.credentialRevision,
         diagnostic: buildRefreshDiagnostic({
           binding,
           reason: options.reason,
@@ -1533,6 +1547,7 @@ export class ConnectedServiceRefreshCoordinator {
       return {
         status: 'lease_not_acquired',
         credential: null,
+        ...(source.revisionSemantics === 'revisioned' ? { credentialRevision: source.credentialRevision } : {}),
         diagnostic: buildRefreshDiagnostic({
           binding,
           reason: options.reason,

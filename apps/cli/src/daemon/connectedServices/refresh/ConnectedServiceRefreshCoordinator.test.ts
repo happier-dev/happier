@@ -7162,6 +7162,7 @@ afterEach(() => {
     };
     failMode = 'invalid_grant';
     await expect(coordinator.tickOnce()).rejects.toThrow();
+    expect(onCredentialHealth.mock.calls.filter(([event]) => event.healthStatus === 'reconnect_required')).toHaveLength(0);
 
     now += 60_000;
     await coordinator.tickOnce();
@@ -7415,6 +7416,198 @@ afterEach(() => {
       expect(quotaOutcome2.value.record?.kind === 'oauth' ? quotaOutcome2.value.record.oauth.accessToken : null).toBe('new-access-after-reject');
     }
     expect(runtimeOutcome.status).toBe('rejected');
+  });
+
+  it('retries pending health writes for idle needs_reauth profiles unless the projected credential revision changed', async () => {
+    const baseDir = await mkdtemp(join(tmpdir(), 'happier-pending-health-idle-base-'));
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-pending-health-idle-server-'));
+    const credentials: Credentials = {
+      token: 'happy-token',
+      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
+    };
+    let now = 1_700_000_000_000;
+    let currentRevision = 'csr_pendingaaaaaaaaaaa0001';
+    let currentRecord = buildConnectedServiceCredentialRecord({
+      now: now - 3_600_000,
+      serviceId: 'claude-subscription',
+      profileId: 'backup',
+      kind: 'oauth',
+      expiresAt: now + 60_000,
+      oauth: {
+        accessToken: 'access-a',
+        refreshToken: 'refresh-revoked-a',
+        idToken: null,
+        scope: 'user:inference user:profile user:sessions:claude_code',
+        tokenType: 'Bearer',
+        providerAccountId: 'acct-backup',
+        providerEmail: 'backup@example.com',
+      },
+    });
+    let projectedProfile: {
+      serviceId: 'claude-subscription';
+      profileId: 'backup';
+      status: 'connected' | 'needs_reauth';
+      expiresAt: number;
+      credentialRevision: string;
+    } = {
+      serviceId: 'claude-subscription',
+      profileId: 'backup',
+      status: 'connected',
+      expiresAt: now + 60_000,
+      credentialRevision: currentRevision,
+    };
+    const updateConnectedServiceCredentialHealth = vi.fn()
+      .mockResolvedValueOnce({ error: 'transient_server_error' })
+      .mockResolvedValue({ success: true });
+    const onCredentialHealth = vi.fn();
+    const api = {
+      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
+      getConnectedServiceCredentialPlain: vi.fn(async () => ({
+        revisionSemantics: 'revisioned' as const,
+        credentialRevision: currentRevision,
+        content: { t: 'plain' as const, v: currentRecord },
+      })),
+      getConnectedServiceCredentialSealed: vi.fn(async () => null),
+      acquireConnectedServiceRefreshLease: vi.fn(async () => ({
+        acquired: true,
+        leaseUntil: now + 60_000,
+        credentialRevision: currentRevision,
+      })),
+      registerConnectedServiceCredentialPlain: vi.fn(async () => ({ success: true, credentialRevision: currentRevision })),
+      updateConnectedServiceCredentialHealth,
+      listConnectedServiceAuthGroups: vi.fn(async () => []),
+    } as unknown as ApiClient;
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'invalid_grant' }), {
+      status: 400,
+      headers: { 'content-type': 'application/json' },
+    })) as unknown as typeof fetch);
+
+    const coordinator = new ConnectedServiceRefreshCoordinator({
+      api,
+      credentials,
+      machineIdProvider: () => 'machine-pending-health-idle',
+      ownerIdProvider: () => 'machine-pending-health-idle:daemon-1',
+      activeServerDir,
+      baseDir,
+      refreshWindowMs: 10 * 60_000,
+      refreshLeaseMs: 30_000,
+      now: () => now,
+      projectedPoolProfilesProvider: () => [projectedProfile],
+      onCredentialHealthNotification: onCredentialHealth,
+    });
+
+    // Server stores needs_reauth even though HTTP response was lost; projected status flips to needs_reauth before retry.
+    await expect(coordinator.tickOnce()).rejects.toThrow();
+    expect(onCredentialHealth.mock.calls.filter(([event]) => event.healthStatus === 'reconnect_required')).toHaveLength(0);
+
+    projectedProfile = {
+      ...projectedProfile,
+      status: 'needs_reauth',
+      expiresAt: now + 86_400_000,
+    };
+    now += 60_000;
+    await coordinator.tickOnce();
+    expect(updateConnectedServiceCredentialHealth).toHaveBeenCalledTimes(2);
+    expect(onCredentialHealth.mock.calls.filter(([event]) => event.healthStatus === 'reconnect_required')).toHaveLength(1);
+  });
+
+  it('arms revision-scoped automatic retry backoff when a refresh lease is busy', async () => {
+    const baseDir = await mkdtemp(join(tmpdir(), 'happier-lease-busy-backoff-base-'));
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-lease-busy-backoff-server-'));
+    const credentials: Credentials = {
+      token: 'happy-token',
+      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
+    };
+    const now = 1_700_000_000_000;
+    const revA = 'csr_leaseaaaaaaaaaaaaa0001';
+    const revB = 'csr_leasebbbbbbbbbbbbb0002';
+    let currentRevision = revA;
+    const record = buildConnectedServiceCredentialRecord({
+      now: now - 3_600_000,
+      serviceId: 'claude-subscription',
+      profileId: 'backup',
+      kind: 'oauth',
+      expiresAt: now + 60_000,
+      oauth: {
+        accessToken: 'access-lease',
+        refreshToken: 'refresh-lease',
+        idToken: null,
+        scope: 'user:inference user:profile user:sessions:claude_code',
+        tokenType: 'Bearer',
+        providerAccountId: 'acct-backup',
+        providerEmail: 'backup@example.com',
+      },
+    });
+    const acquireConnectedServiceRefreshLease = vi.fn(async () => ({
+      acquired: false,
+      leaseUntil: now,
+      credentialRevision: currentRevision,
+    }));
+    const api = {
+      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
+      getConnectedServiceCredentialPlain: vi.fn(async () => ({
+        revisionSemantics: 'revisioned' as const,
+        credentialRevision: currentRevision,
+        content: { t: 'plain' as const, v: record },
+      })),
+      getConnectedServiceCredentialSealed: vi.fn(async () => null),
+      acquireConnectedServiceRefreshLease,
+      registerConnectedServiceCredentialPlain: vi.fn(async () => ({ success: true, credentialRevision: currentRevision })),
+      updateConnectedServiceCredentialHealth: vi.fn(async () => ({ success: true })),
+      listConnectedServiceAuthGroups: vi.fn(async () => []),
+    } as unknown as ApiClient;
+
+    const coordinator = new ConnectedServiceRefreshCoordinator({
+      api,
+      credentials,
+      machineIdProvider: () => 'machine-lease-busy',
+      activeServerDir,
+      baseDir,
+      refreshWindowMs: 10 * 60_000,
+      refreshLeaseMs: 30_000,
+      now: () => now,
+    });
+
+    await coordinator.refreshConnectedServiceCredentialForQuota({
+      serviceId: 'claude-subscription',
+      profileId: 'backup',
+      force: false,
+      reason: 'near_expiry',
+      expectedCredentialRevision: revA,
+    });
+    expect(acquireConnectedServiceRefreshLease).toHaveBeenCalledTimes(1);
+
+    // Second automatic caller for the same revision is deferred by backoff without re-acquiring the lease.
+    await coordinator.refreshConnectedServiceCredentialForQuota({
+      serviceId: 'claude-subscription',
+      profileId: 'backup',
+      force: false,
+      reason: 'near_expiry',
+      expectedCredentialRevision: revA,
+    });
+    expect(acquireConnectedServiceRefreshLease).toHaveBeenCalledTimes(1);
+
+    // Explicit bypass and replacement revisions proceed immediately.
+    await coordinator.refreshConnectedServiceCredentialForQuota({
+      serviceId: 'claude-subscription',
+      profileId: 'backup',
+      force: false,
+      reason: 'near_expiry',
+      expectedCredentialRevision: revA,
+      bypassRetryBackoff: true,
+    });
+    expect(acquireConnectedServiceRefreshLease).toHaveBeenCalledTimes(2);
+
+    currentRevision = revB;
+    await coordinator.refreshConnectedServiceCredentialForQuota({
+      serviceId: 'claude-subscription',
+      profileId: 'backup',
+      force: false,
+      reason: 'near_expiry',
+      expectedCredentialRevision: revB,
+    });
+    expect(acquireConnectedServiceRefreshLease).toHaveBeenCalledTimes(3);
   });
 });
 
