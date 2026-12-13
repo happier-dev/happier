@@ -1,17 +1,27 @@
 import type { PropsWithChildren } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { HostDatabaseWorkbench } from '@happier-dev/plugin-ui/hostApi';
+import { DaemonLocalServiceInventoryWatchRequestV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
 import { LocalServiceLauncherSnapshotV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
-import { act, reactNativeWebAppState, renderHook, standardCleanup } from '@/dev/testkit';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { act, flushHookEffects, reactNativeWebAppState, renderHook, standardCleanup } from '@/dev/testkit';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { removeServerProfile, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import {
-    getLocalServiceLauncherState, publishLocalServiceLauncherSnapshot, resetLocalServiceLauncherStoreForTests,
+    getLocalServiceLauncherState, resetLocalServiceLauncherStoreForTests,
     subscribeLocalServiceLauncherStore,
 } from '@/sync/domains/local/services/launch/sharedStore';
-import * as machineRpc from '@/sync/domains/local/services/launch/machineRpc';
 import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { createLocalServiceInventoryRegistry } from '../../../../cli/src/daemon/local/services/inventory/registry';
+import { createLocalServiceInventoryRoutes } from '../../../../cli/src/daemon/local/services/inventory/routes';
 import { useWorktreeDatabaseTargetChanges } from './useWorktreeDatabaseTargetChanges';
+
+const transport = vi.hoisted(() => ({ call: vi.fn() }));
+
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
+    const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
+    return createServerScopedMachineRpcBoundaryMock(transport.call);
+});
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -24,7 +34,7 @@ afterEach(async () => {
     await standardCleanup();
     reactNativeWebAppState.emit('active');
     resetLocalServiceLauncherStoreForTests();
-    vi.restoreAllMocks();
+    transport.call.mockReset();
     if (home) {
         await TokenStorage.removeCredentialsForServerUrl(home.serverUrl, { serverId: home.id });
         await removeServerProfile(home.id);
@@ -57,12 +67,21 @@ it('releases the workspace watch while hidden and refreshes the catalogue once f
         }],
     });
     let currentSnapshot = snapshot;
-    const watch = vi.spyOn(machineRpc, 'watchLocalServiceLauncherSnapshotViaMachineRpc').mockImplementation(({ signal }) =>
-        new Promise(resolve => signal?.addEventListener('abort', () => resolve({ ok: true, changed: false }), { once: true })));
-    const read = vi.fn(async () => ({ ok: true as const, snapshot: currentSnapshot }));
-    const release = subscribeLocalServiceLauncherStore(key, () => {}, {
-        snapshotClient: read,
+    const registry = createLocalServiceInventoryRegistry();
+    const routes = createLocalServiceInventoryRoutes({ registry });
+    const read = vi.fn(async () => ({ protocolVersion: 1, snapshot: currentSnapshot }));
+    transport.call.mockImplementation(async ({ method, payload, signal }: { method: string; payload: unknown; signal?: AbortSignal }) => {
+        if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT) return await read();
+        if (method !== RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH) throw new Error(`Unexpected Machine RPC ${method}`);
+        const { launcherProjection } = DaemonLocalServiceInventoryWatchRequestV1Schema.parse(payload);
+        if (!launcherProjection) throw new Error('Expected the Workbench launcher projection');
+        const reply = await routes.watchLauncherSnapshot({
+            targets: launcherProjection.targets, worktreePorts: launcherProjection.worktreePorts,
+            readSnapshot: async () => currentSnapshot, signal,
+        });
+        return { protocolVersion: 1, ...reply };
     });
+    const release = subscribeLocalServiceLauncherStore(key, () => {});
     try {
         await vi.waitFor(() => expect(getLocalServiceLauncherState(key).targetsById.size).toBe(1));
         const invalidateCatalogue = vi.fn();
@@ -79,26 +98,37 @@ it('releases the workspace watch while hidden and refreshes the catalogue once f
         try {
             expect(invalidateCatalogue).toHaveBeenCalledTimes(0);
             expect(recoverRead).toHaveBeenCalledTimes(1);
-            await act(async () => publishLocalServiceLauncherSnapshot(key, { ...snapshot, updatedAt: 2_000, targets: [] }));
+            await vi.waitFor(() => expect(routes.watcherCount()).toBe(1));
+            await act(async () => {
+                currentSnapshot = { ...snapshot, updatedAt: 2_000, targets: [] };
+                registry.invalidate();
+            });
+            await vi.waitFor(() => expect(invalidateCatalogue).toHaveBeenCalledTimes(1));
+            await vi.waitFor(() => expect(routes.watcherCount()).toBe(1));
+            const requestsBeforeUnrelatedUpdate = transport.call.mock.calls.length;
+            await act(async () => {
+                currentSnapshot = { ...currentSnapshot, updatedAt: 3_000 };
+                registry.invalidate();
+                await flushHookEffects();
+            });
             expect(invalidateCatalogue).toHaveBeenCalledTimes(1);
-            await act(async () => publishLocalServiceLauncherSnapshot(key, { ...snapshot, updatedAt: 3_000, targets: [] }));
-            expect(invalidateCatalogue).toHaveBeenCalledTimes(1);
+            expect(transport.call).toHaveBeenCalledTimes(requestsBeforeUnrelatedUpdate);
 
             release();
-            await vi.waitFor(() => expect(watch).toHaveBeenCalled());
-            const activeWatches = () => watch.mock.calls.filter(([input]) => !input.signal?.aborted).length;
-            expect(activeWatches()).toBe(1);
+            expect(routes.watcherCount()).toBe(1);
             const readsBeforeHide = read.mock.calls.length;
             await act(async () => { reactNativeWebAppState.emit('background'); });
-            expect(activeWatches()).toBe(0);
+            await vi.waitFor(() => expect(routes.watcherCount()).toBe(0));
+            currentSnapshot = { ...snapshot, updatedAt: 4_000 };
+            registry.invalidate();
+            await flushHookEffects();
             expect(read).toHaveBeenCalledTimes(readsBeforeHide);
             expect(invalidateCatalogue).toHaveBeenCalledTimes(1);
 
-            currentSnapshot = { ...snapshot, updatedAt: 4_000 };
             await act(async () => { reactNativeWebAppState.emit('active'); });
             await vi.waitFor(() => expect(invalidateCatalogue).toHaveBeenCalledTimes(2));
             expect(read).toHaveBeenCalledTimes(readsBeforeHide + 1);
-            expect(activeWatches()).toBe(1);
+            await vi.waitFor(() => expect(routes.watcherCount()).toBe(1));
         } finally { await observer.unmount(); }
     } finally { release(); await credential.unmount(); }
 });
