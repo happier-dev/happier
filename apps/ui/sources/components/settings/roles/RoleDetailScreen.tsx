@@ -129,10 +129,11 @@ const executePortableExport = createFrontDoorActionExecute();
 
 async function reportFailure(
   result: ActionExecuteResult,
+  invalidateCatalog = true,
 ): Promise<boolean> {
   if (result.ok) {
     if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) return false;
-    invalidateRoleCatalog();
+    if (invalidateCatalog) invalidateRoleCatalog();
     return true;
   }
   if (isActionApprovalDeclinedErrorCode(result.errorCode)) return false;
@@ -237,7 +238,7 @@ const RoleDetail = React.memo(function RoleDetail(
           : {}),
         roleId: entry.roleId,
       };
-      return reportFailure(await roleActions.setOverride(next));
+      return reportFailure(await roleActions.setOverride(next), false);
     },
     [entry.override, entry.revision, entry.roleId, ownRole, role],
   );
@@ -268,7 +269,7 @@ const RoleDetail = React.memo(function RoleDetail(
     [engine.label, entry.roleId, entry.source, role],
   );
   const resetToDefault = React.useCallback(async () => {
-    await reportFailure(await roleActions.resetOverride(entry.roleId));
+    await reportFailure(await roleActions.resetOverride(entry.roleId), false);
   }, [entry.roleId]);
 
   const menuActions = React.useMemo(

@@ -35,7 +35,7 @@ function publish(scopeKey: string, snapshot: ScopeSnapshot): void {
 }
 
 /** One `roles.list` per scope at a time; concurrent opens share it. */
-function loadRoleCatalog(scope: ServerAccountScope, invalidated = false): Promise<void> {
+function loadRoleCatalog(scope: ServerAccountScope, invalidated = false, force = false): Promise<void> {
     const scopeKey = serverAccountScopeKeySuffix(scope);
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime || !areServerAccountScopesEqual(lifetime.scope, scope)) return Promise.resolve();
@@ -55,6 +55,7 @@ function loadRoleCatalog(scope: ServerAccountScope, invalidated = false): Promis
             for (const listener of listeners) listener();
         });
     }
+    if (!invalidated && !force && lastKnownByScope.get(scopeKey)?.snapshot.items !== null) return Promise.resolve();
     execute ??= createFrontDoorActionExecute();
     const request = execute('roles.list', {}, { surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId })
         .then((result) => {
@@ -75,7 +76,7 @@ function loadRoleCatalog(scope: ServerAccountScope, invalidated = false): Promis
             const cell = lastKnownByScope.get(scopeKey);
             if (lifetime.isCurrent() && cell?.invalidated) {
                 cell.invalidated = false;
-                return loadRoleCatalog(scope);
+                return loadRoleCatalog(scope, true);
             }
         });
     inFlightByScope.set(scopeKey, request);
@@ -117,7 +118,7 @@ function useRoleCatalogSelectionValue<T>(select: (entries: ReadonlyArray<RoleCat
     React.useEffect(() => {
         if (active && scope && refreshOnMount) void loadRoleCatalog(scope);
     }, [active, scopeKey, refreshOnMount]);
-    const refresh = React.useCallback(() => { if (scope) void loadRoleCatalog(scope); }, [scopeKey]);
+    const refresh = React.useCallback(() => { if (scope) void loadRoleCatalog(scope, false, true); }, [scopeKey]);
     return { selection, refresh, scopeKey, scope };
 }
 
@@ -131,7 +132,7 @@ function useRoleCatalogSelection<T>(select: (entries: ReadonlyArray<RoleCatalogE
         const snapshot = lastKnownByScope.get(scopeKey)?.snapshot;
         return snapshot?.items ? 'ready' : snapshot?.failed ? 'failed' : 'loading';
     }, [scopeKey, scope]);
-    const status = React.useSyncExternalStore(subscribeCatalog, readStatus, readStatus);
+    const status = React.useSyncExternalStore(active ? subscribeCatalog : subscribeNoCatalog, readStatus, readStatus);
     return React.useMemo(() => ({
         status,
         selection,

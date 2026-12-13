@@ -79,6 +79,7 @@ let catalog: ReturnType<typeof createPromptLibraryCatalogBoundary>;
 let roleId: string;
 let initialState = storage.getState();
 let disposeExecutor: (() => void) | undefined;
+let roleListReads = 0;
 
 async function createRole(role: RoleArtifactV1 = ownRole): Promise<string> {
     const result = await roleActions.create(role);
@@ -148,6 +149,7 @@ async function restoreRoleHome(accountId = 'account-a') {
         }),
         handleRequest: async (path, init) => {
             const url = new URL(path, 'https://role-fixture.test');
+            if (url.pathname === '/v1/artifacts' && (init?.method ?? 'GET') === 'GET') roleListReads += 1;
             if (url.pathname.startsWith('/v1/account/entity-rows/prompt-library')) return rows.handle(url.pathname, init);
             return createPlainMachineReadHttpResponseFixture(url.pathname, init, accountId);
         },
@@ -158,6 +160,7 @@ async function restoreRoleHome(accountId = 'account-a') {
 
 beforeEach(async () => {
     initialState = storage.getState();
+    roleListReads = 0;
     clearActiveUnsavedChangesGuard();
     await act(async () => {
         await restoreRoleHome();
@@ -346,6 +349,19 @@ describe('Settings › Roles detail', () => {
         const screen = await renderRole('orchestrator');
         await act(async () => { await toggle(screen, 'handsOff').props.onValueChange(false); });
         await vi.waitFor(() => expect(overrides().orchestrator).toMatchObject({ secondOpinion: 'encouraged', workspaceWrites: 'allow' }));
+    });
+    it('does not reload roles after saving or resetting a reader override', async () => {
+        const screen = await renderRole('orchestrator');
+        await vi.waitFor(() => expect(screen.findByTestId('settings.roles.detail.orchestrator')).toBeTruthy());
+        const readsBeforeOverride = roleListReads;
+        await act(async () => { await toggle(screen, 'handsOff').props.onValueChange(false); });
+        await vi.waitFor(() => expect(overrides().orchestrator).toMatchObject({ workspaceWrites: 'allow' }));
+        await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+        expect(roleListReads).toBe(readsBeforeOverride);
+        await screen.pressByTestIdAsync('settings.roles.detail.instructions.reset');
+        await vi.waitFor(() => expect(overrides().orchestrator).toBeUndefined());
+        await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+        expect(roleListReads).toBe(readsBeforeOverride);
     });
     it('renames the reader role through its title, while built-ins retain their platform name', async () => {
         const screen = await renderRole();

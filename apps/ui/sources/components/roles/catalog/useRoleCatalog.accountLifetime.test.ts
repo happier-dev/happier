@@ -20,7 +20,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import type { RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { roleActions } from '@/sync/ops/roles/roleActions';
-import { invalidateRoleCatalog, useRoleCatalog } from './useRoleCatalog';
+import { invalidateRoleCatalog, useRoleCatalog, useRoleCatalogEntry } from './useRoleCatalog';
 
 installDisconnectedServerSocketBoundary();
 
@@ -99,6 +99,9 @@ describe('role catalog Account lifetime', () => {
         const entry = () => catalog.getCurrent().entries.find((item) => item.roleId === roleId)!;
         await vi.waitFor(() => expect(entry()?.role.instructions).toBe('Before save'));
         const initialLists = lists;
+        const detail = await renderHook(() => useRoleCatalogEntry(roleId));
+        await vi.waitFor(() => expect(detail.getCurrent().entry?.role.instructions).toBe('Before save'));
+        expect(lists).toBe(initialLists);
         holdRead = true;
         await act(async () => { catalog.getCurrent().refresh(); });
         await vi.waitFor(() => expect(held).toBe(true));
