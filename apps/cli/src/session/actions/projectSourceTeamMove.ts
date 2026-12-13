@@ -17,7 +17,7 @@ export async function prepareCliProjectSourceTeamMove(request: Request, host: Re
     readDeps(): ActionExecutorDeps;
     isSameHomeId(id: string): boolean;
     assertCurrent(context: ActionExecutorContext): Promise<void>;
-    openArtifact(id: string, context: ActionExecutorContext): Promise<DeploymentArtifactDocumentV1 | null>;
+    readArtifactContents(ids: readonly string[], context: ActionExecutorContext): Promise<readonly PromiseSettledResult<DeploymentArtifactDocumentV1 | null>[]>;
     headers(context: ActionExecutorContext, effectActionId: string,
         request: Readonly<{ method: string; path: string; body?: unknown }>):
         Promise<Readonly<Record<string, string>> | null>;
@@ -32,7 +32,7 @@ export async function prepareCliProjectSourceTeamMove(request: Request, host: Re
         projectSourcesRead: deps.projectSourcesRead, deploymentAction: deps.deploymentAction,
         machineAccessAction: deps.machineAccessAction, workflowAction: deps.workflowAction,
         isSameHome: (left, right) => host.isSameHomeId(left) && host.isSameHomeId(right),
-        readArtifactContents: (ids, context) => Promise.allSettled(ids.map(id => host.openArtifact(id, context))),
+        readArtifactContents: host.readArtifactContents,
         readDefaults: (sourceId, context) => readProjectDeploymentDefaultsForHost(host, sourceId, context, PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1),
         readApiTokens: async (environmentIds, context) => {
             const response = await deps.accountApiTokensListAction!({ input: { includeChildren: true }, context, signal: context.signal });

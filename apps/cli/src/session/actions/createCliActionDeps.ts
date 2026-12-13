@@ -1542,7 +1542,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
           homeId: actionHomeId, serverHttpBaseUrl: todoHomeBaseUrl,
           readDeps: () => readEffectiveDeps?.() ?? actionDeps,
           isSameHomeId: isSameActionHomeId, assertCurrent: assertDeploymentReadCurrent,
-          openArtifact: openDeploymentArtifact, headers: resolveAccountStorageHeaders,
+          readArtifactContents: readAdmittedDeploymentArtifacts, headers: resolveAccountStorageHeaders,
         });
         if (sourceMove) return sourceMove;
       }
