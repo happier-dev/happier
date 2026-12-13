@@ -5,6 +5,7 @@ import { chmod, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 
 import {
   applyCliRuntimeLaunchProvenanceEnv,
@@ -14,6 +15,7 @@ import {
 import { resolveServerRuntimeLaunchSpec } from './resolveServerRuntimeLaunchSpec.mjs';
 import { resolveStackRuntimeLaunchContext } from './resolveStackRuntimeLaunchContext.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
+import { SOURCE_REVISION_TREE_MARKER } from '../../../../../packages/cli-common/sourceRuntimeDependencies.mjs';
 
 test('source CLI placement preserves the local loaded-graph guard', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-cli-host-' });
@@ -78,6 +80,40 @@ test('source bundle CLI launch uses its retained entry without native snapshot p
   assert.equal(env.HAPPIER_CLI_SUBPROCESS_RUNTIME_BACKED, undefined);
   assert.equal(env.HAPPIER_CLI_SUBPROCESS_ENTRYPOINT, spec.entrypoint);
   assert.equal(env.HAPPIER_CLI_SUBPROCESS_PREFER_TSX, '0');
+});
+
+test('a selected daemon revision tree starts application Workers with its source runtime', async t => {
+  const fixture = await createTempFixture(t);
+  const tree = fixture.path('tree');
+  const cliDir = join(tree, 'apps', 'cli');
+  const entrypoint = join(cliDir, 'src', 'index.mjs');
+  const loader = join(tree, 'packages', 'cli-common', 'registerSourceRuntime.mjs');
+  await mkdir(join(cliDir, 'src'), { recursive: true });
+  await mkdir(join(tree, 'packages', 'cli-common'), { recursive: true });
+  const actualLoader = new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url);
+  await writeFile(loader, `import ${JSON.stringify(actualLoader.href)};\n`);
+  await writeFile(join(tree, SOURCE_REVISION_TREE_MARKER), '{}\n');
+  await writeFile(join(cliDir, 'src', 'worker.mts'), `
+import { parentPort } from 'node:worker_threads';
+enum Status { SourceLoaded = 42 }
+parentPort!.postMessage(Status.SourceLoaded);
+`);
+  await writeFile(entrypoint, `
+await import(${JSON.stringify(pathToFileURL(loader).href)});
+const { once } = await import('node:events');
+const { Worker } = await import('node:worker_threads');
+const worker = new Worker(new URL('./worker.mts', import.meta.url));
+const exited = once(worker, 'exit');
+const [status] = await once(worker, 'message');
+if ((await exited)[0] !== 0) throw new Error('Source Worker failed');
+console.log(status);
+`);
+  const launch = await resolveCliRuntimeLaunchSpec({ sourceRuntimeLaunch: { entrypoint, cliDir } });
+  const env = { ...process.env };
+  delete env.NODE_OPTIONS;
+  const child = spawnSync(launch.command, launch.args, { env, encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(child.stdout.trim(), '42');
 });
 
 test('runtime launch refuses to invent a missing service entrypoint in a component snapshot', async () => {

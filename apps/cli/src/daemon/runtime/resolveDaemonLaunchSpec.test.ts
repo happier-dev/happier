@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { dirname, join } from 'node:path';
 import { chmodSync, copyFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 
 import cliDistBuildManifest from '@happier-dev/cli-common/cliDistBuildManifest';
 import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } from '@happier-dev/cli-common/bundledPluginPublicationPolicy';
@@ -129,18 +130,21 @@ describe('resolveDaemonLaunchSpec', () => {
     });
   });
 
-  it.each([false, true])('self-restart consumes the selected Stack source launch instead of the inherited incumbent entrypoint (command environment=%s)', async exposesCommand => {
+  it.each([false, true])('self-restart uses the selected Stack source launch and preloads its authored runtime (revision tree=%s)', async revisionTree => {
     await withTempDir('daemon-selected-source-', async (root) => {
-      const selected = join(root, 'next', 'src', 'index.mjs');
+      const selectedRoot = join(root, 'next tree');
+      const cliDir = join(selectedRoot, 'apps', 'cli');
+      const selected = join(cliDir, 'src', 'index.mjs');
       mkdirSync(dirname(selected), { recursive: true });
       writeFileSync(selected, 'export {};');
+      if (revisionTree) writeFileSync(join(selectedRoot, '.happier-revision-tree-ref.json'), '{}');
       const statePath = join(root, 'stack.runtime.json');
       writeFileSync(statePath, JSON.stringify({
-        sourceRuntimeLaunch: { entrypoint: selected, cliDir: join(root, 'next'), env: {
-          HAPPIER_STACK_CLI_ROOT_DIR: join(root, 'next'),
+        sourceRuntimeLaunch: { entrypoint: selected, cliDir, env: {
+          HAPPIER_STACK_CLI_ROOT_DIR: cliDir,
           HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT: join(root, 'next', 'guest-cli'),
           HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA: 'selected-payload-metadata',
-          ...(exposesCommand ? { PATH: join(root, 'stack', 'cli', 'source-runtime', 'bin'), PATHEXT: '.EXE;.CMD' } : {}),
+          ...(revisionTree ? { PATH: join(root, 'stack', 'cli', 'source-runtime', 'bin'), PATHEXT: '.EXE;.CMD' } : {}),
           UNRELATED_SOURCE_VALUE: 'do-not-forward',
         } },
       }));
@@ -153,16 +157,20 @@ describe('resolveDaemonLaunchSpec', () => {
         HAPPIER_STACK_CLI_ROOT_DIR: join(root, 'incumbent'), HAPPIER_CLI_ROOT_DIR: join(root, 'incumbent'),
         HAPPIER_CLI_SUBPROCESS_PREFER_TSX: '0', HAPPIER_DAEMON_STARTUP_SOURCE: 'self-restart',
       });
-      expect(result.args).toContain(selected);
+      expect(result.args).toEqual([
+        '--no-warnings', '--no-deprecation',
+        ...(revisionTree ? ['--import', pathToFileURL(join(selectedRoot, 'packages', 'cli-common', 'registerSourceRuntime.mjs')).href] : []),
+        selected, 'daemon', 'start-sync',
+      ]);
       expect(result.env?.HAPPIER_CLI_SUBPROCESS_ENTRYPOINT).toBe(selected);
-      expect(result.env?.HAPPIER_CLI_ROOT_DIR).toBe(join(root, 'next'));
-      expect(result.env?.HAPPIER_STACK_CLI_ROOT_DIR).toBe(join(root, 'next'));
+      expect(result.env?.HAPPIER_CLI_ROOT_DIR).toBe(cliDir);
+      expect(result.env?.HAPPIER_STACK_CLI_ROOT_DIR).toBe(cliDir);
       expect(result.env?.HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT).toBe(join(root, 'next', 'guest-cli'));
       expect(result.env?.HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA).toBe('selected-payload-metadata');
       expect(result.env?.HAPPIER_CLI_SUBPROCESS_PREFER_TSX).toBe('0');
       expect(result.env?.HAPPIER_CLI_SUBPROCESS_ALLOW_TSX_FALLBACK).toBe('0');
-      expect(result.env?.PATH).toBe(exposesCommand ? join(root, 'stack', 'cli', 'source-runtime', 'bin') : undefined);
-      expect(result.env?.PATHEXT).toBe(exposesCommand ? '.EXE;.CMD' : undefined);
+      expect(result.env?.PATH).toBe(revisionTree ? join(root, 'stack', 'cli', 'source-runtime', 'bin') : undefined);
+      expect(result.env?.PATHEXT).toBe(revisionTree ? '.EXE;.CMD' : undefined);
       expect(result.env?.UNRELATED_SOURCE_VALUE).toBeUndefined();
       rmSync(selected);
       await expect(mod.resolveDaemonLaunchSpec(['daemon', 'start-sync'], {

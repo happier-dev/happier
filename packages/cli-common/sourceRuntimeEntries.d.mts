@@ -10,6 +10,7 @@ export class SourceRuntimeReloadRequiredError extends Error {
   constructor(component?: string, subtype?: SourceRuntimeReloadRequiredError['subtype']);
 }
 export type SourceRuntimeDependencyStatus = Readonly<Pick<SourceRuntimeReloadRequiredError, 'code' | 'subtype'>>;
+export function resolveSourceRevisionCliRuntimeFlags(entrypoint: string): string[];
 export function observeSourceRuntimeDependencies(entrypoint: string, listener: (status: SourceRuntimeDependencyStatus | null) => void): () => void;
 export function assertSourceRuntimeDependenciesCurrent(options: Readonly<{
   entrypoint?: string;

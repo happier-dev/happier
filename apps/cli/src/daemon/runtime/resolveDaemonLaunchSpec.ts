@@ -3,7 +3,7 @@ import { basename, isAbsolute, join, relative, sep } from 'node:path';
 
 import { IROH_RELAY_POLICY_ENV_KEY, IROH_RELAY_URLS_ENV_KEY } from '@happier-dev/iroh-native/node';
 import { parseOptionalBooleanEnv } from '@happier-dev/protocol/env/parseBooleanEnv';
-import { assertSourceRuntimeDependenciesCurrent } from '@happier-dev/cli-common/sourceRuntimeEntries';
+import { assertSourceRuntimeDependenciesCurrent, resolveSourceRevisionCliRuntimeFlags } from '@happier-dev/cli-common/sourceRuntimeEntries';
 
 import { projectPath } from '@/projectPath';
 import { resolvePackagedRuntimeEntrypoint } from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
@@ -220,7 +220,7 @@ async function resolveSelectedStackSourceLaunch(
   }
   return {
     filePath: runtimeExecutable,
-    args: ['--no-warnings', '--no-deprecation', launch.entrypoint, ...cliArgs],
+    args: ['--no-warnings', '--no-deprecation', ...resolveSourceRevisionCliRuntimeFlags(launch.entrypoint), launch.entrypoint, ...cliArgs],
     // Stack publishes shell-command exposure, guest CLI payload and validated relay settings.
     // Root/entry fields still derive
     // from the validated selection so no incumbent support root survives.

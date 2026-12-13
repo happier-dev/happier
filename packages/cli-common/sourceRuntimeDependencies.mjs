@@ -1,6 +1,15 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+
+export const SOURCE_REVISION_TREE_MARKER = '.happier-revision-tree-ref.json';
+
+export function resolveSourceRevisionCliRuntimeFlags(entrypoint) {
+  const root = resolve(dirname(entrypoint), '../../..');
+  if (!existsSync(join(root, SOURCE_REVISION_TREE_MARKER))) return [];
+  // Application Workers inherit Node's startup preloads.
+  return ['--import', pathToFileURL(join(root, 'packages', 'cli-common', 'registerSourceRuntime.mjs')).href];
+}
 
 // Retained entrypoints re-read their capture on each launch. Keep a successful
 // closure decision at this owner until the installed publication changes.

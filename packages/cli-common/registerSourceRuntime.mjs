@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as workers from 'node:worker_threads';
+import { SOURCE_REVISION_TREE_MARKER } from './sourceRuntimeDependencies.mjs';
 
 function registerTsxWorkerTransforms(overrides) {
   // Repository source runtimes select synchronous Node hooks. Keep the
@@ -132,7 +133,7 @@ const entrypoint = process.argv[1] && existsSync(process.argv[1]) ? realpathSync
 const cliDir = join(repoDir, 'apps', 'cli');
 const isCliEntrypoint = ['src/index.ts', 'src/index.mjs', 'bin/happier.mjs', 'bin/happier-dev.mjs']
   .some(entry => entrypoint === join(cliDir, entry));
-const isRevisionCli = isCliEntrypoint && existsSync(join(repoDir, '.happier-revision-tree-ref.json'));
+const isRevisionCli = isCliEntrypoint && existsSync(join(repoDir, SOURCE_REVISION_TREE_MARKER));
 const isDaemonHostedCli = isCliEntrypoint && !isRevisionCli && (await import(
   new URL('../../apps/cli/src/cli/readStartedByArg.mjs', import.meta.url)
 )).isDaemonHostedCliInvocation(process.argv.slice(2));

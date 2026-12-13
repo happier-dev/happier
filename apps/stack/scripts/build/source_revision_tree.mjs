@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { captureBuildInputFiles, readBuildInputDependencies, readBuildInputIdentity } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { readSourceComponentBuildInputs, readSourceUiVendoredPublicInputs } from '../utils/fs/workspaceBuildInputs.mjs';
 import { readCliPrivateSourceEntries, readWorkspacePackages } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
+import { SOURCE_REVISION_TREE_MARKER as TREE_MARKER } from '../../../../packages/cli-common/sourceRuntimeDependencies.mjs';
 import { withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { isPidAlive } from '../utils/proc/pids.mjs';
 import { isJsonOwnerFileLockActive, JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE, withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
@@ -45,7 +46,6 @@ import { deriveRevisionGeneratedInputs, isRevisionGeneratorInput, isRevisionKept
  * Other lanes' uncommitted and untracked edits never enter either tree.
  */
 const BASE_MARKER = '.happier-revision-tree.json';
-const TREE_MARKER = '.happier-revision-tree-ref.json';
 const DESCRIBED_SUFFIX = '.described';
 /** Products built from a base: the server and daemon trees and the web export. */
 const BASE_COMPONENTS = ['server', 'daemon', 'expo'];

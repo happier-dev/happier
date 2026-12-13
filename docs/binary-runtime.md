@@ -2123,6 +2123,10 @@ compiled publications explicitly, or set it to `1` to opt another source
 Stack into authored execution. Use `hstack dev --watch` for a moving checkout
 and Metro hot reload.
 
+Authored daemon launches preload the selected revision's source resolver into
+Node so daemon worker threads can load workspace source. The same preload
+applies when the daemon starts a detached process or restarts itself.
+
 `apps/stack/scripts/build/source_revision.mjs` owns the revision contract. On
 the controller it resolves `--rev` and the overlay (`--overlay`, else the
 Stack env `HAPPIER_STACK_SOURCE_OVERLAY`). A plain QA reload or fresh source

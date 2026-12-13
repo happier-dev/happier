@@ -5,7 +5,12 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { isBuiltin } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { CLI_RUNTIME_SIDECAR_ENTRIES } from './cliRuntimeSidecars.mjs';
-export { observeSourceRuntimeDependencies, assertSourceRuntimeDependenciesCurrent, SourceRuntimeReloadRequiredError } from './sourceRuntimeDependencies.mjs';
+export {
+  assertSourceRuntimeDependenciesCurrent,
+  observeSourceRuntimeDependencies,
+  resolveSourceRevisionCliRuntimeFlags,
+  SourceRuntimeReloadRequiredError,
+} from './sourceRuntimeDependencies.mjs';
 
 export const SOURCE_CONDITION = 'happier-source';
 

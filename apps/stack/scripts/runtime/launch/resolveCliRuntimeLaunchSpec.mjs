@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { assertSourceRuntimeDependenciesCurrent } from '../../../../../packages/cli-common/sourceRuntimeDependencies.mjs';
+import { assertSourceRuntimeDependenciesCurrent, resolveSourceRevisionCliRuntimeFlags } from '../../../../../packages/cli-common/sourceRuntimeDependencies.mjs';
 
 import { getFirstPartyComponentCatalogEntry } from '@happier-dev/cli-common/firstPartyRuntime/componentCatalog';
 
@@ -61,7 +61,7 @@ export async function resolveCliRuntimeLaunchSpec({ snapshot, sourceRuntimeLaunc
     if (!entrypoint || !cliDir) throw new Error('[runtime] source CLI launch requires its retained entrypoint and root.');
     await assertSourceRuntimeDependenciesCurrent({ entrypoint, env, signal });
     return { source: 'source-snapshot', sourceSnapshot: true, entrypoint, nodeEntrypoint: entrypoint,
-      cliDir, command: process.execPath, args: [entrypoint], env };
+      cliDir, command: process.execPath, args: [...resolveSourceRevisionCliRuntimeFlags(entrypoint), entrypoint], env };
   }
   const daemonDistClosureFingerprint = String(snapshot?.daemonDistClosureFingerprint ?? '').trim().toLowerCase();
   if (!/^[a-f0-9]{16}$/.test(daemonDistClosureFingerprint)) {
