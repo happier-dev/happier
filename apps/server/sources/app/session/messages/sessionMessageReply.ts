@@ -76,12 +76,10 @@ async function readOriginalRows(tx: Tx, keys: readonly ReplyKey[],
     for (const chunk of portableQueryChunks({ values: unique, bindingsPerValue: 2, fixedBindings: 1 })) {
         const where = { sessionId: { in: [...new Set(chunk.map(key => key.sessionId))] },
             localId: { in: [...new Set(chunk.map(key => key.localId))] } };
-        const [pendingRows, messages] = await Promise.all([
-            tx.sessionPendingMessage.findMany({ where, select: {
-                ...pendingOriginalSelection, ...(includePendingDelivery ? pendingDeliverySelection : {}),
-            } }),
-            tx.sessionMessage.findMany({ where, select: messageOriginalSelection }),
-        ]);
+        const pendingRows = await tx.sessionPendingMessage.findMany({ where, select: {
+            ...pendingOriginalSelection, ...(includePendingDelivery ? pendingDeliverySelection : {}),
+        } });
+        const messages = await tx.sessionMessage.findMany({ where, select: messageOriginalSelection });
         const pendingByKey = new Map(pendingRows.map(row => [replyKey(row), row]));
         const messagesByKey = new Map(messages.flatMap(row => row.localId === null ? [] : [[replyKey({ ...row, localId: row.localId }), row] as const]));
         for (const identity of chunk) {
@@ -509,16 +507,11 @@ export async function prepareDiscussionReplyDestinationsInTx(tx: Tx, params: Rea
     const candidateDiscussionIds = [...candidatePolicyByDiscussionId.keys()];
     if (candidateDiscussionIds.length === 0 || destinationRuntimeAccountId === null) return empty;
 
-    const [configuringSessionAccess, audienceBySession] = await Promise.all([
-        resolveEffectiveSessionAccessForSessionsInTx(tx, {
-            accountId: params.accountId,
-            sessionIds: [params.destinationSessionId],
-            authentication,
-        }),
-        resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, {
-            sessionIds: [params.destinationSessionId],
-        }),
-    ]);
+    const configuringSessionAccess = await resolveEffectiveSessionAccessForSessionsInTx(tx, {
+        accountId: params.accountId,
+        sessionIds: [params.destinationSessionId],
+        authentication,
+    });
     if (configuringSessionAccess.get(params.destinationSessionId)?.capabilities.submitAgentInput !== true) {
         return empty;
     }
@@ -538,6 +531,10 @@ export async function prepareDiscussionReplyDestinationsInTx(tx: Tx, params: Rea
         }
     }
     if (writableDiscussionIds.length === 0) return empty;
+
+    const audienceBySession = await resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, {
+        sessionIds: [params.destinationSessionId],
+    });
 
     const audience = audienceBySession.get(params.destinationSessionId) ?? [];
     const sourceResources = await discussionContextStorageAdapter.readAccessFactsBatchInTx(tx, writableDiscussionIds);
@@ -597,15 +594,13 @@ async function isDiscussionReplyDestinationAdmittedInTx(tx: Tx, params: Readonly
 }>, readRetainedCustody: boolean): Promise<boolean> {
     const { discussion } = params;
     const authentication = params.authentication ?? backgroundDeliveryAuthentication();
-    const [question, participant, resource, context] = await Promise.all([
-        tx.discussionMessage.findFirst({ where: { id: discussion.messageId, discussionId: discussion.discussionId },
-            select: { seq: true, addressingV1: true } }),
-        tx.discussionParticipant.findUnique({ where: { discussionId_sessionId: {
-            discussionId: discussion.discussionId, sessionId: discussion.participantSessionId,
-        } }, select: { answerPolicy: true, removedAt: true, session: { select: { accountId: true, archivedAt: true, originKind: true, originRunId: true } } } }),
-        tx.discussion.findUnique({ where: { id: discussion.discussionId }, select: { archivedAt: true } }),
-        resolveDiscussionContextInTx(tx, { discussionId: discussion.discussionId, accountId: params.accountId, authentication }),
-    ]);
+    const question = await tx.discussionMessage.findFirst({ where: { id: discussion.messageId, discussionId: discussion.discussionId },
+        select: { seq: true, addressingV1: true } });
+    const participant = await tx.discussionParticipant.findUnique({ where: { discussionId_sessionId: {
+        discussionId: discussion.discussionId, sessionId: discussion.participantSessionId,
+    } }, select: { answerPolicy: true, removedAt: true, session: { select: { accountId: true, archivedAt: true, originKind: true, originRunId: true } } } });
+    const resource = await tx.discussion.findUnique({ where: { id: discussion.discussionId }, select: { archivedAt: true } });
+    const context = await resolveDiscussionContextInTx(tx, { discussionId: discussion.discussionId, accountId: params.accountId, authentication });
     const workflowInvocation = params.workflow ? await readWorkflowReplyInvocationInTx(tx, params.accountId, params.workflow) : null;
     const session = participant?.session ?? (params.workflow ? await tx.session.findUnique({ where: { id: discussion.participantSessionId },
         select: { accountId: true, archivedAt: true, originKind: true, originRunId: true } }) : null);
@@ -685,10 +680,8 @@ export async function withdrawDiscussionInputRepliesInTx(tx: Tx, params: Readonl
     const messages: Array<{ sessionId: string; localId: string | null }> = [];
     for (const chunk of portableQueryChunks({ values: uniqueSessionIds, bindingsPerValue: 1, fixedBindings: 4 })) {
         const where = { sessionId: { in: [...chunk] }, replyDisposition: { in: ['observing', 'return_pending', 'inline'] } };
-        const [pendingChunk, messagesChunk] = await Promise.all([
-            tx.sessionPendingMessage.findMany({ where, select: { sessionId: true, localId: true } }),
-            tx.sessionMessage.findMany({ where, select: { sessionId: true, localId: true } }),
-        ]);
+        const pendingChunk = await tx.sessionPendingMessage.findMany({ where, select: { sessionId: true, localId: true } });
+        const messagesChunk = await tx.sessionMessage.findMany({ where, select: { sessionId: true, localId: true } });
         pending.push(...pendingChunk);
         messages.push(...messagesChunk);
     }
@@ -1273,10 +1266,8 @@ export async function projectSessionInputRepliesFromTurnInTx(tx: Tx, turn: Reado
 
 async function releaseSessionInputReplyObserversForSourceInTx(tx: Tx, sessionId: string, turnId: string): Promise<void> {
     const where = { replySourceSessionId: sessionId, replySourceTurnId: turnId, replyDisposition: 'observing' };
-    const [pending, messages] = await Promise.all([
-        tx.sessionPendingMessage.findMany({ where, select: { sessionId: true, localId: true } }),
-        tx.sessionMessage.findMany({ where, select: { sessionId: true, localId: true } }),
-    ]);
+    const pending = await tx.sessionPendingMessage.findMany({ where, select: { sessionId: true, localId: true } });
+    const messages = await tx.sessionMessage.findMany({ where, select: { sessionId: true, localId: true } });
     const keys: ReplyKey[] = [];
     const visited = new Set<string>();
     for (const input of [...pending, ...messages]) {

@@ -41,6 +41,38 @@ import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sess
 import { RetainedPendingContextV1Schema, type RetainedPendingContextV1 } from '@happier-dev/protocol/sessions/pending/retainedPendingContextV1';
 import { isRetainedPendingContextForPublisherInTx, readPendingFollowWakeCoalescingSource } from './retainedPendingContext';
 
+/**
+ * Computes both queued and blocked pending counts for one target in a single
+ * `GROUP BY` query so both counts come from the exact same transaction snapshot.
+ */
+export async function readPendingQueueCountsInTx(
+    tx: Tx,
+    params: Readonly<{
+        sessionId: string;
+        targetExecutionRunId: string | null;
+    }>,
+): Promise<Readonly<{ pendingCount: number; pendingBlockedCount: number }>> {
+    const groups = await tx.sessionPendingMessage.groupBy({
+        by: ["deliveryState"],
+        where: {
+            sessionId: params.sessionId,
+            targetExecutionRunId: params.targetExecutionRunId,
+            status: "queued",
+        },
+        _count: { _all: true },
+    });
+    let pendingCount = 0;
+    let pendingBlockedCount = 0;
+    for (const group of groups) {
+        const count = group._count._all;
+        pendingCount += count;
+        if (group.deliveryState === "blocked") {
+            pendingBlockedCount += count;
+        }
+    }
+    return { pendingCount, pendingBlockedCount };
+}
+
 type RecipientCursor = SessionRecipientCursor;
 class PublisherAuthorityLostError extends Error {}
 const pendingMessageEligibleForMaterializationWhere = {
@@ -143,11 +175,9 @@ async function blockPendingExecutionRunTargetMismatchInTx(params: {
         };
     }
 
-    const pendingCount = await params.tx.sessionPendingMessage.count({
-        where: { sessionId: params.sessionId, targetExecutionRunId: null, status: "queued" },
-    });
-    const pendingBlockedCount = await params.tx.sessionPendingMessage.count({
-        where: { sessionId: params.sessionId, targetExecutionRunId: null, status: "queued", deliveryState: "blocked" },
+    const { pendingCount, pendingBlockedCount } = await readPendingQueueCountsInTx(params.tx, {
+        sessionId: params.sessionId,
+        targetExecutionRunId: null,
     });
     const publisherFence = await params.tx.session.updateMany({
         where: {
@@ -420,15 +450,15 @@ async function materializeNextPendingMessagePublicationsInTx(
     if (!result.ok || targetExecutionRunId === null) return result;
     // Session invalidation keeps main counters; only the exact consumer receives Run counts.
     const where = { sessionId: params.sessionId, targetExecutionRunId, status: "queued" as const };
-    const [pendingCount, pendingBlockedCount, author] = await Promise.all([
-        params.tx.sessionPendingMessage.count({ where }),
-        params.tx.sessionPendingMessage.count({ where: { ...where, deliveryState: "blocked" } }),
-        params.tx.sessionPendingMessage.findFirst({
-            where: { ...where, ...(result.didMaterialize ? { localId: result.message.localId } : result.localId ? { localId: result.localId } : {}) },
-            orderBy: [{ position: "asc" }, { createdAt: "asc" }, { localId: "asc" }],
-            select: { authorAccountId: true },
-        }),
-    ]);
+    const { pendingCount, pendingBlockedCount } = await readPendingQueueCountsInTx(params.tx, {
+        sessionId: params.sessionId,
+        targetExecutionRunId,
+    });
+    const author = await params.tx.sessionPendingMessage.findFirst({
+        where: { ...where, ...(result.didMaterialize ? { localId: result.message.localId } : result.localId ? { localId: result.localId } : {}) },
+        orderBy: [{ position: "asc" }, { createdAt: "asc" }, { localId: "asc" }],
+        select: { authorAccountId: true },
+    });
     return {
         ...result,
         pendingCount,
@@ -623,11 +653,9 @@ async function materializePendingTargetInTx(
                 : null;
 
             if (!nextPending) {
-                const pendingCount = await tx.sessionPendingMessage.count({
-                    where: { sessionId, targetExecutionRunId: null, status: "queued" },
-                });
-                const blockedCount = await tx.sessionPendingMessage.count({
-                    where: { sessionId, targetExecutionRunId: null, status: "queued", deliveryState: "blocked" },
+                const { pendingCount, pendingBlockedCount: blockedCount } = await readPendingQueueCountsInTx(tx, {
+                    sessionId,
+                    targetExecutionRunId: null,
                 });
                 if ((sessionBefore.pendingCount ?? 0) !== pendingCount || (sessionBefore.pendingBlockedCount ?? 0) !== blockedCount) {
                     await tx.session.updateMany({
@@ -783,11 +811,9 @@ async function materializePendingTargetInTx(
                     requestId: localId,
                 });
 
-                const pendingCount = await tx.sessionPendingMessage.count({
-                    where: { sessionId, targetExecutionRunId: null, status: "queued" },
-                });
-                const pendingBlockedCount = await tx.sessionPendingMessage.count({
-                    where: { sessionId, targetExecutionRunId: null, status: "queued", deliveryState: "blocked" },
+                const { pendingCount, pendingBlockedCount } = await readPendingQueueCountsInTx(tx, {
+                    sessionId,
+                    targetExecutionRunId: null,
                 });
                 const sessionFence = await tx.session.updateMany({
                     where: {

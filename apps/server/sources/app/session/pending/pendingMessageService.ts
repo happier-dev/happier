@@ -21,6 +21,7 @@ import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sess
 import { isUnavailablePendingProviderPredecessor } from './selectPendingProviderInvocation';
 import { resolveSessionAccountChangePublications } from "@/app/session/changeTracking/markAccountChangesForSessionAccounts";
 import { reconcileSessionPendingQueueStateInTx } from "@/app/session/pending/reconcileSessionPendingQueueState";
+import { readPendingQueueCountsInTx } from "@/app/session/pending/materializeNextPendingMessage";
 import { applyPendingSessionStateChange } from "@/app/session/pending/applyPendingSessionStateChange";
 import { mapPendingMessageRow, projectPendingDeliveryRecovery } from "@/app/session/pending/mapPendingMessageRow";
 import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
@@ -432,10 +433,8 @@ async function projectPendingSessionMessageRows(sessionId: string, actorAccountI
     authentication: SessionAccessAuthentication): Promise<PendingMessageRow[]> {
     if (rows.length === 0) return [];
     return inReadSnapshot(async tx => {
-        const [pending, holds] = await Promise.all([
-            projectPendingMessageRows(tx, rows),
-            readPendingActivationHoldReasonsInTx(tx, { sessionId, actorAccountId, rows }),
-        ]);
+        const pending = await projectPendingMessageRows(tx, rows);
+        const holds = await readPendingActivationHoldReasonsInTx(tx, { sessionId, actorAccountId, rows });
         // A shared viewer can inspect Pending without seeing the owning Account's
         // original input pointer. Read exact stored roots in a batch; never infer
         // an exchange from the newest transcript message.
@@ -596,34 +595,33 @@ export async function listPendingMessages(params: {
     try {
         if (targetExecutionRunId !== null) {
             return await inReadSnapshot(async (tx) => {
-                const [queued, discarded, pendingCount, pendingBlockedCount, session] = await Promise.all([
-                    tx.sessionPendingMessage.findMany({
-                        where: { sessionId, targetExecutionRunId, status: "queued" },
-                        orderBy: [{ position: "asc" }, { createdAt: "asc" }, { localId: "asc" }],
-                        select,
-                    }),
-                    includeDiscarded
-                        ? tx.sessionPendingMessage.findMany({
-                            where: {
-                                sessionId,
-                                status: "discarded",
-                                targetExecutionRunId,
-                                OR: [
-                                    { discardedReason: null },
-                                    { discardedReason: { notIn: [...PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1] } },
-                                ],
-                            },
-                            orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }],
-                            select,
-                        })
-                        : Promise.resolve([]),
-                    tx.sessionPendingMessage.count({ where: { sessionId, targetExecutionRunId, status: "queued" } }),
-                    tx.sessionPendingMessage.count({
-                        where: { sessionId, targetExecutionRunId, status: "queued", deliveryState: "blocked" },
-                    }),
-                    tx.session.findUnique({ where: { id: sessionId }, select: { pendingVersion: true } }),
-                ]);
+                const session = await tx.session.findUnique({ where: { id: sessionId }, select: { pendingVersion: true } });
                 if (!session) return { ok: false, error: "session-not-found" } as const;
+                const queued = await tx.sessionPendingMessage.findMany({
+                    where: { sessionId, targetExecutionRunId, status: "queued" },
+                    orderBy: [{ position: "asc" }, { createdAt: "asc" }, { localId: "asc" }],
+                    select,
+                });
+                const discarded = includeDiscarded
+                    ? await tx.sessionPendingMessage.findMany({
+                        where: {
+                            sessionId,
+                            status: "discarded",
+                            targetExecutionRunId,
+                            OR: [
+                                { discardedReason: null },
+                                { discardedReason: { notIn: [...PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1] } },
+                            ],
+                        },
+                        orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }],
+                        select,
+                    })
+                    : [];
+                const pendingCount = queued.length;
+                const pendingBlockedCount = queued.reduce(
+                    (count, row) => count + (row.deliveryState === "blocked" ? 1 : 0),
+                    0,
+                );
                 return {
                     ok: true,
                     pending: await projectPendingMessageRows(tx, [...queued, ...discarded]),
@@ -1208,34 +1206,12 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     ok: false, error: "session-not-found", admissionRejectionCode: "session_input_target_unavailable",
                     failureCause: projectActionFailureCauseV1(undefined, 'session.input.machine_target_mismatch'),
                 } as const;
-                const [sourceMachine, targetAccess] = await Promise.all([
-                    admission.kind === "machine" ? tx.machine.findFirst({
+                const sourceMachine = admission.kind === "machine"
+                    ? await tx.machine.findFirst({
                         where: { accountId: requestAccountId, id: admission.sourceMachineId },
                         select: { revokedAt: true, replacedByMachineId: true },
-                    }) : null,
-                    tx.accessKey.findUnique({
-                        where: {
-                            accountId_machineId_sessionId: {
-                                accountId: session.accountId,
-                                machineId: targetMachineId,
-                                sessionId,
-                            },
-                        },
-                        select: {
-                            session: { select: { accountId: true } },
-                            machine: {
-                                select: {
-                                    accountId: true,
-                                    installationId: true,
-                                    revokedAt: true,
-                                    replacedByMachineId: true,
-                                    operationProtocolCapabilities: true,
-                                    operationProtocolCapabilitiesRevision: true,
-                                },
-                            },
-                        },
-                    }),
-                ]);
+                    })
+                    : null;
                 if (
                     admission.kind === "machine" && (!sourceMachine
                     || sourceMachine.revokedAt !== null
@@ -1247,6 +1223,28 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                         admissionRejectionCode: "session_input_unauthorized",
                     } as const;
                 }
+                const targetAccess = await tx.accessKey.findUnique({
+                    where: {
+                        accountId_machineId_sessionId: {
+                            accountId: session.accountId,
+                            machineId: targetMachineId,
+                            sessionId,
+                        },
+                    },
+                    select: {
+                        session: { select: { accountId: true } },
+                        machine: {
+                            select: {
+                                accountId: true,
+                                installationId: true,
+                                revokedAt: true,
+                                replacedByMachineId: true,
+                                operationProtocolCapabilities: true,
+                                operationProtocolCapabilitiesRevision: true,
+                            },
+                        },
+                    },
+                });
                 // The committed placement was admitted for this exact tuple just above.
                 const admittedTarget = committedTarget?.machineId === targetMachineId ? committedTarget
                     : await readCurrentSessionInputMachineTargetInTx(tx, {
@@ -1781,14 +1779,13 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 const emptyReply = recovery.kind === 'emptyReply';
                 if (session.archivedAt !== null || session.runtimeActivityState === 'active' || session.latestTurnId !== recovery.turnId
                     || session.latestTurnStatus !== (emptyReply ? 'completed' : 'failed') || emptyReply && !session.active) return stale;
-                const [original, queued] = await Promise.all([
-                    tx.sessionMessage.findFirst({ where: { sessionId, localId: recovery.originalLocalId,
-                        acceptedTurnId: recovery.turnId, acceptedTurnKind: 'newTurn', targetExecutionRunId: null,
-                        sidechainId: null, messageRole: 'user' }, select: { seq: true } }),
-                    tx.sessionPendingMessage.findFirst({ where: { sessionId, targetExecutionRunId: null,
-                        status: 'queued', messageRole: 'user' }, select: { localId: true } }),
-                ]);
-                if (!original || queued) return stale;
+                const original = await tx.sessionMessage.findFirst({ where: { sessionId, localId: recovery.originalLocalId,
+                    acceptedTurnId: recovery.turnId, acceptedTurnKind: 'newTurn', targetExecutionRunId: null,
+                    sidechainId: null, messageRole: 'user' }, select: { seq: true } });
+                if (!original) return stale;
+                const queued = await tx.sessionPendingMessage.findFirst({ where: { sessionId, targetExecutionRunId: null,
+                    status: 'queued', messageRole: 'user' }, select: { localId: true } });
+                if (queued) return stale;
                 if (emptyReply) {
                     const turn = await tx.sessionTurn.findUnique({ where: { sessionId_turnId: { sessionId, turnId: recovery.turnId } },
                         select: { transcriptAnchorsJson: true, rollbackState: true } });
@@ -2392,16 +2389,17 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
     if (returnedAnswer && !sourceSession) {
         // The original reply owner already holds the protected request and
         // destination. A caller's return annotation alone cannot create a root.
-        const [originalPending, originalMessage] = await Promise.all([params.tx.sessionPendingMessage.findUnique({
+        const originalPending = await params.tx.sessionPendingMessage.findUnique({
             where: { sessionId_localId: { sessionId: returnedAnswer.requestSessionId,
                 localId: returnedAnswer.requestLocalId } },
             select: { replyProgress: true, autonomousExchangeRootSessionId: true,
                 autonomousExchangeRootLocalId: true },
-        }), params.tx.sessionMessage.findUnique({
+        });
+        const originalMessage = await params.tx.sessionMessage.findUnique({
             where: { sessionId_localId: { sessionId: returnedAnswer.requestSessionId,
                 localId: returnedAnswer.requestLocalId } },
             select: { replyProgress: true, ...AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT },
-        })]);
+        });
         const original = originalPending ?? originalMessage;
         const progress = original?.replyProgress == null ? null
             : createStoredReadSchema(SessionMessageReplyProgressV1Schema).safeParse(original.replyProgress);
@@ -3414,9 +3412,9 @@ export async function updatePendingRequestedAction(params: Readonly<{
             if (targetExecutionRunId === null && !shouldArmActivation) {
                 await reconcilePendingActivationAuthorizationForRemovedRequestInTx({ tx, sessionId, requestId: localId });
             }
-            const pendingCount = await tx.sessionPendingMessage.count({ where: { sessionId, targetExecutionRunId: null, status: "queued" } });
-            const pendingBlockedCount = await tx.sessionPendingMessage.count({
-                where: { sessionId, targetExecutionRunId: null, status: "queued", deliveryState: "blocked" },
+            const { pendingCount, pendingBlockedCount } = await readPendingQueueCountsInTx(tx, {
+                sessionId,
+                targetExecutionRunId: null,
             });
             const session = await tx.session.update({
                 where: { id: sessionId },
@@ -4027,10 +4025,10 @@ async function withTargetPendingStateInTx<T extends { ok: boolean; pendingVersio
     result: T,
 ): Promise<T & { targetPendingState?: TargetPendingState }> {
     if (!result.ok || targetExecutionRunId === null || result.pendingVersion === undefined) return result;
-    const [pendingCount, pendingBlockedCount] = await Promise.all([
-        tx.sessionPendingMessage.count({ where: { sessionId, targetExecutionRunId, status: "queued" } }),
-        tx.sessionPendingMessage.count({ where: { sessionId, targetExecutionRunId, status: "queued", deliveryState: "blocked" } }),
-    ]);
+    const { pendingCount, pendingBlockedCount } = await readPendingQueueCountsInTx(tx, {
+        sessionId,
+        targetExecutionRunId,
+    });
     return { ...result, targetPendingState: { pendingCount, pendingBlockedCount, pendingVersion: result.pendingVersion } };
 }
 

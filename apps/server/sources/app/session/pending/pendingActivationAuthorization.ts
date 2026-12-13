@@ -122,12 +122,10 @@ export async function readPendingActivationControllerAccountIdsInTx(
     targetMachineId: string | undefined,
 ): Promise<readonly string[]> {
     if (!targetMachineId) return [];
-    const [machine, enrollment] = await Promise.all([
-        tx.machine.findUnique({ where: { id: targetMachineId }, select: { accountId: true } }),
-        tx.managedMachine.findUnique({
-            where: { enrolledMachineId: targetMachineId }, select: { custodianAccountId: true },
-        }),
-    ]);
+    const machine = await tx.machine.findUnique({ where: { id: targetMachineId }, select: { accountId: true } });
+    const enrollment = await tx.managedMachine.findUnique({
+        where: { enrolledMachineId: targetMachineId }, select: { custodianAccountId: true },
+    });
     return [...new Set([machine?.accountId, enrollment?.custodianAccountId]
         .filter((id): id is string => typeof id === 'string'))].sort();
 }
