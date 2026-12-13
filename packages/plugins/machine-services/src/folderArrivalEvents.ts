@@ -1,5 +1,5 @@
 import { watch, type BigIntStats, type FSWatcher } from 'node:fs';
-import { readdir, stat } from 'node:fs/promises';
+import { readdir, realpath, stat } from 'node:fs/promises';
 import { join, posix, win32 } from 'node:path';
 import {
     arePluginMachineMaterializationRefsEqual,
@@ -639,16 +639,37 @@ export const folderArrivalEventActions = {
         dangerLevel: 'safe' as const,
         inputSchema: FolderArrivalSourceConfigV1Schema,
         resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(1, FolderArrivalSourceConfigV1Schema.jsonSchema),
-        async run(input: unknown, _context: PluginInvocationContext) {
+        async run(input: unknown, context: PluginInvocationContext) {
             const parsed = FolderArrivalSourceConfigV1Schema.parse(input);
+            if (parsed.machineId !== context.chosenMachine?.machineId) {
+                throw new PluginError({
+                    code: 'folder_machine_mismatch',
+                    message: 'Choose a folder on the Machine running Folder Watch setup.',
+                });
+            }
             const validated = validateFolderWatchPathV1(parsed.directoryPath);
             if (!validated.ok) {
                 throw new PluginError({ code: validated.code, message: validated.message });
             }
+            const canonicalPath = await realpath(validated.canonicalPath).catch(() => undefined);
+            const directory = canonicalPath === undefined ? undefined : await stat(canonicalPath).catch(() => undefined);
+            if (canonicalPath === undefined || !directory?.isDirectory()) {
+                throw new PluginError({
+                    code: 'invalid_folder_path',
+                    message: 'Choose an existing, accessible folder on this Machine.',
+                });
+            }
+            const systemPath = process.platform === 'darwin' && canonicalPath.startsWith('/private/')
+                ? canonicalPath.slice('/private'.length)
+                : canonicalPath;
+            const resolved = validateFolderWatchPathV1(systemPath);
+            if (!resolved.ok) {
+                throw new PluginError({ code: resolved.code, message: resolved.message });
+            }
             const sourceConfig: FolderArrivalSourceConfigV1 = {
                 v: 1,
                 machineId: parsed.machineId,
-                directoryPath: validated.canonicalPath,
+                directoryPath: canonicalPath,
                 ...(parsed.settleMs !== undefined ? { settleMs: parsed.settleMs } : {}),
             };
             const sourceInstanceId = `folder:${computeCanonicalDomainSeparatedDigest('happier.machine.folder.source.v1', [
