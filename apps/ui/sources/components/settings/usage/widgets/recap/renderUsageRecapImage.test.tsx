@@ -8,6 +8,7 @@ import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolve
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { ModalProvider } from '@/modal';
 import { renderUsageRecapImage } from './renderUsageRecapImage';
+import { USAGE_STAT_CARD_SIZES } from './usageStatCardStyles';
 
 const platform = vi.hoisted(() => ({ OS: 'web' }));
 vi.mock('react-native', async () => ({
@@ -111,6 +112,29 @@ describe('client recap image rendering through the shared private card', () => {
     expect(capture.drawDot).toHaveBeenCalled();
     expect(capture.painted).toBe(label);
     expect(screen.findByTestId('usage-recap-image.card')).toBeNull();
+  });
+
+  it('exports Daybreak with its headline figure drawn in the planet\'s dots at the square size (s2card-C, Nsq)', async () => {
+    const daybreak = composeUsageRecap({
+      input: UsageRecapPrivateComposeInputSchema.parse({ query, style: 'daybreak', format: 'square', selectedFields: ['tokens'] }),
+      snapshot: resolveUsagePageAggregation({ queries: [query], accounting: [{ query, value: accounting, status: 'available', asOfMs: 900 }] }, bundledUsageModelPriceCatalog).results[0]!,
+    });
+    if (daybreak.kind !== 'composed') throw new Error('The canonical recap producer must admit the Daybreak fixture');
+    const screen = await renderScreen(<ModalProvider children={null} />, captureScreenOptions);
+    let pending!: ReturnType<typeof renderUsageRecapImage>;
+    await act(async () => { pending = renderUsageRecapImage(daybreak, {}); });
+    const card = screen.findByTestId('usage-recap-image.card')!;
+    expect(JSON.stringify(screen.findHostByTestId('usage-recap-image.card')!.props.style))
+      .toContain(JSON.stringify(USAGE_STAT_CARD_SIZES.square).slice(1, -1));
+    // The figure is drawn, not set in type; the card's name still says it.
+    // DotLattice is memoized, so it is found by its drawing props rather than its wrapper type.
+    expect(card.findAll(node => Array.isArray(node.props.cells) && typeof node.props.pitch === 'number')).not.toHaveLength(0);
+    expect(card.findAll(node => node.props.children === '12')).toHaveLength(0);
+    expect(card.props.accessibilityLabel).toContain('12');
+    await act(async () => {
+      screen.findByTestId('usage-recap-image.stage')!.props.onLayout();
+      expect(await pending).toEqual({ kind: 'rendered', base64: 'iVBORw==' });
+    });
   });
 
   it('settles unavailable and removes the preview when cancelled during native/browser rendering', async () => {

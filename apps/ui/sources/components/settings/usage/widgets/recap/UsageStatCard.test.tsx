@@ -55,7 +55,8 @@ describe('private stat card renderer', () => {
     });
     it('sets a lower bound\'s "at least" small with the headline figure, and says it in the card\'s name (82 R2)', async () => {
         const base = buildUsageStatCardModel(composed);
-        const model = { ...base, headline: { ...base.headline!, qualifier: t('usage.board.page.atLeast') } };
+        // A type style, so the figure is a text node to order against (Daybreak draws it in dots).
+        const model = { ...base, style: 'editorial' as const, headline: { ...base.headline!, qualifier: t('usage.board.page.atLeast') } };
         const screen = await renderScreen(<UsageStatCard model={model} tone="dark" testID="bound" />);
         try {
             const texts = screen.findByTestId('bound')!.findAll(node => typeof node.props.children === 'string').map(node => node.props.children as string);
@@ -75,7 +76,8 @@ describe('private stat card renderer', () => {
         const screen = await renderScreen(<UsageStatCard model={model} tone="dark" testID="measured-parts" />);
         try {
             const { formatTokenCount } = await import('@/utils/format/usageNumbers');
-            expect(screen.getTextContent()).toContain(formatTokenCount(1713));
+            // Daybreak draws the figure in dots; the card's name carries it as text.
+            expect(screen.findByTestId('measured-parts')!.props.accessibilityLabel).toContain(formatTokenCount(1713));
             expect(screen.findByTestId('measured-parts')!.props.accessibilityLabel).toContain(t('usage.board.page.tokensFromParts'));
         } finally { standardCleanup(); }
     });

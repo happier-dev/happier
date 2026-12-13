@@ -22,6 +22,7 @@ import { t } from '@/text';
 import { qualifyUsageRecapTotal } from '@/sync/domains/usage/recap/buildUsageRecapCardModels';
 import { formatTokenCount } from '@/utils/format/usageNumbers';
 import { UsageAgentMark } from '../usageBodyKit';
+import { DotLattice, readDotFigure } from './DotFigure';
 import type { UsageStatCardMixGroup, UsageStatCardModel } from './usageStatCardModel';
 import {
   USAGE_STAT_CARD_SIZES,
@@ -152,7 +153,8 @@ export const UsageStatCard = React.memo(
           >
             {story ? <CardLine palette={palette} text={model.periodLabel} /> : null}
             {model.headline ? (
-              <Headline model={model} palette={palette} size={layout.headline} />
+              <Headline model={model} palette={palette} size={layout.headline} tone={props.tone}
+                width={(wide ? size.width * 0.62 : size.width) - pad * 2} />
             ) : null}
             {mixGroups.length > 0 ? (
               <View style={{ gap: layout.gap, flexDirection: layout.mixesInline ? 'row' : 'column' }}>
@@ -244,14 +246,18 @@ function CardLine(
 }
 
 function Headline(
-  props: Readonly<{ model: UsageStatCardModel; palette: UsageStatCardPalette; size: number }>,
+  props: Readonly<{ model: UsageStatCardModel; palette: UsageStatCardPalette; size: number; tone: UsageStatCardTone; width: number }>,
 ) {
   const { model, palette, size } = props;
+  // Daybreak draws its figure in the planet's dots, as its story does (lab s2card-C, Nsq). A figure with a character
+  // the dots lack, and every other style, stays type. The card's name says the value either way.
+  const value = model.headline!.value;
+  const figure = React.useMemo(() => palette.art === 'planet' ? readDotFigure(value) : null, [palette.art, value]);
   return (
     <View
       style={{
         flexDirection: 'row',
-        alignItems: 'baseline',
+        alignItems: figure ? 'flex-end' : 'baseline',
         flexWrap: 'wrap',
         columnGap: 10,
       }}
@@ -263,19 +269,24 @@ function Headline(
           {model.headline!.qualifier}
         </Text>
       ) : null}
-      <Text
-        allowFontScaling={false}
-        style={{
-          ...font(palette, palette.headlineWeight),
-          fontSize: size,
-          lineHeight: size * 1.02,
-          letterSpacing: palette.mono ? 0 : -size * 0.045,
-          color: palette.ink,
-          fontVariant: ['tabular-nums'],
-        }}
-      >
-        {model.headline!.value}
-      </Text>
+      {figure ? (
+        <DotLattice columns={figure.columns} cells={figure.cells} tone={props.tone} field={palette.rule}
+          pitch={Math.min(size / (figure.cells.length / figure.columns), props.width / figure.columns)} />
+      ) : (
+        <Text
+          allowFontScaling={false}
+          style={{
+            ...font(palette, palette.headlineWeight),
+            fontSize: size,
+            lineHeight: size * 1.02,
+            letterSpacing: palette.mono ? 0 : -size * 0.045,
+            color: palette.ink,
+            fontVariant: ['tabular-nums'],
+          }}
+        >
+          {value}
+        </Text>
+      )}
       <Text
         allowFontScaling={false}
         style={{
