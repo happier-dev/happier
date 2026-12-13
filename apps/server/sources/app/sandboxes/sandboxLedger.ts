@@ -453,31 +453,67 @@ export async function settleHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
     return (await settleLoadedHostedSandboxLeaseInTx(tx, lease, input))!;
 }
 
+export type HostedSandboxLeasePruneCursor = Readonly<{
+    expiresAt: Date;
+    id: string;
+}>;
+
+export type PruneExpiredTerminalHostedSandboxLeasesResult = Readonly<{
+    deleted: number;
+    examined: number;
+    hasMore: boolean;
+    nextCursor?: HostedSandboxLeasePruneCursor;
+}>;
+
 /**
  * Sweeps terminal (`settled` / `failed`) operational `HostedSandboxLease` rows
  * whose lease expiry and UTC daily-spend accounting day have both passed and
  * whose `ManagedMachine` is absent, archived, or `confirmed-absent`. Active
  * (`reserved` / `running`), `hibernated`, same-UTC-day, and live-machine leases
  * are always preserved.
+ *
+ * Accepts an optional keyset cursor (`after`) ordered by `(expiresAt ASC, id ASC)`
+ * so older leases owned by live `ManagedMachine`s never starve pruning of newer
+ * eligible leases within a sweep or across budget-limited sweeps.
  */
 export async function pruneExpiredTerminalHostedSandboxLeases(params: Readonly<{
     batchSize: number;
     now: Date;
-}>): Promise<Readonly<{ deleted: number; hasMore: boolean }>> {
+    after?: HostedSandboxLeasePruneCursor;
+}>): Promise<PruneExpiredTerminalHostedSandboxLeasesResult> {
     const limit = Math.max(1, Math.floor(params.batchSize));
     const cutoff = utcDayStart(params.now);
+    const after = params.after;
+    const andClauses: Prisma.HostedSandboxLeaseWhereInput[] = [
+        { OR: [{ endedAt: null }, { endedAt: { lte: cutoff } }] },
+    ];
+    if (after) {
+        andClauses.push({
+            OR: [
+                { expiresAt: { gt: after.expiresAt } },
+                { expiresAt: after.expiresAt, id: { gt: after.id } },
+            ],
+        });
+    }
     const candidates = await db.hostedSandboxLease.findMany({
         where: {
             status: { in: ['settled', 'failed'] },
-            expiresAt: { lte: cutoff },
+            expiresAt: after ? { gte: after.expiresAt, lte: cutoff } : { lte: cutoff },
             createdAt: { lt: cutoff },
-            OR: [{ endedAt: null }, { endedAt: { lte: cutoff } }],
+            AND: andClauses,
         },
         orderBy: [{ expiresAt: 'asc' }, { id: 'asc' }],
-        select: { id: true, managedMachineId: true },
+        select: { id: true, expiresAt: true, managedMachineId: true },
         take: limit,
     });
-    if (candidates.length === 0) return { deleted: 0, hasMore: false };
+    if (candidates.length === 0) return { deleted: 0, examined: 0, hasMore: false };
+
+    const lastCandidate = candidates[candidates.length - 1]!;
+    const nextCursor: HostedSandboxLeasePruneCursor = {
+        expiresAt: lastCandidate.expiresAt,
+        id: lastCandidate.id,
+    };
+    const hasMore = candidates.length >= limit;
 
     const distinctMachineIds = [...new Set(candidates.map(row => row.managedMachineId))];
     const liveMachineIds = new Set<string>();
@@ -496,7 +532,9 @@ export async function pruneExpiredTerminalHostedSandboxLeases(params: Readonly<{
     const eligibleIds = candidates
         .filter(row => !liveMachineIds.has(row.managedMachineId))
         .map(row => row.id);
-    if (eligibleIds.length === 0) return { deleted: 0, hasMore: false };
+    if (eligibleIds.length === 0) {
+        return { deleted: 0, examined: candidates.length, hasMore, nextCursor };
+    }
 
     let deleted = 0;
     for (const chunk of portableQueryChunks({ values: eligibleIds, bindingsPerValue: 1, fixedBindings: 6 })) {
@@ -509,7 +547,7 @@ export async function pruneExpiredTerminalHostedSandboxLeases(params: Readonly<{
         });
         deleted += result.count;
     }
-    return { deleted, hasMore: deleted > 0 && candidates.length >= limit };
+    return { deleted, examined: candidates.length, hasMore, nextCursor };
 }
 
 /** Release Account-erasure holds only after the recorded resource is absent. */

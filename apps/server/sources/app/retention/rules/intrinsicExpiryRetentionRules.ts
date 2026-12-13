@@ -1,6 +1,9 @@
 import { pruneExpiredKeyChallengesV2 } from '@/app/auth/keyChallengeV2';
 import { cleanupExpiredAccountEncryptionTransitions } from '@/app/encryption/accountEncryptionTransitionCoordinator';
-import { pruneExpiredTerminalHostedSandboxLeases } from '@/app/sandboxes/sandboxLedger';
+import {
+    pruneExpiredTerminalHostedSandboxLeases,
+    type HostedSandboxLeasePruneCursor,
+} from '@/app/sandboxes/sandboxLedger';
 import { pruneExpiredSessionSubagentCustodyReceipts } from '@/app/session/subagents/sessionSubagentCustodyService';
 import {
     ageOverduePluginWebhookDeliveriesV1,
@@ -13,10 +16,61 @@ import {
     sweepSep3415WebhookSubscriptionRenewalsV1,
 } from '@/app/plugins/webhooks/sep3415WebhookIngress';
 import type { RetentionRule, RetentionRuleResult } from '@/app/retention/runtime/retentionRuleRegistry';
+import { readFromSimpleCache, writeToSimpleCache } from '@/storage/cache/simpleCache';
 import { log } from '@/utils/logging/log';
 
 // Scheduled ticks run under the retention lock. Resume a scan if a tick uses up its budget.
 let afterSep3415EndpointId: string | undefined;
+
+const HOSTED_SANDBOX_LEASE_RETENTION_CURSOR_KEY = 'server.retention.hosted-sandbox-leases.cursor.v1';
+
+function parseHostedSandboxLeaseCursor(value: string | null): HostedSandboxLeasePruneCursor | null {
+    if (value === null) return null;
+
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(value);
+    } catch {
+        throw new Error(`${HOSTED_SANDBOX_LEASE_RETENTION_CURSOR_KEY} contains invalid JSON`);
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error(`${HOSTED_SANDBOX_LEASE_RETENTION_CURSOR_KEY} contains an invalid cursor`);
+    }
+    const candidate = parsed as Record<string, unknown>;
+    if (candidate.v === 1 && candidate.expiresAt === null && candidate.id === null) {
+        return null;
+    }
+    if (
+        candidate.v !== 1
+        || typeof candidate.expiresAt !== 'string'
+        || candidate.expiresAt.length === 0
+        || typeof candidate.id !== 'string'
+        || candidate.id.length === 0
+    ) {
+        throw new Error(`${HOSTED_SANDBOX_LEASE_RETENTION_CURSOR_KEY} contains an invalid cursor`);
+    }
+    const expiresAt = new Date(candidate.expiresAt);
+    if (Number.isNaN(expiresAt.getTime())) {
+        throw new Error(`${HOSTED_SANDBOX_LEASE_RETENTION_CURSOR_KEY} contains an invalid cursor`);
+    }
+    return {
+        expiresAt,
+        id: candidate.id,
+    };
+}
+
+async function readHostedSandboxLeaseCursor(): Promise<HostedSandboxLeasePruneCursor | null> {
+    return parseHostedSandboxLeaseCursor(await readFromSimpleCache(HOSTED_SANDBOX_LEASE_RETENTION_CURSOR_KEY));
+}
+
+async function writeHostedSandboxLeaseCursor(cursor: HostedSandboxLeasePruneCursor | null): Promise<void> {
+    await writeToSimpleCache(
+        HOSTED_SANDBOX_LEASE_RETENTION_CURSOR_KEY,
+        cursor === null
+            ? JSON.stringify({ v: 1, expiresAt: null, id: null })
+            : JSON.stringify({ v: 1, expiresAt: cursor.expiresAt.toISOString(), id: cursor.id }),
+    );
+}
 
 /** The webhook stores accept at most this many rows per pass. */
 const MAX_WEBHOOK_BATCH_SIZE = 500;
@@ -33,10 +87,15 @@ function intrinsicRule(
     return {
         id,
         ...(scheduledMaintenance ? { scheduledMaintenance } : {}),
-        run: async ({ batchSize, dryRun, now }): Promise<RetentionRuleResult> => {
+        run: async ({ batchSize, dryRun, maxCandidatesPerRulePerRun, now }): Promise<RetentionRuleResult> => {
             if (dryRun) return { id, deleted: 0, hasMore: false };
             try {
-                const result = await pass(webhookBatchSize(batchSize), now);
+                const effectiveBatchSize = webhookBatchSize(
+                    maxCandidatesPerRulePerRun === undefined
+                        ? batchSize
+                        : Math.min(batchSize, maxCandidatesPerRulePerRun),
+                );
+                const result = await pass(effectiveBatchSize, now);
                 return {
                     id,
                     deleted: scheduledMaintenance ? 0 : result.changed,
@@ -65,6 +124,8 @@ function intrinsicRule(
  * these passes only persist what those readers already treat as expired.
  */
 export function createIntrinsicExpiryRetentionRules(): readonly RetentionRule[] {
+    let hostedSandboxLeaseCursorLoaded = false;
+    let afterHostedSandboxLease: HostedSandboxLeasePruneCursor | null = null;
     return [
         intrinsicRule('pluginWebhookClaimRecovery', async (batchSize, now) => {
             const result = await recoverExpiredPluginWebhookClaimsV1({ batchSize, now });
@@ -114,8 +175,23 @@ export function createIntrinsicExpiryRetentionRules(): readonly RetentionRule[] 
             return { changed: result.deleted, full: result.hasMore };
         }),
         intrinsicRule('hostedSandboxLeaseExpiry', async (batchSize, now) => {
-            const result = await pruneExpiredTerminalHostedSandboxLeases({ batchSize, now });
-            return { changed: result.deleted, full: result.hasMore };
+            if (!hostedSandboxLeaseCursorLoaded) {
+                afterHostedSandboxLease = await readHostedSandboxLeaseCursor();
+                hostedSandboxLeaseCursorLoaded = true;
+            }
+            const result = await pruneExpiredTerminalHostedSandboxLeases({
+                batchSize,
+                now,
+                ...(afterHostedSandboxLease ? { after: afterHostedSandboxLease } : {}),
+            });
+            if (result.hasMore && result.nextCursor) {
+                await writeHostedSandboxLeaseCursor(result.nextCursor);
+                afterHostedSandboxLease = result.nextCursor;
+            } else if (afterHostedSandboxLease !== null) {
+                await writeHostedSandboxLeaseCursor(null);
+                afterHostedSandboxLease = null;
+            }
+            return { changed: result.deleted, full: result.hasMore, examined: result.examined };
         }),
     ];
 }
