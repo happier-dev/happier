@@ -446,43 +446,48 @@ describe("account encryption migration .7 SQLite matrix", () => {
         await harness.close();
     });
 
+    async function createRecipient(encryptionMode: 'plain' | 'e2ee', marker: number, settingsVersion = 0) {
+        const homeId = await getOrCreateServerIdentityId();
+        const recoverySecret = new Uint8Array(32).fill(marker);
+        const randomBytes = (length: number) => new Uint8Array(length).fill(marker + 1);
+        const signing = deriveEd25519KeyPair(recoverySecret);
+        const binding = createSignedContentKeyBinding(signing.secretKey);
+        const identity = { publicKey: privacyKit.encodeHex(signing.publicKey),
+            contentPublicKey: privacyKit.decodeBase64(binding.contentPublicKey),
+            contentPublicKeySig: privacyKit.decodeBase64(binding.contentPublicKeySig) };
+        const { id, seq } = await db.account.create({ data: { encryptionMode, settingsVersion, ...identity }, select: { id: true, seq: true } });
+        const enrollment = await createFirstAccountPqEnrollmentFromRecoverySecretV1({ accountId: id, homeId, recoverySecret, randomBytes });
+        await db.account.update({ where: { id }, data: {
+            pqSigningPublicKey: privacyKit.decodeBase64(enrollment.binding.mlDsa65Pk, 'base64url'),
+            xWingContentPublicKey: privacyKit.decodeBase64(enrollment.binding.xWingDraft11Pk, 'base64url'),
+            pqEnrollmentIncumbentSignature: privacyKit.decodeBase64(enrollment.incumbentSignature, 'base64url'),
+            pqEnrollmentPossessionSignature: privacyKit.decodeBase64(enrollment.possessionSignature, 'base64url'),
+            pqEnrollmentPredecessorInstallations: enrollment.binding.predecessorInstallations,
+        } });
+        return { id, seq, signing, binding, identity, enrollment, recoverySecret, randomBytes };
+    }
+
+    async function signRecipientConversion(
+        request: AccountEncryptionMigrateUnsignedRequest,
+        owner: Awaited<ReturnType<typeof createRecipient>>,
+    ): Promise<AccountEncryptionMigrateRequest> {
+        const continuation = createAccountEncryptionMigrationContinuationV1(createAccountEncryptionMigrateRequestBindingDigestV1({
+            request, accountId: owner.id, sourceMode: 'plain',
+        }));
+        const challenge = await issueKeyChallengeV2({ purpose: 'account', expectedAccountId: owner.id, continuation, env: process.env });
+        if (!challenge || !request.keyProof) throw new Error('Missing retained Account challenge or content binding');
+        const input = createKeyChallengeProofSigningInputV3({
+            proofSuite: 'ml-dsa-65', purpose: continuation.kind, credentialKind: 'account', locator: owner.signing.publicKey,
+            challenge: { ...challenge, expectedAccountId: owner.id }, continuation: continuation.digest,
+        });
+        return { ...request, keyProof: { ...request.keyProof, proofSuite: 'ml-dsa-65', challengeId: challenge.challengeId,
+            signature: privacyKit.encodeBase64(await signInitialAccountMlDsa65Proof(input, owner.recoverySecret, owner.randomBytes)) } };
+    }
+
     it('converts retained Discussions atomically in both directions and rejoins exact replay without changing grants or history', async () => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
             HAPPIER_PUBLIC_SERVER_URL: 'https://migration.example.test' });
-        const homeId = await getOrCreateServerIdentityId();
-        async function createRecipient(encryptionMode: 'plain' | 'e2ee', marker: number) {
-            const recoverySecret = new Uint8Array(32).fill(marker);
-            const randomBytes = (length: number) => new Uint8Array(length).fill(marker + 1);
-            const signing = deriveEd25519KeyPair(recoverySecret);
-            const binding = createSignedContentKeyBinding(signing.secretKey);
-            const identity = { publicKey: privacyKit.encodeHex(signing.publicKey),
-                contentPublicKey: privacyKit.decodeBase64(binding.contentPublicKey),
-                contentPublicKeySig: privacyKit.decodeBase64(binding.contentPublicKeySig) };
-            const { id } = await db.account.create({ data: { encryptionMode, ...identity }, select: { id: true } });
-            const enrollment = await createFirstAccountPqEnrollmentFromRecoverySecretV1({ accountId: id, homeId, recoverySecret, randomBytes });
-            await db.account.update({ where: { id }, data: {
-                pqSigningPublicKey: privacyKit.decodeBase64(enrollment.binding.mlDsa65Pk, 'base64url'),
-                xWingContentPublicKey: privacyKit.decodeBase64(enrollment.binding.xWingDraft11Pk, 'base64url'),
-                pqEnrollmentIncumbentSignature: privacyKit.decodeBase64(enrollment.incumbentSignature, 'base64url'),
-                pqEnrollmentPossessionSignature: privacyKit.decodeBase64(enrollment.possessionSignature, 'base64url'),
-                pqEnrollmentPredecessorInstallations: enrollment.binding.predecessorInstallations,
-            } });
-            return { id, signing, binding, identity, enrollment, recoverySecret, randomBytes };
-        }
         const [owner, recipient] = await Promise.all([createRecipient('plain', 9), createRecipient('e2ee', 8)]);
-        async function signConversion(request: AccountEncryptionMigrateUnsignedRequest): Promise<AccountEncryptionMigrateRequest> {
-            const continuation = createAccountEncryptionMigrationContinuationV1(createAccountEncryptionMigrateRequestBindingDigestV1({
-                request, accountId: owner.id, sourceMode: 'plain',
-            }));
-            const challenge = await issueKeyChallengeV2({ purpose: 'account', expectedAccountId: owner.id, continuation, env: process.env });
-            if (!challenge || !request.keyProof) throw new Error('Missing retained Account challenge or content binding');
-            const input = createKeyChallengeProofSigningInputV3({
-                proofSuite: 'ml-dsa-65', purpose: continuation.kind, credentialKind: 'account', locator: owner.signing.publicKey,
-                challenge: { ...challenge, expectedAccountId: owner.id }, continuation: continuation.digest,
-            });
-            return { ...request, keyProof: { ...request.keyProof, proofSuite: 'ml-dsa-65', challengeId: challenge.challengeId,
-                signature: privacyKit.encodeBase64(await signInitialAccountMlDsa65Proof(input, owner.recoverySecret, owner.randomBytes)) } };
-        }
         const title = { t: 'plain' as const, v: { v: 1, title: 'Retained Discussion' } };
         const attachmentId = randomUUID();
         const attachmentBytes = Uint8Array.of(0, 255, 19);
@@ -560,7 +565,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
                         recipientKeyEnvelopes: toMode === 'plain' ? [] : [recipientEnvelope] }] } };
                 const proof = { targetAccountRecipient: owner.enrollment,
                     keyProof: { v: 1 as const, publicKey: privacyKit.encodeBase64(owner.signing.publicKey), ...owner.binding } };
-                const payload = toMode === 'e2ee' ? await signConversion({ ...request, ...proof }) : request;
+                const payload = toMode === 'e2ee' ? await signRecipientConversion({ ...request, ...proof }, owner) : request;
                 const options = { method: 'POST' as const, url: '/v1/account/encryption/migrate', headers, payload };
                 if (toMode === 'e2ee') {
                     const item = request.discussions.items[0]!;
@@ -574,7 +579,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
                         { items: [{ ...item, recipientKeyEnvelopes: [] }] },
                         { items: [{ ...item, expectedTitleContent: { t: 'plain' as const, v: { v: 1, title: 'Stale source' } } }] }]) {
                         const { discussions: _completeCensus, ...withoutDiscussions } = request;
-                        const invalid = await signConversion({ ...withoutDiscussions, ...(discussions ? { discussions } : {}), ...proof });
+                        const invalid = await signRecipientConversion({ ...withoutDiscussions, ...(discussions ? { discussions } : {}), ...proof }, owner);
                         const refused = await app.inject({ ...options, payload: invalid });
                         expect(refused.statusCode, refused.body).toBe(400);
                         expect(await db.account.findUniqueOrThrow({ where: { id: owner.id } })).toMatchObject({ encryptionMode: 'plain' });
@@ -2077,20 +2082,16 @@ describe("account encryption migration .7 SQLite matrix", () => {
             const accountChangeWakes = emissions.filter(
                 (emission) => emission.body?.t === "account-change",
             );
-            expect(accountChangeWakes).toHaveLength(sessions.length + 1);
-            for (const wake of accountChangeWakes) {
-                expect(wake).toMatchObject({
-                    eventName: "update",
-                    body: { t: "account-change" },
-                    roomTarget: `account-stored-content-v3:${account.id}`,
-                });
-                expect(wake.body).toEqual({
+            expect(accountChangeWakes).toEqual([{
+                eventName: "update",
+                body: expect.objectContaining({
                     t: "account-change",
-                    changeKinds: expect.any(Array),
-                    entityIds: expect.any(Array),
-                });
-            }
-            const connectionTargets = sessionEmissions.map(
+                    changeKinds: expect.arrayContaining(["session", "account"]),
+                    entityIds: expect.arrayContaining([...sessions.map(({ id }) => id), "self"]),
+                }),
+                roomTarget: `account-stored-content-v3:${account.id}`,
+            }]);
+            const connectionTargets = sessionEmissions.flatMap(
                 ({ roomTarget }) => roomTarget,
             );
             expect(connectionTargets).toEqual(
@@ -2187,24 +2188,9 @@ describe("account encryption migration .7 SQLite matrix", () => {
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
             HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST:
                 "none",
+            HAPPIER_PUBLIC_SERVER_URL: 'https://migration.example.test',
         });
-        const signing = tweetnacl.sign.keyPair();
-        const account = await db.account.create({
-            data: {
-                publicKey: privacyKit.encodeHex(
-                    new Uint8Array(signing.publicKey),
-                ),
-                encryptionMode: "plain",
-                settings: null,
-                settingsVersion: 2,
-            },
-            select: {
-                id: true,
-                seq: true,
-                publicKey: true,
-                contentPublicKey: true,
-            },
-        });
+        const account = await createRecipient('plain', 14, 2);
         const sourceOwnerMetadata =
             createPlainSessionOwnerMetadataEnvelopeV1({ v: 1 });
         const targetOwnerMetadata =
@@ -2277,19 +2263,16 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 })),
             },
             ...EMPTY_AMENDMENT9_DIRECTIVES,
+            targetAccountRecipient: account.enrollment,
             keyProof: {
                 v: 1,
                 publicKey: privacyKit.encodeBase64(
-                    new Uint8Array(signing.publicKey),
+                    account.signing.publicKey,
                 ),
-                ...contentBinding,
+                ...account.binding,
             },
         } satisfies AccountEncryptionMigrateUnsignedRequest;
-        const request = signPlainToE2eeRequest({
-            accountId: account.id,
-            request: unsignedRequest,
-            signingSecretKey: signing.secretKey,
-        });
+        const request = await signRecipientConversion(unsignedRequest, account);
         const app = createTestApp();
         await app.ready();
 
