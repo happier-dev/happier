@@ -92,6 +92,12 @@ function projectGradeRowWithLiveUpdates(
   if (updates.status === 'satisfied' && (updates.pendingSecurity ?? 0) === 0 && row.state === 'fail') {
     return { check: 'osUpdates', state: 'pass' };
   }
+  if ((updates.pendingSecurity ?? 0) > 0 && row.state === 'pass') {
+    return {
+      check: 'osUpdates', state: 'fail', risk: 'gap',
+      repair: { actionId: 'machines.setup.plan', target: 'osUpdates', inputHints: { scope: 'security' } },
+    };
+  }
   return row;
 }
 

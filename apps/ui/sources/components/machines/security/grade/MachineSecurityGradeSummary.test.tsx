@@ -363,5 +363,24 @@ describe('Machine Security grade summary', () => {
     expect(unchecked.findByTestId('machine-security-grade-fix-osUpdates')).toBeNull();
     const unreadGroup = unchecked.findByTestId('machine-security-grade-unread');
     expect(unreadGroup?.findAll((node) => node.props?.testID === 'machine-security-grade-row-osUpdates').length).toBeGreaterThan(0);
+    await unchecked.unmount();
+
+    const stalePass = {
+      grade: { kind: 'graded' as const, band: 'A' as const },
+      updates: satisfied,
+      rows: [
+        { check: 'osUpdates' as const, state: 'pass' as const },
+        { check: 'firewall' as const, state: 'pass' as const },
+      ],
+    };
+    const drifted = { status: 'drifted' as const, pendingSecurity: 3, pendingAll: 5, rebootNeeded: false };
+    const driftedScreen = await renderScreen(
+      <MachineSecurityGradeSummary view={{ kind: 'ready', result: stalePass }} machineName="shop-prod" updates={drifted} fix={fix} />,
+    );
+    const failGroup = driftedScreen.findByTestId('machine-security-grade-fail');
+    expect(failGroup?.findAll((node) => node.props?.testID === 'machine-security-grade-row-osUpdates').length).toBeGreaterThan(0);
+    expect(driftedScreen.findByTestId('machine-security-grade-fix-osUpdates')).toBeTruthy();
+    const passAfterDrift = driftedScreen.findByTestId('machine-security-grade-pass');
+    expect(passAfterDrift?.findAll((node) => node.props?.testID === 'machine-security-grade-row-osUpdates')).toEqual([]);
   });
 });
