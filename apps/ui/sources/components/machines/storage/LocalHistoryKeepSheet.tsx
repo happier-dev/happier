@@ -129,7 +129,7 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
 
     return (
         <KeepOrLetGoFrame testID="local-history-keep-sheet" setChrome={props.setChrome}
-            title={done ? undefined : t('keepOrLetGo.leavingSessionsCount', { count: items.length })}
+            title={done ? undefined : t('machineStorage.localHistory.keepTitle', { count: items.length })}
             progress={done ? undefined : { decided, total: items.length }}>
             {done ? <KeepOrLetGoAllSet summary={t('machineStorage.localHistory.keepFinished')} onDone={props.onClose} />
                 : <KeepStack items={items} onKeep={item => decide(item, 'keep')} onLetGo={item => decide(item, 'letGo')}

@@ -12389,6 +12389,14 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the Local History sessions-list Action can return an
+optional `unavailableSources` array alongside sessions from available Agent
+sources. A closed row carries the Machine source key, its display label, the
+provider refusal code and retryability. It carries no native paths or provider
+error text. Matching daemon and strict Action readers are required for partial
+responses. A complete result omits the array. Storage authority and retained
+Machine records keep their existing contracts.
+
 In unreleased 0.3, a plugin may declare `valueContract: 'usage.coach.finding.v1'`
 on a dynamic Resource. Use a matching SDK and host. Earlier strict manifest readers
 reject the new property. Omission retains the ordinary Resource byte contract.

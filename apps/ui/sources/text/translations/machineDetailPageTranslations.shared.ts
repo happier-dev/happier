@@ -42,6 +42,7 @@ export const localHistory = {
     linked: 'Linked',
     offline: ({ machine }: { machine: string }) => `These logs are on ${machine}. Reconnect to see them.`,
     failed: 'Couldn’t read agent sessions',
+    sourceUnavailable: 'Couldn’t read this agent’s sessions. Reopen Storage once the agent is available.',
     updateRequired: 'Update Happier on this machine to browse its local session logs.',
     loading: 'Finding agent sessions…',
     empty: 'No agent sessions on this machine',
@@ -94,6 +95,7 @@ export const localHistory = {
     letGoHint: 'Let the current removal date stand.',
     keepNever: 'Never remove logs',
     keepFinished: 'Your choices are saved.',
+    keepTitle: ({ count }: { count: number }) => count === 1 ? '1 session leaves this machine' : `${count.toLocaleString()} sessions leave this machine`,
     keepCard: ({ days }: { days: string }) => `Keep for another ${days}`,
 };
 

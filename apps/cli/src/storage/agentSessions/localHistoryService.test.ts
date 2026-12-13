@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { ExternalSessionProviderFailureError } from '@/session/external/providerOps';
+import { createDeferred } from '@/testkit/async/deferred';
 import type { LocalHistorySource } from './inventory';
 import { createLocalHistoryService } from './localHistoryService';
 
@@ -16,16 +17,24 @@ vi.mock('node:fs', async (importOriginal) => {
 const dayMs = 86_400_000;
 
 describe('Local History native keep', () => {
-    it('keeps retention settings available when session inventory is unavailable', async () => {
+    it.each(['census', 'retention', 'description'] as const)('returns healthy sessions and a typed source row when another Agent refuses %s', async refusal => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-local-history-'));
         let online = false;
+        const refused = createDeferred();
+        const path = join(directory, 'session.jsonl');
         const unavailable = new ExternalSessionProviderFailureError({
-            code: 'agent_unavailable', operation: 'listCandidates', message: 'Provider is offline', retryable: true,
+            code: 'agent_unavailable', operation: refusal, message: 'Provider is offline', retryable: true,
         });
         const source: LocalHistorySource = {
             key: { agentId: 'fixture', sourceKey: 'native' }, label: 'Fixture', storage: 'files',
-            async listMetadata() { return []; },
-            async describe() { return []; },
+            async listMetadata(signal) {
+                await refused.promise;
+                signal?.throwIfAborted();
+                return [{ remoteSessionId: 'native-session', updatedAtMs: 100, logFacts: { sizeBytes: 2, primaryPath: path } }];
+            },
+            async describe() {
+                return [{ remoteSessionId: 'native-session', exists: true, paths: [path], mtimeMs: 100, sizeBytes: 2, subagentTranscripts: 0 }];
+            },
             retention: {
                 async read() {
                     return { currentDays: 30, never: false, defaultDays: 30,
@@ -36,10 +45,21 @@ describe('Local History native keep', () => {
         const provider: LocalHistorySource = {
             key: { agentId: 'external', sourceKey: 'remote' }, label: 'External', storage: 'database',
             async listMetadata() {
-                if (!online) throw unavailable;
-                return [];
+                refused.resolve();
+                if (!online && refusal === 'census') throw unavailable;
+                return online ? [] : [{ remoteSessionId: 'remote-session', updatedAtMs: 200 }];
             },
-            async describe() { return []; },
+            async describe() {
+                if (!online && refusal === 'description') throw unavailable;
+                throw new Error('Description should only run for an available candidate');
+            },
+            retention: {
+                async read() {
+                    if (!online && refusal === 'retention') throw unavailable;
+                    return { currentDays: 30, never: false, defaultDays: 30,
+                        minDays: 1, neverDays: 36500, presets: [30], writable: true };
+                },
+            },
         };
         const service = createLocalHistoryService({
             machineId: 'machine', activeServerDir: directory,
@@ -48,13 +68,15 @@ describe('Local History native keep', () => {
         try {
             const request = { includeTotals: true };
             const native = { source: source.key, retention: { currentDays: 30, writable: true } };
-            await expect(service.list({})).rejects.toBe(unavailable);
+            await expect(service.list({})).resolves.toMatchObject({ rows: [{ source: source.key, remoteSessionId: 'native-session' }],
+                unavailableSources: [{ source: provider.key, label: 'External', code: 'agent_unavailable', retryable: true }],
+            });
             await expect(service.status(request)).resolves.toMatchObject({
-                sources: [{ ...native, count: null, sizeBytes: null }, { count: null, sizeBytes: null }],
+                sources: [{ ...native, count: 1, sizeBytes: 2 }, { count: refusal === 'census' ? null : 1, sizeBytes: null }],
             });
             online = true;
             await expect(service.status(request)).resolves.toMatchObject({
-                sources: [{ ...native, count: 0, sizeBytes: 0 }, { count: 0, sizeBytes: 0 }],
+                sources: [{ ...native, count: 1, sizeBytes: 2 }, { count: 0, sizeBytes: 0 }],
             });
         } finally {
             service.dispose();

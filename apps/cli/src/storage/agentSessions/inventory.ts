@@ -2,10 +2,10 @@ import type { ExternalSessionsSource } from '@happier-dev/protocol';
 import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import type {
-    LocalHistorySessionsListInputV1, LocalHistorySourceV1,
+    LocalHistorySessionsListInputV1, LocalHistorySessionsListResultV1, LocalHistorySourceV1,
 } from '@happier-dev/protocol/storage/localHistoryV1';
 
-import { ExternalSessionProviderFailureError, type ExternalSessionLocalHistoryOperations, type IndexedExternalSessionCandidate } from '@/session/external/providerOps';
+import { ExternalSessionProviderFailureError, isExternalSessionProviderFailureError, type ExternalSessionLocalHistoryOperations, type IndexedExternalSessionCandidate } from '@/session/external/providerOps';
 import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExternalSessionsInvocation';
 import type { StoredCredentials } from '@/persistence';
 import { annotateExternalSessionCandidateGroups, type CandidateAnnotationGroup } from '@/session/actions/externalSessions/candidateAnnotations';
@@ -39,7 +39,23 @@ export type LocalHistorySource = Readonly<{
 }>;
 
 export type InventoryEntry = Readonly<{ source: LocalHistorySource; candidate: IndexedExternalSessionCandidate }>;
-type ReadLeavesAt = (source: LocalHistorySource, activityMs: number, record: KeptSession | undefined) => number | null;
+type ReadLeavesAt = (activityMs: number, record: KeptSession | undefined) => number | null;
+type SourceFailure = Readonly<{ source: LocalHistorySource; failure: ExternalSessionProviderFailureError }>;
+type SourceRead<T> = Readonly<{ source: LocalHistorySource; value: T }> | SourceFailure;
+type InventorySnapshot = readonly SourceRead<readonly InventoryEntry[]>[];
+type UnavailableSource = NonNullable<LocalHistorySessionsListResultV1['unavailableSources']>[number];
+
+export async function readLocalHistorySource<T>(
+    source: LocalHistorySource, read: () => Promise<T>, signal?: AbortSignal,
+): Promise<SourceRead<T>> {
+    try {
+        return { source, value: await read() };
+    } catch (error) {
+        signal?.throwIfAborted();
+        if (!isExternalSessionProviderFailureError(error)) throw error;
+        return { source, failure: error };
+    }
+}
 
 export type AgentSessionInventoryItem = Readonly<{
     paths: readonly string[] | null;
@@ -120,12 +136,12 @@ export function createAgentSessionsInventory(deps: Readonly<{
     discover(agentIds?: readonly string[], signal?: AbortSignal): Promise<readonly LocalHistorySource[]>;
     readKept(): Promise<readonly KeptSession[]>;
     releaseStaleKeeps?(kept: readonly KeptSession[], signal?: AbortSignal): Promise<void>;
-    prepareDates?(sources: readonly LocalHistorySource[], signal?: AbortSignal): Promise<ReadLeavesAt>;
+    prepareDates?(source: LocalHistorySource, signal?: AbortSignal): Promise<ReadLeavesAt>;
     now?: () => number;
     noticeMs?: number;
 }>) {
     let viewCount = 0;
-    let snapshot: { task: Promise<readonly InventoryEntry[]>; abort: AbortController; pendingReads: number } | undefined;
+    let snapshot: { task: Promise<InventorySnapshot>; abort: AbortController; pendingReads: number } | undefined;
 
     function invalidate() {
         snapshot?.abort.abort();
@@ -142,12 +158,12 @@ export function createAgentSessionsInventory(deps: Readonly<{
         };
     }
 
-    async function walk(sources: readonly LocalHistorySource[], signal?: AbortSignal): Promise<readonly InventoryEntry[]> {
-        return (await Promise.all(sources.map(async source => (await source.listMetadata(signal))
-            .map(candidate => ({ source, candidate }))))).flat();
+    function walk(sources: readonly LocalHistorySource[], signal: AbortSignal): Promise<InventorySnapshot> {
+        return Promise.all(sources.map(source => readLocalHistorySource(source, async () =>
+            (await source.listMetadata(signal)).map(candidate => ({ source, candidate })), signal)));
     }
 
-    async function readSnapshot(signal?: AbortSignal, sources?: readonly LocalHistorySource[]): Promise<readonly InventoryEntry[]> {
+    async function readSnapshot(signal?: AbortSignal, sources?: readonly LocalHistorySource[]): Promise<InventorySnapshot> {
         signal?.throwIfAborted();
         if (!snapshot) {
             const abort = new AbortController();
@@ -190,7 +206,8 @@ export function createAgentSessionsInventory(deps: Readonly<{
         selected: readonly InventoryEntry[],
         options: Readonly<{
             hydrate: boolean; signal?: AbortSignal; records?: readonly KeptSession[];
-            leavesAt?: ReadLeavesAt;
+            dates?: ReadonlyMap<LocalHistorySource, ReadLeavesAt>;
+            onSourceFailure?: (outcome: SourceFailure) => void;
         }>,
     ): Promise<readonly AgentSessionInventoryItem[]> {
         if (!selected.length) return [];
@@ -205,10 +222,16 @@ export function createAgentSessionsInventory(deps: Readonly<{
                 options.signal?.throwIfAborted();
                 const rows = sourceRows.slice(offset, offset + pageLimit);
                 const original = rows.map(row => row.candidate);
-                const [logs, hydrated] = await Promise.all([
+                const outcome = await readLocalHistorySource(source, () => Promise.all([
                     source.describe(original.map(candidateLocator), options.signal),
                     options.hydrate ? source.hydrate?.(original, options.signal) ?? original : original,
-                ]);
+                ]), options.signal);
+                if ('failure' in outcome) {
+                    if (!options.onSourceFailure) throw outcome.failure;
+                    options.onSourceFailure(outcome);
+                    break;
+                }
+                const [logs, hydrated] = outcome.value;
                 const descriptions = new Map(logs.map(log => [log.remoteSessionId, log]));
                 for (const [index, entry] of rows.entries()) {
                     const key = localHistoryEntryKey(entry);
@@ -233,7 +256,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
                         subagentTranscripts: log.subagentTranscripts,
                         keptAtMs: activeRecord?.keptMs ?? null,
                         ...(annotations.get(key) ?? unknownAnnotation),
-                        leavesAtMs: options.leavesAt?.(source, currentActivity, activeRecord) ?? null,
+                        leavesAtMs: options.dates?.get(source)?.(currentActivity, activeRecord) ?? null,
                         ...(source.externalSource && { externalSource: source.externalSource }),
                     });
                 }
@@ -260,7 +283,13 @@ export function createAgentSessionsInventory(deps: Readonly<{
     async function find(paths: readonly string[]): Promise<readonly AgentSessionInventoryItem[]> {
         if (!paths.length) return [];
         const watchedSnapshot = viewCount > 0 ? snapshot?.task : undefined;
-        const known = watchedSnapshot ? await findWithin(paths, await watchedSnapshot) : [];
+        const watchedEntries = watchedSnapshot ? (await watchedSnapshot).flatMap(outcome => {
+            if ('value' in outcome) return outcome.value;
+            // A partial file census cannot prove custody of a persisted path.
+            if (outcome.source.storage === 'files') throw outcome.failure;
+            return [];
+        }) : [];
+        const known = await findWithin(paths, watchedEntries);
         const knownPaths = createStoragePathIndex(known.flatMap(row => row.paths ?? []), path => path);
         const remaining = paths.filter(path => !knownPaths.hasAncestor(path));
         if (!remaining.length) return known;
@@ -293,16 +322,37 @@ export function createAgentSessionsInventory(deps: Readonly<{
     async function list(
         input: Omit<LocalHistorySessionsListInputV1, 'machineId' | 'serverId'>,
         signal?: AbortSignal,
-    ): Promise<Readonly<{ rows: readonly AgentSessionInventoryItem[]; nextCursor: string | null; totalCount: number }>> {
-        const snapshotRows = await readSnapshot(signal);
+    ): Promise<Omit<LocalHistorySessionsListResultV1, 'rows'> & Readonly<{ rows: readonly AgentSessionInventoryItem[] }>> {
+        const census = await readSnapshot(signal);
         const kept = await deps.readKept();
         const records = keptIndex(kept);
         const selected = input.source ? localHistorySourceKey(input.source) : null;
         const search = input.search?.trim().toLowerCase();
-        const leavesAt = await deps.prepareDates?.([...new Set(snapshotRows.map(row => row.source))], signal) ?? (() => null);
+        const failures = new Map<LocalHistorySource, UnavailableSource>();
+        const noteFailure = ({ source, failure }: SourceFailure) => failures.set(source, {
+            source: source.key, label: source.label, code: failure.code, retryable: failure.retryable,
+        });
+        const dates = new Map<LocalHistorySource, ReadLeavesAt>();
+        const prepareDates = deps.prepareDates;
+        const prepared = await Promise.all(census.map(async outcome => {
+            const { source } = outcome;
+            if (selected && localHistorySourceKey(source.key) !== selected) return [];
+            if ('failure' in outcome) {
+                noteFailure(outcome);
+                return [];
+            }
+            if (outcome.value.length && prepareDates) {
+                const result = await readLocalHistorySource(source, () => prepareDates(source, signal), signal);
+                if ('failure' in result) {
+                    noteFailure(result);
+                    return [];
+                }
+                dates.set(source, result.value);
+            }
+            return outcome.value;
+        }));
         const now = (deps.now ?? Date.now)();
-        const rows = snapshotRows.flatMap(entry => {
-            if (selected && localHistorySourceKey(entry.source.key) !== selected) return [];
+        const rows = prepared.flat().flatMap(entry => {
             const { candidate } = entry;
             if (input.project && candidate.cwd !== input.project) return [];
             if (search && ![candidate.remoteSessionId, candidate.cwd, candidate.title, candidate.logFacts?.primaryPath]
@@ -311,7 +361,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
             const activity = record && (record.touchedMtimeMs === null
                 ? candidate.updatedAtMs <= record.keptMs : Math.floor(record.touchedMtimeMs) === candidate.updatedAtMs)
                 ? record.activityMs : null;
-            const dueAt = leavesAt(entry.source, candidate.updatedAtMs, activity === null ? undefined : record);
+            const dueAt = dates.get(entry.source)?.(candidate.updatedAtMs, activity === null ? undefined : record) ?? null;
             if (input.leavingSoon && (dueAt === null || dueAt > now + (deps.noticeMs ?? 0))) return [];
             return [{ entry, activity: activity ?? candidate.updatedAtMs, dueAt }];
         });
@@ -330,8 +380,16 @@ export function createAgentSessionsInventory(deps: Readonly<{
             });
         }
         const end = offset + Math.min(input.pageSize ?? pageLimit, pageLimit);
-        const page = await enrich(rows.slice(offset, end).map(row => row.entry), { hydrate: true, records: kept, signal, leavesAt });
-        return { rows: page, nextCursor: end < rows.length ? String(end) : null, totalCount: rows.length };
+        const page = await enrich(rows.slice(offset, end).map(row => row.entry), {
+            hydrate: true, records: kept, signal, dates, onSourceFailure: noteFailure,
+        });
+        return {
+            rows: page, nextCursor: end < rows.length ? String(end) : null, totalCount: rows.length,
+            ...(failures.size > 0 && { unavailableSources: census.flatMap(({ source }) => {
+                const row = failures.get(source);
+                return row ? [row] : [];
+            }) }),
+        };
     }
 
     return { retainView, invalidate, readSnapshot, enrich, roots, find, list };

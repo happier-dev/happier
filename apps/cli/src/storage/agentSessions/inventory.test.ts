@@ -87,7 +87,7 @@ describe('local history inventory', () => {
         const inventory = createAgentSessionsInventory({ discover: async () => [source], readKept: async () => [] });
         const releaseFirst = inventory.retainView();
         const releaseSecond = inventory.retainView();
-        expect(await inventory.readSnapshot()).toHaveLength(2);
+        expect(await inventory.readSnapshot()).toMatchObject([{ value: [{ candidate: { remoteSessionId: 'first' } }, { candidate: { remoteSessionId: 'second' } }] }]);
         const newest = await inventory.list({ sort: 'newest', pageSize: 1 });
         expect(newest).toMatchObject({ rows: [{ remoteSessionId: 'second', title: 'Title for second' }], totalCount: 2 });
         releaseFirst();
@@ -98,7 +98,7 @@ describe('local history inventory', () => {
         expect(hydrated).toEqual([['second'], ['first']]);
         releaseSecond();
         const openAgain = inventory.retainView();
-        expect(await inventory.readSnapshot()).toHaveLength(2);
+        expect(await inventory.readSnapshot()).toMatchObject([{ value: [{ candidate: { remoteSessionId: 'first' } }, { candidate: { remoteSessionId: 'second' } }] }]);
         expect(walks).toBe(2);
         openAgain();
     });

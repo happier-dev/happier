@@ -73,8 +73,8 @@ it('lists and snoozes, then recomputes kept notices when real Claude native rete
     const keptSessionsFile = join(root, 'agent-sessions-kept.json');
     const original = JSON.stringify({ type: 'user', sessionId: remoteSessionId, cwd: '/workspace',
         message: { role: 'user', content: 'fixture' } }) + '\n';
-    const env = createEnvKeyScope(['HOME', 'USERPROFILE', 'CLAUDE_CONFIG_DIR']);
-    env.patch({ HOME: root, USERPROFILE: root, CLAUDE_CONFIG_DIR: claudeHome });
+    const env = createEnvKeyScope(['HOME', 'USERPROFILE', 'CLAUDE_CONFIG_DIR', 'HAPPIER_CLAUDE_CONFIG_DIR']);
+    env.patch({ HOME: root, USERPROFILE: root, CLAUDE_CONFIG_DIR: claudeHome, HAPPIER_CLAUDE_CONFIG_DIR: claudeHome });
     const { createAdmittedPluginRuntimeFixture } = await import('@/plugins/testkit/admittedRuntime');
     const { pluginReloadController } = await import('@/plugins/runtime/reload/singleton');
     const { createLocalHistoryService } = await import('@/storage/agentSessions/localHistoryService');

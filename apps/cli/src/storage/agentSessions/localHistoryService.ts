@@ -17,7 +17,7 @@ import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExt
 import { ExternalSessionProviderFailureError } from '@/session/external/providerOps';
 import { logger } from '@/ui/logger';
 import {
-    createAgentSessionsInventory, localHistorySourceKey,
+    createAgentSessionsInventory, localHistorySourceKey, readLocalHistorySource,
     type AgentSessionInventoryItem, type LocalHistorySource,
 } from './inventory';
 import { createKeptSessionsStore, keptSessionKey, readKeptSessionActivity, type KeptSession } from './keptSessions';
@@ -83,10 +83,12 @@ export function createLocalHistoryService(deps: Readonly<{
         });
     });
 
+    async function readRetention(source: LocalHistorySource, signal?: AbortSignal) {
+        return await source.retention?.read(signal) ?? null;
+    }
+
     async function readRetentionRows(sources: readonly LocalHistorySource[], signal?: AbortSignal) {
-        return Promise.all(sources.map(async source => ({
-            source, retention: await source.retention?.read(signal) ?? null,
-        })));
+        return Promise.all(sources.map(async source => ({ source, retention: await readRetention(source, signal) })));
     }
 
     type RetentionRows = Awaited<ReturnType<typeof readRetentionRows>>;
@@ -182,9 +184,9 @@ export function createLocalHistoryService(deps: Readonly<{
                 return withNotice(records, current, await retentionForRecords(current, sources, signal), undefined);
             });
         },
-        async prepareDates(sources, signal) {
-            const periods = periodsFromRows(await readRetentionRows(sources, signal));
-            return (source, activity, record) => leavesAt(periods, source.key, activity, record);
+        async prepareDates(source, signal) {
+            const periods = periodsFromRows(await readRetentionRows([source], signal));
+            return (activity, record) => leavesAt(periods, source.key, activity, record);
         },
     });
 
@@ -261,35 +263,38 @@ export function createLocalHistoryService(deps: Readonly<{
 
     async function status(input: Unrouted<LocalHistoryStatusInputV1>, signal?: AbortSignal): Promise<LocalHistoryStatusResultV1> {
         const sources = await discover(undefined, signal);
-        const retentionRows = await readRetentionRows(sources, signal);
-        const snapshot = input.includeTotals ? await inventory.readSnapshot(signal, sources).catch((error: unknown) => {
-            signal?.throwIfAborted();
-            // An optional census can be unavailable while retention settings are readable.
-            if (error instanceof ExternalSessionProviderFailureError && error.code === 'agent_unavailable' && error.retryable) {
-                return null;
-            }
-            throw error;
-        }) : null;
+        const retentionRows = await Promise.all(sources.map(source =>
+            readLocalHistorySource(source, () => readRetention(source, signal), signal)));
+        const snapshot = input.includeTotals ? await inventory.readSnapshot(signal, sources) : [];
         const totals = new Map<string, { count: number; sizeBytes: number | null }>();
-        for (const { source, candidate } of snapshot ?? []) {
-            const key = localHistorySourceKey(source.key);
-            const previous = totals.get(key) ?? { count: 0, sizeBytes: 0 };
-            const bytes = candidate.logFacts?.sizeBytes ?? null;
-            totals.set(key, { count: previous.count + 1, sizeBytes: previous.sizeBytes === null || bytes === null ? null : previous.sizeBytes + bytes });
+        for (const outcome of snapshot) {
+            if ('failure' in outcome) continue;
+            let sizeBytes: number | null = 0;
+            for (const { candidate } of outcome.value) {
+                const bytes = candidate.logFacts?.sizeBytes;
+                if (bytes == null) {
+                    sizeBytes = null;
+                    break;
+                }
+                sizeBytes += bytes;
+            }
+            totals.set(localHistorySourceKey(outcome.source.key), { count: outcome.value.length, sizeBytes });
         }
         const dueAtMs = kept.dueAtMs();
         const leavingSoonCount = input.includeTotals && dueAtMs !== null && dueAtMs <= now()
             ? (await due(undefined, signal)).rows.length
             : undefined;
         return {
-            sources: retentionRows.map(({ source, retention }) => {
+            sources: retentionRows.map(outcome => {
+                const { source } = outcome;
+                const retention = 'value' in outcome ? outcome.value : null;
                 const total = totals.get(localHistorySourceKey(source.key));
                 return {
                     source: source.key, label: source.label, storage: source.storage,
                     canKeep: Boolean(source.keep),
                     retention: projectRetention(retention),
-                    olderThanDays: null, count: snapshot ? total?.count ?? 0 : null,
-                    sizeBytes: snapshot ? total ? total.sizeBytes : 0 : null,
+                    olderThanDays: null, count: total?.count ?? null,
+                    sizeBytes: total?.sizeBytes ?? null,
                 };
             }),
             keptDueAtMs: kept.dueAtMs(),

@@ -399,6 +399,12 @@ export type MachineStorageActionResultById = {
         rows: ActionDtoShape_aa881229e28d0d2d[];
         nextCursor: null | string;
         totalCount: number;
+        unavailableSources?: undefined | {
+            source: ActionDtoShape_47c0b3b50abace19;
+            label: string;
+            code: string;
+            retryable: boolean;
+        }[];
     };
     readonly "machines.localHistory.cleanup.preview": {
         count: number;

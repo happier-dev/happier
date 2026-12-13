@@ -293,6 +293,7 @@ function DeckActions(props: Readonly<{
                     testID="keep-stack-keep"
                     size="sheet"
                     title={props.keepLabel}
+                    titleNumberOfLines={2}
                     leading={<Icon name="push-pin" size={16} color={theme.colors.surface.base} />}
                     trailing={<KeyboardShortcutHint label="→" tone="onFill" />}
                     accessibilityHint={props.keepHint}

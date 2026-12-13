@@ -330,6 +330,27 @@ describe('MachineStorageTab', () => {
         expect(screen.getTextContent()).not.toContain(t('machineStorage.localHistory.databaseDelete'));
     });
 
+    it('shows a source refusal alongside healthy Local History entries', async () => {
+        const claude = { agentId: 'claude', sourceKey: 'native' };
+        const opencode = { agentId: 'opencode', sourceKey: 'managed' };
+        const row: LocalHistorySessionRowV1 = {
+            source: claude, remoteSessionId: 'healthy-log', title: 'Claude Session', project: null,
+            updatedAtMs: SUMMARY.sizedAt, sizeBytes: 40, subagentTranscripts: 0, linkedSessionId: null,
+            leavesAtMs: null, kept: false, ref: null, item: null,
+        };
+        const { screen } = await mount({ id: 'storage', page: 'agentSessions' }, {}, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return { sources: [], keptDueAtMs: null };
+            if (rpc.method === LOCAL_HISTORY_ACTION.list) return {
+                rows: [row], nextCursor: null, totalCount: 1,
+                unavailableSources: [{ source: opencode, label: 'OpenCode', code: 'agent_unavailable', retryable: true }],
+            };
+        });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Claude Session'), { timeout: 1000 });
+        expect(screen.findByTestId('local-history-unavailable-opencode-managed')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('OpenCode');
+    });
+
     it('restores a due Machine reminder after its native source returns and reads only the visible Keep card', async () => {
         const now = Date.now();
         const newNotice = now + 10_000;

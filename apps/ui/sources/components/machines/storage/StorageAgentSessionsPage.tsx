@@ -52,6 +52,7 @@ export function StorageAgentSessionsPage(props: Target & Readonly<{ onBack: () =
     const [cursorHistory, setCursorHistory] = React.useState<readonly (string | undefined)[]>([]);
     const list = useLocalHistoryPage(target, query, revision);
     const rows = list.value?.rows ?? NO_ROWS;
+    const unavailable = list.value?.unavailableSources;
     const sources = totals.value?.sources ?? NO_SOURCES;
     const sourcesByKey = React.useMemo(() => new Map(sources.map(row => [localHistorySourceKey(row.source), row])), [sources]);
     const refresh = () => {
@@ -163,6 +164,14 @@ export function StorageAgentSessionsPage(props: Target & Readonly<{ onBack: () =
                                 selectedId={sort} onSelect={id => editQuery({ sort: SORTS.find(value => value === id) })} />
                         </View>
                     </ItemGroup>
+                    {unavailable?.length ? (
+                        <ItemGroup header="none">
+                            {unavailable.map(row => <SurfaceStateCard key={localHistorySourceKey(row.source)}
+                                testID={`local-history-unavailable-${row.source.agentId}-${row.source.sourceKey}`}
+                                kind="warning" size="line" lineLayout="notice"
+                                title={row.label} reason={t('machineStorage.localHistory.sourceUnavailable')} diagnosticCode={row.code} />)}
+                        </ItemGroup>
+                    ) : null}
                     {rows.length ? (
                         <ItemGroup header="none">
                             <SessionTableHead compact={layout.compact} />
@@ -193,7 +202,7 @@ export function StorageAgentSessionsPage(props: Target & Readonly<{ onBack: () =
                                 </View>
                             ) : null}
                         </ItemGroup>
-                    ) : !failure ? <ItemGroup>
+                    ) : !failure && !unavailable?.length ? <ItemGroup>
                         <SurfaceStateCard kind={pending ? 'loading' : 'empty'}
                             title={t(pending ? 'machineStorage.localHistory.loading' : filtered ? 'machineStorage.localHistory.noMatches' : 'machineStorage.localHistory.empty')} />
                     </ItemGroup> : null}
