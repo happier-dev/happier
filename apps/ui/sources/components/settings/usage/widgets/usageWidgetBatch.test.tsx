@@ -2121,7 +2121,8 @@ it('requests calendar activity for Plan Fit and pending reset work only for Rese
     expect(Number(planFit?.activityResolution !== 'calendar')).toBe(0);
 });
 
-it('uses Home Plan Fit prices without downloading tariffs until private pricing needs them', async () => {
+it.each(['usage_plan_fit', 'usage_daily', 'usage_cost_facts'] as const)(
+  'uses Home prices for %s without downloading tariffs until private pricing needs them', async widgetId => {
   const { settingsParse } = await import('@/sync/domains/settings/settings');
   const { saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
   const priceCatalog = {
@@ -2162,17 +2163,17 @@ it('uses Home Plan Fit prices without downloading tariffs until private pricing 
     storage.setState({ settingsScope: accountScope, settings, settingsVersion: version });
   };
   setPrices({});
-  let plan: UsageWidgetBodyModel | undefined;
-  function PlanFit() {
-    plan = useUsageWidgetModel({ ...scope, period: { startMs: 0, endMs: 1000 }, costBasis: 'api_equivalent' }, 'usage_plan_fit').model;
+  let widget: UsageWidgetBodyModel | undefined;
+  function Widget() {
+    widget = useUsageWidgetModel({ ...scope, period: { startMs: 0, endMs: 1000 }, costBasis: 'api_equivalent' }, widgetId).model;
     return null;
   }
   await renderScreen(<InjectedAuthProvider credentials={credentials}><UsageWidgetBatchProvider clauses={clauses}>
-    <PlanFit />
+    <Widget />
   </UsageWidgetBatchProvider></InjectedAuthProvider>);
   const deliveredTariffBytes = () => deliveries.reduce((bytes, delivery) => bytes + (delivery.priceCatalog
     ? new TextEncoder().encode(JSON.stringify(delivery.priceCatalog)).byteLength : 0), 0);
-  const apiSpend = () => plan?.slice?.costFactTotals?.find(fact => fact.kind === 'api_equivalent')?.amountUsd;
+  const apiSpend = () => widget?.slice?.costFactTotals?.find(fact => fact.kind === 'api_equivalent')?.amountUsd;
   await expect.poll(apiSpend).toBe(3);
   expect(deliveries).toHaveLength(1);
   expect(deliveredTariffBytes()).toBe(0);

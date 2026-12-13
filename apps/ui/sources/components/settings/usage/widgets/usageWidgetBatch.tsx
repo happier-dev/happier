@@ -107,6 +107,7 @@ export function isUsageQueryWidget(id: string): id is UsageQueryWidgetId {
 type UsageWidgetBodyResource = Pick<UsageWidgetResource, 'entry' | 'lifetime'>;
 export type UsageWidgetBodyBatch = Readonly<{
   clauses: UsageWidgetBatchClauses;
+  hasPrivatePriceOverrides: boolean;
   register(id: string, registration: BoundRegistration): () => void;
   resource: UsageWidgetBodyResource;
 }>;
@@ -178,6 +179,7 @@ export function UsageWidgetBatchProvider(
 ) {
   const auth = useAuth();
   const viewer = useActiveServerAccountScope();
+  const hasPrivatePriceOverrides = useStorage(readHasPrivatePriceOverrides, PRICE_OVERRIDE_SETTINGS);
   const [rows, setRows] = React.useState<ReadonlyMap<string, BoundRegistration>>(
     () => new Map(),
   );
@@ -274,8 +276,8 @@ export function UsageWidgetBatchProvider(
   );
   const { entry, lifetime } = resource;
   // Bodies already own their registration. Only batch admission changes their shared Resource.
-  const bodyBatch = React.useMemo(() => ({ clauses: props.clauses, register, resource: { entry, lifetime } }),
-    [props.clauses, register, entry, lifetime]);
+  const bodyBatch = React.useMemo(() => ({ clauses: props.clauses, hasPrivatePriceOverrides, register, resource: { entry, lifetime } }),
+    [props.clauses, hasPrivatePriceOverrides, register, entry, lifetime]);
   const subscribe = useUsageWidgetResourceSubscription(entry);
   const readPresentationReady = React.useCallback(
     () => !inventoryCollecting && entry?.isPresentationReady() !== false, [entry, inventoryCollecting],
@@ -361,9 +363,9 @@ export function usesUsageModelFlow(breakdown: JsonValue | undefined): boolean {
   return Array.isArray(breakdown) && breakdown.includes('model');
 }
 
-const PLAN_FIT_PRICE_SETTINGS = { profileScope: true, settingsScope: true, settings: ['usageModelPriceOverridesV1'] } as const;
-const noPlanFitPriceOverrides = () => false;
-function hasPlanFitPriceOverrides({ profileScope, settingsScope, settings }: StorageState): boolean {
+const PRICE_OVERRIDE_SETTINGS = { profileScope: true, settingsScope: true, settings: ['usageModelPriceOverridesV1'] } as const;
+const noPrivatePriceOverrides = () => false;
+function readHasPrivatePriceOverrides({ profileScope, settingsScope, settings }: StorageState): boolean {
   if (!profileScope) return false;
   const { usageModelPriceOverridesV1 } = readAccountSettingsForScope({
     scope: profileScope, focusedScope: settingsScope, focusedSettings: settings,
@@ -377,7 +379,7 @@ export function resolveUsageWidgetQuery(
   widgetId: UsageQueryWidgetId,
   includeQuotaExactHistory: boolean,
   coachGlance = false,
-  planFitNeedsPriceCatalog = false,
+  hasPrivatePriceOverrides = false,
 ): BoundRegistration | null {
   try {
     const descriptor = readBuiltinWidgetDescriptorV1({ kind: 'builtin', id: widgetId })!;
@@ -405,6 +407,8 @@ export function resolveUsageWidgetQuery(
     const autopsy = singleSession && (widgetId === 'usage_session_value'
       || widgetId === 'usage_recap' && style !== 'personalRecords');
     const rhythmMetric = queryInput.metric ?? 'tokens';
+    const demand = USAGE_WIDGET_DEMAND[widgetId];
+    const readsAccounting = !('includeAccounting' in demand) || demand.includeAccounting;
     const query = normalizeUsageQuery({ ...queryClauses, ...queryInput, includeAccounting: true,
       // Bodies own their evidence demand; page clauses cannot force raw rows
       // into a summary body or turn a detailed Work body into a summary.
@@ -412,8 +416,8 @@ export function resolveUsageWidgetQuery(
       includeSeries: false, includeInsights: false, includeActivity: false, activityResolution: 'both',
       includeLeaders: false, includeModelTimeline: false, includeEngineTimeline: undefined, includeMessageStats: false, includeQuotaHistory: false, includeQuotaExactHistory, includeComparison: false,
       includeTranscriptEvidence: false, deferUnconvertedTranscripts: undefined, includeCoach: false, includeQuota: false,
-      ...USAGE_WIDGET_DEMAND[widgetId],
-      ...(widgetId === 'usage_plan_fit' ? { includePriceCatalog: planFitNeedsPriceCatalog } : {}),
+      ...demand,
+      includePriceCatalog: readsAccounting && hasPrivatePriceOverrides,
       includeQuotaPendingWork: widgetId !== 'usage_resets' && 'includeQuota' in USAGE_WIDGET_DEMAND[widgetId] ? false : undefined,
       ...(widgetId === 'usage_coach' && coachGlance ? { includeTranscriptEvidence: false, deferUnconvertedTranscripts: true } : {}),
       ...(typeof queryInput.includeQuotaHistory === 'boolean' ? { includeQuotaHistory: queryInput.includeQuotaHistory } : {}),
@@ -476,12 +480,12 @@ export function useUsageWidgetDemand(
   const includeQuotaExactHistory = exactReaders > 0;
   const presentation = useWidgetPresentation();
   const coachGlance = widgetId === 'usage_coach' && isUsageCoachGlance(presentation);
-  const isPlanFit = widgetId === 'usage_plan_fit';
-  const planFitNeedsPriceCatalog = useStorage(isPlanFit ? hasPlanFitPriceOverrides : noPlanFitPriceOverrides,
-    isPlanFit ? PLAN_FIT_PRICE_SETTINGS : undefined);
+  const ownPrivatePriceOverrides = useStorage(batch ? noPrivatePriceOverrides : readHasPrivatePriceOverrides,
+    batch ? undefined : PRICE_OVERRIDE_SETTINGS);
+  const hasPrivatePriceOverrides = batch?.hasPrivatePriceOverrides ?? ownPrivatePriceOverrides;
   const registration = React.useMemo(
-    () => resolveUsageWidgetQuery(clauses, input, widgetId, includeQuotaExactHistory, coachGlance, planFitNeedsPriceCatalog),
-    [clauses, inputKey, widgetId, includeQuotaExactHistory, coachGlance, planFitNeedsPriceCatalog],
+    () => resolveUsageWidgetQuery(clauses, input, widgetId, includeQuotaExactHistory, coachGlance, hasPrivatePriceOverrides),
+    [clauses, inputKey, widgetId, includeQuotaExactHistory, coachGlance, hasPrivatePriceOverrides],
   );
   const register = batch?.register;
   React.useLayoutEffect(
