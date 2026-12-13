@@ -154,6 +154,19 @@ describe('storage notification locality', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('re-runs a selector when a declared input changes even though its tracked key did not', async () => {
+        let external = 'before';
+        const hook = await renderHook(() => useStorage(
+            state => `${Object.keys(state.machines).length}:${external}`,
+            { machines: true, settings: true },
+        ));
+        try {
+            external = 'after';
+            await act(async () => { storage.setState({ settings: { ...storage.getState().settings } }); });
+            expect(hook.getCurrent()).toBe(`${Object.keys(storage.getState().machines).length}:after`);
+        } finally { await hook.unmount(); }
+    });
+
     it('tracks canonical getState reads made beneath a selector', async () => {
         storage.setState({ sessions: { indirect: createSessionFixture({ id: 'indirect', active: true }) } });
         const hook = await renderHook(() => storage(() => storage.getState().sessions.indirect?.active));

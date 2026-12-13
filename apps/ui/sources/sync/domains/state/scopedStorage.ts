@@ -227,6 +227,20 @@ function isTrackedRootKeyUnchanged(
     return true;
 }
 
+/** A declared scope names inputs the selector may read opaquely, so a change there re-runs it. */
+function isDeclaredScopeUnchanged(
+    nextRecord: Record<PropertyKey, unknown>,
+    prevRecord: Record<PropertyKey, unknown>,
+    scope: StorageSubscriptionScope | undefined,
+): boolean {
+    if (scope === undefined) return true;
+    for (const key in scope) {
+        if (!Object.hasOwn(scope, key) || scope[key as keyof StorageState] === undefined) continue;
+        if (!isTrackedRootKeyUnchanged(nextRecord, prevRecord, key, scope)) return false;
+    }
+    return true;
+}
+
 /** Keep Zustand's state/setter and make its existing subscribe path route by consumed keys. */
 export function scopeStorageSubscriptions(store: StoreApi<StorageState>): ScopedStorage {
     store.subscribe((state, previous) => {
@@ -414,7 +428,9 @@ export function scopeStorageSubscriptions(store: StoreApi<StorageState>): Scoped
                     if (state === lastState) {
                         return lastValue;
                     }
-                    if (lastState !== undefined) {
+                    const nextRecord = state as unknown as Record<PropertyKey, unknown>;
+                    const prevRecord = lastState as unknown as Record<PropertyKey, unknown> | undefined;
+                    if (prevRecord !== undefined && isDeclaredScopeUnchanged(nextRecord, prevRecord, currentScope)) {
                         if (lastTrackedMode === 2) {
                             lastState = state;
                             return lastValue;
@@ -422,19 +438,12 @@ export function scopeStorageSubscriptions(store: StoreApi<StorageState>): Scoped
                         if (
                             lastTrackedMode === 3
                             && lastSingleKey !== NO_TRACKED_KEY
-                            && isTrackedRootKeyUnchanged(
-                                state as unknown as Record<PropertyKey, unknown>,
-                                lastState as unknown as Record<PropertyKey, unknown>,
-                                lastSingleKey,
-                                currentScope,
-                            )
+                            && isTrackedRootKeyUnchanged(nextRecord, prevRecord, lastSingleKey, currentScope)
                         ) {
                             lastState = state;
                             return lastValue;
                         }
                         if (lastTrackedMode === 4 && lastMultiKeys !== null) {
-                            const nextRecord = state as unknown as Record<PropertyKey, unknown>;
-                            const prevRecord = lastState as unknown as Record<PropertyKey, unknown>;
                             let allTrackedUnchanged = true;
                             for (let i = 0; i < lastMultiKeys.length; i += 1) {
                                 const trackedKey = lastMultiKeys[i]!;
