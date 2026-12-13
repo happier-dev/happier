@@ -3,7 +3,10 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { prepareActionCompletionV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -12,10 +15,11 @@ import {
   ProjectSourcesReadOutputV1Schema,
 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
-import { createIsolatedFakeClaudeControlShim, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
+import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
@@ -96,6 +100,10 @@ describe('Project Source lifetime after a creator erases their Account', () => {
     expect(await manager.execute('home.accounts.delete', { accountId: accountId(account) }, {
       presentUserConfirmation: { actionId: 'home.accounts.delete' },
     })).toMatchObject({ ok: true, result: { status: 'deleted' } });
+    const response = await fetch(new URL('/v1/account/settings', fixture.server.baseUrl), {
+      headers: { Authorization: `Bearer ${account.auth.token}` },
+    });
+    expect(response.status).toBe(401);
   }
 
   async function createEnvironment(author: Account, sourceId: string, machineId: string) {
@@ -162,11 +170,6 @@ describe('Project Source lifetime after a creator erases their Account', () => {
     await waitFor(async () => (await fetchSessionV2(fixture.server.baseUrl, retiring.auth.token, session.sessionId))
       .latestTurnStatus === 'completed', { context: 'the private Source Session completes its native turn', intervalMs: 1_000 });
     await erase(retiring);
-    // The erasing Account's credential is tested at the real Home transport.
-    const response = await fetch(new URL('/v1/account/settings', fixture.server.baseUrl), {
-      headers: { Authorization: `Bearer ${retiring.auth.token}` },
-    });
-    expect(response.status).toBe(401);
     expect(ArtifactActionOutputSchemasV1['artifact.get'].parse(await invoke(manager, 'artifact.get', { artifactId })))
       .toMatchObject({ artifact: { header: { title: 'Release project context' } } });
   });
@@ -228,85 +231,139 @@ describe('Project Source lifetime after a creator erases their Account', () => {
     expect(await readEnvironment(manager, environmentId)).toEqual(before);
   });
 
-  it.fails('starts a Team Project with both defaults after the author retires (Team U2/U3 and Presets and Crews U1/U3/U11, F14)', async () => {
-    const [creator, requester, outsider] = await Promise.all([
-      fixture.createAccount('project-defaults-creator'), fixture.createAccount('project-defaults-requester'),
-      fixture.createAccount('project-defaults-outsider'),
-    ]);
-    for (const [member, role] of [[creator, 'admin'], [requester, 'member']] as const) {
-      await invoke(manager, 'teams.members.add', { v: 1, teamId, role, accountId: accountId(member), historyAccess: 'all_existing' });
-    }
-    const native = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'team-project-defaults-native'),
-      captureEnvironmentKeys: [], logFullStdin: true });
-    const machine = await fixture.enrollDaemon(manager, { env: { HAPPIER_CLAUDE_PATH: native.executablePath } });
-    const principal = { kind: 'account', accountId: accountId(requester) };
-    expect(await manager.executeAsPerson('machines.access.grant.set', {
-      ...machine.target, principal, level: 'view',
-    })).toMatchObject({ ok: true });
-    const listGrant = async () => MachineAccessGrantsListResponseV1Schema.parse(await invoke(requester, 'machines.access.grants.list', machine.target));
-    if ((await listGrant()).access?.accessState === 'key_pending') {
-      expect(await manager.executeAsPerson('machines.access.prepareKeys', machine.target)).toMatchObject({ ok: true });
-    }
-    expect((await listGrant()).access?.accessState).toBe('ready');
-
-    const owner = { kind: 'team', teamId } as const;
-    const source = await createSource(creator, 'Release shared Project', owner);
-    const now = Date.now();
-    const startAsPresetId = randomUUID();
-    fixture.takeRequestObservations();
-    expect(await invoke(creator, 'session_presets.create' as ActionId, { owner, expectedRevision: 'absent', profile: {
-      v: 3, id: startAsPresetId, name: 'Release review', createdAt: now, updatedAt: now,
-      startsAs: { kind: 'role', roleId: 'assistant' },
-    } })).toMatchObject({ status: 'updated', id: startAsPresetId });
-    const presetWrites = fixture.takeRequestObservations().filter(({ method }) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method));
-    expect(presetWrites.filter(({ path }) => path === '/v1/artifacts')).toHaveLength(1);
-    expect(presetWrites.filter(({ path }) => path.startsWith('/v1/account/settings'))).toEqual([]);
-
-    async function createCrew(name: string, job: string) {
-      const crew = await invoke(creator, 'crews.create' as ActionId, { owner, crew: { name, members: [
-        { rowId: randomUUID(), as: 'subagent', label: name, job },
-      ] } });
-      if (!isRecord(crew) || typeof crew.crewId !== 'string') throw new Error('Crew creation omitted its identity');
-      return crew.crewId;
-    }
-    const projectCrew = await createCrew('Project implementers', 'Check the implementation');
-    const defaultCrew = await createCrew('Release reviewers', 'Check the release evidence');
-    const sourceDefaults = { ...defaults, startAsPresetId, subagentsCrewId: defaultCrew };
-    let revision = source.revision;
-    for (const crewId of [projectCrew, defaultCrew]) {
-      const update = ProjectSourcesReadOutputV1Schema.parse(await invoke(creator, 'projects.sources.update', {
-        serverId: fixture.serverId, sourceId: source.id, expectedRevision: revision,
-        patch: { attachment: { kind: 'attach', attachment: { purpose: 'crew', ref: { kind: 'crew', artifactId: crewId } } },
-          ...(crewId === defaultCrew ? { sessionDefaults: { expectedRevision: 'absent', defaults: sourceDefaults } } : {}) },
-      }));
-      if (!update.ok) throw new Error(`Attaching the Team Crew refused: ${update.error}`);
-      revision = update.source.revision;
-    }
-    await erase(creator);
-    const live = await readSource(requester, source.id);
-    expect(live).toMatchObject({ source: { owner, attachments: [projectCrew, defaultCrew].map(artifactId =>
-      ({ purpose: 'crew', ref: { kind: 'crew', artifactId } })) }, sessionDefaults: { defaults: sourceDefaults } });
-
-    const start = { executionTarget: machine.target,
-      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+  describe('Team Project defaults on a shared Machine (F14)', () => {
+    let creator: Account;
+    let requester: Account;
+    let outsider: Account;
+    let machine: Awaited<ReturnType<TeamSetupFFixture['enrollDaemon']>>;
+    let nativeLog: string;
+    const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+    const targetKey = buildBackendTargetKeyV2(agentTarget);
+    const startOnMachine = () => ({
+      executionTarget: machine.target, agentTarget,
       directory: { kind: 'path', path: machine.workspaceDir }, terminal: { mode: 'plain' },
-      projectContext: { sourceRef: { serverId: fixture.serverId, sourceId: source.id } } };
-    expect(await outsider.executeAsPerson('session.spawn_new', start)).toMatchObject({ ok: false });
-    fixture.takeRequestObservations();
-    const result = await requester.executeAsPerson('session.spawn_new', start);
-    if (!result.ok) throw new Error(`Team Project start refused: ${result.errorCode}`);
-    const session = SessionSpawnNewActionResultV1Schema.parse(result.result);
-    if (session.type !== 'success') throw new Error(`Team Project start settled ${session.type}`);
-    expect(await requester.readSessionMetadata(session.sessionId)).toMatchObject({ permissionMode: 'read-only' });
-    const requests = fixture.takeRequestObservations();
-    expect(requests.filter(({ method, path }) => method === 'POST' && path === '/v1/sessions')).toHaveLength(1);
-    expect(requests.filter(({ path }) => path.includes(`/accounts/${accountId(creator)}/`))).toEqual([]);
-    const execute = await fixture.resolveSessionControlExecute(requester, machine);
-    const prompt = 'Check the release evidence in the shared Project.';
-    expect(await execute('session.message.send', { sessionId: session.sessionId, message: prompt, reply: 'none' }))
-      .toMatchObject({ ok: true, result: { status: 'accepted' } });
-    await waitForFakeClaudeUserText(native.logPath, text => text.includes(prompt));
-    await waitFor(async () => (await fetchSessionV2(fixture.server.baseUrl, requester.auth.token, session.sessionId))
-      .latestTurnStatus === 'completed', { context: 'the Team Project completes a native turn for its requester', intervalMs: 1_000 });
+      connectedServices: { v: 2, bindingsByServiceId: {} },
+    });
+
+    beforeAll(async () => {
+      creator = await fixture.createAccount('project-defaults-creator');
+      requester = await fixture.createAccount('project-defaults-requester');
+      outsider = await fixture.createAccount('project-defaults-outsider');
+      for (const [member, role] of [[creator, 'admin'], [requester, 'member']] as const) {
+        await invoke(manager, 'teams.members.add', { v: 1, teamId, role, accountId: accountId(member), historyAccess: 'all_existing' });
+      }
+      // The installed Account can share its Machine with the requester through a different Team.
+      const machineTeam = TeamSummaryV1Schema.parse(await invoke(manager, 'teams.create', {
+        v: 1, name: 'Machine collaborators', requestKey: randomUUID(), initialOwnerAccountId: accountId(manager),
+      }));
+      for (const member of [outsider, requester]) {
+        await invoke(manager, 'teams.members.add', { v: 1, teamId: machineTeam.id, role: 'member',
+          accountId: accountId(member), historyAccess: 'all_existing' });
+      }
+      const native = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'team-project-defaults-native'),
+        captureEnvironmentKeys: [], captureStartupInstructions: true, logFullStdin: true });
+      nativeLog = native.logPath;
+      machine = await fixture.enrollDaemon(outsider, { env: { HAPPIER_CLAUDE_PATH: native.executablePath } });
+      const granted = await outsider.executeAsPerson('machines.access.grant.set', {
+        ...machine.target, principal: { kind: 'account', accountId: accountId(requester) }, level: 'view',
+      });
+      expect(granted, JSON.stringify(granted)).toMatchObject({ ok: true, result: { kind: 'saved' } });
+      const readGrant = async () => MachineAccessGrantsListResponseV1Schema.parse(
+        await invoke(requester, 'machines.access.grants.list', machine.target),
+      );
+      if ((await readGrant()).access.accessState === 'key_pending') {
+        expect(await outsider.executeAsPerson('machines.access.prepareKeys', machine.target)).toMatchObject({ ok: true });
+      }
+      expect((await readGrant()).access.accessState).toBe('ready');
+    }, 0);
+
+    it('admits the outsider on the same Machine when no Project is requested', async () => {
+      const result = await outsider.executeAsPerson('session.spawn_new', startOnMachine());
+      if (!result.ok) throw new Error(`The independent Machine start refused: ${result.errorCode}`);
+      const birth = SessionSpawnNewActionResultV1Schema.parse(result.result);
+      if (birth.type !== 'success') throw new Error(`The independent Machine start settled ${birth.type}`);
+      expect(await outsider.readSessionMetadata(birth.sessionId)).toMatchObject({ machineId: machine.target.machineId });
+    });
+
+    it.fails('starts with the selected Team Preset and delegates a native turn to the selected Crew after creator erasure (Team U2/U3 and Presets and Crews U1/U3/U5/U11)', async () => {
+      const owner = { kind: 'team', teamId } as const;
+      const source = await createSource(creator, 'Release shared Project', owner);
+      const now = Date.now();
+      const startAsPresetId = randomUUID();
+      fixture.takeRequestObservations();
+      expect(await invoke(creator, 'session_presets.create' as ActionId, { owner, expectedRevision: 'absent', profile: {
+        v: 3, id: startAsPresetId, name: 'Release review', createdAt: now, updatedAt: now,
+        startsAs: { kind: 'role', roleId: 'assistant' },
+        defaultPermissionModeByTargetKey: { [targetKey]: 'read-only' },
+      } })).toMatchObject({ status: 'updated', id: startAsPresetId });
+      const presetWrites = fixture.takeRequestObservations().filter(({ method }) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method));
+      expect(presetWrites.filter(({ path }) => path === '/v1/artifacts')).toHaveLength(1);
+      expect(presetWrites.filter(({ path }) => path.startsWith('/v1/account/settings'))).toEqual([]);
+
+      async function createCrew(name: string, job: string) {
+        const row = { rowId: randomUUID(), as: 'subagent', label: name, job };
+        const crew = await invoke(creator, 'crews.create' as ActionId, { owner, crew: { name, members: [row] } });
+        if (!isRecord(crew) || typeof crew.crewId !== 'string') throw new Error('Crew creation omitted its identity');
+        return { id: crew.crewId, row };
+      }
+      const projectCrew = await createCrew('Project implementers', 'Check the implementation');
+      const defaultCrew = await createCrew('Release reviewers', 'Check the release evidence');
+      const sourceDefaults = { permissionModeByAgentTargetKey: { [targetKey]: 'default' },
+        startAsPresetId, subagentsCrewId: defaultCrew.id };
+      let revision = source.revision;
+      for (const crewId of [projectCrew.id, defaultCrew.id]) {
+        const update = ProjectSourcesReadOutputV1Schema.parse(await invoke(creator, 'projects.sources.update', {
+          serverId: fixture.serverId, sourceId: source.id, expectedRevision: revision,
+          patch: { attachment: { kind: 'attach', attachment: { purpose: 'crew', ref: { kind: 'crew', artifactId: crewId } } },
+            ...(crewId === defaultCrew.id ? { sessionDefaults: { expectedRevision: 'absent', defaults: sourceDefaults } } : {}) },
+        }));
+        if (!update.ok) throw new Error(`Attaching the Team Crew refused: ${update.error}`);
+        revision = update.source.revision;
+      }
+      await erase(creator);
+      const live = await readSource(requester, source.id);
+      expect(live).toMatchObject({ source: { owner, revision, attachments: [projectCrew.id, defaultCrew.id].map(artifactId =>
+        ({ purpose: 'crew', ref: { kind: 'crew', artifactId } })) }, sessionDefaults: { defaults: sourceDefaults } });
+
+      const sourceRef = { serverId: fixture.serverId, sourceId: source.id };
+      const start = { ...startOnMachine(), projectContext: { sourceRef } };
+      expect(ProjectSourcesReadOutputV1Schema.parse(await invoke(outsider, 'projects.sources.read', sourceRef)))
+        .toEqual({ ok: false, error: 'source_unavailable' });
+      fixture.takeRequestObservations();
+      expect(await outsider.executeAsPerson('session.spawn_new', start))
+        .toMatchObject({ ok: false, errorCode: 'source_unavailable', effectAttempted: false });
+      expect(fixture.takeRequestObservations().filter(({ method, path }) => method === 'POST' && path === '/v1/sessions')).toEqual([]);
+      expect(await readSource(requester, source.id)).toEqual(live);
+      fixture.takeRequestObservations();
+      const result = await requester.executeAsPerson('session.spawn_new', start);
+      if (!result.ok) throw new Error(`Team Project start refused: ${result.errorCode}`);
+      const session = SessionSpawnNewActionResultV1Schema.parse(result.result);
+      if (session.type !== 'success') throw new Error(`Team Project start settled ${session.type}`);
+      const metadata = await requester.readSessionMetadata(session.sessionId);
+      expect(metadata).toMatchObject({ machineId: machine.target.machineId, permissionMode: 'read-only' });
+      expect(readSessionCreationCorrespondence(metadata)?.recipe).toMatchObject({
+        profileId: startAsPresetId, requestedPermissionMode: 'read-only',
+      });
+      const requests = fixture.takeRequestObservations();
+      expect(requests.filter(({ method, path }) => method === 'POST' && path === '/v1/sessions')).toHaveLength(1);
+      expect(requests.filter(({ path }) => path.includes(`/accounts/${accountId(creator)}/`))).toEqual([]);
+      const actionId = 'subagents.delegate.start';
+      const outcome = await fixture.executeSessionMcpAction(requester, { sessionId: session.sessionId, logPath: nativeLog }, actionId, {
+        sessionId: session.sessionId, crewRowId: defaultCrew.row.rowId, instructions: 'Summarize what you find.',
+      });
+      const completion = prepareActionCompletionV1(getActionSpec(actionId).completion, outcome);
+      if (completion.kind !== 'awaiting') throw new Error(`The selected Crew did not admit its Run: ${JSON.stringify(outcome)}`);
+      expect(completion.state.awaitedRuns).toEqual([expect.objectContaining({ runId: expect.any(String) })]);
+      const [run] = completion.state.awaitedRuns ?? [];
+      if (!run) throw new Error('The selected Crew did not retain a Run identity');
+      expect(await requester.execute('execution.run.get', { sessionId: session.sessionId, runId: run.runId }))
+        .toMatchObject({ ok: true, result: { run: { runId: run.runId } } });
+      const startup = (await readFakeClaudeLogEvents(nativeLog)).filter(event => event.type === 'startup_instructions');
+      expect(startup.some(event => typeof event.text === 'string'
+        && event.text.includes(defaultCrew.row.rowId) && event.text.includes(defaultCrew.row.job)
+        && !event.text.includes(projectCrew.row.rowId))).toBe(true);
+      await waitFor(async () => (await fetchSessionV2(fixture.server.baseUrl, requester.auth.token, session.sessionId))
+        .latestTurnStatus === 'completed', { context: 'the Team Project completes a native turn for its requester', intervalMs: 1_000 });
+    });
   });
 });
