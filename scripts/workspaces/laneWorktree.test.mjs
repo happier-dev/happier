@@ -105,13 +105,28 @@ test('broad lane checkouts skip historical artwork while explicit sparse lanes c
   assert.equal(await readFile(join(repo.repo, capture), 'utf8'), 'fixture\n');
 });
 
-test('lane creator materializes only the selected directory and does not enroll arbitrary worktrees', async (t) => {
+test('sparse lanes carry the tracked install inputs alongside selected source', async (t) => {
   const repo = await fixture(t);
+  const installInputs = [
+    'patches/vendor.patch',
+    'scripts/pipeline/expo/eas-postinstall.mjs',
+    'scripts/workspaces/execPnpmCommand.mjs',
+    'packages/cli-common/windowsCommandInvocation.mjs',
+  ];
+  for (const file of installInputs) {
+    await mkdir(dirname(join(repo.repo, file)), { recursive: true });
+    await writeFile(join(repo.repo, file), 'committed install input\n');
+  }
+  repo.git('add', '--', ...installInputs);
+  repo.git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'install inputs');
   const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {} });
   const arbitrary = join(repo.repo, 'arbitrary-checkout');
   repo.git('worktree', 'add', '--detach', '--', arbitrary);
   const lane = await run('create', 'LANE-ONE', '--sparse=selected');
   assert.equal(await readFile(join(lane.path, 'selected', 'source.txt'), 'utf8'), 'selected\n');
+  for (const file of installInputs) {
+    assert.equal(await readFile(join(lane.path, file), 'utf8'), 'committed install input\n', file);
+  }
   await assert.rejects(readFile(join(lane.path, 'omitted', 'source.txt')), { code: 'ENOENT' });
   assert.deepEqual(await run('list'), [lane]);
   assert.equal(await readFile(join(arbitrary, 'source.txt'), 'utf8'), 'base\n');

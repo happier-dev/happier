@@ -38,6 +38,14 @@ const sessionHolderOutputs = [
 ];
 // Emitted by packages/protocol/scripts/generate-embedded-feature-policies.mjs.
 const embeddedPoliciesOutput = 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts';
+// Routed checks can install from the sparse tree even without --with-install.
+const sparseInstallDirectories = [
+  'patches',
+  'scripts/pipeline/expo',
+  'scripts/postinstall',
+  'scripts/workspaces',
+  'packages/cli-common',
+];
 const broadCheckoutPatterns = [
   '/*',
   '!/.github/header-release.png',
@@ -542,7 +550,9 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
     await publishRegistry(registry, [...current, record]);
     try {
       await git(['worktree', 'add', '--detach', '--no-checkout', '--', path, record.base]);
-      const checkoutSelection = sparse.length ? ['--cone', '--', ...sparse] : ['--no-cone', '--', ...broadCheckoutPatterns];
+      const checkoutSelection = sparse.length
+        ? ['--cone', '--', ...new Set([...sparse, ...sparseInstallDirectories])]
+        : ['--no-cone', '--', ...broadCheckoutPatterns];
       await git(['sparse-checkout', 'set', ...checkoutSelection], path);
       await git(['checkout', '--detach', record.base], path);
     } catch (error) {

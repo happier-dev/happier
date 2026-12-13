@@ -173,8 +173,9 @@ Existing nested checkouts can still be closed out by their owner.
 If preparation fails to parse or import another lane's uncommitted source,
 create a sparse lane worktree from a committed base that carries your
 prerequisites. The lane worktree command uses the coordinating checkout's
-current HEAD and prints its path and base. Include the source directories your
-check needs, then apply only your lane's patch with
+current HEAD and prints its path and base. Sparse lanes include tracked pnpm
+patches and shared installer tooling. Include the workspace source directories
+your check needs, then apply only your lane's patch with
 `git -C "$lane_path" apply "$lane_patch"`. From the coordinating checkout,
 repeat the original check through `hstack-exec --repo="$lane_path"`. The
 executor prepares the worker replica and admits its matching dependency
