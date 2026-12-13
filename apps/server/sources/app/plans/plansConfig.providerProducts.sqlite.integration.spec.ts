@@ -133,9 +133,9 @@ describe("Cloud deployment product mappings", () => {
             HAPPIER_PLANS__PROVIDER_PRODUCTS: JSON.stringify({ polar }),
         };
         const subscriberCaps = { plans: { plus: 0, pro: null }, team: 2 };
-        const overrideEnv = (overrides: object) => ({
+        const overrideEnv = (active: object) => ({
             ...baseline,
-            HAPPIER_PLANS__OVERRIDES: JSON.stringify({ v: 1, active: {}, subscriberCaps, ...overrides }),
+            HAPPIER_PLANS__OVERRIDES: JSON.stringify({ v: 1, active: { subscriberCaps, ...active } }),
         });
         expect(() => assertCloudBillingStartup(overrideEnv({}))).not.toThrow();
         expect(readPlansConfig(overrideEnv({}))).toMatchObject({
@@ -151,7 +151,7 @@ describe("Cloud deployment product mappings", () => {
             expect(() => assertCloudBillingStartup(overrideEnv({ subscriberCaps: invalid })))
                 .toThrow(expect.objectContaining({ code: "invalid_plans_overrides" }));
         }
-        expect(() => assertCloudBillingStartup(overrideEnv({ active: { graceDays: 0 } })))
+        expect(() => assertCloudBillingStartup(overrideEnv({ graceDays: 0 })))
             .toThrow(expect.objectContaining({ code: "plan_lowering_notice_required" }));
     });
 
@@ -255,7 +255,7 @@ describe("Cloud deployment product mappings at checkout", () => {
             POLAR_WEBHOOK_SECRET: "fixture-webhook",
             HAPPIER_PLANS__PROVIDER_PRODUCTS: JSON.stringify({ polar }),
             HAPPIER_FEATURE_PLANS__ENABLED: "true",
-            HAPPIER_PLANS__OVERRIDES: JSON.stringify({ v: 1, active: {}, subscriberCaps: { plans: { plus: 1, pro: 0 }, team: 0 } }),
+            HAPPIER_PLANS__OVERRIDES: JSON.stringify({ v: 1, active: { subscriberCaps: { plans: { plus: 1, pro: 0 }, team: 0 } } }),
         };
         Object.assign(process.env, env);
         const [subscriber, applicant] = await Promise.all([
