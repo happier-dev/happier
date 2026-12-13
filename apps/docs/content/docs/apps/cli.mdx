@@ -1166,7 +1166,7 @@ In 0.3 development, use a read-only preflight for a selected Machine, workspace,
 hdev session preflight --machine-id <machine-id> --path /path/to/repo --agent codex --json
 ```
 
-The JSON response has `v: 1` and `kind: "session_preflight"`. A report has `ok: true` and five checks under `data`. Each has a `status` of `ready`, `not_ready`, or `unknown`, with a short `code` when a failure was classified.
+The JSON response has `v: 1` and `kind: "session_preflight"`. When all five checks are ready, the response has `ok: true` and the checks are under `data`. If any check is inconclusive or needs attention, the response has `ok: false`, `error.code: "session_preflight_not_ready"`, and all five checks under `error.checks`. Each check has a `status` of `ready`, `not_ready`, or `unknown`, with a short `code` when a failure was classified.
 
 | Check | What it observes |
 | --- | --- |

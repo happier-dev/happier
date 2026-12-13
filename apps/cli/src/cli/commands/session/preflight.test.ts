@@ -29,13 +29,13 @@ describe('session preflight', () => {
       await handleSessionCommand(['preflight', ...target, '--json'], { readCredentialsFn: async () => null });
 
       expect(JSON.parse(output.text())).toEqual({
-        v: 1, kind: 'session_preflight', ok: true, data: {
+        v: 1, kind: 'session_preflight', ok: false, error: { code: 'session_preflight_not_ready', checks: {
           relayAuth: { status: 'not_ready', code: 'not_authenticated' },
           localDaemon: { status: expect.stringMatching(/^(ready|not_ready|unknown)$/u) },
           remoteMachine: { status: 'unknown' },
           workspacePath: { status: 'unknown' },
           agent: { status: 'unknown' },
-        },
+        } },
       });
       expect(process.exitCode).toBe(1);
     } finally {
@@ -128,10 +128,10 @@ describe('session preflight', () => {
         RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
         RPC_METHODS.CAPABILITIES_DETECT,
       ].sort());
-      expect(JSON.parse(output.text())).toMatchObject({ v: 1, ok: true, data: {
+      expect(JSON.parse(output.text())).toMatchObject({ v: 1, ok: false, error: { code: 'session_preflight_not_ready', checks: {
         relayAuth: { status: 'ready' },
         ...expected,
-      } });
+      } } });
       expect(output.text()).not.toMatch(/\/private\/|private raw diagnostic|private-machine-id/u);
       expect(process.exitCode).toBe(1);
     } finally {

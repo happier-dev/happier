@@ -160,7 +160,9 @@ export async function cmdSessionPreflight(
   const data = { relayAuth, localDaemon, ...remote };
   const exitCode = Object.values(data).every(check => check.status === 'ready') ? 0 : 1;
   if (wantsJson(argv)) {
-    await printJsonEnvelope({ ok: true, kind: 'session_preflight', data }, { exitCode });
+    await printJsonEnvelope(exitCode === 0
+      ? { ok: true, kind: 'session_preflight', data }
+      : { ok: false, kind: 'session_preflight', error: { code: 'session_preflight_not_ready', checks: data } });
     return;
   }
   for (const [label, check] of Object.entries(data)) {
