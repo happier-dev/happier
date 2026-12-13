@@ -3602,8 +3602,12 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(redone.dirty).toBe(false);
         await saveFromNativeControl();
         expect((await read()).settings.triggers.rows).toHaveLength(1);
-        expect(boundary.requests.filter(request => request.path.startsWith('/v3/automations') && request.path !== '/v3/automations/query' && request.method !== 'GET'))
-            .toHaveLength(1);
+        const createdAutomation = boundary.automationCreates[0]!;
+        const automationMutations = boundary.requests
+            .filter(({ method, path }) => method !== 'GET'
+                && (path === '/v3/automations' || path === `/v3/automations/${createdAutomation.automationId}`))
+            .map(({ method, path }) => ({ method, path }));
+        expect(automationMutations).toEqual([{ method: 'POST', path: '/v3/automations' }]);
     });
 
     it('native trigger Save honors Settings Ask before persistence and retains the staged edit', async () => {
