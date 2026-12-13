@@ -73,7 +73,7 @@ import {
 import { Icon } from '@/components/ui/icons/Icon';
 import { useFeatureDecisions } from '@/hooks/server/useFeatureDecision';
 import { readTeamSeats, readTeamUsage } from '@/sync/ops/teams/teamSeatOperations';
-import { seatRequestRoleWords, seatRequestSubject, showTeamSeatReview } from './plan/TeamSeatReviewSheet';
+import { renderTeamSeatReviewButton, seatRequestRoleWords, seatRequestSubject } from './plan/TeamSeatReviewSheet';
 import { shownTeamSeatPrice, teamSeatsOverviewSummary, teamUsageOverviewSummary } from './plan/teamPlanOverviewSummary';
 import { useTeamPlanRead } from './plan/useTeamPlanRead';
 
@@ -290,22 +290,17 @@ const TeamAttentionSection = React.memo(function TeamAttentionSection(
               showChevron={false}
               accessoryLayout="adaptive"
               rightElement={
-                seats ? (
-                  <RoundButton
-                    testID={`team-overview-attention-seat-review:${item.requestId}`}
-                    size="small"
-                    display="secondary"
-                    title={t('homeGovernance.overviewPage.review')}
-                    disabled={!props.context.canMutate}
-                    onPress={() => showTeamSeatReview({
-                      context: props.context,
-                      subject,
-                      paidSeats: seats.paidSeats,
-                      price,
-                      onDecided: props.onSeatDecided,
-                    })}
-                  />
-                ) : undefined
+                seats ? renderTeamSeatReviewButton({
+                  testID: `team-overview-attention-seat-review:${item.requestId}`,
+                  title: t('homeGovernance.overviewPage.review'),
+                  disabled: !props.context.canMutate,
+                }, {
+                  context: props.context,
+                  subject,
+                  paidSeats: seats.paidSeats,
+                  price,
+                  onDecided: props.onSeatDecided,
+                }) : undefined
               }
             />
           );

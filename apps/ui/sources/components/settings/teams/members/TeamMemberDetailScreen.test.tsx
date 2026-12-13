@@ -35,6 +35,7 @@ installSettingsViewCommonModuleMocks({
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 vi.doUnmock('@/sync/domains/state/storage');
+const { Platform } = await import('react-native');
 const { resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSnapshots');
 const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
 const { TeamMemberDetailScreen } = await import('./TeamMemberDetailScreen');
@@ -815,6 +816,7 @@ describe('Team member administration HTTP refusals', () => {
 });
 
 describe('TeamMemberDetailScreen seats, where the Home sells plans', () => {
+    const SEATS_PATH = '/v1/teams/billing/seats';
     const USAGE_PATH = '/v1/teams/usage';
     const usage = {
         quota: { period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z', meters: [
@@ -854,6 +856,38 @@ describe('TeamMemberDetailScreen seats, where the Home sells plans', () => {
 
         expect(screen.getTextContent()).toContain('teams.billing.footnoteGuest');
         expect(harness.requestsFor(USAGE_PATH)).toHaveLength(0);
+    });
+
+    it.each(['web', 'ios', 'android'] as const)('shows a guest’s seat info on %s, with Give Seat reserved for web', async (platform) => {
+        const previousPlatform = Platform.OS;
+        Platform.OS = platform;
+        try {
+            const serverId = await addHome(teamSummaryFixture({
+                capabilities: teamCapabilitiesFixture({ manageMembers: true, manageOwners: true }),
+            }), { plansEnabled: true, paidPlansEnabled: true });
+            harness.answer(serverId, MEMBER_GET_PATH, {
+                body: teamMembershipFixture({ role: 'guest', accountId: 'account-eva', capabilities: { ...lifecycle, setRole: true } }),
+            });
+            const seatResponse = createDeferred<void>();
+            harness.answer(serverId, SEATS_PATH, { select: async () => {
+                await seatResponse.promise;
+                return { body: {
+                    freeSeats: 3, paidSeats: 6, activeMemberCount: 2, activeGuestCount: 1,
+                    monthlyPrice: { amountMinor: 2400, currency: 'usd' },
+                    checkoutAvailable: true, autoApproveSeats: false, pendingRequests: [],
+                } };
+            } });
+            const screen = await renderDetail(serverId);
+            await waitForTestId(screen, 'team-member-seat-none');
+            await vi.waitFor(() => expect(harness.requestsFor(SEATS_PATH)).toHaveLength(1));
+            await act(async () => { seatResponse.resolve(); });
+
+            const give = screen.findByTestId('team-member-seat-give');
+            if (platform === 'web') expect(give).not.toBeNull();
+            else expect(give).toBeNull();
+        } finally {
+            Platform.OS = previousPlatform;
+        }
     });
 
     it('keeps the page as it was on a Home that sells no plans', async () => {

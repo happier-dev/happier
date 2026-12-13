@@ -141,14 +141,18 @@ describe('Team › Seats', () => {
     await screen.unmount();
   });
 
-  it('keeps the seats and decisions in a native app but names no price there', async () => {
-    Platform.OS = 'ios';
+  it.each(['ios', 'android'] as const)('shows Seats as read-only on %s', async (platform) => {
+    Platform.OS = platform;
     const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
     harness.answer(serverId, SEATS_PATH, { body: seats({ billingActions }) });
     const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
 
-    await vi.waitFor(() => expect(ids(screen)).toContain('team-seats-review:seat-1'));
-    expect(ids(screen)).toContain('team-seats-give:account-eva');
+    await vi.waitFor(() => expect(ids(screen)).toEqual(expect.arrayContaining([
+      'team-seats-request:seat-1', 'team-seats-person:account-nora', 'team-seats-guest:account-eva',
+    ])));
+    expect(ids(screen)).not.toContain('team-seats-review:seat-1');
+    expect(ids(screen)).not.toContain('team-seats-give:account-eva');
+    expect(ids(screen)).not.toContain('team-seats-checkout');
     expect(screen.findAllByTestId('team-seats-sub').map((node) => node.props.children)).toEqual([]);
     expect(ids(screen)).not.toContain('team-billing-portal');
     expect(ids(screen)).not.toContain('team-billing-cancel');

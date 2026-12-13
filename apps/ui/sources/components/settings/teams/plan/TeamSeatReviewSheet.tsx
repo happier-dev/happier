@@ -19,6 +19,7 @@ import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountD
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useIsBottomSheet } from '@/modal/components/card/sheetDragDismiss';
 import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
+import { supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
 import { decideTeamSeatRequest } from '@/sync/ops/teams/teamSeatOperations';
 import { setTeamMemberRole } from '@/sync/ops/teams/teamMemberOperations';
 import { getPreferredLanguage, t } from '@/text';
@@ -418,7 +419,22 @@ export function seatRequestRoleWords(role: TeamRoleV1): string {
       : t('teams.billing.asMember');
 }
 
-export function showTeamSeatReview(params: TeamSeatReviewProps): void {
+export function renderTeamSeatReviewButton(
+  button: Readonly<{ testID: string; title: string; disabled: boolean }>,
+  review: TeamSeatReviewProps,
+): React.ReactElement | undefined {
+  if (!supportsHostedCheckout()) return undefined;
+  return (
+    <RoundButton
+      {...button}
+      size="small"
+      display="secondary"
+      onPress={() => showTeamSeatReview(review)}
+    />
+  );
+}
+
+function showTeamSeatReview(params: TeamSeatReviewProps): void {
   Modal.show({
     component: TeamSeatReviewSheet,
     webPlacement: 'top',

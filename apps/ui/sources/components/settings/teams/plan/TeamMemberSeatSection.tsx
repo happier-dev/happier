@@ -3,7 +3,6 @@ import type { TeamMembershipV1 } from '@happier-dev/protocol/teams';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -15,7 +14,7 @@ import { getPreferredLanguage, t } from '@/text';
 import { teamRoleLabel } from '../teamLabels';
 import { teamUsagePath } from '../teamsRoutes';
 import type { TeamSectionContext } from '../teamSectionContext';
-import { showTeamSeatReview } from './TeamSeatReviewSheet';
+import { renderTeamSeatReviewButton } from './TeamSeatReviewSheet';
 import { shownTeamSeatPrice, teamMemberUsageLine } from './teamPlanOverviewSummary';
 import { useTeamPlanRead } from './useTeamPlanRead';
 
@@ -65,23 +64,18 @@ export const TeamMemberSeatSection = React.memo(function TeamMemberSeatSection(p
           mode="info"
           showChevron={false}
           accessoryLayout="adaptive"
-          rightElement={canGive && seats.value ? (
-            <RoundButton
-              testID="team-member-seat-give"
-              size="small"
-              display="secondary"
-              title={t('teams.billing.giveSeatShort')}
-              disabled={props.busy || !context.canMutate}
-              onPress={() => showTeamSeatReview({
-                context,
-                subject: { kind: 'guest', membershipId: membership.id, name, accountId: membership.accountId,
-                  avatarUrl: membership.account.avatarUrl, joinedAt: membership.joinedAt },
-                paidSeats: seats.value?.paidSeats ?? 0,
-                price,
-                onDecided: () => { seats.reload(); context.refresh(); },
-              })}
-            />
-          ) : undefined}
+          rightElement={canGive && seats.value ? renderTeamSeatReviewButton({
+            testID: 'team-member-seat-give',
+            title: t('teams.billing.giveSeatShort'),
+            disabled: props.busy || !context.canMutate,
+          }, {
+            context,
+            subject: { kind: 'guest', membershipId: membership.id, name, accountId: membership.accountId,
+              avatarUrl: membership.account.avatarUrl, joinedAt: membership.joinedAt },
+            paidSeats: seats.value.paidSeats,
+            price,
+            onDecided: () => { seats.reload(); context.refresh(); },
+          }) : undefined}
         />
       </ItemGroup>
     );

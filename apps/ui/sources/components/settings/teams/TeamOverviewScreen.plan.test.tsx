@@ -104,7 +104,8 @@ afterEach(() => {
 });
 
 describe('Team overview on a Home that sells plans', () => {
-  it('gives the billing owner Seats and Usage with their values, and asks them first about a waiting seat', async () => {
+  it.each(['web', 'ios', 'android'] as const)('shows a waiting seat and plan usage on %s, with Review reserved for web', async (platform) => {
+    Platform.OS = platform;
     const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
     harness.answer(serverId, SEATS_PATH, { body: seats() });
     harness.answer(serverId, USAGE_PATH, { body: {
@@ -114,10 +115,16 @@ describe('Team overview on a Home that sells plans', () => {
     } });
     const screen = await renderScreen(<AppPaneProvider><TeamOverviewScreen serverId={serverId} teamId="team-1" /></AppPaneProvider>);
 
-    await vi.waitFor(() => expect(ids(screen)).toContain('team-overview-attention-seat-review:seat-1'));
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-overview-attention-seat:seat-1'));
     expect(ids(screen)).toEqual(expect.arrayContaining(['team-overview-plan-seats', 'team-overview-usage']));
     const text = JSON.stringify(screen.tree.toJSON());
-    expect(text).toContain('teams.billing.overviewSeats(count=6,total=$144)');
+    if (platform === 'web') {
+      expect(ids(screen)).toContain('team-overview-attention-seat-review:seat-1');
+      expect(text).toContain('teams.billing.overviewSeats(count=6,total=$144)');
+    } else {
+      expect(ids(screen)).not.toContain('team-overview-attention-seat-review:seat-1');
+      expect(text).not.toContain('$144');
+    }
     expect(text).toContain('teams.usage.overviewNear');
     expect(ids(screen)).not.toContain('team-overview-usage-notice');
     await screen.unmount();

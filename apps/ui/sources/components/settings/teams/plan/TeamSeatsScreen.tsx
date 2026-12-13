@@ -10,7 +10,6 @@ import type {
 import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { Avatar } from '@/components/ui/avatar/Avatar';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -32,7 +31,7 @@ import { TeamBillingControls } from './TeamBillingControls';
 import {
   seatRequestRoleWords,
   seatRequestSubject,
-  showTeamSeatReview,
+  renderTeamSeatReviewButton,
   type TeamSeatReviewSubject,
 } from './TeamSeatReviewSheet';
 import { shownTeamSeatPrice } from './teamPlanOverviewSummary';
@@ -102,14 +101,7 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHead
     (membership) =>
       membership.role === 'guest' && membership.status === 'active',
   );
-  const open = (subject: TeamSeatReviewSubject) =>
-    showTeamSeatReview({
-      context,
-      subject,
-      paidSeats: value.paidSeats,
-      price,
-      onDecided: seats.reload,
-    });
+  const review = { context, paidSeats: value.paidSeats, price, onDecided: seats.reload };
   const teamFree = value.paidSeats === 0;
   const allAwaitOwnerApproval = value.pendingRequests.every((request) => request.status === 'pending_approval');
   const person = (membership: TeamMembershipV1) =>
@@ -175,16 +167,11 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHead
                 mode="info"
                 showChevron={false}
                 accessoryLayout="adaptive"
-                rightElement={
-                  <RoundButton
-                    testID={`team-seats-review:${request.id}`}
-                    size="small"
-                    display="secondary"
-                    title={t('homeGovernance.overviewPage.review')}
-                    disabled={!context.canMutate}
-                    onPress={() => open(subject)}
-                  />
-                }
+                rightElement={renderTeamSeatReviewButton({
+                  testID: `team-seats-review:${request.id}`,
+                  title: t('homeGovernance.overviewPage.review'),
+                  disabled: !context.canMutate,
+                }, { ...review, subject })}
               />
             );
           })}
@@ -318,16 +305,11 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHead
                   showChevron={false}
                   accessoryLayout="adaptive"
                   rightElement={
-                    membership.capabilities.setRole ? (
-                      <RoundButton
-                        testID={`team-seats-give:${membership.accountId}`}
-                        size="small"
-                        display="secondary"
-                        title={seatPrice ? t('teams.billing.giveSeat', { price: seatPrice }) : t('teams.billing.giveSeatShort')}
-                        disabled={!context.canMutate}
-                        onPress={() => open(subject)}
-                      />
-                    ) : undefined
+                    membership.capabilities.setRole ? renderTeamSeatReviewButton({
+                      testID: `team-seats-give:${membership.accountId}`,
+                      title: seatPrice ? t('teams.billing.giveSeat', { price: seatPrice }) : t('teams.billing.giveSeatShort'),
+                      disabled: !context.canMutate,
+                    }, { ...review, subject }) : undefined
                   }
                 />
               );

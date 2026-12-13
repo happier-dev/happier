@@ -18,7 +18,7 @@ const NEAR_LIMIT = 0.8;
 
 /**
  * The seat price this app may show: only where the Team is bought (hosted checkout, the web), as the one price rule
- * (`showsHostedPrices`) decides. Native apps show seats and decisions without prices, like the rest of the plan surfaces.
+ * (`showsHostedPrices`) decides. Native apps show read-only seat information without prices.
  */
 export function shownTeamSeatPrice(seats: TeamSeatsV1 | null): TeamSeatsV1['monthlyPrice'] {
   return seats && showsHostedPrices() ? seats.monthlyPrice : null;
