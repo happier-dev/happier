@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
 import { createProtocolStoredReadSchema, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
@@ -9,7 +10,7 @@ import { EmailTransportsContributionProtocolV1 as protocol, EmailTransportConnec
   type EmailTransportConnectionInputV1 } from '@happier-dev/email-transports-protocol/v1';
 import { EMAIL_CHANNEL_PLUGIN_ID } from '../../constants.js';
 import { assertEmailCoreCaller } from '../../transportInvocation.js';
-import { createImapSmtpTransport } from './client.js';
+import { createImapSmtpTransport, type ImapPollStreamMessage } from './client.js';
 import {
   IMAP_SMTP_CONNECTED_ACCOUNT_ID,
   IMAP_SMTP_CREDENTIAL_PURPOSE,
@@ -86,10 +87,61 @@ function action(title: string, role: keyof typeof protocol.operations, run: Acti
     connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: IMAP_SMTP_CREDENTIAL_PURPOSE }], run };
 }
 
+type ActiveImapPollStream = {
+  readonly onMessage: (message: ImapPollStreamMessage) => Promise<void>;
+  streamed: boolean;
+  hasConsumerError: boolean;
+  consumerError: unknown;
+};
+
+const activeImapPollStream = new AsyncLocalStorage<ActiveImapPollStream>();
+
+export function runWithImapPollStream<T>(
+  onMessage: (message: ImapPollStreamMessage) => Promise<void>,
+  run: () => Promise<T>,
+): Promise<Readonly<{ value: T; streamed: boolean; hasConsumerError: boolean; consumerError: unknown }>> {
+  const state: ActiveImapPollStream = {
+    onMessage,
+    streamed: false,
+    hasConsumerError: false,
+    consumerError: undefined,
+  };
+  return activeImapPollStream.run(state, async () => {
+    const value = await run();
+    return {
+      value,
+      streamed: state.streamed,
+      hasConsumerError: state.hasConsumerError,
+      consumerError: state.consumerError,
+    };
+  });
+}
+
 export const imapSmtpActions = {
   [ids.listSince]: action('Poll IMAP inbox', 'listSince', async (input, context) => {
     assertEmailCoreCaller(context); const request = EmailTransportListSinceInputV1Schema.parse(input);
-    return invoke(request, context, (transport) => transport.listSince(request.checkpoint, request.waitMs, request.limit, context.signal));
+    const stream = activeImapPollStream.getStore();
+    return invoke(request, context, async (transport) => {
+      const result = await transport.listSince(
+        request.checkpoint,
+        request.waitMs,
+        request.limit,
+        context.signal,
+        stream === undefined ? undefined : async (message) => {
+          try {
+            await stream.onMessage(message);
+          } catch (error) {
+            stream.hasConsumerError = true;
+            stream.consumerError = error;
+            throw error;
+          }
+        },
+      );
+      if (stream !== undefined && result.kind === 'batch') {
+        stream.streamed = true;
+      }
+      return result;
+    });
   }),
   [ids.fetchRaw]: action('Fetch raw IMAP message', 'fetchRaw', async (input, context) => {
     assertEmailCoreCaller(context); const request = EmailTransportFetchRawInputV1Schema.parse(input);

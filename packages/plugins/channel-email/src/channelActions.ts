@@ -26,14 +26,14 @@ import {
 } from '@happier-dev/channels-protocol/v1';
 import { EMAIL_CONFIG_SCHEMA, EMAIL_SETUP_INPUT_SCHEMA, EMAIL_STORED_CONFIG_SCHEMA, type EmailConfig } from './config.js';
 import { normalizeEmailAddress } from './email/address.js';
-import { emailThreadKey, parseEmail, prepareEmailForShaping, type ParsedEmail } from './email/parse.js';
+import { emailThreadKey, emptyParsedEmail, isEmailMessageParseError, parseEmail, prepareEmailForShaping, type ParsedEmail } from './email/parse.js';
 import { classifyEmailActor, evaluateEmailTrust } from './email/trust.js';
 import { composeEmail, emailDeliveryMessageId } from './email/compose.js';
 import { readEmailTransport, type EmailTransportContribution } from './transportInvocation.js';
 import { projectEmailObservation } from './email/observation.js';
 import { EMAIL_CHANNEL_ACTION_IDS, EMAIL_CHANNEL_PLUGIN_ID, EMAIL_RESEND_WEBHOOK_ID } from './constants.js';
 import { RESEND_RECEIPT_READ_RESULT } from './transports/resend/client.js';
-import { IMAP_SMTP_CONNECTED_ACCOUNT_ID } from './transports/imapSmtp/connectedAccount.js';
+import { IMAP_SMTP_CONNECTED_ACCOUNT_ID, runWithImapPollStream } from './transports/imapSmtp/index.js';
 
 export { EMAIL_SETUP_INPUT_SCHEMA } from './config.js';
 
@@ -233,31 +233,50 @@ export async function pollEmailObservations(input: unknown, context: PluginInvoc
   const config = readEmailConnectionConfig(request);
   if ('kind' in config) return config;
   const transport = await readEmailTransport(config.transport, context);
-  const { result } = await context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin(
-    transport.operations.listSince, { ...transportInput(config, request), checkpoint: request.checkpoint,
-      waitMs: request.waitMs, limit: request.limit }, transportOptions(request, context));
-  if (result.kind !== 'batch') return result;
   const observations: Array<Extract<ConversationPollResultV1, { kind: 'batch' }>['observations'][number]> = [];
   const missingMarkerSenders: Array<{ endpoint: ConversationResolvedEndpointV1; principalId: string }> = [];
-  for (const ref of result.refs) {
-    const raw = await fetchMail(ref, config, request, transport, context);
-    if (raw.kind !== 'raw') return raw;
-    const prepared = await runEmailParser(() => prepareEmailForShaping(Buffer.from(raw.mimeBase64, 'base64')), context);
-    if (isPluginError(prepared)) throw prepared;
-    const retainedThread = request.bindings?.some(binding => binding.endpoint.kind === 'thread'
-      && binding.endpoint.id === emailThreadKey(prepared.identity) && binding.endpoint.parentId === config.mailbox
-      && (prepared.identity.messageId === null || !binding.excludedMessageIds?.includes(prepared.identity.messageId))) ?? false;
-    const mail = await runEmailParser(() => prepared.shape({ ...config, knownThread: retainedThread }), context);
-    if (isPluginError(mail)) throw mail;
+  const processRawMessage = async (ref: string, rawBytes: Buffer, receivedAtMs: number): Promise<void> => {
+    let mail: ParsedEmail;
+    try {
+      const prepared = await prepareEmailForShaping(rawBytes);
+      const retainedThread = request.bindings?.some(binding => binding.endpoint.kind === 'thread'
+        && binding.endpoint.id === emailThreadKey(prepared.identity) && binding.endpoint.parentId === config.mailbox
+        && (prepared.identity.messageId === null || !binding.excludedMessageIds?.includes(prepared.identity.messageId))) ?? false;
+      mail = await prepared.shape({ ...config, knownThread: retainedThread });
+    } catch (error) {
+      if (isEmailMessageParseError(error)) {
+        context.services.logger?.warn('[Email] skipping broken email message in poll batch', { code: 'email_message_parse_failed' });
+        mail = emptyParsedEmail();
+      } else {
+        const parsedError = await runEmailParser(async () => { throw error; }, context);
+        if (isPluginError(parsedError)) throw parsedError;
+        throw error;
+      }
+    }
     const trust = evaluateEmailTrust({ ...mail, strategy: config.trustStrategy });
     const { entry, actor, endpointId } = projectEmailObservation({ mail, mailbox: config.mailbox, trust,
-      receivedAtMs: raw.receivedAtMs, fallbackMessageId: ref, transport: { kind: 'poll' } });
+      receivedAtMs, fallbackMessageId: ref, transport: { kind: 'poll' } });
     const candidate = mail.from === null ? null : normalizeEmailAddress(mail.from);
     if (candidate !== null && actor.kind === 'unknown' && !actor.isIntegrationSelf && trust.markersMissing) {
       missingMarkerSenders.push({ endpoint: { kind: 'thread', audience: 'direct', id: endpointId,
         parentId: config.mailbox }, principalId: candidate });
     }
     observations.push(entry);
+  };
+  const { value: { result }, streamed, hasConsumerError, consumerError } = await runWithImapPollStream(
+    async (message) => { await processRawMessage(message.ref, message.mime, message.receivedAtMs); },
+    () => context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin(
+      transport.operations.listSince, { ...transportInput(config, request), checkpoint: request.checkpoint,
+        waitMs: request.waitMs, limit: request.limit }, transportOptions(request, context)),
+  );
+  if (hasConsumerError) throw consumerError;
+  if (result.kind !== 'batch') return result;
+  if (!streamed) {
+    for (const ref of result.refs) {
+      const raw = await fetchMail(ref, config, request, transport, context);
+      if (raw.kind !== 'raw') return raw;
+      await processRawMessage(ref, Buffer.from(raw.mimeBase64, 'base64'), raw.receivedAtMs);
+    }
   }
   for (const sender of missingMarkerSenders) await reportMissingTrustMarkers(request, context, sender);
   return observations.length === 0 ? { kind: 'checkpointOnly', checkpointAfterBatch: result.checkpointAfterBatch }

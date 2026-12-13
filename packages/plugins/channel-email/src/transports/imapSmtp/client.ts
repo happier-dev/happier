@@ -12,6 +12,14 @@ export type ImapSmtpAccount = Readonly<{
   auth: Readonly<{ user: string; pass: string }> | Readonly<{ user: string; accessToken: string }>;
 }>;
 export type ImapCheckpoint = Readonly<{ uidValidity: string; lastUid: number }>;
+export type ImapPollStreamMessage = Readonly<{ ref: string; mime: Buffer; receivedAtMs: number }>;
+export type ImapPollStreamHandler = (message: ImapPollStreamMessage) => Promise<void>;
+
+function parseImapInternalDate(internalDate: unknown): number | null {
+  const receivedAtMs = internalDate instanceof Date ? internalDate.getTime()
+    : typeof internalDate === 'string' ? new Date(internalDate).getTime() : NaN;
+  return Number.isInteger(receivedAtMs) && receivedAtMs >= 0 ? receivedAtMs : null;
+}
 
 function checkpoint(value: unknown): ImapCheckpoint | null {
   if (!value || typeof value !== 'object') return null;
@@ -101,9 +109,8 @@ export function createImapSmtpTransport(account: ImapSmtpAccount, tls?: Connecti
   async function fetchMessage(client: ImapFlow, uid: number) {
     const message = await client.fetchOne(uid, { source: true, internalDate: true }, { uid: true });
     if (!message || !message.source) throw new Error('IMAP message is no longer available');
-    const receivedAtMs = message.internalDate instanceof Date ? message.internalDate.getTime()
-      : typeof message.internalDate === 'string' ? new Date(message.internalDate).getTime() : NaN;
-    if (!Number.isInteger(receivedAtMs) || receivedAtMs < 0) throw new Error('IMAP message receipt time is unavailable');
+    const receivedAtMs = parseImapInternalDate(message.internalDate);
+    if (receivedAtMs === null) throw new Error('IMAP message receipt time is unavailable');
     return { mime: message.source, receivedAtMs };
   }
 
@@ -133,7 +140,13 @@ export function createImapSmtpTransport(account: ImapSmtpAccount, tls?: Connecti
       await withSmtp(async () => {}, signal);
       return { kind: 'ready' as const, mailbox: account.mailbox };
     },
-    async listSince(value: unknown, waitMs: number, limit: number, signal?: AbortSignal): Promise<EmailTransportListSinceResultV1> {
+    async listSince(
+      value: unknown,
+      waitMs: number,
+      limit: number,
+      signal?: AbortSignal,
+      onMessage?: ImapPollStreamHandler,
+    ): Promise<EmailTransportListSinceResultV1> {
       const previous = value === null ? null : checkpoint(value);
       const historyGap = { kind: 'historyGap', reason: 'providerHistoryUnavailable' } as const;
       if (value !== null && !previous) return historyGap;
@@ -158,6 +171,32 @@ export function createImapSmtpTransport(account: ImapSmtpAccount, tls?: Connecti
         };
         let uids = await readUids();
         if (!uids.length) { await waitForInbox(client, Math.max(0, waitMs - (Date.now() - started)), signal); uids = await readUids(); }
+        if (uids.length > 0 && onMessage !== undefined) {
+          // Stream messages one-by-one over this same read-only IMAP connection (BODY.PEEK[], never setting \Seen)
+          // so peak raw MIME memory stays O(1 message) even with large attachments.
+          const expectedUids = new Set(uids);
+          const completedUids = new Set<number>();
+          for await (const message of client.fetch(uids, { source: true, internalDate: true }, { uid: true })) {
+            signal?.throwIfAborted();
+            if (!expectedUids.has(message.uid) || completedUids.has(message.uid)) continue;
+            if (!message.source) {
+              throw new Error(client.usable ? 'IMAP message is no longer available' : 'IMAP connection closed during poll');
+            }
+            const receivedAtMs = parseImapInternalDate(message.internalDate);
+            if (receivedAtMs === null) {
+              throw new Error(client.usable ? 'IMAP message receipt time is unavailable' : 'IMAP connection closed during poll');
+            }
+            await onMessage({
+              ref: JSON.stringify({ uidValidity, uid: message.uid }),
+              mime: message.source,
+              receivedAtMs,
+            });
+            completedUids.add(message.uid);
+          }
+          signal?.throwIfAborted();
+          if (!client.usable) throw new Error('IMAP connection closed during poll');
+          if (completedUids.size !== expectedUids.size) throw new Error('IMAP message is no longer available');
+        }
         return { kind: 'batch', refs: uids.map((uid) => JSON.stringify({ uidValidity, uid })),
           checkpointAfterBatch: { uidValidity, lastUid: uids.at(-1) ?? lastUid } };
       }, signal);

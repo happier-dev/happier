@@ -178,7 +178,8 @@ describe('IMAP/SMTP transport against real TLS protocol servers', () => {
             if (id === 'transport/imap-smtp/submit-raw-v1') nativeSubmissions.push(EmailTransportSubmitRawInputV1Schema.parse(input));
             // The negative control deliberately misbinds a host Action; its
             // declared generic input/result stay unchanged at this boundary.
-            const handler = wrongTransport && id === 'transport/imap-smtp/fetch-raw-v1'
+            const handler = wrongTransport && id === 'transport/imap-smtp/list-since-v1'
+              && input !== null && typeof input === 'object' && 'checkpoint' in input && input.checkpoint !== null
               ? imapSmtpActions['transport/imap-smtp/connection-test-v1'].run as unknown as ActionHandler<I, O> : run;
             try {
               const result = await handler(input, invocation);
@@ -471,11 +472,13 @@ describe('IMAP/SMTP transport against real TLS protocol servers', () => {
       ].join('\r\n'));
       imap.control.addMessage('INBOX', { raw: mime });
       const pdfUid = imap.control.getMailbox('INBOX').uidnext - 1;
+      const fetchStream = vi.spyOn(ImapFlow.prototype, 'fetch');
       const fetchOne = vi.spyOn(ImapFlow.prototype, 'fetchOne');
       try {
         await journey.poll();
         expect(admitted).toHaveLength(3);
-        expect(fetchOne.mock.calls.filter(call => call[0] === pdfUid && call[1].source)).toHaveLength(1);
+        expect(fetchStream.mock.calls.filter(call => Array.isArray(call[0]) && call[0].includes(pdfUid) && call[1].source)).toHaveLength(1);
+        expect(fetchOne).not.toHaveBeenCalled();
         const attachments = admitted[2]!.attachments!;
         expect(attachments).toHaveLength(3);
         const dispatch = { sessionId, localId: 'email-local-3', attachments: attachments.map((attachment, index) => ({
@@ -497,7 +500,7 @@ describe('IMAP/SMTP transport against real TLS protocol servers', () => {
         expect(materializedByName.size).toBe(pdfs.length);
         expect(pdfs.map((_, index) => materializedByName.get(`lead-${index}.pdf`))).toEqual(pdfs.map(bytes => Buffer.from(bytes)));
         for (const path of stagedPaths) await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
-      } finally { fetchOne.mockRestore(); }
+      } finally { fetchStream.mockRestore(); fetchOne.mockRestore(); }
       // Replacing a fixture server can reuse its epoch as well as low UIDs.
       // Exercise the same provider registration and durable core attention
       // owner as a real UIDVALIDITY change, without resetting its checkpoint.

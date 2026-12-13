@@ -37,12 +37,36 @@ export async function parseEmail(raw: Uint8Array, options: EmailContentOptions =
   return (await prepareEmailForShaping(raw)).shape(options);
 }
 
+export class EmailMessageParseError extends Error {
+  constructor(cause: unknown) {
+    super('Email message could not be parsed.', { cause });
+    this.name = 'EmailMessageParseError';
+  }
+}
+
+export function isEmailMessageParseError(error: unknown): error is EmailMessageParseError {
+  return error instanceof EmailMessageParseError;
+}
+
+export function emptyParsedEmail(): ParsedEmail {
+  return { headers: new Map(), messageId: null, references: [], inReplyTo: null, from: null, sender: null,
+    subject: '', text: '', forwarded: false, attachments: [], authoredAtMs: null };
+}
+
+function isMissingModuleError(error: unknown): boolean {
+  return error !== null && typeof error === 'object' && 'code' in error
+    && (error.code === 'ERR_MODULE_NOT_FOUND' || error.code === 'MODULE_NOT_FOUND');
+}
+
+function isMaxLenError(error: unknown): boolean {
+  return error !== null && typeof error === 'object' && 'code' in error && error.code === 'EMAXLEN';
+}
+
 function parserContentRejection(error: unknown): ParsedEmail {
   // Mailparser's MIME splitter explicitly tags content-limit rejections.
   // Unknown exceptions are runtime failures, never invalid sender evidence.
-  if (error === null || typeof error !== 'object' || !('code' in error) || error.code !== 'EMAXLEN') throw error;
-  return { headers: new Map(), messageId: null, references: [], inReplyTo: null, from: null, sender: null,
-    subject: '', text: '', forwarded: false, attachments: [], authoredAtMs: null };
+  if (!isMaxLenError(error)) throw error;
+  return emptyParsedEmail();
 }
 
 /** Decode once; the poll owner can resolve a batch's frozen context before shaping. */
@@ -54,7 +78,11 @@ export async function prepareEmailForShaping(raw: Uint8Array): Promise<Readonly<
     const parsed = await readEmailParts(raw);
     return { identity: parsed.identity, async shape(options) {
       try { return await shapeEmailParts(parsed, options, []); }
-      catch (error) { return parserContentRejection(error); }
+      catch (error) {
+        if (isMaxLenError(error)) return emptyParsedEmail();
+        if (isMissingModuleError(error) || isEmailMessageParseError(error)) throw error;
+        throw new EmailMessageParseError(error);
+      }
     } };
   } catch (error) {
     const rejected = parserContentRejection(error);
@@ -70,6 +98,7 @@ type EmailParseRuntime = Readonly<{
 async function loadEmailParseRuntime(): Promise<EmailParseRuntime> {
   const [mailparser, { shapeEmailBody }] = await Promise.all([import('mailparser'), import('./shape.js')]);
   const simpleParser = mailparser.simpleParser ?? mailparser.default?.simpleParser;
+  if (typeof simpleParser !== 'function') throw new Error('Email parser export is unavailable.');
   return { simpleParser, shapeEmailBody };
 }
 
@@ -86,7 +115,13 @@ async function readEmailParts(raw: Uint8Array, existingRuntime?: EmailParseRunti
   const runtime = existingRuntime ?? await loadEmailParseRuntime();
   // Mailparser forwards ignoreEmbedded to its MIME splitter. Keep original
   // message bytes here; this owner already shapes forwarded content recursively.
-  const mail = await runtime.simpleParser(Buffer.from(raw), PARSER_OPTIONS);
+  let mail: Awaited<ReturnType<EmailParseRuntime['simpleParser']>>;
+  try {
+    mail = await runtime.simpleParser(Buffer.from(raw), PARSER_OPTIONS);
+  } catch (error) {
+    if (isMaxLenError(error) || isMissingModuleError(error) || isEmailMessageParseError(error)) throw error;
+    throw new EmailMessageParseError(error);
+  }
   const headers = new Map<string, string[]>();
   for (const { key, line } of mail.headerLines) {
     const values = headers.get(key) ?? [];
