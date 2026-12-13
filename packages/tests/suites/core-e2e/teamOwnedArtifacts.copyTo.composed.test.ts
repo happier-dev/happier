@@ -9,11 +9,14 @@ import { BotTemplateDraftResultV1Schema, BotTemplateInstantiateResultV1Schema, B
 import { readBotTemplateInstance } from '@happier-dev/protocol/bots/templates/templateInstanceV1';
 import { BotTemplateUpdateApplyResultV1Schema, BotTemplateUpdateDiffResultV1Schema } from '@happier-dev/protocol/bots/templates/templateUpdateActionsV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles/profileActionsV1';
+import { createProfileDuplicateDraftV1 } from '@happier-dev/protocol/profiles/profileOperations';
 import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { PromptDocReadResultV1Schema } from '@happier-dev/protocol/prompts/library/promptDocV2';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
+import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 
@@ -39,6 +42,19 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
         return result.result;
     }
 
+    async function readPreset(account: Account, id: string, actionId: ActionId = 'launch_profiles.read') {
+        return PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'].parse(await reviewed(account, actionId, { id }));
+    }
+
+    function prepareCopy(source: Awaited<ReturnType<typeof readPreset>>, newProfileId: string, name: string, now: number) {
+        if (source.status !== 'present') throw new Error(`The source Preset is not open: ${source.status}`);
+        // The signed read includes inventory annotations alongside the persisted definition.
+        const definition = createStoredReadSchema(LaunchProfileV2Schema).parse(source.profile);
+        const draft = createProfileDuplicateDraftV1({ profile: definition, newProfileId, name, now });
+        if (draft.status !== 'draft') throw new Error(`Preset authoring could not prepare the copy: ${draft.reason}`);
+        return LaunchProfileV2Schema.parse(draft.profile);
+    }
+
     beforeAll(async () => {
         fixture = await startTeamSetupFFixture({ testDir: run.testDir('team-owned-artifacts-copy'),
             dbProvider: 'sqlite', observeActionRequests: true });
@@ -62,18 +78,17 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
         const created = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.create'].parse(await reviewed(author,
             'launch_profiles.create', { profile, expectedRevision: 'absent' }));
         if (created.status !== 'updated') throw new Error(`Personal Preset creation settled ${created.status}`);
-        const get = async (id: string) => PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'].parse(
-            await reviewed(author, 'launch_profiles.read', { id }));
-        const before = await get(profile.id);
+        const before = await readPreset(author, profile.id);
         expect(before).toMatchObject({ status: 'present', profile: { id: profile.id, name: profile.name } });
         const newProfileId = randomUUID();
+        const draft = prepareCopy(before, newProfileId, 'Release notes copy', now);
         expect(await reviewed(author, 'launch_profiles.duplicate', { id: profile.id, expectedRevision: created.revision,
             newProfileId, name: 'Release notes copy', now })).toMatchObject({ status: 'updated', id: newProfileId });
-        expect(await get(newProfileId)).toMatchObject({ status: 'present', profile: { id: newProfileId, name: 'Release notes copy' } });
-        expect(await get(profile.id)).toEqual(before);
+        expect(await readPreset(author, newProfileId)).toMatchObject({ status: 'present', profile: draft });
+        expect(await readPreset(author, profile.id)).toEqual(before);
     });
 
-    it.fails('creates the selected value-free Preset under the Team and leaves the personal original alone (PC-SPINE U1 and PC-TEAM U1/U2)', async () => {
+    it.fails('prepares a Preset copy from the original and refuses a copier-only replacement before saving it (Presets and Crews U1/U5 and Team U1/U2)', async () => {
         // The approved Action family is renamed by the Session Preset producer.
         const create = 'session_presets.create' as ActionId;
         const read = 'session_presets.read' as ActionId;
@@ -81,33 +96,88 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
         const privateRole = RoleActionOutputSchemasV1['roles.create'].parse(await reviewed(author, 'roles.create', { role: {
             ...BUILT_IN_ROLES_V1.builder, name: 'Private release guide', instructions: 'Read my private release checklist.',
         } }));
-        const original = { v: 3, id: randomUUID(), name: 'Private release notes', createdAt: now, updatedAt: now,
-            startsAs: { kind: 'role', roleId: privateRole.roleId } };
+        const privateReplacement = RoleActionOutputSchemasV1['roles.create'].parse(await reviewed(author, 'roles.create', { role: {
+            ...BUILT_IN_ROLES_V1.builder, name: 'Copier-only release guide', instructions: 'Review the restricted notes.',
+        } }));
+        const privateValue = { name: 'RELEASE_PRIVATE_TOKEN', value: 'private-release-value', isSecret: true };
+        const original = {
+            v: 3, id: randomUUID(), name: 'Private release notes', description: 'Check the release evidence',
+            createdAt: now, updatedAt: now, startsAs: { kind: 'role', roleId: privateRole.roleId },
+            extraEnvironmentVariables: [privateValue],
+        };
+        const reopen = (account: Account, id: string) => readPreset(account, id, read);
+        const writes = () => fixture.takeRequestObservations().filter(({ method, path }) =>
+            ['POST', 'PATCH', 'PUT', 'DELETE'].includes(method)
+            && (path.startsWith('/v1/artifacts') || path.startsWith('/v1/account/settings')));
+
+        expect(await reviewed(author, 'roles.get', { roleId: privateReplacement.roleId }))
+            .toMatchObject({ roleId: privateReplacement.roleId });
+        expect(await reader.executeReviewed('roles.get', { roleId: privateReplacement.roleId }))
+            .toMatchObject({ ok: false, errorCode: 'role_target_unavailable' });
         expect(await reviewed(author, create, { profile: original, expectedRevision: 'absent' }))
             .toMatchObject({ status: 'updated', id: original.id });
-        const before = await reviewed(author, read, { id: original.id });
+        const before = await reopen(author, original.id);
+        expect(before).toMatchObject({ status: 'present', profile: original });
         const owner = { kind: 'team', teamId };
-        const copy = { ...original, id: randomUUID(), name: 'Team release notes', startsAs: { kind: 'role', roleId: 'assistant' } };
+        const draft = prepareCopy(before, randomUUID(), 'Team release notes', now);
+        const absent = await reopen(author, draft.id);
+        expect(absent).toMatchObject({ status: 'invalid', reason: 'profile-not-found' });
+        // The copier explicitly leaves out the personal value and supplies one replacement for the source Role.
+        const chooseRole = (roleId: string) => ({ owner, expectedRevision: 'absent', profile: {
+            ...draft, extraEnvironmentVariables: draft.extraEnvironmentVariables.filter(({ name }) => name !== privateValue.name),
+            startsAs: { kind: 'role', roleId },
+        } });
 
-        const refused = await reader.executeReviewed(create, { owner, profile: copy, expectedRevision: 'absent' });
-        expect(refused.ok).toBe(false);
-        fixture.takeRequestObservations();
-        expect(await reviewed(author, create, { owner, profile: copy, expectedRevision: 'absent' }))
-            .toMatchObject({ status: 'updated', id: copy.id });
-        expect(fixture.takeRequestObservations().filter(({ method, path }) => method === 'POST' && path === '/v1/artifacts'))
-            .toHaveLength(1);
-        expect(await reviewed(reader, read, { id: copy.id })).toMatchObject({ status: 'present', profile: copy });
-        expect(await reviewed(author, read, { id: original.id })).toEqual(before);
+        writes();
+        expect(await author.executeReviewed(create, chooseRole(privateReplacement.roleId)))
+            .toMatchObject({ ok: false, errorCode: 'role_target_unavailable' });
+        expect(writes()).toEqual([]);
+        expect(await reopen(author, draft.id)).toEqual(absent);
+        expect(await reopen(author, original.id)).toEqual(before);
 
-        const teamBefore = await reviewed(reader, read, { id: copy.id });
-        const personal = { ...copy, id: randomUUID(), name: 'My release notes' };
-        fixture.takeRequestObservations();
+        const selected = chooseRole('assistant');
+        expect(await reader.executeReviewed(create, selected)).toMatchObject({ ok: false, errorCode: 'artifact_access_forbidden' });
+        expect(await reopen(author, draft.id)).toEqual(absent);
+        writes();
+        expect(await reviewed(author, create, selected)).toMatchObject({ status: 'updated', id: draft.id });
+        expect(writes()).toEqual([expect.objectContaining({ method: 'POST', path: '/v1/artifacts' })]);
+        const teamBefore = await reopen(reader, draft.id);
+        expect(teamBefore).toMatchObject({ status: 'present', profile: {
+            id: draft.id, name: draft.name, description: original.description, startsAs: selected.profile.startsAs,
+            extraEnvironmentVariables: [],
+        }, location: { kind: 'artifact' } });
+        if (teamBefore.status !== 'present' || teamBefore.location.kind !== 'artifact') {
+            throw new Error('The saved Team copy has no Artifact identity');
+        }
+        expect(ArtifactActionOutputSchemasV1['artifact.get'].parse(await reviewed(reader, 'artifact.get', {
+            artifactId: teamBefore.location.artifactId,
+        }))).toMatchObject({ artifact: { artifactId: teamBefore.location.artifactId, owner } });
+        expect(JSON.stringify(teamBefore)).not.toContain(privateRole.roleId);
+        expect(JSON.stringify(teamBefore)).not.toContain(privateReplacement.roleId);
+        expect(JSON.stringify(teamBefore)).not.toContain(privateValue.value);
+        expect(await reopen(author, original.id)).toEqual(before);
+
+        const personal = prepareCopy(teamBefore, randomUUID(), 'My release notes', now);
+        writes();
         expect(await reviewed(reader, create, { profile: personal, expectedRevision: 'absent' }))
             .toMatchObject({ status: 'updated', id: personal.id });
-        expect(await reviewed(reader, read, { id: personal.id })).toMatchObject({ status: 'present', profile: personal });
-        expect(await reviewed(reader, read, { id: copy.id })).toEqual(teamBefore);
-        expect(fixture.takeRequestObservations().filter(({ method, path }) => method === 'POST' && path === '/v1/artifacts'))
-            .toHaveLength(1);
+        expect(await reopen(reader, personal.id)).toMatchObject({ status: 'present', profile: personal });
+        expect(await reopen(reader, draft.id)).toEqual(teamBefore);
+        expect(await reopen(author, original.id)).toEqual(before);
+
+        const machine = await fixture.enrollDaemon(reader);
+        const start = await reader.executeAsPerson('session.spawn_new', {
+            presetId: draft.id, executionTarget: machine.target,
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+            directory: { kind: 'path', path: machine.workspaceDir }, terminal: { mode: 'plain' },
+            connectedServices: { v: 2, bindingsByServiceId: {} },
+        });
+        if (!start.ok) throw new Error(`The recipient could not start the copied Preset: ${start.errorCode}`);
+        const birth = SessionSpawnNewActionResultV1Schema.parse(start.result);
+        if (birth.type !== 'success') throw new Error(`The copied Preset start settled ${birth.type}`);
+        const metadata = await reader.readSessionMetadata(birth.sessionId);
+        expect(metadata).toMatchObject({ machineId: machine.target.machineId });
+        expect(readSessionCreationCorrespondence(metadata)?.recipe.profileId).toBe(draft.id);
     });
 
     it.fails('admits only a destination-readable Role when making another Crew and lets a member start it (Team U3 and Presets and Crews U3/U12)', async () => {
@@ -294,7 +364,7 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
                 .toMatchObject({ markdown: mine, revision: instructions.revision });
         });
 
-        it.fails('delivers the released first-task choice to the native Bot onboarding turn (PC-CORE-S1 U2)', async () => {
+        it('delivers the released first-task choice to the native Bot onboarding turn', async () => {
             const firstTask = 'Prepare the release evidence for the next review.';
             const birth = await startReleasedBot(author, await releaseBotTemplate(firstTask));
             await waitForFakeClaudeUserText(nativeLog, prompt => prompt.includes('host-owned onboarding kickoff') && prompt.includes(firstTask));
