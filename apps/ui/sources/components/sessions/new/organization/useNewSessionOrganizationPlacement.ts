@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { SessionSectionResultV1Schema, type SessionSpaceMembershipTargetV1 } from '@happier-dev/protocol/actions';
+import type { SessionSpaceMembershipTargetV1 } from '@happier-dev/protocol/actions';
+import { SessionSectionResultV1Schema } from '@happier-dev/protocol/actions/sessionFolders';
 import type { SessionExecutionTargetV1} from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import type { SessionOrganizationPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { useUnistyles } from 'react-native-unistyles';
