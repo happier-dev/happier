@@ -368,11 +368,12 @@ async function mutateFrame(context: PluginAccountActionContext, input: z.infer<z
     if (!expected || input.repoSaveBasis || input.confirmUnsupportedMarkup) {
         fail('design_invalid_edit', 'Read the Artifact Work to get its revision.');
     }
-    const touchesMode = operations.some(designLayerEditUsesMode);
+    const requiresWorkRevision = operations.some(edit =>
+        designLayerEditUsesMode(edit) || edit.op === 'set_parameters' || edit.op === 'rename_parameter');
     function apply(basis: OpenArtifactWork, expectedRevision: z.infer<typeof revision>) {
         const { artifact, work } = basis;
         const frame = work.frames[input.frameId];
-        if ((touchesMode && !pluginJsonValuesEqual(expectedRevision, artifact.revision))
+        if ((requiresWorkRevision && !pluginJsonValuesEqual(expectedRevision, artifact.revision))
             || expectedRevision.bodyVersion > artifact.revision.bodyVersion
             || expectedRevision.headerVersion > artifact.revision.headerVersion
             || frame?.frameRevision !== input.expectedFrameRevision) {

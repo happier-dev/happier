@@ -53,6 +53,15 @@ it('declares parameters on an existing Work and creates validated copies for a S
             { kind: 'text', key: 'legal', label: 'Legal copy' }];
         await kit.invokeAction(ids.update, { ref, expectedRevision: { ...revision }, parameters }, context);
         expect(JSON.parse(body).parameters).toEqual(parameters);
+        const openedBeforeDeclaration = { ...revision };
+        await kit.invokeAction(ids.update, { ref, expectedRevision: { ...revision }, parameters: [
+            ...parameters, { kind: 'text', key: 'tagline', label: 'Tagline' },
+        ] }, context);
+        await expect(kit.invokeAction(ids.edit, {
+            ref, frameId: 'card', expectedRevision: openedBeforeDeclaration, expectedFrameRevision: 1,
+            mutationId: 'stale-parameter-declarations', operations: [{ op: 'set_parameters', parameters }],
+        }, context)).rejects.toMatchObject({ code: 'version_mismatch' });
+        expect(JSON.parse(body).parameters).toContainEqual({ kind: 'text', key: 'tagline', label: 'Tagline' });
         const edit = { ref, frameId: 'card', expectedRevision: { ...revision }, expectedFrameRevision: 1, mutationId: 'locked-edit',
             operations: [{ op: 'set_text', nodeId: locked.children[0]!, text: 'Replace legal text' }] };
         await expect(kit.invokeAction(ids.edit, edit, context)).rejects.toMatchObject({ code: 'design_layer_locked' });
