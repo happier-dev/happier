@@ -90,13 +90,37 @@ test('automatic metadata child keeps artifact gates and only permits the source 
 
 
 test('default v0.3 CI enforces plugin import policy after dependencies without a compiler prerequisite', () => {
-  const prepare = workflow.jobs['gate-prepare'];
-  const policyIndex = prepare.steps.findIndex(step => /(?:^|[\s;&])pnpm run test:policy(?:$|[\s;&])/.test(step.run ?? ''));
-  assert.ok(policyIndex >= 0, 'the default v0.3 path skips the ordinary typecheck job and must still run test:policy');
-  const dependencyIndex = prepare.steps.findIndex(step => step.id === 'dependencies');
-  assert.ok(policyIndex > dependencyIndex);
-  assert.equal(prepare.steps[policyIndex].if, undefined);
-  assert.notEqual(prepare.steps[policyIndex]['continue-on-error'], true);
-  const buildIndex = prepare.steps.findIndex(step => step.id === 'workspace-build');
-  assert.ok(policyIndex < buildIndex, 'source policy cannot depend on a successful workspace compilation');
+  const policy = workflow.jobs['gate-source-policy'];
+  assert.ok(workflow.jobs.gate.needs.includes('gate-source-policy'));
+  assert.deepEqual(policy.needs ?? [], []);
+  const policyIndex = policy.steps.findIndex(step => /(?:^|[\s;&])pnpm run test:policy(?:$|[\s;&])/.test(step.run ?? ''));
+  const dependencyIndex = policy.steps.findIndex(step => step.uses === './.github/actions/install-pnpm-dependencies');
+  assert.ok(dependencyIndex >= 0 && policyIndex > dependencyIndex);
+  assert.equal(policy.steps[policyIndex].if, undefined);
+  assert.notEqual(policy.steps[policyIndex]['continue-on-error'], true);
+});
+
+test('the required Gate permits empty journey selection but rejects selected journey failures and skips', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'happier-journey-gate-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const gate = workflow.jobs.gate;
+  const script = gate.steps.find((step) => step.env?.NEEDS_JSON).run;
+  const needs = Object.fromEntries(gate.needs.map((id) => [id, { result: 'success', outputs: {} }]));
+  const journeys = ['journey-ui', 'journey-agents', 'journey-providers', 'e2e-core'];
+  assert.ok(['journey-select', ...journeys].every((id) => Object.hasOwn(needs, id)));
+  needs['gate-prepare'].outputs = { metadata_only: 'false', packages: '["ui"]', server_db_contract: 'false' };
+  const outputs = { agent_files: '[]', provider_matrix: '{"include":[]}', ui_matrix: '{"include":[]}' };
+  needs['journey-select'].outputs = outputs;
+  const run = () => spawnSync('bash', ['-c', script], {
+    cwd: root, encoding: 'utf8',
+    env: { ...process.env, NEEDS_JSON: JSON.stringify(needs), CI_RUN_ID: '43', CI_SOURCE_SHA: 'a'.repeat(40) },
+  });
+  for (const id of journeys.slice(0, 3)) needs[id].result = 'skipped';
+  assert.equal(run().status, 0);
+  outputs.ui_matrix = '{"include":[{"shard":1}]}';
+  assert.equal(run().status, 1);
+  needs['journey-ui'].result = 'success';
+  assert.equal(run().status, 0);
+  needs['e2e-core'].result = 'failure';
+  assert.equal(run().status, 1);
 });
