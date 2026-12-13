@@ -10,7 +10,7 @@ installDisconnectedServerSocketBoundary();
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const machineRpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
-const { readUsageWidgetSelection } = await import('./usageWidgetSelectionRead');
+const { getUsageQueryResourceStore, usagePoolSelectionResourceProjection } = await import('@/sync/api/account/usageQueryResource');
 afterEach(() => { vi.restoreAllMocks(); });
 
 const request: ConnectedServicePoolSelectionGetRequestV1 = {
@@ -41,7 +41,13 @@ async function serveSelectionHome(key: string) {
     return { account, dispose: async () => { account.dispose(); await homes.dispose(); restoreExecutor(); bridge.dispose(); } };
 }
 
-describe('Usage widget qualified pool selection read', () => {
+function selectionEntry(account: Awaited<ReturnType<typeof captureLazyActionAccountContext>>) {
+    const entry = getUsageQueryResourceStore(account).getEntry({ hostRead: 'connectedServices.pools.selection.get', input: request });
+    const projected = entry.select(usagePoolSelectionResourceProjection, snapshot => snapshot);
+    return { async refresh() { await entry.refresh(); return projected.getSnapshot(); } };
+}
+
+describe('Usage qualified pool selection Resource', () => {
     it('reads the exact captured Home and preserves U3 sticky selection independently of preference order', async () => {
         const bridge = await loadSyncSingletonForTests();
         const restoreExecutor = await installRealActionExecutorModuleLoader();
@@ -60,7 +66,7 @@ describe('Usage widget qualified pool selection read', () => {
             return response as R;
         });
         try {
-            expect(await readUsageWidgetSelection({ lifetime: account.accountLifetime, request })).toEqual({ ok: true, result: response });
+            expect(await selectionEntry(account).refresh()).toMatchObject({ value: response });
         } finally { account.dispose(); await homes.dispose(); restoreExecutor(); bridge.dispose(); }
     });
 
@@ -72,35 +78,34 @@ describe('Usage widget qualified pool selection read', () => {
             return reply as R;
         });
         try {
-            expect(await readUsageWidgetSelection({ lifetime: fixture.account.accountLifetime, request })).toEqual({ ok: true, result: reply });
+            const read = selectionEntry(fixture.account);
+            expect(await read.refresh()).toMatchObject({ value: reply });
             reply = { ...response, group: { ...request.group, groupId: 'foreign' } };
-            expect(await readUsageWidgetSelection({ lifetime: fixture.account.accountLifetime, request })).toMatchObject({ ok: false });
+            expect(await read.refresh()).toMatchObject({ error: { code: 'qualified_connected_accounts_inconsistent_peer' } });
         } finally { fixture.dispose(); }
     });
 
-    it.each(['retired', 'cancelled'] as const)('withholds a late response when its captured lifetime is %s', async disposition => {
-        const fixture = await serveSelectionHome(disposition);
-        const controller = new AbortController();
-        let issuedSignal: AbortSignal | undefined;
+    it('withholds a late Machine response when its captured Home Account retires', async () => {
+        const fixture = await serveSelectionHome('retired');
+        const issued = Promise.withResolvers<AbortSignal | undefined>();
+        const late = Promise.withResolvers<typeof response>();
         vi.spyOn(machineRpc, 'machineRpcWithServerScope').mockImplementation(async <R, A>(input: ServerScopedMachineRpcParams<A>) => {
             input.onIssued?.();
-            issuedSignal = input.signal;
-            if (disposition === 'retired') {
-                // The explicit Home may not own the active runtime. Its real
-                // credential mutation producer retires this captured Account.
-                expect(await TokenStorage.removeCredentialsForServerUrl(fixture.account.endpointUrl,
-                    { serverId: fixture.account.serverId })).toBe(true);
-                expect(fixture.account.accountLifetime.isCurrent()).toBe(false);
-            } else controller.abort();
-            return response as R;
+            issued.resolve(input.signal);
+            return await late.promise as R;
         });
         try {
-            expect(await readUsageWidgetSelection({ lifetime: fixture.account.accountLifetime, request, signal: controller.signal }))
-                .toMatchObject({ ok: false, errorCode: disposition === 'retired' ? 'action_account_scope_changed' : 'cancelled' });
-            expect(issuedSignal?.aborted).toBe(true);
-            // A subsequent attempt under the same retired/cancelled capture cannot disclose data.
-            expect(await readUsageWidgetSelection({ lifetime: fixture.account.accountLifetime, request, signal: controller.signal }))
-                .toMatchObject({ ok: false, errorCode: disposition === 'retired' ? 'action_account_scope_changed' : 'cancelled' });
-        } finally { fixture.dispose(); }
+            const read = selectionEntry(fixture.account);
+            const pending = read.refresh();
+            const signal = await issued.promise;
+            // The real credential publisher retires the captured Account even when this Home is not active.
+            expect(await TokenStorage.removeCredentialsForServerUrl(fixture.account.endpointUrl,
+                { serverId: fixture.account.serverId })).toBe(true);
+            expect(fixture.account.accountLifetime.isCurrent()).toBe(false);
+            expect(signal?.aborted).toBe(true);
+            late.resolve(response);
+            expect((await pending).value).toBeUndefined();
+            expect((await read.refresh()).value).toBeUndefined();
+        } finally { late.resolve(response); await fixture.dispose(); }
     });
 });

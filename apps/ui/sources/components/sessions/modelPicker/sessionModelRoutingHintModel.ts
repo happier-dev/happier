@@ -1,20 +1,28 @@
 import type { ConnectedServicePoolSelectionGetResponseV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
+import type { PluginUiActionFailureV1 } from '@happier-dev/protocol/plugins/ui/client';
+import type { PluginUiResourceError } from '@happier-dev/plugin-ui/hostApi';
 
-import type { UsageWidgetSelectionReadResult } from '@/components/settings/usage/usageWidgetSelectionRead';
+export type SessionModelRoutingHintSelection = ConnectedServicePoolSelectionGetResponseV1
+  | PluginUiResourceError | 'loading' | 'failed';
 
-export type SessionModelRoutingHintSelection = ConnectedServicePoolSelectionGetResponseV1 | 'loading' | 'failed';
+type RoutingHintResourceSelection = Readonly<{
+  getSnapshot(): SessionModelRoutingHintSelection;
+  subscribe(listener: () => void, live: boolean): () => void;
+}>;
 
 export function observeSessionModelRoutingHintSelections(
-  reads: Iterable<readonly [string, Promise<UsageWidgetSelectionReadResult>]>,
+  entries: Iterable<readonly [string, RoutingHintResourceSelection]>,
   isCurrent: () => boolean,
   publish: (selections: ReadonlyMap<string, SessionModelRoutingHintSelection>) => void,
-): void {
+): () => void {
   const selections = new Map<string, SessionModelRoutingHintSelection>();
+  const disposers: (() => void)[] = [];
   let publishQueued = false;
-  for (const [key, read] of reads) {
-    void read.then((result) => {
-      if (!isCurrent()) return;
-      selections.set(key, result.ok ? result.result : 'failed');
+  for (const [key, entry] of entries) {
+    const changed = () => {
+      const selection = entry.getSnapshot();
+      if ((selections.get(key) ?? 'loading') === selection) return;
+      selections.set(key, selection);
       if (publishQueued) return;
       publishQueued = true;
       // Coalesce answers already settling together. A slower pool does not hold up the ready ones.
@@ -22,8 +30,11 @@ export function observeSessionModelRoutingHintSelections(
         publishQueued = false;
         if (isCurrent()) publish(new Map(selections));
       });
-    });
+    };
+    disposers.push(entry.subscribe(changed, true));
+    changed();
   }
+  return () => disposers.forEach(dispose => dispose());
 }
 
 type ServiceRef = Readonly<{ pluginId: string; localId: string }>;
@@ -45,6 +56,7 @@ export type SessionModelRoutingHintPool = Readonly<{
   key: string;
   group: Extract<SessionModelRoutingHintTarget, { kind: 'group' }>;
   state: 'loading' | 'failed' | 'ready';
+  failure?: PluginUiActionFailureV1;
   /** The account the daemon selector uses now; `sticky` when it stays on it past a preferred one. */
   selected:
     | (SessionModelRoutingHintCandidate & Readonly<{ sticky: boolean }>)
@@ -97,12 +109,23 @@ export function buildSessionModelRoutingHint(
     if (
       response === 'loading' ||
       response === 'failed' ||
-      'status' in response
+      'status' in response ||
+      'message' in response
     ) {
+      let failure: PluginUiActionFailureV1 | undefined;
+      if (typeof response !== 'string') {
+        if ('status' in response) {
+          failure = { ok: false, errorCode: response.code };
+        } else if (response.code) {
+          failure = { ok: false, errorCode: response.code, details: response.details,
+            failureCause: response.failureCause, requestId: response.requestId, effectAttempted: response.effectAttempted };
+        }
+      }
       pools.push({
         key,
         group: target,
         state: response === 'loading' ? 'loading' : 'failed',
+        ...(failure ? { failure } : {}),
         selected: null,
         next: [],
         excluded: [],

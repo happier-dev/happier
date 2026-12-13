@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import {
   ConnectedServicePoolSelectionGetResponseV1Schema,
   type ConnectedServicePoolSelectionGetResponseV1,
@@ -7,6 +8,7 @@ import {
   buildSessionModelRoutingHint,
   observeSessionModelRoutingHintSelections,
   sessionModelRoutingHintPoolKey,
+  type SessionModelRoutingHintSelection,
   type SessionModelRoutingHintTarget,
 } from './sessionModelRoutingHintModel';
 
@@ -94,24 +96,29 @@ describe('Routing hint in the agent/model picker', () => {
   it('publishes the pools ready together once and leaves the outstanding pool loading', async () => {
     const targets = Array.from({ length: 13 }, (_, index) => ({ ...pool, groupId: `pool-${index}` }));
     const keys = targets.map(sessionModelRoutingHintPoolKey);
-    const answer = { ok: true, result: ready } as const;
+    const answer = { bytes: new TextEncoder().encode(JSON.stringify(ready)),
+      contentType: 'application/json', digest: 'selection' };
     const slow = Promise.withResolvers<typeof answer>();
+    const store = createPluginUiResourceStore({ client: {
+      readResource: async (reference) => reference === keys[12] ? slow.promise : answer,
+    } });
+    const projection = { decode: (content: typeof answer) =>
+      ConnectedServicePoolSelectionGetResponseV1Schema.parse(JSON.parse(new TextDecoder().decode(content.bytes))) };
     const publications: Array<ReturnType<typeof buildSessionModelRoutingHint>> = [];
-    observeSessionModelRoutingHintSelections(
-      keys.map((key, index) => [key, index === 12 ? slow.promise : Promise.resolve(answer)] as const),
+    const dispose = observeSessionModelRoutingHintSelections(
+      keys.map((key) => [key, store.getEntry(key).select(projection,
+        (snapshot): SessionModelRoutingHintSelection => snapshot.error ?? snapshot.value ?? 'loading')] as const),
       () => true,
       (selections) => publications.push(buildSessionModelRoutingHint({ enabled: true, targets, selections })),
     );
 
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(publications.map((hint) => hint?.pools.filter(({ state }) => state === 'ready').length)).toEqual([12]);
-    expect(publications[0]?.pools[12]?.state).toBe('loading');
-
-    slow.resolve(answer);
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(publications.map((hint) => hint?.pools.filter(({ state }) => state === 'ready').length)).toEqual([12, 13]);
+    const readyCounts = () => publications.map((hint) => hint?.pools.filter(({ state }) => state === 'ready').length);
+    try {
+      await vi.waitFor(() => expect(readyCounts()).toEqual([12]));
+      expect(publications[0]?.pools[12]?.state).toBe('loading');
+      slow.resolve(answer);
+      await vi.waitFor(() => expect(readyCounts()).toEqual([12, 13]));
+    } finally { dispose(); store.dispose(); }
   });
 
   it('says nothing when the setting is off, whatever the selector knows', () => {
@@ -188,6 +195,9 @@ describe('Routing hint in the agent/model picker', () => {
       selected: null,
       next: [],
     });
+    if (response && typeof response !== 'string' && 'status' in response) {
+      expect(hint!.pools[0]?.failure?.errorCode).toBe(response.code);
+    }
   });
 
   it('preserves an answered pool with no eligible account as a settled selector result', () => {

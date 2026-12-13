@@ -1,5 +1,6 @@
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildProviderAccountUsageMaterialChangesV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -15,8 +16,9 @@ import { buildUsageSourceDismissalsKvKey } from '@happier-dev/protocol/usage/usa
 import { dispatchKvFeedChanges } from '@/sync/engine/socket/kvUpdateDispatcher';
 import { USAGE_COACH_SUPPRESSIONS_KV_KEY } from '@happier-dev/protocol/usage/coach/coachActions';
 import { decodeAccountStoredJsonContent, encodeAccountStoredJsonContent } from '@/sync/encryption/accountStoredJsonContent';
-import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD, ConnectedServicePoolSelectionGetResponseV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
+import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD, ConnectedServicePoolSelectionGetRequestV1Schema, ConnectedServicePoolSelectionGetResponseV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import type { ServerScopedMachineRpcParams } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
+import { publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
 
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
@@ -999,6 +1001,10 @@ describe('Usage settings UI Action admission', () => {
             const content = <InjectedAuthProvider credentials={credentials}>{detail}</InjectedAuthProvider>;
             const screen = await renderScreen(content);
             await waitForHomeGovernance(() => expect(screen.findAllByProps({ children: t('usage.board.plans.hintReadFailed') }).length).toBeGreaterThan(0));
+            if (failure !== 'transport') {
+                await screen.pressByTestIdAsync('session-model-routing-hint.fallbacks.technicalDetails');
+                expect(screen.getTextContent()).toContain(failure);
+            }
             expect(screen.findAllByProps({ children: t('usage.board.plans.hintUnavailable') })).toHaveLength(0);
             expect(requests).toBe(1);
             await screen.unmount();
@@ -1007,6 +1013,69 @@ describe('Usage settings UI Action admission', () => {
             expect(reopened.findAllByProps({ children: t('usage.board.plans.hintReadFailed') })).toHaveLength(0);
             expect(requests).toBe(2);
             await reopened.unmount();
+        } finally { rpc.mockRestore(); }
+    });
+
+    it('updates selection and preserves a typed refusal while the same picker is open', async () => {
+        const entry = createResolvedAgentCatalogEntryFixture({ agentId: 'claude' });
+        const group = { service: entry.connectedAccounts[0]!.service, groupId: 'fallbacks' };
+        const member = (profileId: string, priority: number) => ({
+            profileId, priority, createdAtMs: 1, enabled: true, leastLimitedScore: null,
+        });
+        const response = (selectedId: string, otherId: string, remainingPercent: number) => {
+            const selected = member(selectedId, 1);
+            return ConnectedServicePoolSelectionGetResponseV1Schema.parse({ group, observedAtMs: remainingPercent,
+                selection: { selected, reason: 'selected', excluded: [], decisionTrace: {
+                    activeProfileId: selectedId, reason: 'selected', strategy: 'least_limited', selectionBasis: 'preference', sticky: false,
+                    orderedEligibleCandidates: [selected, member(otherId, 2)], candidates: [
+                        { profileId: selectedId, decision: 'selected', quotaEvidence: { status: 'fresh', remainingPercent } },
+                        { profileId: otherId, decision: 'eligible', quotaEvidence: { status: 'fresh', remainingPercent: 5 } },
+                    ],
+                } },
+            });
+        };
+        let selection = response('first-member', 'second-member', 75);
+        const quotaChanges = buildProviderAccountUsageMaterialChangesV1('paug_v1_firstmember');
+        const publishQuotaChange = () => publishHomeAccountChangeWake(serverId, {
+            t: 'account-change',
+            changeKinds: ['account'],
+            entityIds: quotaChanges.map(change => change.entityId),
+        }, 'socket');
+        const rpc = vi.spyOn(machineRpc, 'machineRpcWithServerScope').mockImplementation(async <R, A>(input: ServerScopedMachineRpcParams<A>) => {
+            expect(input.method).toBe(CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD);
+            input.onIssued?.();
+            const request = ConnectedServicePoolSelectionGetRequestV1Schema.parse(input.payload);
+            return (request.modelId === 'other-model' ? response('first-member', 'second-member', 63) : selection) as R;
+        });
+        try {
+            const credentials = await TokenStorage.getCredentialsForServerUrl('https://usage-settings.test');
+            const picker = (modelId: string) => <InjectedAuthProvider credentials={credentials}><SessionModelRoutingHint
+                entry={entry} serverId={serverId} machineId="routing-machine" modelId={modelId}
+                connectedServices={routingPoolBindings(group.service, group.groupId)} />
+            </InjectedAuthProvider>;
+            const screen = await renderScreen(picker('first-model'));
+            const matchingReading = (percent: string) => screen.findAllByProps({ children: t('usage.board.plans.cellLeft', { percent }) });
+            try {
+                await waitForHomeGovernance(() => expect(matchingReading('75%').length).toBeGreaterThan(0));
+                selection = response('second-member', 'first-member', 90);
+                await act(async () => { publishQuotaChange(); });
+                await waitForHomeGovernance(() => expect(matchingReading('90%').length).toBeGreaterThan(0));
+                expect(matchingReading('75%')).toHaveLength(0);
+
+                const errorCode = 'connected_account_daemon_owner_unavailable';
+                selection = ConnectedServicePoolSelectionGetResponseV1Schema.parse({ status: 'unavailable', code: errorCode });
+                await act(async () => { publishQuotaChange(); });
+                await waitForHomeGovernance(() => expect(matchingReading('90%')).toHaveLength(0));
+                const details = screen.findByTestId('session-model-routing-hint.fallbacks.technicalDetails');
+                expect(details).toBeTruthy();
+                expect(screen.findAllByProps({ children: errorCode })).toHaveLength(0);
+                await screen.pressByTestIdAsync('session-model-routing-hint.fallbacks.technicalDetails');
+                expect(screen.findAllByProps({ children: errorCode }).length).toBeGreaterThan(0);
+
+                await screen.update(picker('other-model'));
+                await waitForHomeGovernance(() => expect(matchingReading('63%').length).toBeGreaterThan(0));
+                expect(screen.findAllByProps({ children: errorCode })).toHaveLength(0);
+            } finally { await screen.unmount(); }
         } finally { rpc.mockRestore(); }
     });
 

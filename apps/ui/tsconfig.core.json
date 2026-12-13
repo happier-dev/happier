@@ -3389,7 +3389,6 @@
     "sources/components/settings/usage/usageSeriesPresentation.tsx",
     "sources/components/settings/usage/usageSettings.ts",
     "sources/components/settings/usage/usageWidgetPageContext.ts",
-    "sources/components/settings/usage/usageWidgetSelectionRead.ts",
     "sources/components/settings/usage/useUsageHistory.ts",
     "sources/components/settings/usage/useUsageWidgetPageContext.ts",
     "sources/components/settings/usage/useUsageWidgetPageFilters.ts",

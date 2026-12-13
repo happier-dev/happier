@@ -4,11 +4,12 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { ResolvedAgentCatalogEntry } from '@/agents/backendCatalog/agentCatalogProjection';
+import { useAuth } from '@/auth/context/AuthContext';
 import { ConnectedAccountIdentityText } from '@/components/settings/connectedServices/ConnectedAccountIdentityText';
 import { USAGE_POOLED_UNUSED_VALUE_UNAVAILABLE } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { UsagePooledValueDetails } from '@/components/settings/usage/widgets/plans/UsagePooledValueDetails';
-import { readUsageWidgetSelection } from '@/components/settings/usage/usageWidgetSelectionRead';
 import { HAPPIER_MENU_ROW_METRICS, HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import {
@@ -20,6 +21,7 @@ import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccou
 import { presentConnectedAccountNames } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import { useSetting } from '@/sync/domains/state/storage';
 import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { SESSION_PROVIDER_LIMITS_SETTINGS } from '@/components/settings/session/sessionProviderLimitsSettings';
@@ -85,39 +87,46 @@ function RoutingHintSelection(
   const pools = React.useMemo(() => collectSessionModelRoutingHintPools(targets), [targets]);
   const poolsKey = React.useMemo(() => JSON.stringify([...pools.keys()].sort()), [pools]);
   const lifetime = useActiveServerAccountScopeLifetime(pools.size > 0);
+  const { credentials } = useAuth();
   const machineId = props.machineId;
   const modelId = props.modelId === 'default' ? null : props.modelId;
-  const readScope = React.useMemo(() => ({ lifetime, machineId, modelId, poolsKey }), [lifetime, machineId, modelId, poolsKey]);
+  const readScope = React.useMemo(() => ({ lifetime, credentials, machineId, modelId, poolsKey }),
+    [lifetime, credentials, machineId, modelId, poolsKey]);
   const [loaded, setLoaded] = React.useState<Readonly<{
     scope: typeof readScope;
     selections: ReadonlyMap<string, SessionModelRoutingHintSelection>;
   }>>();
   React.useEffect(() => {
     if (pools.size === 0) return;
-    const { lifetime, machineId, modelId } = readScope;
-    if (!machineId || !lifetime) {
-      setLoaded({
-        scope: readScope,
-        selections: new Map([...pools.keys()].map((key) => [key, 'failed' as const])),
-      });
+    const { lifetime, credentials, machineId, modelId } = readScope;
+    const unavailable = () => setLoaded({
+      scope: readScope,
+      selections: new Map([...pools.keys()].map((key) => [key, 'failed' as const])),
+    });
+    if (!machineId || !lifetime || !credentials) {
+      unavailable();
       return;
     }
-    const abort = new AbortController();
-    const reads = Array.from(pools, ([key, group]) => [key, readUsageWidgetSelection({
-      lifetime,
-      signal: abort.signal,
-      request: {
-        machineId,
-        group: { service: group.service, groupId: group.groupId },
-        ...(modelId ? { modelId } : {}),
-      },
-    })] as const);
-    observeSessionModelRoutingHintSelections(
-      reads,
-      () => !abort.signal.aborted && lifetime.isCurrent(),
-      (selections) => setLoaded({ scope: readScope, selections }),
-    );
-    return () => abort.abort();
+    let active = true;
+    let unsubscribe: (() => void) | undefined;
+    const isCurrent = () => active && lifetime.isCurrent();
+    void import('@/sync/api/account/usageQueryResource').then((resource) => {
+      if (!isCurrent()) return;
+      const context = resource.captureUiUsageQueryAccountContext(credentials);
+      if (!context) { unavailable(); return; }
+      const store = resource.getUsageQueryResourceStore(context);
+      const entries = Array.from(pools, ([key, group]) => [key, store.getEntry({
+        hostRead: 'connectedServices.pools.selection.get',
+        input: { machineId, group: { service: group.service, groupId: group.groupId }, ...(modelId ? { modelId } : {}) },
+      }).select(resource.usagePoolSelectionResourceProjection,
+        (snapshot): SessionModelRoutingHintSelection => snapshot.error ?? snapshot.value ?? 'loading')] as const);
+      unsubscribe = observeSessionModelRoutingHintSelections(entries, isCurrent,
+        (selections) => setLoaded({ scope: readScope, selections }));
+    }, () => { if (isCurrent()) unavailable(); });
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
     // Pool identities, not the array instance, decide what to read.
   }, [readScope]);
   const hint = buildSessionModelRoutingHint({
@@ -139,6 +148,21 @@ function RoutingHintWithQuotaLabels(props: RoutingHintPresentationProps) {
   // Pool plan labels come from the account-scoped quota snapshots already in the cache.
   const { accountIdentities, summaries } = useConnectedServiceQuotaSummaries({ fetchPolicy: 'cache_only' });
   return <RoutingHintBody {...props} accountIdentities={accountIdentities} summaries={summaries} />;
+}
+
+function RoutingHintStatus({ pool }: Readonly<{ pool: SessionModelRoutingHintPool }>) {
+  if (pool.state === 'loading') return <Text style={styles.quiet}>{t('usage.board.plans.hintLoading')}</Text>;
+  if (pool.state === 'ready') return <Text style={styles.quiet}>{t('usage.board.plans.hintUnavailable')}</Text>;
+  const fallback = t('usage.board.plans.hintReadFailed');
+  if (!pool.failure) return <Text style={styles.quiet}>{fallback}</Text>;
+  const failure = presentActionExecutionFailure(pool.failure, fallback);
+  return (
+    <>
+      <Text style={styles.quiet}>{failure.reason}</Text>
+      <TechnicalDetailsDisclosure title={t('approvals.technicalDetails')}
+        testID={`session-model-routing-hint.${pool.group.groupId}.technicalDetails`} lines={failure.technicalDetails} />
+    </>
+  );
 }
 
 function RoutingHintBody(props: RoutingHintPresentationProps & Readonly<{
@@ -239,15 +263,7 @@ function RoutingHintBody(props: RoutingHintPresentationProps & Readonly<{
                 </Text>
               ) : null}
             </View>
-          ) : (
-            <Text style={styles.quiet}>
-              {pool.state === 'loading'
-                ? t('usage.board.plans.hintLoading')
-                : pool.state === 'failed'
-                  ? t('usage.board.plans.hintReadFailed')
-                  : t('usage.board.plans.hintUnavailable')}
-            </Text>
-          )}
+          ) : <RoutingHintStatus pool={pool} />}
         </View>
       ))}
       <UsagePooledValueDetails value={USAGE_POOLED_UNUSED_VALUE_UNAVAILABLE}

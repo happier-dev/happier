@@ -33,7 +33,7 @@ export type PluginUiResourceClient = Readonly<{
   /** Finite continuation pages arrive on the demanded watch; reads supply only the initial window. */
   delivery?: 'pages';
   /** Live watch establishment settles the initial baseline without firing an eager initial readResource. */
-  skipInitialReadOnLiveWatch?: true;
+  skipInitialReadOnLiveWatch?: true | ((resource: PluginUiResourceReference) => boolean);
   readResource: (resource: PluginUiResourceReference,
     options?: Parameters<PluginUiHostApi['readResource']>[1] & Readonly<{
       /** Host-private progress is admitted by this read's existing entry and lifetime. */
@@ -170,6 +170,7 @@ export type PluginUiResourceStore = Readonly<{
 type MutableEntry = {
   readonly key: string;
   readonly resource: PluginUiResourceReference;
+  readonly deferInitialReadOnLiveWatch: boolean;
   facade?: PluginUiResourceEntry;
   readonly listeners: Set<(messageSeqs?: readonly number[]) => void>;
   readonly projections: Map<object, Readonly<{ update(snapshot: PluginUiResourceSnapshot): void; getSnapshot(): unknown }>>;
@@ -998,7 +999,7 @@ export function createPluginUiResourceStore(input: Readonly<{
         if (watch.initialSnapshot !== undefined) {
           admitContent(entry, watch.initialSnapshot, 'idle', 'read');
           settleRefreshWaiters(entry);
-        } else if (input.client.skipInitialReadOnLiveWatch === true
+        } else if (entry.deferInitialReadOnLiveWatch
           && entry.snapshot.value === undefined
           && watch.admittedDigest !== undefined
           && !entry.reading) {
@@ -1026,7 +1027,7 @@ export function createPluginUiResourceStore(input: Readonly<{
         entry.watchFailureTerminal = !failure.unsupported && !failure.retryable;
         const previous = entry.snapshot;
         const hasValue = previous.value !== undefined;
-        const deferredInitialRead = input.client.skipInitialReadOnLiveWatch === true && !hasValue && !entry.reading;
+        const deferredInitialRead = entry.deferInitialReadOnLiveWatch && !hasValue && !entry.reading;
         const pending = (input.client.delivery === 'pages' || deferredInitialRead) && !entry.reading ? 'idle' : previous.pending;
         if (!failure.unsupported) {
           publishResourceFailure(entry, resourceError, failure.retryable ? 'reconnecting' : 'ended', pending);
@@ -1062,9 +1063,11 @@ export function createPluginUiResourceStore(input: Readonly<{
 
   function createEntry(resource: PluginUiResourceReference, key: string): MutableEntry {
     const canonicalResource = normalizePluginUiResourceReference(resource, pluginId);
+    const deferInitialRead = input.client.skipInitialReadOnLiveWatch;
     return {
       key,
       resource: canonicalResource,
+      deferInitialReadOnLiveWatch: deferInitialRead === true || deferInitialRead?.(canonicalResource) === true,
       listeners: new Set(),
       projections: new Map(),
       snapshot: initialSnapshot(),
@@ -1124,7 +1127,7 @@ export function createPluginUiResourceStore(input: Readonly<{
               // admission refreshes through startWatch's canonical read path.
               // Cold reads and unavailable watches still start independently.
               if ((input.client.delivery !== 'pages' || resolvedEntry.snapshot.value === undefined)
-                && !(input.client.skipInitialReadOnLiveWatch === true && resolvedEntry.snapshot.value === undefined && resolvedEntry.watchEstablishing)
+                && !(resolvedEntry.deferInitialReadOnLiveWatch && resolvedEntry.snapshot.value === undefined && resolvedEntry.watchEstablishing)
                 && (resolvedEntry.snapshot.value === undefined || resolvedEntry.snapshot.freshness !== 'fresh'
                   || !resolvedEntry.watchEstablishing)) {
                 requestRead(resolvedEntry, resolvedEntry.snapshot.value === undefined ? 'initial' : 'refresh');

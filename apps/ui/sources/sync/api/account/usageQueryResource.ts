@@ -15,7 +15,7 @@ import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeD
 import { USAGE_PRICE_ACTION_IDS, USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { getUsageAnalyticsQueryRequestKey, hasUsageTimelineDemand, type UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { createPluginUiResourceStore, isPluginUiResourceReadAuthorityLost, pluginUiResourceReferenceKey, type PluginUiResourceStore, type PluginUiResourceEntry } from '@happier-dev/plugin-ui/advanced';
-import type { PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
+import type { PluginUiResourceProjection, PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
 import type { ResourceContent, ResourceSubscriptionEvent } from '@happier-dev/plugin-sdk/ui';
 import { createCanonicalJsonSigningInput } from '@happier-dev/plugin-sdk';
 import { getUsageQueryBatchKey, getUsageQueryKey, normalizeUsageQuery, normalizeUsageQueryBatchInput, resolveUsageQueryPeriod, usageAnalyticsRequestToQuery, usageQueryToAnalyticsRequest, usageQueryNeedsCoachAccounting, usageQueryNeedsContributionRows, type UsageQuery, type UsageQueryBatchInput } from '@happier-dev/protocol/inputs/usageQuery';
@@ -2645,6 +2645,12 @@ export function isUsageQueryResourceAuthorityLost(snapshot: PluginUiResourceSnap
     return isPluginUiResourceReadAuthorityLost(snapshot) || readUsageAuthorityRefusalCode(snapshot.error?.code) !== null;
 }
 
+export const usagePoolSelectionResourceProjection: PluginUiResourceProjection<ConnectedServicePoolSelectionGetResponseV1> = {
+    decode(content) {
+        return ConnectedServicePoolSelectionGetResponseV1Schema.parse(JSON.parse(new TextDecoder().decode(content.bytes)));
+    },
+};
+
 type UsageQueryAcquisitionKind = 'presentation' | 'action' | 'refresh' | 'retry';
 
 /** Explicit recovery replaces this entry's read; ordinary push wakes stay coalesced. */
@@ -3436,6 +3442,9 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
         projectSessionSelection: sessionInputs.projectSelection,
         store: withExplicitAllowanceRefresh(createPluginUiResourceStore({ accountLifetime: lifetime, client: {
             resourceKey,
+            // This local watch registers before its first selector read. A concurrent eager read would issue the same RPC twice.
+            skipInitialReadOnLiveWatch: reference => typeof reference !== 'string' && 'hostRead' in reference
+                && reference.hostRead === 'connectedServices.pools.selection.get',
             contentIdentity: content => decodedValues.get(content)?.value,
             async readResource(reference, options) {
                 const caller = acquisitionCaller;
@@ -3455,7 +3464,9 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                 }
                 if (reference.hostRead === 'connectedServices.pools.selection.get') {
                     const input = ConnectedServicePoolSelectionGetRequestV1Schema.parse(reference.input);
-                    const result = await withUiConnectedServiceReader(readContext, options?.signal, (_readQuota, readSelection) => readSelection(input));
+                    const result = await withUiConnectedServiceReader({
+                        ...readContext, callerContext: readContext.callerContext ?? { surface: 'ui' },
+                    }, options?.signal, (_readQuota, readSelection) => readSelection(input));
                     requireCurrent(sharedContext, options?.signal);
                     const bytes = new TextEncoder().encode(JSON.stringify(result));
                     const digest = computePluginUiArtifactSha256DigestV1(bytes);

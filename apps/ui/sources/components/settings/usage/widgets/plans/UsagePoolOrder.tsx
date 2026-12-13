@@ -5,14 +5,14 @@ import {
   HAPPIER_PRESS_FEEDBACK_V1,
   HappierPressable,
 } from '@happier-dev/plugin-ui/presentation';
-import { ConnectedServicePoolSelectionGetResponseV1Schema, type ConnectedServicePoolSelectionV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
+import type { ConnectedServicePoolSelectionV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { ConnectedServiceAuthGroupStrategyV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { useAuth } from '@/auth/context/AuthContext';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { captureUiUsageQueryAccountContext, getUsageQueryResourceStore, isUsageQueryResourceAuthorityLost } from '@/sync/api/account/usageQueryResource';
+import { captureUiUsageQueryAccountContext, getUsageQueryResourceStore, isUsageQueryResourceAuthorityLost, usagePoolSelectionResourceProjection } from '@/sync/api/account/usageQueryResource';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { MeterBar } from '@/components/ui/lists/MeterBar';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
@@ -821,8 +821,7 @@ const COMPARISON_STRATEGIES = ConnectedServiceAuthGroupStrategyV1Schema.options;
 function readComparisonResponse(snapshot: PluginUiResourceSnapshot) {
   if (isUsageQueryResourceAuthorityLost(snapshot) || !snapshot.value) return null;
   try {
-    const parsed = ConnectedServicePoolSelectionGetResponseV1Schema.safeParse(JSON.parse(new TextDecoder().decode(snapshot.value.bytes)));
-    return parsed.success ? parsed.data : null;
+    return usagePoolSelectionResourceProjection.decode(snapshot.value, undefined, 'read');
   } catch {
     return null;
   }
