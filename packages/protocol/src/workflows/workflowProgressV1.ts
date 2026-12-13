@@ -1040,6 +1040,7 @@ const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   // The Account has not let its Home hold encrypted Workflows, or that setting could not be read.
   'automation_hosted_escrow_not_enabled', 'automation_hosted_escrow_unavailable',
   'ineligible_state', 'custody_pending', 'requester_custody_unavailable', 'recipient_key_unavailable',
+  'access_denied',
   'source_unavailable',
   'github_webhook_home_unreachable',
   'mcp_webhook_home_unreachable',
@@ -1143,6 +1144,7 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   mcp_webhook_setup_failed: workflowProblemCopy.mcpWebhookSetupFailed,
   run_not_found: workflowProblemCopy.notFound,
   run_access_denied: workflowProblemCopy.accessDenied,
+  access_denied: workflowProblemCopy.accessDenied,
   visible_team_not_granted: workflowProblemCopy.accessDenied,
   currentness_conflict: workflowProblemCopy.conflict,
   event_watcher_not_current: workflowProblemCopy.targetUnavailable,

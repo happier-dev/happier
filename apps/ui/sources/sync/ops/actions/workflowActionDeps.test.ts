@@ -1,3 +1,4 @@
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
 import tweetnacl from 'tweetnacl';
@@ -393,7 +394,7 @@ async function installPullRequestProjection(h: Awaited<ReturnType<typeof createH
         setSessionProjection: (next: typeof sessionProjection) => { sessionProjection = next; } };
 }
 
-async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly<{ workflowResult?: boolean; malformed?: boolean; locked?: boolean; identity?: boolean; historicalSecret?: Uint8Array; credentialKind?: 'account' | 'account_directory' | 'ephemeral_session_runner'; automations?: readonly AutomationDefinitionListItem[]; cleanupFailure?: boolean; beforeAutomationDeleteResponse?: () => Promise<void>; beforeAutomationListResponse?: () => Promise<void>; featureReadFailure?: boolean; featureReadStatus?: number; automationsEnabled?: boolean; sharedMachine?: boolean; automationCreateRefusal?: string }> = {}) {
+async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly<{ workflowResult?: boolean; malformed?: boolean; locked?: boolean; identity?: boolean; historicalSecret?: Uint8Array; credentialKind?: 'account' | 'account_directory' | 'ephemeral_session_runner'; automations?: readonly AutomationDefinitionListItem[]; cleanupFailure?: boolean; beforeAutomationDeleteResponse?: () => Promise<void>; beforeAutomationListResponse?: () => Promise<void>; featureReadFailure?: boolean; featureReadStatus?: number; automationsEnabled?: boolean; sharedMachine?: boolean; custodyAccessClass?: 'full' | 'restricted' | 'unknown'; missingMachine?: boolean; automationCreateRefusal?: string }> = {}) {
     const home = await upsertAndActivateServer({ serverUrl: `https://workflow-${mode}-${crypto.randomUUID()}.test`, scope: 'tab' });
     const homeId = options.identity || mode === 'e2ee' ? `srv_workflow-${crypto.randomUUID()}` : null;
     if (homeId) await setServerProfileIdentityForUrl(home.serverUrl, homeId);
@@ -487,9 +488,11 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
         }
         if (target.pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
         if (target.pathname === '/v1/machines') return json([]);
-        if (target.pathname === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => ({
+        if (target.pathname === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => options.missingMachine ? null : ({
             ...createPlainMachineRowFixture({ id, accountId: options.sharedMachine ? 'custodian' : accountId }),
             installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+            access: { ...createPlainMachineRowFixture({ id, accountId: options.sharedMachine ? 'custodian' : accountId }).access,
+                ...(options.custodyAccessClass === 'unknown' || new Headers(init?.headers).get(MACHINE_ACCESS_CLASS_HTTP_HEADER_V1) !== '1' ? {} : { effectiveAccessClass: options.custodyAccessClass ?? 'full' }) },
         }));
         if (target.pathname === '/v1/push-tokens') return json({ success: true });
         if (target.pathname === '/v2/account/settings') return json({ content: options.automationsEnabled === undefined ? null : { t: 'plain', v: {
@@ -2859,6 +2862,50 @@ describe('UI Workflow Action front door', () => {
         } finally { h.account.dispose(); }
     });
 
+    it('M7-1 preserves targetUnavailable for a missing Machine row', async () => {
+        const h = await createHarness('plain', { sharedMachine: true, missingMachine: true });
+        try {
+            await expect(h.execute('workflow.trigger.add', { target: { kind: 'inline', definition },
+                project: { machineId: 'machine-a', directory: '/repo' }, trigger: scheduleTrigger }, h.context))
+                .resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+            expect(machineRpc).not.toHaveBeenCalled();
+            expect(h.automationRows.size).toBe(0);
+        } finally { h.account.dispose(); }
+    });
+
+    it('M7-1 deletes a trigger after its Machine becomes Restricted with zero Machine RPCs', async () => {
+        const options: { sharedMachine: boolean; custodyAccessClass: 'full' | 'restricted' } = {
+            sharedMachine: true, custodyAccessClass: 'full',
+        };
+        const h = await createHarness('plain', options);
+        const { Modal } = await import('@/modal');
+        vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+        machineRpc.mockResolvedValue({ ok: true });
+        try {
+            const added = await h.execute('workflow.trigger.add', { target: { kind: 'inline', definition },
+                project: { machineId: 'machine-a', directory: '/repo' }, trigger: scheduleTrigger }, h.context);
+            expect(added).toMatchObject({ ok: true });
+            const { set: { automationId }, triggerId } = WorkflowTriggerWriteResultV1Schema.parse((added as { result: unknown }).result);
+            options.custodyAccessClass = 'restricted';
+            machineRpc.mockClear();
+            await expect(h.execute('workflow.trigger.remove', { automationId, triggerId }, h.context)).resolves.toMatchObject({ ok: true });
+            expect(machineRpc).not.toHaveBeenCalled();
+        } finally { h.account.dispose(); }
+    });
+
+    it.each(['restricted', 'unknown'] as const)('M7-1 refuses %s foreign custody before delivery and preserves the refusal', async custodyAccessClass => {
+        const h = await createHarness('e2ee', { sharedMachine: true, custodyAccessClass });
+        machineRpc.mockResolvedValue({ ok: true });
+        try {
+            const result = await h.execute('workflow.trigger.add', { target: { kind: 'inline', definition },
+                project: { machineId: 'machine-a', directory: '/repo' }, trigger: scheduleTrigger }, h.context);
+            expect(machineRpc).not.toHaveBeenCalled();
+            expect(result).toMatchObject({ ok: false, errorCode: 'access_denied' });
+            expect(ActionExecuteFailureSchema.parse(result).errorCode).toBe('access_denied');
+            expect(h.automationRows.size).toBe(0);
+        } finally { h.account.dispose(); }
+    });
+
     it.each(['plain', 'e2ee'] as const)('privately retains and retires a %s shared Machine schedule without relaying Account authoring', async (mode) => {
         const h = await createHarness(mode, { sharedMachine: true });
         machineRpc.mockResolvedValue({ ok: true });
@@ -2882,10 +2929,7 @@ describe('UI Workflow Action front door', () => {
             expect(h.automationRows.has(automationId)).toBe(true);
             await expect(h.execute('workflow.trigger.update', { automationId, triggerId, expectedRevision: 1,
                 patch: { enabled: false } }, h.context)).resolves.toMatchObject({ ok: true });
-            const retired = machineRpc.mock.calls.at(-1)?.[0];
-            expect(openSessionRequesterBootstrapRpcRequestV1({ request: retired.payload, machineId: 'machine-a',
-                installationId: 'test-installation', installationPrivateKey: receiver.secretKey })).toMatchObject({
-                scope: 'workflow_trigger', input: { scopeId: triggerId, operation: 'retire' } });
+            expect(machineRpc).toHaveBeenCalledOnce();
             expect(h.transport).not.toHaveBeenCalled();
         } finally { h.account.dispose(); }
     });
@@ -2905,11 +2949,7 @@ describe('UI Workflow Action front door', () => {
                 .resolves.toMatchObject({ ok: true, result: { deleted: true } });
             expect(h.automationRows.has(automationId)).toBe(false);
             expect(h.artifacts.has(definitionId)).toBe(false);
-            const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
-            const retired = machineRpc.mock.calls.at(-1)?.[0];
-            expect(openSessionRequesterBootstrapRpcRequestV1({ request: retired.payload, machineId: 'machine-a',
-                installationId: 'test-installation', installationPrivateKey: receiver.secretKey })).toMatchObject({
-                scope: 'workflow_trigger', input: { scopeId: triggerId, operation: 'retire' } });
+            expect(machineRpc).toHaveBeenCalledOnce();
             expect(h.transport).not.toHaveBeenCalled();
         } finally { h.account.dispose(); }
     });

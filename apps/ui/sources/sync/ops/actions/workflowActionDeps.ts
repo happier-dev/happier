@@ -113,6 +113,7 @@ import type { AccountActionTransport } from './accountActionTransport';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { executeDefaultActionInCapturedAccount } from './lazyDefaultActionExecutor';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
+import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
 import { prepareRequesterSessionForSpawn } from './requesterSessionSpawnPreparation';
 import { sealSessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -287,16 +288,16 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
     };
     // Account authoring stays local. Only shared targets need the existing
     // private installation channel to retain the requester's own sign-in.
-    const deliverRequesterCustody = async (operation: 'retain' | 'retire',
-        input: Parameters<NonNullable<WorkflowAccountRunActionDeps['workflowRequesterCustody']>['retain']>[0]) => {
+    const deliverRequesterCustody = async (input: Parameters<NonNullable<WorkflowAccountRunActionDeps['workflowRequesterCustody']>['retain']>[0]) => {
         account.assertCurrent();
         const readTransport = account.readTransport;
         if (!readTransport) targetUnavailable();
         const machine = (await readMachineRows({ readTransport,
-            machineIds: [input.machineId], signal: account.invocationSignal })).get(input.machineId);
+            machineIds: [input.machineId], includeAccessClass: true, signal: account.invocationSignal })).get(input.machineId);
         account.assertCurrent();
-        if (!machine?.access) targetUnavailable();
-        if (machine.access.custodian.accountId === account.accountId) return;
+        const custodyAccess = requireMachineRequesterCustodyAccessV1({ requesterAccountId: account.accountId, machine });
+        if (custodyAccess === 'local') return;
+        if (custodyAccess === 'unavailable' || !machine) targetUnavailable();
         const installationId = machine.installationId;
         const installationPublicKey = readMachineInstallationPublicKey(machine.installationPublicKey);
         if (!installationId || !installationPublicKey) targetUnavailable();
@@ -304,7 +305,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         const payload = sealSessionRequesterBootstrapRpcRequestV1({ request: {
             kind: 'requester_session_bootstrap_v1', scope: 'workflow_trigger',
             input: { executionTarget: { serverId: account.serverId, machineId: input.machineId },
-                scopeId: input.scopeId, ...(input.automationId ? { automationId: input.automationId } : {}), operation }, requesterBootstrap,
+                scopeId: input.scopeId, ...(input.automationId ? { automationId: input.automationId } : {}), operation: 'retain' }, requesterBootstrap,
         }, installationId, installationPublicKey, randomBytes: getRandomBytes });
         const response = await machineRpcWithServerScope<unknown, typeof payload>({
             machineId: input.machineId, serverId: account.serverId, accountId: account.accountId,
@@ -315,8 +316,9 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         if (!response || typeof response !== 'object' || !('ok' in response) || response.ok !== true) targetUnavailable();
     };
     const workflowRequesterCustody: NonNullable<WorkflowAccountRunActionDeps['workflowRequesterCustody']> = {
-        retain: input => deliverRequesterCustody('retain', input),
-        retire: input => deliverRequesterCustody('retire', input),
+        retain: deliverRequesterCustody,
+        // The receiving daemon retires custody from Account changes and reconnect reconciliation.
+        retire: async () => {},
     };
     const resolveSession = createUiTriggerSessionResolver(account);
     const invokePullRequestBinding = async (

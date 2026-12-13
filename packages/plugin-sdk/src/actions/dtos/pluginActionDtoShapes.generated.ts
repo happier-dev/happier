@@ -19114,12 +19114,6 @@ export type ActionDtoShape_5139af070a7e3be0 = [
         baseCommit: string;
     }
 ][0];
-export type ActionDtoShape_513ee47313295bf8 = [
-    {
-        kind: 'unavailable';
-        reason: 'admission_unavailable' | 'approval_required' | 'approval_stale' | 'automation_controller_online_required' | 'automation_hosted_escrow_not_enabled' | 'automation_hosted_escrow_unavailable' | 'automation_rearm_required' | 'bot_paused' | 'content_unavailable' | 'continuation_unavailable' | 'currentness_conflict' | 'custody_pending' | 'definition_exceeds_authority' | 'encryption_setup_required' | 'event_watcher_not_current' | 'event_watcher_not_owned' | 'github_webhook_home_unreachable' | 'history_not_readable' | 'ineligible_state' | 'invalid_input' | 'invalid_reference_scope' | 'invalid_token' | 'legacy_conversion_unsupported' | 'machine_reach_denied' | 'mcp_webhook_home_unreachable' | 'mcp_webhook_setup_failed' | 'mcp_webhook_subscription_forbidden' | 'missing_reference' | 'native_goal_owner' | 'not_authenticated' | 'permission_exceeds_ceiling' | 'placement_requires_session_machine' | 'policy_denied_field' | 'present_user_required' | 'pull_request_link_required' | 'recipient_key_unavailable' | 'requester_custody_unavailable' | 'review_reviewer_retry_unavailable' | 'role_policy_unenforceable' | 'role_runs_as_mismatch' | 'role_target_unavailable' | 'run_access_denied' | 'run_not_found' | 'session_already_started' | 'source_unavailable' | 'storage_unavailable' | 'subtree_denied' | 'target_unavailable' | 'visible_team_not_granted' | 'waiting_for_keys' | 'work_depth_exceeded' | 'workflow_conversation_unavailable' | 'workflow_http_error' | 'workflow_input_too_large' | 'workflow_interaction_capacity_exceeded' | 'workflow_outcome_unresolved' | 'workflow_requester_confirmation_required' | 'workflow_step_preparation_failed' | 'workflow_wait_self_dependency' | 'workflow_workspace_restore_failed' | 'workflow_workspace_restore_unavailable';
-    }
-][0];
 export type ActionDtoShape_5145f0615df49003 = [
     {
         purpose: string;
@@ -23603,9 +23597,6 @@ export type ActionDtoShape_65224dbe96c193ba = [
 ][0];
 export type ActionDtoShape_652818e740914aef = [
     ActionDtoShape_c43d3b442bda2814 & Readonly<ActionDtoShape_acf7dc7f5d3f6ec6> & Readonly<ActionDtoShape_671b7ed4cfb35b7e>
-][0];
-export type ActionDtoShape_65349de3b3b3cd7d = [
-    ActionDtoShape_eeab179ca4903efe | ActionDtoShape_513ee47313295bf8
 ][0];
 export type ActionDtoShape_653c70c06ab714dd = [
     undefined | ActionDtoShape_59a144d6af80ae42
@@ -33977,6 +33968,9 @@ export type ActionDtoShape_901fa24a18da7c0e = [
 ][0];
 export type ActionDtoShape_90226f7ea96b5baf = [
     ActionDtoShape_c5cd455ce0f65a96 | ActionDtoShape_7df40a19bf0c1977 | ActionDtoShape_de441130fed51fd6 | ActionDtoShape_e944b140ae010f5d
+][0];
+export type ActionDtoShape_902f1a1f3452297a = [
+    ActionDtoShape_eeab179ca4903efe | ActionDtoShape_c1f1dca1027ddb80
 ][0];
 export type ActionDtoShape_90305e137d7756dc = [
     {
@@ -45497,6 +45491,12 @@ export type ActionDtoShape_c1f10c3728210b5a = [
     {
         kind: 'from_step';
         producer: ActionDtoShape_9724a93b871642e0;
+    }
+][0];
+export type ActionDtoShape_c1f1dca1027ddb80 = [
+    {
+        kind: 'unavailable';
+        reason: 'access_denied' | 'admission_unavailable' | 'approval_required' | 'approval_stale' | 'automation_controller_online_required' | 'automation_hosted_escrow_not_enabled' | 'automation_hosted_escrow_unavailable' | 'automation_rearm_required' | 'bot_paused' | 'content_unavailable' | 'continuation_unavailable' | 'currentness_conflict' | 'custody_pending' | 'definition_exceeds_authority' | 'encryption_setup_required' | 'event_watcher_not_current' | 'event_watcher_not_owned' | 'github_webhook_home_unreachable' | 'history_not_readable' | 'ineligible_state' | 'invalid_input' | 'invalid_reference_scope' | 'invalid_token' | 'legacy_conversion_unsupported' | 'machine_reach_denied' | 'mcp_webhook_home_unreachable' | 'mcp_webhook_setup_failed' | 'mcp_webhook_subscription_forbidden' | 'missing_reference' | 'native_goal_owner' | 'not_authenticated' | 'permission_exceeds_ceiling' | 'placement_requires_session_machine' | 'policy_denied_field' | 'present_user_required' | 'pull_request_link_required' | 'recipient_key_unavailable' | 'requester_custody_unavailable' | 'review_reviewer_retry_unavailable' | 'role_policy_unenforceable' | 'role_runs_as_mismatch' | 'role_target_unavailable' | 'run_access_denied' | 'run_not_found' | 'session_already_started' | 'source_unavailable' | 'storage_unavailable' | 'subtree_denied' | 'target_unavailable' | 'visible_team_not_granted' | 'waiting_for_keys' | 'work_depth_exceeded' | 'workflow_conversation_unavailable' | 'workflow_http_error' | 'workflow_input_too_large' | 'workflow_interaction_capacity_exceeded' | 'workflow_outcome_unresolved' | 'workflow_requester_confirmation_required' | 'workflow_step_preparation_failed' | 'workflow_wait_self_dependency' | 'workflow_workspace_restore_failed' | 'workflow_workspace_restore_unavailable';
     }
 ][0];
 export type ActionDtoShape_c1f43d1d7d356f13 = [

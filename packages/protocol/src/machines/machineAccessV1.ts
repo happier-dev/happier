@@ -66,6 +66,21 @@ export const AccessibleMachineAccessV1Schema = lazyZodSchema(() => z.strictObjec
 export const AccessibleMachineAccessStoredReadV1Schema = createStoredReadSchema(AccessibleMachineAccessV1Schema);
 export type AccessibleMachineAccessV1 = z.infer<typeof AccessibleMachineAccessV1Schema>;
 
+/** Decide before preparing or sealing Account sign-in material for a Machine.
+ * Own-Machine work needs no delivery. Only an explicitly Full foreign target
+ * may receive requester custody; absent/newer access classes fail closed.
+ * The existing Action error projection preserves this Machine access refusal.
+ */
+export function requireMachineRequesterCustodyAccessV1(input: Readonly<{
+  requesterAccountId: string;
+  machine: Readonly<{ access?: AccessibleMachineAccessV1 | null }> | null | undefined;
+}>): 'unavailable' | 'local' | 'deliver' {
+  if (!input.machine) return 'unavailable';
+  if (input.machine.access?.custodian.accountId === input.requesterAccountId) return 'local';
+  if (input.machine.access?.effectiveAccessClass === 'full') return 'deliver';
+  throw Object.assign(new Error('access_denied'), { code: 'access_denied' as const });
+}
+
 export const MachineAccessGrantV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.minLength(1)),
   principal: PrincipalRefV1Schema,

@@ -106,6 +106,7 @@ function assertMachineReadResponse(response: Response): void {
 type MachineRowsReadOptions = Readonly<{
     readTransport: CapturedServerReadTransport;
     signal?: AbortSignal;
+    includeAccessClass?: boolean;
     projection?: typeof MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 | typeof MACHINE_PREPARED_BIRTH_PROJECTION_V1;
     /** Conditional mutation/readback witnesses must not borrow an older read. */
     fresh?: boolean;
@@ -115,7 +116,7 @@ type MachineRowsReadOptions = Readonly<{
 export function prepareMachineRows(params: MachineRowsReadOptions) {
     const transportKey = params.readTransport.key;
     const projection = params.projection ?? MACHINE_PRESENCE_EVENTS_PROJECTION_V1;
-    const reservation = selectedReads.reserve(JSON.stringify(['machine-exact-v1', transportKey, projection]), {
+    const reservation = selectedReads.reserve(JSON.stringify(['machine-exact-v1', transportKey, projection, params.includeAccessClass === true]), {
         scope: params.readTransport.scope ?? transportKey, signal: params.signal, fresh: params.fresh,
     });
     return {
@@ -132,7 +133,7 @@ export function prepareMachineRows(params: MachineRowsReadOptions) {
 export type PreparedMachineRows = ReturnType<typeof prepareMachineRows>;
 
 type MachineRowsRequest = (path: string, init: RequestInit, options?: ServerFetchOptions) => Promise<Response>;
-type MachineRowsSource = Pick<MachineRowsReadOptions, 'projection'> & (
+type MachineRowsSource = Pick<MachineRowsReadOptions, 'projection' | 'includeAccessClass'> & (
     Readonly<{ readTransport: CapturedServerReadTransport; request?: MachineRowsRequest }>
     | Readonly<{ readTransport?: CapturedServerReadTransport; request: MachineRowsRequest }>
 );
@@ -142,7 +143,7 @@ export async function readMachineRows(params: MachineRowsSource & Readonly<{ mac
         return await prepareMachineRows({ ...params, readTransport: params.readTransport }).read(params.machineIds);
     }
     // A request-only carrier proves equivalence for the same callable and exact selection.
-    const key = JSON.stringify(['machine-exact-request-v1', params.projection ?? MACHINE_PRESENCE_EVENTS_PROJECTION_V1, params.machineIds]);
+    const key = JSON.stringify(['machine-exact-request-v1', params.projection ?? MACHINE_PRESENCE_EVENTS_PROJECTION_V1, params.machineIds, params.includeAccessClass === true]);
     return await selectedReads.run(key, params.machineIds, (ids, signal) => readMachineRowsBatch(params, ids, signal),
         { scope: params.request, signal: params.signal, fresh: params.fresh });
 }
@@ -169,7 +170,9 @@ async function readMachineRowsBatch(source: MachineRowsSource, ids: readonly str
     }
     if (batch.length) batches.push(batch);
     const result = new Map<string, MachinePublishedRowV1 | null>();
-    const accessClassHeaders = readMachineAccessClassHeaders(source.readTransport?.serverId);
+    const accessClassHeaders = source.includeAccessClass
+        ? { [MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]: '1' }
+        : readMachineAccessClassHeaders(source.readTransport?.serverId);
     for (const machineIds of batches) {
         const input = MachineReadBatchRequestV1Schema.parse({ machineIds });
         const init = {

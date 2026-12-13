@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createAccountHealthCheckSourceReaderV1, createAccountHealthCheckSourceSnapshotReaderV1,
   createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import type { WorkflowTriggerActionsDependencies } from '@happier-dev/protocol';
+import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 
 import { createAutomationDefinition, deleteAutomationDefinition, getAutomationDefinition,
   listAutomationDefinitionDetails, listAutomationDefinitions, readAutomationTriggerEventDeclarations, reconcileAutomationDefinition, runAutomationNowReceipt } from '@/api/automations';
@@ -45,10 +46,14 @@ function createCliTriggerRequesterCustody(params: Readonly<{
     retain: async ({ scopeId, machineId, automationId }, { signal } = {}) => {
       const serverUrl = params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
       const observed = await runWithServerHttpBaseUrl(serverUrl,
-        () => readPublishedMachineRowWithLegacyOwnerProof(machineId, credentials, { signal }));
+        () => readPublishedMachineRowWithLegacyOwnerProof(machineId, credentials, { signal, includeAccessClass: true }));
       const accountId = readAccountIdFromToken(credentials.token);
       const custodian = observed?.row.access?.custodian;
-      if (observed?.legacyOwnerOnly || (accountId && custodian?.accountId === accountId)) return;
+      if (observed?.legacyOwnerOnly) return;
+      if (!accountId) return unavailable('admission_unavailable');
+      const custodyAccess = requireMachineRequesterCustodyAccessV1({ requesterAccountId: accountId, machine: observed?.row });
+      if (custodyAccess === 'local') return;
+      if (custodyAccess === 'unavailable') return unavailable('admission_unavailable');
       const { installationId, installationPublicKey } = observed?.row ?? {};
       if (!accountId || !custodian || !installationId || !installationPublicKey || observed?.row.id !== machineId) {
         return unavailable('admission_unavailable');

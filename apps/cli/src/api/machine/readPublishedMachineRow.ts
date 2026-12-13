@@ -4,9 +4,10 @@ import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protoc
 import type { StoredCredentials } from '@/persistence';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachineContentKeyUnavailableError } from './machineDataEncryptionKey';
 
-type MachineReadOptions = Readonly<{ signal?: AbortSignal; authorization?: ExternalActionExecutionAuthorizationV1; effectActionId?: string }>;
+type MachineReadOptions = Readonly<{ signal?: AbortSignal; authorization?: ExternalActionExecutionAuthorizationV1; effectActionId?: string; includeAccessClass?: boolean }>;
 type MachinePublishedObservation = Readonly<{ row: MachinePublishedRowV1; legacyOwnerOnly: boolean }>;
 
 // Released server .17 (a2c45c86804b24e60ac0b76146a3ef36dfcaa15b),
@@ -38,7 +39,7 @@ export async function readPublishedMachineRow(machineId: string, credentials: St
 
 /** Private Account Session custody qualification, not a fabricated access DTO. */
 export async function readPublishedMachineRowWithLegacyOwnerProof(machineId: string, credentials: StoredCredentials,
-  options?: Readonly<{ signal?: AbortSignal }>,
+  options?: Readonly<{ signal?: AbortSignal; includeAccessClass?: boolean }>,
 ): Promise<MachinePublishedObservation | null> {
   return readPublishedMachineObservation(machineId, credentials, options, true);
 }
@@ -55,7 +56,8 @@ async function readPublishedMachineObservation(machineId: string, credentials: S
     const response = await axios.get(
       `${http?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl()}${path}`,
       {
-        headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...(requesterHeaders ?? { Authorization: `Bearer ${credentials!.token}` }) },
+        headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+          ...(options?.includeAccessClass ? { [MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]: '1' } : {}), ...(requesterHeaders ?? { Authorization: `Bearer ${credentials!.token}` }) },
         ...(options?.signal ? { signal: options.signal } : {}),
       },
     );

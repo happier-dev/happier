@@ -8,6 +8,10 @@ import { AUTOMATION_TEMPLATE_V02_PLAIN, AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPT
 import { openSessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import tweetnacl from 'tweetnacl';
+import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
+import { createWorkflowMaterializationHostV1 } from '@happier-dev/protocol/actions/executor/workflowMaterializationHost';
+import { freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { ActionIdSchema, getActionSpec, actionSpecToActionDefinitionV1 } from '@happier-dev/protocol';
 
 const network = vi.hoisted(() => ({ currentness: vi.fn(), session: vi.fn(), list: vi.fn(), get: vi.fn(), create: vi.fn(), reconcile: vi.fn(), remove: vi.fn(),
   publishedMachine: vi.fn(), machineRpc: vi.fn() }));
@@ -130,13 +134,91 @@ describe('CLI workflow trigger Account codec', () => {
       } } },
     });
   });
+  it('M7-1 preserves admission_unavailable when the Machine row is absent', async () => {
+    network.currentness.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+    network.publishedMachine.mockResolvedValue(null);
+    const { createCliWorkflowTriggerActions } = await import('./workflowTriggers');
+    const token = 'fixture.' + Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url') + '.fixture';
+    const actions = createCliWorkflowTriggerActions({ credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
+      resolveWorkflow: async () => ({ definition }), requesterCustody: { serverId: 'home', serverIdentityId: 'home' } });
+    await expect(actions.add({ target: { kind: 'inline', definition },
+      project: { machineId: 'missing-machine', directory: '/work' }, trigger })).rejects.toMatchObject({ code: 'requester_custody_unavailable', failureCause: { errorCode: 'admission_unavailable' } });
+    expect(network.machineRpc).not.toHaveBeenCalled();
+    expect(network.create).not.toHaveBeenCalled();
+  });
+  it.each(['restricted', undefined] as const)('M7-1 refuses foreign custody with access class %s before sealing or delivery', async effectiveAccessClass => {
+    network.currentness.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    network.publishedMachine.mockResolvedValue({ row: { id: 'shared-machine', installationId: 'installation',
+      installationPublicKey: Buffer.from(installation.publicKey).toString('base64'), access: {
+        custodian: { accountId: 'machine-owner', displayName: 'Owner' }, effectiveAccessClass,
+      } }, legacyOwnerOnly: false });
+    const { createCliWorkflowTriggerActions } = await import('./workflowTriggers');
+    const token = 'fixture.' + Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url') + '.fixture';
+    network.machineRpc.mockResolvedValue({ ok: true });
+    const actions = createCliWorkflowTriggerActions({ credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
+      resolveWorkflow: async () => ({ definition }), requesterCustody: { serverId: 'home', serverIdentityId: 'home' } });
+    const outcome = await actions.add({ target: { kind: 'inline', definition },
+      project: { machineId: 'shared-machine', directory: '/work' }, trigger }).catch(error => error);
+    expect(network.machineRpc).not.toHaveBeenCalled();
+    expect(network.create).not.toHaveBeenCalled();
+    expect(outcome).toMatchObject({ code: 'access_denied' });
+  });
+  it.each(['restricted', 'full'] as const)('M7-1 agent Session requester respects %s foreign Machine custody', async effectiveAccessClass => {
+    network.currentness.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    network.publishedMachine.mockResolvedValue({ row: { id: 'shared-machine', installationId: 'installation',
+      installationPublicKey: Buffer.from(installation.publicKey).toString('base64'), access: {
+        custodian: { accountId: 'machine-owner', displayName: 'Owner' }, effectiveAccessClass,
+      } }, legacyOwnerOnly: false });
+    const { createCliWorkflowTriggerActions } = await import('./workflowTriggers');
+    const token = 'fixture.' + Buffer.from(JSON.stringify({ sub: 'session-requester' })).toString('base64url') + '.fixture';
+    network.machineRpc.mockResolvedValue({ ok: true });
+    // No Agent-start leaves: this tests the Session's real trigger-work policy and custody,
+    // without requiring a third-party Agent installation. The transport returns an empty Machine roster.
+    const source = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [
+      { kind: 'action', id: 'read-policy', actionId: 'actions.policy.get', input: { profiles: { kind: 'literal', value: true } } },
+    ] });
+    const project = { machineId: 'shared-machine', directory: '/work' };
+    const actions = createCliWorkflowTriggerActions({ credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
+      resolveWorkflow: async () => ({ definition: source }), requesterCustody: { serverId: 'home', serverIdentityId: 'home' },
+      resolveMaterializer: createWorkflowMaterializationHostV1({ serverId: 'home', isHomeEquivalent: id => id === 'home',
+        readAuthorizedSession: async () => null, callMachineAction: async ({ method }) => {
+          if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
+            protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: {}, actionsById: {} },
+          };
+          throw new Error('Unexpected Machine catalog request');
+        },
+        readRoleSelection: async () => ({}), readLaunchProfile: async () => null,
+        readHostActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+        readWorkflowDefinition: async () => { throw new Error('Unexpected Workflow Artifact read'); } }),
+    });
+    const outcome = await actions.add({ target: { kind: 'inline', definition: source }, project, trigger }, {
+      surface: 'agent', authority: 'account_automation',
+      actionCaller: { kind: 'session', sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 },
+      sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+      agentStartContext: { caller: { kind: 'session', sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 },
+        baseline: project, ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'default' },
+    }).catch(error => error);
+    if (effectiveAccessClass === 'restricted') {
+      expect(network.machineRpc).not.toHaveBeenCalled();
+      expect(network.create).not.toHaveBeenCalled();
+      expect(outcome).toMatchObject({ code: 'access_denied' });
+    } else {
+      expect(outcome).toMatchObject({ set: { health: 'available' } });
+      expect(network.machineRpc).toHaveBeenCalledOnce();
+      const [{ request }] = network.machineRpc.mock.calls[0]!;
+      expect(openSessionRequesterBootstrapRpcRequestV1({ request, machineId: project.machineId, installationId: 'installation',
+        installationPrivateKey: installation.secretKey })).toMatchObject({ requesterBootstrap: { credentials: { token } } });
+    }
+  });
   // A shared Machine receives the requester's sign-in with no consent step (owner ruling 2026-11-23).
   it.each(['accepted', 'write-refused'] as const)('settles shared Machine trigger custody when the save is %s', async decision => {
     network.currentness.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
     network.publishedMachine.mockResolvedValue({ row: { id: 'shared-machine', installationId: 'installation',
       installationPublicKey: Buffer.from(installation.publicKey).toString('base64'), access: {
-      custodian: { accountId: 'machine-owner', displayName: 'Owner' },
+      custodian: { accountId: 'machine-owner', displayName: 'Owner' }, effectiveAccessClass: 'full',
     } }, legacyOwnerOnly: false });
     const { createCliWorkflowTriggerActions } = await import('./workflowTriggers');
     const token = 'fixture.' + Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url') + '.fixture';
@@ -222,7 +304,7 @@ describe('CLI workflow trigger Account codec', () => {
         installationId: 'installation', role: 'use', encryptionMode: 'plain' } } }));
     network.publishedMachine.mockResolvedValue({ row: { id: 'shared-machine', installationId: 'installation',
       installationPublicKey: Buffer.from(installation.publicKey).toString('base64'),
-      access: { custodian: { accountId: 'machine-owner', displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } },
+      access: { custodian: { accountId: 'machine-owner', displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready', effectiveAccessClass: 'full' } },
       legacyOwnerOnly: false });
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 1,
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.fixture`;

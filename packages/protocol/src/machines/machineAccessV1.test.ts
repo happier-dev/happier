@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '../crypto/base64.js';
-import { MachineAvailabilityDiagnosticV1Schema, MachineAccessGrantSetInputV1Schema, MachineAccessGrantStoredReadV1Schema, MachineAccessLossCustodyRequestV1Schema, MachineAccessLossCustodyResponseV1Schema, MachineAdmissionVerifyResponseV1Schema } from './machineAccessV1.js';
+import { requireMachineRequesterCustodyAccessV1, AccessibleMachineAccessV1Schema, MachineAvailabilityDiagnosticV1Schema, MachineAccessGrantSetInputV1Schema, MachineAccessGrantStoredReadV1Schema, MachineAccessLossCustodyRequestV1Schema, MachineAccessLossCustodyResponseV1Schema, MachineAdmissionVerifyResponseV1Schema } from './machineAccessV1.js';
 
 describe('Machine access V1 admission boundaries', () => {
   it('carries the setup Manage refusal and its matching recovery without admitting authored authority', () => {
@@ -71,5 +71,24 @@ describe('Machine access V1 admission boundaries', () => {
   it('drops additive stored grant fields while preserving the known authority', () => {
     expect(MachineAccessGrantStoredReadV1Schema.parse({ machineId: 'machine', principal: { kind: 'account', accountId: 'recipient', extra: true }, level: 'admin', extra: true }))
       .toEqual({ machineId: 'machine', principal: { kind: 'account', accountId: 'recipient' }, level: 'admin' });
+  });
+});
+
+
+describe('requester custody admission', () => {
+  it.each([null, undefined])('keeps an absent Machine unavailable (%s)', machine => {
+    expect(requireMachineRequesterCustodyAccessV1({ requesterAccountId: 'requester', machine })).toBe('unavailable');
+  });
+  it('refuses a present row without access facts', () => {
+    expect(() => requireMachineRequesterCustodyAccessV1({ requesterAccountId: 'requester', machine: {} }))
+      .toThrow(expect.objectContaining({ code: 'access_denied' }));
+  });
+  it.each(['full', 'restricted', undefined] as const)('qualifies foreign and own custody for class %s', effectiveAccessClass => {
+    const access = AccessibleMachineAccessV1Schema.parse({ custodian: { accountId: 'custodian', displayName: 'Owner' },
+      role: 'use', resourceMode: 'plain', accessState: 'ready', effectiveAccessClass });
+    const decide = (requesterAccountId: string) => requireMachineRequesterCustodyAccessV1({ requesterAccountId, machine: { access } });
+    expect(decide('custodian')).toBe('local');
+    if (effectiveAccessClass === 'full') expect(decide('requester')).toBe('deliver');
+    else expect(() => decide('requester')).toThrow(expect.objectContaining({ code: 'access_denied' }));
   });
 });

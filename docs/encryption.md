@@ -165,6 +165,15 @@ credentials on the next Session or Action.
 The custody store removes the separate development-era records with a content
 root inside the predecessor key pair when it encounters them on a normal read.
 
+Before UI or CLI Workflow trigger authoring prepares or seals requester custody
+for another person's Machine, the shared Machine access owner requires an
+explicit `full` effective access class. A present row with Restricted or missing
+access class returns `access_denied` unchanged through the Workflow Action failure projection;
+no bootstrap is delivered. An absent Machine keeps the existing unavailable
+result. Own-Machine authoring needs no custody delivery. Removing or disabling
+a trigger never delivers credentials; the receiving daemon retires its custody
+from the Account change stream and reconnect reconciliation.
+
 MI-1 uses the shared `happier-agent` UID for members and the owner's isolated
 Agent. Direct-delivered keys, selected Provider credentials and readable Session
 MCP context can be copied between processes using that UID. Protection of
