@@ -3454,21 +3454,15 @@ class Sync {
         updater: (metadata: Metadata) => Metadata,
         options?: Readonly<{ serverId?: string | null; shouldContinue?: () => boolean; skipUnchanged?: boolean; context?: ResolvedServerSessionRpcContext }>,
     ): Promise<void> {
-        const resolvedServerIdOverride =
-            typeof options?.serverId === 'string' && options.serverId.trim().length > 0
-                ? options.serverId.trim()
-                : null;
-
-        const context = options?.context ?? (resolvedServerIdOverride
-            ? await resolveServerScopedSessionContext({ serverId: resolvedServerIdOverride })
-            : undefined);
-        const scoped = context?.scope === 'scoped' ? context : null;
+        const preferredServerId = options?.serverId?.trim() || resolvePreferredServerIdForSessionId(sessionId);
+        const context = options?.context ?? await resolveServerScopedSessionContext({ serverId: preferredServerId });
+        const scoped = context.scope === 'scoped' ? context : null;
+        const serverId = scoped?.targetServerId ?? preferredServerId;
         let scopedSession: Pick<Session, 'metadata' | 'metadataVersion' | 'encryptionMode'> | null = null;
         const fetchLatestSession = async () => {
             const credentials = this.credentials;
             const fetchCredentials = scoped ? { token: scoped.token, secret: '' } : credentials;
             if (!fetchCredentials) throw new Error('Sync credentials not available');
-            const serverId = scoped?.targetServerId ?? resolvedServerIdOverride ?? resolvePreferredServerIdForSessionId(sessionId);
             const hydrationResult = await fetchSessionByIdWithServerScope({
                 sessionId,
                 serverId,
@@ -3546,23 +3540,21 @@ class Sync {
             },
             emitUpdateMetadata: async (payload) => await emitSessionMetadataUpdateWithServerScope({
                 sessionId,
-                ...(context ? { context } : {}),
+                context,
                 expectedVersion: payload.expectedVersion,
                 metadata: payload.metadata,
-                ...(resolvedServerIdOverride ? { serverId: resolvedServerIdOverride } : {}),
             }),
             applySessionMetadata: ({ metadataVersion, metadata }) => {
+                const state = storage.getState();
+                const currentSession = state.sessions[sessionId];
                 if (scoped) {
                     if (scopedSession) scopedSession = { ...scopedSession, metadataVersion, metadata };
-                    return;
+                    if (!currentSession?.serverId
+                        || !areServerProfileIdentifiersEquivalent(currentSession.serverId, scoped.targetServerId)) return;
+                    state.applySessions([{ ...currentSession, metadataVersion, metadata }]);
+                } else if (currentSession) {
+                    this.applySessions([{ ...currentSession, metadataVersion, metadata }]);
                 }
-                const currentSession = storage.getState().sessions[sessionId];
-                if (!currentSession) return;
-                this.applySessions([{
-                    ...currentSession,
-                    metadata,
-                    metadataVersion,
-                }]);
             },
             updater,
             maxAttempts: 8,

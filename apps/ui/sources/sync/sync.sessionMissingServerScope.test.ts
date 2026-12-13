@@ -1008,6 +1008,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
         expect(emitSessionMetadataUpdateWithServerScopeMock).toHaveBeenCalledWith({
             sessionId,
+            context: expect.objectContaining({ scope: 'active' }),
             expectedVersion: 2,
             metadata: JSON.stringify({
                 path: '/tmp/repo',
@@ -1019,12 +1020,18 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect((storage.getState().sessions[sessionId]?.metadata as any)?.summary?.text).toBe('Renamed session');
     });
 
-    it('updates the chosen Home using its metadata when a same-ID session is cached on the active Home', async () => {
+    it.each(['explicit target with a same-ID active Session', 'implicit target with a hydrated Session'] as const)('updates Session metadata on the chosen Home (%s)', async (entry) => {
+        const implicitTarget = entry === 'implicit target with a hydrated Session';
+        const scopeOwner = await vi.importActual<typeof import('@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId')>(
+            '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId',
+        );
+        resolvePreferredServerIdForSessionIdMock.mockImplementation(scopeOwner.resolvePreferredServerIdForSessionId);
         const sessionId = 'same-id';
         const activeServer = upsertServerProfile({ serverUrl: 'https://title-active.example', name: 'Active' });
         const targetServer = upsertServerProfile({ serverUrl: 'https://title-target.example', name: 'Target' });
         setActiveServerId(activeServer.id, { scope: 'device' });
-        const active = { ...createSession(sessionId), encryptionMode: 'plain' as const, metadataVersion: 2,
+        const active = { ...createSession(sessionId), serverId: implicitTarget ? targetServer.id : activeServer.id,
+            encryptionMode: 'plain' as const, metadataVersion: 2,
             metadata: { path: '/private/active', host: 'active-host' } } as Session;
         storage.getState().applySessions([active]);
         const targetToken = buildTokenWithSub('target-account');
@@ -1046,16 +1053,17 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
         const { sync } = await import('./sync');
         await sync.patchSessionMetadataWithRetry(
-            sessionId, (metadata) => ({ ...metadata, summary: updated.summary }), { serverId: targetServer.id },
+            sessionId, (metadata) => ({ ...metadata, summary: updated.summary }),
+            implicitTarget ? undefined : { serverId: targetServer.id },
         );
 
         expect(emitSessionMetadataUpdateWithServerScopeMock).toHaveBeenCalledWith(expect.objectContaining({
-            sessionId, expectedVersion: 6, metadata: JSON.stringify(updated), serverId: targetServer.id,
+            sessionId, expectedVersion: 6, metadata: JSON.stringify(updated),
             context: expect.objectContaining({ scope: 'scoped', targetAccountId: 'target-account', targetServerId: targetServer.id }),
         }));
         expectHeaderValue(findRuntimeFetchCall(`https://title-target.example/v2/sessions/${sessionId}`)?.[1]?.headers,
             'Authorization', `Bearer ${targetToken}`);
-        expect(storage.getState().sessions[sessionId]?.metadata).toEqual(active.metadata);
+        expect(storage.getState().sessions[sessionId]?.metadata).toEqual(implicitTarget ? updated : active.metadata);
     });
 
     it.each(['sendMessage', 'submitMessage'] as const)(
@@ -1183,6 +1191,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         );
         expect(emitSessionMetadataUpdateWithServerScopeMock).toHaveBeenCalledWith({
             sessionId,
+            context: expect.objectContaining({ scope: 'active' }),
             expectedVersion: 2,
             metadata: JSON.stringify({
                 path: '/tmp/repo',
