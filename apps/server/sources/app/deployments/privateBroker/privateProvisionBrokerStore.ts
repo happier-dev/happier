@@ -192,6 +192,17 @@ type OperationRow = {
 type OutcomeRow = { digest: string; result: unknown };
 type WithdrawalOutcomeRow = { result: unknown };
 type ProviderCredentialRow = { broker_id: string; provider_id: string; envelope: unknown };
+type ProvisionAdmissionRow = ArmRow & {
+    enrollment: EnrollmentRow | null;
+    funding: FundingRow | null;
+    credential: ProviderCredentialRow | null;
+};
+
+const fundedGrantRows = `SELECT f.broker_id, f.home_id, f.account_id, f.funding_grant_id,
+    f.billing_adjustment_key, f.provider_id, p.e2b_template_id, f.resource_tier,
+    f.rate_micros_per_hour::text, f.max_lease_seconds::text, f.reserved_credits::text, f.max_spend_micros::text, f.withdrawn
+    FROM broker_provision_funding_grant f
+    JOIN broker_provision_funded_provider p ON p.broker_id = f.broker_id AND p.funding_grant_id = f.funding_grant_id`;
 
 function wholePositive(value: number, field: string): void {
     if (!Number.isSafeInteger(value) || value <= 0) throw new TypeError(`${field} must be a positive safe integer`);
@@ -302,11 +313,7 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
     await pool.query(install);
     const now = input.now ?? (() => Date.now());
     const readFunding = async (brokerId: string, fundingGrantId: string) => {
-        const { rows } = await pool.query<FundingRow>(`SELECT f.broker_id, f.home_id, f.account_id, f.funding_grant_id,
-            f.billing_adjustment_key, f.provider_id, p.e2b_template_id, f.resource_tier, f.rate_micros_per_hour,
-            f.max_lease_seconds, f.reserved_credits, f.max_spend_micros, f.withdrawn
-            FROM broker_provision_funding_grant f
-            JOIN broker_provision_funded_provider p ON p.broker_id = f.broker_id AND p.funding_grant_id = f.funding_grant_id
+        const { rows } = await pool.query<FundingRow>(`${fundedGrantRows}
             WHERE f.broker_id = $1 AND f.funding_grant_id = $2`, [brokerId, fundingGrantId]);
         return rows[0];
     };
@@ -402,6 +409,24 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
         }> | undefined> {
             const current = await readArm(input.brokerId, input.armId);
             return current === undefined ? undefined : { arm: armFromRow(current), withdrawn: current.withdrawn };
+        },
+        async readProvisionAdmission(input: Pick<PrivateProvisionArm, 'brokerId' | 'armId'>) {
+            const { rows } = await pool.query<ProvisionAdmissionRow>(`SELECT a.*,
+                row_to_json(e) AS enrollment, row_to_json(f) AS funding, row_to_json(c) AS credential
+                FROM broker_provision_arm a
+                LEFT JOIN broker_provision_enrollment e ON e.broker_id = a.broker_id AND e.funding_grant_id = a.funding_grant_id
+                LEFT JOIN (${fundedGrantRows}) f ON f.broker_id = a.broker_id AND f.funding_grant_id = a.funding_grant_id
+                LEFT JOIN broker_provision_provider_credential c ON c.broker_id = a.broker_id AND c.provider_id = f.provider_id
+                WHERE a.broker_id = $1 AND a.arm_id = $2`, [input.brokerId, input.armId]);
+            const row = rows[0];
+            if (!row) return undefined;
+            return {
+                arm: armFromRow(row),
+                withdrawn: row.withdrawn,
+                enrollment: row.enrollment ? enrollmentFromRow(row.enrollment) : undefined,
+                fundingGrant: row.funding && !row.funding.withdrawn ? fundingFromRow(row.funding) : undefined,
+                providerCredential: row.credential ? providerCredentialFromRow(row.credential) : undefined,
+            };
         },
         async readProvisionOperation(input: Readonly<{ brokerId: string; operationId: string }>): Promise<PrivateProvisionPersistedOperation | undefined> {
             const operation = await readOperation(input.operationId);
@@ -542,9 +567,11 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
                 : null;
         },
         readOutcome,
-        async settleProvision(operationId: string, result: unknown): Promise<void> {
-            await pool.query('UPDATE broker_provision_operation SET result = $2::jsonb WHERE operation_id = $1 AND result IS NULL',
+        async settleProvision(operationId: string, result: unknown): Promise<boolean> {
+            const updated = await pool.query(`UPDATE broker_provision_operation SET result = $2::jsonb
+                WHERE operation_id = $1 AND result IS NULL RETURNING operation_id`,
                 [operationId, serializable(result)]);
+            return updated.rowCount === 1;
         },
         async settleCompletion(operationId: string, result: unknown): Promise<unknown | undefined> {
             await pool.query(`UPDATE broker_provision_operation SET completion = $2::jsonb
@@ -554,9 +581,10 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
         async readWithdrawalOutcome(input: Pick<PrivateProvisionArm, 'brokerId' | 'armId'>): Promise<unknown | undefined> {
             return (await readWithdrawalOutcome(input.brokerId, input.armId))?.result;
         },
-        async settleWithdrawal(input: Pick<PrivateProvisionArm, 'brokerId' | 'armId'>, result: unknown): Promise<void> {
-            await pool.query(`UPDATE broker_provision_withdrawal SET result = $3::jsonb
-                WHERE broker_id = $1 AND arm_id = $2 AND result IS NULL`, [input.brokerId, input.armId, serializable(result)]);
+        async settleWithdrawal(input: Pick<PrivateProvisionArm, 'brokerId' | 'armId'>, result: unknown): Promise<boolean> {
+            const updated = await pool.query(`UPDATE broker_provision_withdrawal SET result = $3::jsonb
+                WHERE broker_id = $1 AND arm_id = $2 AND result IS NULL RETURNING arm_id`, [input.brokerId, input.armId, serializable(result)]);
+            return updated.rowCount === 1;
         },
     };
 }

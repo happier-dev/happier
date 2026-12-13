@@ -6,7 +6,7 @@ import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, 
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
-import { openPrivateBrokerCredentialV1, type PrivateBrokerPublicKeyV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import type { PrivateBrokerPublicKeyV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { verifyRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import {
     createPrivateProvisionBrokerArmWithdrawalReceiptSigningInputV1,
@@ -39,7 +39,7 @@ import {
     provisionPrivateProvisionBrokerOperation,
     runPrivateProvisionBrokerLifecycle,
 } from './privateProvisionBrokerEffect';
-import { privateProvisionBrokerE2bPoolCredentialBinding } from './privateProvisionBrokerPoolCredential';
+import { openPrivateProvisionBrokerE2bPoolCredential } from './privateProvisionBrokerPoolCredential';
 import { connectPrivateProvisionBrokerStore } from './privateProvisionBrokerStore';
 import { brokerFailure, brokerUnavailable, brokerUncertain } from './runPrivateBrokerOperation';
 
@@ -83,14 +83,14 @@ async function verifiesArm(arm: PrivateProvisionBrokerArmV1, accountSigningPubli
 }
 
 /** Prove that the Account-signed public arm is backed by the broker-readable funded escrow. */
-async function hasReadableFundedEscrow(input: Readonly<{
+async function openFundedEscrow(input: Readonly<{
     arm: PrivateProvisionBrokerArmV1;
     key: PrivateProvisionBrokerKey;
     fundingGrant: Readonly<{ providerId: string; e2bTemplateId: string }>;
-}>): Promise<boolean> {
+}>) {
     const { arm, key, fundingGrant } = input;
     const opened = await openPrivateProvisionBrokerArmV1(key, arm);
-    if (!opened) return false;
+    if (!opened) return null;
     const { material } = opened;
     const preset = material.scopedPreset;
     if (material.hostedWakeCredential !== undefined || !preset
@@ -103,28 +103,18 @@ async function hasReadableFundedEscrow(input: Readonly<{
         || preset.content.launch?.provider.localId !== arm.provider.localId
         || !preset.content.launch || digestPrivateProvisionBrokerLaunchV1(preset.content.launch) !== arm.launchDigest
         || typeof preset.content.launch.choices !== 'object' || preset.content.launch.choices === null
-        || Array.isArray(preset.content.launch.choices) || preset.content.launch.choices.templateId !== fundingGrant.e2bTemplateId) return false;
+        || Array.isArray(preset.content.launch.choices) || preset.content.launch.choices.templateId !== fundingGrant.e2bTemplateId) return null;
     const seed = decodeCanonicalBase64UrlFixedLength(opened.delegateSigningSeed, 32);
-    if (!seed) return false;
+    if (!seed) return null;
     try {
-        return encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url') === arm.armingDelegation.delegate.mlDsa65Pk;
+        return await matchesDelegateSigningKey(arm, seed) ? opened : null;
     } finally {
         seed.fill(0);
     }
 }
 
-/** The broker must own an E2B credential before retaining an arm that can spend it. */
-async function hasReadableE2bPoolCredential(store: PrivateProvisionBrokerStore, key: PrivateProvisionBrokerKey, brokerId: string): Promise<boolean | null> {
-    try {
-        const credential = await store.readProviderCredential(brokerId, 'e2b');
-        return credential !== undefined && await openPrivateBrokerCredentialV1(
-            key,
-            privateProvisionBrokerE2bPoolCredentialBinding(brokerId),
-            credential.envelope,
-        ) !== null;
-    } catch {
-        return null;
-    }
+async function matchesDelegateSigningKey(arm: PrivateProvisionBrokerArmV1, seed: Uint8Array): Promise<boolean> {
+    return encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url') === arm.armingDelegation.delegate.mlDsa65Pk;
 }
 
 async function verifiesWithdrawal(input: z.output<typeof PrivateProvisionBrokerArmWithdrawalV1Schema>, accountSigningPublicKey: string): Promise<boolean> {
@@ -144,6 +134,7 @@ async function createWithdrawalReceipt(input: Readonly<{
     const seed = decodeCanonicalBase64UrlFixedLength(opened.delegateSigningSeed, 32);
     if (!seed) return null;
     try {
+        if (!await matchesDelegateSigningKey(input.arm, seed)) return null;
         const unsigned = {
             v: 1 as const,
             brokerId: input.arm.brokerId,
@@ -155,24 +146,13 @@ async function createWithdrawalReceipt(input: Readonly<{
             triggerId: input.arm.triggerId,
             state: 'withdrawn' as const,
         };
-        const receipt = PrivateProvisionBrokerArmWithdrawalReceiptV1Schema.parse({
+        return PrivateProvisionBrokerArmWithdrawalReceiptV1Schema.parse({
             ...unsigned,
             receiptSignature: encodeBase64(await signAccountMlDsa65(
                 createPrivateProvisionBrokerArmWithdrawalReceiptSigningInputV1(unsigned), seed,
                 length => new Uint8Array(randomBytes(length)),
             ), 'base64url'),
         });
-        return await verifyPrivateProvisionBrokerArmWithdrawalReceiptV1(receipt, {
-            v: 1,
-            brokerId: input.arm.brokerId,
-            homeId: input.arm.homeId,
-            accountId: input.arm.accountId,
-            armId: input.arm.armId,
-            automationId: input.arm.automationId,
-            templateVersion: input.arm.templateVersion,
-            triggerId: input.arm.triggerId,
-            delegatePublicKey: input.arm.armingDelegation.delegate.mlDsa65Pk,
-        }) ? receipt : null;
     } finally {
         seed.fill(0);
     }
@@ -190,6 +170,17 @@ function withdrawalReceiptReference(arm: PrivateProvisionBrokerArmV1) {
         triggerId: arm.triggerId,
         delegatePublicKey: arm.armingDelegation.delegate.mlDsa65Pk,
     };
+}
+
+async function verifyStoredWithdrawalReceipt(result: unknown, arm: PrivateProvisionBrokerArmV1) {
+    const stored = PrivateProvisionBrokerArmWithdrawalReceiptV1Schema.safeParse(result);
+    return stored.success && await verifyPrivateProvisionBrokerArmWithdrawalReceiptV1(stored.data, withdrawalReceiptReference(arm))
+        ? stored.data : null;
+}
+
+async function verifyStoredProvisionReceipt(result: unknown, arm: PrivateProvisionBrokerArmV1) {
+    const stored = PrivateProvisionBrokerOperationReceiptV1Schema.safeParse(result);
+    return stored.success && await verifyPrivateProvisionBrokerOperationReceiptV1(stored.data, arm) ? stored.data : null;
 }
 
 function exactProvisionRequest(arm: PrivateProvisionBrokerArmV1, request: PrivateProvisionBrokerOperationRequestV1): boolean {
@@ -260,11 +251,13 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
                 .catch(() => null);
             if (fundingGrant === null) return reply.code(503).send(brokerUncertain());
             if (!fundingGrant || fundingGrant.homeId !== arm.homeId || fundingGrant.accountId !== arm.accountId
-                || !await hasReadableFundedEscrow({ arm, key: settings.key, fundingGrant })) {
+                || !await openFundedEscrow({ arm, key: settings.key, fundingGrant })) {
                 return reply.code(400).send(brokerUnavailable());
             }
-            const poolCredential = await hasReadableE2bPoolCredential(settings.store, settings.key, settings.brokerId);
-            if (poolCredential === null) return reply.code(503).send(brokerUncertain());
+            const poolCredential = await settings.store.readProviderCredential(settings.brokerId, 'e2b')
+                .then(credential => openPrivateProvisionBrokerE2bPoolCredential(settings.key, settings.brokerId, credential))
+                .catch(() => undefined);
+            if (poolCredential === undefined) return reply.code(503).send(brokerUncertain());
             if (!poolCredential) return reply.code(400).send(brokerUnavailable());
             const pinned = await settings.store.pinVerifiedArm({
                 brokerId: arm.brokerId,
@@ -302,17 +295,14 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
         const consumed = await settings.store.consumeWithdrawal(current.arm).catch(() => null);
         if (!consumed) return reply.code(409).send(brokerUnavailable());
         if (consumed.kind === 'replay') {
-            const receipt = PrivateProvisionBrokerArmWithdrawalReceiptV1Schema.safeParse(consumed.result);
-            return receipt.success && await verifyPrivateProvisionBrokerArmWithdrawalReceiptV1(receipt.data, withdrawalReceiptReference(arm))
-                ? receipt.data : reply.code(503).send(brokerUncertain());
+            return await verifyStoredWithdrawalReceipt(consumed.result, arm) ?? reply.code(503).send(brokerUncertain());
         }
         const receipt = await createWithdrawalReceipt({ arm, key: settings.key });
         if (!receipt) return reply.code(503).send(brokerUncertain());
-        await settings.store.settleWithdrawal({ brokerId: arm.brokerId, armId: arm.armId }, receipt).catch(() => undefined);
-        const durable = await settings.store.readWithdrawalOutcome({ brokerId: arm.brokerId, armId: arm.armId }).catch(() => undefined);
-        const stored = PrivateProvisionBrokerArmWithdrawalReceiptV1Schema.safeParse(durable);
-        return stored.success && await verifyPrivateProvisionBrokerArmWithdrawalReceiptV1(stored.data, withdrawalReceiptReference(arm))
-            ? stored.data : reply.code(503).send(brokerUncertain());
+        const selector = { brokerId: arm.brokerId, armId: arm.armId };
+        if (await settings.store.settleWithdrawal(selector, receipt).catch(() => false)) return receipt;
+        const durable = await settings.store.readWithdrawalOutcome(selector).catch(() => undefined);
+        return await verifyStoredWithdrawalReceipt(durable, arm) ?? reply.code(503).send(brokerUncertain());
     });
 
     app.post(PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1, async (request, reply) => {
@@ -321,7 +311,13 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
         const operation = parsed.data;
         const authenticatedHome = settings.authenticatedHome(request);
         if (!authenticatedHome) return reply.code(403).send(brokerUnavailable());
-        const current = await settings.store.readPinnedArm({ brokerId: settings.brokerId, armId: operation.armId }).catch(() => null);
+        const selector = { brokerId: settings.brokerId, armId: operation.armId };
+        const admission = operation.operation === 'managed.provision'
+            ? await settings.store.readProvisionAdmission(selector).catch(() => null)
+            : undefined;
+        const current = operation.operation === 'managed.provision'
+            ? admission
+            : await settings.store.readPinnedArm(selector).catch(() => null);
         if (current === null) return reply.code(503).send(brokerUncertain());
         if (!current) return reply.code(409).send(brokerUnavailable());
         if (current.arm.homeId !== authenticatedHome) return reply.code(403).send(brokerUnavailable());
@@ -385,24 +381,22 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
         if (current.withdrawn) return reply.code(403).send(brokerUnavailable());
         if (!exactProvisionRequest(arm, operation)) return reply.code(403).send(brokerUnavailable());
         if (Date.now() < arm.trigger.schedule.scheduledAt) return reply.code(409).send(brokerUnavailable());
-        const enrollment = await settings.store.readEnrollment({ brokerId: settings.brokerId, fundingGrantId: arm.fundingGrantId })
-            .catch(() => null);
-        if (enrollment === null) return reply.code(503).send(brokerUncertain());
+        const enrollment = admission?.enrollment;
         if (!enrollment || enrollment.homeId !== arm.homeId || enrollment.accountId !== arm.accountId
             || !matchesBrokerKey(enrollment, settings.key)
             || !await verifiesArm(arm, enrollment.accountSigningPublicKey)) {
             return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
         }
-        const fundingGrant = await settings.store.readFundingGrant({ brokerId: settings.brokerId, fundingGrantId: arm.fundingGrantId })
-            .catch(() => null);
-        if (fundingGrant === null) return reply.code(503).send(brokerUncertain());
-        if (!fundingGrant || fundingGrant.homeId !== arm.homeId || fundingGrant.accountId !== arm.accountId
-            || !await hasReadableFundedEscrow({ arm, key: settings.key, fundingGrant })) {
+        const fundingGrant = admission?.fundingGrant;
+        if (!fundingGrant || fundingGrant.homeId !== arm.homeId || fundingGrant.accountId !== arm.accountId) {
             return reply.code(409).send(brokerUnavailable());
         }
-        const poolCredential = await hasReadableE2bPoolCredential(settings.store, settings.key, settings.brokerId);
-        if (poolCredential === null) return reply.code(503).send(brokerUncertain());
-        if (!poolCredential) return reply.code(409).send(brokerUnavailable());
+        const material = await openFundedEscrow({ arm, key: settings.key, fundingGrant });
+        if (!material) return reply.code(409).send(brokerUnavailable());
+        const poolToken = await openPrivateProvisionBrokerE2bPoolCredential(settings.key, settings.brokerId, admission?.providerCredential)
+            .catch(() => undefined);
+        if (poolToken === undefined) return reply.code(503).send(brokerUncertain());
+        if (!poolToken) return reply.code(409).send(brokerUnavailable());
         const consumed = await settings.store.consumeProvision({
             brokerId: arm.brokerId,
             homeId: arm.homeId,
@@ -419,20 +413,17 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
         }).catch(() => null);
         if (!consumed) return reply.code(403).send(brokerUnavailable());
         if (consumed.kind === 'replay') {
-            const receipt = PrivateProvisionBrokerOperationReceiptV1Schema.safeParse(consumed.result);
-            return receipt.success && await verifyPrivateProvisionBrokerOperationReceiptV1(receipt.data, arm)
-                ? receipt.data : reply.code(503).send(brokerUncertain());
+            return await verifyStoredProvisionReceipt(consumed.result, arm) ?? reply.code(503).send(brokerUncertain());
         }
         const abort = createRequestAbortSignal(request);
         try {
             let receipt: PrivateProvisionBrokerOperationReceiptV1 | null;
             try {
                 receipt = await provisionPrivateProvisionBrokerOperation({
-                    store: settings.store,
-                    key: settings.key,
-                    brokerId: settings.brokerId,
                     arm,
                     fundingGrant: consumed.fundingGrant,
+                    material,
+                    poolToken,
                     expiresAt: consumed.expiresAt,
                     request: operation,
                     ...(consumed.kind === 'in_progress' ? { recoverUnreportedSubmission: true } : {}),
@@ -443,11 +434,10 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
                 return reply.code(503).send(brokerUncertain());
             }
             if (!receipt) return reply.code(409).send(brokerUnavailable());
-            await settings.store.settleProvision(operation.operationId, receipt).catch(() => undefined);
+            if (await settings.store.settleProvision(operation.operationId, receipt).catch(() => false)) return receipt;
+            // A concurrent finisher or lost UPDATE acknowledgement can leave a different durable receipt.
             const durable = await settings.store.readOutcome(operation.operationId).catch(() => undefined);
-            const stored = PrivateProvisionBrokerOperationReceiptV1Schema.safeParse(durable?.result);
-            return stored.success && await verifyPrivateProvisionBrokerOperationReceiptV1(stored.data, arm)
-                ? stored.data : reply.code(503).send(brokerUncertain());
+            return await verifyStoredProvisionReceipt(durable?.result, arm) ?? reply.code(503).send(brokerUncertain());
         } finally {
             abort.dispose();
         }

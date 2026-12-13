@@ -1,4 +1,8 @@
-import type { PrivateBrokerCredentialBindingV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import {
+    openPrivateBrokerCredentialV1,
+    type PrivateBrokerCredentialBindingV1,
+    type PrivateBrokerCredentialEnvelopeV1,
+} from '@happier-dev/protocol/crypto/xWingBoxV1';
 
 /**
  * This is a fixed broker-local E2B pool identity, not a Home-selected
@@ -15,4 +19,14 @@ export function privateProvisionBrokerE2bPoolCredentialBinding(brokerId: string)
         resourceId: 'broker:private-provision:e2b-pool',
         resourceRevision: 1,
     };
+}
+
+export async function openPrivateProvisionBrokerE2bPoolCredential(
+    key: Parameters<typeof openPrivateBrokerCredentialV1>[0],
+    brokerId: string,
+    credential: Readonly<{ envelope: PrivateBrokerCredentialEnvelopeV1 }> | undefined,
+): Promise<string | null> {
+    return credential
+        ? openPrivateBrokerCredentialV1(key, privateProvisionBrokerE2bPoolCredentialBinding(brokerId), credential.envelope)
+        : null;
 }

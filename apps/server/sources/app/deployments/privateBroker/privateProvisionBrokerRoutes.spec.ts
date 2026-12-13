@@ -15,10 +15,11 @@ import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machin
 import { signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import {
-    createPrivateProvisionBrokerArmSigningInputV1, PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1,
+    createPrivateProvisionBrokerArmSigningInputV1, createPrivateProvisionBrokerArmWithdrawalSigningInputV1,
+    PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1,
     PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1, PrivateProvisionBrokerArmV1Schema,
     PrivateProvisionBrokerOperationReceiptV1Schema, digestPrivateProvisionBrokerLaunchV1,
-    openPrivateProvisionBrokerArmV1, sealPrivateProvisionBrokerArmV1,
+    openPrivateProvisionBrokerArmV1, sealPrivateProvisionBrokerArmV1, verifyPrivateProvisionBrokerArmWithdrawalReceiptV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
@@ -296,6 +297,7 @@ describe('private provision broker arm route', () => {
     it('admits only a due exact Run and derives the native E2B allocation from broker-private facts', async () => {
         const storage = await createBrokerTestDatabase();
         const pool = new Pool({ connectionString: storage.url });
+        const sql = vi.spyOn(pool, 'query');
         const brokerKey = await createXWingDraft11Recipient(random(32));
         const brokerId = 'private-broker';
         const homeId = `srv_${'o'.repeat(32)}`;
@@ -392,10 +394,12 @@ describe('private provision broker arm route', () => {
             expectedMachineId = deriveManagedRestrictedMachineIdV1({
                 homeId, accountId, managedId: arm.managedId, installationId: installation.installationId,
             });
+            const beforeProvision = sql.mock.calls.length;
             const provisioned = await app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
                 headers: { 'x-private-home': homeId }, payload: request });
             expect(provisioned.statusCode, requests.map(request => `${request.method} ${new URL(request.url).pathname}`).join(', '))
                 .toBe(200);
+            expect.soft(sql.mock.calls.length - beforeProvision, 'fresh provision settles without reading back its signed receipt').toBe(3);
             const receipt = PrivateProvisionBrokerOperationReceiptV1Schema.parse(provisioned.json());
             expect(receipt).toMatchObject({ armId: arm.armId, runId: arm.runId, managedId: arm.managedId,
                 installation, nativeResult: { kind: 'bound' } });
@@ -406,6 +410,10 @@ describe('private provision broker arm route', () => {
             expect(createBody).toMatchObject({ templateID: 'broker-funded-template', autoPause: false });
             expect(createBody).not.toHaveProperty('autoPauseMemory');
             expect(JSON.stringify(receipt)).not.toContain('synthetic-e2b-pool-token');
+            const replay = await app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
+                headers: { 'x-private-home': homeId }, payload: request });
+            expect(replay.statusCode).toBe(200);
+            expect(replay.json()).toEqual(receipt);
 
             sandboxState = 'paused';
             const lifecycle = { v: 1, operation: 'managed.lifecycle', brokerId, armId: arm.armId,
@@ -442,7 +450,25 @@ describe('private provision broker arm route', () => {
                 headers: { 'x-private-home': homeId }, payload: { ...request, runId: randomUUID() } });
             expect(forged.statusCode).toBe(403);
             expect(requests.filter(candidate => candidate.method === 'POST' && new URL(candidate.url).pathname === '/v2/sandboxes')).toHaveLength(1);
+
+            const withdrawalScope = {
+                v: 1, brokerId, homeId, accountId, armId: arm.armId, automationId: arm.automationId,
+                templateVersion: arm.templateVersion, triggerId: arm.triggerId,
+            } as const;
+            const unsignedWithdrawal = { ...withdrawalScope, operation: 'withdraw', issuedAt: Date.now() } as const;
+            const withdrawal = { ...unsignedWithdrawal, accountSignature: encodeBase64(await signInitialAccountMlDsa65Proof(
+                createPrivateProvisionBrokerArmWithdrawalSigningInputV1(unsignedWithdrawal), recoverySecret, random,
+            ), 'base64url') };
+            const beforeWithdrawal = sql.mock.calls.length;
+            const withdrawn = await post({ withdrawal });
+            expect(withdrawn.statusCode).toBe(200);
+            expect.soft(sql.mock.calls.length - beforeWithdrawal, 'fresh withdrawal settles without reading back its signed receipt').toBe(4);
+            expect(await verifyPrivateProvisionBrokerArmWithdrawalReceiptV1(withdrawn.json(), {
+                ...withdrawalScope, delegatePublicKey: arm.armingDelegation.delegate.mlDsa65Pk,
+            })).toBe(true);
+            expect((await post({ withdrawal })).json()).toEqual(withdrawn.json());
         } finally {
+            sql.mockRestore();
             recoverySecret.fill(0);
             installationSigning.secretKey.fill(0);
             installationRecipient.secretKey.fill(0);

@@ -7,7 +7,7 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
-import { openPrivateBrokerCredentialV1, type PrivateBrokerPublicKeyV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import type { PrivateBrokerPublicKeyV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { sealMachineSecretGrantBoxV1, signHostedRestrictedRunGrantOriginV2 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { signMachineInstallationBindingV2 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
@@ -36,7 +36,7 @@ import { isJsonObject, sameStrictJsonValue } from '@happier-dev/protocol/json/st
 import { createHostedMachineMaterializer, hostedMachineProvisionerTargets, readHostedMachineNetworkPolicy, readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
 import { openManagedMachineProviderEffectHost, runManagedMachineProviderSandboxProvision } from '@/app/workers/hostedMachineProviderEffectHost';
 
-import { privateProvisionBrokerE2bPoolCredentialBinding } from './privateProvisionBrokerPoolCredential';
+import { openPrivateProvisionBrokerE2bPoolCredential } from './privateProvisionBrokerPoolCredential';
 import type { PrivateProvisionFundingGrant, PrivateProvisionPersistedOperation } from './privateProvisionBrokerStore';
 import { connectPrivateProvisionBrokerStore } from './privateProvisionBrokerStore';
 
@@ -50,42 +50,18 @@ function remainingSeconds(expiresAt: number, now: number): number | undefined {
     return Number.isSafeInteger(remaining) && remaining > 0 ? remaining : undefined;
 }
 
-function matchingFundedLaunch(input: Readonly<{
-    arm: PrivateProvisionBrokerArmV1;
-    fundingGrant: PrivateProvisionFundingGrant;
-    material: NonNullable<Awaited<ReturnType<typeof openPrivateProvisionBrokerArmV1>>>;
-}>): boolean {
-    const { arm, fundingGrant, material } = input;
-    if (material.material.hostedWakeCredential !== undefined || fundingGrant.providerId !== 'e2b'
-        || arm.provider.pluginId !== PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1.pluginId
-        || arm.provider.localId !== PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1.localId) return false;
-    const preset = material.material.scopedPreset;
-    const launch = preset?.content.launch;
-    return preset !== undefined && preset.homeId === arm.homeId && preset.id === arm.presetId
-        && preset.content.funding?.kind === 'happierCredits'
-        && launch?.provider.pluginId === arm.provider.pluginId && launch.provider.localId === arm.provider.localId
-        && isJsonObject(launch.choices) && launch.choices.templateId === fundingGrant.e2bTemplateId;
-}
-
-async function openE2bEffectHost(input: Readonly<{
+async function openCurrentE2bPoolCredential(input: Readonly<{
     store: PrivateProvisionBrokerStore;
     key: PrivateProvisionBrokerEffectKey;
     brokerId: string;
-    arm: PrivateProvisionBrokerArmV1;
     fundingGrant: PrivateProvisionFundingGrant;
-    signal: AbortSignal;
-    fetchProvider: typeof fetch;
-}>) {
-    if (input.fundingGrant.providerId !== 'e2b'
-        || input.arm.provider.pluginId !== PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1.pluginId
-        || input.arm.provider.localId !== PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1.localId) return null;
+}>): Promise<string | null> {
+    if (input.fundingGrant.providerId !== 'e2b') return null;
     const credential = await input.store.readProviderCredential(input.brokerId, 'e2b');
-    if (!credential) return null;
-    const poolToken = await openPrivateBrokerCredentialV1(
-        input.key,
-        privateProvisionBrokerE2bPoolCredentialBinding(input.brokerId),
-        credential.envelope,
-    );
+    return openPrivateProvisionBrokerE2bPoolCredential(input.key, input.brokerId, credential);
+}
+
+async function openE2bEffectHost(poolToken: string | null) {
     if (!poolToken) return null;
     const targetKey = readHostedMachineProvisionerTargetKey(
         PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1.pluginId,
@@ -206,7 +182,7 @@ async function createReceipt(input: Readonly<{
                 originProof,
             },
         };
-        const receipt = PrivateProvisionBrokerOperationReceiptV1Schema.parse({
+        return PrivateProvisionBrokerOperationReceiptV1Schema.parse({
             ...unsigned,
             receiptSignature: encodeBase64(await signAccountMlDsa65(
                 createPrivateProvisionBrokerReceiptSigningInputV1(unsigned),
@@ -214,7 +190,6 @@ async function createReceipt(input: Readonly<{
                 random,
             ), 'base64url'),
         });
-        return await verifyPrivateProvisionBrokerOperationReceiptV1(receipt, arm) ? receipt : null;
     } finally {
         delegateSigningSeed.fill(0);
     }
@@ -226,20 +201,17 @@ async function createReceipt(input: Readonly<{
  * by the Account delegate retained inside the broker envelope.
  */
 export async function provisionPrivateProvisionBrokerOperation(input: Readonly<{
-    store: PrivateProvisionBrokerStore;
-    key: PrivateProvisionBrokerEffectKey;
-    brokerId: string;
     arm: PrivateProvisionBrokerArmV1;
     fundingGrant: PrivateProvisionFundingGrant;
+    material: NonNullable<Awaited<ReturnType<typeof openPrivateProvisionBrokerArmV1>>>;
+    poolToken: string;
     expiresAt: number;
     request: PrivateProvisionBrokerOperationRequestV1;
     recoverUnreportedSubmission?: boolean;
     signal: AbortSignal;
     fetchProvider: typeof fetch;
 }>): Promise<PrivateProvisionBrokerOperationReceiptV1 | null> {
-    const material = await openPrivateProvisionBrokerArmV1(input.key, input.arm);
-    if (!material || !matchingFundedLaunch({ arm: input.arm, fundingGrant: input.fundingGrant, material })) return null;
-    const host = await openE2bEffectHost(input);
+    const host = await openE2bEffectHost(input.poolToken);
     if (!host) return null;
     const timeoutSeconds = remainingSeconds(input.expiresAt, Date.now());
     if (!timeoutSeconds) return null;
@@ -263,7 +235,7 @@ export async function provisionPrivateProvisionBrokerOperation(input: Readonly<{
         || !sameStrictJsonValue(nativeResult.resource.value, provisioned.nativeResource)) {
         return null;
     }
-    return await createReceipt({ ...input, material, nativeResult, installation: provisioned.installation });
+    return await createReceipt({ ...input, nativeResult, installation: provisioned.installation });
 }
 
 /** Fail closed when a persisted operation no longer names its exact signed receipt. */
@@ -328,15 +300,10 @@ export async function completePrivateProvisionBrokerOperation(input: Readonly<{
     const home = await input.store.readHomeConnectionDescriptor({ brokerId: input.brokerId, fundingGrantId: verified.arm.fundingGrantId });
     if (!enrollment || enrollment.homeId !== verified.arm.homeId || enrollment.accountId !== verified.arm.accountId
         || !home || home.homeId !== verified.arm.homeId) return null;
-    const host = await openE2bEffectHost({
-        store: input.store,
-        key: input.key,
-        brokerId: input.brokerId,
-        arm: verified.arm,
+    const host = await openE2bEffectHost(await openCurrentE2bPoolCredential({
+        ...input,
         fundingGrant: input.operation.fundingGrant,
-        signal: input.signal,
-        fetchProvider: input.fetchProvider,
-    });
+    }));
     if (!host) return null;
     const timeoutSeconds = remainingSeconds(verified.receipt.expiresAt, Date.now());
     if (!timeoutSeconds) return null;
@@ -394,15 +361,10 @@ export async function runPrivateProvisionBrokerLifecycle(input: Readonly<{
     if (!verified || !exactLifecycle(verified.arm, input.request)) return null;
     const resource = receiptResource(verified.receipt);
     if (!resource) return null;
-    const host = await openE2bEffectHost({
-        store: input.store,
-        key: input.key,
-        brokerId: input.brokerId,
-        arm: verified.arm,
+    const host = await openE2bEffectHost(await openCurrentE2bPoolCredential({
+        ...input,
         fundingGrant: input.operation.fundingGrant,
-        signal: input.signal,
-        fetchProvider: input.fetchProvider,
-    });
+    }));
     if (!host) return null;
     const { provisioner, invoke } = openManagedMachineProviderEffectHost({
         ...host.policy,
