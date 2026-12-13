@@ -8,12 +8,14 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import { stepNumbers, type ImageMarkV1, type ImagePointV1, type ImageRectV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 
+import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { gestureTokens } from '@/components/ui/motion/gestureTokens';
 import { hapticsLight } from '@/components/ui/theme/haptics';
 import { TextInput } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
 import { AnnotatorMarkMenu } from './AnnotatorMarkMenu';
+import { annotationAnnouncementText } from './annotationAnnouncement';
 import type { ImageAnnotator, PickedElement } from './annotatorStore';
 import { NativeAnnotationScene } from './NativeAnnotationScene';
 import { annotationImageDataSource, decodeAnnotationImage } from './decodeAnnotationImage.native';
@@ -497,6 +499,7 @@ export function AnnotatorCanvas(props: Readonly<{ annotator: ImageAnnotator }>) 
   return (
     <GestureDetector gesture={gesture}>
       <View style={CANVAS_FILL} collapsable={false} onLayout={onLayout} testID="annotator-canvas">
+        <NativeAnnotationAnnouncer annotator={annotator} />
         <Canvas style={CANVAS_FILL} pointerEvents="none">
           {image && box.width > 0 ? <NativeAnnotationScene image={image} source={annotator.source} marks={marks}
             fit={fit} fontReady={fontReady} numbers={numbers} movingId={movingId} movingTransform={movingTransform}
@@ -525,6 +528,18 @@ export function AnnotatorCanvas(props: Readonly<{ annotator: ImageAnnotator }>) 
       </View>
     </GestureDetector>
   );
+}
+
+/** The screen reader hears what a selection, an added mark, an undo or a redo did; the words are the web announcer's. */
+function NativeAnnotationAnnouncer(props: Readonly<{ annotator: ImageAnnotator }>) {
+  const announcement = useImageAnnotatorState(props.annotator, (state) => state.announcement);
+  const mounted = React.useRef(announcement);
+  React.useEffect(() => {
+    // What was already announced before this canvas mounted is not news.
+    if (announcement === mounted.current || announcement === null) return;
+    announceAccessibilityMessage(annotationAnnouncementText(announcement));
+  }, [announcement]);
+  return null;
 }
 
 const CANVAS_FILL = { position: 'absolute', left: 0, top: 0, right: 0, bottom: 0 } as const;

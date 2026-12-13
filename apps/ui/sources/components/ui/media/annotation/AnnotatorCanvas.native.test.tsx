@@ -5,12 +5,14 @@ import type { SkiaMockBoundary, RecordedSkiaPicture } from '@/dev/testkit/mocks/
 import type { TestGestureChain } from '@/dev/testkit/mocks/gestureHandler';
 import { ImageMarksDocumentV1Schema, type ImageMarkV1 } from '@happier-dev/protocol';
 import { createImageAnnotator } from './annotatorStore';
+import { annotationAnnouncementText } from './annotationAnnouncement';
 
 type KeyboardBoundary = Awaited<ReturnType<typeof import('@/dev/testkit/mocks/keyboardController')['createKeyboardControllerModuleMock']>>;
 const native = vi.hoisted(() => ({
   boundary: null as SkiaMockBoundary | null,
   keyboard: null as KeyboardBoundary | null,
   measurements: [] as Array<() => void>,
+  announced: [] as string[],
 }));
 vi.mock('react-native', async () => {
   const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -26,6 +28,9 @@ vi.mock('react-native', async () => {
   return createReactNativeNativeMock({ platformOS: 'ios' }, {
     View,
     useWindowDimensions: () => ({ width: 100, height: 800, scale: 1, fontScale: 1 }),
+    // The platform screen-reader boundary: the announcer's native transport lands here.
+    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove: () => {} }),
+      announceForAccessibility: (message: string) => { native.announced.push(message); } },
   });
 });
 // Resolve the real native hook, as Metro does, instead of the host's web extension.
@@ -91,6 +96,7 @@ function displayedDraws(screen: Awaited<ReturnType<typeof mount>>) {
 afterEach(async () => {
   await standardCleanup();
   native.measurements.length = 0;
+  native.announced.length = 0;
   if (native.keyboard) native.keyboard.emitKeyboardEvent('keyboardDidHide', { ...native.keyboard.KeyboardController.state(), height: 0 });
 });
 
@@ -230,6 +236,39 @@ describe('native annotator gesture completion', () => {
     expect(annotator.store.getState().document.marks).toEqual([
       expect.objectContaining({ kind: 'freehand', points: [{ x: 50, y: 50 }, { x: 80, y: 80 }, { x: 50, y: 50 }] }),
     ]);
+  });
+});
+
+describe('native annotation screen-reader announcements', () => {
+  it('announces a tapped selection, an added mark, undo and redo through the platform announcer', async () => {
+    const annotator = editor([rect]);
+    annotator.setTool('select');
+    const screen = await mount(annotator);
+    // Mounting an existing document says nothing.
+    expect(native.announced).toEqual([]);
+    const root = screen.findByType('GestureDetector').props.gesture as TestGestureChain;
+    const tap = root.__gestures!.find(gesture => gesture.__kind === 'exclusive')!.__gestures!
+      .find(gesture => gesture.__kind === 'tap' && gesture.__config.numberOfTaps !== 2)!;
+    await act(async () => { tap.__handlers.onEnd!(event(50, 25), true); });
+    expect(annotator.store.getState().selection).toBe('rect');
+    expect(native.announced).toEqual([annotationAnnouncementText({ kind: 'selection', mark: { kind: 'rectangle', color: 'red' } })]);
+
+    // A drawn mark is selected on commit, so the person hears what they just made.
+    annotator.setTool('arrow');
+    native.announced.length = 0;
+    await act(async () => {
+      pan(screen).__handlers.onBegin!(event(10, 10));
+      pan(screen).__handlers.onUpdate!(event(90, 90));
+      pan(screen).__handlers.onEnd!(event(90, 90), true);
+      pan(screen).__handlers.onFinalize!(event(90, 90), true);
+    });
+    expect(annotator.store.getState().document.marks).toHaveLength(2);
+    expect(native.announced).toEqual([annotationAnnouncementText({ kind: 'selection', mark: { kind: 'arrow', color: 'red' } })]);
+
+    native.announced.length = 0;
+    await act(async () => { annotator.undo(); });
+    await act(async () => { annotator.redo(); });
+    expect(native.announced).toEqual([annotationAnnouncementText({ kind: 'undo' }), annotationAnnouncementText({ kind: 'redo' })]);
   });
 });
 
