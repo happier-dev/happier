@@ -295,6 +295,32 @@ describe('SettingsAnalyticsRuntime', () => {
             expect(trackingMock.group).toHaveBeenCalledTimes(2);
         });
 
+        // Server features load after launch: until then their effective state is not known, and a
+        // launch must not send it as false and then as true again.
+        async function launchWhileServerFeaturesLoad() {
+            const ready = analyticsRuntimeState.mainSelectionSnapshot;
+            analyticsRuntimeState.mainSelectionSnapshot = { status: 'loading', serverIds: [], snapshotsByServerId: {} };
+            const screen = await renderScreen(<SettingsAnalyticsRuntime />);
+            analyticsRuntimeState.mainSelectionSnapshot = ready;
+            await screen.update(<SettingsAnalyticsRuntime />);
+            await screen.unmount();
+        }
+
+        it('sends no identify on a later launch the same day while server features load', async () => {
+            await launch();
+            await launchWhileServerFeaturesLoad();
+
+            expect(trackingMock.identify).toHaveBeenCalledTimes(1);
+        });
+
+        it('sends one identify when the daily full snapshot is taken while server features load', async () => {
+            await launch();
+            vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 10, 1, 9) + DAY_MS);
+            await launchWhileServerFeaturesLoad();
+
+            expect(trackingMock.identify).toHaveBeenCalledTimes(2);
+        });
+
         it('sends the full snapshot again after the sent record is forgotten at logout', async () => {
             await launch();
             clearAnalyticsPropertiesSent();

@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const posthog = vi.hoisted(() => ({
   constructed: [] as Array<Record<string, unknown> | undefined>,
   calls: [] as Array<[string, ...unknown[]]>,
+  // What the SDK persists on the device across launches.
+  persistedDistinctId: null as string | null,
 }));
 
 vi.mock('posthog-react-native', () => ({
@@ -19,12 +21,17 @@ vi.mock('posthog-react-native', () => ({
     }
     identify(...args: unknown[]) {
       posthog.calls.push(['identify', ...args]);
+      posthog.persistedDistinctId = args[0] as string;
+    }
+    getDistinctId() {
+      return posthog.persistedDistinctId ?? 'generated-anonymous-id';
     }
     group(...args: unknown[]) {
       posthog.calls.push(['group', ...args]);
     }
     reset() {
       posthog.calls.push(['reset']);
+      posthog.persistedDistinctId = null;
     }
     async flush() {
       posthog.calls.push(['flush']);
@@ -35,6 +42,16 @@ vi.mock('posthog-react-native', () => ({
     async optOut() {
       posthog.calls.push(['optOut']);
     }
+  },
+}));
+
+// expo-constants is the platform boundary that carries the app version this bundle was built as.
+vi.mock('expo-constants', () => ({
+  default: {
+    statusBarHeight: 0,
+    expoConfig: { version: '1.2.3', extra: {} },
+    manifest: null,
+    manifest2: null,
   },
 }));
 
@@ -76,6 +93,7 @@ describe('tracking consent', () => {
     vi.resetModules();
     posthog.constructed.length = 0;
     posthog.calls.length = 0;
+    posthog.persistedDistinctId = null;
     process.env.EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY = '';
     const { getPersistenceStorage } =
       await import('@/sync/domains/state/persistenceStorage');
@@ -95,6 +113,55 @@ describe('tracking consent', () => {
     ).toEqual({ event: '$screen', properties: { $screen_name: 'home', $process_person_profile: false } });
     const appOpened = { event: 'app_opened', properties: { $process_person_profile: true } };
     expect(beforeSend(appOpened)).toBe(appOpened);
+  });
+
+  it('sends each screen once per PostHog session', async () => {
+    await importTracking();
+    const beforeSend = (posthog.constructed[0] ?? {}).before_send as (
+      event: { event: string; properties: Record<string, unknown> },
+    ) => unknown;
+    const screen = (name: string, sessionId: string) =>
+      beforeSend({ event: '$screen', properties: { $screen_name: name, $session_id: sessionId } });
+
+    expect(screen('home', 'session-1')).toBeTruthy();
+    expect(screen('session', 'session-1')).toBeTruthy();
+    expect(screen('home', 'session-1')).toBeNull();
+    expect(screen('session', 'session-1')).toBeNull();
+    expect(screen('home', 'session-2')).toBeTruthy();
+    // A capture the SDK could not attach to a session is still sent.
+    expect(screen('home', '')).toBeTruthy();
+    expect(screen('home', '')).toBeTruthy();
+  });
+
+  it('labels every event with the app version and which client sent it', async () => {
+    await importTracking();
+    const customAppProperties = (posthog.constructed[0] ?? {}).customAppProperties as (
+      props: Record<string, unknown>,
+    ) => Record<string, unknown>;
+
+    // The SDK reads the version from expo-application, which has none on web and desktop.
+    expect(customAppProperties({ $device_type: 'Desktop', $app_version: null })).toEqual({
+      $device_type: 'Desktop',
+      $app_version: '1.2.3',
+      client_surface: 'web',
+    });
+    expect(customAppProperties({ $app_version: '9.9.9' })).toEqual(expect.objectContaining({ $app_version: '9.9.9' }));
+  });
+
+  it('does not identify again on a later launch when PostHog already has this person', async () => {
+    await persistAcknowledgedAccountSettings({ analyticsOptOut: false });
+    const first = await importTracking();
+    first.identify('anon-1');
+
+    vi.resetModules();
+    posthog.calls.length = 0;
+    const second = await importTracking();
+    second.identify('anon-1');
+    second.identify('anon-1', { acct_setting__sessionListDensity: 'cozy' });
+
+    expect(posthog.calls.filter(([method]) => method === 'identify')).toEqual([
+      ['identify', 'anon-1', { acct_setting__sessionListDensity: 'cozy' }],
+    ]);
   });
 
   it('never asks PostHog for lifecycle events, remote config, flags or surveys', async () => {

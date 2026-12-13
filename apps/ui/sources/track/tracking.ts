@@ -7,7 +7,7 @@ import type { FeatureId } from '@happier-dev/protocol/features/catalog';
 import { getFeatureBuildPolicyDecision } from '@/sync/domains/features/featureBuildPolicy';
 import { getActiveServerUrl, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { loadStartupAccountPrivacyChoices } from '@/sync/domains/state/startupAccountSettings';
-import { readCurrentAppRuntimeInfo } from '@/sync/runtime/readCurrentAppRuntimeInfo';
+import { readCurrentAppVersion } from '@/sync/runtime/readCurrentAppRuntimeInfo';
 import { desktopHostPlatform, isDesktopHost } from '@/utils/platform/desktopHost';
 import { createHappierAnalyticsClient, HAPPIER_ANALYTICS_MAX_BUFFERED_EVENTS, isBrowserPrivacySignalBlocked } from './happierAnalyticsClient';
 
@@ -34,15 +34,48 @@ type TrackingProperties = NonNullable<Parameters<PostHog['capture']>[1]>;
 
 type BeforeSendHook = Extract<NonNullable<PostHogOptions['before_send']>, (event: never) => unknown>;
 type CaptureEvent = Parameters<BeforeSendHook>[0];
+type AppProperties = Parameters<Extract<NonNullable<PostHogOptions['customAppProperties']>, (properties: never) => unknown>>[0];
+type ClientSurface = 'desktop' | 'ios' | 'android' | 'web';
+
+/** Which Happier client sends the event. PostHog's own `$device_type` cannot tell the desktop app from a browser. */
+function resolveClientSurface(): ClientSurface {
+    if (isDesktopHost()) return 'desktop';
+    if (Platform.OS === 'ios' || Platform.OS === 'android') return Platform.OS;
+    return 'web';
+}
 
 /**
- * Screen views are counted, not attached to the person: `$screen` is sent personless. The SDK's
- * capture() sets `$process_person_profile` itself after reading event properties
- * (posthog-react-native 4.24.1, @posthog/core 1.14.1), so only before_send, which runs after it,
- * can decide it.
+ * The SDK reads `$app_version` from expo-application, which has none on web and in the desktop
+ * app, so their events could not be broken down by release.
  */
-function sendScreenViewsPersonless(event: CaptureEvent): CaptureEvent {
+function withHappierAppProperties(properties: AppProperties): AppProperties & Readonly<{ client_surface: ClientSurface }> {
+    return {
+        ...properties,
+        $app_version: properties.$app_version ?? readCurrentAppVersion() ?? undefined,
+        client_surface: resolveClientSurface(),
+    };
+}
+
+// The screens already sent in the current PostHog session.
+let screenViewsSession: Readonly<{ sessionId: string; screens: Set<string> }> | null = null;
+
+/**
+ * `$screen` counts which screens a session reaches, not every visit: a repeat of a screen already
+ * sent in the same PostHog session is dropped (going back to `home` was most of all events). The
+ * SDK still registers `$screen_name` for the session, so later events keep naming the current
+ * screen. Screen views are counted, not attached to the person: the SDK's capture() sets
+ * `$process_person_profile` itself after reading event properties (posthog-react-native 4.24.1,
+ * @posthog/core 1.14.1), so only before_send, which runs after it, can decide it.
+ */
+function sendScreenViewsOncePerSessionPersonless(event: CaptureEvent): CaptureEvent | null {
     if (!event || event.event !== '$screen') return event;
+    const sessionId = typeof event.properties?.$session_id === 'string' ? event.properties.$session_id : '';
+    const screenName = typeof event.properties?.$screen_name === 'string' ? event.properties.$screen_name : '';
+    if (sessionId && screenName) {
+        if (screenViewsSession?.sessionId !== sessionId) screenViewsSession = { sessionId, screens: new Set() };
+        if (screenViewsSession.screens.has(screenName)) return null;
+        screenViewsSession.screens.add(screenName);
+    }
     return { ...event, properties: { ...event.properties, $process_person_profile: false } };
 }
 
@@ -106,17 +139,18 @@ function createTrackingClient(): TrackingClient | null {
         disableRemoteConfig: true,
         preloadFeatureFlags: false,
         disableSurveys: true,
-        before_send: sendScreenViewsPersonless,
+        before_send: sendScreenViewsOncePerSessionPersonless,
+        customAppProperties: withHappierAppProperties,
     }) : null;
-    const desktop = happierConfig !== null && isDesktopHost();
+    const clientSurface = happierConfig ? resolveClientSurface() : null;
     const nativePlatform = Platform.OS === 'ios' ? 'iOS' : Platform.OS === 'android' ? 'Android' : undefined;
-    const selectedClient = postHog ?? (happierConfig ? createHappierAnalyticsClient({
+    const selectedClient = postHog ?? (happierConfig && clientSurface ? createHappierAnalyticsClient({
         ...happierConfig,
-        serviceName: desktop ? 'app-desktop' : `app-${Platform.OS}`,
+        serviceName: `app-${clientSurface}`,
         metadata: {
-            platform: desktop ? 'desktop' : Platform.OS,
-            os: (desktop ? desktopHostPlatform() : nativePlatform) ?? undefined,
-            appVersion: readCurrentAppRuntimeInfo().appVersion ?? undefined,
+            platform: clientSurface,
+            os: (clientSurface === 'desktop' ? desktopHostPlatform() : nativePlatform) ?? undefined,
+            appVersion: readCurrentAppVersion() ?? undefined,
         },
     }) : null);
     if (!selectedClient) return null;
@@ -157,7 +191,13 @@ function createTrackingClient(): TrackingClient | null {
             const resolved = withServerKind(properties);
             run((transport) => transport.screen(name, resolved));
         },
-        identify: (distinctId, properties) => run((transport) => transport.identify(distinctId, properties)),
+        identify: (distinctId, properties) => run((transport) => {
+            // Every PostHog identify() is a billed $identify event. The SDK keeps the distinct id
+            // across launches (reset() at logout clears it), so a launch does not identify a
+            // person PostHog already has; properties are still sent.
+            if (!properties && postHog?.getDistinctId() === distinctId) return;
+            transport.identify(distinctId, properties);
+        }),
         group: (groupType, groupKey, properties) => run((transport) => transport.group(groupType, groupKey, properties)),
         reset: () => {
             held.length = 0;

@@ -56,16 +56,21 @@ function resolveLaunchSource(updateId: string | null): AppRuntimeLaunchSource {
     return 'unknown';
 }
 
+/** The version to report for this app, without reading the update runtime. */
+export function readCurrentAppVersion(): string | null {
+    return resolveReportedAppVersion({
+        expoVersion: toTrimmedString(Constants.expoConfig?.version),
+        nativeApplicationVersion: toTrimmedString(Application.nativeApplicationVersion),
+    });
+}
+
 export function readCurrentAppRuntimeInfo(): CurrentAppRuntimeInfo {
     const updateId = toTrimmedString(Updates.updateId);
     const createdAt = Updates.createdAt instanceof Date ? Updates.createdAt.toISOString() : null;
     const nativeApplicationVersion = toTrimmedString(Application.nativeApplicationVersion);
 
     return {
-        appVersion: resolveReportedAppVersion({
-            expoVersion: toTrimmedString(Constants.expoConfig?.version),
-            nativeApplicationVersion,
-        }),
+        appVersion: readCurrentAppVersion(),
         nativeApplicationVersion,
         nativeBuildVersion: toTrimmedString(Application.nativeBuildVersion),
         applicationId: toTrimmedString(Application.applicationId),
