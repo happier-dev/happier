@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { BOT_TEMPLATE_DRAFT_ACTION_ID_V1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
-import { BotTemplateDraftResultV1Schema, BotTemplateInstantiateResultV1Schema, BotTemplateReleaseResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionSchemasV1';
+import { BotTemplateDraftResultV1Schema, BotTemplateInstantiateResultV1Schema, BotTemplatePreviewResultV1Schema, BotTemplateReleaseResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionSchemasV1';
 import { readBotTemplateInstance } from '@happier-dev/protocol/bots/templates/templateInstanceV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles/profileActionsV1';
@@ -186,21 +186,27 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
                 artifactId: original.draftArtifactId } })).toMatchObject({ ok: false, errorCode: 'invalid_request' });
         });
 
-        async function startReleasedBot(firstTask: string) {
+        async function releaseBotTemplate(firstTask: string, recipientAccountId?: string) {
             const draft = BotTemplateDraftResultV1Schema.parse(await reviewed(author, BOT_TEMPLATE_DRAFT_ACTION_ID_V1, {
                 sourceSessionRef: await startDraftSource(), content: { ...content, firstTask },
             }));
             const released = BotTemplateReleaseResultV1Schema.parse(await reviewed(author, 'template.release', {
                 draftArtifactId: draft.draftArtifactId, expectedRevision: draft.revision, version: '1.0.0', changelog: '',
+                ...(recipientAccountId ? { share: { recipients: [{ kind: 'account', accountId: recipientAccountId }] } } : {}),
             }));
             const source = { kind: 'artifact' as const, serverId: fixture.serverId, artifactId: released.artifactId };
+            return { released, source };
+        }
+
+        async function startReleasedBot(account: Account, { source, released }: Awaited<ReturnType<typeof releaseBotTemplate>>,
+            recipientMachine = machine) {
             fixture.takeRequestObservations();
-            const instantiated = await author.executeAsPerson('template.instantiate', {
+            const instantiated = await account.executeAsPerson('template.instantiate', {
                 source,
                 expectedVersion: released.release.version, expectedRevision: released.revision,
-                creation: { creationKey: randomUUID(), executionTarget: machine.target,
+                creation: { creationKey: randomUUID(), executionTarget: recipientMachine.target,
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-                    directory: { kind: 'path', path: machine.workspaceDir }, permissionMode: 'default' },
+                    directory: { kind: 'path', path: recipientMachine.workspaceDir }, permissionMode: 'default' },
             });
             if (!instantiated.ok) throw new Error(`Released Bot refused: ${instantiated.errorCode}`);
             const birth = BotTemplateInstantiateResultV1Schema.parse(instantiated.result);
@@ -208,20 +214,46 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
             expect(birth.initialInput.status).toBe('accepted');
             expect(fixture.takeRequestObservations().filter(({ method, path }) => method === 'POST' && path === '/v1/sessions'))
                 .toHaveLength(1);
-            return { birth, source, version: released.release.version };
+            return birth;
+        }
+
+        async function readBotInstance(account: Account, sessionId: string) {
+            const metadata = await account.readSessionMetadata(sessionId);
+            expect(metadata).toMatchObject({ bot: { kind: 'bot' } });
+            return readBotTemplateInstance(isRecord(metadata.work) ? metadata.work.templateInstance : undefined);
         }
 
         it('creates one signed Bot with the accepted release and initial onboarding input', async () => {
-            const { birth, source, version } = await startReleasedBot('Check the prepared release evidence.');
-            const metadata = await author.readSessionMetadata(birth.sessionId);
-            expect(metadata).toMatchObject({ bot: { kind: 'bot' } });
-            const instance = readBotTemplateInstance(isRecord(metadata.work) ? metadata.work.templateInstance : undefined);
-            expect(instance).toMatchObject({ source, acceptedVersion: version });
+            const offer = await releaseBotTemplate('Check the prepared release evidence.');
+            const birth = await startReleasedBot(author, offer);
+            expect(await readBotInstance(author, birth.sessionId)).toMatchObject({
+                source: offer.source, acceptedVersion: offer.released.release.version,
+            });
+        });
+
+        it('instantiates a shared author release into the recipient Account and keeps its accepted base private', async () => {
+            const readerId = readAccountIdFromToken(reader.credentials.token);
+            if (!readerId) throw new Error('The Bot recipient must be an independent signed Account');
+            const recipientMachine = await fixture.enrollDaemon(reader);
+            const firstTask = 'Check the prepared release evidence shared with the recipient.';
+            const offer = await releaseBotTemplate(firstTask, readerId);
+            const visible = BotTemplatePreviewResultV1Schema.parse(await reviewed(reader, 'template.preview', { source: offer.source }));
+            expect(visible.release.content.firstTask).toBe(firstTask);
+            const birth = await startReleasedBot(reader, offer, recipientMachine);
+            const instance = await readBotInstance(reader, birth.sessionId);
+            expect(instance).toMatchObject({ source: offer.source, acceptedVersion: offer.released.release.version });
+            if (!instance) throw new Error('The recipient Bot did not retain its accepted base');
+            expect(instance.acceptedBase.artifactId).not.toBe(offer.source.artifactId);
+            const acceptedBase = { kind: 'artifact', ...instance.acceptedBase };
+            expect(BotTemplatePreviewResultV1Schema.parse(await reviewed(reader, 'template.preview', { source: acceptedBase })).release)
+                .toEqual(visible.release);
+            expect(await author.executeAsPerson('template.preview', { source: acceptedBase }))
+                .toMatchObject({ ok: false, errorCode: 'artifact_not_found' });
         });
 
         it.fails('delivers the released first-task choice to the native Bot onboarding turn (PC-CORE-S1 U2)', async () => {
             const firstTask = 'Prepare the release evidence for the next review.';
-            const { birth } = await startReleasedBot(firstTask);
+            const birth = await startReleasedBot(author, await releaseBotTemplate(firstTask));
             await waitForFakeClaudeUserText(nativeLog, prompt => prompt.includes('host-owned onboarding kickoff') && prompt.includes(firstTask));
             await waitFor(async () => (await fetchSessionV2(fixture.server.baseUrl, author.auth.token, birth.sessionId))
                 .latestTurnStatus === 'completed', { context: 'the released Bot completes its native onboarding' });
