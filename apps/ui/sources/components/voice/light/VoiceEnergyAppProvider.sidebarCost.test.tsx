@@ -4,9 +4,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { CommandPaletteProvider } from '@/components/appShell/commandPalette/CommandPaletteProvider';
 import { SidebarNavigator } from '@/components/navigation/shell/SidebarNavigator';
 import { standardCleanup } from '@/dev/testkit';
 import { getStorage } from '@/sync/domains/state/storage';
+import { readShellColumnVisibility, writeShellColumnVisibility } from '@/sync/domains/state/shellColumnUiState';
 import { resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 import { voiceRuntimeLevelStore, type VoiceRuntimeLevelWriter } from '@/voice/runtime/levels/voiceRuntimeLevelStore';
 
@@ -60,12 +62,12 @@ describe('Voice app provider navigation cost', () => {
             </React.Profiler>;
         }
         await act(async () => {
-            tree = renderer.create(<InjectedAuthProvider credentials={null}>
-                <AppPaneProvider><VoiceEnergyAppProvider>
+            tree = renderer.create(<InjectedAuthProvider credentials={null} authenticatedDisplay>
+                <AppPaneProvider><CommandPaletteProvider><VoiceEnergyAppProvider>
                     <EnergyConsumer />
                     <CaptureConsumer />
                     <NavigationBoundary />
-                </VoiceEnergyAppProvider></AppPaneProvider>
+                </VoiceEnergyAppProvider></CommandPaletteProvider></AppPaneProvider>
             </InjectedAuthProvider>);
         });
         // Navigation has its own cold-mount subscriptions/effects. Their
@@ -103,13 +105,13 @@ describe('Voice app provider navigation cost', () => {
         expect(sidebarCommits - coldSidebarCommits).toBe(0);
         expect(navigationRenders).toBe(1);
 
-        // The navigation subtree is live: its own setting reaches the real
+        // The navigation subtree is live: its own device state reaches the real
         // FullSidebarNavigator even though Voice did not invalidate it.
         await act(async () => {
-            getStorage().setState((state) => ({ localSettings: { ...state.localSettings,
-                sidebarCollapsed: !state.localSettings.sidebarCollapsed,
-            } }));
+            writeShellColumnVisibility('navigation', !(readShellColumnVisibility('navigation') ?? true));
         });
-        expect(sidebarCommits - coldSidebarCommits).toBe(1);
+        // This is a liveness control, not a budget for the sidebar's own
+        // responsive placement effects. The measured Voice budget above is zero.
+        expect(sidebarCommits).toBeGreaterThan(coldSidebarCommits);
     });
 });

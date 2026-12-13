@@ -348,11 +348,6 @@ export const SOURCE_PARITY_EXCLUSIONS: readonly Readonly<{
     reason: "Completed sidebar resize/reset stores device presentation geometry only",
   },
   {
-    filePath: "apps/ui/sources/components/navigation/shell/SidebarNavigator.tsx",
-    operation: "local:sidebarCollapsed",
-    reason: "Store effect registered to mounted shell.column.set; UI visibility requests enter that Action",
-  },
-  {
     filePath: "apps/ui/sources/components/settings/shell/SettingsShell.tsx",
     operation: "local:settingsNavSidebarWidthPx",
     reason: "Completed Settings navigation resize/reset stores device presentation geometry only",

@@ -3,7 +3,7 @@ import { useShellColumnVisibility, writeShellColumnVisibility } from '@/sync/dom
 import * as React from 'react';
 import { Stack, usePathname } from 'expo-router';
 import { View, useWindowDimensions, Platform } from 'react-native';
-import { getStorage, useActiveServerAccountScope, useLocalSetting, useStorage, useAccountInventoryDemand } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useLocalSetting, useStorage, useAccountInventoryDemand } from '@/sync/domains/state/storage';
 import { useSidebarColumnVisible } from './sidebarColumnVisibility';
 import { bindSidebarNavigationScrollHead } from './sidebarNavigationScrollHead';
 import { ResizableDockedPane, type ResizableDockedPaneCommitMeta } from '@/components/ui/panels/ResizableDockedPane';
@@ -258,7 +258,8 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
     const { width: windowWidth } = useWindowDimensions();
     const foldMetrics = useWindowFoldMetrics();
     const horizontalSafeArea = useHorizontalSafeArea();
-    const sidebarCollapsed = useLocalSetting('sidebarCollapsed');
+    const sidebarVisible = useShellColumnVisibility('navigation');
+    const sidebarCollapsed = sidebarVisible === undefined ? null : !sidebarVisible;
     const sidebarWidthPx = usePaneGeometry('sidebarWidthPx');
     const rightPanelPlacement = useLocalSetting('rightPanelPlacement');
     // Where the destinations stand (owner 2026-12-10): on the rail, or in the column, which then always stands while
@@ -483,7 +484,7 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
 
     const setColumnVisible = React.useCallback((visible: boolean) => {
         if (workflowEditor) writeShellColumnVisibility(workflowListVisibilityKey, visible);
-        else getStorage().getState().applyLocalSettings({ sidebarCollapsed: !visible }, { source: 'ui' });
+        else writeShellColumnVisibility('navigation', visible);
     }, [workflowEditor, workflowListVisibilityKey]);
 
     React.useLayoutEffect(() => {

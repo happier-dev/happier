@@ -16,6 +16,7 @@ import { migrateProgressHealthUiState } from './onboardingUiState';
 import { migratePetCompanionPositionFromSettings } from '../pets/companionPosition/companionPosition';
 import { migrateSessionMruFromSettings } from '../session/navigation/recentSessions';
 import { migrateComposerBannerUiStateFromSettings } from './composerBannerUiState';
+import { migrateShellColumnUiStateFromSettings } from './shellColumnUiState';
 
 type LocalAttentionSettingsMutationListener = () => void;
 const localAttentionSettingsMutationListeners = new Set<LocalAttentionSettingsMutationListener>();
@@ -126,7 +127,7 @@ function migrateDeviceUiStateFromSettings(input: unknown): unknown {
     let retainedFailedSource = false;
     for (const migrate of [migrateMainAppTabFromSettings, migrateSessionMobileSurfacesFromSettings, migrateDisclosureUiStateFromSettings,
         migrateProgressHealthUiState, migrateSessionMruFromSettings, migrateComposerBannerUiStateFromSettings,
-        migratePetCompanionPositionFromSettings, migratePaneGeometryFromSettings]) {
+        migratePetCompanionPositionFromSettings, migratePaneGeometryFromSettings, migrateShellColumnUiStateFromSettings]) {
         try { storedValue = migrate(storedValue); }
         catch {
             // Independent device domains must still import when one retained
@@ -237,7 +238,7 @@ function persistLocalSettings(settings: LocalSettings, storedValue: unknown, pre
     }
     for (const legacyKey of ['mainAppTab', 'sessionMruOrderV1', 'sessionComposerCollapsedBannerKinds',
         'sessionLastMobileSurfaceBySessionId', 'collapsedGroupKeysV1', 'brandHeroSeenAt', 'hasCompletedAuthOnce',
-        'acknowledgedCliVersions', 'petsDismissedCompanionTrayItemKeys', 'petsCompanionPosition', ...retainedPaneGeometryKeys]) {
+        'acknowledgedCliVersions', 'petsDismissedCompanionTrayItemKeys', 'petsCompanionPosition', 'sidebarCollapsed', ...retainedPaneGeometryKeys]) {
         if (storedValue && typeof storedValue === 'object' && Object.hasOwn(storedValue, legacyKey)) {
             retained = { ...(retained as LocalSettings), [legacyKey]: Reflect.get(storedValue, legacyKey) };
         }

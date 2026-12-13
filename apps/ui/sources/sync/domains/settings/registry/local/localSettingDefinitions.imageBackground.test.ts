@@ -11,7 +11,7 @@ describe('image Background preference', () => {
     });
 
     it('recovers a malformed or future choice without resetting unrelated local settings', () => {
-        expect(localSettingsParse({ sidebarCollapsed: true, filesImageBackgroundByKind: { image: 'automatic' } }))
-            .toMatchObject({ sidebarCollapsed: true, filesImageBackgroundByKind: {} });
+        expect(localSettingsParse({ hapticsEnabled: true, filesImageBackgroundByKind: { image: 'automatic' } }))
+            .toMatchObject({ hapticsEnabled: true, filesImageBackgroundByKind: {} });
     });
 });

@@ -413,7 +413,7 @@ fitted to the column's width with the rest in More. Popovers open away from the 
 (`appRailPopoverSide.ts`). Collapsing the column hides the destinations with it; the title strip's column toggle
 and `shell.column.toggle` bring it back.
 
-In 0.3 development, `sidebarCollapsed: null` follows first-use behavior: sidebar placements start open; the rail list starts closed until a session exists and the next page change occurs. Explicit open/close choices persist as booleans and always win, including choices stored by 0.2. The Account inventory decides session existence; the shell selects only that boolean.
+In 0.3 development, navigation column visibility lives in keyed device UI state (`shellColumnUiState.ts`), outside Settings. With no choice, sidebar placements start open; the rail list starts closed until a session exists and the next page change occurs. Explicit open/close choices always win. The LocalSettings persistence owner imports the released 0.2 `sidebarCollapsed` boolean once before removing it, preserving both open and closed choices and any newer device-state choice. A refused copy retains its source for recovery. The Account inventory decides session existence; the shell selects only that boolean.
 
 The Workflow editor remembers list visibility in keyed device UI state (`shellColumnUiState.ts`), separately for layouts where the editor and list fit together and compact layouts. Without a choice it follows the existing editor fit calculation. Toggling the list never writes Account or device Settings.
 

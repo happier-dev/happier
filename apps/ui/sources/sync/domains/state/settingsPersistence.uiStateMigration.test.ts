@@ -11,6 +11,52 @@ afterEach(() => { vi.restoreAllMocks(); clearPersistenceStorage(); });
 
 
 describe('retained workspace settings migration', () => {
+    it.each([{}, { sidebarCollapsed: null }])('keeps unchosen column visibility automatic for %j', (stored) => {
+        const device = getPersistenceStorage();
+        device.set('local-settings', JSON.stringify(stored));
+        expect(loadLocalSettings()).not.toHaveProperty('sidebarCollapsed');
+        expect(device.getString('ui-state:shell-column-visibility-v1:navigation')).toBeUndefined();
+    });
+
+    it.each([true, false])('imports released sidebarCollapsed=%s into device column state without rewriting a newer choice', (collapsed) => {
+        const device = getPersistenceStorage();
+        const destination = 'ui-state:shell-column-visibility-v1:navigation';
+        // Released 0.2 stores a boolean, including false as an explicit open choice.
+        device.set('local-settings', JSON.stringify({ sidebarCollapsed: collapsed, themePreference: 'dark' }));
+
+        expect(loadLocalSettings().themePreference).toBe('dark');
+        expect(device.getString(destination)).toBe(JSON.stringify(!collapsed));
+        expect(JSON.parse(device.getString('local-settings')!)).toEqual({ themePreference: 'dark' });
+        expect(loadLocalSettings()).not.toHaveProperty('sidebarCollapsed');
+
+        device.set(destination, JSON.stringify(collapsed));
+        device.set('local-settings', JSON.stringify({ sidebarCollapsed: collapsed }));
+        loadLocalSettings();
+        expect(device.getString(destination)).toBe(JSON.stringify(collapsed));
+        const writes = vi.spyOn(device, 'set');
+        loadLocalSettings();
+        expect(writes).not.toHaveBeenCalled();
+    });
+
+    it('retains the released sidebar source through a refused copy and preference save, then imports on recovery', () => {
+        const device = getPersistenceStorage();
+        const destination = 'ui-state:shell-column-visibility-v1:navigation';
+        device.set('local-settings', JSON.stringify({ sidebarCollapsed: true }));
+        const write = device.set.bind(device);
+        const refusal = vi.spyOn(device, 'set').mockImplementation((key, value) => {
+            if (key === destination) throw new Error('Device storage refused');
+            write(key, value);
+        });
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        saveLocalSettings({ ...loadLocalSettings(), themePreference: 'dark' });
+        expect(JSON.parse(device.getString('local-settings')!)).toMatchObject({ sidebarCollapsed: true, themePreference: 'dark' });
+        refusal.mockRestore();
+        loadLocalSettings();
+        expect(device.getString(destination)).toBe('false');
+        expect(JSON.parse(device.getString('local-settings')!)).not.toHaveProperty('sidebarCollapsed');
+    });
+
     it('imports a chosen pane width from predecessor Settings once and keeps the newer UI-state value', () => {
         const device = getPersistenceStorage();
         const destination = 'ui-state:pane-geometry-v1:sidebarWidthPx';

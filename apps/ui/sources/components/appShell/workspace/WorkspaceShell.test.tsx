@@ -141,6 +141,7 @@ const loadProduction = () => Promise.all([
     import('@/sync/domains/state/storage'), import('@/modal'),
     import('@/components/navigation/shell/appRail/useAppShellLocation'),
     import('@/components/settings/shell/SettingsSidebar'),
+    import('@/sync/domains/state/shellColumnUiState'),
 ]);
 let production!: Awaited<ReturnType<typeof loadProduction>>;
 let MachinePresetsPage!: (typeof import('@/components/settings/machines/presets/MachinePresetsIndex'))['MachinePresetsPage'];
@@ -191,7 +192,8 @@ afterAll(async () => { await disconnect?.(); await fixture?.dispose(); restoreLo
 
 function ShellColumnProbe() {
     const { location } = production[9].useAppShellLocation();
-    const collapsed = production[7].useLocalSetting('sidebarCollapsed');
+    const visible = production[11].useShellColumnVisibility('navigation');
+    const collapsed = visible === undefined ? null : !visible;
     return React.createElement('ShellColumnProbe', { column: location.column, collapsed });
 }
 

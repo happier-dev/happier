@@ -100,15 +100,15 @@ describe('localSettingsParse', () => {
     });
     it('keeps Track opt-in and device-local when reading older or malformed settings', () => {
         expect(localSettingsParse({}).filesTrackAgentEdits).toBe(false);
-        expect(localSettingsParse({ filesTrackAgentEdits: 'true', sidebarCollapsed: true })).toMatchObject({
-            filesTrackAgentEdits: false, sidebarCollapsed: true,
+        expect(localSettingsParse({ filesTrackAgentEdits: 'true', hapticsEnabled: true })).toMatchObject({
+            filesTrackAgentEdits: false, hapticsEnabled: true,
         });
         expect(localSettingsParse(applyLocalSettings(localSettingsParse({}), { filesTrackAgentEdits: true })).filesTrackAgentEdits).toBe(true);
     });
     it('keeps pane arrangement device-local and tolerates an unknown arrangement', () => {
         expect(localSettingsParse({})).toMatchObject({ paneArrangement: 'session' });
         expect(localSettingsParse({ paneArrangement: 'editor' })).toMatchObject({ paneArrangement: 'editor' });
-        expect(localSettingsParse({ paneArrangement: 'future', sidebarCollapsed: true })).toMatchObject({ paneArrangement: 'session', sidebarCollapsed: true });
+        expect(localSettingsParse({ paneArrangement: 'future', hapticsEnabled: true })).toMatchObject({ paneArrangement: 'session', hapticsEnabled: true });
     });
 
     it('defaults haptics on and keeps its opt-out device-local without coupling visual preferences', () => {
@@ -157,19 +157,19 @@ describe('localSettingsParse', () => {
 
     it('ignores retired folder-focus navigation without discarding unrelated local settings', () => {
         const focused = { serverId: 'home-a', workspace: { t: 'workspaceScope', serverId: 'home-a', machineId: 'machine-a', rootPath: '/repo' }, folderId: 'folder-a' };
-        const restored = localSettingsParse({ sessionListFocusedFolderV1: focused, sidebarCollapsed: true });
+        const restored = localSettingsParse({ sessionListFocusedFolderV1: focused, hapticsEnabled: true });
         expect(restored).not.toHaveProperty('sessionListFocusedFolderV1');
-        expect(restored.sidebarCollapsed).toBe(true);
+        expect(restored.hapticsEnabled).toBe(true);
     });
     it('keeps interaction memory out of the current preference projection', () => {
         const selection = { v: 1, byAccountScope: { 'home/account': { sessionWork: { spaceId: 'my-work' }, workflow: { spaceId: 'flows' } } } };
         const restored = localSettingsParse({ collectionSpaceV1: selection, collapsedGroupKeysV1: { group_a: true },
             sessionComposerCollapsedBannerKinds: { usageLimitRecovery: true }, sessionInfoExpandedSectionsV1: { memory: true },
-            sidebarCollapsed: true });
+            hapticsEnabled: true });
         for (const key of ['collectionSpaceV1', 'collapsedGroupKeysV1', 'sessionComposerCollapsedBannerKinds', 'sessionInfoExpandedSectionsV1']) {
             expect(restored).not.toHaveProperty(key);
         }
-        expect(restored.sidebarCollapsed).toBe(true);
+        expect(restored.hapticsEnabled).toBe(true);
     });
 
     it('defaults the loading indicator to the wave, and degrades an unknown style id without resetting other local settings', () => {

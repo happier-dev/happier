@@ -21,10 +21,9 @@ import {
 import { buildLocalSettingsSnapshot } from './buildLocalSettingsSnapshot';
 import { emitLocalSettingChangedEvents } from './emitSettingChangedEvent';
 
-// Layout state the app writes as people collapse the sidebar or drag a pane edge is not a
+// Layout state the app writes as people drag a pane edge is not a
 // deliberate setting: it is neither a device_user property nor a setting_changed event.
 const LOCAL_UI_STATE: Partial<LocalSettings> = {
-  sidebarCollapsed: true,
   newSessionDockedWidthPx: 500,
 };
 

@@ -88,6 +88,7 @@ hoistedState.mockPlatformOS = 'web';
 // Install the OS/transport boundaries before any real owner can import React Native.
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { readPaneGeometry, writePaneGeometry } = await import('@/sync/domains/state/paneGeometryUiState');
+const { readShellColumnVisibility, writeShellColumnVisibility } = await import('@/sync/domains/state/shellColumnUiState');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { SIDEBAR_DOCK_MIN_WIDTH_PX } = await import('./sidebarSizing');
 const { APP_RAIL_WIDTH_PX } = await import('./appRail/appRailMetrics');
@@ -115,13 +116,14 @@ async function renderActionSidebar(element: React.ReactElement) {
 const mockLocalSettingsStore = (() => {
   return {
     get sidebarCollapsed() {
-      return storage.getState().localSettings.sidebarCollapsed;
+      const visible = readShellColumnVisibility('navigation');
+      return visible === undefined ? null : !visible;
     },
     get sidebarWidthPx() {
       return readPaneGeometry('sidebarWidthPx');
     },
     setSidebarCollapsed(next: boolean) {
-      storage.getState().applyLocalSettings({ sidebarCollapsed: next }, { source: 'ui' });
+      writeShellColumnVisibility('navigation', !next);
     },
     setSidebarWidthPx(next: number) {
       writePaneGeometry('sidebarWidthPx', next);
@@ -597,11 +599,13 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
   it('toggles the column from the title strip and keeps the rail', async () => {
     const { SidebarNavigator } = await import('./SidebarNavigator');
     const tree = (await renderActionSidebar(<SidebarNavigator />)).tree;
+    const settingsBeforeToggle = storage.getState().localSettings;
 
     await act(async () => {
       await tree.pressByTestIdAsync('app-shell-column-toggle');
     });
     await waitForHomeGovernance(() => expect(mockLocalSettingsStore.sidebarCollapsed).toBe(true));
+    expect(storage.getState().localSettings).toBe(settingsBeforeToggle);
     expect(columnPresented(tree)).toBe(false);
     expect(tree.root.findAllByType('AppRail' as any)).toHaveLength(1);
 
@@ -622,7 +626,7 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
     await waitForHomeGovernance(() => expect(Modal.alert).toHaveBeenCalledWith(
       'actionConfirmations.turnedOffTitle', 'actionConfirmations.turnedOffMessage', expect.any(Array),
     ));
-    expect(storage.getState().localSettings.sidebarCollapsed).toBe(false);
+    expect(mockLocalSettingsStore.sidebarCollapsed).toBe(false);
     expect(account.artifacts.list()).toHaveLength(0);
     await act(async () => account.replaceSettings(settingsParse({ ...account.persistedSettings,
       actionsSettingsV1: { v: 1, actions: { 'shell.column.set': { approvalRequiredSurfaces: ['ui'] } } },
@@ -631,15 +635,15 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
     vi.mocked(Modal.confirm).mockReturnValueOnce(personChoice.promise);
     await screen.pressByTestIdAsync('app-shell-column-toggle');
     await waitForHomeGovernance(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
-    expect(storage.getState().localSettings.sidebarCollapsed).toBe(false);
+    expect(mockLocalSettingsStore.sidebarCollapsed).toBe(false);
     expect(account.artifacts.list()).toHaveLength(0);
     await act(async () => { personChoice.resolve(true); });
-    await waitForHomeGovernance(() => expect(storage.getState().localSettings.sidebarCollapsed).toBe(true));
+    await waitForHomeGovernance(() => expect(mockLocalSettingsStore.sidebarCollapsed).toBe(true));
     await act(async () => account.replaceSettings(settingsParse({ ...account.persistedSettings,
       actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'shell.column.set': ['ui'] } },
     })));
     await screen.pressByTestIdAsync('app-shell-column-toggle');
-    await waitForHomeGovernance(() => expect(storage.getState().localSettings.sidebarCollapsed).toBe(false));
+    await waitForHomeGovernance(() => expect(mockLocalSettingsStore.sidebarCollapsed).toBe(false));
     expect(Modal.confirm).toHaveBeenCalledTimes(1);
     expect(account.artifacts.list()).toHaveLength(0);
     expect(screen.findAllByType('AppRail')).toHaveLength(1);
@@ -657,7 +661,7 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
       });
     });
     await act(async () => { await press(); });
-    expect(storage.getState().localSettings.sidebarCollapsed).toBe(false);
+    expect(mockLocalSettingsStore.sidebarCollapsed).toBe(false);
     expect(account.artifacts.list()).toHaveLength(0);
   });
 

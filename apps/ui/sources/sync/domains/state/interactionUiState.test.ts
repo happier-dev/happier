@@ -6,6 +6,7 @@ import { loadLocalSettings, saveLocalSettings } from './settingsPersistence';
 import { accountSettingsScopeKeySuffix } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { readCollectionSpaceId, selectCollectionSpace } from '@/sync/domains/session/listing/sessionListSpaces';
 import { readComposerBannerCollapse, writeComposerBannerCollapse } from './composerBannerUiState';
+import { readShellColumnVisibility } from './shellColumnUiState';
 
 afterEach(() => { vi.restoreAllMocks(); clearPersistenceStorage(); });
 describe('interaction state admission', () => {
@@ -21,7 +22,8 @@ describe('interaction state admission', () => {
                 [bobKey]: { discussion: { spaceId: 'threads' } },
             } }, sessionComposerCollapsedBannerKinds: { usageLimitRecovery: true } }));
         const loaded = loadLocalSettings();
-        expect(loaded.sidebarCollapsed).toBe(true);
+        expect(loaded).not.toHaveProperty('sidebarCollapsed');
+        expect(readShellColumnVisibility('navigation')).toBe(false);
         expect(loaded).not.toHaveProperty('collectionSpaceV1');
         expect(readCollectionSpaceId(aliceKey, 'sessionWork')).toBe('my-work');
         expect(readCollectionSpaceId(aliceKey, 'workflow')).toBeUndefined();
@@ -44,7 +46,7 @@ describe('interaction state admission', () => {
         });
         vi.spyOn(console, 'warn').mockImplementation(() => {});
         const loaded = loadLocalSettings();
-        saveLocalSettings({ ...loaded, sidebarCollapsed: true });
+        saveLocalSettings({ ...loaded, themePreference: 'dark' });
         expect(JSON.parse(device.getString('local-settings')!)).toMatchObject(seed);
         refusal.mockRestore();
         writeComposerBannerCollapse({});
@@ -61,7 +63,7 @@ describe('interaction state admission', () => {
         vi.spyOn(console, 'warn').mockImplementation(() => {});
         const loaded = loadLocalSettings();
         expect(device.getString('local-settings')).toBe(raw);
-        saveLocalSettings({ ...loaded, sidebarCollapsed: true });
+        saveLocalSettings({ ...loaded, themePreference: 'dark' });
         expect(JSON.parse(device.getString('local-settings')!)).toMatchObject(seed);
     });
     it('refuses malformed disclosure seeds instead of retiring an unadmitted source', () => {
@@ -80,7 +82,7 @@ describe('interaction state admission', () => {
         device.set('local-settings', raw);
         const loaded = loadLocalSettings();
         expect(device.getString('local-settings')).toBe(raw);
-        saveLocalSettings({ ...loaded, sidebarCollapsed: true });
+        saveLocalSettings({ ...loaded, themePreference: 'dark' });
         expect(JSON.parse(device.getString('local-settings')!)).toMatchObject(seed);
     });
 });

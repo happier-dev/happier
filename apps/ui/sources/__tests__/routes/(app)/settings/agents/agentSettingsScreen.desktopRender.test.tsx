@@ -53,6 +53,7 @@ const rpcRequests = installSessionActionRpcBoundary((request, context) => {
     return { error: 'Method not available', errorCode: 'RPC_METHOD_NOT_AVAILABLE' };
 });
 const { storage } = await import('@/sync/domains/state/storage');
+const { writeShellColumnVisibility } = await import('@/sync/domains/state/shellColumnUiState');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { AppCrashRecoveryBoundary } = await import('@/components/appShell/AppCrashRecoveryBoundary');
@@ -102,7 +103,8 @@ describe('PluginAgentSettingsScreen desktop render', () => {
                 backendCliSourcePreferenceByTargetKey: {}, connectedAccountPurposeBindingsV1: { v: 1, bindings: [] } } });
         await account.selectMachine(account.serverId, 'm1', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.agents);
         credentials = await TokenStorage.getCredentials();
-        storage.getState().applyLocalSettings({ uiMultiPanePanelsEnabled: true, sidebarCollapsed: false,
+        writeShellColumnVisibility('navigation', true);
+        storage.getState().applyLocalSettings({ uiMultiPanePanelsEnabled: true,
             sidebarWidthPx: 320, rightPaneWidthPx: 360,
             detailsPaneWidthPx: 420, bottomPaneHeightPx: 320 });
     });

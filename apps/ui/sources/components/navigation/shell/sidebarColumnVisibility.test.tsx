@@ -2,7 +2,6 @@ import React from 'react';
 import { afterEach, expect, it } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { useSidebarColumnVisible } from './sidebarColumnVisibility';
-import { localSettingsParse } from '@/sync/domains/settings/localSettings';
 
 afterEach(standardCleanup);
 
@@ -24,8 +23,4 @@ it('waits for a page change after the first session and respects a deliberate ch
     expect(visible()).toBe(true);
     await screen.update(<Probe page="/" sessions={false} collapsed={null} rail={false} />);
     expect(visible()).toBe(true);
-    // 0.2 registry at e5f186288996: sidebarCollapsed is a persisted boolean, default false.
-    expect(localSettingsParse({ sidebarCollapsed: true }).sidebarCollapsed).toBe(true);
-    expect(localSettingsParse({ sidebarCollapsed: false }).sidebarCollapsed).toBe(false);
-    expect(localSettingsParse({}).sidebarCollapsed).toBeNull();
 });

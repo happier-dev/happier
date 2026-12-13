@@ -181,9 +181,9 @@ describe('W58-A store subscription locality cost contracts', () => {
                     storage.setState((state) => ({
                         ...state,
                         localSettings: markChangedStorageKeys(
-                            { ...state.localSettings, sidebarCollapsed: i % 2 === 0 },
+                            { ...state.localSettings, hapticsEnabled: i % 2 === 0 },
                             state.localSettings,
-                            ['sidebarCollapsed'],
+                            ['hapticsEnabled'],
                         ),
                         sessions: markChangedStorageKeys(
                             { ...state.sessions, [otherId]: buildSession(otherId) },

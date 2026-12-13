@@ -27,7 +27,7 @@ describe('device quiet-hours authoring', () => {
 
     it('authors the same exact windows, days and timezone while retaining neighboring device preferences', () => {
         const owner = localQuietHoursBinding();
-        const local = localSettingsParse({ sidebarCollapsed: true });
+        const local = localSettingsParse({ hapticsEnabled: true });
         const value: SettingValue = { mode: 'custom', timezone: 'Europe/Amsterdam', windows: [
             { startLocalTime: '22:30', endLocalTime: '06:45', days: ['mon', 'fri'] },
             { startLocalTime: '12:00', endLocalTime: '13:00' },

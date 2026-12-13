@@ -268,12 +268,6 @@ const localSettingInputs = {
         description: 'Deprecated: legacy in-app UI font size',
         storageScope: 'local',
     },
-    sidebarCollapsed: {
-        schema: z.nullable(z.boolean()),
-        default: null,
-        description: 'Collapse the sidebar; null follows first-use placement behavior until a deliberate choice',
-        storageScope: 'local',
-    },
     titleStripThemeToggleVisible: {
         schema: z.boolean(),
         default: true,

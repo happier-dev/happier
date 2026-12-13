@@ -265,6 +265,9 @@ vi.mock('@/components/appShell/search/UniversalSearchRuntimeContext', async (imp
 
 // Configure the platform boundaries before loading the real shell, outside behavior-test timeouts.
 const { storage } = await import('@/sync/domains/state/storage');
+const { writeShellColumnVisibility } = await import('@/sync/domains/state/shellColumnUiState');
+const { clearPersistenceStorage, getPersistenceStorage } = await import('@/sync/domains/state/persistenceStorage');
+const { loadLocalSettings } = await import('@/sync/domains/state/settingsPersistence');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { SidebarNavigator } = await import('./SidebarNavigator');
 const { AppShellMaterialFrame } = await import('./AppShellMaterialFrame');
@@ -277,8 +280,9 @@ const { MainAppTabStateProvider } = await import('@/components/navigation/mobile
 const initialStorageState = storage.getState();
 
 beforeEach(() => {
+    writeShellColumnVisibility('navigation', true);
     storage.setState({ ...initialStorageState, localSettings: { ...initialStorageState.localSettings,
-        sidebarCollapsed: false, sidebarWidthPx: 320, navigationPresentation: 'rail' } }, true);
+        sidebarWidthPx: 320, navigationPresentation: 'rail' } }, true);
 });
 afterEach(async () => {
     hoistedState.isDesktopHost = false;
@@ -302,9 +306,10 @@ function flattenStyle(style: unknown): Record<string, unknown> {
 
 describe('SidebarNavigator real sidebar render stability', () => {
     it('keeps an expand control visible for persisted 0.2 collapsed settings in the new default', async () => {
-        const { localSettingsParse } = await import('@/sync/domains/settings/localSettings');
         // The real 0.2 registry at e5f186288996 persists this boolean without a navigation placement.
-        storage.setState({ localSettings: localSettingsParse({ sidebarCollapsed: true }) });
+        clearPersistenceStorage();
+        getPersistenceStorage().set('local-settings', JSON.stringify({ sidebarCollapsed: true }));
+        storage.setState({ localSettings: loadLocalSettings() });
         const screen = await renderScreen(<AppPaneProvider><SidebarNavigator /></AppPaneProvider>);
         expect(screen.findByType(AppShellMaterialFrame)?.props.columnShown).toBe(false);
         expect(screen.findByTestId('app-rail')).toBeNull();
@@ -430,9 +435,7 @@ describe('SidebarNavigator real sidebar render stability', () => {
         await act(async () => { list().props.onScroll(240); });
 
         const setCollapsed = async (collapsed: boolean) => {
-            await act(async () => storage.setState(state => ({
-                localSettings: { ...state.localSettings, sidebarCollapsed: collapsed },
-            })));
+            await act(async () => writeShellColumnVisibility('navigation', !collapsed));
         };
         await setCollapsed(true);
         expect(columnHidden()).toBe(true);
