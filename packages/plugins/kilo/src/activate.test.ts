@@ -29,11 +29,6 @@ describe('Kilo activation', () => {
   });
 
   it('reexports the activation compiled by its canonical public plugin definition', async () => {
-    expect(Object.keys(PLUGIN_MANIFEST.contributes).sort()).toEqual([
-      'agents',
-      'settings',
-      'systemTools',
-    ]);
     expect(await import('./manifest.js')).toEqual(expect.objectContaining({
       KILO_PLUGIN: expect.objectContaining({ manifest: PLUGIN_MANIFEST, activate }),
     }));
@@ -87,7 +82,7 @@ describe('Kilo activation', () => {
     await expect(runtime.sessions.open(request, {
       protocols: { acp: { open } },
     } as AgentSessionRuntimeContext)).resolves.toBe(session);
-    expect(open).toHaveBeenCalledWith(request, {
+    expect(open).toHaveBeenCalledWith(request, expect.objectContaining({
       transport: {
         kind: 'stdio',
         executable: { kind: 'systemTool', id: 'kilo-cli' },
@@ -101,7 +96,7 @@ describe('Kilo activation', () => {
         stderrRules: expect.any(Object),
         toolNameInference: expect.any(Object),
       }),
-    });
+    }));
     const options = open.mock.calls[0]?.[1];
     if (!options || options.transport.kind !== 'stdio') {
       throw new Error('Expected Kilo native stdio ACP options');

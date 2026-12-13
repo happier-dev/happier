@@ -61,7 +61,8 @@ describe('Kilo native Connected Account keys', () => {
     expect(prepared.env.HAPPIER_KILO_PROVIDER_API_KEY).toBe('fake-selected-key');
   });
 
-  it('launches the selected Kimi Code key and native model instead of stored OpenAI auth', async () => {
+  // Match the CLI ACP test budget for the subprocess and filesystem fixture.
+  it('launches the selected Kimi Code key and native model instead of stored OpenAI auth', { timeout: 30_000 }, async () => {
     const credentials: Record<string, string> = { accessToken: 'fake-kimi-key', credentialKind: 'token', apiKind: 'code' };
     const material = await materializeKimiCredentials({ kind: 'environment', keys: ['KIMI_API_KEY', 'KIMI_CODE_BASE_URL'] }, {
       credentials: { get: async (key: string) => credentials[key] ?? null },
