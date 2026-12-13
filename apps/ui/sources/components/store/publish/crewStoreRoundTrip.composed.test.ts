@@ -1,9 +1,12 @@
+import { randomUUID } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { listBundledBotTemplates, readBundledBotTemplate } from '@happier-dev/plugins-bot-templates/catalog';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildWorkBoardArtifactHeaderV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
+import { projectBotTemplateArtifactHeaderV1, readBotTemplateArtifactV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import {
@@ -152,30 +155,77 @@ it('creates and reads the private Role through the signed publisher scope', asyn
     expect(await execute('roles.get', { roleId })).toMatchObject({ ok: true, result: { roleId, role: privateRole } });
 });
 
-it.fails('publishes the Crew branch and private Role as portable content for another Account (Presets and Crews U3, U12, F15)', async () => {
-    const { createRole, execute, publish, served, artifactStores } = await setup();
+it('copies a published Bot template from the Store in one step', async () => {
+    const { scope, publish, served, artifactStores, publicRequests } = await setup();
+    const entry = listBundledBotTemplates().find(item => item.source.contributionId === 'release-captain');
+    const bundled = entry && readBundledBotTemplate(entry.source);
+    if (!bundled) throw new Error('The bundled Release Captain template is unavailable');
+    const artifact = { v: 1, state: 'released', release: bundled.release } as const;
+    const publisherAccount = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+    const { artifactId } = await publisherAccount.createArtifactDocument({
+        artifactId: randomUUID(), header: projectBotTemplateArtifactHeaderV1(artifact), body: JSON.stringify(artifact),
+    }).finally(() => publisherAccount.dispose());
+    const { source } = await publish(artifactId);
+    await served.switchAccount('home', recipient);
+    const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined,
+        { serverId: scope.serverId, accountId: recipient });
+    try {
+        const copyId = await adoptStoreWave2Artifact('botTemplate', source, account.accountLifetime);
+        const copy = await account.readArtifact(copyId, { fresh: true });
+        if (!copy) throw new Error('The recipient could not reopen the copied Bot template');
+        expect(artifactStores.get(recipient)?.list().map(row => row.id)).toEqual([copyId]);
+        expect(readBotTemplateArtifactV1({ header: copy.rawHeader, body: copy.body })).toMatchObject({
+            state: 'released', release: { content: { identity: bundled.release.content.identity } },
+        });
+        expect(copy.rawHeader?.storeCopy).toMatchObject({ lineage: { source } });
+        expect(publicRequests).toHaveLength(1);
+    } finally { account.dispose(); }
+});
+
+it.fails('publishes the Crew branches, private Role and Preset for another Account (Presets and Crews U3, U5, U12, F15)', async () => {
+    const { createRole, execute, publish, served, artifactStores, publicRequests } = await setup();
     const roleId = await createRole();
     const lead = { rowId: 'lead', as: 'session', roleId, job: 'Coordinate the release' };
     const referenceId = crewIdFromResult(await execute('crews.create' as ActionId, { crew: {
         name: 'Release checks', lead, members: [{ rowId: 'check', as: 'subagent', label: 'Check the release', job: 'Review the changelog' }],
     } }));
+    const presetId = randomUUID();
+    const now = Date.now();
+    const presetName = 'Private Release review';
+    const homeId = 'private-release-home';
+    const machineId = 'private-release-machine';
+    const path = '/home/author/private-release';
+    expect(await execute('session_presets.create' as ActionId, { expectedRevision: 'absent', profile: {
+        v: 3, id: presetId, name: presetName, createdAt: now, updatedAt: now,
+        startsAs: { kind: 'role', roleId },
+        placement: { fixed: { serverId: homeId, machineId }, directoryIntent: { kind: 'path', path } },
+    } })).toMatchObject({ ok: true, result: { status: 'updated', id: presetId } });
     const crewId = crewIdFromResult(await execute('crews.create' as ActionId, { crew: {
         name: 'Publish the release',
         lead,
         members: [{
             rowId: 'delegate', as: 'session', label: 'Verification lead', job: 'Start the checks',
             setup: { kind: 'crew', crewId: referenceId, crewName: 'Release checks' },
+        }, {
+            rowId: 'review', as: 'session', roleId, label: 'Release reviewer', job: 'Review the prepared release',
+            setup: { kind: 'preset', presetId, presetName },
+        }, {
+            rowId: 'check-notes', parentRowId: 'review', as: 'subagent', label: 'Check notes', job: 'Review the generated notes',
         }],
     } }));
     const { publicPayload, source } = await publish(crewId);
     expect(publicPayload.kind).toBe('crew');
     const bytes = JSON.stringify(publicPayload);
-    for (const privateId of [roleId, referenceId, crewId]) expect(bytes).not.toContain(privateId);
+    for (const privateValue of [roleId, referenceId, crewId, presetId, homeId, machineId, path]) {
+        expect(bytes).not.toContain(privateValue);
+    }
     expect(bytes).toContain('Read the release changelog.');
     expect(bytes).toContain('Review the changelog');
+    expect(bytes).toContain('Review the generated notes');
     await served.switchAccount('home', recipient);
     const recipientExecute = scopedHomeActionExecutor({ serverId: served.homes.home!.id, accountId: recipient });
     expect(await recipientExecute(REGISTRY_ITEMS_READ_ACTION_ID_V1, { kind: 'crew', ...source },
         { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true, result: { item: { payload: publicPayload } } });
+    expect(publicRequests).toHaveLength(1);
     expect(artifactStores.get(recipient)?.list()).toEqual([]);
 });
