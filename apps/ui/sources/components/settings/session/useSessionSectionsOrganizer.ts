@@ -5,6 +5,7 @@ import type { EntityDragScopeV1 } from '@happier-dev/protocol/plugins/ui';
 import {
   confirmSessionFolderArchive,
   confirmSessionSectionRemoval,
+  createSessionFolderWithPrompt,
   presentSessionSectionArchiveOutcome,
   readSessionFolderMemberNames,
   requestSessionSectionName,
@@ -124,10 +125,12 @@ export function useSessionSectionsOrganizer() {
   const create = React.useCallback(
     () =>
       run(async (home) => {
-        const name = await requestSessionSectionName(null);
-        if (name) await write(home, 'session.folders.create', { name });
+        const scope = await requireSessionOrganizationMutationScope(home);
+        await createSessionFolderWithPrompt(name => writeSessionSectionDefinition({
+          scope, actionId: 'session.folders.create', input: { name },
+        }));
       }),
-    [run, write],
+    [run],
   );
   const rename = React.useCallback(
     (sectionId: string) =>
@@ -158,10 +161,12 @@ export function useSessionSectionsOrganizer() {
           );
         const { folders, memberKeysByFolder } = latest.current;
         const names = readSessionFolderMemberNames(home, memberKeysByFolder[buildSessionOrganizationServerKey(home, sectionId)]);
-        if (!(await confirmSessionSectionRemoval(row.title, section, folders, names))) return;
-        await write(home, 'session.folders.delete', { folderId: sectionId });
+        const scope = await requireSessionOrganizationMutationScope(home);
+        await confirmSessionSectionRemoval(row.title, section, folders, names, async () => {
+          await writeSessionSectionDefinition({ scope, actionId: 'session.folders.delete', input: { folderId: sectionId } });
+        });
       }),
-    [run, write],
+    [run],
   );
   const archive = React.useCallback(
     (sectionId: string) =>

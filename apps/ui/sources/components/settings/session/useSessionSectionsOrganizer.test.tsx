@@ -155,11 +155,17 @@ describe('Settings section organizer', () => {
     );
     const titles = () => organizer!.sections.map((section) => section.title);
 
-    modal.prompt.mockResolvedValueOnce('Launch');
+    modal.prompt.mockImplementationOnce(async (_title, _message, options) => {
+      await options.beforeConfirm('Launch');
+      return 'Launch';
+    });
     await act(async () => {
       await organizer!.create();
     });
-    modal.prompt.mockResolvedValueOnce('  Backlog ');
+    modal.prompt.mockImplementationOnce(async (_title, _message, options) => {
+      await options.beforeConfirm('  Backlog ');
+      return '  Backlog ';
+    });
     await act(async () => {
       await organizer!.create();
     });
@@ -223,7 +229,10 @@ describe('Settings section organizer', () => {
     await act(async () => {
       await organizer!.remove(launch);
     });
-    modal.confirm.mockResolvedValueOnce(true);
+    modal.confirm.mockImplementationOnce(async (_title, _message, options) => {
+      await options.beforeConfirm();
+      return true;
+    });
     await act(async () => {
       await organizer!.remove(launch);
     });

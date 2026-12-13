@@ -1,6 +1,9 @@
 import React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
+import { HappyError } from '@/utils/errors/errors';
+import { Modal } from '@/modal';
 import { installModalComponentCommonModuleMocks } from './modalComponentTestHelpers';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -92,5 +95,70 @@ describe('web alert and prompt actions under a finger', () => {
     expect(
       screen.findByTestId('web-prompt-input')?.props.accessibilityLabel,
     ).toBe('Rename branch');
+  });
+});
+
+
+describe('submitting a dialog', () => {
+  it('names the Sessions that move up in the delete confirmation open over a nested folder', async () => {
+    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+    try {
+      const { confirmSessionSectionRemoval } = await import('@/components/sessions/organization/sessionSectionEditing');
+      const parent = { address: { serverId: 'home', sectionId: 'release' }, sortKey: null,
+        display: { status: 'available' as const, value: { name: 'Release', icon: null } } };
+      const folder = { address: { serverId: 'home', sectionId: 'hotfixes' }, parentId: 'release', sortKey: null,
+        display: { status: 'available' as const, value: { name: 'Hotfixes', icon: null } } };
+      await confirmSessionSectionRemoval('Hotfixes', folder, [parent, folder], ['Legacy reporter', 'Banking fix'], async () => {});
+      expect(confirm.mock.calls[0]?.[1]).toContain('Legacy reporter');
+      expect(confirm.mock.calls[0]?.[1]).toContain('Banking fix');
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  it('keeps a destructive confirmation open after a refusal and accepts a retry', async () => {
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+    try {
+      const { WebAlertModal } = await import('./WebAlertModal');
+      const onConfirm = vi.fn();
+      const beforeConfirm = vi.fn<() => Promise<void>>()
+        .mockRejectedValueOnce(new HappyError('Folder still in use', false))
+        .mockResolvedValueOnce(undefined);
+      const config = { id: 'delete', type: 'confirm' as const, title: 'Delete Hotfixes?',
+        message: 'Legacy reporter', destructive: true, beforeConfirm };
+      const screen = await renderScreen(<WebAlertModal config={config} onConfirm={onConfirm} onClose={() => {}} />);
+      await screen.pressByTestIdAsync('web-modal-confirm');
+      expect(onConfirm).not.toHaveBeenCalled();
+      expect(alert.mock.calls[0]?.[1]).toBe('Folder still in use');
+      await screen.pressByTestIdAsync('web-modal-confirm');
+      expect(beforeConfirm).toHaveBeenCalledTimes(2);
+      expect(onConfirm).toHaveBeenCalledExactlyOnceWith(true);
+    } finally {
+      alert.mockRestore();
+    }
+  });
+
+  it('keeps a typed folder name after a create refusal and submits it on retry', async () => {
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+    try {
+      const { WebPromptModal } = await import('./WebPromptModal');
+      const onClose = vi.fn();
+      const onConfirm = vi.fn();
+      const beforeConfirm = vi.fn<(name: string) => Promise<void>>()
+        .mockRejectedValueOnce(new HappyError('Folder parent changed', false))
+        .mockResolvedValueOnce(undefined);
+      const config = { id: 'add', type: 'prompt' as const, title: 'New folder', beforeConfirm };
+      const screen = await renderScreen(<WebPromptModal config={config} onClose={onClose} onConfirm={onConfirm} />);
+      await act(async () => screen.findByTestId('web-prompt-input')?.props.onChangeText('Hotfixes'));
+      await screen.pressByTestIdAsync('web-prompt-confirm');
+      expect(onClose).not.toHaveBeenCalled();
+      expect(onConfirm).not.toHaveBeenCalled();
+      expect(screen.findByTestId('web-prompt-input')?.props.value).toBe('Hotfixes');
+      await screen.pressByTestIdAsync('web-prompt-confirm');
+      expect(beforeConfirm.mock.calls).toEqual([['Hotfixes'], ['Hotfixes']]);
+      expect(onConfirm).toHaveBeenCalledExactlyOnceWith('Hotfixes');
+    } finally {
+      alert.mockRestore();
+    }
   });
 });

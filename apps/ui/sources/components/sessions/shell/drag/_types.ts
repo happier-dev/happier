@@ -29,6 +29,7 @@ import type {
     SessionListTreeContainerMetadata,
     SessionListTreeDragSource,
     SessionListTreeRowMetadata,
+    SessionListTreeModel,
 } from '../drop-resolution/sessionListTreeTypes';
 
 // ---------------------------------------------------------------------------
@@ -90,6 +91,8 @@ export type SessionListDragTopologyDropZone = Readonly<{
  */
 export type SessionListDragTopology = Readonly<{
     /** Structural rows by tree row id, in visible order. */
+    childrenByParentRowId: SessionListTreeModel['childrenByParentRowId'];
+    unrootedSessionsByRowId: SessionListTreeModel['unrootedSessionsByRowId'];
     rowsById: ReadonlyMap<string, SessionListDragTopologyRow>;
     dropZones: ReadonlyArray<SessionListDragTopologyDropZone>;
     rowMetadataById: ReadonlyMap<string, SessionListTreeRowMetadata>;
@@ -148,14 +151,12 @@ export type SessionListDragSnapshot = Readonly<{
  * snapshot must not bake pixel bounds.
  */
 export type SessionListDragSnapshotInput = Readonly<{
-    /** Latest session-list index at drag start. */
-    items: ReadonlyArray<SessionListIndexItem>;
     /** Latest visible render items at drag start (frozen order to display). */
     viewItems: ReadonlyArray<SessionListIndexItem>;
     /** Drag key of the row being dragged (`useSessionInlineDrag` sessionKey). */
     sessionDragKey: string;
     foldersFeatureEnabled: boolean;
-}>;
+}> & ({ tree: SessionListTreeModel } | { items: ReadonlyArray<SessionListIndexItem> });
 
 // ---------------------------------------------------------------------------
 // Frozen-list projection
@@ -248,6 +249,7 @@ export type SessionListDragCommitNoOpReason =
     | 'container-missing'
     | 'scope-mismatch'
     | 'folder_project_mismatch'
+    | 'max-depth-exceeded'
     | 'descendant-cycle'
     | 'date-ordering-mode'
     | 'no-change'

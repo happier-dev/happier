@@ -54,12 +54,19 @@ function readErrorMessage(raw: unknown, fallbackMessage: string): string {
     return fallbackMessage;
 }
 
-async function parseJsonResponse<T>(response: Response, schema: z.ZodMiniType<T>, fallbackMessage: string): Promise<T> {
+async function parseJsonResponse<T>(response: Response, schema: z.ZodMiniType<T>, fallbackMessage: string, typedBadRequest?: string): Promise<T> {
     const raw = await readJsonBody(response);
     if (!response.ok) {
         const scopeDenial = readActionCredentialScopeDeniedHttpFailureV1(response.status, raw);
-        if (scopeDenial) throw new HappyError(scopeDenial.error, false, { code: scopeDenial.errorCode, status: response.status });
-        throw new HappyError(readErrorMessage(raw, fallbackMessage), false);
+        if (scopeDenial) throw new HappyError(scopeDenial.error, false, {
+            code: scopeDenial.errorCode, status: response.status,
+            details: scopeDenial.details, failureCause: scopeDenial.failureCause, requestId: scopeDenial.requestId,
+        });
+        const message = readErrorMessage(raw, fallbackMessage);
+        const refusal = response.status === 400 && message === typedBadRequest
+            ? { code: typedBadRequest, status: response.status }
+            : undefined;
+        throw new HappyError(message, false, refusal);
     }
     return parseJsonBody(raw, schema, fallbackMessage);
 }
@@ -298,7 +305,7 @@ export async function upsertSessionOrganizationFolder(params: Readonly<{
             body: JSON.stringify(params.request),
         },
     });
-    return parseJsonResponse(response, CreateOrUpdateSessionOrganizationFolderResponseSchema, 'Failed to save session folder');
+    return parseJsonResponse(response, CreateOrUpdateSessionOrganizationFolderResponseSchema, 'Failed to save session folder', 'invalid-parent-folder');
 }
 
 export async function deleteSessionOrganizationFolder(params: Readonly<{

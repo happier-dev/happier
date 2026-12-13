@@ -12,6 +12,7 @@ import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGly
 import { ModalCardFrame } from './card/ModalCardFrame';
 import { ModalChoiceRow } from './card/ModalChoiceRow';
 import { ModalCommands } from './ModalCommands';
+import { useHappyAction } from '@/hooks/ui/useHappyAction';
 
 
 interface WebAlertModalProps {
@@ -99,9 +100,17 @@ export function WebAlertModal({ config, onClose, onConfirm, showBackdrop = true,
     const styles = stylesheet;
     const isConfirm = config.type === 'confirm';
     const [checked, setChecked] = React.useState(false);
-    
+    const [confirming, attemptConfirm] = useHappyAction(async (selected: boolean) => {
+        if (config.type !== 'confirm' || !onConfirm) return;
+        await config.beforeConfirm?.();
+        if (config.toggle) onConfirm(true, selected);
+        else onConfirm(true);
+    });
+
     const handleButtonPress = (buttonIndex: number) => {
+        if (confirming) return;
         if (isConfirm && onConfirm) {
+            if (buttonIndex === 1 && config.beforeConfirm) return attemptConfirm(checked);
             if (config.toggle) onConfirm(buttonIndex === 1, checked);
             else onConfirm(buttonIndex === 1);
             return;
@@ -116,6 +125,7 @@ export function WebAlertModal({ config, onClose, onConfirm, showBackdrop = true,
     // its cancel choice, as the native alert does, so whoever awaits the decision (an unsaved-changes guard)
     // is released instead of waiting on a card that is gone. A confirm settles its dismissal in the provider.
     const handleDismiss = () => {
+        if (confirming) return;
         if (!isConfirm) {
             config.buttons?.find((button) => button.style === 'cancel')?.onPress?.();
         }
@@ -183,6 +193,7 @@ export function WebAlertModal({ config, onClose, onConfirm, showBackdrop = true,
                             accessibilityLabel={config.toggle.label}
                             accessibilityHint={config.toggle.description}
                             checked={checked}
+                            disabled={confirming}
                             onPress={() => setChecked(value => !value)}
                             style={({ focused }) => [styles.toggle, happierFocusRingStyle({ visible: focused, color: theme.colors.border.focus })]}
                         >
@@ -211,6 +222,7 @@ export function WebAlertModal({ config, onClose, onConfirm, showBackdrop = true,
                 <ModalChoiceRow choices={buttons.map((button, index) => ({
                     text: button.text,
                     testID: resolveButtonTestId(index),
+                    disabled: confirming,
                     role: button.style === 'cancel' || button.style === 'destructive' ? button.style
                         : 'quiet' in button && button.quiet ? 'quiet' : 'default',
                     onPress: () => { void invoke(`button:${index}`); },

@@ -6,6 +6,10 @@ import { SessionSectionResultV1Schema } from '@happier-dev/protocol/actions/sess
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { ServerCredentialAccountScopeBindingProvider, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useSessionOrganizationProjection } from '@/sync/domains/state/storage';
+import { getStorage } from '@/sync/domains/state/storageStore';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { readCurrentProjectAccountRows, readProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
+import { buildProjectGroupDisplayIndex, readSessionListProjectDisplay } from '@/sync/domains/workspaces/projectGroupDisplay';
 import type { SessionOrganizationProjection } from '@/sync/domains/session/organization/types';
 import { buildSessionOrganizationListViewState, type SessionOrganizationListViewState } from '@/sync/domains/session/organization/viewState';
 import { buildSessionOrganizationTagLabelById } from '@/sync/domains/session/organization/tagLabels';
@@ -24,7 +28,7 @@ import { HappyError } from '@/utils/errors/errors';
 import { t } from '@/text';
 import { buildSessionTagsMenuContent } from './SessionTagsMenuContent';
 import { openSessionFolderSelection } from './SessionFolderSelection';
-import { requestSessionSectionName } from './sessionSectionEditing';
+import { createSessionFolderWithPrompt } from './sessionSectionEditing';
 
 type EditorParams = Readonly<{
     target: SessionActionTarget;
@@ -76,17 +80,22 @@ export function useSessionOrganizationEditors({ target, sourceLabel, projection,
     const currentSectionTitle = currentFolderId ? sectionLabels.get(currentFolderId) ?? t('common.unavailable') : null;
     const moveToFolder = React.useCallback(async () => {
         if (!foldersEnabled) return;
+        const project = readSessionFolderProjectFactsV1({ serverId, projectKey: target.session.projectKey,
+            metadata: readSessionOwnerMetadataView(target.session) });
+        const state = getStorage().getState();
+        const rows = readCurrentProjectAccountRows(state);
+        const refs = readProjectAccountWorkspaceRefs(state);
+        const projectTitle = project.projectKey && rows && refs && areServerProfileIdentifiersEquivalent(rows.scope.serverId, serverId)
+            ? readSessionListProjectDisplay({ projectKey: project.projectKey }, buildProjectGroupDisplayIndex(refs, rows.organizations))?.title
+            : null;
         const selected = await openSessionFolderSelection({
             sourceLabel, serverId, sections: listView.sections,
-            project: readSessionFolderProjectFactsV1({ serverId, projectKey: target.session.projectKey,
-                metadata: readSessionOwnerMetadataView(target.session) }),
+            project, projectTitle,
             value: currentFolderId ? { serverId, sectionId: currentFolderId } : null,
-            onCreate: async () => {
-                const name = await requestSessionSectionName(null);
-                if (!name) return null;
+            onCreate: () => createSessionFolderWithPrompt(async (name) => {
                 const created = SessionSectionResultV1Schema.parse(await actions.executeValue('session.folders.create', { name }));
                 return { serverId, sectionId: created.folder.folderId };
-            },
+            }),
         });
         if (selected === undefined) return;
         requireSingleSessionActionValue(await actions.executeValue('session.folder.set', { sessionIds: [sessionId], folderId: selected?.sectionId ?? null }));

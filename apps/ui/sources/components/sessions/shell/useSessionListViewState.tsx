@@ -158,7 +158,7 @@ import {
     type SessionOrganizationMutationScope,
 } from '@/sync/ops/sessionOrganization';
 import { randomUUID } from '@/platform/randomUUID';
-import { confirmSessionFolderArchive, confirmSessionSectionRemoval, presentSessionSectionArchiveOutcome, readSessionFolderMemberNames, requestSessionSectionName } from '@/components/sessions/organization/sessionSectionEditing';
+import { confirmSessionFolderArchive, confirmSessionSectionRemoval, createSessionFolderWithPrompt, presentSessionSectionArchiveOutcome, readSessionFolderMemberNames, requestSessionSectionName } from '@/components/sessions/organization/sessionSectionEditing';
 import { useSessionListFoldCommands, writeSessionListGroupCollapsed } from './useSessionListFoldCommands';
 import { useSessionListBranches } from './useSessionListBranches';
 import { buildNewSessionLaunchRouteParams } from '@/components/sessions/new/navigation/newSessionRouteParams';
@@ -201,7 +201,8 @@ import {
     sessionOrganizationActionOutcomes,
     sessionOrganizationEntryOutcomes,
 } from '@/sync/ops/sessionOrganization/sessionOrganizationBatch';
-import { resolveWorkspaceRootTreeRowId, treeRowId } from './drop-resolution/treeRowId';
+import { readFolderIdFromTreeRowId, resolveWorkspaceRootTreeRowId, treeRowId } from './drop-resolution/treeRowId';
+import { readSessionListItemProjectKey } from './drop-resolution/sessionListDestinationScope';
 import { hasActiveSessionListHeaderFilters } from './sessionListFilters';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { HappyError } from '@/utils/errors/errors';
@@ -1713,8 +1714,7 @@ export function useSessionListViewStateFromPaneState(
         if (resolveSessionSectionDraftAnchor(renderedListItemsRef.current, {
             serverId, sections: sectionMoveSourcesRef.current?.sections ?? [],
         })) return requestSectionDraft(serverId, create);
-        const name = await requestSessionSectionName(null);
-        return name ? create(name) : false;
+        return (await createSessionFolderWithPrompt(create)) ?? false;
     }, [requestSectionDraft]);
     const resolveSessionTitleForTreeRow = React.useCallback((sourceRowId: string): string | null => {
         const item = renderedListItemsRef.current.find((candidate) => candidate.type === 'session'
@@ -1723,19 +1723,6 @@ export function useSessionListViewStateFromPaneState(
         const row = readSessionListRowForServerId(getStorage().getState().sessionListRowsByServerId, item.serverId ?? null, item.sessionId);
         return row ? getSessionName(row, item.serverId ?? null) : null;
     }, []);
-    const openMoveSheetForTreeRow = React.useCallback(async (sourceRowId: string, sourceLabel: string) => {
-        await openMoveSheet({
-            sourceLabel: resolveSessionTitleForTreeRow(sourceRowId) ?? sourceLabel,
-            runtime: rowInteractions.entityDragDrop.runtime,
-            // Move to section offers this list's own filing places (its sections and Back to project), not
-            // every surface a Session could be dropped on nor every lead it could report to.
-            includeDestination: (entry) => entry.targetId === rowInteractions.entityDragDrop.targetId
-                && readSessionListFolderAssignmentDestination(entry.destination) !== null,
-            prepareSource: () => rowInteractions.prepareTreeRowSource(sourceRowId),
-        });
-    }, [openMoveSheet, resolveSessionTitleForTreeRow, rowInteractions.entityDragDrop.runtime,
-        rowInteractions.entityDragDrop.targetId, rowInteractions.prepareTreeRowSource]);
-
     // Move to section files a row through the same drop destination its drag uses (one Action, one admission).
     const moveTreeRowToFolder = React.useCallback((sourceRowId: string, sourceLabel: string, folderId: string | null, destinationLabel: string) => {
         runOrganizationMutation(async () => {
@@ -1808,6 +1795,7 @@ export function useSessionListViewStateFromPaneState(
             sections: sources.sections,
             currentSectionIds: [item.folderId ?? null],
             projectTitle: readSessionListProjectDisplay(item, sources.projectDisplayByKey)?.title ?? null,
+            project: { projectKey: readSessionListItemProjectKey(item), workspace: item.workspace },
             iconColor,
             canCreate: true,
         });
@@ -1838,6 +1826,47 @@ export function useSessionListViewStateFromPaneState(
         });
     }, [findSessionItemForTreeRow, getAvailableOrganizationMutationScope, moveTreeRowToFolder, moveTreeRowToWorkspaceRoot,
         requestNewSection, runOrganizationMutation]);
+
+    const openMoveSheetForTreeRow = React.useCallback(async (sourceRowId: string, sourceLabel: string) => {
+        const sources = sectionMoveSourcesRef.current;
+        const folderId = readFolderIdFromTreeRowId(sourceRowId);
+        const item = folderId ? renderedListItemsRef.current.find(candidate => candidate.type === 'header'
+            && candidate.headerKind === 'folder' && candidate.folderId === folderId && candidate.serverId
+            && treeRowId.folder(candidate.serverId, folderId) === sourceRowId) : findSessionItemForTreeRow(sourceRowId);
+        if (!sources || !item?.serverId || (item.type !== 'session' && item.type !== 'header')) return;
+        const { serverId } = item;
+        const folder = folderId ? sources.sections.find(candidate => candidate.address.serverId === serverId
+            && candidate.address.sectionId === folderId) : null;
+        const runtime = rowInteractions.entityDragDrop.runtime;
+        const projectKey = readSessionListItemProjectKey(item);
+        const folderWorkspace = folder?.project ?? null;
+        await openMoveSheet({
+            sourceLabel: resolveSessionTitleForTreeRow(sourceRowId) ?? sourceLabel,
+            runtime,
+            prepareSource: () => rowInteractions.prepareTreeRowSource(sourceRowId),
+            folderChoices: {
+                serverId, sections: sources.sections,
+                currentSectionIds: [item.type === 'session' ? item.folderId ?? null : folder?.parentId ?? null],
+                projectTitle: readSessionListProjectDisplay(item, sources.projectDisplayByKey)?.title ?? null,
+                project: { projectKey, workspace: item.type === 'session' ? item.workspace : folderWorkspace,
+                    ...(folderWorkspace?.t === 'workspaceRef' ? { workspaceId: folderWorkspace.workspaceRefId } : {}) },
+                ...(folder && !folderWorkspace ? { unassignedLabel: t('sessionsList.sectionsMenuTitle') } : {}),
+                canCreate: item.type === 'session',
+                ...(item.type === 'session' ? { onCreate: () => moveTreeRowToSection(sourceRowId, sourceLabel, { kind: 'new' }) } : {}),
+                readDestination: (entry) => {
+                    if (entry.targetId !== rowInteractions.entityDragDrop.targetId) return null;
+                    if (item.type === 'session') return readSessionListFolderAssignmentDestination(entry.destination);
+                    const scope = runtime.getSnapshot().item?.scope;
+                    const intent = scope ? readSessionListDestinationIntent(entry.destination, scope) : null;
+                    if (intent?.instructionKind === 'move-to-root') return { folderId: null };
+                    const targetId = intent?.instructionKind === 'nest-into' ? intent.targetRowId : null;
+                    const parentId = targetId ? readFolderIdFromTreeRowId(targetId) : null;
+                    return parentId ? { folderId: parentId } : null;
+                },
+            },
+        });
+    }, [findSessionItemForTreeRow, moveTreeRowToSection, openMoveSheet, resolveSessionTitleForTreeRow,
+        rowInteractions.entityDragDrop.runtime, rowInteractions.entityDragDrop.targetId, rowInteractions.prepareTreeRowSource]);
 
     const moveTreeRowByKeyboard = React.useCallback((
         sourceRowId: string,
@@ -1962,12 +1991,10 @@ export function useSessionListViewStateFromPaneState(
             : readSessionListHeaderProjectRef(item) ?? resolveDurableWorkspaceRefForSessionListHeader(item);
         const serverId = item.serverId ?? project?.serverId ?? item.workspace?.serverId;
         if (!serverId || (!project && !item.folderId)) return;
-        const scope = await getAvailableOrganizationMutationScope(serverId);
-        const name = await requestSessionSectionName(null, 'folder');
-        if (!name) return;
         runOrganizationMutation(async () => {
-            await writeSessionSectionDefinition({ scope, actionId: 'session.folders.create',
-                input: item.folderId ? { name, parentId: item.folderId } : { name, project } });
+            const scope = await getAvailableOrganizationMutationScope(serverId);
+            await createSessionFolderWithPrompt(name => writeSessionSectionDefinition({ scope, actionId: 'session.folders.create',
+                input: item.folderId ? { name, parentId: item.folderId } : { name, project } }), 'folder');
         });
     }, [getAvailableOrganizationMutationScope, runOrganizationMutation]);
 
@@ -2008,10 +2035,14 @@ export function useSessionListViewStateFromPaneState(
                 && row.projectKey.projectKey === item.projectKey.projectKey
                 : row.workspace && item.workspace && compareSessionFolderWorkspaceRefs(row.workspace, item.workspace))) : undefined;
         const projectTitle = projectHeader?.type === 'header' ? projectHeader.title : undefined;
-        if (!await confirmSessionSectionRemoval(item.title, section, organizationListViewState.sections, names, projectTitle)) return;
-        writeSectionDefinition(serverId, 'session.folders.delete', { folderId: item.folderId });
-    }, [organizationListViewState.sectionMemberSessionKeysBySectionKey, organizationListViewState.sections, renderedListItems,
-        sectionByGroupKey, writeSectionDefinition]);
+        runOrganizationMutation(async () => {
+            const scope = await getAvailableOrganizationMutationScope(serverId);
+            await confirmSessionSectionRemoval(item.title, section, organizationListViewState.sections, names, async () => {
+                await writeSessionSectionDefinition({ scope, actionId: 'session.folders.delete', input: { folderId: item.folderId } });
+            }, projectTitle);
+        });
+    }, [getAvailableOrganizationMutationScope, organizationListViewState.sectionMemberSessionKeysBySectionKey,
+        organizationListViewState.sections, renderedListItems, runOrganizationMutation, sectionByGroupKey]);
 
     const handleArchiveSection = React.useCallback((item: Extract<SessionListIndexItem, { type: 'header' }>) => {
         const sectionId = item.folderId;

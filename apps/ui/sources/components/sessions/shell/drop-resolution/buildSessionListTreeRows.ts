@@ -91,22 +91,14 @@ function appendImplicitRootDropZones(params: Readonly<{
     dropZones: TreeContainerDropZone[];
     rowMetadataById: ReadonlyMap<string, SessionListTreeRowMetadata>;
     containers: ReadonlyMap<string, SessionListTreeContainerMetadata>;
+    childrenByParentRowId: SessionListTreeModel['childrenByParentRowId'];
 }>): void {
     const rowsById = new Map<string, TreeRow>();
     for (const row of params.rows) rowsById.set(row.id, row);
 
     const directRowsByContainerId = new Map<string, Array<{ metadata: SessionListTreeRowMetadata; row: TreeRow }>>();
-    const childrenByParentRowId = new Map<string, string[]>();
 
     for (const metadata of params.rowMetadataById.values()) {
-        if (metadata.parentRowId) {
-            let children = childrenByParentRowId.get(metadata.parentRowId);
-            if (!children) {
-                children = [];
-                childrenByParentRowId.set(metadata.parentRowId, children);
-            }
-            children.push(metadata.rowId);
-        }
         const container = params.containers.get(metadata.containerId);
         if (!container) continue;
         const matchesKind = container.kind === 'workspace-order'
@@ -131,10 +123,10 @@ function appendImplicitRootDropZones(params: Readonly<{
         let bottom = row ? row.bounds.y + row.bounds.height : -Infinity;
         if (visiting.has(rowId)) return bottom;
         visiting.add(rowId);
-        const children = childrenByParentRowId.get(rowId);
+        const children = params.childrenByParentRowId.get(rowId);
         if (children) {
-            for (const childId of children) {
-                const childBottom = resolveSubtreeBottom(childId, visiting);
+            for (const child of children) {
+                const childBottom = resolveSubtreeBottom(child.rowId, visiting);
                 if (childBottom > bottom) bottom = childBottom;
             }
         }
@@ -200,6 +192,7 @@ function appendImplicitRootDropZones(params: Readonly<{
 
 export function buildSessionListTreeRows(params: BuildSessionListTreeRowsParams): SessionListTreeModel {
     const rowMetadataById = new Map<string, SessionListTreeRowMetadata>();
+    const unrootedSessionsByRowId = new Map<string, Extract<SessionListIndexItem, { type: 'session' }>>();
     const containerMetadataById = new Map<string, SessionListTreeContainerMetadata>();
     const sectionContainerByGroupKey = new Map<string, SessionListTreeContainerMetadata>();
     const rows: TreeRow[] = [];
@@ -370,9 +363,19 @@ export function buildSessionListTreeRows(params: BuildSessionListTreeRowsParams)
             return;
         }
 
-        if (!activeRoot) return;
-
         if (item.type === 'session') {
+            const sessionId = String(item.sessionId ?? '').trim();
+            if (!sessionId) return;
+            const serverId = typeof item.serverId === 'string'
+                ? item.serverId.trim()
+                : item.workspace?.serverId?.trim() ?? '';
+            const rowId = serverId
+                ? treeRowId.session(serverId, sessionId, item.keyParts, item.occurrenceRole)
+                : JSON.stringify(['session', null, sessionId]);
+            if (!activeRoot) {
+                if (item.serverId) unrootedSessionsByRowId.set(rowId, item);
+                return;
+            }
             const folderId = typeof item.folderId === 'string' && item.folderId.trim() ? item.folderId.trim() : null;
             // The list projection owns the order scope. Without folder projection, Project rows
             // keep their Project group key; inventing a folder-root key writes an invisible order.
@@ -381,20 +384,12 @@ export function buildSessionListTreeRows(params: BuildSessionListTreeRowsParams)
                 activeRoot = { ...activeRoot, groupKey };
                 registerContainer(containerMetadataById, activeRoot);
             }
-            const serverId = typeof item.serverId === 'string'
-                ? item.serverId.trim()
-                : item.workspace?.serverId?.trim() ?? '';
             // Membership and visible placement differ for pins and filed children under a lead.
             // The list's projected group owns geometry; folderId remains the stored assignment.
             const presentationSection = item.groupKind === 'folder' ? sectionContainerByGroupKey.get(groupKey) : null;
             const parentRowId = presentationSection?.containerId ?? null;
             const containerId = parentRowId ?? activeRoot.containerId;
             const container = presentationSection ?? containerMetadataById.get(containerId) ?? activeRoot;
-            const sessionId = String(item.sessionId ?? '').trim();
-            if (!sessionId) return;
-            const rowId = serverId
-                ? treeRowId.session(serverId, sessionId, item.keyParts, item.occurrenceRole)
-                : JSON.stringify(['session', null, sessionId]);
             const metadata: SessionListTreeRowMetadata = {
                 rowId,
                 item,
@@ -420,7 +415,15 @@ export function buildSessionListTreeRows(params: BuildSessionListTreeRowsParams)
         }
     });
 
+    const childrenByParentRowId = new Map<string, SessionListTreeRowMetadata[]>();
+    for (const row of rowMetadataById.values()) {
+        if (!row.parentRowId) continue;
+        const siblings = childrenByParentRowId.get(row.parentRowId);
+        if (siblings) siblings.push(row);
+        else childrenByParentRowId.set(row.parentRowId, [row]);
+    }
     appendImplicitRootDropZones({
+        childrenByParentRowId,
         rows,
         dropZones,
         rowMetadataById,
@@ -446,5 +449,7 @@ export function buildSessionListTreeRows(params: BuildSessionListTreeRowsParams)
         dropZones,
         rowMetadataById,
         containerMetadataById,
+        childrenByParentRowId,
+        unrootedSessionsByRowId,
     };
 }

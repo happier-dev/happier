@@ -63,10 +63,13 @@ export type SessionListTreeModel = Readonly<{
     dropZones: ReadonlyArray<TreeContainerDropZone>;
     rowMetadataById: ReadonlyMap<string, SessionListTreeRowMetadata>;
     containerMetadataById: ReadonlyMap<string, SessionListTreeContainerMetadata>;
+    childrenByParentRowId: ReadonlyMap<string, readonly SessionListTreeRowMetadata[]>;
+    unrootedSessionsByRowId: ReadonlyMap<string, Extract<SessionListIndexItem, { type: 'session' }>>;
 }>;
 
 export type SessionListTreeDragSource = TreeDragSource & Readonly<{
     metadata: SessionListTreeRowMetadata;
+    folderBranchHeight: number;
 }>;
 
 export type SessionListTreeDropZoneBounds = Readonly<{

@@ -23,12 +23,12 @@ function snapshotWith(frozen: SessionListIndexItem[]): SessionListDragSnapshot {
         signature: 'sig',
         frozenItems: [],
         frozenViewItems: frozen,
-        topology: { rowsById: new Map(), dropZones: [], rowMetadataById: new Map(), containerMetadataById: new Map() },
+        topology: { rowsById: new Map(), dropZones: [], rowMetadataById: new Map(), containerMetadataById: new Map(), childrenByParentRowId: new Map(), unrootedSessionsByRowId: new Map() },
         source: {
             sourceRowId: 'session:server-a:a',
             sessionDragKey: 'server-a:a',
             kind: 'leaf',
-            treeSource: { id: 'session:server-a:a', kind: 'leaf', excludedDescendantIds: new Set(['session:server-a:a']), metadata: {} as any },
+            treeSource: { id: 'session:server-a:a', kind: 'leaf', excludedDescendantIds: new Set(['session:server-a:a']), metadata: {} as any, folderBranchHeight: 0 },
         },
         foldersFeatureEnabled: true,
     };

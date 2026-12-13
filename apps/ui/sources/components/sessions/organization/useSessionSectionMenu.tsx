@@ -28,6 +28,7 @@ export function useSessionSectionMenu(
     onNewSession?: () => void;
     onNewFolder?: () => void | Promise<void>;
     onArchiveAll?: () => void | Promise<void>;
+    onMove?: () => void;
     onMoveUp?: () => void;
     onMoveDown?: () => void;
   }>,
@@ -49,10 +50,16 @@ export function useSessionSectionMenu(
   const hasNewSession = Boolean(props.onNewSession);
   const hasNewFolder = Boolean(props.onNewFolder);
   const hasArchiveAll = Boolean(props.onArchiveAll);
+  const canChooseDestination = Boolean(props.onMove);
   const hasMoveUp = Boolean(props.onMoveUp);
   const hasMoveDown = Boolean(props.onMoveDown);
   const items = React.useMemo(
     (): DropdownMenuItem[] => [
+      ...(canChooseDestination ? [{
+        id: 'move-to', title: t('sessionsList.moveFolder'),
+        icon: <Icon name="folder" size={16} color={iconColor} />,
+        disabled: actionsDisabled, category: 'edit',
+      }] : []),
       ...(hasMoveUp ? [{ id: 'move-up', title: t('common.moveUp'), disabled: actionsDisabled, category: 'edit' }] : []),
       ...(hasMoveDown ? [{ id: 'move-down', title: t('common.moveDown'), disabled: actionsDisabled, category: 'edit' }] : []),
       {
@@ -130,6 +137,7 @@ export function useSessionSectionMenu(
       actionsDisabled,
       archiveDisabled,
       archiveIconColor,
+      canChooseDestination,
       hasArchiveAll,
       hasNewSession,
       hasNewFolder,
@@ -161,6 +169,8 @@ export function useSessionSectionMenu(
       if (actionsDisabled) return;
       if (itemId === 'new-session') {
         current.onNewSession?.();
+      } else if (itemId === 'move-to' && canChooseDestination) {
+        current.onMove?.();
       } else if (itemId === 'move-up') {
         current.onMoveUp?.();
       } else if (itemId === 'move-down') {
@@ -174,7 +184,7 @@ export function useSessionSectionMenu(
         if (choice) await current.onChangeIcon(choice);
       }
     },
-    [actionsDisabled, archiveDisabled],
+    [actionsDisabled, archiveDisabled, canChooseDestination],
   );
   return { items, onSelect };
 }

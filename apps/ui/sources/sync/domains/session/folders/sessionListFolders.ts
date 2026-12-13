@@ -178,6 +178,7 @@ function pushFolderNode(node: SessionFolderTreeNode, ctx: PushFolderNodeContext)
         projectKey: ctx.projectKey,
         folderId: node.id,
         folderDepth: node.depth,
+        folderBranchHeight: node.branchHeight,
         folderWorkspace: node.workspace,
         ...(ctx.workspace ? { workspace: ctx.workspace } : {}),
         displayState: node.displayState,

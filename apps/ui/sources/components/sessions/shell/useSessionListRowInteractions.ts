@@ -511,7 +511,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
     });
 
     const stagedMove = useSessionListStagedMove({
-        getItems: () => listItemsRef.current,
+        getTree: () => latestTreeRef.current,
         foldersFeatureEnabled: input.folderActionsEnabled,
         beginCarry: (snapshot, mode) => {
             const carry = entityDragDrop.beginCarry(snapshot, mode);
@@ -546,7 +546,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
         let snapshot: SessionListDragSnapshot;
         try {
             snapshot = buildSessionListDragSnapshot({
-                items: listItemsRef.current,
+                tree: latestTreeRef.current,
                 viewItems: listItemsRef.current,
                 sessionDragKey: sourceRowId ?? sessionKey,
                 foldersFeatureEnabled: input.folderActionsEnabled,

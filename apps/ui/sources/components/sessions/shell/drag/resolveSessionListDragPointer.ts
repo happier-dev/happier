@@ -125,6 +125,8 @@ function readDerivedGeometry(
         dropZones: dropZones as ReadonlyArray<TreeContainerDropZone>,
         rowMetadataById: snapshot.topology.rowMetadataById,
         containerMetadataById: snapshot.topology.containerMetadataById,
+        childrenByParentRowId: snapshot.topology.childrenByParentRowId,
+        unrootedSessionsByRowId: snapshot.topology.unrootedSessionsByRowId,
     };
 
     const derived: CachedDerivedGeometry = { supportingRow, dropZones, tree };

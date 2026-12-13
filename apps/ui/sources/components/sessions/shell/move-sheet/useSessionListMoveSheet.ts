@@ -4,6 +4,7 @@ import type { EntityDragDropRuntime } from '@/components/ui/treeDragDrop';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
+import type { SessionListFolderMoveChoices } from './SessionListMoveSheet';
 
 type SessionListMoveSheetSource = Readonly<{ sourceId: string; dispose: () => void }>;
 export type OpenSessionListMoveSheetParams = Readonly<{
@@ -13,6 +14,7 @@ export type OpenSessionListMoveSheetParams = Readonly<{
     composerOnly?: boolean;
     /** Limits the sheet to the destinations one operation offers (a list's own Move to section). */
     includeDestination?: (destination: Readonly<{ targetId: string; destination?: unknown }>) => boolean;
+    folderChoices?: SessionListFolderMoveChoices;
 }>;
 export type UseSessionListMoveSheetResult = Readonly<{ openMoveSheet: (params: OpenSessionListMoveSheetParams) => Promise<EntityDropOutcomeV1 | null> }>;
 
@@ -39,7 +41,8 @@ export function useSessionListMoveSheet(): UseSessionListMoveSheetResult {
                 modalId = Modal.show({ component: SessionListMoveSheet,
                     chrome: { kind: 'card', title: params.composerOnly ? t('entityDragDrop.composer.mentionInComposer') : t('sessionsList.moveSheetTitle', { item: params.sourceLabel }) },
                     closeOnBackdrop: true, onRequestClose: () => settle(null),
-                    props: { sourceLabel: params.sourceLabel, runtime: params.runtime, sourceId, composerOnly: params.composerOnly, includeDestination: params.includeDestination, onComplete: settle, onCancel: () => settle(null) },
+                    props: { sourceLabel: params.sourceLabel, runtime: params.runtime, sourceId, composerOnly: params.composerOnly,
+                        includeDestination: params.includeDestination, folderChoices: params.folderChoices, onComplete: settle, onCancel: () => settle(null) },
                 });
             });
         } catch (error) {

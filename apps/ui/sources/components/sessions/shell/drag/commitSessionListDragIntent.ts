@@ -70,7 +70,7 @@ import type {
     SessionListTreeModel,
     SessionListTreeRowMetadata,
 } from '../drop-resolution/sessionListTreeTypes';
-import { resolveSessionListContainerMove, resolveSessionListDestinationFolderId } from '../drop-resolution/sessionListDestinationScope';
+import { doesSessionListFolderBranchFit, resolveSessionListContainerMove, resolveSessionListDestinationFolderId } from '../drop-resolution/sessionListDestinationScope';
 
 type SessionListGroupOrderV1 = Readonly<Record<string, ReadonlyArray<string> | undefined>>;
 type SessionWorkspaceOrderV1 = Readonly<Record<string, ReadonlyArray<string> | undefined>>;
@@ -404,6 +404,7 @@ export function resolveSessionListDragIntent(params: Readonly<{
 
     const source = buildSessionListDragSource({ tree, sourceRowId: intent.sourceRowId });
     if (container.parentRowId && source.excludedDescendantIds?.has(container.parentRowId)) return noOp('blocked-intent');
+    if (!doesSessionListFolderBranchFit(source, container)) return noOp('max-depth-exceeded');
     const result: SessionListTreeDropResult = rebasedResult;
 
     // No real change once rebased onto latest state.

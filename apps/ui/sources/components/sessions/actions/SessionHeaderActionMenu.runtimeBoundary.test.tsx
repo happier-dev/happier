@@ -12,6 +12,7 @@ import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import { SessionReadStateSetResultV1Schema } from '@happier-dev/protocol/sessions/readState/actions';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { PluginPageHeaderActions, resolvePluginPageHeaderActions } from '@/components/plugins/pages/pluginPageHeaderActions';
@@ -36,7 +37,7 @@ import { readDaemonMergedProjectionSummary } from '@/agents/backendCatalog/loadD
 import { DropdownMenu, type DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { buildSessionOrganizationLabelKey, buildSessionOrganizationSessionKey, buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
 import { selectEffectiveSessionAppearanceColor } from '@/sync/store/selectors/sessionAppearance';
-import { SESSION_ACTION_DELETE_ID, SESSION_ACTION_MARK_READ_ID, SESSION_ACTION_MARK_UNREAD_ID, SESSION_ACTION_RENAME_ID, SESSION_ACTION_SET_APPEARANCE_COLOR_ID, SESSION_ACTION_STOP_ID, SESSION_ACTION_TOOL_CALLS_MENU_ID } from './sessionActionIds';
+import { SESSION_ACTION_DELETE_ID, SESSION_ACTION_MARK_READ_ID, SESSION_ACTION_MARK_UNREAD_ID, SESSION_ACTION_MOVE_TO_FOLDER_ID, SESSION_ACTION_RENAME_ID, SESSION_ACTION_SET_APPEARANCE_COLOR_ID, SESSION_ACTION_STOP_ID, SESSION_ACTION_TOOL_CALLS_MENU_ID } from './sessionActionIds';
 import { SESSION_HEADER_DISPLAY_CATEGORY } from './sessionHeaderMenuGroups';
 import { TRANSCRIPT_DENSITY_MENU_ID } from '@/components/sessions/transcript/density/transcriptDensityChoice';
 import { SessionHeaderActionMenu } from './SessionHeaderActionMenu';
@@ -407,6 +408,40 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         expect(retiredEditor.findAllByType(SelectionList).length).toBe(0);
         await retiredEditor.unmount();
         await retainedTags;
+        await screen.unmount();
+    });
+
+    it('shows the signed-in Home’s Project title when moving a Session from its header', async () => {
+        organizationEditorsEnabled = true;
+        const serverId = homes.homes.focused!.id;
+        const accountScope = { serverId, accountId: 'header-account' };
+        const session = createSessionFixture({ ...storage.getState().sessions.sess_1!, serverId, projectKey: 'release-project' });
+        const sessionKey = buildSessionOrganizationSessionKey(serverId, session.id);
+        storage.setState({
+            profileScope: accountScope,
+            projectAccountRows: createProjectAccountRowsFixture(accountScope, {
+                organizations: [{ key: { kind: 'project-organization', serverId, projectKey: 'release-project' },
+                    revision: 1, value: { label: 'Release project' } }],
+            }),
+            sessions: { [session.id]: session },
+            sessionOrganizationFolderAssignmentsBySessionKey: { [sessionKey]: { sessionId: session.id, folderId: 'work' } },
+        });
+        const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
+        const menu = screen.findByType(DropdownMenu);
+        await vi.waitFor(() => expect(screen.findByType(DropdownMenu).props.items)
+            .toContainEqual(expect.objectContaining({ id: SESSION_ACTION_MOVE_TO_FOLDER_ID })));
+        const movingFolder = menu.props.onSelect(SESSION_ACTION_MOVE_TO_FOLDER_ID);
+        await flushHookEffects();
+        const folderModal = modalShow.mock.calls.at(-1)?.[0] as {
+            component: React.ComponentType<Record<string, unknown>>;
+            props: Record<string, unknown> & { onCancel(): void };
+        };
+        expect(folderModal.props.value).toEqual({ serverId, sectionId: 'work' });
+        const picker = await renderScreen(React.createElement(folderModal.component, folderModal.props));
+        expect(picker.getTextContent()).toContain('Back to Release project');
+        await picker.unmount();
+        await act(async () => { folderModal.props.onCancel(); });
+        await movingFolder;
         await screen.unmount();
     });
 

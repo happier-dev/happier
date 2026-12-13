@@ -197,6 +197,38 @@ describe('useSessionListRowInteractions', () => {
         return hook;
     }
 
+    it('reuses the list topology across pointer and keyboard pickups until the list changes', async () => {
+        const items = [...twoSessionListItems];
+        const visitRows = vi.spyOn(items, 'forEach');
+        const initialInput = buildInteractionsInput({ listItems: items });
+        const hook = await renderMutableInteractions(initialInput);
+        const sourceRowId = treeRowId.session(ACTIVE_SCOPE.serverId, 's1');
+        const changedItems = items.slice(0, -1);
+        const visitChangedRows = vi.spyOn(changedItems, 'forEach');
+        const pickUpWithPointer = () => act(async () => {
+            expect(hook.getCurrent().handleDragStart(SESSION_ONE_KEY, sourceRowId)).toBeDefined();
+            hook.getCurrent().handleDragCancel();
+        });
+        try {
+            visitRows.mockClear();
+            await pickUpWithPointer();
+            await act(async () => {
+                const key = (key: string) => hook.getCurrent().stagedMove.handleRowKey({ sessionKey: sourceRowId, label: 'One', key });
+                expect(key(' ')).toBe(true);
+                expect(key('Escape')).toBe(true);
+            });
+            expect(visitRows).not.toHaveBeenCalled();
+            await hook.rerender({ ...initialInput, listItems: changedItems });
+            expect(visitChangedRows).toHaveBeenCalledTimes(1);
+            await pickUpWithPointer();
+            expect(visitChangedRows).toHaveBeenCalledTimes(1);
+        } finally {
+            visitChangedRows.mockRestore();
+            visitRows.mockRestore();
+            await hook.unmount();
+        }
+    });
+
     it.each([
         { inputKind: 'pointer', status: 200, direction: 'file' },
         { inputKind: 'keyboard', status: 200, direction: 'unfile' },

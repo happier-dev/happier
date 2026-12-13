@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { SessionSpaceMembershipTargetV1 } from '@happier-dev/protocol/actions';
+import { SessionSectionResultV1Schema, type SessionSpaceMembershipTargetV1 } from '@happier-dev/protocol/actions';
 import type { SessionExecutionTargetV1} from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import type { SessionOrganizationPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { useUnistyles } from 'react-native-unistyles';
@@ -16,6 +16,7 @@ import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForId
 import {
     createSessionOrganizationTagWithLabel,
     requireSessionOrganizationMutationScope,
+    writeSessionSectionDefinition,
 } from '@/sync/ops/sessionOrganization';
 import { buildSessionFolderProjectDisplay, projectSessionFolderSelectionTargets, type SessionFolderSelectionTarget } from '@/components/sessions/organization/sessionFolderSelectionOptions';
 import { resolveSessionProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -27,6 +28,7 @@ import { t } from '@/text';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
 import { HappyError } from '@/utils/errors/errors';
 import { useCollectionSpaceBinding } from '@/components/ui/lists/collection/useCollectionSpaceBinding';
+import { createSessionFolderWithPrompt } from '@/components/sessions/organization/sessionSectionEditing';
 
 import {
     isNewSessionOrganizationPlacementAvailable,
@@ -105,6 +107,10 @@ export function useNewSessionOrganizationPlacement(params: Readonly<{
         : { scopeKind: 'main_selection' });
     const projection = useSessionOrganizationProjection(serverId);
     const { binding } = useServerCredentialAccountScopeBinding(serverId || null);
+    const foldersEnabled = useFeatureEnabled('sessions.folders', serverId
+        ? { scopeKind: 'spawn', serverId }
+        : { scopeKind: 'main_selection' });
+    const sectionCreationReady = foldersEnabled && Boolean(binding);
     const viewState = React.useMemo(() => buildSessionOrganizationListViewState({ serverId, projection }), [projection, serverId]);
     const sections = viewState.sections;
     const machineId = params.executionTarget && 'machineId' in params.executionTarget ? params.executionTarget.machineId : null;
@@ -169,6 +175,20 @@ export function useNewSessionOrganizationPlacement(params: Readonly<{
         if (next !== null && !areServerProfileIdentifiersEquivalent(next.serverId, serverId)) return;
         setFolderId(next?.sectionId ?? null);
     }, [serverId, setFolderId]);
+    const createSection = React.useCallback(() => {
+        void (async () => {
+            if (!binding?.isCurrent()) return;
+            const scope = await requireSessionOrganizationMutationScope(serverId);
+            if (!binding.isCurrent()) return;
+            const created = await createSessionFolderWithPrompt(async (name) =>
+                SessionSectionResultV1Schema.parse(await writeSessionSectionDefinition({
+                    scope, actionId: 'session.folders.create', input: { name },
+                })));
+            if (created && binding.isCurrent()) setFolderId(created.folder.folderId);
+        })().catch((error: unknown) => {
+            Modal.alert(t('common.error'), error instanceof HappyError ? error.message : t('errors.unknownError'));
+        });
+    }, [binding, serverId, setFolderId]);
     const setTagIds = React.useCallback((tagIds: readonly string[]) => {
         changePlacement(current => ({ ...current, tagIds: [...tagIds] }));
     }, [changePlacement]);
@@ -212,10 +232,11 @@ export function useNewSessionOrganizationPlacement(params: Readonly<{
         tags,
         iconColor: theme.colors.text.secondary,
         onSectionSelect: setSectionAddress,
+        ...(sectionCreationReady ? { onSectionCreate: createSection } : {}),
         onTagToggle: toggleTagId,
         onTagCreate: createTag,
         ...(spaceChoice ? { space: spaceChoice } : {}),
-    }), [createTag, enabled, folderTargets, spaceChoice, placement.tagIds, sections, selectedSectionAddress, setSectionAddress, tags, theme.colors.text.secondary, toggleTagId]);
+    }), [createSection, createTag, enabled, folderTargets, spaceChoice, placement.tagIds, sectionCreationReady, sections, selectedSectionAddress, setSectionAddress, tags, theme.colors.text.secondary, toggleTagId]);
     const valid = isNewSessionOrganizationPlacementAvailable({
         featureEnabled: enabled,
         placement,

@@ -5,6 +5,8 @@ import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionLis
 import { PINNED_GROUP_KEY_V1 } from '@/sync/domains/session/listing/sessionListOrderingStateV1';
 import type { SessionFolderWorkspaceRefV1 } from '@/sync/domains/session/folders';
 import { SESSION_FOLDER_MAX_DEPTH } from '@/sync/domains/session/folders/constants';
+import { applySessionFolderTreeToSessionListIndex } from '@/sync/domains/session/folders/sessionListFolders';
+import { buildSessionFolderCollapseKey } from '@/sync/domains/session/folders/collapseKeys';
 
 import { buildSessionListDragSource } from '../buildSessionListDragSource';
 import { buildSessionListTreeRows } from '../buildSessionListTreeRows';
@@ -189,11 +191,37 @@ describe('resolveSessionListInstruction', () => {
             expect(tryMove('release', 'notes')).toMatchObject({ kind: 'blocked', reason: 'descendant-cycle' });
         });
 
-        it.fails('counts the branch depth before offering a nested destination (Folders U1)', () => {
-            expect(tryMove('release', `target-${SESSION_FOLDER_MAX_DEPTH - 1}`)).toMatchObject({
+        it('counts the branch depth before offering a nested destination', () => {
+            expect(tryMove('release', `target-${SESSION_FOLDER_MAX_DEPTH - 3}`)).toMatchObject({ kind: 'nest-into' });
+            expect(tryMove('release', `target-${SESSION_FOLDER_MAX_DEPTH - 2}`)).toMatchObject({
                 kind: 'blocked', reason: 'max-depth-exceeded',
             });
         });
+    });
+
+    it('counts descendants from the folder projection even while the moved branch is collapsed', () => {
+        const serverId = 'server-a';
+        const makeFolder = (id: string, parentId: string | null) => ({
+            id, parentId, serverId, workspace: workspaceA, renderWorkspaceKey: 'project-a', name: id,
+            createdAt: 1, updatedAt: 1,
+        });
+        const destinationDepth = SESSION_FOLDER_MAX_DEPTH - 2;
+        const folderId = `target-${destinationDepth}`;
+        const { items } = applySessionFolderTreeToSessionListIndex({
+            source: [projectHeader('project-a', workspaceA)],
+            folders: { v: 1, folders: [makeFolder('release', null), makeFolder('notes', 'release'),
+                ...Array.from({ length: destinationDepth + 1 }, (_, depth) =>
+                    makeFolder(`target-${depth}`, depth ? `target-${depth - 1}` : null))] },
+            assignmentsBySessionKey: {},
+            collapsedGroupKeys: { [buildSessionFolderCollapseKey({ serverId, workspace: workspaceA, folderId: 'release' })]: true },
+        });
+        expect(items.some(item => item.type === 'header' && item.folderId === 'notes')).toBe(false);
+        const sourceRowId = treeRowId.folder(serverId, 'release');
+        const targetRowId = treeRowId.folder(serverId, folderId);
+        const tree = buildSessionListTreeRows({ items, rowBoundsById: new Map([[sourceRowId, bounds(40)], [targetRowId, bounds(80)]]) });
+        expect(resolveSessionListInstruction({ tree, source: buildSessionListDragSource({ tree, sourceRowId }),
+            pointer: pointer(100), foldersFeatureEnabled: true }).instruction)
+            .toMatchObject({ kind: 'blocked', reason: 'max-depth-exceeded' });
     });
 
     it('keeps mirror geometry separate while drag metadata retains one Session address', () => {

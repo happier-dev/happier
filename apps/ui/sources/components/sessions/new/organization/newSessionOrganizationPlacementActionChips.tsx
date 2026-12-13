@@ -132,6 +132,7 @@ export function createNewSessionOrganizationPlacementActionChips(params: Readonl
     tags: readonly Readonly<{ id: string; label: string }>[];
     iconColor: string;
     onSectionSelect: (next: SectionAddress | null) => void;
+    onSectionCreate?: () => void;
     onTagToggle: (tagId: string) => void;
     onTagCreate?: (label: string) => void;
     /** Present while spaces are on for Sessions, or while the draft still carries a space to clear. */
@@ -166,6 +167,11 @@ export function createNewSessionOrganizationPlacementActionChips(params: Readonl
                     onSelect: () => params.onSectionSelect(section.address),
                 }, depth)),
             })),
+            ...(params.onSectionCreate ? [{ kind: 'static' as const, id: 'new-session-section-actions', options: [{
+                id: 'new-session-create-section', label: t('sessionsList.newSectionEllipsis'),
+                icon: () => normalizeNodeForView(<Icon name="plus" size={AGENT_INPUT_MENU_ICON_SIZE_PX} color={params.iconColor} />),
+                onSelect: params.onSectionCreate,
+            }] }] : []),
         ],
     };
     const tagContent = buildSessionTagsMenuContent({
@@ -175,9 +181,8 @@ export function createNewSessionOrganizationPlacementActionChips(params: Readonl
         onToggle: params.onTagToggle,
         ...(params.onTagCreate ? { onCreate: params.onTagCreate } : {}),
     });
-    // With no section to choose the picker would offer only "No section"; a chosen section stays
-    // reachable so it can be cleared.
-    const hasSectionChoice = params.sectionAddress !== null || choices.length > 0;
+    // Keep the picker reachable to clear a selection or create the first Section.
+    const hasSectionChoice = params.sectionAddress !== null || choices.length > 0 || Boolean(params.onSectionCreate);
     return [
         ...(params.space ? [createSpaceChip(params.space, params.iconColor)] : []),
         ...(hasSectionChoice ? [createPlacementChip({

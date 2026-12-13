@@ -5,7 +5,7 @@ import { SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS } from '@happier-dev/proto
 import { Modal } from '@/modal';
 import { SessionSectionResultV1Schema } from '@happier-dev/protocol/actions/sessionFolders';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { requestSessionSectionName } from '@/components/sessions/organization/sessionSectionEditing';
+import { createSessionFolderWithPrompt } from '@/components/sessions/organization/sessionSectionEditing';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
 import { projectSessionOrganizationSections } from '@/sync/domains/session/organization/sections';
@@ -191,12 +191,11 @@ export function useWorkflowSections(focused: boolean, lifetime: ServerAccountSco
             sections: projectWorkflowSections(serverId, store.getState().sessionOrganizationFoldersByFolderKey),
             value: current === null ? null : { serverId, sectionId: current },
             unassignedLabel: t('common.none'),
-            onCreate: async () => {
-                const name = await requestSessionSectionName(null);
-                if (!name || !lifetime.isCurrent()) return null;
+            onCreate: () => createSessionFolderWithPrompt(async (name) => {
+                if (!lifetime.isCurrent()) return null;
                 const created = SessionSectionResultV1Schema.parse(await executeValue('session.folders.create', { name }));
                 return { serverId, sectionId: created.folder.folderId };
-            },
+            }),
         });
         if (selected === undefined || !lifetime.isCurrent()) return;
         await executeValue('session.folder.set', { entityKind: 'workflow', entityId: id, folderId: selected?.sectionId ?? null });
@@ -205,9 +204,9 @@ export function useWorkflowSections(focused: boolean, lifetime: ServerAccountSco
     // "New section" from the View menu (scene 8): the same naming prompt and Action the move's own "New section" uses.
     const createSection = useEventCallback(async () => {
         if (!lifetime?.isCurrent()) return;
-        const name = await requestSessionSectionName(null);
-        if (!name || !lifetime.isCurrent()) return;
-        await executeValue('session.folders.create', { name });
+        await createSessionFolderWithPrompt(async (name) => {
+            if (lifetime.isCurrent()) await executeValue('session.folders.create', { name });
+        });
     });
     const [, create] = useHappyAction(createSection);
     return React.useMemo(() => ({ sections, assignmentFor, move, create }), [sections, assignmentFor, move, create]);

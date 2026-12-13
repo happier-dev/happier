@@ -88,6 +88,20 @@ describe('sessionOrganizationApi', () => {
         }
     });
 
+    it('preserves the typed Home refusal when a moved folder branch does not fit', async () => {
+        const { upsertSessionOrganizationFolder } = await import('./sessionOrganizationApi');
+        const requestAtEndpoint = async (path: string, init?: RequestInit) => {
+            expect(path).toBe('/v2/session-organization/folders');
+            expect(init?.method).toBe('POST');
+            return jsonResponse({ error: 'invalid-parent-folder' }, 400);
+        };
+        await expect(upsertSessionOrganizationFolder({
+            credentials, requestAtEndpoint,
+            request: { folderId: 'branch', folderKey: 'branch-key', parentFolderId: 'too-deep', parentFolderKey: 'too-deep-key',
+                sortKey: null, display: { t: 'plain', v: { name: 'Release' } } },
+        })).rejects.toMatchObject({ code: 'invalid-parent-folder', status: 400 });
+    });
+
     it('requires current pin memberships in an HTTP snapshot rather than adapting a predecessor server response', async () => {
         const { fetchSessionOrganizationSnapshot } = await import('./sessionOrganizationApi');
         mocks.serverFetch.mockResolvedValueOnce(jsonResponse({ snapshot: {

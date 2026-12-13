@@ -10,6 +10,7 @@ import { t } from '@/text';
 import { ModalCardFrame } from './card/ModalCardFrame';
 import { ModalChoiceRow } from './card/ModalChoiceRow';
 import { ModalCommands } from './ModalCommands';
+import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 
@@ -69,6 +70,12 @@ export function WebPromptModal({ config, onClose, onConfirm, showBackdrop = true
         return config.onAnswer ? config.onAnswer(value, context) : true;
     }, [config.onAnswer, config.onConfirmContext, onClose, onConfirm]);
 
+    const [confirming, attemptConfirm] = useHappyAction(async (value: string, context?: ActionExecutorContext) => {
+        if (didResolveRef.current) return;
+        await config.beforeConfirm?.(value);
+        await resolveAndClose(value, context);
+    });
+
     useEffect(() => {
         // Auto-focus the input when modal opens. A prompt closed before the timer fires must not
         // take focus back from the control it returns focus to.
@@ -98,8 +105,8 @@ export function WebPromptModal({ config, onClose, onConfirm, showBackdrop = true
             return { ok: true, result: { value: input.value } };
         } },
         { key: 'confirm', title: config.confirmText || t('common.ok'),
-            invoke: (_input, context) => resolveAndClose(inputValue, context) },
-        { key: 'cancel', title: config.cancelText || t('common.cancel'), invoke: () => resolveAndClose(null) },
+            invoke: (_input, context) => config.beforeConfirm ? attemptConfirm(inputValue, context) : resolveAndClose(inputValue, context) },
+        { key: 'cancel', title: config.cancelText || t('common.cancel'), invoke: () => confirming ? false : resolveAndClose(null) },
     ]}>{invoke => {
         const handleCancel = () => { void invoke('cancel'); };
         const handleConfirm = () => { void invoke('confirm'); };
@@ -142,9 +149,10 @@ export function WebPromptModal({ config, onClose, onConfirm, showBackdrop = true
                     </View>
                 
                     <ModalChoiceRow choices={[
-                        { text: config.cancelText || t('common.cancel'), testID: 'web-prompt-cancel', role: 'cancel', onPress: handleCancel },
+                        { text: config.cancelText || t('common.cancel'), testID: 'web-prompt-cancel', role: 'cancel', disabled: confirming, onPress: handleCancel },
                         // Confirm on press-in too: the typed value is read before a blur or close can race it.
-                        { text: config.confirmText || t('common.ok'), testID: 'web-prompt-confirm', onPressIn: handleConfirm, onPress: handleConfirm },
+                        { text: config.confirmText || t('common.ok'), testID: 'web-prompt-confirm', disabled: confirming,
+                            onPressIn: config.beforeConfirm ? undefined : handleConfirm, onPress: handleConfirm },
                     ]} />
                 </ModalCardFrame>
             </BaseModal>

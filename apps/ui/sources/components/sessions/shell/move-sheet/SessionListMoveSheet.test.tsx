@@ -6,6 +6,32 @@ import { createEntityDragDropRuntime } from '@/components/ui/treeDragDrop';
 import { SessionListMoveSheet } from './SessionListMoveSheet';
 
 describe('SessionListMoveSheet runtime destinations', () => {
+    it('shows the shared Folder tree for a staged folder move and executes the real admitted destination', async () => {
+        const runtime = createEntityDragDropRuntime();
+        const scope = { serverId: 'home', accountId: 'account' };
+        runtime.registerSource({ id: 'source', scope, isCurrent: () => true,
+            getItem: () => ({ kind: 'session-folder', scope, folderId: 'source-folder' }) });
+        const destination = { instructionKind: 'nest-into', targetRowId: 'release' };
+        const execute = vi.fn(async () => ({ status: 'applied' as const }));
+        runtime.registerTarget({ id: 'tree', scope, acceptedKinds: ['session-folder'], getBounds: () => null,
+            listDestinations: () => [{ destination, label: 'Move into Release' }],
+            resolve: () => ({ status: 'allowed', effect: { actionId: 'session.folders.update', input: { parentId: 'release' },
+                preview: { verb: 'Move into Release', target: 'Release' } } }), execute });
+        const screen = await renderScreen(<SessionListMoveSheet sourceLabel="Hotfixes" runtime={runtime} sourceId="source" onCancel={vi.fn()}
+            folderChoices={{ serverId: 'home', projectTitle: null, currentSectionIds: [null], canCreate: false,
+                sections: [{ address: { serverId: 'home', sectionId: 'release' }, sortKey: null,
+                    display: { status: 'available', value: { name: 'Release', icon: null } } }],
+                readDestination: entry => entry.targetId === 'tree' ? { folderId: 'release' } : null }} />);
+        const content = screen.getTextContent();
+        expect(content).toContain('Sections');
+        expect(content).toContain('Already in this location.');
+        expect(content).not.toContain('Move into Release');
+        await screen.pressByTestIdAsync('session-list-move-sheet:root:option:session.section.move:section:release');
+        expect(execute).toHaveBeenCalledOnce();
+        expect(runtime.getSnapshot().outcome).toEqual({ status: 'applied' });
+        await screen.unmount();
+    });
+
     it('retires an open chooser when its canonical carry is cancelled externally', async () => {
         const runtime = createEntityDragDropRuntime();
         const scope = { serverId: 'home', accountId: 'account' };

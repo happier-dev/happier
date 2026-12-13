@@ -50,28 +50,50 @@ export function SessionSectionChooser(props: SessionSectionChooserProps): React.
             if (section) props.onChange(section.address);
         }
     });
-    const grouped = new Map<string | undefined, typeof items>();
-    for (const item of items) {
-        const group = grouped.get(item.category);
-        if (group) group.push(item);
-        else grouped.set(item.category, [item]);
-    }
-    const rootStep: SelectionListStep = {
-        id: 'root',
-        title: t('sessionsList.moveSheetTitle', { item: props.sourceLabel }),
-        inputPlaceholder: t('sessionsList.moveSheetSearchPlaceholder'),
-        emptyStateLabel: props.disabledReason ?? t('sessionsList.moveSheetEmpty'),
-        sections: [...grouped].map(([title, choices], index) => ({
-            kind: 'static', id: `folders:${index}`, ...(title ? { title } : {}),
-            options: choices.map(item => buildSessionFolderSelectionListOption({ id: item.id, label: item.title,
-                disabled: busy || Boolean(props.disabledReason) || item.disabled || item.checked,
-                ...(item.icon ? { icon: item.icon } : {}) }, item.depth)),
-        })),
-    };
+    const rootStep = buildSessionFolderMoveSelectionStep({
+        title: t('sessionsList.moveSheetTitle', { item: props.sourceLabel }), items,
+        disabledReason: props.disabledReason, busy,
+    });
     return <SelectionList rootStep={rootStep}
         onSelect={select}
         onRequestClose={props.onCancel}
         keyboardHintsEnabled={false} disableTransitions testID="session-folder-selection" />;
+}
+
+type FolderMoveItem = ReturnType<typeof buildSessionSectionMoveMenuItems>[number];
+
+export function buildSessionFolderMoveSelectionStep(params: Readonly<{
+    title: string;
+    items: readonly FolderMoveItem[];
+    disabledReason?: string;
+    busy?: boolean;
+    readRefusal?: (id: string) => string | null;
+}>): SelectionListStep {
+    const grouped = new Map<string | undefined, FolderMoveItem[]>();
+    for (const item of params.items) {
+        const group = grouped.get(item.category);
+        if (group) group.push(item);
+        else grouped.set(item.category, [item]);
+    }
+    return {
+        id: 'root',
+        title: params.title,
+        inputPlaceholder: t('sessionsList.moveSheetSearchPlaceholder'),
+        emptyStateLabel: params.disabledReason ?? t('sessionsList.moveSheetEmpty'),
+        sections: [...grouped].map(([title, choices], index) => ({
+            kind: 'static', id: `folders:${index}`, ...(title ? { title } : {}),
+            options: choices.map(item => {
+                const refusal = item.checked ? null : params.readRefusal?.(item.id);
+                return buildSessionFolderSelectionListOption({
+                    id: item.id, label: item.title,
+                    disabled: Boolean(params.busy || params.disabledReason || refusal || item.disabled || item.checked),
+                    ...(refusal ? { subtitle: refusal } : {}),
+                    ...(item.checked ? { rightAccessory: t('sessionsList.moveSheetDisabledCurrent') } : {}),
+                    ...(item.icon ? { icon: item.icon } : {}),
+                }, item.depth);
+            }),
+        })),
+    };
 }
 
 /** Undefined cancels; null is an explicit Back to project choice. */

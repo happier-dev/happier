@@ -79,6 +79,19 @@ describe('createNewSessionOrganizationPlacementActionChips', () => {
         expect(chips.map((chip) => chip.key)).toEqual(['organization-tags']);
     });
 
+    it('can create the first Section from an unfiled draft', async () => {
+        const onSectionCreate = vi.fn(async () => {});
+        const chips = createNewSessionOrganizationPlacementActionChips({
+            ...base, sectionAddress: null, sections: [], onSectionCreate,
+        });
+        const step = chips.find(chip => chip.key === 'organization-folder')?.collapsedOptionsPopover?.rootStep;
+        const create = step?.sections.flatMap(section => section.kind === 'static' ? section.options : [])
+            .find(option => option.id === 'new-session-create-section');
+        if (!create?.onSelect) throw new Error('Expected the draft to offer creating a Section');
+        await create.onSelect();
+        expect(onSectionCreate).toHaveBeenCalledOnce();
+    });
+
     it('keeps a chosen section reachable so it can be cleared', () => {
         const chips = createNewSessionOrganizationPlacementActionChips({ ...base, sectionAddress: launch.address, sections: [] });
         expect(chips.map((chip) => chip.key)).toEqual(['organization-folder', 'organization-tags']);

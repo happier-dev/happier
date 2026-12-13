@@ -1,7 +1,8 @@
 import { sessionFolderProjectAcceptsSessionV1 } from '@happier-dev/protocol/sessions/organization/folders';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import type { SessionListTreeContainerMetadata, SessionListTreeRowMetadata } from './sessionListTreeTypes';
+import { SESSION_FOLDER_MAX_DEPTH } from '@/sync/domains/session/folders/constants';
+import type { SessionListTreeContainerMetadata, SessionListTreeDragSource, SessionListTreeRowMetadata } from './sessionListTreeTypes';
 
 export function readSessionListItemProjectKey(item: SessionListIndexItem): QualifiedProjectKeyV1 | null {
     if (!('projectKey' in item) || !item.projectKey || typeof item.projectKey !== 'object') return null;
@@ -15,6 +16,15 @@ export function resolveSessionListDestinationFolderId(
     container: SessionListTreeContainerMetadata,
 ): string | null {
     return container.destinationKind === 'pinned' ? source.folderId : container.folderId;
+}
+
+/** Folder depths are zero-based. The branch height counts the moved folder itself. */
+export function doesSessionListFolderBranchFit(
+    source: SessionListTreeDragSource,
+    container: SessionListTreeContainerMetadata,
+    maxDepth = SESSION_FOLDER_MAX_DEPTH,
+): boolean {
+    return source.folderBranchHeight === 0 || container.depth + source.folderBranchHeight <= maxDepth;
 }
 
 /** Sections own membership within one Home; Project destinations never change execution identity. */

@@ -2,13 +2,10 @@ import { resolveHappierStagedMoveKey } from '@happier-dev/plugin-ui/presentation
 import * as React from 'react';
 import { I18nManager } from 'react-native';
 
-import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
-
 import { buildSessionListDragIntent } from '../drag/sessionListDragIntent';
 import { buildSessionListDragSnapshot } from '../drag/sessionListDragSnapshot';
 import type { SessionListDragSnapshot } from '../drag/_types';
 import type { SessionListTreeDragSource, SessionListTreeModel } from '../drop-resolution/sessionListTreeTypes';
-import { buildSessionListTreeRows } from '../drop-resolution/buildSessionListTreeRows';
 import type { SessionListCarry } from '../useSessionListEntityDragDrop';
 import type { EntityDragDropRuntime } from '@/components/ui/treeDragDrop';
 import {
@@ -51,7 +48,7 @@ const IDLE_VIEW: SessionListStagedMoveView = Object.freeze({ label: null, step: 
  * the list and spoken by its status line.
  */
 export function useSessionListStagedMove(input: Readonly<{
-    getItems: () => ReadonlyArray<SessionListIndexItem>;
+    getTree: () => SessionListTreeModel;
     foldersFeatureEnabled: boolean;
     beginCarry: (snapshot: SessionListDragSnapshot, mode: 'pointer' | 'keyboard') => SessionListCarry | null;
     runtime: EntityDragDropRuntime;
@@ -109,18 +106,17 @@ export function useSessionListStagedMove(input: Readonly<{
         if (!intent) return false;
         if (intent === 'pickUp') {
             stagedRef.current?.carry.cancel();
-            const items = inputRef.current.getItems();
+            const tree = inputRef.current.getTree();
             let snapshot: SessionListDragSnapshot;
             try {
                 snapshot = buildSessionListDragSnapshot({
-                    items, viewItems: items, sessionDragKey: key.sessionKey, foldersFeatureEnabled: inputRef.current.foldersFeatureEnabled,
+                    tree, viewItems: tree.items, sessionDragKey: key.sessionKey, foldersFeatureEnabled: inputRef.current.foldersFeatureEnabled,
                 });
             } catch {
                 return false;
             }
             const carry = inputRef.current.beginCarry(snapshot, 'keyboard');
             if (!carry) return false;
-            const tree = buildSessionListTreeRows({ items });
             const source = snapshot.source.treeSource;
             const next: Staged = { sessionKey: key.sessionKey, label: key.label, snapshot, tree, source, state: beginSessionListStagedMove({ tree, source }), carry };
             stagedRef.current = next;

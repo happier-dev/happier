@@ -16,6 +16,7 @@ import { resolveSessionSectionArchiveOutcome } from './sessionSectionArchiveOutc
 export async function requestSessionSectionName(
   currentName: string | null,
   kind: 'section' | 'folder' = 'section',
+  beforeConfirm?: (name: string) => Promise<void>,
 ): Promise<string | null> {
   const renaming = currentName !== null;
   const name = await Modal.prompt(
@@ -25,10 +26,24 @@ export async function requestSessionSectionName(
       ...(renaming ? { defaultValue: currentName } : {}),
       placeholder: t('sessionsList.sectionNamePlaceholder'),
       confirmText: renaming ? t('common.rename') : t('common.create'),
+      ...(beforeConfirm ? { beforeConfirm: async (value: string) => {
+        const trimmed = value.trim();
+        if (trimmed && trimmed !== currentName) await beforeConfirm(trimmed);
+      } } : {}),
     },
   );
   const trimmed = name?.trim();
   return trimmed && trimmed !== currentName ? trimmed : null;
+}
+
+/** Keep the name in the shared prompt until the create Action acknowledges it. */
+export async function createSessionFolderWithPrompt<T>(
+  create: (name: string) => Promise<T>,
+  kind: 'section' | 'folder' = 'section',
+): Promise<T | null> {
+  let created: T | null = null;
+  await requestSessionSectionName(null, kind, async (name) => { created = await create(name); });
+  return created;
 }
 
 export function readSessionFolderMemberNames(serverId: string, memberKeys: readonly string[] | undefined): readonly string[] {
@@ -48,8 +63,9 @@ export function confirmSessionFolderArchive(title: string, count: number | undef
 export async function confirmSessionSectionRemoval(
   title: string,
   section: SessionSection | undefined,
-  folders: readonly SessionSection[] = [],
-  sessionNames: readonly string[] = [],
+  folders: readonly SessionSection[],
+  sessionNames: readonly string[],
+  remove: () => Promise<void>,
   projectTitle?: string,
 ): Promise<boolean> {
   const parent = folders.find(folder => folder.address.serverId === section?.address.serverId
@@ -70,6 +86,8 @@ export async function confirmSessionSectionRemoval(
     {
       confirmText: t('sessionsList.removeSectionConfirm'),
       cancelText: t('common.cancel'),
+      destructive: true,
+      beforeConfirm: remove,
     },
   );
 }

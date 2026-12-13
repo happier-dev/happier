@@ -2,10 +2,18 @@ import * as React from 'react';
 import { resolveHappierDropChooserSections } from '@happier-dev/plugin-ui/presentation';
 import type { EntityDropOutcomeV1 } from '@happier-dev/protocol/plugins/ui';
 import { SelectionList, type SelectionListStep } from '@/components/ui/selectionList';
-import { useEntityDragChooser, type EntityDragDropRuntime } from '@/components/ui/treeDragDrop';
+import { useEntityDragChooser, type EntityDragDropRuntime, type EntityDropDestination } from '@/components/ui/treeDragDrop';
 import { t } from '@/text';
 import { buildSessionFolderSelectionListOption } from '@/components/sessions/organization/sessionFolderSelectionOptions';
+import { buildSessionFolderMoveSelectionStep } from '@/components/sessions/organization/SessionFolderSelection';
+import { buildSessionSectionMoveMenuItems, readSessionSectionMoveMenuChoice,
+    type SessionSectionMoveMenuInput } from '@/components/sessions/organization/sessionSectionMoveMenu';
 import { isComposerEntityDropDestination } from '@/components/ui/treeDragDrop/useEntityDragChooser';
+
+export type SessionListFolderMoveChoices = SessionSectionMoveMenuInput & Readonly<{
+    readDestination: (entry: EntityDropDestination) => Readonly<{ folderId: string | null }> | null;
+    onCreate?: () => void;
+}>;
 
 export type SessionListMoveSheetProps = Readonly<{
     sourceLabel: string;
@@ -15,6 +23,7 @@ export type SessionListMoveSheetProps = Readonly<{
     onCancel: () => void;
     composerOnly?: boolean;
     includeDestination?: (destination: Readonly<{ targetId: string; destination?: unknown }>) => boolean;
+    folderChoices?: SessionListFolderMoveChoices;
 }>;
 
 /** The mounted Session source offers every current applicable destination, with its owner's reason. */
@@ -52,7 +61,33 @@ export function SessionListMoveSheet(props: SessionListMoveSheetProps): React.Re
     );
     const destinationsRef = React.useRef(destinations);
     destinationsRef.current = destinations;
+    const folderChoices = props.folderChoices;
+    const readFolderDestination = React.useMemo(() => {
+        if (!folderChoices) return null;
+        const byFolder = new Map<string | null, EntityDropDestination>();
+        for (const entry of destinations) {
+            const destination = folderChoices.readDestination(entry);
+            if (destination) byFolder.set(destination.folderId, entry);
+        }
+        return (id: string) => {
+            const choice = readSessionSectionMoveMenuChoice(id);
+            return choice?.kind === 'project' ? byFolder.get(null)
+                : choice?.kind === 'section' ? byFolder.get(choice.sectionId) : undefined;
+        };
+    }, [destinations, folderChoices]);
     const rootStep = React.useMemo<SelectionListStep>(() => {
+        if (folderChoices && readFolderDestination) {
+            return buildSessionFolderMoveSelectionStep({
+                title: t('sessionsList.moveSheetTitle', { item: props.sourceLabel }),
+                items: buildSessionSectionMoveMenuItems(folderChoices),
+                readRefusal: (id) => {
+                    if (readSessionSectionMoveMenuChoice(id)?.kind === 'new') return null;
+                    const destination = readFolderDestination(id);
+                    if (destination?.admission.status === 'allowed') return null;
+                    return destination?.admission.reason.message ?? t('common.unavailable');
+                },
+            });
+        }
         const sections = resolveHappierDropChooserSections({
             options: destinations.map((destination, index) => ({
                 id: String(index), label: destination.label ?? (destination.admission.status === 'allowed'
@@ -74,21 +109,27 @@ export function SessionListMoveSheet(props: SessionListMoveSheetProps): React.Re
                         && typeof destination.depth === 'number' ? destination.depth : undefined);
                 }) })),
         };
-    }, [destinations, props.composerOnly, props.sourceLabel]);
+    }, [destinations, folderChoices, props.composerOnly, props.sourceLabel, readFolderDestination]);
     const handleSelect = React.useCallback((id: string) => {
-        const destination = destinationsRef.current[Number(id)];
+        if (folderChoices?.onCreate && readSessionSectionMoveMenuChoice(id)?.kind === 'new') {
+            onOpenChange(false);
+            onCancel.current();
+            folderChoices.onCreate();
+            return;
+        }
+        const destination = readFolderDestination ? readFolderDestination(id) : destinationsRef.current[Number(id)];
         if (destination?.admission.status !== 'allowed') return;
         selecting.current = true;
         void selectDestination(destination).then(outcome => {
             selecting.current = false;
             onComplete.current?.(outcome);
         });
-    }, [selectDestination]);
+    }, [folderChoices, onOpenChange, readFolderDestination, selectDestination]);
     const handleRequestClose = React.useCallback(() => {
         onOpenChange(false);
         onCancel.current();
     }, [onOpenChange]);
-    return <SelectionList rootStep={rootStep}
+    return <SelectionList rootStep={rootStep} optionPresentation={folderChoices ? 'menu' : undefined}
         onSelect={handleSelect}
         onRequestClose={handleRequestClose}
         keyboardHintsEnabled={false} disableTransitions testID="session-list-move-sheet" />;

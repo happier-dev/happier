@@ -49,7 +49,7 @@ import {
 } from './drag/sessionListOrganizationAction';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { buildSessionListDragSnapshot } from './drag/sessionListDragSnapshot';
-import { buildSessionListDragSourceId, treeRowId } from './drop-resolution/treeRowId';
+import { buildSessionListDragSourceId } from './drop-resolution/treeRowId';
 import { buildSessionListDragIntent } from './drag/sessionListDragIntent';
 import type { SessionListTreeRowMetadata } from './drop-resolution/sessionListTreeTypes';
 import {
@@ -363,18 +363,16 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
         sourceRef.current?.dispose();
         const context = inputRef.current.getCommitContext();
         const sourceRowId = 'source' in request ? request.source.sourceRowId : request.sourceRowId;
-        const semanticRow = 'source' in request ? null : context.latestItems.find(
-            (candidate): candidate is Extract<SessionListIndexItem, { type: 'session' }> => candidate.type === 'session'
-                && typeof candidate.serverId === 'string'
-                && treeRowId.session(candidate.serverId, candidate.sessionId, candidate.keyParts, candidate.occurrenceRole) === sourceRowId,
-        );
+        const tree = 'source' in request ? null : resolveSessionListDragTree(context);
+        const treeRow = tree?.rowMetadataById.get(sourceRowId);
+        const semanticRow = treeRow?.item.type === 'session' ? treeRow.item : tree?.unrootedSessionsByRowId.get(sourceRowId);
         const serverId = 'source' in request ? request.source.treeSource.metadata.serverId
-            : semanticRow?.serverId ?? resolveSessionListDragTree(context).rowMetadataById.get(sourceRowId)?.serverId;
+            : semanticRow?.serverId ?? treeRow?.serverId;
         const binding = serverId ? bindingsRef.current.get(serverId) : null;
         if (!binding?.isCurrent()) return null;
         const current = binding.scope;
-        const snapshot = 'source' in request ? request : semanticRow ? null : buildSessionListDragSnapshot({
-            items: context.latestItems, viewItems: context.latestItems, sessionDragKey: sourceRowId,
+        const snapshot = 'source' in request ? request : semanticRow || !tree ? null : buildSessionListDragSnapshot({
+            tree, viewItems: tree.items, sessionDragKey: sourceRowId,
             foldersFeatureEnabled: context.isFolderOrganizationEnabled?.(current.serverId) === true,
         });
         const item: EntityDragItemV1 | null = semanticRow

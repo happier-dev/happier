@@ -176,7 +176,7 @@ describe('buildSessionListDragSnapshot', () => {
             foldersFeatureEnabled: true,
         });
 
-        // Section headers have their own order; Project sibling gaps contain Sessions only.
+        // The two unfiled Sessions are adjacent within the Project.
         const siblingZone = snapshot.topology.dropZones.find((zone) =>
             zone.role === 'sibling-before'
             && zone.targetRowId === treeRowId.session('server-a', 'root-b'));
@@ -192,7 +192,7 @@ describe('buildSessionListDragSnapshot', () => {
         const rootBeforeFirst = snapshot.topology.dropZones.find((zone) =>
             zone.role === 'root-before-first'
             && zone.containerId === treeRowId.workspaceRoot('project-a'));
-        expect(rootBeforeFirst?.anchorRowId).toBe(treeRowId.session('server-a', 'root-a'));
+        expect(rootBeforeFirst?.anchorRowId).toBe(treeRowId.folder('server-a', 'folder-a'));
     });
 
     it('resolves a folder drag source from a folder drag key', () => {

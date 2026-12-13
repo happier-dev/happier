@@ -11,6 +11,7 @@ export type ModalChoice = Readonly<{
     /** `cancel` reads quieter (regular weight); `quiet` is a disclosure (regular weight, secondary ink); `destructive` takes the danger ink. */
     role?: 'default' | 'cancel' | 'destructive' | 'quiet';
     onPress: () => void;
+    disabled?: boolean;
     /** A choice that must read input before the dialog's own dismissal can race it (a prompt's confirm). */
     onPressIn?: () => void;
 }>;
@@ -49,6 +50,7 @@ export function ModalChoiceRow(props: Readonly<{ choices: readonly ModalChoice[]
                         accessibilityLabel={choice.text}
                         onPressIn={choice.onPressIn}
                         onPress={choice.onPress}
+                        disabled={choice.disabled}
                         // Choices are flush, so nothing reaches sideways; a stacked column is flush above and below too.
                         hitReach={column ? 0 : { left: 0, right: 0 }}
                         style={({ pressed, focused }) => [

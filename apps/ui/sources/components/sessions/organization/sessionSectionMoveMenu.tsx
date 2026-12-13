@@ -83,7 +83,7 @@ export function buildSessionSectionMoveMenuItems(input: SessionSectionMoveMenuIn
             ? t('sessionsList.moveToProjectNamed', { project: input.projectTitle.trim() })
             : t('sessionsList.moveToWorkspaceRoot')),
         icon: <MoveIcon name="folder" color={input.iconColor} />,
-        ...(allIn(null) ? { disabled: true } : {}),
+        ...(allIn(null) ? { disabled: true, checked: true } : {}),
     });
     return items;
 }

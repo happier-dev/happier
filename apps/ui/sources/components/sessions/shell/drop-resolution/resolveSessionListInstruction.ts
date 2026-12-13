@@ -2,7 +2,7 @@ import { resolveTreeInstruction, type TreeDropResult, type WindowPointer } from 
 import { resolveSessionListItemOrganizationEligibility } from '@/sync/domains/sessionList/sessionListIndex';
 import { SESSION_FOLDER_MAX_DEPTH } from '@/sync/domains/session/folders/constants';
 import { isSessionListSessionSiblingReorder } from '@/sync/domains/session/listing/sessionListLayout';
-import { resolveSessionListContainerMove, resolveSessionListDestinationFolderId } from './sessionListDestinationScope';
+import { doesSessionListFolderBranchFit, resolveSessionListContainerMove, resolveSessionListDestinationFolderId } from './sessionListDestinationScope';
 
 import type {
     SessionListInstructionBlockReason,
@@ -178,6 +178,14 @@ export function resolveSessionListInstruction(params: Readonly<{
 
     if (projectMismatch && resolved.instruction.kind === 'blocked' && resolved.instruction.reason === 'workspace-scope-mismatch') {
         return { ...resolved, sessionListBlockReason: 'folder_project_mismatch' };
+    }
+    const instruction = resolved.instruction;
+    if (instruction.kind !== 'idle' && instruction.kind !== 'blocked' && params.source.folderBranchHeight > 0) {
+        const container = params.tree.containerMetadataById.get(instruction.containerId);
+        if (container && !doesSessionListFolderBranchFit(params.source, container, params.maxDepth)) {
+            const hintTargetId = instruction.kind === 'move-to-root' ? instruction.containerId : instruction.targetId;
+            return { instruction: { kind: 'blocked', reason: 'max-depth-exceeded', hintTargetId }, visual: { kind: 'none' } };
+        }
     }
     return resolved;
 }

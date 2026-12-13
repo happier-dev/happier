@@ -41,6 +41,7 @@ export type SessionListIndexItem =
         machine?: MachineDisplayRenderable;
         folderId?: string;
         folderDepth?: number;
+        folderBranchHeight?: number;
         folderWorkspace?: SessionFolderWorkspaceRefV1 | null;
         workspace?: SessionFolderWorkspaceRefV1;
         displayState?: Readonly<

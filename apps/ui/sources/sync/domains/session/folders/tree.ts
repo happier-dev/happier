@@ -14,6 +14,7 @@ export type SessionFolderTreeItem = Pick<SessionFolderV1, 'id' | 'name' | 'paren
 
 export type SessionFolderTreeNode<TItem extends SessionFolderTreeItem = SessionFolderListItem> = TItem & Readonly<{
     depth: number;
+    branchHeight: number;
     children: readonly SessionFolderTreeNode<TItem>[];
 }>;
 
@@ -101,7 +102,8 @@ export function buildSessionFolderTreeFromFilteredFolders<TItem extends SessionF
         const children = rawChildren
             ? rawChildren.map((child) => buildNode(child, depth + 1))
             : EMPTY_ROOT_NODES as readonly SessionFolderTreeNode<TItem>[];
-        const node: SessionFolderTreeNode<TItem> = { ...folder, depth, children };
+        const branchHeight = 1 + children.reduce((largest, child) => Math.max(largest, child.branchHeight), 0);
+        const node: SessionFolderTreeNode<TItem> = { ...folder, depth, branchHeight, children };
         nodesById.set(folder.id, node);
         return node;
     };

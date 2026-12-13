@@ -45,7 +45,7 @@ export function resolveProjectGroupHeaderMenuItems(input: Readonly<{
         ...(input.canAddFolder ? [{
             id: 'addFolder',
             testID: 'session-folder-add-root',
-            title: t('sessionsList.newSection'),
+            title: t('sessionsList.newFolderDefaultName'),
             icon: <Icon name="plus" size={16} color={input.actionIconColor} />,
         } satisfies DropdownMenuItem] : []),
         ...(input.canRename ? [{

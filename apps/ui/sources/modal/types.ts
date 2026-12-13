@@ -63,6 +63,8 @@ export interface ConfirmModalConfig extends BaseModalConfig {
     cancelText?: string;
     confirmText?: string;
     destructive?: boolean;
+    /** Await the operation before settling. A rejected operation leaves the dialog open for retry. */
+    beforeConfirm?: () => Promise<void>;
 }
 
 export interface PromptModalConfig extends BaseModalConfig {
@@ -74,6 +76,8 @@ export interface PromptModalConfig extends BaseModalConfig {
     cancelText?: string;
     confirmText?: string;
     inputType?: 'default' | 'secure-text' | 'email-address' | 'numeric';
+    /** Await the operation before settling. A rejected operation keeps the input for retry. */
+    beforeConfirm?: (value: string) => Promise<void>;
     /** The mounted confirm command's actor, before the prompt settles its existing string result. */
     onConfirmContext?: (context: ActionExecutorContext) => void;
     /** For a prompt that owns a write, let Confirm return that operation's settlement. */
@@ -295,6 +299,7 @@ export interface IModal {
         destructive?: boolean;
         messageParagraphs?: ConfirmModalConfig['messageParagraphs'];
         facts?: ConfirmModalConfig['facts'];
+        beforeConfirm?: ConfirmModalConfig['beforeConfirm'];
         focusReturnRef?: FocusReturnRef;
         /** Dismiss when the operation that owns this decision can no longer execute. */
         signal?: AbortSignal;
@@ -307,6 +312,7 @@ export interface IModal {
         confirmText?: string;
         inputType?: 'default' | 'secure-text' | 'email-address' | 'numeric';
         commandBridge?: BaseModalConfig['commandBridge'];
+        beforeConfirm?: PromptModalConfig['beforeConfirm'];
         onConfirmContext?: PromptModalConfig['onConfirmContext'];
         onAnswer?: PromptModalConfig['onAnswer'];
     }): Promise<string | null>;

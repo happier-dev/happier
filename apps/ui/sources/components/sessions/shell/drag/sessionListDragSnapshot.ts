@@ -176,13 +176,21 @@ function buildTopologyDropZones(
     return dropZones;
 }
 
-function buildTopology(tree: SessionListTreeModel): SessionListDragTopology {
-    return {
+const topologyByTree = new WeakMap<SessionListTreeModel, SessionListDragTopology>();
+
+function readTopology(tree: SessionListTreeModel): SessionListDragTopology {
+    const cached = topologyByTree.get(tree);
+    if (cached) return cached;
+    const topology: SessionListDragTopology = {
+        childrenByParentRowId: tree.childrenByParentRowId,
+        unrootedSessionsByRowId: tree.unrootedSessionsByRowId,
         rowsById: new Map(buildTopologyRows(tree.rowMetadataById).map((row) => [row.rowId, row])),
         dropZones: buildTopologyDropZones(tree.containerMetadataById, tree.rowMetadataById),
         rowMetadataById: tree.rowMetadataById,
         containerMetadataById: tree.containerMetadataById,
     };
+    topologyByTree.set(tree, topology);
+    return topology;
 }
 
 function buildSignature(params: Readonly<{
@@ -193,7 +201,7 @@ function buildSignature(params: Readonly<{
 }
 
 export function buildSessionListDragSnapshot(input: SessionListDragSnapshotInput): SessionListDragSnapshot {
-    const tree = buildSessionListTreeRows({ items: input.items });
+    const tree = 'tree' in input ? input.tree : buildSessionListTreeRows({ items: input.items });
     const sourceRowId = resolveSourceRowIdFromDragKey(input.sessionDragKey, tree);
     const treeSource = buildSessionListDragSource({ tree, sourceRowId });
 
@@ -210,11 +218,11 @@ export function buildSessionListDragSnapshot(input: SessionListDragSnapshotInput
         snapshotId: `session-drag-${snapshotSequence}`,
         signature: buildSignature({
             sourceRowId,
-            items: input.items,
+            items: tree.items,
         }),
-        frozenItems: input.items,
+        frozenItems: tree.items,
         frozenViewItems: input.viewItems,
-        topology: buildTopology(tree),
+        topology: readTopology(tree),
         source,
         foldersFeatureEnabled: input.foldersFeatureEnabled,
     };
