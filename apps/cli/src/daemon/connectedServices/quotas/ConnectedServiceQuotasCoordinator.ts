@@ -321,6 +321,7 @@ export class ConnectedServiceQuotasCoordinator {
   private readonly softSwitchPolicyGuard: ConnectedServiceQuotaSoftSwitchPolicyGuard | null;
   private readonly sameAccountFanoutStrategyResolver: ConnectedServiceSameAccountFanoutStrategyResolver | null;
   private readonly refreshConnectedServiceCredentialForQuota: RefreshConnectedServiceCredentialForQuota | null;
+  private readonly credentialRefreshWindowMs: number;
   private readonly runtimeAuthApplyCapabilityResolver: ConnectedServiceRuntimeAuthApplyCapabilityResolver | null;
   private readonly readRuntimeAccountIdentity: RuntimeAccountIdentityReader | null;
   private readonly readPersistedSessionAccountIdentity: PersistedSessionAccountIdentityReader | null;
@@ -468,6 +469,10 @@ export class ConnectedServiceQuotasCoordinator {
     this.softSwitchPolicyGuard = params.softSwitchPolicyGuard ?? null;
     this.sameAccountFanoutStrategyResolver = params.sameAccountFanoutStrategyResolver ?? null;
     this.refreshConnectedServiceCredentialForQuota = params.refreshConnectedServiceCredentialForQuota ?? null;
+    this.credentialRefreshWindowMs =
+      typeof params.credentialRefreshWindowMs === 'number' && Number.isFinite(params.credentialRefreshWindowMs)
+        ? Math.max(0, Math.trunc(params.credentialRefreshWindowMs))
+        : 0;
     this.runtimeAuthApplyCapabilityResolver = params.runtimeAuthApplyCapabilityResolver ?? null;
     this.readRuntimeAccountIdentity = params.readRuntimeAccountIdentity ?? null;
     this.readPersistedSessionAccountIdentity = params.readPersistedSessionAccountIdentity ?? null;
@@ -2764,6 +2769,7 @@ export class ConnectedServiceQuotasCoordinator {
     serviceId: ConnectedServiceId;
     profileId: string;
     expectedCredentialRevision: ConnectedServiceCredentialRevisionV1 | null;
+    credentialExpired?: boolean;
     error: unknown;
     now: number;
   }>): Promise<ConnectedServiceCredentialHealthV1['status'] | null> {
@@ -2779,7 +2785,10 @@ export class ConnectedServiceQuotasCoordinator {
     const health = buildQuotaAuthFailureCredentialHealth(input.error, input.now, {
       consecutiveFailuresBeforeCurrent: existingFailureState?.consecutiveFailures ?? 0,
     });
-    if (shouldProbeCredentialRefreshForQuotaFailure(input.error, { consecutiveFailures })) {
+    if (shouldProbeCredentialRefreshForQuotaFailure(input.error, {
+      consecutiveFailures,
+      credentialExpired: input.credentialExpired === true,
+    })) {
       const refreshProbe = this.refreshConnectedServiceCredentialForQuota;
       let probe: ConnectedServiceQuotaCredentialRefreshOutcome | null = null;
       if (refreshProbe) {
@@ -3148,6 +3157,7 @@ export class ConnectedServiceQuotasCoordinator {
         };
         if (deferUntilBackoff()) return;
         let expectedCredentialRevision: ConnectedServiceCredentialRevisionV1 | null = null;
+        let credentialExpired = false;
         try {
           // Lease acquisition is a mutation. Do not start it after expiry and always await it once started.
           const lease = await this.acquireQuotaFetchLease({
@@ -3208,6 +3218,10 @@ export class ConnectedServiceQuotasCoordinator {
             signal: deadlineAtMs === null ? undefined : deadlineController.signal,
           });
           expectedCredentialRevision = credential.credentialRevision;
+          credentialExpired = credential.record?.kind === 'oauth'
+            && typeof credential.record.expiresAt === 'number'
+            && Number.isFinite(credential.record.expiresAt)
+            && credential.record.expiresAt <= this.now();
           if (deadlineExceeded()) return;
           if (!credential.record) {
             completedProfileIdSet.add(profileId);
@@ -3264,6 +3278,7 @@ export class ConnectedServiceQuotasCoordinator {
             serviceId,
             profileId,
             expectedCredentialRevision,
+            credentialExpired,
             error,
             now,
           }).catch(() => false);
@@ -3478,6 +3493,42 @@ export class ConnectedServiceQuotasCoordinator {
     signal?: AbortSignal;
   }>): Promise<ResolvedQuotaCredential> {
     let credential = await this.readCurrentCredentialForQuota(input);
+    const currentRecord = credential.record;
+    if (
+      currentRecord?.kind === 'oauth'
+      && typeof currentRecord.expiresAt === 'number'
+      && Number.isFinite(currentRecord.expiresAt)
+      && currentRecord.expiresAt - this.now() <= this.credentialRefreshWindowMs
+      && this.refreshConnectedServiceCredentialForQuota
+    ) {
+      try {
+        const refreshed = await this.refreshConnectedServiceCredentialForQuota({
+          serviceId: input.serviceId,
+          profileId: input.profileId,
+          force: false,
+          reason: 'near_expiry',
+        });
+        if (refreshed?.reauthRequired) {
+          return {
+            ...credential,
+            record: null,
+            credentialRevision: refreshed.credentialRevision ?? credential.credentialRevision,
+          };
+        }
+        if (refreshed?.record) {
+          credential = {
+            ...credential,
+            record: refreshed.record,
+            credentialRevision: refreshed.credentialRevision ?? credential.credentialRevision,
+          };
+        }
+      } catch {
+        logger.infoFile('[ConnectedServices] Near-expiry quota credential refresh unavailable', {
+          serviceId: input.serviceId,
+          profileId: input.profileId,
+        });
+      }
+    }
     if (!connectedServiceUsageRequiresOrganizationId(input.serviceId)) return credential;
     if (credential.record && !readCredentialAccountIdentity(credential.record)?.providerOrganizationId
       && this.refreshConnectedServiceCredentialForQuota) {
@@ -4735,10 +4786,15 @@ export class ConnectedServiceQuotasCoordinator {
           this.failureStateByBindingKey.delete(bindingKey);
         } catch (error) {
           const bindingKey = this.makeBindingKey({ serviceId, profileId });
+          const credentialExpired = failureCredential?.kind === 'oauth'
+            && typeof failureCredential.expiresAt === 'number'
+            && Number.isFinite(failureCredential.expiresAt)
+            && failureCredential.expiresAt <= this.now();
           const credentialHealthStatus = await this.persistCredentialHealthForQuotaFailure({
             serviceId,
             profileId,
             expectedCredentialRevision,
+            credentialExpired,
             error,
             now,
           }).catch(() => {

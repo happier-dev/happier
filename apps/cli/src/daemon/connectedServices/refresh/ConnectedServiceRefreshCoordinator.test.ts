@@ -6623,6 +6623,151 @@ afterEach(() => {
     expect(storedRecord.oauth?.scope).toBe('user:inference user:profile user:sessions:claude_code user:mcp_servers user:file_upload');
     expect(storedRecord.oauth?.tokenType).toBe('Bearer');
   });
+
+  it('proactively checks near-expiry standby pool OAuth profiles via projectedPoolProfilesProvider and settles with zero polls when unexpired', async () => {
+    const baseDir = await mkdtemp(join(tmpdir(), 'happier-pool-refresh-base-'));
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-pool-refresh-server-'));
+    const credentials: Credentials = {
+      token: 'happy-token',
+      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
+    };
+
+    let now = 1_700_000_000_000;
+    const healthyBackup = buildConnectedServiceCredentialRecord({
+      now: now - 3_600_000,
+      serviceId: 'claude-subscription',
+      profileId: 'backup-healthy',
+      kind: 'oauth',
+      expiresAt: now + 3_600_000,
+      oauth: {
+        accessToken: 'access-healthy',
+        refreshToken: 'refresh-healthy',
+        idToken: null,
+        scope: 'user:inference user:profile user:sessions:claude_code',
+        tokenType: 'Bearer',
+        providerAccountId: 'acct-healthy',
+        providerEmail: 'healthy@example.com',
+      },
+    });
+    const expiringBackup = buildConnectedServiceCredentialRecord({
+      now: now - 3_600_000,
+      serviceId: 'claude-subscription',
+      profileId: 'backup-expiring',
+      kind: 'oauth',
+      expiresAt: now + 60_000,
+      oauth: {
+        accessToken: 'access-expiring',
+        refreshToken: 'refresh-expiring',
+        idToken: null,
+        scope: 'user:inference user:profile user:sessions:claude_code',
+        tokenType: 'Bearer',
+        providerAccountId: 'acct-expiring',
+        providerEmail: 'expiring@example.com',
+      },
+    });
+    const revokedBackup = buildConnectedServiceCredentialRecord({
+      now: now - 3_600_000,
+      serviceId: 'claude-subscription',
+      profileId: 'backup-revoked',
+      kind: 'oauth',
+      expiresAt: now - 60_000,
+      oauth: {
+        accessToken: 'access-revoked',
+        refreshToken: 'refresh-revoked',
+        idToken: null,
+        scope: 'user:inference user:profile user:sessions:claude_code',
+        tokenType: 'Bearer',
+        providerAccountId: 'acct-revoked',
+        providerEmail: 'revoked@example.com',
+      },
+    });
+
+    const api = {
+      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
+      getConnectedServiceCredentialPlain: vi.fn(async ({ profileId }: { profileId: string }) => {
+        const v = profileId === 'backup-healthy'
+          ? healthyBackup
+          : profileId === 'backup-expiring'
+            ? expiringBackup
+            : revokedBackup;
+        return { content: { t: 'plain' as const, v } };
+      }),
+      getConnectedServiceCredentialSealed: vi.fn(async () => null),
+      acquireConnectedServiceRefreshLease: vi.fn(async () => ({ acquired: true, leaseUntil: now + 60_000 })),
+      registerConnectedServiceCredentialPlain: vi.fn(async () => {}),
+      updateConnectedServiceCredentialHealth: vi.fn(async () => {}),
+      listConnectedServiceAuthGroups: vi.fn(async () => []),
+    } as unknown as ApiClient;
+    completeCredentialAuthorityBoundaryFixture(api);
+
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/oauth/profile')) {
+        return new Response(JSON.stringify({
+          organization: { uuid: 'org-expiring', organization_type: 'claude_max' },
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      const bodyText = typeof init?.body === 'string' ? init.body : '';
+      if (bodyText.includes('refresh-expiring')) {
+        return new Response(JSON.stringify({
+          access_token: 'access-refreshed',
+          refresh_token: 'refresh-refreshed',
+          expires_in: 28800,
+          token_type: 'Bearer',
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({
+        error: 'invalid_grant',
+        error_description: 'Refresh token revoked',
+      }), { status: 400, headers: { 'content-type': 'application/json' } });
+    }) as unknown as typeof fetch);
+
+    const notifications: Array<{ profileId: string; healthStatus: string }> = [];
+    const coordinator = new ConnectedServiceRefreshCoordinator({
+      api,
+      credentials,
+      machineIdProvider: () => 'machine-pool',
+      ownerIdProvider: () => 'machine-pool:daemon-1',
+      activeServerDir,
+      baseDir,
+      refreshWindowMs: 10 * 60_000,
+      refreshLeaseMs: 30_000,
+      now: () => now,
+      projectedPoolProfilesProvider: () => [
+        { serviceId: 'claude-subscription', profileId: 'backup-healthy', status: 'connected', expiresAt: now + 3_600_000 },
+        { serviceId: 'claude-subscription', profileId: 'backup-expiring', status: 'connected', expiresAt: now + 60_000 },
+        { serviceId: 'claude-subscription', profileId: 'backup-revoked', status: 'connected', expiresAt: now - 60_000 },
+      ],
+      onCredentialHealthNotification: ({ diagnostic, healthStatus }) => {
+        notifications.push({ profileId: diagnostic.profileId, healthStatus });
+      },
+    });
+
+    await expect(coordinator.tickOnce()).rejects.toThrow();
+
+    expect((api as any).getConnectedServiceCredentialPlain).not.toHaveBeenCalledWith(
+      expect.objectContaining({ profileId: 'backup-healthy' }),
+    );
+    expect((api as any).registerConnectedServiceCredentialPlain).toHaveBeenCalledWith(
+      expect.objectContaining({ profileId: 'backup-expiring' }),
+    );
+    expect((api as any).updateConnectedServiceCredentialHealth).toHaveBeenCalledWith(expect.objectContaining({
+      serviceId: 'claude-subscription',
+      profileId: 'backup-revoked',
+      health: expect.objectContaining({
+        status: 'needs_reauth',
+        reconnectRequired: true,
+        lastRefreshFailureKind: 'invalid_grant',
+      }),
+    }));
+    expect(notifications).toEqual([{ profileId: 'backup-revoked', healthStatus: 'reconnect_required' }]);
+
+    // Subsequent settled tick (30s later, before reprobe backoff and before refreshed expiry window) issues zero server reads
+    const plainCallsAfterTick1 = (api as any).getConnectedServiceCredentialPlain.mock.calls.length;
+    now += 30_000;
+    await coordinator.tickOnce();
+    expect((api as any).getConnectedServiceCredentialPlain).toHaveBeenCalledTimes(plainCallsAfterTick1);
+  });
 });
 
 /**

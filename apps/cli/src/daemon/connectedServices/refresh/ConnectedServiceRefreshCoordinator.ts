@@ -83,6 +83,7 @@ import {
   clearRegisteredGroupMemberRuntimeStateWithPositiveEvidence,
 } from './memberRuntimeStateEvidence';
 import type {
+  ConnectedServiceProjectedAccountPoolOauthProfile,
   ConnectedServiceProjectedCredentialBoundary,
 } from '../accountGroups/generation/connectedServiceProjectionSnapshot';
 import {
@@ -241,6 +242,14 @@ export class ConnectedServiceRefreshCoordinator {
     group: Readonly<{ activeProfileId: string | null; generation: number }> | null;
   }>>();
   private readonly credentialHealthReprobeState = new Map<string, CredentialHealthReprobeState>();
+  private readonly verifiedScheduledExpiryByKey = new Map<string, Readonly<{
+    expiresAt: number;
+    credentialRevision: string | null;
+  }>>();
+  private readonly scheduledRetryBackoffByKey = new Map<string, Readonly<{
+    failureCount: number;
+    nextRetryAt: number;
+  }>>();
 
   constructor(private readonly params: Readonly<{
     api: ApiClient;
@@ -255,6 +264,7 @@ export class ConnectedServiceRefreshCoordinator {
     sleepMs?: (ms: number) => Promise<void>;
     now: () => number;
     resolveProjectedCredentialHealth?: (serviceId: ConnectedServiceId, profileId: string) => ConnectedServiceProfileHealth;
+    projectedPoolProfilesProvider?: () => ReadonlyArray<ConnectedServiceProjectedAccountPoolOauthProfile>;
     accountSettingsProvider?: () => AccountSettings | Readonly<Record<string, unknown>> | null | undefined;
     processEnv?: NodeJS.ProcessEnv;
     onAuthUpdated?: (event: Readonly<{
@@ -335,6 +345,21 @@ export class ConnectedServiceRefreshCoordinator {
       for (const binding of target.bindings) {
         unique.set(bindingKey(binding), binding);
       }
+    }
+
+    for (const profile of this.params.projectedPoolProfilesProvider?.() ?? []) {
+      const binding: BoundProfile = { serviceId: profile.serviceId, profileId: profile.profileId };
+      const key = bindingKey(binding);
+      if (unique.has(key)) continue;
+      if (isReconnectRequiredProfileStatus(profile.status)) continue;
+      const reprobe = this.credentialHealthReprobeState.get(key);
+      if (reprobe && now < reprobe.nextProbeAt) continue;
+      const retryBackoff = this.scheduledRetryBackoffByKey.get(key);
+      if (retryBackoff && now < retryBackoff.nextRetryAt) continue;
+      const effectiveExpiresAt = this.verifiedScheduledExpiryByKey.get(key)?.expiresAt ?? profile.expiresAt;
+      if (typeof effectiveExpiresAt !== 'number' || !Number.isFinite(effectiveExpiresAt)) continue;
+      if (effectiveExpiresAt - now > this.params.refreshWindowMs) continue;
+      unique.set(key, binding);
     }
 
     for (const binding of unique.values()) {
@@ -733,7 +758,22 @@ export class ConnectedServiceRefreshCoordinator {
     const profileId = String(input.profileId ?? '').trim();
     if (!profileId) return;
     const binding = { serviceId: input.serviceId, profileId } satisfies BoundProfile;
+    const key = bindingKey(binding);
+    const knownRevision = input.credentialBoundary.status === 'present'
+      ? input.credentialBoundary.credentialRevision
+      : null;
+    const previousExpiry = this.verifiedScheduledExpiryByKey.get(key);
+    if (
+      input.credentialBoundary.status === 'absent'
+      || !previousExpiry
+      || knownRevision === null
+      || previousExpiry.credentialRevision !== knownRevision
+    ) {
+      this.verifiedScheduledExpiryByKey.delete(key);
+      this.scheduledRetryBackoffByKey.delete(key);
+    }
     if (input.credentialBoundary.status === 'absent') {
+      this.resetCredentialHealthReprobe(binding);
       const affectedTargets = this.runtimeRegistry.listRefreshTargets().filter((target) =>
         target.bindings.some((candidate) => (
           candidate.serviceId === binding.serviceId
@@ -908,6 +948,16 @@ export class ConnectedServiceRefreshCoordinator {
     });
   }
 
+  private armScheduledRetryBackoff(binding: BoundProfile, now: number): void {
+    const key = bindingKey(binding);
+    const previous = this.scheduledRetryBackoffByKey.get(key);
+    const failureCount = (previous?.failureCount ?? 0) + 1;
+    this.scheduledRetryBackoffByKey.set(key, {
+      failureCount,
+      nextRetryAt: now + credentialHealthReprobeDelayMs(failureCount - 1),
+    });
+  }
+
   private async refreshOauthBinding(
     binding: BoundProfile,
     now: number,
@@ -1012,6 +1062,25 @@ export class ConnectedServiceRefreshCoordinator {
         && result.diagnostic.category !== undefined)
     )) {
       this.armCredentialHealthReprobeBackoff(binding, result.credentialRevision, this.params.now());
+    }
+    const key = bindingKey(binding);
+    if (result.status === 'refreshed' || result.status === 'not_needed') {
+      this.scheduledRetryBackoffByKey.delete(key);
+      const observedExpiresAt = result.credential?.kind === 'oauth' ? result.credential.expiresAt : null;
+      if (typeof observedExpiresAt === 'number' && Number.isFinite(observedExpiresAt)) {
+        this.verifiedScheduledExpiryByKey.set(key, {
+          expiresAt: observedExpiresAt,
+          credentialRevision: result.credentialRevision ?? null,
+        });
+      }
+    } else if (result.status === 'refresh_failed') {
+      if (isReauthRequiredFailure(result.diagnostic.category ?? 'unknown')) {
+        this.verifiedScheduledExpiryByKey.delete(key);
+      } else {
+        this.armScheduledRetryBackoff(binding, this.params.now());
+      }
+    } else if (result.status === 'credential_missing' || result.status === 'blocked_by_credential_health') {
+      this.verifiedScheduledExpiryByKey.delete(key);
     }
     this.logRefreshDiagnostic(finalizedResult.diagnostic);
     if (result.mutationKind === 'provider_context') return finalizedResult;

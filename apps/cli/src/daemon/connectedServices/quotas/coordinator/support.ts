@@ -659,13 +659,14 @@ export function isTerminalQuotaAuthFailure(error: unknown): boolean {
 
 export function shouldProbeCredentialRefreshForQuotaFailure(
   error: unknown,
-  options: Readonly<{ consecutiveFailures: number }>,
+  options: Readonly<{ consecutiveFailures: number; credentialExpired?: boolean }>,
 ): boolean {
   const record = isRecord(error) ? error : null;
   if (!record) return false;
   if (record.reconnectRequired === true) return true;
   if (record.status === 403) return true;
   if (record.status === 401 || record.quotaFetchErrorCode === 'auth_failure') {
+    if (options.credentialExpired === true) return true;
     return options.consecutiveFailures >= QUOTA_AUTH_FAILURE_REAUTH_CONSECUTIVE_FAILURES;
   }
   return false;
