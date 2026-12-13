@@ -23,6 +23,7 @@ type McpPreparationInput = Parameters<typeof resolveRunnerMcpServers>[0];
  * returned relays are private to the admitted runtime that owns user approval. */
 export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdmittedSessionCapabilitySource>[0] & Readonly<{
   machineId: string;
+  isCurrent(): Promise<boolean>;
   directory: string;
   agentId: string;
   lifetime: AbortSignal;
@@ -42,10 +43,17 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
     return { facts: { kind: 'selected_mcp', mcpServers: {}, mcpServerIdentities: {}, mcpToolApprovalSettings: {}, mcpServersStrictMode: false },
       dispose: async () => {} };
   }
-  const snapshot = await source.readMcpAccountSnapshot();
-  if (!snapshot) return null;
+  if (!await bootstrap.ensureAccountSettingsCurrent(input.signal)) return null;
   const operationContext = bootstrap.savedSecretOperationContext;
   const serverBinding = { serverId: bootstrap.attribution.serverId, serverUrl: bootstrap.serverHttpBaseUrl };
+  const catalog = await createCliMcpServerStoreForOperation({
+    operationContext, serverId: serverBinding.serverId, signal: input.signal,
+  }).readCatalogForOperation();
+  const snapshot = operationContext.readSnapshot();
+  const publishedCatalog = snapshot?.mcpServerCatalog;
+  if (!snapshot || !publishedCatalog || publishedCatalog.status !== catalog.status
+    || ('revision' in catalog && (!('revision' in publishedCatalog)
+      || publishedCatalog.revision !== catalog.revision || publishedCatalog.authority !== catalog.authority))) return null;
   let publishedFacts: SelectedMcpFacts | undefined;
   const isAdmittedTurn = async (rawWitness: unknown, signal: AbortSignal) => {
     const witness = AgentRuntimeDaemonServiceTurnWitnessV1Schema.safeParse(rawWitness);

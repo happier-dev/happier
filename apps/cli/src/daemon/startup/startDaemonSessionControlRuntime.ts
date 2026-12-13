@@ -13731,7 +13731,7 @@ export async function startDaemonSessionControlRuntime(
               const registry = await acquireDaemonPluginRuntimeRegistryLease();
               let keep = false;
               try {
-                if (!isRuntimeCurrent() || !await isCurrent()) return unavailable;
+                if (!isRuntimeCurrent()) return unavailable;
                 const prepared = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => prepareAdmittedSessionMcp({
                   sessionId, bootstrap, signal, isCurrent, machineId: params.machineId, directory: context.invocationContext.cwd,
                   agentId: context.retainedAgent.agentId, registry: registry.registry,
