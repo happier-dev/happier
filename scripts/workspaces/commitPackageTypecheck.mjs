@@ -2075,14 +2075,20 @@ function typecheckWorkerConnections(repo, env, resourceClass) {
   const primary = gitAt(repo)(['worktree', 'list', '--porcelain', '-z']).split('\0', 1)[0].slice('worktree '.length);
   const launcher = join(primary, 'apps/stack/bin/hstack-exec');
   if (!existsSync(launcher)) return new Map();
-  const output = execFileSync(launcher, [`--execution-workers-with-memory-floor=${resourceClass}`], { cwd: primary, env, encoding: 'utf8' });
+  const gateEntry = resourceClass === 'gate-entry-loads';
+  const query = gateEntry ? '--execution-workers-with-resource-floors' : '--execution-workers-with-memory-floor';
+  const output = execFileSync(launcher, [`${query}=${resourceClass}`], { cwd: primary, env, encoding: 'utf8' });
   const fields = output.split('\0');
   const connections = new Map();
-  for (let i = 0; i + 5 < fields.length; i += 6) {
-    const [name, alias, config, cliHomeDir, remotePath, floor] = fields.slice(i, i + 6);
+  const fieldCount = gateEntry ? 7 : 6;
+  for (let i = 0; i + fieldCount <= fields.length - 1; i += fieldCount) {
+    const [name, alias, config, cliHomeDir, remotePath, floor, diskFloor] = fields.slice(i, i + fieldCount);
     const hostMemoryFloorKiB = Number(floor);
+    const hostDiskFloorBytes = Number(diskFloor);
+    if (gateEntry && (!/^\d+$/u.test(diskFloor ?? '') || !Number.isSafeInteger(hostDiskFloorBytes))) continue;
     if (name && alias && config && cliHomeDir && Number.isSafeInteger(hostMemoryFloorKiB) && hostMemoryFloorKiB >= 0) {
-      connections.set(name, { alias, config, cliHomeDir, hostMemoryFloorKiB, remotePath: remotePath.split(':').filter(Boolean) });
+      connections.set(name, { alias, config, cliHomeDir, hostMemoryFloorKiB,
+        ...(gateEntry ? { hostDiskFloorBytes } : {}), remotePath: remotePath.split(':').filter(Boolean) });
     }
   }
   return connections;
@@ -2167,6 +2173,9 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
       'export HAPPIER_GIT_WORKER_REQUEST="$runner/worker-request.json"']),
     'export HAPPIER_DEV_TARGET_EXECUTION=1',
     `export HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB=${ssh.hostMemoryFloorKiB}`,
+    ...(args.includes('--worker-runtime-entry-loads') ? ['export HAPPIER_GIT_WORKER_REQUIRE_DISK_FLOOR=1'] : []),
+    ...(Number.isSafeInteger(ssh.hostDiskFloorBytes)
+      ? [`export HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES=${ssh.hostDiskFloorBytes}`] : []),
     ...(gateArrival ? [`export HAPPIER_COMMIT_GATE_ARRIVED_AT=${posixQuote(gateArrival)}`] : []),
     ...(compiler ? [`export HAPPIER_TYPESCRIPT_COMPILER=${posixQuote(compiler)}`] : []),
     `export HAPPIER_STACK_PM_CACHE_BASE_DIR=${posixQuote(`${ssh.cliHomeDir}/cache`)}`,

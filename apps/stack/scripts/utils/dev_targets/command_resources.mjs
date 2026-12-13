@@ -108,7 +108,7 @@ export const HEAVYWEIGHT_COMMAND_RESOURCES = Object.freeze({
   // validation-floor-sizing-1104/measurements.json; round up without margin.
   'entry-loads': { memoryKiB: ENTRY_LOAD_MEMORY_KIB, cpuCores: ENTRY_LOAD_CPU_CORES, diskClass: 'validation' },
   // The gate uses the entry-load envelope and learns its exact-tree identity separately.
-  'gate-entry-loads': { memoryKiB: ENTRY_LOAD_MEMORY_KIB, cpuCores: COMMIT_ENTRY_CPU_CORES, diskClass: 'validation' },
+  'gate-entry-loads': { memoryKiB: ENTRY_LOAD_MEMORY_KIB, cpuCores: COMMIT_ENTRY_CPU_CORES, diskClass: 'gate-entry-loads' },
   // Fresh Linux source-test processes peaked at 103,824 KiB;
   // SYSTEMIC-DELETE/step10-native-source-test-measurement.log. Only one
   // proven built-in/source-only file receives this class;

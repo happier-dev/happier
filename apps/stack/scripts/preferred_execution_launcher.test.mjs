@@ -2257,6 +2257,7 @@ test('Git-tree worker selection ranks a queued worktree behind an idle peer', as
 test('the worker connection query applies the dispatch pool and exclusions before SSH', async t => {
   const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
   fixture.config.targets[1].autoHostMemoryFloorKiB = 30 * 1024 * 1024;
+  fixture.config.targets[1].hostDiskFloorBytes = 25_000_000_000;
   await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'),
     renderNativeExecutionProjection(fixture.config, { repoRoot }));
   const env = { ...fixture.invocation.env, HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS: 'starved' };
@@ -2272,6 +2273,10 @@ test('the worker connection query applies the dispatch pool and exclusions befor
     { ...fixture.invocation, env });
   assert.equal(guarded.status, 0, guarded.stderr);
   assert.deepEqual(guarded.stdout.split('\0'), [...fields.slice(0, 5), String(30 * 1024 * 1024), '']);
+  const gitWorker = spawnSync('/bin/sh', [launcher, '--execution-workers-with-resource-floors=gate-entry-loads'],
+    { ...fixture.invocation, env });
+  assert.equal(gitWorker.status, 0, gitWorker.stderr);
+  assert.deepEqual(gitWorker.stdout.split('\0'), [...fields.slice(0, 5), String(30 * 1024 * 1024), '25000000000', '']);
   assert.equal(await readFile(env.FIXTURE_TRACE, 'utf8').catch(error => {
     if (error.code !== 'ENOENT') throw error;
     return '';

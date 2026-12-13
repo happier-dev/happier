@@ -12,6 +12,7 @@ import { getHappierTempRootForUid, prepareHappierTempDirOwnerCleanup, readHappie
 
 const writeRootsByClass = {
   validation: ['repoDir'],
+  'gate-entry-loads': ['repoDir', 'scratchRoot'],
   'source-replica': ['repoDir'],
   'dependency-install': ['repoDir', 'cacheBaseDir'],
   'package-dist': ['repoDir'],
@@ -24,6 +25,8 @@ const writeRootsByClass = {
 // Largest observed validation TMPDIR on mac2-linux (2026-11-01):
 // 1,886,444 KiB allocated. Leave room for another run before placing work.
 const measuredValidationScratchBytes = 1_931_718_656;
+// Full-tree entry-load extraction on the loaded 0.3 worker, 2026-12-13.
+const measuredEntryLoadScratchBytes = 1_400_000_000;
 
 function directory(path) {
   try { return lstatSync(path).isDirectory(); }
@@ -106,7 +109,7 @@ async function reapRuntimeBuildStaging(cacheBaseDir, scratchRoot, procRoot, owne
 
 // Refuse exhaustion and measured additional writes. Resident
 // dependencies, caches and other jobs' outputs are not additional demand.
-export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass = 'runtime-build', scratchRoot = tmpdir(), requiredAdditionalBytes = 0, minimumFreeBytes = 0, observeFilesystem = observeWorkerFilesystem }) {
+export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass = 'runtime-build', scratchRoot = tmpdir(), requiredAdditionalBytes = 0, minimumFreeBytes = 0, reservations = new Map(), observeFilesystem = observeWorkerFilesystem }) {
   if (!Number.isSafeInteger(requiredAdditionalBytes) || requiredAdditionalBytes < 0) {
     throw new Error('worker additional-write measurement must be a nonnegative safe integer');
   }
@@ -115,6 +118,7 @@ export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandCl
   }
   // The same catalog owns memory and disk demand.
   commandClass = resolveAdmissionDiskClass(commandClass);
+  if (commandClass === 'gate-entry-loads') requiredAdditionalBytes = Math.max(requiredAdditionalBytes, measuredEntryLoadScratchBytes);
   if (commandClass === 'validation') requiredAdditionalBytes = Math.max(requiredAdditionalBytes, measuredValidationScratchBytes);
   if (!Object.hasOwn(writeRootsByClass, commandClass)) throw new Error(`unknown worker disk class: ${commandClass}`);
   const observations = new Map();
@@ -126,13 +130,18 @@ export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandCl
   }
   const filesystems = [...observations.values()];
   const belowFloor = filesystems.some(fs => fs.availableBytes < minimumFreeBytes);
-  const admitted = !belowFloor && filesystems.every(fs => fs.availableBytes > requiredAdditionalBytes);
-  return { admitted, commandClass, filesystems,
+  const fits = (fs, reservedBytes) => fs.availableBytes > 0
+    && fs.availableBytes - reservedBytes - requiredAdditionalBytes >= minimumFreeBytes;
+  const fitsAlone = filesystems.every(fs => fits(fs, 0));
+  const admitted = fitsAlone && filesystems.every(fs => fits(fs, reservations.get(fs.device) ?? 0));
+  return { admitted, waitingForReservations: fitsAlone && !admitted, commandClass, filesystems,
+    requiredAdditionalBytes,
     ...(belowFloor ? { code: 'WORKER_DISK_FLOOR_NOT_MET', minimumFreeBytes } : {}),
     reason: admitted ? 'ready'
+    : fitsAlone ? 'worker disk headroom reserved by live grants'
     : filesystems.some(fs => fs.availableBytes === 0) ? 'worker write filesystem exhausted'
       : belowFloor ? `worker disk headroom below configured host floor (${minimumFreeBytes} bytes free required)`
-      : `worker disk headroom below measured additional writes (requires>${requiredAdditionalBytes} bytes free)` };
+      : `worker disk headroom below host floor after measured additional writes (${minimumFreeBytes} + ${requiredAdditionalBytes} bytes)` };
 }
 
 export async function admitWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass, scratchRoot = tmpdir(), additionalScratchRoots = [], requiredAdditionalBytes = 0, minimumFreeBytes = 0, procRoot = '/proc', ownerUid = process.getuid(), observeFilesystem = observeWorkerFilesystem, maintenance = false }) {

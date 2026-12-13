@@ -23,7 +23,10 @@ test('disk admission applies the configured host floor in addition to class dema
   assert.equal(below.minimumFreeBytes, minimumFreeBytes);
   assert.equal(below.filesystems[0].availableBytes, availableBytes);
   assert.match(below.reason, /25000000000/);
-  availableBytes = minimumFreeBytes;
+  const knownValidationScratch = 1_931_718_656;
+  availableBytes = minimumFreeBytes + knownValidationScratch - 1;
+  assert.equal((await inspectWorkerDiskBudget(options)).admitted, false);
+  availableBytes++;
   assert.equal((await inspectWorkerDiskBudget(options)).admitted, true);
 });
 
@@ -154,9 +157,9 @@ test('validation refuses less than the measured validation scratch footprint on 
         observeFilesystem: path => ({ device: path, availableBytes,
           totalBytes: 248505155584 }) };
       const result = await inspectWorkerDiskBudget(options);
-      assert.equal(result.admitted, availableBytes > measuredScratchBytes, `${commandClass}: free=${availableBytes}`);
+      assert.equal(result.admitted, availableBytes >= measuredScratchBytes, `${commandClass}: free=${availableBytes}`);
       if (!result.admitted) assert.match(result.reason, /measured.*1931718656/);
-      assert.equal((await inspectWorkerDiskBudget({ ...options, requiredAdditionalBytes: measuredScratchBytes + 1 })).admitted, false,
+      assert.equal((await inspectWorkerDiskBudget({ ...options, requiredAdditionalBytes: measuredScratchBytes + 2 })).admitted, false,
         'larger measured demand remains authoritative');
     }
   }
@@ -181,8 +184,8 @@ test('validation preserves larger explicit additional-write measurements', async
     for (const availableBytes of [0, 1, 1_931_718_657]) {
       const options = { repoDir: '/fixture/repo', cacheBaseDir: '/fixture/cache', commandClass,
         observeFilesystem: () => ({ device: 'fixture', availableBytes, totalBytes: 248505155584 }) };
-      assert.equal((await inspectWorkerDiskBudget(options)).admitted, availableBytes > 1_931_718_656, `${commandClass} at ${availableBytes}`);
-      assert.equal((await inspectWorkerDiskBudget({ ...options, requiredAdditionalBytes: availableBytes })).admitted, false,
+      assert.equal((await inspectWorkerDiskBudget(options)).admitted, availableBytes >= 1_931_718_656, `${commandClass} at ${availableBytes}`);
+      assert.equal((await inspectWorkerDiskBudget({ ...options, requiredAdditionalBytes: availableBytes + 1 })).admitted, false,
         'measured additional writes still require actual room');
     }
   }

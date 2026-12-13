@@ -68,7 +68,12 @@ case "${1-}" in
     list_execution_workers=1
     list_execution_workers_class=${1#*=}
     list_execution_workers_with_memory_floor=1 ;;
-  --execution-workers=|--execution-workers-with-memory-floor|--execution-workers-with-memory-floor=) exit 64 ;;
+  --execution-workers-with-resource-floors=?*)
+    [ "$#" -eq 1 ] || exit 64
+    list_execution_workers=1
+    list_execution_workers_class=${1#*=}
+    list_execution_workers_with_memory_floor=2 ;;
+  --execution-workers=|--execution-workers-with-memory-floor|--execution-workers-with-memory-floor=|--execution-workers-with-resource-floors|--execution-workers-with-resource-floors=) exit 64 ;;
 esac
 
 # The named command checkout supplies the default cwd: its root unless the

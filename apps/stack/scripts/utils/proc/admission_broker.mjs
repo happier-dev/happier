@@ -309,15 +309,16 @@ export async function readAdmissionMemorySample({ slots = [], waiters = [], read
 // block the host broker's succession (2026-11-17 20:47Z: a leaked test broker held
 // it and the controller's successor waited 8 min).
 const HOST_LEGACY_LOCK_PATH = '/tmp/happier-heavyweight-admission-v3/lock';
+const diskClassFor = request => request.resourceClass === 'gate-entry-loads' ? request.resourceClass : request.className;
 export function createAdmissionBroker({ root,
   oldLockPath = root === HOST_ADMISSION_ROOT ? HOST_LEGACY_LOCK_PATH : join(root, 'old-admission.lock'),
   oldLockFd, startupLockFd, sampleResources = readAdmissionMemorySample, readCpuCapacity = availableParallelism,
   readCpuPressure = sampleResources === readAdmissionMemorySample ? readLinuxHostRunnable : () => 0,
   readSlotWorkingSetKiB = readProcessJobScopeWorkingSetKiB, readSlotCpuUsageUsec = readProcessJobScopeCpuUsageUsec,
   admitDisk = request => request.cacheBaseDir
-    ? admitWorkerDiskBudget({ ...request, commandClass: request.className }) : { admitted: true },
+    ? admitWorkerDiskBudget({ ...request, commandClass: diskClassFor(request) }) : { admitted: true },
   checkDisk = request => request.cacheBaseDir
-    ? inspectWorkerDiskBudget({ ...request, commandClass: request.className }) : { admitted: true } } = {}) {
+    ? inspectWorkerDiskBudget({ ...request, commandClass: diskClassFor(request) }) : { admitted: true } } = {}) {
   const slots = new Map();
   const waiting = [];
   const observedSince = Date.now();
@@ -1111,6 +1112,23 @@ export function createAdmissionBroker({ root,
     }
     return true;
   }
+  async function observeDiskAtOffer(item) {
+    if (item.resourceClass !== 'gate-entry-loads') return checkDisk(item);
+    const reservations = new Map();
+    let recoveringDisk = false;
+    for (const slot of slots.values()) {
+      if (slot === item.slot) continue;
+      recoveringDisk ||= slot.recoveringDisk === true;
+      for (const { device, bytes } of slot.diskReservations ?? []) {
+        reservations.set(device, (reservations.get(device) ?? 0) + bytes);
+      }
+    }
+    const disk = await checkDisk({ ...item, reservations });
+    if (recoveringDisk && disk.admitted && disk.requiredAdditionalBytes > 0) {
+      return { ...disk, admitted: false, waitingForReservations: true, reason: 'recovering live disk reservations' };
+    }
+    return disk;
+  }
   async function release(slot) {
     if (!releaseReservation(slot)) return;
     slot.peer?.destroy();
@@ -1390,6 +1408,23 @@ export function createAdmissionBroker({ root,
         await observe();
         return drain({ memoryObserved: true });
       }
+      let disk;
+      try { disk = await observeDiskAtOffer(item); }
+      catch (error) {
+        recordFailure(error);
+        refuse(item, 'HSTACK_ADMISSION_UNAVAILABLE', error.code ?? error.name);
+        continue;
+      }
+      if (!disk.admitted) {
+        if (!disk.waitingForReservations || item.noWait) {
+          refuse(item, 'HSTACK_DISK_UNAVAILABLE', disk.reason);
+        } else if (!item.waitingForDisk) {
+          item.waitingForDisk = true;
+          send(item.socket, { kind: 'capacity-wait', resource: 'disk' });
+        }
+        continue;
+      }
+      item.waitingForDisk = false;
       // Announced to the waiter (its client logs it), so a backfill is visible in the run's log.
       const backfill = borrowKiB > 0 ? { borrowedKiB: borrowKiB, headStartInMs: Math.max(0, headStartAt - Date.now()) } : undefined;
       if (backfill) {
@@ -1402,13 +1437,17 @@ export function createAdmissionBroker({ root,
       const slotId = randomUUID();
       const pressureExempt = cpuCores > availableCpuCores;
       hasExemption ||= pressureExempt;
-      const address = slotAddress(root, item.pid, floorKiB, slotId, cpuCores, pressureExempt);
+      const holdsDisk = item.resourceClass === 'gate-entry-loads' && disk.requiredAdditionalBytes > 0;
+      const address = slotAddress(root, item.pid, floorKiB, slotId, cpuCores, pressureExempt, holdsDisk);
       const key = identityKey(item);
       const slot = { address, pid: item.pid, className: item.className, resourceClass: item.resourceClass, projects: item.projects, floorKiB, cpuCores, workers: cpuCores, control: item.socket,
         slotId, durationClass: item.durationClass, p99DurationMs: item.p99DurationMs, identityKey: key,
         identityDuration: item.identityDuration,
         memoryWarmupMs: recordedMemoryWarmupMs(key), pressureExempt,
         arrivedAt: item.arrivedAt, arrivalOrder: item.arrivalOrder, judgment: item.judgment };
+      if (holdsDisk) {
+        slot.diskReservations = disk.filesystems.map(({ device }) => ({ device, bytes: disk.requiredAdditionalBytes }));
+      }
       slots.set(address, slot);
       availableMemoryKiB -= floorKiB;
       availableCpuCores = Math.max(0, availableCpuCores - cpuCores);
@@ -1417,6 +1456,7 @@ export function createAdmissionBroker({ root,
       if (headPledge?.item === item) reserveHead();
       item.resourceSnapshot = resources.snapshot;
       send(item.socket, { kind: 'reserved', slotAddress: address, floorKiB, cpuCores, workers: slot.workers,
+        ...(slot.diskReservations ? { diskReservations: slot.diskReservations } : {}),
         ...(backfill ? { backfill } : {}) });
     }
     reserveHead(head);
@@ -1447,6 +1487,20 @@ export function createAdmissionBroker({ root,
     lines.on('line', line => {
       let metadata;
       try { metadata = JSON.parse(line); } catch { return; }
+      if (metadata.kind === 'slot-disk-reservations') {
+        const reservations = metadata.reservations;
+        if (slot.recoveringDisk && Array.isArray(reservations) && reservations.length > 0
+          && reservations.every(reservation => typeof reservation?.device === 'string'
+            && Number.isSafeInteger(reservation.bytes) && reservation.bytes > 0)) {
+          enqueue(async () => {
+            if (!slot.recoveringDisk) return;
+            slot.diskReservations = reservations;
+            slot.recoveringDisk = false;
+            await drain();
+          });
+        }
+        return;
+      }
       // Older retained clients sent lifetime memory.peak as slot-peak.
       // Only the working-set message may complete a new sample.
       if (metadata.kind === 'slot-working-set') {
@@ -1606,7 +1660,7 @@ export function createAdmissionBroker({ root,
         let disk;
         let hostMemoryFits = true;
         try {
-          disk = await checkDisk(item);
+          disk = await observeDiskAtOffer(item);
           if (disk.admitted && checkHostMemoryFloor) {
             hostMemoryFits = hostMemoryFloorFits(item, readLinuxHostAvailableMemoryKiB());
           }
@@ -1618,7 +1672,11 @@ export function createAdmissionBroker({ root,
           return;
         }
         if (!disk.admitted) {
-          refuse(item, 'HSTACK_DISK_UNAVAILABLE', disk.reason);
+          if (disk.waitingForReservations && !item.noWait) {
+            releaseReservation(item.slot);
+            item.slot = null;
+            send(socket, { kind: 'capacity-wait', releasedReservation: true, resource: 'disk' });
+          } else refuse(item, 'HSTACK_DISK_UNAVAILABLE', disk.reason);
           await releaseDecision();
           return;
         }
@@ -1677,6 +1735,8 @@ export function createAdmissionBroker({ root,
           && (!Number.isSafeInteger(request.autoHostMemoryFloorKiB) || request.autoHostMemoryFloorKiB < 0))
         || (request.minimumFreeBytes !== undefined
           && (!Number.isSafeInteger(request.minimumFreeBytes) || request.minimumFreeBytes < 0))
+        || (request.requireDiskFloor === true && (request.minimumFreeBytes === undefined || !request.cacheBaseDir))
+        || (request.scratchRoot !== undefined && typeof request.scratchRoot !== 'string')
         || !Number.isSafeInteger(request.pid) || request.pid <= 1 || typeof request.className !== 'string'
         || (request.resourceClass !== undefined && typeof request.resourceClass !== 'string')
         || (request.component !== undefined && typeof request.component !== 'string')

@@ -1037,6 +1037,82 @@ test('a command identity names the program it runs, not its env prefix or packag
   assert.equal(identity('vitest', 'sources/c.test.ts'), 'vitest');
 });
 
+test('Git gate client forwards its scratch floor and restores its disk charge on broker succession',
+  { skip: process.platform !== 'linux', timeout: 8000 }, async t => {
+    const fixture = await restartFixture(t);
+    const root = fixture.native.admissionRoot;
+    const scratchRoot = join(fixture.root, 'gate-scratch');
+    await mkdir(scratchRoot);
+    let availableKiB = 22_000_000;
+    const originalSpawnSync = childProcess.spawnSync;
+    t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
+      if (command !== 'df' || args[1] !== scratchRoot && args[1] !== fixture.root) {
+        return originalSpawnSync(command, args, options);
+      }
+      const available = args[1] === scratchRoot ? availableKiB : 40_000_000;
+      return { status: 0, stdout: `fixture 50000000 0 ${available} 0% ${args[1]}\n` };
+    });
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+    const startBroker = async () => {
+      const broker = createAdmissionBroker({ root, readCpuCapacity: () => 128,
+        sampleResources: async () => ({ availableMemoryKiB: 32 * 1024 ** 2, totalMemoryKiB: 32 * 1024 ** 2 }) });
+      await broker.start();
+      t.after(() => broker.close());
+      return broker;
+    };
+    const initialBroker = await startBroker();
+    const workerEnv = { ...buildNativeAdmissionFixtureEnv(), P03_COMMIT_TREE_WORK_DIR: scratchRoot,
+      HAPPIER_GIT_WORKER_REQUIRE_DISK_FLOOR: '1' };
+    const options = { root, className: 'gate-entry-loads', floorKiB: 1, machine: 'fixture',
+      repoDir: fixture.root, cacheBaseDir: fixture.root, noWait: true };
+    const gate = { ...options, env: { ...workerEnv, HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: '21000000000' } };
+    const missingPayload = () => assert.fail('an invalid or disk-blocked payload entered');
+    await assert.rejects(admissionClient.runAdmittedTask({ ...options, env: workerEnv }, missingPayload),
+      { code: 'HSTACK_INVALID_ADMISSION' });
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const cancel = new AbortController();
+    const first = admissionClient.runAdmittedTask(gate, async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    let second;
+    try {
+      await Promise.race([entered.promise, first]);
+      await assert.rejects(admissionClient.runAdmittedTask(gate, missingPayload), { code: 'HSTACK_DISK_UNAVAILABLE' });
+      await initialBroker.close();
+      await startBroker();
+      const announced = Promise.withResolvers();
+      const messages = t.mock.method(console, 'error', message => {
+        if (message.includes('waiting for admission')) announced.resolve('queued');
+      });
+      const signal = AbortSignal.any([cancel.signal, t.signal]);
+      second = admissionClient.runAdmittedTask({ ...gate, noWait: false, signal }, () => 'second entered');
+      assert.equal(await Promise.race([announced.promise, second]), 'queued');
+      assert.equal((await requestAdmissionSample(root)).activeCount, 1);
+      assert.ok(messages.mock.calls.some(call => call.arguments[0].includes('waiting for host disk')),
+        'the live client reports the offer-time disk wait');
+      // Widen the observation while the first callback still owns its recovered
+      // socket. An arrival triggers the next offer without releasing that slot.
+      availableKiB = 24_000_000;
+      await admissionClient.runAdmittedTask({ ...options, className: 'focused-validation', noWait: false,
+        env: buildNativeAdmissionFixtureEnv(), signal }, () => {});
+      assert.equal(await second, 'second entered');
+      release.resolve();
+      await first;
+      availableKiB = 22_000_000;
+      await admissionClient.runAdmittedTask({ ...options, className: 'focused-validation',
+        env: buildNativeAdmissionFixtureEnv(), signal }, async () => {
+        assert.equal(await admissionClient.runAdmittedTask(gate, () => 'gate entered'), 'gate entered');
+      });
+    } finally {
+      cancel.abort();
+      release.resolve();
+      await Promise.allSettled([first, second]);
+    }
+  });
+
 test('pinned heavyweight admission refuses below the target host memory floor',
   { skip: process.platform !== 'linux' }, async t => {
     const fixture = await restartFixture(t);

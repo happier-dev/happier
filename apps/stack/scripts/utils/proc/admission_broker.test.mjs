@@ -3783,6 +3783,57 @@ test('temporary memory pressure without broker slots is busy, not impossible phy
   await held.release();
 });
 
+test('worker disk reservations leave a fitting second request queued until the first exits', linux, async t => {
+  const totalBytes = 40_000_000_000;
+  const availableBytes = 22_500_000_000;
+  const diskOptions = request => ({ ...request, commandClass: request.resourceClass,
+    observeFilesystem: () => ({ device: 'worker-scratch', totalBytes, availableBytes }) });
+  const { root } = await fixture(t, {
+    admitDisk: request => admitWorkerDiskBudget(diskOptions(request)),
+    checkDisk: request => inspectWorkerDiskBudget(diskOptions(request)),
+  });
+  const options = { resourceClass: 'gate-entry-loads', minimumFreeBytes: 20_000_000_000 };
+  const first = await (await acquire(root, 10, t, options)).admit();
+  const second = await acquire(root, 10, t, options);
+  const held = await requestAdmissionSample(root);
+  assert.equal(held.activeCount, 1);
+  assert.equal(held.waitingCount, 1);
+  await first.release();
+  const resumed = await second.admit();
+  await resumed.release();
+});
+
+test('a successor waits for the disk reservation carried by a retained slot', { ...linux, timeout: 6000 }, async t => {
+  const diskOptions = request => ({ ...request, commandClass: request.resourceClass,
+    observeFilesystem: () => ({ device: 'worker-scratch', totalBytes: 40_000_000_000, availableBytes: 22_500_000_000 }) });
+  const admitDisk = request => admitWorkerDiskBudget(diskOptions(request));
+  const checkDisk = request => inspectWorkerDiskBudget(diskOptions(request));
+  const { root, broker, sampleResources } = await fixture(t, { admitDisk, checkDisk });
+  const options = { resourceClass: 'gate-entry-loads', minimumFreeBytes: 20_000_000_000 };
+  const holder = await (await acquire(root, 10, t, options)).admit();
+  await broker.close();
+
+  const successor = createAdmissionBroker({ root, oldLockPath: join(root, 'old-admission.lock'),
+    sampleResources, readCpuCapacity: () => 128, admitDisk, checkDisk });
+  t.after(() => successor.close());
+  await successor.start();
+  const second = await acquire(root, 10, t, options);
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 1, 'a pending recovered disk charge blocks a second offer');
+
+  await holder.report({ kind: 'slot-disk-reservations', reservations: holder.reserved.diskReservations });
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 1, 'both reservations do not fit on the same filesystem');
+  await holder.release();
+  await (await second.admit()).release();
+});
+
+test('a Git-dispatched gate without its ranked disk floor is refused', linux, async t => {
+  const { root } = await fixture(t);
+  const client = await acquire(root, 10, t, { resourceClass: 'gate-entry-loads', requireDiskFloor: true });
+  const result = await client.next();
+  assert.equal(result.kind, 'refused');
+  assert.equal(result.reason, 'HSTACK_INVALID_ADMISSION');
+});
+
 test('a queued worker request must still fit the disk at grant', linux, async t => {
   const totalBytes = 2 * 1024 ** 3;
   let availableBytes = totalBytes;

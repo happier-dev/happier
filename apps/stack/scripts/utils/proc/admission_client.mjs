@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { lstat, readFile } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
-import { constants } from 'node:os';
+import { constants, tmpdir } from 'node:os';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -341,13 +341,18 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
       ? resolveWorkerCompilerScopeBudget(resourceClass, env) : null;
     const autoHostMemoryFloorKiB = compilerScopeBudget?.requiredHostMemoryFloorKiB
       ?? Number(env.HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB ?? 0);
-    const minimumFreeBytes = Number(env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES ?? 0);
-    const request = { kind: 'acquire', className: resolveAdmissionDiskClass(className), resourceClass, floorKiB,
+    const diskFloor = env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES;
+    const requireDiskFloor = resourceClass === 'gate-entry-loads' && env.HAPPIER_GIT_WORKER_REQUIRE_DISK_FLOOR === '1';
+    // Keep the legacy validation shape on the wire until the retained broker
+    // has succeeded. The new broker uses resourceClass for the gate footprint.
+    const diskClass = resourceClass === 'gate-entry-loads' ? 'validation' : resolveAdmissionDiskClass(className);
+    const request = { kind: 'acquire', className: diskClass, resourceClass, floorKiB,
       ...(durationClass && Number.isFinite(p99DurationMs) && p99DurationMs > 0 ? { durationClass, p99DurationMs } : {}),
       cpuCost,
       ...(className === 'gate-entry-loads' && env.HAPPIER_COMMIT_GATE_WRITER_PRIORITY === '1' ? { commitWriterPriority: true } : {}),
       ...(autoHostMemoryFloorKiB > 0 ? { autoHostMemoryFloorKiB } : {}),
-      ...(minimumFreeBytes !== 0 ? { minimumFreeBytes } : {}),
+      ...(diskFloor !== undefined ? { minimumFreeBytes: /^\d+$/u.test(diskFloor) ? Number(diskFloor) : null } : {}),
+      ...(requireDiskFloor ? { requireDiskFloor, scratchRoot: resolve(env.P03_COMMIT_TREE_WORK_DIR || env.TMPDIR || tmpdir()) } : {}),
       pid: process.pid, arrivedAt,
       repoDir, cacheBaseDir, noWait, locks, projects, judgment, acceptsInheritedGrant: true,
       ...(typeof entry === 'string' && typeof component === 'string' ? { component, entry } : {}),
@@ -390,7 +395,9 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               await closeSlot();
               await resources?.release?.();
               resources = null;
-              console.error('[preferred-execution] waiting for host memory before payload launch');
+            }
+            if (response.releasedReservation === true || response.resource === 'disk') {
+              console.error(`[preferred-execution] waiting for host ${response.resource === 'disk' ? 'disk' : 'memory'} before payload launch`);
             }
             priorityScope?.suspend();
           }
@@ -426,6 +433,9 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               socket.once('close', () => slotConnections.delete(socket));
               socket.on('error', () => socket.destroy());
               if (admittedDuration) socket.write(JSON.stringify(admittedDuration) + '\n');
+              if (response.diskReservations) socket.write(JSON.stringify({
+                kind: 'slot-disk-reservations', reservations: response.diskReservations,
+              }) + '\n');
               if (settleStalledPayload || releaseAddress) {
                 const lines = createInterface({ input: socket });
                 lines.on('error', () => socket.destroy());

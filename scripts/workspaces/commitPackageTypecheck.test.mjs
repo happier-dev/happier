@@ -2925,6 +2925,31 @@ test('an exact worker request reaches SSH stdin while overlap evidence can arriv
   }
 });
 
+test('a Git runtime entry worker exports the ranked host disk floor', async () => {
+  const child = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+  });
+  let command;
+  const result = await runGitTypecheckWorker({
+    ssh: { alias: 'fixture', config: '/dev/null', cliHomeDir: '/fixture', hostMemoryFloorKiB: 0,
+      hostDiskFloorBytes: 25_000_000_000 },
+    remoteRepo: 'fixture/repo.git', controllerTree: 'fixture', entry: 'scripts/workspaces/commitPackageTypecheck.mjs',
+    args: ['--worker-runtime-entry-loads'], env: {},
+    spawnWorker: (_file, args) => {
+      command = args.at(-1);
+      queueMicrotask(() => {
+        child.stderr.end();
+        child.stdout.end();
+        child.emit('close', 0, null);
+      });
+      return child;
+    },
+  });
+  assert.equal(result.status, 0);
+  assert.match(command, /export HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES=25000000000\b/u);
+  assert.match(command, /export HAPPIER_GIT_WORKER_REQUIRE_DISK_FLOOR=1\b/u);
+});
+
 test('an incomplete runtime entry worker preserves its process diagnostic', async () => {
   const child = Object.assign(new EventEmitter(), {
     stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
