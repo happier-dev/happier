@@ -81,6 +81,20 @@ export function machineSecurityGradeSays(view: MachineSecurityGradeView): Machin
 
 const SECTION_ORDER = ['fail', 'unread', 'pass', 'inapplicable'] as const;
 
+function projectGradeRowWithLiveUpdates(
+  row: Row,
+  updates: MachineUpdatesObservation | null,
+): Row {
+  if (row.check !== 'osUpdates') return row;
+  if (updates === null) {
+    return row.state === 'unread' ? row : { check: 'osUpdates', state: 'unread', reason: 'updates_observation_unavailable' };
+  }
+  if (updates.status === 'satisfied' && (updates.pendingSecurity ?? 0) === 0 && row.state === 'fail') {
+    return { check: 'osUpdates', state: 'pass' };
+  }
+  return row;
+}
+
 /**
  * Machine → Security's lead (plan U1c, lab servers-ia round 3 Q10): the grade card, then To fix, Not checked and
  * Passed. Grade, row states and repairs are the daemon projection's (`machines.security.inspect`); this only words
@@ -106,17 +120,18 @@ export function MachineSecurityGradeSummary(
       />
     );
   }
-  const visible = view.result.rows.filter(
+  const projectedRows = view.result.rows.map((row) => projectGradeRowWithLiveUpdates(row, props.updates));
+  const visible = projectedRows.filter(
     (row) => row.state !== 'inapplicable',
   );
   // Offered only where a fact waits on administrator access and the person can manage the Machine.
   const adminCheck = props.administratorCheck && props.fix.canFix
-    && view.result.rows.some((row) => row.state === 'unread' && ADMIN_REASONS.has(row.reason))
+    && projectedRows.some((row) => row.state === 'unread' && ADMIN_REASONS.has(row.reason))
     ? props.administratorCheck : null;
   // A gap several checks share (Happier hasn't read them yet) is said once by its section, with the read that settles
   // it; a section that already offers Check as administrator keeps each row's own words (review N7).
   const unobserved = adminCheck ? 0
-    : view.result.rows.filter((row) => row.state === 'unread' && UNOBSERVED_REASONS.has(row.reason)).length;
+    : projectedRows.filter((row) => row.state === 'unread' && UNOBSERVED_REASONS.has(row.reason)).length;
   const recheck = unobserved > 0 && props.fix.canRecheck;
   return (
     <>
@@ -128,7 +143,7 @@ export function MachineSecurityGradeSummary(
         updates={props.updates}
       />
       {SECTION_ORDER.map((state) => {
-        const rows = view.result.rows.filter((row) => row.state === state);
+        const rows = projectedRows.filter((row) => row.state === state);
         if (rows.length === 0) return null;
         return (
           <ItemGroup

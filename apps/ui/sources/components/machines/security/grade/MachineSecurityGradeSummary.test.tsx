@@ -330,4 +330,38 @@ describe('Machine Security grade summary', () => {
       rows: [{ check: 'isolation', state: 'unread', reason: 'local_admin_api_containment_unavailable' }] } });
     expect(unread.getTextContent()).toContain(t('machineDetailPage.security.grade.reasons.tailscaleSocketUnverified'));
   });
+
+  it('clears a stale osUpdates failure and repair once the shared updates observation is satisfied or unread', async () => {
+    const staleFail = {
+      grade: { kind: 'graded' as const, band: 'C' as const },
+      updates,
+      rows: [
+        {
+          check: 'osUpdates' as const,
+          state: 'fail' as const,
+          risk: 'gap' as const,
+          repair: { actionId: 'machines.setup.plan' as const, target: 'osUpdates' as const, inputHints: { scope: 'security' as const } },
+        },
+        { check: 'firewall' as const, state: 'pass' as const },
+      ],
+    };
+    const fix = { onFix: vi.fn(), onRecover: vi.fn(), onRecheck: vi.fn(), busy: false, canFix: true, canRecheck: true };
+    const satisfied = { status: 'satisfied' as const, pendingSecurity: 0, pendingAll: 0, rebootNeeded: false };
+    const screen = await renderScreen(
+      <MachineSecurityGradeSummary view={{ kind: 'ready', result: staleFail }} machineName="shop-prod" updates={satisfied} fix={fix} />,
+    );
+    expect(screen.findByTestId('machine-security-grade-fail')).toBeNull();
+    expect(screen.findByTestId('machine-security-grade-fix-osUpdates')).toBeNull();
+    const passGroup = screen.findByTestId('machine-security-grade-pass');
+    expect(passGroup?.findAll((node) => node.props?.testID === 'machine-security-grade-row-osUpdates').length).toBeGreaterThan(0);
+    await screen.unmount();
+
+    const unchecked = await renderScreen(
+      <MachineSecurityGradeSummary view={{ kind: 'ready', result: staleFail }} machineName="shop-prod" updates={null} fix={fix} />,
+    );
+    expect(unchecked.findByTestId('machine-security-grade-fail')).toBeNull();
+    expect(unchecked.findByTestId('machine-security-grade-fix-osUpdates')).toBeNull();
+    const unreadGroup = unchecked.findByTestId('machine-security-grade-unread');
+    expect(unreadGroup?.findAll((node) => node.props?.testID === 'machine-security-grade-row-osUpdates').length).toBeGreaterThan(0);
+  });
 });
