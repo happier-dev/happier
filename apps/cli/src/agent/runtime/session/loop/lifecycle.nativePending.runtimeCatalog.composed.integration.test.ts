@@ -94,7 +94,8 @@ it.each(['presentation', 'runtime', 'model-readback', 'send-now'] as const)('dra
   const features = FeaturesResponseSchema.parse({ features: { sharing: { pendingQueueV2: { enabled: true } } },
     capabilities: { session: { runtimeActivity: { protocolVersion: 2 }, pendingInput: { protocolVersion: 3 }, publisherAuthority: { protocolVersion: 1 } } } });
   vi.stubGlobal('fetch', vi.fn(async () => Response.json(features)));
-  const priorGet = axios.get;
+  const priorGet = vi.mocked(axios.get).getMockImplementation();
+  if (!priorGet) throw new Error('Expected the Account GET boundary to be installed');
   vi.spyOn(axios, 'get').mockImplementation(async (url, ...args) => {
     const pathname = new URL(String(url)).pathname;
     if (pathname === `/v2/sessions/${sessionId}`) return { status: 200, data: {
