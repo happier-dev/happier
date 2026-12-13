@@ -1,11 +1,14 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFailed, vi } from 'vitest';
 import { activateSessionsRoleForMachineClient } from '@/daemon/testkit/sessionsRole.testkit';
 import axios from 'axios';
 import { spawn as observedSpawn } from 'node:child_process';
 
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { V2SessionByIdResponseSchema, type V2SessionByIdResponse } from '@happier-dev/protocol/sessions/control/contract';
+import type { SessionForkRpcParams } from '@happier-dev/protocol/sessions/fork';
+import { SessionMetadataOwnerPatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import type { StoredCredentials } from '@/persistence';
 import { buildConfiguredAcpBackendSessionMetadata } from '@/agent/acp/catalog/configured/sessionMetadata';
@@ -22,7 +25,9 @@ import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
+import { recordTrackedRunnerAgentSessionOpenAttestation } from '@/daemon/agentRuntime/runnerAgentSessionOpenAttestation';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { prepareRunnerDaemonPluginServices } from '@/agent/runtime/session/process/runnerDaemonPluginServices';
 import { decodeRunnerDaemonPluginServiceWireValueV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
@@ -32,6 +37,7 @@ import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { writeDaemonSettingsFixture } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
+import { fetchServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
 // The private HTTP listener and OS process observer are genuine boundaries;
@@ -131,6 +137,22 @@ async function forkThenAdmitSpawn(params: Readonly<{
 }
 
 describe('configured ACP fork composed with daemon spawn admission', () => {
+    let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
+    let routingId: string;
+    beforeAll(async () => {
+        runtime = await createAdmittedPluginRuntimeFixture({
+            happyHomeDir: configuration.happyHomeDir,
+            controller: pluginReloadController,
+            runtimeOptions: { pluginIds: [CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1.pluginId] },
+        });
+        const definition = [...runtime.registry.contributes.agentDefinitionsById.values()]
+            .find(agent => agent.identity?.pluginId === CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1.pluginId);
+        if (!definition) throw new Error('Expected the admitted Custom ACP Agent');
+        routingId = definition.id;
+    });
+
+    afterAll(async () => { await runtime?.dispose(); });
+
     beforeEach(() => {
         setActiveAccountSettingsSnapshot({
             source: 'cache',
@@ -184,12 +206,9 @@ describe('configured ACP fork composed with daemon spawn admission', () => {
         });
         expect(admission).toMatchObject({
             effectiveResume: PROVIDER_SESSION_ID,
-            catalogAgentId: null,
-            effectiveBackendTargetV2: {
-                sourceKind: 'configured',
-                backendId: RESUMABLE_BACKEND_ID,
-                configuredBackendId: RESUMABLE_BACKEND_ID,
-            },
+            catalogAgentId: routingId,
+            effectiveBackendTargetV2: { sourceKind: 'built_in', backendId: routingId },
+            runtimeDescriptorV1: { agentId: routingId, agent: { definitionId: RESUMABLE_BACKEND_ID } },
         });
     });
 
@@ -235,19 +254,19 @@ describe('configured ACP fork composed with daemon spawn admission', () => {
 
         expect(admission).toMatchObject({
             effectiveResume: '',
-            catalogAgentId: null,
-            effectiveBackendTargetV2: {
-                sourceKind: 'configured',
-                backendId: NON_RESUMABLE_BACKEND_ID,
-            },
+            catalogAgentId: routingId,
+            effectiveBackendTargetV2: { sourceKind: 'built_in', backendId: routingId },
+            runtimeDescriptorV1: { agentId: routingId, agent: { definitionId: NON_RESUMABLE_BACKEND_ID } },
         });
     });
 });
 
 describe('registered configured ACP replay fork to a native child', () => {
-    afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); boundary.control = null; });
+    afterEach(() => { resetServerFeaturesClientForTests(); vi.restoreAllMocks(); vi.unstubAllGlobals(); boundary.control = null; });
 
-    it.each(['owner', 'member-use', 'member-manage'] as const)('preserves configured fork identity and useful owner execution (%s)', async actor => {
+    it.each(['owner', 'member-use', 'member-manage'] as const)('requires source Session authority for configured Replay Fork (%s)', async actor => {
+        let stage = 'daemon fixture';
+        onTestFailed(() => { console.error(`Configured Replay Fork fixture stopped at ${stage}`); });
         const home = 'srv_configured_fork_native';
         const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'custom-acp', true, undefined,
             pluginReloadController, { externalActionAccountId: 'requester', homeServerIdentityId: home, ordinaryAccountSession: true,
@@ -270,6 +289,12 @@ describe('registered configured ACP replay fork to a native child', () => {
                 encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' },
             } });
             return await previousFetch(url, init);
+        });
+        // The daemon fixture starts before this test supplies the Home's public
+        // feature endpoint. Discard its earlier unavailable observation.
+        resetServerFeaturesClientForTests();
+        await expect(fetchServerFeaturesSnapshot({ serverUrl: 'https://session-home.test' })).resolves.toMatchObject({
+            status: 'ready', features: { capabilities: { encryption: { storagePolicy: 'optional' } } },
         });
         setActiveAccountSettingsSnapshot({ source: 'cache', settings: ACCOUNT_SETTINGS, settingsVersion: 7,
             loadedAtMs: Date.now(), settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(ownerCredentials),
@@ -323,12 +348,29 @@ describe('registered configured ACP replay fork to a native child', () => {
             }
             return await previousPost(url, body, options);
         });
+        // Successful Fork settles the visual lineage receipt on the new row,
+        // even when its source contains no visual items.
+        vi.spyOn(axios, 'patch').mockImplementation(async (url, body: unknown) => {
+            const path = new URL(String(url)).pathname;
+            if (path !== `/v2/sessions/${h.sessionId}` || !created) throw new Error(`Unexpected Home patch: ${path}`);
+            const patch = SessionMetadataOwnerPatchV1Schema.parse(body);
+            expect(patch.expectedOwnerMetadata).toEqual(created.ownerMetadata);
+            expect(patch.sharedMetadata.expectedVersion).toBe(created.metadataVersion);
+            const metadataVersion = created.metadataVersion + 1;
+            created = V2SessionByIdResponseSchema.parse({ session: { ...created,
+                metadata: patch.sharedMetadata.ciphertext, metadataVersion, ownerMetadata: patch.ownerMetadata,
+            } }).session;
+            return { status: 200, data: SessionMetadataTuplePatchSuccessV1Schema.parse({ success: true,
+                metadataLayoutVersion: 1, sharedMetadata: { version: metadataVersion },
+            }) };
+        });
         await activateSessionsRoleForMachineClient(h.machine, h.machine.setRPCHandlers({ spawnSession: async options => {
             // This is the existing process-creation/tracking boundary. Preserve
             // precisely the fork owner's output; no requester identity is added.
             launched = options;
             h.tracked.spawnOptions = options;
             h.tracked.requesterWorkAttributionV1 = options.requesterWorkAttributionV1;
+            stage = 'runner services';
             const services = await prepareRunnerDaemonPluginServices({ invocationId: 'configured-replay-fork', signal: h.signal,
                 local: createUnavailablePluginServices(), dispatch: async operation => {
                     const response = await h.dispatch(operation);
@@ -336,23 +378,44 @@ describe('registered configured ACP replay fork to a native child', () => {
                     if (response.result.kind !== 'plugin_services.result_v1') throw new Error('Missing native fork services');
                     return decodeRunnerDaemonPluginServiceWireValueV1(response.result.value);
                 } });
+            stage = 'native process authorization';
             const launch = await authorizeResolvedAgentNativeExecLaunchForHost(services.exec,
                 { command: process.execPath, args: ['-e', 'process.stdout.write("configured-fork-native-ready")'], cwd: options.directory, env: {} },
                 h.signal, issueAgentNativeLaunchQualifierForHost(services.exec));
             const child = spawnAuthorizedHostExecLaunchForHost(launch, { signal: h.signal });
+            stage = 'native process exit';
             try {
                 const result = await child.handle.wait();
                 expect(result.termination.observed).toEqual({ kind: 'exit', exitCode: 0 });
                 output = new TextDecoder().decode(result.stdout);
-            } finally { await child.dispose(); await child.waitForSettlement(); }
+            } finally { stage = 'native process retirement'; await child.dispose(); await child.waitForSettlement(); }
+            stage = 'runner service retirement';
             await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase('configured-replay-fork') });
+            // The synthetic process replaces the native runner. Publish its
+            // actual open receipt through the daemon recorder and replace only
+            // the runner marker's filesystem write.
+            h.tracked.agentRuntimeDaemonServiceAuthorityFilePath = `${h.f.directory}/fixture-runner-authority`;
+            stage = 'runner open receipt';
+            expect(await recordTrackedRunnerAgentSessionOpenAttestation({
+                tracked: h.tracked, retainedAgent: h.retainedAgent, runner: h.runner,
+                request: { kind: 'create', sessionId: h.sessionId, cwd: options.directory },
+                providerSessionId: PROVIDER_SESSION_ID, updateMarker: async () => true,
+            })).not.toBeNull();
+            stage = 'Fork settlement';
             return { type: 'success', sessionId: h.sessionId };
-        }, stopSession: async () => true, requestShutdown() {} }, { currentMachineId: 'machine' }));
+        }, stopSession: async () => true, requestShutdown() {} }, {
+            currentMachineId: 'machine', awaitAgentSessionOpen: h.daemon.awaitAgentSessionOpen,
+        }));
         const manager: unknown = Reflect.get(h.machine, 'rpcHandlerManager');
         if (!(manager instanceof RpcHandlerManager)) throw new Error('Missing installed Machine receiver');
         const before = vi.mocked(observedSpawn).mock.calls.length;
+        stage = 'Fork admission';
         const result = await manager.handleRequest({ method: `machine:${RPC_METHODS.SESSION_FORK}`,
-            params: { parentSessionId: parentId, forkPoint: { type: 'latest' }, strategy: 'replay', requestId: `configured-${actor}` },
+            params: { v: 1, parentSessionId: parentId, forkPoint: { type: 'latest' }, strategy: 'replay',
+                requestId: `configured-${actor}` } satisfies SessionForkRpcParams,
+            // Only the source Session owner receives the Home stamp. A shared
+            // Machine grant cannot supply the source Session authority.
+            ...(actor === 'owner' ? { authorization: { kind: 'session.write' as const, sessionId: parentId } } : {}),
             callerAuthority: 'present_user', machineAdmission: { actorAccountId: actor === 'owner' ? 'requester' : 'member',
                 custodianAccountId: 'requester', machineId: 'machine', installationId: h.f.installation.installationId,
                 role: actor === 'member-use' ? 'use' : 'manage', encryptionMode: 'plain' } });
@@ -360,14 +423,14 @@ describe('registered configured ACP replay fork to a native child', () => {
             .filter(([, args]) => args?.includes('process.stdout.write("configured-fork-native-ready")'));
         expect(admissionChecks).toBeGreaterThan(0);
         if (actor === 'owner') {
-            expect(result).toMatchObject({ ok: true, childSessionId: h.sessionId });
+            expect(result, `Fork settlement: ${JSON.stringify(result)}`).toMatchObject({ ok: true, childSessionId: h.sessionId });
             expect(launched).toMatchObject({ existingSessionId: h.sessionId,
                 backendTarget: { kind: 'backend', sourceKind: 'configured', backendId: NON_RESUMABLE_BACKEND_ID,
                     configuredBackendId: NON_RESUMABLE_BACKEND_ID } });
             expect(output).toBe('configured-fork-native-ready');
             expect(childEffects).toHaveLength(1);
         } else {
-            expect(result).toMatchObject({ errorCode: 'agent_isolation_unavailable' });
+            expect(result).toMatchObject({ errorCode: 'RPC_FORBIDDEN', effectAttempted: false });
             expect(created).toBeUndefined();
             expect(launched).toBeUndefined();
             expect(childEffects).toHaveLength(0);

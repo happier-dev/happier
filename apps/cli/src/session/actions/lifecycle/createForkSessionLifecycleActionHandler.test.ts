@@ -50,13 +50,17 @@ vi.mock('@/plugins/runtime/reload/singleton', () => ({
   },
 }));
 
-vi.mock('@/plugins/projection/registry/builtIn/snapshot', () => ({
-  getResolvedContributionRegistry: () => ({
+vi.mock('@/plugins/projection/registry/builtIn/daemonRuntimeSnapshot', () => {
+  const readDeclarations = () => ({
     agentDefinitionsById: mocks.declarationSource === 'cold'
       ? buildForkAgentDefinitions()
       : new Map(),
-  }),
-}));
+  });
+  return {
+    getDaemonRuntimeContributionRegistry: readDeclarations,
+    getDaemonRuntimeContributionRegistryForPlugin: readDeclarations,
+  };
+});
 
 vi.mock('@/persistence', () => ({
   readCredentials: (...args: unknown[]) => mocks.readCredentials(...args),
