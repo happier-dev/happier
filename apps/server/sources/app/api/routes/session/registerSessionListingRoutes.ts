@@ -259,10 +259,11 @@ type SessionDetailCapture =
 function assembleSessionOwnerMetadataDetail(row: z.infer<typeof V2SessionByIdResponseSchema>['session']) {
     const { id, ownerAccountId, seq, createdAt, updatedAt, active, activeAt, encryptionMode,
         metadata, metadataVersion, metadataLayoutVersion, ownerMetadata, displayProjectionV1,
-        agentState, agentStateVersion, dataEncryptionKey, share, effectiveAccess } = row;
+        agentState, agentStateVersion, dataEncryptionKey, projectKey, share, effectiveAccess } = row;
     return assembleProjectedSessionRecord({ id, ownerAccountId, seq, createdAt, updatedAt,
         active, activeAt, encryptionMode, metadata, metadataVersion, metadataLayoutVersion,
         ...(ownerMetadata !== undefined ? { ownerMetadata } : {}), displayProjectionV1,
+        ...(projectKey != null ? { projectKey } : {}),
         agentState, agentStateVersion, dataEncryptionKey, share, effectiveAccess });
 }
 

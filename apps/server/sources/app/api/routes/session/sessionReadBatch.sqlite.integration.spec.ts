@@ -538,11 +538,12 @@ describe('Session id-batched reads (SQLite integration)', () => {
             data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' },
         })));
         const metadata = JSON.stringify({ machineId: 'legacy-machine', path: '/legacy/worktree' });
+        const projectKey = 'accepted-project-without-checkout';
         const ownerMetadata = { t: 'plain', v: { v: 1, workspace: { path: '/current/worktree' } } };
         const [legacy, current] = await Promise.all([
             db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), metadata, encryptionMode: 'plain' } }),
             db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), metadata: '{"v":1}',
-                metadataLayoutVersion: 1, ownerMetadata: JSON.stringify(ownerMetadata), encryptionMode: 'plain' } }),
+                metadataLayoutVersion: 1, ownerMetadata: JSON.stringify(ownerMetadata), projectKey, encryptionMode: 'plain' } }),
         ]);
         await withAuthenticatedTestApp(registerSessionReadBatchRoute, async app => {
             const read = (userId: string, projection = '') => app.inject({ method: 'POST',
@@ -559,7 +560,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
             const result = SessionReadBatchResponseV1Schema.parse(after.json()).results;
             expect(result.map(row => row.detail?.status)).toEqual([200, 200]);
             expect(result[0]?.detail).toMatchObject({ body: { session: { metadata, metadataVersion: legacy.metadataVersion } } });
-            expect(result[1]?.detail).toMatchObject({ body: { session: { ownerMetadata, metadataVersion: current.metadataVersion } } });
+            expect(result[1]?.detail).toMatchObject({ body: { session: { ownerMetadata, projectKey, metadataVersion: current.metadataVersion } } });
             expect(Buffer.byteLength(after.body)).toBe(Buffer.byteLength(before.body));
             const full = await read(owner.id);
             expect(full.json().results.map((row: { detail: { body: { session: { agentState: string } } } }) => row.detail.body.session.agentState)).toEqual([agentState, agentState]);
