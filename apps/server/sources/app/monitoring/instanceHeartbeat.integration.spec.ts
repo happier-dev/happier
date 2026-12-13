@@ -6,9 +6,11 @@ vi.mock("@/utils/logging/log", () => loggingMocks);
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { db } from "@/storage/db";
 
+import packageJson from "../../../package.json";
 import {
     INSTANCE_HEARTBEAT_CAPTURE_URL,
     INSTANCE_HEARTBEAT_ID_CACHE_KEY,
+    INSTANCE_HEARTBEAT_LAST_SENT_CACHE_KEY,
     startInstanceHeartbeat,
 } from "./instanceHeartbeat";
 
@@ -41,8 +43,16 @@ describe("instance heartbeat (sqlite)", () => {
         vi.useRealTimers();
         loggingMocks.log.mockReset();
         loggingMocks.debug.mockReset();
-        await db.simpleCache.deleteMany({ where: { key: INSTANCE_HEARTBEAT_ID_CACHE_KEY } });
+        await db.simpleCache.deleteMany({ where: { key: { in: [INSTANCE_HEARTBEAT_ID_CACHE_KEY, INSTANCE_HEARTBEAT_LAST_SENT_CACHE_KEY] } } });
     });
+
+    async function recordLastPing(atMs: number, version: string) {
+        await db.simpleCache.upsert({
+            where: { key: INSTANCE_HEARTBEAT_LAST_SENT_CACHE_KEY },
+            update: { value: JSON.stringify({ atMs, version }) },
+            create: { key: INSTANCE_HEARTBEAT_LAST_SENT_CACHE_KEY, value: JSON.stringify({ atMs, version }) },
+        });
+    }
 
     it("keeps one random instance id across restarts", async () => {
         const first = createFetchRecorder();
@@ -50,6 +60,8 @@ describe("instance heartbeat (sqlite)", () => {
         await vi.waitFor(() => expect(first.requests).toHaveLength(1));
         firstRun?.stop();
 
+        // A day later: the next start pings again.
+        await recordLastPing(Date.now() - DAY_MS, packageJson.version);
         const second = createFetchRecorder();
         const secondRun = startInstanceHeartbeat({ env: {}, flavor: "light", dbProvider: "sqlite", fetch: second.fetchImpl });
         await vi.waitFor(() => expect(second.requests).toHaveLength(1));
@@ -64,13 +76,36 @@ describe("instance heartbeat (sqlite)", () => {
     });
 
     it("pings again every 24 hours", async () => {
-        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
         const recorder = createFetchRecorder();
         const heartbeat = startInstanceHeartbeat({ env: {}, flavor: "light", dbProvider: "sqlite", fetch: recorder.fetchImpl });
         await vi.waitFor(() => expect(recorder.requests).toHaveLength(1));
 
-        vi.advanceTimersByTime(DAY_MS);
+        await vi.advanceTimersByTimeAsync(DAY_MS);
         await vi.waitFor(() => expect(recorder.requests).toHaveLength(2));
+        heartbeat?.stop();
+    });
+
+    it("does not ping on a restart within 24 hours of the last ping, and pings when that day is up", async () => {
+        await recordLastPing(Date.now() - (DAY_MS - 60 * 60 * 1000), packageJson.version);
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+        const recorder = createFetchRecorder();
+        const heartbeat = startInstanceHeartbeat({ env: {}, flavor: "light", dbProvider: "sqlite", fetch: recorder.fetchImpl });
+
+        await vi.advanceTimersByTimeAsync(59 * 60 * 1000);
+        expect(recorder.requests).toHaveLength(0);
+
+        await vi.advanceTimersByTimeAsync(60 * 1000);
+        await vi.waitFor(() => expect(recorder.requests).toHaveLength(1));
+        heartbeat?.stop();
+    });
+
+    it("pings at once on a restart into a new version", async () => {
+        await recordLastPing(Date.now() - 60 * 1000, "0.0.0-previous");
+        const recorder = createFetchRecorder();
+        const heartbeat = startInstanceHeartbeat({ env: {}, flavor: "light", dbProvider: "sqlite", fetch: recorder.fetchImpl });
+
+        await vi.waitFor(() => expect(recorder.requests).toHaveLength(1));
         heartbeat?.stop();
     });
 
