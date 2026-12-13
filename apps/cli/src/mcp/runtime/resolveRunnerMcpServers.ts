@@ -775,8 +775,11 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
       finally { await pool.dispose(); }
     },
   };
+  const retireUnpublishedBridge = () => ownedBridge.stop().catch(() => {
+    logger.debug('[mcp] Session MCP relay retirement failed');
+  });
   if (selectionResult.status === 'rejected') {
-    await ownedBridge.stop();
+    await retireUnpublishedBridge();
     throw selectionResult.reason;
   }
   resolvedSelection = selectionResult.value;
@@ -819,7 +822,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     }) satisfies NonNullable<AgentSessionMcpService['resolveToolNaming']> };
   };
   if (operationContext && !await operationContext.isCurrent()) {
-    await ownedBridge.stop();
+    await retireUnpublishedBridge();
     throw new McpServerCatalogUnavailableError('scope-retired');
   }
   recordStartupPhase('account_currentness');
@@ -844,7 +847,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
           scope: { sessionId: params.session.sessionId, directory: params.directory } }),
       };
     } catch (error) {
-      await ownedBridge.stop();
+      await retireUnpublishedBridge();
       throw error;
     }
   }
@@ -1054,8 +1057,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     return [[name, { ...identity, ...(usage ? { usage } : {}) }]];
   })) as Record<string, McpServerIdentity>;
   const managedNativeConfigs = await registerManagedNativeConfigs().catch(async error => {
-      try { await ownedBridge.stop(); }
-      catch { logger.debug('[mcp] Session MCP relay retirement failed'); }
+      await retireUnpublishedBridge();
       try { await materialized.cleanup(); }
       catch { logger.debug('[mcp] Selected MCP configuration cleanup failed'); }
       await retireRequestAuth();

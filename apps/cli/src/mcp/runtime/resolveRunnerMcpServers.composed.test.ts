@@ -49,6 +49,18 @@ import { buildCodexAppServerConfigOverrides } from '@happier-dev/plugins-codex/a
 import { SESSION_MCP_BEARER_ENV } from './sessionMcpLocalContext';
 
 const packageDownloadNetwork = vi.hoisted(() => ({ origin: '', requests: [] as string[] }));
+const endpointRetirementFailure = vi.hoisted(() => ({ path: undefined as string | undefined, armed: false }));
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, async rm(path: Parameters<typeof fs.rm>[0], options?: Parameters<typeof fs.rm>[1]) {
+    if (endpointRetirementFailure.armed && typeof path === 'string' && basename(path).startsWith('happier-mcp-')) {
+      endpointRetirementFailure.path = path;
+      throw Object.assign(new Error('Endpoint directory removal failed'), { code: 'EACCES' });
+    }
+    return await fs.rm(path, options);
+  } };
+});
 
 // Redirect only the external package-download network boundary. Selection,
 // acquisition, materialization and the Session notice projection remain real.
@@ -1231,7 +1243,7 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       expect(resolved.mcpServers.docs).toBeDefined();
     } finally { await resolved.happierMcpServer.stop(); }
   });
-  it('refuses ordinary Account material after retirement while the real bridge listener is starting', async () => {
+  it.each([false, true])('refuses retired Account material while the bridge starts (cleanup fails: %s)', async cleanupFails => {
     // Credential disk I/O is the persistence boundary used by ordinary Home
     // admission; it supplies the same credentials as the real active owner.
     vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
@@ -1281,12 +1293,18 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       await Promise.race([listenerStarted.promise, pending.then(() => { throw new Error('Bridge did not reach its listener boundary'); })]);
       clearActiveAccountSettingsSnapshot();
       setActiveAccountSettingsSnapshot(runWithServerHttpBaseUrl(serverHttpBaseUrl, () => snapshot([server('replacement-server')])));
+      endpointRetirementFailure.armed = cleanupFails;
       releaseListener.resolve();
       await expect(pending).rejects.toMatchObject({ code: 'mcp_catalog_unavailable', reason: 'scope-retired' });
+      if (cleanupFails) expect(endpointRetirementFailure.path).toBeDefined();
     } finally {
+      endpointRetirementFailure.armed = false;
+      const failedDirectory = endpointRetirementFailure.path;
+      endpointRetirementFailure.path = undefined;
       releaseListener.resolve();
       await pending.then(async result => await result.happierMcpServer.stop(), () => undefined);
       if (listener?.listening) await new Promise<void>((resolveClose, rejectClose) => listener!.close(error => error ? rejectClose(error) : resolveClose()));
+      if (failedDirectory) await rm(failedDirectory, { recursive: true, force: true });
     }
   });
 

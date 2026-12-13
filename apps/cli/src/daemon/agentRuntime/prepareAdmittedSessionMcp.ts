@@ -10,6 +10,7 @@ import { isPreparedMcpToolApprovalCurrent, projectMcpToolApprovalSettings } from
 import { resolveRunnerMcpServers } from '@/mcp/runtime/resolveRunnerMcpServers';
 import { SESSION_MCP_ADMITTED_TURN_META_KEY } from '@/mcp/runtime/sessionMcpLocalContext';
 import { hasExplicitlyEmptyManagedMcpSelection } from '@/mcp/servers/resolveSessionCapabilitiesForDirectory';
+import { logger } from '@/ui/logger';
 
 import { readAdmittedSessionCapabilitySource } from './readAdmittedSessionCapabilitySource';
 import { selectHostRequesterExecutionIdentity } from '../agentIsolation/agentIsolationLaunchPolicy';
@@ -86,11 +87,14 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
     },
   });
   const dispose = () => Promise.resolve(result.happierMcpServer.stop());
+  const disposeUnpublished = () => dispose().catch(() => {
+    logger.debug('[mcp] Prepared Session MCP relay retirement failed');
+  });
   try {
     lifetime.throwIfAborted();
     input.signal.throwIfAborted();
     if (!await input.isCurrent()) {
-      await dispose();
+      await disposeUnpublished();
       return null;
     }
     const identities = result.mcpServerIdentities ?? {};
@@ -100,7 +104,7 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
       mcpServersStrictMode: result.mcpServersStrictMode ?? snapshot.settings.mcpServersStrictMode === true });
     return { facts: publishedFacts, dispose };
   } catch (error) {
-    await dispose();
+    await disposeUnpublished();
     throw error;
   }
 }
