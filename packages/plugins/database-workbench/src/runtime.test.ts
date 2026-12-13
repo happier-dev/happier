@@ -405,7 +405,11 @@ describe('semantic database Action runtime', () => {
         };
         const storage: StorageService = { account, daemon: daemonStorage, ephemeral: scopeStorage, daemonSession: scopeStorage };
         let acquisitions = 0;
-        const secrets = { async readSavedSecret() { acquisitions++; return pathToFileURL(path).toString(); },
+        const missingPath = join(directory, 'missing.sqlite');
+        const secrets = { async readSavedSecret(ref: string) {
+            acquisitions++;
+            return pathToFileURL(ref === 'missing' ? missingPath : path).toString();
+        },
             saveShared: unavailable, status: unavailable, get: unavailable, set: unavailable, delete: unavailable };
         const invocation = { requesterAccount: { accountId: 'alice' }, chosenMachine: { machineId: 'machine', installationId: 'installation' },
             agentCaller: false, authority: 'present_user' as const };
@@ -429,6 +433,12 @@ describe('semantic database Action runtime', () => {
             const connection = connected.target;
             expect(connected).toMatchObject({ engine: 'sqlite', target: { kind: 'connection', ownerAccountId: 'alice' }, access: { canRead: true, canWrite: true } });
             expect(JSON.stringify(connected)).not.toContain(pathToFileURL(path).toString());
+            await expect(kit.invokeAction(databaseActionLocalIdV1(DATABASE_TARGETS_CONNECT_ACTION_ID_V1),
+                { scope, savedSecretRef: 'missing', label: 'Missing SQLite file' }, invocation)).rejects.toMatchObject({
+                code: 'database_target_unavailable',
+                data: { failureCause: { phase: 'database.connection.open', nativeErrorCode: 'ENOENT' } },
+            });
+            expect(existsSync(missingPath)).toBe(false);
             const beforeList = acquisitions;
             const beforeRowReads = control.getCallCount();
             expect(await kit.invokeAction(databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1), { scope: catalog }, invocation))

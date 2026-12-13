@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
 
 import {
@@ -73,6 +74,20 @@ it('F12-known-good-enabled-workbench then disable and re-enable through lifecycl
     expect(BigInt(await selectedStatementCount())).toBeGreaterThan(beforeControl);
     expect(await readFile(moduleImportJournal, 'utf8')).toMatch(/^\d+\n/m);
     console.info('F12-known-good-enabled-workbench passed', fixture.runtime);
+
+    const missingPath = join(fixture.machine.workspaceDir, 'missing.sqlite');
+    const missingSecret = await fixture.owner.execute('secrets.create', {
+      name: 'F12 missing SQLite file', kind: 'other', value: pathToFileURL(missingPath).href,
+    }, { presentUserConfirmation: { actionId: 'secrets.create' } });
+    if (!missingSecret.ok) throw new Error(`F12 SQLite secret creation refused (${missingSecret.errorCode})`);
+    const { secretRef } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(missingSecret.result);
+    const missing = await fixture.executeDatabaseAsPerson(DATABASE_TARGETS_CONNECT_ACTION_ID_V1,
+      { scope, savedSecretRef: secretRef, label: 'F12 missing SQLite file' });
+    expect(missing).toMatchObject({
+      ok: false, errorCode: 'database_target_unavailable',
+      failureCause: { phase: 'database.connection.open', nativeErrorCode: 'ENOENT' },
+    });
+    expect(JSON.stringify(missing)).not.toContain(missingPath);
     const lifecycleInput = { pluginId: DATABASE_PLUGIN_ID_V1, machineId, scope: 'machine' };
     const disabled = await fixture.owner.executeReviewed('plugins.disable', lifecycleInput);
     expect(disabled).toMatchObject({ ok: true, result: { ok: true, change: { kind: 'committed' } } });

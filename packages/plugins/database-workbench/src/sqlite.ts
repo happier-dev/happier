@@ -2,6 +2,7 @@ import { statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import type {
     DatabaseFailureCauseV1,
@@ -20,7 +21,8 @@ export interface SqliteConnection {
 }
 
 type SqliteWorkerRequest = { kind: 'execute'; input: DatabaseOperationInputV1; cancellation: SharedArrayBuffer } | { kind: 'close' };
-type SqliteWorkerResponse = { kind: 'ready' } | { kind: 'result'; result: DatabaseOperationResultV1 } | { kind: 'closed' } | { kind: 'open_error'; message: string };
+type SqliteWorkerResponse = { kind: 'ready' } | { kind: 'result'; result: DatabaseOperationResultV1 }
+    | { kind: 'closed' } | { kind: 'open_error'; message: string } | { kind: 'file_missing'; nativeErrorCode: 'ENOENT' };
 type SqliteWorkerData = { kind: 'happier.database-workbench.sqlite'; filePath: string; readOnly: boolean };
 
 function cancelled(): DatabaseOperationResultV1 { return { ok: false, status: 'cancelled', code: 'database_cancelled' }; }
@@ -51,6 +53,17 @@ export async function openSqliteConnection(filePath: string, options: { readOnly
     });
     try {
         const response = await exchange();
+        if (response.kind === 'file_missing') {
+            const code = 'database_target_unavailable';
+            throw new PluginError({
+                code,
+                message: 'Happier couldn’t find the SQLite file on this Machine. Check the file path and try again.',
+                failureCause: {
+                    phase: 'database.connection.open', errorClass: 'Error', errorCode: code,
+                    httpStatus: null, nativeErrorCode: response.nativeErrorCode,
+                },
+            });
+        }
         if (response.kind !== 'ready') throw new Error(response.kind === 'open_error' ? response.message : 'SQLite worker did not open');
     } catch (error) { await exit; throw error; }
     return {
@@ -179,7 +192,10 @@ if (!isMainThread && sqliteWorkerData?.kind === 'happier.database-workbench.sqli
         });
         port.postMessage({ kind: 'ready' } satisfies SqliteWorkerResponse);
     } catch (error) {
-        port.postMessage({ kind: 'open_error', message: error instanceof Error ? error.message : 'SQLite connection unavailable' } satisfies SqliteWorkerResponse);
+        const response: SqliteWorkerResponse = error instanceof Error && 'code' in error && error.code === 'ENOENT'
+            ? { kind: 'file_missing', nativeErrorCode: error.code }
+            : { kind: 'open_error', message: error instanceof Error ? error.message : 'SQLite connection unavailable' };
+        port.postMessage(response);
         port.close();
     }
 }
