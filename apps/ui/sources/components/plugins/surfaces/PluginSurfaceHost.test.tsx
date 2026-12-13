@@ -17869,7 +17869,7 @@ describe('Composer physical surface mount', () => {
  * mocked, and it is asserted on.
  */
 describe('installed Session widget through the mounted plugin controller', () => {
-    async function mountedCiReadFixture(targetKind: 'app' | 'project' | 'session' = 'app', localId = 'read-ci') {
+    async function mountedCiReadFixture(targetKind: 'app' | 'project' | 'session' | 'services' = 'app', localId = 'read-ci') {
         const pluginId = 'acme.browser';
         const action = { pluginId, localId };
         const { normalizePluginUiProjection } = await import('@/sync/domains/plugins/ui/projection');
@@ -17902,7 +17902,8 @@ describe('installed Session widget through the mounted plugin controller', () =>
             displayName: 'CI', runtime: { apiVersion: 1 }, contributes: { actions: [declaration], ui: {
                 renderers: [{ id: 'native-panel', kind: 'reactNative', artifact: artifactGraph.artifactId,
                     requiredHostMethods: ['context', 'executeAction'] }],
-                views: [{ id: 'ci-page', title: 'CI', container: targetKind === 'session' ? 'rightSidebarTab' : 'appPage',
+                views: [{ id: 'ci-page', title: 'CI', container: targetKind === 'services' ? 'servicesPanel'
+                    : targetKind === 'session' ? 'rightSidebarTab' : 'appPage',
                     target: targetKind === 'session' ? { kind: targetKind, sessionIdPath: '/sessionId' } : { kind: targetKind }, renderer: 'native-panel' }],
             } } });
         const { ingestPluginManifestV2 } = await import('@happier-dev/protocol/plugins/manifest');
@@ -17973,6 +17974,64 @@ describe('installed Session widget through the mounted plugin controller', () =>
         };
         return { action, render, manifest, artifactGraph, rawProjection, occurrenceId, sourceCustody };
     }
+
+    it('shows the attached checkout database in Session Local services', async () => {
+        const { DATABASE_TARGETS_LIST_ACTION_ID_V1, databaseActionLocalIdV1 } = await import('@happier-dev/database-protocol');
+        const { DatabaseTargetsListInputV1Schema } = await import('@happier-dev/plugin-sdk/database');
+        const { createDatabaseDescriptorV1Fixture } = await import('@happier-dev/database-protocol/testing/v1');
+        const { renderSurface } = await import('../../../../../../packages/plugins/database-workbench/src/ui/surface/DatabasesPanel');
+        const { rawProjection } = await mountedCiReadFixture('services', databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1));
+        const { normalizePluginUiProjection } = await import('@/sync/domains/plugins/ui/projection');
+        const { SessionRightPanelServicesView } = await import('@/components/sessions/panes/services/SessionRightPanelServicesView');
+        const { LocalServicesSurfaceHost } = await import('@/components/sessions/localServices/LocalServicesSurfaceHost');
+        const { buildLocalServiceInventoryState } = await import('@/dev/testkit');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const account = pluginSurfaceAccountLifetime.value!.scope;
+        const machineId = 'machine_1';
+        const installationId = 'installation-a';
+        const projectKey = 'project-a';
+        const checkout = { id: 'workspace-a', serverId: account.serverId, machineId, rootPath: '/project/dbw-worktree', projectKey };
+        const machine = createHydratedPlainMachineFixture({ id: machineId, accountId: account.accountId,
+            machine: { activeAt: Date.now(), installationId } });
+        const session = createSessionFixture({ id: 'attached-session', serverId: account.serverId, ownerAccountId: account.accountId,
+            metadata: { machineId, path: checkout.rootPath, host: 'devbox' } });
+        storage.getState().applyMachines([machine], true, { sourceServerId: account.serverId });
+        storage.setState(state => ({ sessions: { ...state.sessions, [session.id]: session } }));
+        applyProjectAccountRowsFixture(storage, { workspaceRefs: [
+            { ...checkout, id: projectKey, rootPath: '/project/main', createdAtMs: 1 },
+            { ...checkout, createdAtMs: 2 },
+        ] });
+        const worktree = { kind: 'worktree' as const, accountId: account.accountId, installationId, projectKey,
+            workspace: { serverId: account.serverId, machineId, workspaceId: checkout.id, rootPath: checkout.rootPath } };
+        const database = { ...createDatabaseDescriptorV1Fixture(), label: 'Attached checkout PostgreSQL',
+            target: { ...worktree, source: { kind: 'service' as const, serviceId: 'api', variable: 'DATABASE_URL' } },
+            placement: { serverId: account.serverId, machineId, accountId: account.accountId, installationId } };
+        // Model the daemon's exact-worktree response. A different checkout cannot show this row.
+        declarativeActionExecuteMock.mockImplementation(async (_machineId: string, request: { input: unknown }) => {
+            const { scope } = DatabaseTargetsListInputV1Schema.parse(request.input);
+            const attached = scope.kind === 'worktree' && scope.workspace.workspaceId === checkout.id
+                && scope.workspace.rootPath === checkout.rootPath;
+            return { supported: true, result: { ok: true, result: {
+                targets: attached ? [database] : [], dotenvFilesRead: [], completeness: { complete: true },
+            } } };
+        });
+        reactNativeSurfaceRuntime.enabled = true;
+        reactNativeSurfaceRuntime.module = { renderSurface };
+        const props = { machineId, serverId: account.serverId, platform: 'web' as const, projectionInteractionEnabled: true,
+            pluginUiProjection: normalizePluginUiProjection(rawProjection(machineId)),
+            inventoryState: buildLocalServiceInventoryState({ rows: [] }), launcherState: null, publicPreviewState: null };
+        const screen = await renderScreen(<LocalServicesSurfaceHost {...props} workspaceRoot={checkout.rootPath}
+            workspaceRefId={checkout.id} testID="project-services-control" />);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('database.panel.connect')).toBeTruthy());
+            await screen.update(<SessionRightPanelServicesView {...props} sessionId={session.id} />);
+            await waitForHomeGovernance(() => expect(screen.findByTestId('database.panel.connect'), screen.getTextContent()).toBeTruthy());
+            await waitForHomeGovernance(() => expect(screen.getTextContent(), JSON.stringify(declarativeActionExecuteMock.mock.calls)).toContain(database.label));
+            expect(declarativeActionExecuteMock).toHaveBeenLastCalledWith(machineId,
+                expect.objectContaining({ input: { scope: worktree } }));
+        } finally { await screen.unmount(); }
+    });
 
     it('recovers database discovery in the mounted Session rail when its Machine returns', async () => {
         const { DATABASE_TARGETS_LIST_ACTION_ID_V1, databaseActionLocalIdV1 } = await import('@happier-dev/database-protocol');

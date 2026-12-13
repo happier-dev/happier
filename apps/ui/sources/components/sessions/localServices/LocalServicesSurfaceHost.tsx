@@ -167,8 +167,10 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
 
     // The Project and its admitted checkout, read once: the Services panel's plugin surfaces (the Workbench mount's
     // Worktree scope) and this page's capture views are about the same checkout.
-    const projectRef = useProjectAccountWorkspaceRef(workspaceRefId, serverId ?? undefined);
-    const projectContext = useProjectContext({ serverId: serverId ?? projectRef?.serverId ?? '', projectRef, activeCheckout: projectRef });
+    const projectRef = useProjectAccountWorkspaceRef(sessionId ? null : workspaceRefId, serverId ?? undefined);
+    const projectContext = useProjectContext(sessionId
+        ? { sessionId, serverId: serverId ?? sessionWorkspace?.serverId ?? '' }
+        : { serverId: serverId ?? projectRef?.serverId ?? '', projectRef, activeCheckout: projectRef });
     const projectKey = projectContext.target?.projectKey ?? null;
     const checkout = projectContext.target?.checkout ?? null;
     // Capture is offered where this Machine's Telemetry declares its capture Resource for the checkout's Project.
@@ -222,7 +224,6 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
             sessionId={sessionId}
             platform={platform}
             targetKind="services"
-            projectId={scope === 'workspace' ? props.workspaceRefId : null}
             projectContext={scope === 'workspace' ? projectContext : undefined}
             testID={`${props.testID}-plugin-stack`}
         />
