@@ -45,7 +45,9 @@ const productDetails = defineProtocolObject({
     visitors: beforeAfter.optional(),
 }, { policy: 'closed' }).optional();
 export const regressionCompareResultSchema = defineProtocolUnion([
-    defineProtocolObject({ ...evidence, ...comparable, funnelConversion, productDetails }, { policy: 'closed' }),
+    defineProtocolObject({ ...evidence, ...comparable, funnelConversion, productDetails,
+        projectSourceId: text.optional(),
+    }, { policy: 'closed' }),
     defineProtocolObject({ ...evidence, ...inconclusive, funnelConversion, productDetails }, { policy: 'closed' }),
 ]);
 export const regressionScheduleInputSchema = defineProtocolObject({ serverId: text, environmentId: text,
@@ -58,4 +60,13 @@ export const regressionScheduleResultSchema = defineProtocolObject({
         kind: defineProtocolLiteral('once'),
         scheduledAt: defineProtocolNumber({ integer: true, minimum: 0 }),
     }, { policy: 'closed' }),
+}, { policy: 'closed' });
+
+export const settleIncidentsInputSchema = defineProtocolObject({ environmentId: text, projectSourceId: text,
+    deploymentId: text, comparison: defineProtocolUnion([defineProtocolLiteral('clean'), defineProtocolLiteral('regression')]),
+}, { policy: 'closed' });
+export const settleIncidentsResultSchema = defineProtocolObject({
+    incidents: defineProtocolArray(defineProtocolObject({ taskId: text, sentryIssueId: text,
+        prRef: defineProtocolObject({ url: text }, { policy: 'closed' }),
+    }, { policy: 'closed' })),
 }, { policy: 'closed' });

@@ -58,7 +58,7 @@ export async function settleTodoLinkedWorkV1(input: Readonly<{
   if (!handoff.deployTo || !handoff.sentryIssueId) return { ok: false as const, reason: 'task_handoff_mismatch' };
   const deployment = await evidence?.readDeployment({ serverId, environmentId: handoff.deployTo.environmentId, deploymentId: claim.deploymentId });
   if (!deployment) return { ok: false as const, reason: 'task_deployment_unavailable' };
-  const outcome = deployment.state === 'succeeded' ? 'completed' : 'unstarted';
+  const outcome = deployment.state === 'succeeded' && claim.comparison !== 'regression' ? 'completed' : 'unstarted';
   if (deployment.deploymentId !== claim.deploymentId || deployment.environmentId !== handoff.deployTo.environmentId
     || deployment.projectSourceId !== handoff.deployTo.projectSourceId || deployment.sha !== mergeCommitSha || state !== outcome) {
     return { ok: false as const, reason: 'task_deployment_mismatch' };

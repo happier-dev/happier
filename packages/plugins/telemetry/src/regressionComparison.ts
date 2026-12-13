@@ -9,7 +9,10 @@ type Receipt = Extract<PluginActionResultById['deployments.receipts.list'], { ok
 type SettledReceipt = Pick<Receipt, 'id'> & { settledAtMs: number };
 type ReceiptPage = { items: readonly Receipt[]; nextCursor?: string | null };
 type ReadPage = (cursor: string | undefined) => Promise<ReceiptPage>;
-type ReadSourceLabel = (deploymentId: string) => Promise<Parameters<typeof areDeploymentSourceLabelsEqualV1>[0]>;
+type ReceiptSource = {
+    label: NonNullable<Parameters<typeof areDeploymentSourceLabelsEqualV1>[0]>;
+    projectSourceId?: string;
+};
 type Window = Pick<AnalyticsWindow, 'since' | 'until'>;
 type ProductMeasure = 'events' | 'funnelConversion' | 'product';
 
@@ -27,16 +30,20 @@ async function* successfulDeployments(readPage: ReadPage): AsyncGenerator<Settle
     } while (cursor);
 }
 
-type ResolvedDeploymentRegression = { basis: { liveDeploymentId: string; previousDeploymentId: string }; windows: readonly [Window, Window] };
+type ResolvedDeploymentRegression = {
+    basis: { liveDeploymentId: string; previousDeploymentId: string };
+    projectSourceId?: string;
+    windows: readonly [Window, Window];
+};
 
 export async function resolveDeploymentRegression(input: {
     readPage: ReadPage;
-    readSourceLabel: ReadSourceLabel;
+    readSource: (deploymentId: string) => Promise<ReceiptSource | undefined>;
     invokedAtMs: number;
     windowMs: number;
     servingDeploymentId?: string | null | undefined;
 }): Promise<ResolvedDeploymentRegression | (ReturnType<typeof inconclusiveRegression> & Partial<ResolvedDeploymentRegression['basis']>)> {
-    const { readPage, readSourceLabel, invokedAtMs, windowMs, servingDeploymentId } = input;
+    const { readPage, readSource, invokedAtMs, windowMs, servingDeploymentId } = input;
     if (servingDeploymentId === null) return inconclusiveRegression('previous_deployment_required');
     const history = successfulDeployments(readPage);
     let first = await history.next();
@@ -45,27 +52,27 @@ export async function resolveDeploymentRegression(input: {
     }
     if (first.done) return inconclusiveRegression('previous_deployment_required');
     const live = first.value;
-    let source: Awaited<ReturnType<ReadSourceLabel>>;
+    let source: ReceiptSource | undefined;
     let boundary = live.settledAtMs;
     let previous: SettledReceipt | undefined;
     // A repeat Receipt keeps the previous start of this release. Stop at the first different release.
     for await (const receipt of history) {
         if (receipt.settledAtMs >= live.settledAtMs) continue;
-        let label: typeof source;
+        let older: ReceiptSource | undefined;
         if (source) {
-            label = await readSourceLabel(receipt.id);
+            older = await readSource(receipt.id);
         } else {
             const [liveSource, olderSource] = await Promise.allSettled([
-                readSourceLabel(live.id),
-                readSourceLabel(receipt.id),
+                readSource(live.id),
+                readSource(receipt.id),
             ]);
             if (liveSource.status === 'rejected') throw liveSource.reason;
             source = liveSource.value;
             if (!source) return inconclusiveRegression('deployment_source_unavailable');
             if (olderSource.status === 'rejected') throw olderSource.reason;
-            label = olderSource.value;
+            older = olderSource.value;
         }
-        const sameRelease = areDeploymentSourceLabelsEqualV1(source, label);
+        const sameRelease = areDeploymentSourceLabelsEqualV1(source.label, older?.label);
         if (sameRelease === null) return inconclusiveRegression('deployment_source_unavailable');
         if (!sameRelease) {
             previous = receipt;
@@ -82,7 +89,7 @@ export async function resolveDeploymentRegression(input: {
         { since: boundary - duration, until: boundary },
         { since: invokedAtMs - duration, until: invokedAtMs },
     ] as const;
-    return { basis, windows };
+    return { basis, windows, ...(source?.projectSourceId === undefined ? {} : { projectSourceId: source.projectSourceId }) };
 }
 
 export function compareWindows(

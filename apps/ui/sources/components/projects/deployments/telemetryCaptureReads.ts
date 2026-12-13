@@ -739,13 +739,18 @@ export function createHostedAnalyticsReads(
         readPage: cursor => readProductDeploymentReceiptPage(readReceipts, {
           ...address, state: 'succeeded', orderBy: 'settledAt', ...(cursor ? { cursor } : {}),
         }, signal),
-        async readSourceLabel(deploymentId) {
+        async readSource(deploymentId) {
           const result = await execute(DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, { ...address, deploymentId, projection: 'investigation' },
             { surface: 'ui', authority: 'present_user', signal });
           requireActionSuccess(result);
           const receipt = DeploymentReceiptGetResultV1Schema.parse(result.result);
           if (!receipt.ok) throw new HappyError(receipt.error, false, { code: receipt.error });
-          return receipt.investigation?.sourceLabel;
+          const investigation = receipt.investigation;
+          if (!investigation?.sourceLabel) return undefined;
+          return {
+            label: investigation.sourceLabel,
+            ...(investigation.source?.kind === 'repository' ? { projectSourceId: investigation.source.projectSourceId } : {}),
+          };
         },
       });
       if ('status' in resolved) return resolved;

@@ -78,6 +78,11 @@ the comparison is **Inconclusive**.
 Check the selected service, reported version and retained window before
 relying on a comparison.
 
+For a Task opened by the [incident starter](/extras/automations), the Workflow
+uses the receipt it compared to find the linked merged pull request. A clean
+comparison completes the matching Task. A regression reopens it. The Task
+retains the pull request, Sentry issue ID, and deployment receipt.
+
 In unreleased 0.3 development builds, Spend comparisons can be inconclusive
 when a window includes multiple service versions. Runtime totals also need
 equal durations of recorded data in the two windows.

@@ -39,7 +39,9 @@ export const TodoClaimMutationV1ProtocolSchema = defineProtocolUnion([
   defineProtocolObject({ kind: defineProtocolLiteral('result'), report: defineProtocolString().optional(),
     branch: taskIdentity.optional(), finish: taskFinish.optional() }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('merge') }, { policy: 'closed' }),
-  defineProtocolObject({ kind: defineProtocolLiteral('deployment'), deploymentId: taskIdentity }, { policy: 'closed' }),
+  defineProtocolObject({ kind: defineProtocolLiteral('deployment'), deploymentId: taskIdentity,
+    comparison: defineProtocolUnion([defineProtocolLiteral('clean'), defineProtocolLiteral('regression')]).optional(),
+  }, { policy: 'closed' }),
 ]);
 export type TodoClaimMutationV1 = ReturnType<typeof TodoClaimMutationV1ProtocolSchema.parse>;
 export const TodoReadinessReasonV1ProtocolSchema = defineProtocolUnion([

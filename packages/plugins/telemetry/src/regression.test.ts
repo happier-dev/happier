@@ -8,12 +8,52 @@ import { captureMigrations } from './store/capture.js';
 import { createCaptureSqliteFixture } from './testing/sqlite.js';
 import type { NormalizedMetricPoint } from './otlp/types.js';
 import type { UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
+import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows';
 import type { TelemetryKeyFlowMeasureV1 } from '@happier-dev/database-protocol';
+import { SETTLE_INCIDENTS_LOCAL_ID } from './regressionActionIds.js';
+import { TELEMETRY_REGRESSION_WORKFLOW_V1 } from './regressionWorkflow.js';
 
 const oldLabel = { kind: 'repository', sha: 'a'.repeat(40) } as const;
 const liveLabel = { kind: 'repository', sha: 'b'.repeat(40) } as const;
 
 describe('retained regression Actions', () => {
+    it('can pass the retained comparison to incident settlement in both branches', () => {
+        expect(validateWorkflowDefinition(TELEMETRY_REGRESSION_WORKFLOW_V1.definition))
+            .toMatchObject({ valid: true, issues: [] });
+    });
+
+    it.each(['matched', 'other deployment', 'version conflict'] as const)('reports incident settlement for %s', async outcome => {
+        const prRef = { url: 'https://github.com/journey/app/pull/53' };
+        const incident = { id: 'incident', ownerAccountId: 'owner', version: 7, handoff: {
+            taskId: 'incident', sentryIssueId: 'sentry-53', prRef, deployTo: { environmentId: 'env', projectSourceId: 'source' },
+        } };
+        const execute = vi.fn(async (id: string, input: unknown) => {
+            if (id === 'tasks.internal.list') return { status: 'ok', todos: [
+                { id: 'unlinked', ownerAccountId: 'owner', version: 4 }, incident,
+            ] };
+            if (id === 'tasks.internal.transition') {
+                expect(input).toEqual({ taskId: 'incident', ownerAccountId: 'owner', expectedVersion: 7,
+                    state: 'unstarted', claim: { kind: 'deployment', deploymentId: 'live', comparison: 'regression' } });
+                if (outcome === 'matched') return { status: 'applied', todo: incident };
+                return { status: 'refused', reason: outcome === 'version conflict' ? 'task_version_conflict' : 'task_deployment_mismatch' };
+            }
+            throw new Error(`Unexpected host Action ${id}`);
+        });
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+            services: { actions: { execute } as unknown as PluginServices['actions'] } });
+        try {
+            const result = host.invokeAction(SETTLE_INCIDENTS_LOCAL_ID, {
+                environmentId: 'env', projectSourceId: 'source', deploymentId: 'live', comparison: 'regression',
+            });
+            if (outcome === 'version conflict') {
+                await expect(result).rejects.toMatchObject({ code: 'task_version_conflict' });
+            } else {
+                await expect(result).resolves.toEqual({ incidents: outcome === 'matched'
+                    ? [{ taskId: 'incident', sentryIssueId: 'sentry-53', prRef }] : [] });
+            }
+        } finally { await host.dispose(); }
+    });
+
     it('schedules from the admitted input without parsing it again in the handler', async () => {
         const execute = vi.fn(async () => ({ ok: true, deployment: {
             environmentId: 'env', state: 'succeeded', settledAtMs: 2000,
@@ -64,7 +104,8 @@ describe('retained regression Actions', () => {
                 detailIds.push(input.deploymentId);
                 if (input.deploymentId === 'live') await pendingLive;
                 return { ok: true, investigation: {
-                sourceLabel: input.deploymentId === 'old' ? oldLabel : liveLabel,
+                    sourceLabel: input.deploymentId === 'old' ? oldLabel : liveLabel,
+                    source: { kind: 'repository', projectSourceId: input.deploymentId === 'old' ? 'previous-source' : 'live-source' },
                 } };
             }
             if (id === 'settings.get') return { anchor: 'usage.modelPrices', value: { 'private-model': { kind: 'map', modelId: 'reference' } } };
@@ -101,7 +142,7 @@ describe('retained regression Actions', () => {
             try { await vi.waitFor(() => expect(detailIds).toEqual(['live', 'old']), { timeout: 300 }); }
             finally { releaseLive(); await comparison; }
             const result = await comparison;
-            expect(result).toMatchObject({ status: 'comparable', change: 4, changePercent: 100,
+            expect(result).toMatchObject({ status: 'comparable', change: 4, changePercent: 100, projectSourceId: 'live-source',
                 before: { measurements: { measure: 'spend', unit: 'USD', basis: 'catalog_estimate', value: 4 } },
                 after: { measurements: { measure: 'spend', unit: 'USD', basis: 'catalog_estimate', value: 8 } } });
             for (const window of ['before', 'after'] as const) {

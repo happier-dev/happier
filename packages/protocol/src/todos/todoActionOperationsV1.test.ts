@@ -286,6 +286,27 @@ describe('Internal Task Action revisions', () => {
       await expect(handoff.transition(3, state, deploy)).resolves.toEqual({ status: 'refused', reason: 'task_handoff_mismatch' });
     },
   );
+
+  it('reopens the linked incident when a successful deployment regresses and preserves the Task CAS', async () => {
+    const handoff = linkedTaskFixture();
+    const deployTo = { environmentId: 'production', projectSourceId: 'service-source' };
+    await expect(handoff.transition(1, 'ready_for_review', { kind: 'result', finish: {
+      kind: 'leave_in_review', prRef: handoff.prRef, sentryIssueId: 'incident-53', deployTo,
+    } })).resolves.toMatchObject({ status: 'applied', todo: { version: 2 } });
+    handoff.pr = { ...handoff.pr, state: 'merged', mergeCommitSha: handoff.sha };
+    handoff.deployment = { ...deployTo, deploymentId: 'deploy-6', state: 'succeeded', sha: handoff.sha };
+    const claim = { kind: 'deployment', deploymentId: 'deploy-6', comparison: 'regression' };
+
+    await expect(handoff.transition(2, 'completed', claim)).resolves.toEqual({
+      status: 'refused', reason: 'task_deployment_mismatch',
+    });
+    await expect(handoff.transition(1, 'unstarted', claim)).resolves.toEqual({
+      status: 'refused', reason: 'task_version_conflict',
+    });
+    await expect(handoff.transition(2, 'unstarted', claim)).resolves.toMatchObject({ status: 'applied', todo: {
+      version: 3, state: 'unstarted', handoff: { deploymentId: 'deploy-6', sentryIssueId: 'incident-53' },
+    } });
+  });
 });
 
 function planGraphFixture() {

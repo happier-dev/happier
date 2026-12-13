@@ -2,15 +2,16 @@ import { PluginError, type PluginInvocationContext, type ProtocolActionSchemaInp
 import { withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { projectNativeJsonValueForTransport, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1, TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
-import { databaseActionLocalIdV1, databaseActionMetadata } from '@happier-dev/plugin-sdk/actions';
+import { databaseActionLocalIdV1, databaseActionMetadata, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/plugin-sdk/database';
 import { selectFunnel } from './analytics/funnels.js';
 import { telemetryPartition } from './telemetry/assignments.js';
 import { localCaptureBackground } from './background.js';
 import { evaluateKeyFlowWindow, keyFlowCapabilityDisabledReason, readKeyFlowWindows } from './health.js';
 import { regressionCompareInputSchema, regressionCompareResultSchema, regressionScheduleInputSchema,
-    regressionScheduleResultSchema } from './regressionSchemas.js';
+    regressionScheduleResultSchema, settleIncidentsInputSchema, settleIncidentsResultSchema } from './regressionSchemas.js';
 import { compareProductRegression, compareWindows, inconclusiveRegression, productAnalyticsBreakdownLimit, resolveDeploymentRegression } from './regressionComparison.js';
+import { SETTLE_INCIDENTS_LOCAL_ID } from './regressionActionIds.js';
 
 type EnvironmentAddress = { serverId: string; environmentId: string };
 
@@ -30,13 +31,16 @@ async function readSuccessfulDeployments(context: PluginInvocationContext, addre
     return result;
 }
 
-async function readDeploymentSourceLabel(context: PluginInvocationContext, address: EnvironmentAddress, deploymentId: string) {
+async function readDeploymentComparisonSource(context: PluginInvocationContext, address: EnvironmentAddress, deploymentId: string) {
     const result = await context.services.actions.execute('deployments.receipts.get', { ...address, deploymentId,
         projection: 'investigation' }, { signal: context.signal });
     if (!('ok' in result) || !result.ok) throw withActionFailureDiagnostic(new PluginError({
         code: 'ok' in result ? result.error : 'approval_required',
     }), { phase: 'telemetry.regressions.receipt', causeKind: 'native_failure', error: result });
-    return result.investigation?.sourceLabel;
+    const label = result.investigation?.sourceLabel;
+    if (!label) return undefined;
+    const source = result.investigation?.source;
+    return { label, ...(source?.kind === 'repository' ? { projectSourceId: source.projectSourceId } : {}) };
 }
 
 type ComparisonInput = ProtocolSchemaOutput<typeof regressionCompareInputSchema>;
@@ -46,6 +50,44 @@ function isAnalyticsComparison(input: ComparisonInput): input is Extract<Compari
 }
 
 export const telemetryRegressionActions = {
+    [SETTLE_INCIDENTS_LOCAL_ID]: {
+        title: 'Settle incidents after a deployment',
+        description: 'Settle linked incident Tasks using the deployment comparison and their verified pull requests.',
+        scopes: ['global', 'machine'] as const, surfaces: ['plugin', 'cli', 'agent'] as const,
+        execution: { target: 'daemon' as const }, dangerLevel: 'writesLocal' as const, readOnly: false,
+        confirmation: { title: 'Settle incidents after this deployment?',
+            body: 'Completes linked Tasks when telemetry is clean and reopens them when it regresses.', confirmLabel: 'Settle incidents' },
+        inputSchema: settleIncidentsInputSchema, resultSchema: settleIncidentsResultSchema,
+        async run(input: ProtocolActionSchemaInput<typeof settleIncidentsInputSchema>, context: PluginInvocationContext) {
+            const { environmentId, projectSourceId, deploymentId, comparison } = input;
+            const options = { signal: context.signal };
+            const tasks = await context.services.actions.execute('tasks.internal.list', { state: 'ready_for_review' }, options);
+            if (isPluginActionApprovalRequestCreated(tasks)) throw new PluginError({ code: 'approval_required' });
+            if (tasks.status !== 'ok') throw new PluginError({ code: 'reason' in tasks ? tasks.reason : 'task_storage_unavailable' });
+
+            const incidents: Array<ProtocolSchemaOutput<typeof settleIncidentsResultSchema>['incidents'][number]> = [];
+            const claim = { kind: 'deployment' as const, deploymentId, comparison };
+            for (const task of tasks.todos) {
+                const handoff = task.handoff;
+                if (!handoff?.sentryIssueId || handoff.deployTo?.environmentId !== environmentId
+                    || handoff.deployTo.projectSourceId !== projectSourceId || task.version === undefined) continue;
+                const settled = await context.services.actions.execute('tasks.internal.transition', {
+                    taskId: task.id, ownerAccountId: task.ownerAccountId, expectedVersion: task.version,
+                    state: comparison === 'clean' ? 'completed' : 'unstarted', claim,
+                }, options);
+                if (isPluginActionApprovalRequestCreated(settled)) throw new PluginError({ code: 'approval_required' });
+                if (settled.status === 'applied') {
+                    incidents.push({ taskId: task.id, sentryIssueId: handoff.sentryIssueId, prRef: handoff.prRef });
+                } else if (settled.status === 'refused'
+                    && (settled.reason === 'task_pr_not_merged' || settled.reason === 'task_deployment_mismatch')) {
+                    continue;
+                } else {
+                    throw new PluginError({ code: 'reason' in settled ? settled.reason : 'task_storage_unavailable' });
+                }
+            }
+            return { incidents };
+        },
+    },
     [databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1)]: {
         ...metadata(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1), inputSchema: regressionCompareInputSchema,
         resultSchema: regressionCompareResultSchema,
@@ -63,7 +105,7 @@ export const telemetryRegressionActions = {
             const address = { serverId: input.serverId, environmentId: input.environmentId };
             const resolved = await resolveDeploymentRegression({
                 readPage: cursor => readSuccessfulDeployments(context, address, cursor),
-                readSourceLabel: id => readDeploymentSourceLabel(context, address, id),
+                readSource: id => readDeploymentComparisonSource(context, address, id),
                 invokedAtMs: context.invokedAtMs,
                 windowMs: input.windowMs,
             });
@@ -109,7 +151,8 @@ export const telemetryRegressionActions = {
                 })), retainedExposure);
             }
             // The JSON projection only omits undefined optional members from the typed result.
-            return projectNativeJsonValueForTransport(result) as typeof result;
+            return projectNativeJsonValueForTransport(result.status === 'comparable' && resolved.projectSourceId !== undefined
+                ? { ...result, projectSourceId: resolved.projectSourceId } : result) as typeof result;
         },
     },
     [databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1)]: {

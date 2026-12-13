@@ -99,6 +99,7 @@ export type InternalTasksActionInputById = {
         claim?: undefined | {
             kind: 'deployment';
             deploymentId: string;
+            comparison?: 'clean' | 'regression';
         } | {
             kind: 'merge';
         } | {
