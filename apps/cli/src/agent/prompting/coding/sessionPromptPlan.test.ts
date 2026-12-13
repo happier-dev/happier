@@ -1040,4 +1040,29 @@ describe('session prompt-plan producer', () => {
     await resolve({ baseOverride: 'Base instructions' });
     expect(resolve.readStartupInstructions?.()?.revision).toBe(11);
   });
+
+  it('starts the independent Role context read with prompt preparation', async () => {
+    let roleStarted = false;
+    let promptObservedRoleStart = false;
+    const resolve = createSessionPromptPlanResolver({
+      opts: { credentials: { token: 'parallel-role-context', encryption: null } },
+      session: Object.assign(createApiSessionClientFixture(), { sessionId: 'parallel-role-context', getMetadataSnapshot: () => createTestMetadata() }),
+      agentId: 'codex', machineId: 'test-machine', directory: '/tmp/project', memoryRecallGuidanceEnabled: false,
+      readNativeSessionId: () => 'native-conversation',
+      daemonBridge: {
+        ...daemonBridge,
+        resolvePrompt: async () => {
+          promptObservedRoleStart = roleStarted;
+          return { kind: 'prompt', promptAssetBlocks: [], toolPromptContributions: [] };
+        },
+      },
+      resolveRoleContext: async () => {
+        roleStarted = true;
+        return { role: { ...BUILT_IN_ROLES_V1.builder, roleId: 'builder' } };
+      },
+    });
+
+    await resolve({ baseOverride: 'Base instructions' });
+    expect(promptObservedRoleStart).toBe(true);
+  });
 });

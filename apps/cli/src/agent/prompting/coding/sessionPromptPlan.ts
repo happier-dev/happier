@@ -267,7 +267,11 @@ export function createSessionPromptPlanResolver(params: Readonly<{
           signal,
         }).catch(() => null)
       : null;
-    const [promptPreparation, stackPreparation, projectPreparation] = await Promise.allSettled([
+    const roleContextPreparation = (() => {
+      try { return Promise.resolve(params.resolveRoleContext?.(signal)); }
+      catch (error) { return Promise.reject(error); }
+    })();
+    const [promptPreparation, stackPreparation, projectPreparation, roleContext] = await Promise.allSettled([
       (async () => params.daemonBridge
         ? await params.daemonBridge.resolvePrompt(scope)
         : {
@@ -302,11 +306,13 @@ export function createSessionPromptPlanResolver(params: Readonly<{
         return { prepared, computeGuidance };
       })(),
       admittedProjectPrompt,
+      roleContextPreparation,
     ]);
     // Do not leave an independent source read running after a failed IPC reply.
     if (promptPreparation.status === 'rejected') throw promptPreparation.reason;
     if (stackPreparation.status === 'rejected') throw stackPreparation.reason;
     if (projectPreparation.status === 'rejected') throw projectPreparation.reason;
+    if (roleContext.status === 'rejected') throw roleContext.reason;
     const projectPrompt = projectPreparation.value;
     const promptContributions = promptPreparation.value;
     const { prepared: preparedStack, computeGuidance: projectComputeGuidance } = stackPreparation.value;
@@ -342,7 +348,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
       compositionScope,
       signal,
       baseOverride,
-      roleContext: await params.resolveRoleContext?.(signal),
+      roleContext: roleContext.value,
       startupInstructions: params.opts.agentSessionStartupInstructionsV1,
       executionRunsFeatureEnabled,
       sessionReactionsEnabled: homeFeatures?.status === 'ready'
