@@ -6778,7 +6778,7 @@ afterEach(() => {
     };
 
     let now = 1_700_000_000_000;
-    let currentRevision = 'csr_rev_aaaaaaaaaaaa0001';
+    let currentRevision = 'csr_revaaaaaaaaaaaaaaa0001';
     let currentRecord = buildConnectedServiceCredentialRecord({
       now: now - 3_600_000,
       serviceId: 'claude-subscription',
@@ -6866,7 +6866,7 @@ afterEach(() => {
 
     // User reconnects idle standby pool member -> Revision B arrives near-expiry, still not referenced by any live session
     now += 30_000;
-    currentRevision = 'csr_rev_bbbbbbbbbbbb0002';
+    currentRevision = 'csr_revbbbbbbbbbbbbbbb0002';
     currentRecord = buildConnectedServiceCredentialRecord({
       now: now - 3_500_000,
       serviceId: 'claude-subscription',
@@ -6910,7 +6910,7 @@ afterEach(() => {
     expect((api as any).getConnectedServiceCredentialPlain).toHaveBeenCalledTimes(readsAfterRevisionBRefresh);
 
     // Replace with Revision C expiring soon via handleProjectedCredentialBoundariesChanged while verifiedScheduledExpiryByKey is populated for Revision B
-    currentRevision = 'csr_rev_cccccccccccc0003';
+    currentRevision = 'csr_revccccccccccccccc0003';
     currentRecord = buildConnectedServiceCredentialRecord({
       now: now - 3_500_000,
       serviceId: 'claude-subscription',
@@ -6980,7 +6980,7 @@ afterEach(() => {
       getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
       getConnectedServiceCredentialPlain: vi.fn(async () => ({
         revisionSemantics: 'revisioned' as const,
-        credentialRevision: 'csr_rev_bbbbbbbbbbbb0002',
+        credentialRevision: 'csr_revbbbbbbbbbbbbbbb0002',
         content: { t: 'plain' as const, v: rotatedRecord },
       })),
       getConnectedServiceCredentialSealed: vi.fn(async () => null),
@@ -7008,14 +7008,14 @@ afterEach(() => {
       profileId: 'backup',
       force: true,
       reason: 'auth_failure',
-      expectedCredentialRevision: 'csr_rev_aaaaaaaaaaaa0001',
+      expectedCredentialRevision: 'csr_revaaaaaaaaaaaaaaa0001',
     });
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(outcome).toEqual({
       record: rotatedRecord,
       reauthRequired: false,
-      credentialRevision: 'csr_rev_bbbbbbbbbbbb0002',
+      credentialRevision: 'csr_revbbbbbbbbbbbbbbb0002',
     });
   });
 
@@ -7028,7 +7028,7 @@ afterEach(() => {
     };
 
     let now = 1_700_000_000_000;
-    let currentRevision = 'csr_retry_revision_aaaaaa0001';
+    let currentRevision = 'csr_retryaaaaaaaaaaaaa0001';
     let currentRecord = buildConnectedServiceCredentialRecord({
       now: now - 3_600_000,
       serviceId: 'claude-subscription',
@@ -7113,7 +7113,7 @@ afterEach(() => {
     expect((api as any).getConnectedServiceCredentialPlain).toHaveBeenCalledTimes(readsBeforeSameRevTick);
 
     // Revision B arrives on projectedPoolProfilesProvider without calling boundary handler -> must NOT inherit Revision A backoff
-    currentRevision = 'csr_retry_revision_bbbbbb0002';
+    currentRevision = 'csr_retrybbbbbbbbbbbbb0002';
     currentRecord = buildConnectedServiceCredentialRecord({
       now: now - 3_500_000,
       serviceId: 'claude-subscription',
@@ -7151,7 +7151,7 @@ afterEach(() => {
     });
     expect(blockedOutcome).toEqual({ record: null, reauthRequired: true });
     expect(blockedOutcome.healthPersisted).toBe(false);
-    expect(blockedOutcome.reauthCredentialRevision).toBe('csr_retry_revision_bbbbbb0002');
+    expect(blockedOutcome.reauthCredentialRevision).toBe('csr_retrybbbbbbbbbbbbb0002');
   });
 });
 

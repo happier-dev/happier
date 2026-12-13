@@ -3687,6 +3687,76 @@ export class ConnectedServiceQuotasCoordinator {
     let credential = await this.readCurrentCredentialForQuota(input);
     const currentRecord = credential.record;
     const bindingKey = this.makeBindingKey({ serviceId: input.serviceId, profileId: input.profileId });
+    const reconcileRefreshOutcome = async (
+      refreshed: ConnectedServiceQuotaCredentialRefreshOutcome | null,
+      mode: 'near_expiry' | 'provider_context',
+    ): Promise<Readonly<{ credential: ResolvedQuotaCredential; terminalReauth: boolean }>> => {
+      const fallbackRecord = credential.record ?? currentRecord;
+      if (refreshed?.reauthRequired) {
+        if (mode === 'near_expiry') {
+          this.nearExpiryRefreshRetryAtByKey.delete(bindingKey);
+        }
+        const revisionDiffers = Boolean(
+          refreshed.reauthCredentialRevision
+          && credential.credentialRevision
+          && refreshed.reauthCredentialRevision !== credential.credentialRevision,
+        );
+        const canonical = revisionDiffers
+          ? await this.readCurrentCredentialForQuota(input)
+          : credential;
+        if (input.signal?.aborted) {
+          return { terminalReauth: true, credential: { ...canonical, record: null } };
+        }
+        const matchesFailedRevision = !refreshed.reauthCredentialRevision
+          || !canonical.credentialRevision
+          || canonical.credentialRevision === refreshed.reauthCredentialRevision;
+        if (matchesFailedRevision) {
+          return {
+            terminalReauth: true,
+            credential: {
+              ...canonical,
+              record: null,
+              credentialRevision: refreshed.credentialRevision ?? canonical.credentialRevision,
+              reauthRequired: true,
+              reauthHealthPersisted: refreshed.healthPersisted,
+              reauthCredentialRevision: refreshed.reauthCredentialRevision ?? canonical.credentialRevision,
+              reauthFallbackRecord: canonical.record ?? fallbackRecord,
+            },
+          };
+        }
+        return { terminalReauth: false, credential: canonical };
+      }
+      if (refreshed?.record) {
+        if (mode === 'near_expiry') {
+          this.nearExpiryRefreshRetryAtByKey.delete(bindingKey);
+        }
+        if (
+          refreshed.credentialRevision
+          && credential.credentialRevision
+          && refreshed.credentialRevision !== credential.credentialRevision
+        ) {
+          const canonical = await this.readCurrentCredentialForQuota(input);
+          if (input.signal?.aborted) {
+            return { terminalReauth: false, credential: { ...canonical, record: null } };
+          }
+          if (canonical.credentialRevision && canonical.credentialRevision !== refreshed.credentialRevision) {
+            return { terminalReauth: false, credential: canonical };
+          }
+        }
+        return {
+          terminalReauth: false,
+          credential: {
+            ...credential,
+            record: refreshed.record,
+            credentialRevision: refreshed.credentialRevision ?? (mode === 'near_expiry' ? credential.credentialRevision : null),
+          },
+        };
+      }
+      if (mode === 'near_expiry') {
+        this.armNearExpiryRefreshBackoff(bindingKey, credential.credentialRevision, this.now());
+      }
+      return { terminalReauth: false, credential };
+    };
     if (
       currentRecord?.kind === 'oauth'
       && typeof currentRecord.expiresAt === 'number'
@@ -3719,35 +3789,10 @@ export class ConnectedServiceQuotasCoordinator {
           if (refreshed === QUOTA_CREDENTIAL_ABORTED || input.signal?.aborted) {
             return { ...credential, record: null };
           }
-          if (refreshed?.reauthRequired) {
-            this.nearExpiryRefreshRetryAtByKey.delete(bindingKey);
-            const staleRevisionResult = Boolean(
-              refreshed.reauthCredentialRevision
-              && credential.credentialRevision
-              && refreshed.reauthCredentialRevision !== credential.credentialRevision,
-            );
-            if (staleRevisionResult) {
-              credential = await this.readCurrentCredentialForQuota(input);
-            } else {
-              return {
-                ...credential,
-                record: null,
-                credentialRevision: refreshed.credentialRevision ?? credential.credentialRevision,
-                reauthRequired: true,
-                reauthHealthPersisted: refreshed.healthPersisted,
-                reauthCredentialRevision: refreshed.reauthCredentialRevision ?? credential.credentialRevision,
-                reauthFallbackRecord: currentRecord,
-              };
-            }
-          } else if (refreshed?.record) {
-            this.nearExpiryRefreshRetryAtByKey.delete(bindingKey);
-            credential = {
-              ...credential,
-              record: refreshed.record,
-              credentialRevision: refreshed.credentialRevision ?? credential.credentialRevision,
-            };
-          } else {
-            this.armNearExpiryRefreshBackoff(bindingKey, credential.credentialRevision, this.now());
+          const reconciled = await reconcileRefreshOutcome(refreshed, 'near_expiry');
+          credential = reconciled.credential;
+          if (reconciled.terminalReauth) {
+            return credential;
           }
         } catch {
           if (input.signal?.aborted) {
@@ -3777,32 +3822,8 @@ export class ConnectedServiceQuotasCoordinator {
         if (refreshed === QUOTA_CREDENTIAL_ABORTED || input.signal?.aborted) {
           return { ...credential, record: null };
         }
-        if (refreshed?.reauthRequired) {
-          const staleRevisionResult = Boolean(
-            refreshed.reauthCredentialRevision
-            && credential.credentialRevision
-            && refreshed.reauthCredentialRevision !== credential.credentialRevision,
-          );
-          if (staleRevisionResult) {
-            credential = await this.readCurrentCredentialForQuota(input);
-          } else {
-            credential = {
-              ...credential,
-              record: null,
-              credentialRevision: refreshed.credentialRevision ?? null,
-              reauthRequired: true,
-              reauthHealthPersisted: refreshed.healthPersisted,
-              reauthCredentialRevision: refreshed.reauthCredentialRevision ?? credential.credentialRevision,
-              reauthFallbackRecord: currentRecord,
-            };
-          }
-        } else if (refreshed?.record) {
-          credential = {
-            ...credential,
-            record: refreshed.record,
-            credentialRevision: refreshed.credentialRevision ?? null,
-          };
-        }
+        const reconciled = await reconcileRefreshOutcome(refreshed, 'provider_context');
+        credential = reconciled.credential;
       } catch {
         if (input.signal?.aborted) {
           return { ...credential, record: null };
