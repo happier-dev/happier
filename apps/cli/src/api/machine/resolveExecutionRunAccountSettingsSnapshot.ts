@@ -2,7 +2,7 @@ import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { sameStoredCredentials, type StoredCredentials } from '@/persistence';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
-import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
+import { createInvocationSavedSecretOperationContextV1, createRequesterSettingsUnavailableError, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { refreshSavedSecretCatalogForOperation } from "@/settings/secrets/hydrateSavedSecretCatalog";
 import { createCliMcpServerStoreForOperation } from '@/settings/mcp/mcpServerStore';
 import { projectMcpServerCatalogRefreshFailure } from '@/settings/mcp/hydrateMcpServerCatalog';
@@ -189,7 +189,10 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
             if (!requester.retainForOperation || !await isCurrent(signal ?? ingress.signal)) {
                 throw authorizationChanged('requester_not_current');
             }
-            if (!requester.savedSecretOperationContext.readSnapshot()) throw authorizationChanged('requester_operation_not_current');
+            const hasPrivateSettings = requester.accountSettingsContext !== null;
+            if (hasPrivateSettings && !requester.savedSecretOperationContext.readSnapshot()) {
+                throw authorizationChanged('requester_operation_not_current');
+            }
             // Share one retain between the settings reader and the installed
             // Account's Project ports. The detached Run supplies later signals.
             const retained = await requester.retainForOperation();
@@ -198,14 +201,23 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
                 signal?.throwIfAborted();
                 ingress.signal.throwIfAborted();
                 if (!custody) throw authorizationChanged('requester_not_current');
-                let snapshot = custody.savedSecretOperationContext.readSnapshot();
+                let snapshot = hasPrivateSettings ? custody.savedSecretOperationContext.readSnapshot() : null;
                 const current = (signal?: AbortSignal) => withCurrentHost(custody.isCurrent, signal);
+                const readAgentContext = (signal?: AbortSignal) => readAgentExecutionContext(current, signal);
+                const readWithoutPrivateSettings: AccountSettingsSnapshotResolver = async demand => {
+                    if (!await current(demand?.signal)) throw authorizationChanged('requester_not_current');
+                    if (demand?.mcpServerCatalog || demand?.secretReferenceOverlay || demand?.savedSecretReferences?.length) {
+                        throw createRequesterSettingsUnavailableError('requester_account_settings');
+                    }
+                    return null;
+                };
                 return {
-                    read: createRequesterSnapshotReader({ serverHttpBaseUrl: requester.serverHttpBaseUrl,
+                    read: hasPrivateSettings ? createRequesterSnapshotReader({ serverHttpBaseUrl: requester.serverHttpBaseUrl,
                         savedSecretOperationContext: custody.savedSecretOperationContext,
                         refreshAccountSettings: custody.refreshAccountSettings, isCurrent: current,
                         readAdmittedSnapshot: () => snapshot,
-                        readAgentExecutionContext: signal => readAgentExecutionContext(current, signal) }),
+                        readAgentExecutionContext: readAgentContext,
+                    }) : Object.assign(readWithoutPrivateSettings, { readAgentExecutionContext: readAgentContext }),
                     authorization: retained.authorization,
                     release: async () => { snapshot = null; await retained.dispose(); },
                 };

@@ -14,7 +14,7 @@ import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/
 import { materializeMcpServerConfigRecord, listSelectedMcpSharedSecretReferences } from '@/mcp/servers/materializeMcpServerConfigRecord';
 import { readMcpServersSettingsFromAccountSettings } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 import { resolveSessionCapabilitiesForDirectory } from '@/mcp/servers/resolveSessionCapabilitiesForDirectory';
-import type { StoredCredentials } from '@/persistence';
+import { encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, type AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -378,6 +378,74 @@ describe('Machine Execution Run owner account snapshot', () => {
             await resolver.dispose();
             await prepared.dispose();
         }
+    });
+    it('retains the signed detached requester without opening private Settings on the receiving Machine', async () => {
+        const requester: StoredCredentials = {
+            token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`,
+            encryption: { type: 'legacy', secret: randomBytes(32) },
+        };
+        let requesterSettingsReads = 0;
+        const serverHttpBaseUrl = 'https://sealed-run.session-home.test';
+        const f = await createProjectSessionRuntimeFixture({ serverId: 'session-home', serverUrl: serverHttpBaseUrl,
+            accountId: 'custodian', additionalAccountCredentials: [requester],
+            homeServerIdentityId: 'srv_session_home', machineAccess: { custodianAccountId: 'custodian', role: 'use' },
+            readAdditionalHttpResponse: async (url, request) => {
+                if (request?.headers?.Authorization !== `Bearer ${requester.token}`) return undefined;
+                const path = new URL(url).pathname;
+                if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'e2ee',
+                    version: 1, settingsVersion: 4, updatedAt: 1, accountScopedWriteV2At: 1,
+                    signingKeyFingerprint: null, contentKeyFingerprint: null } };
+                if (path === '/v2/account/settings') {
+                    requesterSettingsReads++;
+                    return { status: 403, data: {} };
+                }
+                return undefined;
+            } });
+        const machineAdmission = SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: 'requester',
+            custodianAccountId: 'custodian', machineId: 'machine', installationId: f.installation.installationId,
+            role: 'use', encryptionMode: 'e2ee' });
+        const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'sealed-run-root', binding: {
+            accountId: machineAdmission.actorAccountId, custodianAccountId: machineAdmission.custodianAccountId,
+            authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee', admittedMachineRole: 'use',
+            serverIdentityId: 'srv_session_home', machineId: machineAdmission.machineId, installationId: machineAdmission.installationId,
+            actionId: 'execution.run.start', requestId: 'sealed-detached-run', requestEnvelopeDigest: 'a'.repeat(43),
+            target: { kind: 'machine', machineId: 'machine' },
+        } });
+        const purpose = { kind: 'external_action' } as const;
+        const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
+            credentials: encodeRequesterCredentials(requester), transportMaterial: { type: 'dataKey', machineKey: randomBytes(32) },
+            invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user',
+                requesterPolicy: { actionId: root.binding.actionId, requestId: root.binding.requestId, approvalRequired: false, settingsVersion: 4 } },
+            installationPublicKey: decodeBase64(f.installation.publicKey, 'base64url'), randomBytes });
+        vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
+        let installedCurrent = true;
+        const prepared = await prepareRequesterAccountActionContext({ authorization: sealed, purpose,
+            machineId: 'machine', installationId: f.installation.installationId,
+            installationPrivateKey: decodeBase64(f.installation.privateKey, 'base64url'), serverId: 'session-home',
+            serverIdentityId: 'srv_session_home', serverHttpBaseUrl, isCurrent: async () => true, signal: f.signal,
+            isRetainedCustodyCurrent: async () => installedCurrent,
+            createExecutor: () => ({ execute: async () => ({ ok: true, result: null }) }),
+        });
+        if (!prepared) throw new Error('Signed requester preparation failed');
+        const readInstalledCredentials = vi.fn(async () => f.bootstrap.credentials);
+        const resolver = createExecutionRunAccountSettingsSnapshotResolver({ machineId: 'machine',
+            serverHttpBaseUrl, readCredentials: readInstalledCredentials, isOwnerCurrent: () => true,
+            readHostAgentExecutionContext: async () => null, onSettings() {} });
+        try {
+            const reader = resolver.forInvocation({ signal: f.signal, machineAdmission, callerInputAuthorization: prepared.authorization });
+            if (!reader.captureForDetachedRun) throw new Error('Missing detached Run custody');
+            const capture = await reader.captureForDetachedRun();
+            try {
+                await prepared.dispose();
+                expect(capture.authorization.binding).toMatchObject({ accountId: 'requester', custodianAccountId: 'custodian' });
+                await expect(capture.read()).resolves.toBeNull();
+                await expect(capture.read({ mcpServerCatalog: true })).rejects.toMatchObject({ code: 'requester_account_material_unavailable' });
+                expect(requesterSettingsReads).toBe(0);
+                expect(readInstalledCredentials).not.toHaveBeenCalled();
+                installedCurrent = false;
+                await expect(capture.read()).rejects.toMatchObject({ code: 'provider_authorization_changed' });
+            } finally { await capture.release(); }
+        } finally { await resolver.dispose(); await prepared.dispose(); }
     });
     it.each(['completed Run', 'cancelled Run', 'failed Start', 'daemon shutdown'] as const)(
         'retires requester custody exactly once after a detached Machine Action %s', async outcome => {

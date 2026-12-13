@@ -214,8 +214,8 @@ export function createAdmittedRequesterAccountActionContext(params: Readonly<{
     authorization.requesterAccountProjection!.isCurrent);
   const retainCustodyFrom = (source: SavedSecretOperationContextV1): (signal?: AbortSignal) => RetainedRequesterAccountCustody => (signal?: AbortSignal) => {
     const isInstalledCurrent = input.isRetainedCustodyCurrent!;
-    const snapshot = source.readSnapshot();
-    if (!snapshot) throw createRequesterAccountContextRetiredError();
+    const snapshot = accountSettingsContext ? source.readSnapshot() : null;
+    if (accountSettingsContext && !snapshot) throw createRequesterAccountContextRetiredError();
     const releaseReference = retain();
     let retained = true;
     const isLive = () => retained && live && !signal?.aborted;
@@ -225,9 +225,9 @@ export function createAdmittedRequesterAccountActionContext(params: Readonly<{
       credentials: input.credentials, snapshot, serverHttpBaseUrl: input.serverHttpBaseUrl,
       machineAdmission: source.machineAdmission, isCurrent: isRetainedCurrent,
     });
-    const retainedPublication = createRequesterAccountSettingsPublication({
+    const retainedPublication = snapshot ? createRequesterAccountSettingsPublication({
       observation: observation, currentness, operationContext: retainedSecrets,
-    });
+    }) : undefined;
     return Object.freeze({
       isCurrent: isRetainedCurrent,
       prepareForOperation: async () => {
@@ -243,9 +243,9 @@ export function createAdmittedRequesterAccountActionContext(params: Readonly<{
         return await isRetainedCurrent();
       },
       savedSecretOperationContext: retainedSecrets,
-      refreshAccountSettings: retainedPublication.ensureCurrent,
+      refreshAccountSettings: retainedPublication?.ensureCurrent ?? isRetainedCurrent,
       retainCustody: retainCustodyFrom(retainedSecrets),
-      release: async () => { if (retained) { retained = false; retainedPublication.dispose();
+      release: async () => { if (retained) { retained = false; retainedPublication?.dispose();
         try { await retainedSecrets.isCurrent(); } finally { await releaseReference(); } } },
     });
   };
@@ -276,7 +276,7 @@ export function createAdmittedRequesterAccountActionContext(params: Readonly<{
         && await input.isCurrent() && await authorization.requesterAccountProjection!.isCurrent()
       : authorization.requesterAccountProjection!.isCurrent,
     ...(input.isCustodyCurrent && !sourcePreparation ? { isCustodyCurrent: authorization.requesterAccountProjection!.isCurrent } : {}),
-    ...(accountSettingsContext && input.isRetainedCustodyCurrent ? { retainCustody: retainCustodyFrom(savedSecretOperationContext) } : {}),
+    ...(input.isRetainedCustodyCurrent ? { retainCustody: retainCustodyFrom(savedSecretOperationContext) } : {}),
     retain,
     dispose: async () => { if (!ingressReleased) { ingressReleased = true; await release(); } },
   });

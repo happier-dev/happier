@@ -1055,7 +1055,10 @@ async function admitRequesterAccountActionContextForAccount(
     if (accountSettingsContext) {
       settingsPublication = createRequesterAccountSettingsPublication({ observation, currentness, operationContext: savedSecretOperationContext });
     }
-    const context = createAdmittedRequesterAccountActionContext({ input: { ...input, credentials }, authorization, currentness,
+    // The verified sealed invocation can retain its admitted authority even
+    // though its private Settings are deliberately unavailable to this host.
+    const context = createAdmittedRequesterAccountActionContext({ input: { ...input, credentials,
+      isRetainedCustodyCurrent: accountSettingsContext || foreignInvocation ? input.isRetainedCustodyCurrent : undefined }, authorization, currentness,
       accountSettingsContext, savedSecretOperationContext, settingsPublication, observation,
       onRetire: async () => { live = false;
         try { settingsPublication?.dispose(); await savedSecrets?.isCurrent(); await observation?.dispose(); }
