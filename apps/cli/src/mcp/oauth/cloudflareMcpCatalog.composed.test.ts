@@ -16,6 +16,7 @@ import { resolveQualifiedConnectedAccountPeerOperationTransport } from '@/api/cl
 import { createConnectedAccountDaemonRuntime } from '@/daemon/connectedServices/ConnectedAccountDaemonRuntime';
 import { createQualifiedConnectedAccountDaemonPersistence } from '@/daemon/connectedServices/qualifiedConnectedAccountDaemonPersistence';
 import { createQualifiedConnectedAccountAttemptTransactionAdapters } from '@/daemon/connectedServices/qualifiedConnectedAccountAttemptTransactionAdapters';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { createConnectedAccountAttemptTransactionApiBoundary } from '@/testkit/connectedAccountAttemptTransactionApi';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -39,13 +40,15 @@ describe('Cloudflare MCP catalog composition', () => {
         const serverFeatures = { status: 'ready', features: FeaturesResponseSchema.parse({ features: {},
             capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } } }) } as const;
         const persisted: ReturnType<typeof QualifiedConnectedAccountCredentialMutationV4Schema.parse>[] = [];
+        const credentials = { token: 'fixture-account-token', encryption: null };
         // Account HTTP is the persistence boundary. The real daemon owns OAuth
         // transactions, state/PKCE admission and credential/configuration custody.
         const persistence = createQualifiedConnectedAccountDaemonPersistence({
-            credentials: { token: 'fixture-account-token', encryption: null }, getAccountEncryptionMode: async () => 'plain',
+            credentials, getAccountEncryptionMode: async () => 'plain',
             attemptTransactions: createQualifiedConnectedAccountAttemptTransactionAdapters({
-                credentials: { token: 'fixture-account-token', encryption: null },
+                credentials,
                 getAccountEncryptionMode: async () => 'plain', getMachineId: () => 'fixture-machine',
+                requestCurrentness: createAccountEncryptionCurrentnessRequestFixture(credentials),
                 api: createConnectedAccountAttemptTransactionApiBoundary(),
             }),
             resolveServerFeaturesSnapshot: () => serverFeatures,
