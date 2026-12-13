@@ -17,6 +17,7 @@ vi.mock('react-native', async () => {
         return React.createElement(native.Image, props);
     } };
 });
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();

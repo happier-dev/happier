@@ -9,13 +9,14 @@ import { DesktopActivityOverlayExpandedCards } from './cards/DesktopActivityOver
 import type { DesktopActivityOverlaySessionRowModel } from './shared/desktopActivityOverlayUiModel';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );
 vi.mock('@shopify/react-native-skia', async () =>
   (
     await import('@/dev/testkit/mocks/reactNativeSkia')
-  ).createReactNativeSkiaMock(),
+  ).createReactNativeSkiaWebHostsMock(),
 );
 vi.mock('socket.io-client', async (importOriginal) =>
   (

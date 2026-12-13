@@ -7,6 +7,7 @@ import { expect, it, vi } from 'vitest';
 // Use real RNW pressables and real modal/menu/selection owners; only native
 // styling, keyboard, and CJS platform adapters cross the test boundary.
 vi.mock('react-native', async () => vi.importActual<typeof import('react-native-web')>('react-native-web'));
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();
