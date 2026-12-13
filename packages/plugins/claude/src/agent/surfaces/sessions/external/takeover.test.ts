@@ -10,13 +10,14 @@ import {
 describe('Claude External Sessions takeover launch derivation', () => {
     afterEach(() => vi.unstubAllEnvs());
 
-    it.each(['unset', 'native', 'happier'] as const)('preserves the %s native config environment after source normalization', (selection) => {
+    it.each(['unset', 'native', 'happier', 'conflicting'] as const)('launches from the admitted source with a %s config environment', (selection) => {
         const home = process.cwd();
         const configDir = join(home, '.claude');
         vi.stubEnv('HOME', home);
         vi.stubEnv('USERPROFILE', home);
-        vi.stubEnv('CLAUDE_CONFIG_DIR', selection === 'native' ? configDir : undefined);
-        vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', selection === 'happier' ? configDir : undefined);
+        vi.stubEnv('CLAUDE_CONFIG_DIR', selection === 'native' ? configDir
+            : selection === 'conflicting' ? join(home, '.other-claude') : undefined);
+        vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', selection === 'happier' || selection === 'conflicting' ? configDir : undefined);
         const validated = validateClaudeExternalSessionSource({
             source: { kind: 'claudeConfig', projectId: 'project-1' }, env: process.env,
         });

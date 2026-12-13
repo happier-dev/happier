@@ -12,7 +12,7 @@ import {
 } from './source.js';
 
 describe('Claude external session source leaf', () => {
-    it('canonicalizes the configured Claude config dir and honors Claude process precedence', async () => {
+    it('canonicalizes the Happier history root ahead of an inherited native config', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-claude-external-source-'));
         const configured = join(root, 'configured');
         await mkdir(configured, { recursive: true });
@@ -21,8 +21,8 @@ describe('Claude external session source leaf', () => {
 
         expect(resolveCanonicalConfiguredClaudeConfigDir({
             env: {
-                CLAUDE_CONFIG_DIR: ` ${configured} `,
-                HAPPIER_CLAUDE_CONFIG_DIR: join(root, 'ignored'),
+                CLAUDE_CONFIG_DIR: join(root, 'inherited'),
+                HAPPIER_CLAUDE_CONFIG_DIR: ` ${configured} `,
             },
         })).toBe(resolved);
     });

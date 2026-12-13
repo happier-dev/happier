@@ -1,5 +1,5 @@
 import { realpathSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 
 import {
     expandHomePath,
@@ -40,11 +40,7 @@ function sourceValidationError(error: string): ClaudeExternalSessionSourceValida
     return { ok: false, error };
 }
 
-function resolveDefaultClaudeConfigDir(env: NodeJS.ProcessEnv): string {
-    return join(resolveHomeDirFromEnvironment(env), '.claude');
-}
-
-export function expandClaudeConfigDirHome(raw: string, env: NodeJS.ProcessEnv = process.env): string {
+function expandClaudeConfigDirHome(raw: string, env: NodeJS.ProcessEnv): string {
     return expandHomePath(raw, resolveHomeDirFromEnvironment(env));
 }
 
@@ -58,9 +54,7 @@ export function canonicalizeClaudeConfigDir(raw: string, env: NodeJS.ProcessEnv 
 }
 
 export function resolveConfiguredClaudeConfigDir(params: Readonly<{ env: NodeJS.ProcessEnv }>): string {
-    const defaultConfigDir = resolveDefaultClaudeConfigDir(params.env);
-    const resolved = resolveEffectiveClaudeConfigDir(params.env);
-    return expandClaudeConfigDirHome(resolved, params.env) || defaultConfigDir;
+    return resolveEffectiveClaudeConfigDir(params.env, 'externalHistory');
 }
 
 export function resolveCanonicalConfiguredClaudeConfigDir(params: Readonly<{ env: NodeJS.ProcessEnv }>): string {
@@ -71,12 +65,8 @@ export function resolveClaudeConfigDir(params: Readonly<{
     source: ClaudeExternalSessionSource;
     env: NodeJS.ProcessEnv;
 }>): string {
-    if (params.source.kind !== 'claudeConfig') {
-        return resolveDefaultClaudeConfigDir(params.env);
-    }
-    const fromSource = typeof params.source.configDir === 'string' ? params.source.configDir.trim() : '';
-    const resolved = fromSource || resolveConfiguredClaudeConfigDir({ env: params.env });
-    return expandClaudeConfigDirHome(resolved, params.env) || resolveDefaultClaudeConfigDir(params.env);
+    const fromSource = readOptionalSourceString(params.source.configDir);
+    return fromSource ? expandClaudeConfigDirHome(fromSource, params.env) : resolveConfiguredClaudeConfigDir(params);
 }
 
 /**

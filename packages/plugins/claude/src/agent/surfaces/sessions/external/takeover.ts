@@ -5,8 +5,8 @@ import type {
 } from '@happier-dev/plugin-sdk/sessions/external';
 
 import { readClaudeProviderIdentityValue } from '../../../../protocol/providerIdentity.js';
-import { resolveClaudeConfigDirEnvOverlay } from '../../../environment.js';
-import { canonicalizeClaudeConfigDir, resolveCanonicalConfiguredClaudeConfigDir } from './source.js';
+import { resolveClaudeConfigDir, resolveClaudeConfigDirOverride } from '../../../environment.js';
+import { canonicalizeClaudeConfigDir } from './source.js';
 type ClaudeExternalSessionTakeoverIdentity =
     Pick<
         AgentExternalSessionTakeoverResolveLaunchRequest,
@@ -37,15 +37,12 @@ export function resolveClaudeExternalSessionTakeoverPlan(
         return null;
     }
 
+    // Keep an implicit native default implicit. Otherwise pin the admitted
+    // transcript root, including when an inherited native override points elsewhere.
+    const useImplicitDefault = resolveClaudeConfigDirOverride(env) === null
+        && canonicalizeClaudeConfigDir(configDir, env) === canonicalizeClaudeConfigDir(resolveClaudeConfigDir(env), env);
     return Object.freeze({
-        // Source normalization records a transcript root, not the presence of
-        // the native auth override. Preserve the current environment for its
-        // own store and retain pinning for a different linked store.
-        environmentVariables: Object.freeze(
-            canonicalizeClaudeConfigDir(configDir, env) === resolveCanonicalConfiguredClaudeConfigDir({ env })
-                ? resolveClaudeConfigDirEnvOverlay(env)
-                : { CLAUDE_CONFIG_DIR: configDir },
-        ),
+        environmentVariables: Object.freeze(useImplicitDefault ? {} : { CLAUDE_CONFIG_DIR: configDir }),
         applyConnectedAccountDefaults: true,
     });
 }

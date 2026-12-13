@@ -1,4 +1,13 @@
 import type { AgentConnectedAccountLaunchContributionV1, AgentConnectedAccountResumeReachabilityInputV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { resolveConfiguredPath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
+import { join } from 'node:path';
+
+export function resolveKimiConfiguredHome(env: NodeJS.ProcessEnv, cwd?: string): string {
+  const { environmentKey, defaultRelativePath } = KIMI_CONNECTED_ACCOUNT_LAUNCH.stateSharingDescriptor.nativeHome;
+  const homeDir = resolveHomeDirFromEnvironment(env);
+  const configured = env[environmentKey]?.trim() || join(homeDir, defaultRelativePath);
+  return resolveConfiguredPath(configured, { cwd, homeDir });
+}
 
 export async function verifyResumeReachableKimi(input: AgentConnectedAccountResumeReachabilityInputV1) {
   const id = input.vendorResumeId;

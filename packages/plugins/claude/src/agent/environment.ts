@@ -1,5 +1,5 @@
-import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { expandHomePath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 
 export const CLAUDE_NATIVE_CONFIG_DIR_ENV_KEY = 'HAPPIER_CLAUDE_NATIVE_CONFIG_DIR' as const;
 
@@ -30,14 +30,15 @@ export function resolveClaudeConfigDirEnvOverlay(env: ClaudeConfigEnvironment): 
     return override ? { CLAUDE_CONFIG_DIR: override } : {};
 }
 
-/** Resolve the effective Claude config root, including the platform home fallback. */
-export function resolveClaudeConfigDir(env: ClaudeConfigEnvironment): string {
-    const override = resolveClaudeConfigDirOverride(env);
-    if (override) return override;
-    const home = readNonEmptyEnvironmentValue(env.HOME)
-        ?? readNonEmptyEnvironmentValue(env.USERPROFILE)
-        ?? homedir();
-    return join(home, '.claude');
+/** External history belongs to the daemon's configured root. Launches can carry a native Account override. */
+export function resolveClaudeConfigDir(
+    env: ClaudeConfigEnvironment,
+    use: 'runtime' | 'externalHistory' = 'runtime',
+): string {
+    const historyOverride = use === 'externalHistory' ? readNonEmptyEnvironmentValue(env[HAPPIER_CLAUDE_CONFIG_DIR_ENV]) : null;
+    const override = historyOverride ?? resolveClaudeConfigDirOverride(env);
+    const home = resolveHomeDirFromEnvironment(env);
+    return override ? expandHomePath(override, home) : join(home, '.claude');
 }
 
 /** Device policy belongs to the native installation, independently of its user config home. */

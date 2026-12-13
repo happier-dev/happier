@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { basename, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, isAbsolute, join, relative } from 'node:path';
 import { parseTimestampMs } from '@happier-dev/plugin-sdk';
 import type { AgentExternalSessionSource, AgentExternalSessionsFailureCode } from '@happier-dev/plugin-sdk/sessions/external';
+import { resolveKimiConfiguredHome } from '../connectedAccount.js';
 import { resolveKimiSessionDirectory } from '../sessionDirectory.js';
 
 export class KimiStoreError extends Error {
@@ -32,7 +32,7 @@ export async function admittedPath(root: string, path: string): Promise<string> 
 export type KimiStore = Readonly<{ root: string; source: AgentExternalSessionSource }>;
 export async function resolveKimiStore(source: AgentExternalSessionSource): Promise<KimiStore> {
   if (source.kind !== 'kimiCodeHome') throw new KimiStoreError('source_invalid');
-  const configured = resolve(process.env.KIMI_CODE_HOME || join(homedir(), '.kimi-code'));
+  const configured = resolveKimiConfiguredHome(process.env);
   const root = await realpath(configured).catch((error: unknown) => {
     if (record(error) && error.code === 'ENOENT') return configured;
     throw new KimiStoreError('unavailable');

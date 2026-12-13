@@ -9,6 +9,7 @@ import {
   type ExternalSessionOperationSharedPresentationV1,
 } from '@happier-dev/protocol/sessions';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ExternalSessionsCandidatesListResponseSchema } from '@happier-dev/protocol';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 
 import {
@@ -492,7 +493,7 @@ async function fetchPublicMessages(params: Readonly<{
   throw new Error('Public transcript pagination exceeded its test bound.');
 }
 
-describe('core e2e: External Sessions Codex materialize restart recovery', () => {
+describe('core e2e: External Sessions native history', () => {
   let server: StartedServer | null = null;
   let proxy: HttpRequestRecordingProxy | null = null;
   let daemon: StartedDaemon | null = null;
@@ -525,6 +526,69 @@ describe('core e2e: External Sessions Codex materialize restart recovery', () =>
     await retiredDaemon?.proc.stop().catch(() => {});
     await proxy?.stop().catch(() => {});
     await server?.stop().catch(() => {});
+  });
+
+  it('lists only the configured Claude history on a plain Account with an isolated home', async () => {
+    const testDir = run.testDir('external-sessions-claude-home-isolation');
+    const daemonHome = resolve(testDir, 'daemon-home');
+    const home = resolve(testDir, 'os-home');
+    const inheritedConfig = resolve(testDir, 'inherited-claude');
+    const selectedConfig = join(home, 'fixture-claude');
+    const expectedSessionId = randomUUID();
+    const cwd = join(testDir, 'synthetic-project');
+    await mkdir(cwd, { recursive: true });
+    for (const [configDir, sessionId] of [
+      [inheritedConfig, randomUUID()], [join(home, '.claude'), randomUUID()], [selectedConfig, expectedSessionId],
+    ] as const) {
+      const projectDir = join(configDir, 'projects', 'synthetic-project');
+      await mkdir(projectDir, { recursive: true });
+      await writeFile(join(projectDir, `${sessionId}.jsonl`), jsonlLine({
+        type: 'user', uuid: randomUUID(), sessionId, cwd, timestamp: new Date().toISOString(),
+        message: { role: 'user', content: 'Synthetic fixture' },
+      }));
+    }
+
+    const storagePolicy = { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only' };
+    server = await startServerLight({ testDir, dbProvider: suiteDbProvider, extraEnv: {
+      ...buildPreAttestedExternalSessionLiveEnv(), ...storagePolicy,
+    } });
+    const auth = await createTestAuth(server.baseUrl);
+    const seeded = await seedCliAuthForTestAccount({
+      cliHome: daemonHome, serverUrl: server.baseUrl, auth, mode: 'tokenOnly',
+    });
+    daemon = await startTestDaemon({
+      testDir, happyHomeDir: daemonHome, requireMachineControlReady: true,
+      env: {
+        ...process.env,
+        ...buildPreAttestedExternalSessionLiveEnv({ HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: '' }),
+        ...storagePolicy,
+        HOME: home, USERPROFILE: home, CODEX_HOME: join(home, '.codex'),
+        CLAUDE_CONFIG_DIR: inheritedConfig, HAPPIER_CLAUDE_CONFIG_DIR: '~/fixture-claude',
+        HAPPIER_SERVER_URL: server.baseUrl,
+        HAPPIER_WEBAPP_URL: server.baseUrl,
+      },
+    });
+
+    const socket = createUserScopedSocketCollector(server.baseUrl, auth.token, {
+      declareCurrentAccountStoredContentCompatibility: true,
+    });
+    socket.connect();
+    try {
+      await waitFor(() => socket.isConnected(), { timeoutMs: 20_000, context: 'Plain fixture RPC connection' });
+      const client = createMachineRpcClient(socket, { mode: 'plain' });
+      const response = await client.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST}`, {
+        machineId: seeded.machineId, agentId: 'claude', source: { kind: 'claudeConfig' }, limit: 10,
+      });
+      const page = ExternalSessionsCandidatesListResponseSchema.safeParse(response.ok ? response.result : undefined);
+      if (!page.success || !page.data.ok) throw new Error('Configured Claude Browse failed');
+      expect({
+        count: page.data.candidates.length,
+        exact: page.data.candidates[0]?.remoteSessionId === expectedSessionId,
+        hasMore: page.data.nextCursor != null,
+      }).toEqual({ count: 1, exact: true, hasMore: false });
+    } finally {
+      socket.close();
+    }
   });
 
   it.each([

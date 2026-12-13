@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 
 import { resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 
-import { resolveConfiguredClaudeConfigDir } from '../../../surfaces/sessions/external/source.js';
+import { resolveClaudeConfigDir } from '../../../environment.js';
 import { readClaudeCodeNativeCredentialPayload, type ClaudeCodeNativeCredentialPayload } from './credentials.js';
 
 async function readNativeKeychain(signal?: AbortSignal): Promise<ClaudeCodeNativeCredentialPayload | null> {
@@ -35,7 +35,7 @@ export async function readClaudeCodeNativeCredential(params: Readonly<{
   // Deliberate trusted OS boundary: only explicit native-import authentication calls this
   // reader on the host-admitted machine. Workspace filesystem grants do not cover native login
   // files or Keychain; callers choose a declared source, never an arbitrary path.
-  const configDir = resolveConfiguredClaudeConfigDir({ env: process.env });
+  const configDir = resolveClaudeConfigDir(process.env);
   const homeDir = resolveHomeDirFromEnvironment(process.env);
   if (process.platform === 'darwin' && resolve(configDir) === resolve(join(homeDir, '.claude'))) {
     try {

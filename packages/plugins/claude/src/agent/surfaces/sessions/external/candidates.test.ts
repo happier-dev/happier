@@ -207,6 +207,28 @@ async function collectCandidateIdentities(params: Readonly<{
 }
 
 describe('Claude external-session candidate listing', () => {
+    it('only browses the configured Happier root under an overridden home', async () => {
+        const fixture = await mkdtemp(join(tmpdir(), 'claude-external-isolation-'));
+        roots.push(fixture);
+        const home = join(fixture, 'home');
+        const inheritedConfig = join(fixture, 'inherited', '.claude');
+        const configured = join(home, 'fixture-claude');
+        await createCandidate({ configDir: inheritedConfig, projectId: 'project', remoteSessionId: 'outside-fixture' });
+        await createCandidate({ configDir: configured, projectId: 'project', remoteSessionId: 'inside-fixture' });
+        resetFsObservations();
+
+        const page = await listClaudeExternalSessionCandidates({
+            source: { kind: 'claudeConfig' },
+            env: { HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: inheritedConfig, HAPPIER_CLAUDE_CONFIG_DIR: '~/fixture-claude' },
+            limit: 10,
+            includeTitles: false,
+        });
+
+        expect(page.candidates.map(candidate => candidate.remoteSessionId)).toEqual(['inside-fixture']);
+        expect(page.nextCursor).toBeNull();
+        expect(fsMockState.readdirCalls.some(path => path.startsWith(inheritedConfig))).toBe(false);
+    });
+
     beforeEach(() => {
         fsMockState.blockedReaddirPath = null;
         fsMockState.onDirectoryEntryPulled = null;

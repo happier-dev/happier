@@ -2,13 +2,13 @@ import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { createHash } from 'node:crypto';
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { isCanonicalAbsolutePathInsideRoot, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
+import { isCanonicalAbsolutePathInsideRoot, resolveConfiguredNativeHomePath } from '@happier-dev/plugin-sdk/fs';
 import type { AgentExternalSessionSource, AgentExternalSessionsFailureCode } from '@happier-dev/plugin-sdk/sessions/external';
 import { readJsonlFileForwardLines } from '@happier-dev/plugin-sdk/sessions/file-stores';
 
 import { isFxRecord, readFxCheckedJournalRecord, readFxJournalFrame, readFxJournalHeader } from './journal.js';
 import { FX_CURRENT_SESSION_NAMESPACE, FX_CURRENT_TRANSCRIPT, FX_JOURNAL_BLOBS, FX_JOURNAL_INDEX, FX_LEGACY_METADATA,
-  FX_LEGACY_TRANSCRIPT, FX_SESSION_ROOT, isFxJournalSessionId, isFxSessionId } from './layout.js';
+  FX_LEGACY_TRANSCRIPT, FX_PROFILE_DIRECTORY, FX_SESSIONS_DIRECTORY, isFxJournalSessionId, isFxSessionId } from './layout.js';
 
 export { isFxRecord };
 
@@ -18,8 +18,18 @@ export class FxSourceError extends Error {
   constructor(readonly code: AgentExternalSessionsFailureCode) { super(`FX native history: ${code}`); }
 }
 
+function resolveFxConfiguredHome(env: NodeJS.ProcessEnv): string | null {
+  try {
+    return resolveConfiguredNativeHomePath({ environmentKey: 'FX_HOME', defaultRelativePath: FX_PROFILE_DIRECTORY }, env);
+  } catch {
+    return null;
+  }
+}
+
 export function fxSessionsRoot(source: AgentExternalSessionSource, env: NodeJS.ProcessEnv): string {
-  const root = join(resolveHomeDirFromEnvironment(env), FX_SESSION_ROOT);
+  const home = resolveFxConfiguredHome(env);
+  if (!home) throw new FxSourceError('source_invalid');
+  const root = join(home, FX_SESSIONS_DIRECTORY);
   if (source.kind !== 'fxHome' || Object.keys(source).some(key => key !== 'kind' && key !== 'storageRoot')
     || (source.storageRoot != null && source.storageRoot !== root)) throw new FxSourceError('source_invalid');
   return root;

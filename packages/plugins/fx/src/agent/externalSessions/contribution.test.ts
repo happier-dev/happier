@@ -23,10 +23,11 @@ afterEach(async () => {
 });
 
 async function fixture() {
-  const home = await mkdtemp(join(tmpdir(), 'happier-fx-reader-'));
+  const home = await mkdtemp(join(await fs.realpath(tmpdir()), 'happier-fx-reader-'));
   roots.push(home);
   vi.stubEnv('HOME', home);
   vi.stubEnv('USERPROFILE', home);
+  vi.stubEnv('FX_HOME', undefined);
   const sessionDir = join(home, '.fx', 'sessions', 'native-session');
   await mkdir(join(sessionDir, 'tool-results'), { recursive: true });
   const eventsPath = join(sessionDir, 'events.jsonl');
@@ -56,6 +57,20 @@ async function fixture() {
 }
 
 describe('FX v0.0.14 native External Sessions reader', () => {
+  it('browses FX_HOME rather than the default HOME history when both exist', async () => {
+    const { contribution, invocation, source, sessionDir } = await fixture();
+    const configured = await mkdtemp(join(tmpdir(), 'happier-fx-configured-'));
+    roots.push(configured);
+    vi.stubEnv('FX_HOME', configured);
+    const sessionPath = join(configured, 'sessions', 'configured-session');
+    await cp(sessionDir, sessionPath, { recursive: true });
+    const metadataPath = join(sessionPath, 'session.json');
+    await writeFile(metadataPath, (await readFile(metadataPath, 'utf8')).replace('native-session', 'configured-session'));
+
+    const page = await contribution.listCandidates({ ...invocation, source, maxItems: 10, includeTitles: false });
+    expect(page.ok && page.value.candidates.map(candidate => candidate.remoteSessionId)).toEqual(['configured-session']);
+  });
+
   it('browses FX 0.0.19 history and publishes its appended turn only after the native commit', async () => {
     const { contribution, invocation, source, sessionDir } = await fixture();
     const remoteSessionId = 'w59GjpYn-yqg';

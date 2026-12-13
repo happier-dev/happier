@@ -1,6 +1,5 @@
 import { createReadStream } from 'node:fs';
 import { realpath } from 'node:fs/promises';
-import { resolveConfiguredPath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -11,6 +10,7 @@ import type {
   AgentAcpProviderTurnSink as AcpProviderTurnSink,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { decodeKimiWireRecord } from './wireEvents.js';
+import { resolveKimiConfiguredHome } from '../connectedAccount.js';
 import { resolveKimiSessionDirectory } from '../sessionDirectory.js';
 import { isKimiAcpReleaseAtLeast } from './version.js';
 type SessionUpdate = Record<string, unknown>;
@@ -118,10 +118,7 @@ async function openMemberJournal(host: AgentAcpProviderTurnSourceHost, journal: 
 }
 
 async function openLocalJournal(host: AgentAcpProviderTurnSourceHost) {
-    const userHome = resolveHomeDirFromEnvironment(host.env);
-    const home = resolveConfiguredPath(host.env.KIMI_CODE_HOME?.trim() || join(userHome, '.kimi-code'), {
-        cwd: host.cwd, homeDir: userHome,
-    });
+    const home = resolveKimiConfiguredHome(host.env, host.cwd);
     const path = await sessionWirePath(home, host.cwd, host.sessionId);
     return { path, version: await journalVersion(path) };
 }

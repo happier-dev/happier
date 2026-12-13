@@ -1,4 +1,6 @@
-export const FX_SESSION_ROOT = '.fx/sessions';
+export const FX_PROFILE_DIRECTORY = '.fx';
+export const FX_SESSIONS_DIRECTORY = 'sessions';
+export const FX_SESSION_ROOT = `${FX_PROFILE_DIRECTORY}/${FX_SESSIONS_DIRECTORY}`;
 export const FX_CURRENT_SESSION_NAMESPACE = 'v2';
 export const FX_CURRENT_TRANSCRIPT = 'log.jsonl';
 export const FX_LEGACY_TRANSCRIPT = 'events.jsonl';

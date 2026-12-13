@@ -1,4 +1,4 @@
-import { appendFile, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -21,7 +21,8 @@ const invocation = (): AgentExternalSessionsInvocation => ({ signal: new AbortCo
   ripgrep: { run: async ({ paths }) => ({ exitCode: 0, stdout: paths.join('\0') + '\0', stderr: '', stdoutTruncated: true }) } });
 const source = { kind: 'kimiCodeHome' };
 async function setup() {
-  const home = await mkdtemp(join(tmpdir(), 'happier-kimi-reader-')); dirs.push(home);
+  const home = await mkdtemp(join(await realpath(tmpdir()), 'happier-kimi-reader-'));
+  dirs.push(home);
   vi.stubEnv('KIMI_CODE_HOME', home);
   const files = await writeKimiFixture(home);
   const runtime = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
@@ -32,6 +33,20 @@ async function setup() {
 }
 
 describe('registered Kimi Code history reader', () => {
+  it('resolves a home-relative config root under the overridden home', async () => {
+    const { home, reader, request, runtime } = await setup();
+    try {
+      vi.stubEnv('HOME', home);
+      vi.stubEnv('USERPROFILE', home);
+      vi.stubEnv('KIMI_CODE_HOME', '~/fixture-kimi');
+      await writeKimiFixture(join(home, 'fixture-kimi'));
+
+      const result = await reader.listCandidates({ ...request, includeTitles: false });
+      expect(result.ok && result.value.candidates.map(candidate => candidate.remoteSessionId))
+        .toEqual(['session_fixture']);
+    } finally { await runtime.dispose(); }
+  });
+
   it('advertises the native content-search source', () => {
     expect(PLUGIN_MANIFEST.contributes.agents[0]?.surfaces?.externalSession?.sources)
       .toContainEqual(expect.objectContaining({ sourceKind: 'kimiCodeHome', contentSearch: true }));

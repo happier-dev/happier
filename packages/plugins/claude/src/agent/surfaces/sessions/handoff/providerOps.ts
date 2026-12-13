@@ -2,6 +2,7 @@ import type {
     AgentRuntimeHandoffSurface,
     AgentTerminalSessionStateUpdate,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { canonicalizePathSync } from '@happier-dev/plugin-sdk/fs';
 
 import {
     ClaudeTranscriptExportRefusal,
@@ -13,8 +14,7 @@ import { ClaudeSessionBundleSchema } from './types.js';
 import { readClaudeRuntimeConfigDir, resolveClaudeProjectId } from './path.js';
 import { readClaudeProviderIdentityValue } from '../../../../protocol/providerIdentity.js';
 import { resolveClaudeJsonlSessionFile } from '../external/files.js';
-import { resolveCanonicalConfiguredClaudeConfigDir } from '../external/source.js';
-import { resolveClaudeConfigDirEnvOverlay } from '../../../environment.js';
+import { resolveClaudeConfigDir, resolveClaudeConfigDirEnvOverlay } from '../../../environment.js';
 
 /** Canonicalizes the Happier-owned directory facts below; never a vendor id. */
 function readNonEmptyString(value: unknown): string | null {
@@ -61,7 +61,7 @@ export const claudeHandoffSurface = {
             return { ok: false, code: 'existing_session_state_unavailable', message: 'Claude session state is not available on the target' };
         }
         const env = params.environmentVariables ?? process.env;
-        const configDir = resolveCanonicalConfiguredClaudeConfigDir({ env });
+        const configDir = canonicalizePathSync(resolveClaudeConfigDir(env));
         const file = await resolveClaudeJsonlSessionFile({
             source: { kind: 'claudeConfig', configDir },
             env,

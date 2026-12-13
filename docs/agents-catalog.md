@@ -2572,13 +2572,16 @@ content search retains its separate query-driven transcript scan. Handoff's
 existing create-if-absent publication rejects differing target transcripts.
 These are 0.3 development-source behaviors.
 
-For a linked Claude store that matches the current configured store, takeover
-preserves the native config environment, including an unset `CLAUDE_CONFIG_DIR`.
-An explicit override retains its value; a different linked store retains its
-pinned root. The plugin's `agent/environment.ts` owns that environment overlay,
-also used by target-state handoff and bundle import. Transcript-location metadata
-remains resolved. These development-source rules do not recover the original
-authentication environment of older links.
+In development source, the daemon's default Claude history root comes from
+`HAPPIER_CLAUDE_CONFIG_DIR`, then `CLAUDE_CONFIG_DIR`, then `.claude` under the
+configured OS home. Browse, Link and later transcript reads use the admitted
+source. `agent/environment.ts` owns config selection. Native launches still use
+`CLAUDE_CONFIG_DIR` first so a connected Account can name its materialized root.
+
+Takeover keeps `CLAUDE_CONFIG_DIR` unset when the admitted transcript root matches
+the implicit native default. Otherwise it pins the admitted root in the launch
+environment. Transcript-location metadata stays resolved, and older links still
+carry only their stored transcript location.
 
 For isolated-member handoff, bundle import receives the destination Session's
 declared native home from the CLI host. The Agent uses that same home at
