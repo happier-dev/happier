@@ -193,12 +193,17 @@ describe('Local History native keep', () => {
             const initial = old.getTime() + 90 * dayMs;
             let time = initial;
             let sourceAvailable = true;
+            let discoveries = 0;
+            let censuses = 0;
             await writeFile(logPath, '{"fixture":true}\n');
             await utimes(logPath, old, old);
             const notices: Array<number | null> = [];
             const source: LocalHistorySource = {
                 key: { agentId: 'fixture', sourceKey: 'native' }, label: 'Fixture', storage: 'files',
-                async listMetadata() { throw new Error('Keep and due do not enumerate the source'); },
+                async listMetadata() {
+                    censuses++;
+                    return [{ remoteSessionId: 'session', updatedAtMs: old.getTime() }];
+                },
                 async describe(candidates, _signal, includeCompanions) {
                     expect(includeCompanions).toBe(false);
                     expect(candidates).toEqual([{ remoteSessionId: 'session', linkData: { project: 'fixture' } }]);
@@ -221,7 +226,10 @@ describe('Local History native keep', () => {
             };
             const deps = {
                 machineId: 'machine', activeServerDir: directory, keptSessionsFile, now: () => time,
-                discover: async () => sourceAvailable ? [source] : [],
+                discover: async () => {
+                    discoveries++;
+                    return sourceAvailable ? [source] : [];
+                },
                 publishKeptDueAtMs: async (notice: number | null) => { notices.push(notice); },
             };
             const service = createLocalHistoryService(deps);
@@ -245,6 +253,15 @@ describe('Local History native keep', () => {
             expect(await restarted.due()).toMatchObject({ rows: [{
                 remoteSessionId: 'session', kept: true, updatedAtMs: old.getTime(), leavesAtMs: initial + 30 * dayMs,
             }] });
+            expect(censuses).toBe(0);
+            discoveries = 0;
+            expect(await restarted.status({ includeTotals: true })).toMatchObject({
+                sources: [{ source: source.key, count: 1 }],
+                keptDueAtMs: expectedNotice,
+                leavingSoonCount: 1,
+            });
+            expect(discoveries).toBe(1);
+            expect(censuses).toBe(1);
             await utimes(logPath, new Date(time), new Date(time));
             expect(await restarted.due()).toEqual({ rows: [] });
             expect(notices).toEqual([expectedNotice, null]);

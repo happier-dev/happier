@@ -212,16 +212,17 @@ export function createLocalHistoryService(deps: Readonly<{
         }));
     }
 
-    async function due(_input: unknown = undefined, signal?: AbortSignal): Promise<LocalHistoryDueListResultV1> {
+    async function readDue(signal?: AbortSignal, discoveredSources?: readonly LocalHistorySource[]): Promise<LocalHistoryDueListResultV1> {
         const dateNow = now();
         return kept.change<LocalHistoryDueListResultV1>(async records => {
             if (records.length === 0) return { records, dueAtMs: null, value: { rows: [] } };
-            const sources = await discover([...new Set(records.map(record => record.agentId))], signal);
+            signal?.throwIfAborted();
+            const sources = discoveredSources ?? await discover([...new Set(records.map(record => record.agentId))], signal);
             const retentionRows = await retentionForRecords(records, sources, signal);
             const periods = periodsFromRows(retentionRows);
             const result: LocalHistorySessionRowV1[] = [];
             const removed = new Set<KeptSession>();
-            for (const source of sources) {
+            for (const { source } of retentionRows) {
                 const candidates = records.filter(record => sameSource(record, source.key)
                     && (leavesAt(periods, record, record.activityMs, record) ?? Infinity) <= dateNow + noticeMs);
                 for (let offset = 0; offset < candidates.length; offset += pageSize) {
@@ -282,7 +283,7 @@ export function createLocalHistoryService(deps: Readonly<{
         }
         const dueAtMs = kept.dueAtMs();
         const leavingSoonCount = input.includeTotals && dueAtMs !== null && dueAtMs <= now()
-            ? (await due(undefined, signal)).rows.length
+            ? (await readDue(signal, sources)).rows.length
             : undefined;
         return {
             sources: retentionRows.map(outcome => {
@@ -370,7 +371,7 @@ export function createLocalHistoryService(deps: Readonly<{
         return result;
     }
 
-    return { inventory, status, list, due, keep, letGo, setNever, refreshKeptNotices,
+    return { inventory, status, list, due: (_input?: unknown, signal?: AbortSignal) => readDue(signal), keep, letGo, setNever, refreshKeptNotices,
         dispose() {
             lifetime.abort();
             for (const stop of watches.values()) stop();
