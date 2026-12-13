@@ -20,7 +20,7 @@ import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccou
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
 import { formatPlanDate } from '@/components/plans/planSurfaceCopy';
-import { invalidateAccountPlan, refreshAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
+import { getAccountPlanEntry, invalidateAccountPlan, refreshAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
 import { resetLeavingSessionsResourceForTests } from '@/sync/domains/session/retention/leavingSessionsResource';
 import { HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
@@ -859,6 +859,80 @@ describe('PlanSupporterScreen', () => {
             const opened = shows.slice(before).map(([config]) => config.props).filter((props) => typeof props?.onConfirm !== 'function');
             expect(opened).toEqual([expect.objectContaining({ editionLabel: 'Plus' })]);
             await screen.unmount();
+        } finally {
+            await cleanup();
+        }
+    });
+
+    it.each([true, false])('checks one exact receipt on a relevant Plan publication while focused (ready=%s)', async (settlesOnPush) => {
+        const plus = { id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] };
+        const idle = freeOnCloud([plus]);
+        let current = idle;
+        let settled = false;
+        const receiptRequests: unknown[] = [];
+        const checkoutId = '095cccb6-cd9e-4e56-92b5-31a8832ef7b7';
+        const cleanup = await bindPlanCheckout(() => current, [], {
+            checkoutId,
+            refresh: input => {
+                receiptRequests.push(input);
+                return { ok: true, checkoutReceipt: { status: settled ? 'settled' : 'pending' } };
+            },
+        });
+        try {
+            const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
+            try {
+                await vi.waitFor(() => expect(screen.findByTestId('plan-ladder-cta-plus')).toBeTruthy());
+                const shows = modal.show!.mock.calls;
+                const before = shows.length;
+                await screen.pressByTestIdAsync('plan-ladder-cta-plus');
+                const sheet = shows.slice(before).map(([config]) => config.props).find(props => typeof props?.onConfirm === 'function');
+                expect(sheet).toBeDefined();
+                await act(async () => { expect(await (sheet!.onConfirm as (interval: string) => Promise<unknown>)('month')).toBe('opened'); });
+                const thankYous = () => shows.slice(before).map(([config]) => config.props).filter(props => typeof props?.onConfirm !== 'function');
+
+                const anotherPurchase = { active: true, since: 1000, number: 7, recurringSince: null };
+                current = { ...idle, supporter: anotherPurchase };
+                await act(async () => invalidateAccountPlan());
+                await vi.waitFor(() => expect(getAccountPlanEntry().data?.supporter).toEqual(anotherPurchase));
+                await flush();
+                expect(receiptRequests).toEqual([]);
+                expect(thankYous()).toEqual([]);
+
+                const grant = { id: 'plus', name: 'Plus', via: 'account', source: 'grant', endsAt: null, renews: false, graceEndsAt: null, overdue: false } as const;
+                current = { ...current, plan: grant };
+                await act(async () => invalidateAccountPlan());
+                await vi.waitFor(() => expect(getAccountPlanEntry().data?.plan).toMatchObject(grant));
+                await flush();
+                expect(receiptRequests).toEqual([]);
+
+                const paid = { ...grant, source: 'polar', interval: 'month', endsAt: Date.UTC(2027, 0, 12), renews: true } as const;
+                current = { ...current, plan: { ...paid, interval: 'year' } };
+                await act(async () => invalidateAccountPlan());
+                await vi.waitFor(() => expect(getAccountPlanEntry().data?.plan?.interval).toBe('year'));
+                await flush();
+                expect(receiptRequests).toEqual([]);
+
+                settled = settlesOnPush;
+                current = { ...current, plan: paid };
+                await act(async () => invalidateAccountPlan());
+                await vi.waitFor(() => expect(getAccountPlanEntry().data?.plan).toMatchObject(paid));
+                await flush();
+                expect(receiptRequests).toEqual([{ checkoutId }]);
+                if (!settlesOnPush) expect(thankYous()).toEqual([]);
+                await act(async () => invalidateAccountPlan());
+                await flush();
+                expect(receiptRequests).toEqual([{ checkoutId }]);
+                if (!settlesOnPush) {
+                    settled = true;
+                    const checkAgain = screen.root.find(node => node.props.testID === 'plan-check-again' && typeof node.props.action === 'function');
+                    await act(async () => checkAgain.props.action());
+                    expect(receiptRequests).toEqual([{ checkoutId }, { checkoutId }]);
+                }
+                await vi.waitFor(() => expect(thankYous()).toEqual([expect.objectContaining({ editionLabel: 'Plus' })]));
+                expect(screen.findByTestId('plan-check-again')).toBeFalsy();
+            } finally {
+                await screen.unmount();
+            }
         } finally {
             await cleanup();
         }

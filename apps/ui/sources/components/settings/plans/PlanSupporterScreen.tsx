@@ -114,7 +114,7 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
     // The Home projects what it offers. The person's local Voice preference still controls presentation.
     const entry = React.useMemo(() => showVoice || !plan.data ? plan
         : { ...plan, data: withoutHostedVoiceAllowance(plan.data) }, [plan, showVoice]);
-    return <PlanSupporterBody {...props} entry={entry} paidPlans={paidPlans} isOfficialCloud={isOfficialCloud}
+    return <PlanSupporterBody {...props} entry={entry} paidPlans={paidPlans} focused={focused} isOfficialCloud={isOfficialCloud}
         loadSwitchEstimate={fetchAccountPlanSwitchEstimate} />;
 });
 
@@ -123,6 +123,7 @@ export type PlanSupporterBodyProps = PlanSupporterScreenProps & Readonly<{
     loadSwitchEstimate?: typeof fetchAccountPlanSwitchEstimate;
     /** The Home offers paid plans or Team seats. */
     paidPlans: boolean;
+    focused?: boolean;
     isOfficialCloud: boolean;
 }>;
 
@@ -130,7 +131,7 @@ export type PlanSupporterBodyProps = PlanSupporterScreenProps & Readonly<{
 export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const { theme } = useUnistyles();
     const router = useRouter();
-    const { entry, paidPlans, isOfficialCloud } = props;
+    const { entry, paidPlans, focused = true, isOfficialCloud } = props;
     const actions = React.useMemo(() => createDefaultActionExecutor(), []);
     const accountId = useStorage((state) => state.profile.id);
     const firstName = useStorage((state) => state.profile.firstName);
@@ -143,6 +144,9 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const compact = width > 0 && width < COMPACT_BELOW_PX;
     const [pendingCheckout, setPendingCheckout] = React.useState<{
         checkoutId?: string;
+        planId: string;
+        interval: PlanInterval;
+        planAtOpen: AccountPlanResponseV1['plan'];
         editionLabel: string;
         scope: NonNullable<ReturnType<typeof captureActiveServerAccountScopeLifetime>>;
     } | null>(null);
@@ -158,7 +162,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const cloudNextNumber = useCloudNextSupporterNumber(
         Boolean(data) && !isOfficialCloud && !(data?.supporter.active && data.supporter.number !== null) && data?.nextSupporterNumber == null,
     );
-    const planId = data?.plan?.id ?? null;
+    const projectedPlan = data?.plan ?? null;
+    const planId = projectedPlan?.id ?? null;
     // The upgrade sheet that opened the checkout waits for it, so it leaves with it.
     const upgradeSheet = React.useRef<string | null>(null);
     const clearPendingCheckout = React.useCallback(() => {
@@ -217,12 +222,12 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 showSupporterThanks({ editionLabel, profileName: firstName ?? null });
                 return 'changed';
             }
-            setPendingCheckout({ checkoutId: result.result.checkoutId, editionLabel, scope });
+            setPendingCheckout({ checkoutId: result.result.checkoutId, planId: chosenId, interval, planAtOpen: projectedPlan, editionLabel, scope });
             return 'opened';
         } finally {
             setBusyPlanId(null);
         }
-    }, [actions, data?.offers?.plans, firstName, planId]);
+    }, [actions, data?.offers?.plans, firstName, planId, projectedPlan]);
 
     /** Resolves to what went wrong, for the sheet that asked; null while the checkout is still open or once it is done. */
     const checkAgain = React.useCallback(async (): Promise<string | null> => {
@@ -282,18 +287,28 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         if (contributorNumber !== null || supporterNumber !== null) setGithubClaimPending(false);
     }, [contributorNumber, supporterNumber]);
 
-    // Coming back to the tab or window while a checkout or claim is pending is when it most likely finished.
+    // A changed matching Plan can prompt one receipt read. The exact receipt still decides settlement.
+    const planAtOpen = pendingCheckout?.planAtOpen;
+    const matchingPlanPublished = entry.status === 'ready' && pendingCheckout?.checkoutId !== undefined
+        && projectedPlan?.id === pendingCheckout.planId && projectedPlan.via === 'account' && projectedPlan.source === 'polar'
+        && (projectedPlan.interval === undefined || projectedPlan.interval === pendingCheckout.interval)
+        && (planAtOpen?.id !== projectedPlan.id || planAtOpen.via !== projectedPlan.via || planAtOpen.source !== projectedPlan.source
+            || planAtOpen.interval !== projectedPlan.interval || planAtOpen.endsAt !== projectedPlan.endsAt);
     const awaitingBrowser = pendingCheckout !== null || githubClaimPending;
     const leftForBrowser = React.useRef(false);
-    useHostActivelyFocusedEffect((focused) => {
-        if (!focused) {
+    const checkedPlanPublication = React.useRef<typeof pendingCheckout>(null);
+    useHostActivelyFocusedEffect((hostFocused) => {
+        if (!hostFocused) {
             leftForBrowser.current = true;
             return;
         }
-        if (!awaitingBrowser || !leftForBrowser.current) return;
+        if (!awaitingBrowser || checking || !focused) return;
+        const checkPublishedPlan = matchingPlanPublished && checkedPlanPublication.current !== pendingCheckout;
+        if (!leftForBrowser.current && !checkPublishedPlan) return;
         leftForBrowser.current = false;
+        if (checkPublishedPlan) checkedPlanPublication.current = pendingCheckout;
         void checkAgain();
-    }, [awaitingBrowser, checkAgain]);
+    }, [awaitingBrowser, checkAgain, checking, focused, matchingPlanPublished, pendingCheckout]);
 
     // GitHub's way back lands on this page; once the plan is known, ask once whether the claim is in.
     const checkedGitHubReturn = React.useRef(false);
