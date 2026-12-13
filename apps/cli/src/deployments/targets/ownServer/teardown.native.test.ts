@@ -220,6 +220,29 @@ it.each(['empty', 'unavailable', 'other-target-deployed'] as const)(
         expect(privateHistoryOpens).toBe(0);
     });
 
+it('prepares the existing receiptless removal when a PR closes before its first native deployment', async () => {
+    const environment = createDeploymentEnvironmentDetailV1();
+    environment.environment.purpose = 'preview';
+    delete environment.targetLinks[0].targetLink.activeDeploymentId;
+    const teardown = createOwnServerTeardownForHost({ serverId: environment.environment.serverId, machineId: 'machine-a',
+        credentials: { token: 'test-token', encryption: null }, serverHttpBaseUrl: 'https://unused-home.test',
+        runtime: { async acquire() { throw new Error('No workload was deployed'); },
+            async acquireTeardown() { throw new Error('Empty removal does not admit native effects'); } },
+        async readEnvironment() { return environment; },
+        async *readHistoryHeaders() {},
+        async *readBuildHistory() {},
+        async readReceipt() { throw new Error('No receipt exists'); },
+        async writeTransition() { throw new Error('No receipt exists'); },
+        async findReceipt() { return null; },
+        async createCandidate() { throw new Error('No source or receipt is required'); },
+    });
+    await expect(teardown.prepare({ readWorkflowInvocation: async () => { throw new Error('No Workflow capture is required'); },
+        input: { serverId: environment.environment.serverId, environmentId: environment.environment.id,
+            requestKey: 'close-empty-preview', reason: 'previewClosed' }, context: {} }))
+        .resolves.toMatchObject({ input: { nothingDeployed: true, removeEnvironment: true },
+            preview: { removal: { removeEnvironment: true } } });
+});
+
 // The canonical executable Docker fixture uses a POSIX shebang.
 it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'local-remove-with-promotion', 'local-image-in-use', 'local-native', 'local-telemetry-relay', 'remote-already-absent', 'remote-fleet-absent', 'remote-native', 'remote-retry', 'remote-reconcile', 'remote-unknown', 'remote-caddy', 'remote-caddy-primary', 'remote-caddy-primary-reconcile', 'remote-caddy-after-tunnel-retirement', 'remote-caddy-other-endpoint', 'remote-observation-denied', 'never-deployed', 'other-link', 'missing-tool', 'engine-unreachable', 'observation-denied', 'removal-denied'] as const
 ).filter(scenario => scenario !== 'local-telemetry-relay' || process.platform === 'linux'))(

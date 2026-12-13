@@ -267,7 +267,8 @@ it.each(['runtime-only', 'data-only', 'data-and-runtime'] as const)('gates separ
     expect(deleteAction.actionId).toBe('deployments.environments.delete');
     expect(deleteAction.onlyWhen).toBeDefined();
 
-    const makeRuntime = (results: Record<string, { state: string; revision: number; deploymentId: string }>): WorkflowValueResolutionRuntime => ({
+    const makeRuntime = (results: Record<string, { revision: number; state?: string; deploymentId?: string;
+        nothingDeployed?: true; environmentRemoved?: true }>): WorkflowValueResolutionRuntime => ({
         inputs: {},
         resolveResult: async producer => {
             const entry = results[producer.blockId];
@@ -296,6 +297,11 @@ it.each(['runtime-only', 'data-only', 'data-and-runtime'] as const)('gates separ
             const badResults = { ...succeededResults, [failedBlock.id]: { ...succeededResults[failedBlock.id]!, state: badState } };
             await expect(evaluateWorkflowCondition(deleteAction.onlyWhen!, makeRuntime(badResults))).resolves.toBe(false);
         }
+    }
+    if (shape === 'runtime-only') {
+        await expect(evaluateWorkflowCondition(deleteAction.onlyWhen!, makeRuntime({
+            [teardowns[0]!.id]: { revision: 5, nothingDeployed: true, environmentRemoved: true },
+        }))).resolves.toBe(false);
     }
 });
 

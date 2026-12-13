@@ -108,12 +108,15 @@ export async function readPreviewCloseWorkflowForHost(host: PreviewCloseWorkflow
             teardownIds.push(id);
         }
         if (teardownIds.length > 0) {
-            // Tombstone only after every teardown receipt for this child settles succeeded.
-            const succeeded = teardownIds.map(blockId => ({
-                kind: 'compare' as const, operator: 'eq' as const, left: result(blockId, 'state'), right: literal('succeeded'),
-            }));
+            // The Home already removes receiptless previews. The separate Delete
+            // needs a successful receipt from every teardown.
+            const succeeded = teardownIds.flatMap(blockId => {
+                const state = result(blockId, 'state');
+                return [{ kind: 'exists' as const, value: state },
+                    { kind: 'compare' as const, operator: 'eq' as const, left: state, right: literal('succeeded') }];
+            });
             blocks.push({ kind: 'action', id: `delete-close-${blocks.length}`, actionId: 'deployments.environments.delete',
-                onlyWhen: succeeded.length === 1 ? succeeded[0]! : { kind: 'all', conditions: succeeded },
+                onlyWhen: { kind: 'all', conditions: succeeded },
                 input: {
                     serverId: literal(header.serverId), environmentId: literal(header.id),
                     expectedRevision: result(teardownIds.at(-1)!, 'revision'),

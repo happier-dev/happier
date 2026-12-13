@@ -448,7 +448,9 @@ export function createOwnServerTeardownForHost(host: Host) {
                     || prior.content.teardown.targetLinkRevision !== input.expectedTargetLinkRevision)) return failure('deployment_conflict');
                 if (!prior && (environment.environment.revision !== input.expectedRevision
                     || link.revision !== input.expectedTargetLinkRevision)) return failure('deployment_conflict');
-                if (!prior && removeEnvironment === true
+                const canRemoveEmptyEnvironment = removeEnvironment === true
+                    || (input.reason === 'previewClosed' && environment.environment.purpose === 'preview');
+                if (!prior && canRemoveEmptyEnvironment
                     && environment.targetLinks.every(row => row.targetLink.activeDeploymentId === undefined && !row.content?.nativeOrigin)) {
                     let hasHistory = false;
                     for await (const _receipt of host.readHistoryHeaders({ environmentId: input.environmentId, environment, context })) {
