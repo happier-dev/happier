@@ -18,6 +18,14 @@ import * as processIdentity from '@/daemon/processIdentity';
 import { Response as UndiciResponse } from 'undici';
 
 const daemonHttpBoundary = vi.hoisted(() => vi.fn<typeof import('undici')['fetch']>());
+const observedAuthorityReads = vi.hoisted(() => ({ path: undefined as string | undefined, count: 0 }));
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, async open(...args: Parameters<typeof actual.open>) {
+    if (args[0] === observedAuthorityReads.path) observedAuthorityReads.count += 1;
+    return await actual.open(...args);
+  } };
+});
 // Daemon control deliberately pairs Undici fetch with its own dispatcher ABI.
 // Substitute that external HTTP client, retaining capability and wire parsers.
 vi.mock('undici', async importOriginal => {
@@ -27,7 +35,11 @@ vi.mock('undici', async importOriginal => {
 });
 
 // OS process inspection is the boundary; the real command-identity parser is retained.
-afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); daemonHttpBoundary.mockReset(); });
+afterEach(() => {
+  vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); daemonHttpBoundary.mockReset();
+  observedAuthorityReads.path = undefined;
+  observedAuthorityReads.count = 0;
+});
 
 const createRestrictedExecutor = () => createCliActionExecutor({
   token: '', sessionId: 'caller-session', mode: 'plain', ctx: null,
@@ -78,27 +90,33 @@ describe('Session MCP Account routing', () => {
     }
   });
 
-  it('executes a Workflow edit from an admitted ordinary native Queue turn', async () => {
-    const outcome = { ok: true as const, result: { status: 'updated' } };
-    const daemon = await createSessionDaemonAuthorityFixture({ sessionId: 'caller-session', execute: async operation => {
-      expect(operation).toMatchObject({ actionId: 'workflow.definition.edit', witness: {
-        turnId: 'host-turn', inputId: 'host-input', userMessageSeq: 1, userMessageSeqs: [1], workDepth: 0,
-      } });
-      return outcome;
-    } });
+  it('executes each admitted Workflow edit with one read of the current runner authority', async () => {
     const executor = createSessionAccountActionExecutor({ base: createRestrictedExecutor(), client: {
       sessionId: 'caller-session', getServerBinding: () => ({ serverId: 'home', serverUrl: 'https://home.test' }),
       rpcHandlerManager: { invokeLocal: async () => null, registerHandler() {} }, updateMetadata() {},
       getActiveTurnAdmissionWitness: () => ({ turnId: 'host-turn', inputId: 'host-input', userMessageSeq: 1, userMessageSeqs: [1],
         agentStartCaller: { kind: 'session', sessionId: 'caller-session', starterDepth: 0, turnDepth: 0 } }),
     } });
-    try {
-      expect(await executor.execute('workflow.definition.edit', getActionSpec('workflow.definition.edit').inputSchema.parse({
+    for (const name of ['First daemon', 'Replacement daemon']) {
+      const input = getActionSpec('workflow.definition.edit').inputSchema.parse({
         definitionId: '1113a111-1113-4113-8113-111311131113', expectedRevision: { headerVersion: 1, bodyVersion: 1 },
-        ops: [{ kind: 'rename', name: 'Updated recipe' }],
-      }), { surface: 'agent' })).toEqual(outcome);
-      expect(daemon.actionRequestCount).toBe(1);
-    } finally { await daemon.close(); }
+        ops: [{ kind: 'rename', name }],
+      });
+      const outcome = { ok: true as const, result: { status: 'updated', name } };
+      const daemon = await createSessionDaemonAuthorityFixture({ sessionId: 'caller-session', execute: async operation => {
+        expect(operation).toMatchObject({ actionId: 'workflow.definition.edit', input, witness: {
+          turnId: 'host-turn', inputId: 'host-input', userMessageSeq: 1, userMessageSeqs: [1], workDepth: 0,
+        } });
+        return outcome;
+      } });
+      try {
+        observedAuthorityReads.path = daemon.trackedSession.agentRuntimeDaemonServiceAuthorityFilePath;
+        observedAuthorityReads.count = 0;
+        expect(await executor.execute('workflow.definition.edit', input, { surface: 'agent' })).toEqual(outcome);
+        expect(daemon.actionRequestCount).toBe(1);
+        expect(observedAuthorityReads.count).toBe(1);
+      } finally { await daemon.close(); }
+    }
   });
 
   it('sends a native value-free secret request to the daemon that owns Session custody', async () => {

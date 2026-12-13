@@ -11,9 +11,8 @@ import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happ
 import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
 import { configuration } from '@/configuration';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
-import { HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY,
-  readCurrentRunnerAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
-import { dispatchCurrentAgentRuntimeDaemonServiceRequest,
+import { HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
+import { dispatchAgentRuntimeDaemonServiceRequestForCurrentRunner,
   isCurrentRunnerAgentRuntimeDaemonServiceAuthorityTransition } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
 import { projectAgentRuntimeDaemonServiceTurnWitnessV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
 import { NATIVE_AGENT_SESSION_EFFECT_OUTCOME_UNKNOWN_CODE } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
@@ -223,11 +222,6 @@ export function createSessionAccountActionExecutor(params: Readonly<{
       let witness;
       try { witness = projectAgentRuntimeDaemonServiceTurnWitnessV1(hostWitness); }
       catch { return sessionActionTargetUnavailable('turn_witness_projection_invalid'); }
-      const authority = await readCurrentRunnerAgentRuntimeDaemonServiceAuthority({
-        happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing,
-        path, expectedSessionId: params.client.sessionId,
-      });
-      if (!authority) return sessionActionTargetUnavailable('runner_authority_refused');
       // A spawn retry belongs to the admitted parent and public creation key,
       // independently of the MCP connection, tool call, turn or runner lifetime.
       // Hash the tuple because creation keys have no private-envelope id bound.
@@ -241,9 +235,9 @@ export function createSessionAccountActionExecutor(params: Readonly<{
       const toolCallId = context?.approvalOrigin?.kind === 'transcript_tool_call'
         ? context.approvalOrigin.toolCallId : undefined;
       try {
-        const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({
+        const response = await dispatchAgentRuntimeDaemonServiceRequestForCurrentRunner({
           authority: { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing,
-            path, sessionId: params.client.sessionId, runner: authority.runner, retainedAgent: authority.retainedAgent },
+            path, sessionId: params.client.sessionId },
           // The Action owns its lifetime; waiting for its user approval has no subordinate deadline.
           timeoutMs: null,
           ...(signal ? { signal } : {}),
@@ -257,6 +251,7 @@ export function createSessionAccountActionExecutor(params: Readonly<{
               ...(toolCallId ? { toolCallId } : {}) },
           }),
         });
+        if (!response) return sessionActionTargetUnavailable('runner_authority_refused');
         if (response.ok) return response.result.kind === 'action.execution' && response.result.requestId === requestId
           ? response.result.outcome : uncertain();
         return response.error.code === NATIVE_AGENT_SESSION_EFFECT_OUTCOME_UNKNOWN_CODE ? uncertain() : {

@@ -114,19 +114,13 @@ export async function readCurrentRunnerAgentStartPolicyV1(
 ): Promise<RequesterAgentStartPolicyV1 | null> {
   const path = environment[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY];
   if (!path) return null;
-  const current = await readCurrentRunnerAgentRuntimeDaemonServiceAuthority({
-    happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing,
-    path, expectedSessionId: sessionId,
-  });
-  if (!current) return null;
-  const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({
-    authority: { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing,
-      path, sessionId, runner: current.runner, retainedAgent: current.retainedAgent },
+  const response = await dispatchAgentRuntimeDaemonServiceRequestForCurrentRunner({
+    authority: { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing, path, sessionId },
     signal,
     timeoutMs: null,
     createRequest: token => ({ v: 1, context: { token, sessionId }, operation: { kind: 'agent_start.policy.read' } }),
   });
-  return response.ok && response.result.kind === 'agent_start.policy' ? response.result.policy : null;
+  return response?.ok && response.result.kind === 'agent_start.policy' ? response.result.policy : null;
 }
 
 function createRunnerAgentRuntimeDaemonServiceAuthorityTransitionError():
@@ -977,6 +971,28 @@ export async function dispatchCurrentAgentRuntimeDaemonServiceRequest(
     return unavailableResponse(undefined, { phase: 'agent_runtime.authority_read', errorClass: 'Error', errorCode: null, httpStatus: null });
   }
 
+  return dispatchResolvedAuthority(input, authority);
+}
+
+/** Resolve this process's authority and use that document for the immediate dispatch. */
+export async function dispatchAgentRuntimeDaemonServiceRequestForCurrentRunner(
+  input: Omit<DaemonServiceDispatchInput, 'authority'> & Readonly<{
+    authority: Pick<AgentRuntimeDaemonServiceAuthorityExpectedInput, 'happyHomeDir' | 'publicReleaseRing' | 'path' | 'sessionId'>;
+  }>,
+): Promise<AgentRuntimeDaemonServiceResponseV1 | null> {
+  const authority = await readCurrentRunnerAgentRuntimeDaemonServiceAuthority({
+    ...input.authority, expectedSessionId: input.authority.sessionId,
+  });
+  if (!authority) return null;
+  return dispatchResolvedAuthority({
+    ...input, authority: { ...input.authority, runner: authority.runner, retainedAgent: authority.retainedAgent },
+  }, authority);
+}
+
+function dispatchResolvedAuthority(
+  input: DaemonServiceDispatchInput,
+  authority: AgentRuntimeDaemonServiceAuthorityDocumentV2,
+): Promise<AgentRuntimeDaemonServiceResponseV1> {
   // Native launch preparation can await Project setup, approval and requester
   // admission. Its containing operation owns cancellation and any deadline;
   // elapsed transport time does not establish a failed privileged effect.
