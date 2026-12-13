@@ -11,6 +11,7 @@ import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Typography } from '@/constants/Typography';
 import { resolveItemGroupHeaderHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
+import { MenuGroupSeparator } from '@/components/ui/lists/MenuGroupSeparator';
 
 import { buildSelectionListSectionHeaderGridA11yProps } from './buildSelectionListOptionA11yProps';
 import { SELECTION_LIST_CARD_CONTENT_INSET_PX } from './_constants';
@@ -175,7 +176,13 @@ export function SelectionListSectionHeader(
     const themeSurfaceEnabled = useHappierThemeSurfaceOverridesEnabled();
     const isCard = presentation === 'card';
     const roster = React.useContext(SelectionListRosterContext);
-    const rule = roster && props.followsSection === true ? <View style={styles.rule} /> : null;
+    // A menu's untitled group after another (its operations after its choices) starts with the menu's group
+    // separator, as `SelectableMenuResults` draws it, so it never reads as the group above. A roster keeps its rule.
+    const rule = props.followsSection !== true ? null
+        : roster ? <View style={styles.rule} />
+        : presentation === 'menu' && (props.title === undefined || props.title.length === 0)
+            ? <MenuGroupSeparator testID={props.testID === undefined ? undefined : `${props.testID}:group-separator`} />
+            : null;
     if (props.title === undefined || props.title.length === 0) return rule;
     const title = props.title;
     // A header with trailing context (a list's column names) keeps its count and action beside its title, "Presets 5 ·

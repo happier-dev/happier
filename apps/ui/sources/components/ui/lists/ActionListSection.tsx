@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
 import { SelectableRow } from './SelectableRow';
 import { MENU_ROW_METRICS } from './itemDensityMetrics';
+import { MenuGroupSeparator } from './MenuGroupSeparator';
 import { SelectionListSectionHeader } from '@/components/ui/selectionList/SelectionListSectionHeader';
 import { SelectionListOptionPresentationContext } from '@/components/ui/selectionList/SelectionListOptionPresentationContext';
 import { Text } from '@/components/ui/text/Text';
@@ -62,13 +63,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     section: {
         paddingVertical: MENU_ROW_METRICS.sectionPaddingVerticalPx,
     },
-    separator: {
-        height: StyleSheet.hairlineWidth,
-        // A group separator stands on the menu's text edge, inset like the words it parts, in the list-row rule's
-        // ink so it reads in dark too (cscomp C2plus, LABPARITY-ACCEPT-C fix 4). The rows' fills stay edge to edge.
-        marginHorizontal: MENU_ROW_METRICS.paddingHorizontalPx,
+    // The previous section's own bottom padding is part of the space above the hairline.
+    separatorAfterSection: {
         marginTop: MENU_ROW_METRICS.groupSeparatorSpacingPx - MENU_ROW_METRICS.sectionPaddingVerticalPx,
-        backgroundColor: theme.colors.border.divider,
+        marginBottom: 0,
     },
     sectionAfterSeparator: {
         paddingTop: MENU_ROW_METRICS.groupSeparatorSpacingPx,
@@ -138,7 +136,7 @@ export function ActionListSection(props: {
 
     return (
         <>
-        {props.separatorAbove ? <View style={styles.separator} /> : null}
+        {props.separatorAbove ? <MenuGroupSeparator style={styles.separatorAfterSection} /> : null}
         <View style={[styles.section, props.separatorAbove ? styles.sectionAfterSeparator : null, props.style]}>
             {/* One section label for popover menus: the list owner's, in the title's own case. */}
             {/* A section title stands on the menu's one text edge, with its heading and rows. */}
