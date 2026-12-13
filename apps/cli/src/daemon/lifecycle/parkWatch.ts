@@ -2,6 +2,8 @@ import { waitForChangeOrDeadline } from './waitForChangeOrDeadline';
 
 export type ParkWatchResult<T> = Readonly<{ changed: true; snapshot: T }> | Readonly<{ changed: false }>;
 export type ParkWatchInput<T> = Readonly<{
+    /** Passive projections observe publication without starting the producing scan loop. */
+    passive?: boolean;
     isNewer(): boolean;
     subscribe(listener: () => void): () => void;
     read(): T;
@@ -33,9 +35,11 @@ export function createParkWatch(options: Readonly<{
                             const onAbort = () => resolve();
                             signal.addEventListener('abort', onAbort, { once: true });
                             removeAbort = () => signal.removeEventListener('abort', onAbort);
-                            parked = true;
-                            watchers += 1;
-                            options.onWatcherCountChanged?.(watchers);
+                            if (!input.passive) {
+                                parked = true;
+                                watchers += 1;
+                                options.onWatcherCountChanged?.(watchers);
+                            }
                             // Close both the read-subscribe gap and cancellation during subscription/demand.
                             if (signal.aborted || input.isNewer()) resolve();
                         });

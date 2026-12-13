@@ -1,5 +1,6 @@
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { LocalServiceInventoryCountResponseV1Schema, type LocalServiceInventoryCountResponseV1 } from '@happier-dev/protocol/local/services/inventory/v1';
+import { DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema, type DaemonLocalServiceSessionProgramSummaryWatchResponseV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 import { DaemonLocalServiceInventoryLauncherWatchResponseV1Schema, type DaemonLocalServiceInventoryLauncherWatchResponseV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 import { DaemonLocalServiceActionExecuteRequestV1Schema, DaemonLocalServiceActionExecuteResponseV1Schema, LocalServiceCopyUrlResultV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 import { DaemonLocalServiceInventoryRefreshRequestV1Schema, DaemonLocalServiceInventoryRefreshResponseV1Schema, DaemonLocalServiceInventorySnapshotRequestV1Schema, DaemonLocalServiceInventorySnapshotResponseV1Schema, DaemonLocalServiceInventoryWatchRequestV1Schema, DaemonLocalServiceInventoryWatchResponseV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
@@ -35,7 +36,7 @@ export type DaemonLocalServicesMachineRpcRoutes = Pick<DaemonLocalServicePreview
     accountId?: string;
     localServicesInventory?:
         & Pick<LocalServiceInventoryRoutes, 'getSnapshot' | 'refreshSnapshot'>
-        & Partial<Pick<LocalServiceInventoryRoutes, 'watchSnapshot' | 'watchLauncherSnapshot' | 'getSummary'>>
+        & Partial<Pick<LocalServiceInventoryRoutes, 'watchSnapshot' | 'watchLauncherSnapshot' | 'watchSessionProgramSummary' | 'getSummary'>>
         | null;
     localServicesLauncher?: Pick<LocalServiceLauncherRoutes, 'getSnapshot'> & Partial<Pick<LocalServiceLauncherRoutes, 'startTarget' | 'leaves' | 'prepareStartApproval' | 'bindStartOperations'>> | null;
     localServicesPreview?: LocalServicePreviewRoutes | null;
@@ -188,8 +189,19 @@ export function registerDaemonLocalServicesMachineRpcHandlers(
         if (options.localServicesInventory.watchSnapshot) {
             guestSessionRpc.registerHandler(
                 RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH,
-                async (raw: unknown, context): Promise<DaemonLocalServiceInventoryWatchResponseV1 | DaemonLocalServiceInventoryLauncherWatchResponseV1> => {
+                async (raw: unknown, context): Promise<DaemonLocalServiceInventoryWatchResponseV1 | DaemonLocalServiceInventoryLauncherWatchResponseV1 | DaemonLocalServiceSessionProgramSummaryWatchResponseV1> => {
                     const request = DaemonLocalServiceInventoryWatchRequestV1Schema.parse(raw);
+                    if (request.sessionProgramSummary) {
+                        await assertRequesterRead(context);
+                        if (request.machineId !== options.machineId) throw new Error('Local service inventory Machine target does not match');
+                        const watch = requireInventoryRoutes(options).watchSessionProgramSummary;
+                        if (!watch) throw new Error('Local service Session summary is unavailable');
+                        const result = await watch({ ...request.sessionProgramSummary, signal: context?.signal });
+                        const response = result.changed
+                            ? { protocolVersion: 1, changed: true, summary: result.snapshot }
+                            : { protocolVersion: 1, changed: false };
+                        return DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema.parse(response);
+                    }
                     if (request.launcherProjection) {
                         const reader = await readLauncher(context, true);
                         if (request.machineId !== options.machineId) throw new Error('Local service inventory Machine target does not match');

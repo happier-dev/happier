@@ -301,10 +301,28 @@ export const LocalServiceInventoryUpdateEventV1Schema = lazyZodSchema(() => z.di
 ]));
 export type LocalServiceInventoryUpdateEventV1 = z.infer<typeof LocalServiceInventoryUpdateEventV1Schema>;
 
+/** Private Session presentation facts. Machine daemon state carries only its existing aggregate. */
+export const LocalServiceSessionProgramSummaryV1Schema = lazyZodSchema(() => z.strictObject({
+  runningCount: z.number().check(z.int(), z.nonnegative()),
+  ports: z.array(SessionBackgroundProgramPortV1Schema.shape.port),
+}));
+export type LocalServiceSessionProgramSummaryV1 = z.infer<typeof LocalServiceSessionProgramSummaryV1Schema>;
+
+export const DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('changed', [
+  z.strictObject({ protocolVersion: z.literal(1), changed: z.literal(true), summary: LocalServiceSessionProgramSummaryV1Schema }),
+  z.strictObject({ protocolVersion: z.literal(1), changed: z.literal(false) }),
+]));
+export type DaemonLocalServiceSessionProgramSummaryWatchResponseV1 = z.infer<typeof DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema>;
+
 export const DaemonLocalServiceInventoryWatchRequestV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
   /** Hold observation demand until transport cancellation, independently of snapshot replies. */
   observationOnly: z.optional(z.literal(true)),
+  /** Passive summary only: wait on publication without acquiring native inventory demand. */
+  sessionProgramSummary: z.optional(z.strictObject({
+    sessionId: SessionBackgroundProgramV1Schema.shape.sessionId,
+    held: z.optional(LocalServiceSessionProgramSummaryV1Schema),
+  })),
   /** Current Workspace launchers sharing this observation; cancellation releases their demand. */
   launcherScopes: z.optional(z.array(LocalServiceLauncherScopeV1Schema)),
   /** Compare only this admitted launcher projection; no Machine inventory facts leave this watch. */

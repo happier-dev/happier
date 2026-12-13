@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Socket } from 'socket.io-client';
 import { expect, it, vi } from 'vitest';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DaemonLocalServiceInventoryLauncherWatchResponseV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -94,4 +94,60 @@ it('carries launcher scope demand through admitted RPC and retires it on cancell
         await observing; await runtime.stop(); await rm(root, { recursive: true, force: true });
     }
     expect(runtime.inventoryRoutes.watcherCount()).toBe(0);
+});
+
+
+it('pushes only the requested Session program count and ports without requesting a native scan', async () => {
+    const machineId = 'machine_1';
+    const registry = createLocalServiceInventoryRegistry();
+    const snapshot = { v: 1 as const, machineId, generatedAt: 1_000, refreshState: 'idle' as const,
+        entries: [], diagnostics: [], backgroundPrograms: [] };
+    registry.replaceSnapshot(snapshot);
+    const ensureFreshSnapshot = vi.fn(async () => {});
+    const onWatcherCountChanged = vi.fn();
+    const routes = createLocalServiceInventoryRoutes({ registry, ensureFreshSnapshot, onWatcherCountChanged });
+    const rpc = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain', logger() {},
+        authorizeRequest: request => authorizeMachineRpcRequest(request, {
+            machineId, resolveCustodianAccountId: async () => 'custodian', resolveInstallationId: () => 'installation_1',
+            verifyMachineAdmission: async () => true,
+        }) });
+    registerDaemonLocalServicesMachineRpcHandlers(rpc, { accountId: 'custodian', machineId, localServicesInventory: routes });
+    const socket = Object.assign(new EventEmitter(), { connected: true }) as unknown as Socket;
+    rpc.onSocketConnect(socket);
+    const method = `${machineId}:${RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH}`;
+    const machineAdmission = { actorAccountId: 'custodian', custodianAccountId: 'custodian', machineId,
+        installationId: 'installation_1', role: 'manage' as const, encryptionMode: 'plain' as const };
+    const sessionId = 'session-open';
+    const empty = { runningCount: 0, ports: [] };
+    const projection = (held?: Readonly<{ runningCount: number; ports: number[] }>) =>
+        ({ machineId, sessionProgramSummary: { sessionId, ...(held ? { held } : {}) } });
+    expect(await rpc.handleRequest({ method, machineAdmission, params: projection() }))
+        .toEqual({ protocolVersion: 1, changed: true, summary: empty });
+    await expect(rpc.handleRequest({ method, machineAdmission: { ...machineAdmission, actorAccountId: 'foreign',
+        role: 'use' }, params: projection() })).resolves.toMatchObject({
+            error: 'requester_credentials_unavailable', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+        });
+
+    const observing = rpc.handleRequest({ method, machineAdmission, requestId: 'session-summary', params: projection(empty) });
+    let settled = false;
+    void observing.then(() => { settled = true; });
+    const program = { id: 'bg:open:21', sessionId, pid: 21, command: 'secret command', label: 'Worker', status: 'running' as const,
+        ports: [5173, 9090].map(port => ({ port, address: '127.0.0.1', addressLabel: `:${port}`, protocol: 'tcp' as const,
+            inventoryId: `listener-${port}` })) };
+    const other = { ...program, id: 'bg:unrelated:22', sessionId: 'session-unrelated', pid: 22, ports: [] };
+    try {
+        // Let admitted RPC authorization settle so the held watch is parked before publication.
+        await new Promise<void>(resolve => setImmediate(resolve));
+        registry.replaceSnapshot({ ...snapshot, generatedAt: 1_100, backgroundPrograms: [other] });
+        await Promise.resolve();
+        expect(settled).toBe(false);
+        registry.replaceSnapshot({ ...snapshot, generatedAt: 1_200, backgroundPrograms: [other, program] });
+        expect(await observing).toEqual({ protocolVersion: 1, changed: true, summary: { runningCount: 1, ports: [5173, 9090] } });
+        expect(routes.watcherCount()).toBe(0);
+        expect(onWatcherCountChanged).not.toHaveBeenCalled();
+        expect(ensureFreshSnapshot).not.toHaveBeenCalled();
+    } finally {
+        socket.emit(SOCKET_RPC_EVENTS.CANCEL, { requestId: 'session-summary' });
+        await observing;
+    }
 });

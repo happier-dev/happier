@@ -1,4 +1,4 @@
-import { projectLocalServiceMachineSummaryV1, type LocalServiceMachineSummaryV1 } from '@happier-dev/protocol/local/services/inventory/v1';
+import { projectLocalServiceMachineSummaryV1, type LocalServiceMachineSummaryV1, type LocalServiceSessionProgramSummaryV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 import { LocalServiceLauncherSnapshotV1Schema, type LocalServiceLauncherScopeV1, type LocalServiceLauncherSnapshotV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
@@ -39,6 +39,11 @@ export type LocalServiceInventoryRoutes = Readonly<{
         launcherScopes?: readonly LocalServiceLauncherScopeV1[];
         signal?: AbortSignal;
     }>): Promise<LocalServiceInventoryWatchResult>;
+    watchSessionProgramSummary(input: Readonly<{
+        sessionId: string;
+        held?: LocalServiceSessionProgramSummaryV1;
+        signal?: AbortSignal;
+    }>): Promise<ParkWatchResult<LocalServiceSessionProgramSummaryV1>>;
     /** The same parked owner, restricted to the caller's already-admitted launcher projection. */
     watchLauncherSnapshot(input: Readonly<{
         targets: LocalServiceLauncherSnapshotV1['targets'];
@@ -111,6 +116,32 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
                 });
                 return result.changed && base ? { ...result, base } : result;
             } finally { release?.(); }
+        },
+        watchSessionProgramSummary(request) {
+            let previousPrograms: ReturnType<typeof input.registry.getSnapshot>['backgroundPrograms'];
+            let summary: LocalServiceSessionProgramSummaryV1 = { runningCount: 0, ports: [] };
+            const isNewer = () => {
+                const programs = input.registry.getSnapshot().backgroundPrograms;
+                if (programs !== previousPrograms) {
+                    previousPrograms = programs;
+                    let runningCount = 0;
+                    const ports = new Set<number>();
+                    for (const program of programs ?? []) {
+                        if (program.sessionId !== request.sessionId) continue;
+                        runningCount += 1;
+                        for (const port of program.ports) ports.add(port.port);
+                    }
+                    summary = { runningCount, ports: [...ports].sort((a, b) => a - b) };
+                }
+                return !sameStrictJsonValue(summary, request.held);
+            };
+            return watches.parkWatch({
+                passive: true,
+                isNewer,
+                subscribe: listener => input.registry.subscribe(() => { if (isNewer()) listener(); }),
+                read: () => summary,
+                signal: request.signal,
+            });
         },
         async watchLauncherSnapshot(request) {
             if (request.signal?.aborted) return { changed: false };
