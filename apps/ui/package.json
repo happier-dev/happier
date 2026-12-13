@@ -178,6 +178,7 @@
     "@happier-dev/peer-transport": "0.0.0",
     "@happier-dev/plugin-sdk": "0.0.0",
     "@happier-dev/plugin-ui": "0.0.0",
+    "@happier-dev/plugins-analytics-views": "0.0.0",
     "@happier-dev/plugins-antigravity": "0.0.0",
     "@happier-dev/plugins-app-context": "0.0.0",
     "@happier-dev/plugins-auggie": "0.0.0",

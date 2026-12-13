@@ -2844,6 +2844,9 @@ In 0.3 development, the Analytics Views Create Action uses this placement for
 Saved Queries and Product Analytics. It records the saved query revision or the
 Product query and its displayed selection through the existing Account Artifact
 Action. Creating a View of a Home source requires a reachable Home.
+Workflow threshold Backtest and Check now also use the invoking Account for
+the saved View's series. Home Product sources need no Machine. A Machine
+collector or Workbench source still delegates to its existing source Action.
 
 Workflow Session Habits and Session Info read retained PR links through the
 Channels Account Action `session-pull-request-links-v1` in 0.3 development

@@ -1,11 +1,7 @@
 import type { DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
 import type { PluginContributionRef, PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { databaseActionLocalIdV1, isPluginActionApprovalRequestCreated, type ActionsService, type PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
-import {
-    DATABASE_PLUGIN_ID_V1,
-    DATABASE_STATEMENT_RUN_ACTION_ID_V1,
-    type DatabaseOperationResultV1,
-} from '@happier-dev/plugin-sdk/database';
+import { isPluginActionApprovalRequestCreated, type ActionsService, type PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
+import type { DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     defineProtocolLiteral,
@@ -13,21 +9,18 @@ import {
     defineProtocolString,
     defineProtocolUnion,
     projectNativeJsonValueForTransport,
-    WorkflowMetricSeriesResultV1ProtocolSchema,
 } from '@happier-dev/plugin-sdk/protocol';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_WIDGET_ID } from './actionIds.js';
 import {
     AnalyticsViewDefinitionInputV1Schema, AnalyticsViewHostedConsentInputV1Schema, AnalyticsViewHostedConsentResultV1Schema,
-    AnalyticsViewSeriesInputV1Schema, AnalyticsViewUpdateInputV1Schema, AnalyticsViewUpdateResultV1Schema,
+    AnalyticsViewUpdateInputV1Schema, AnalyticsViewUpdateResultV1Schema,
     isDatabaseQueryAnalyticsViewV1,
     resolveAnalyticsViewDefinitionV1,
-    type AnalyticsViewSeriesInputV1,
     type AnalyticsViewHostedConsentInputV1, type AnalyticsViewUpdateInputV1,
 } from './viewContract.js';
 import { projectDatabaseViewChart } from './viewChart.js';
-import { createViewAction } from './createViewAction.js';
+import { createAnalyticsViewAccountActions, runViewStatement } from './viewAccountActions.js';
 import { analyticsViewInputFields, AnalyticsViewArtifactIdV1Schema } from './viewInput.js';
-import { readAnalyticsViewSeries, readAnalyticsViewSeriesDefinition } from './viewSeriesAction.js';
 import { readProductAnalyticsChart } from './viewProductAnalytics.js';
 import { observeAnalyticsView } from './viewObservation.js';
 import {
@@ -66,13 +59,9 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
     const placeInput = defineProtocolObject({
         ...artifactRef, serverId: text, accountId: text, boardId: text, instanceId: text,
     }, closed);
-    const runStatement = {
-        pluginId: DATABASE_PLUGIN_ID_V1,
-        localId: databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1),
-    };
-
+    const accountActions = createAnalyticsViewAccountActions(queryReadAction);
     return {
-        [ANALYTICS_VIEW_ACTION_IDS.create]: createViewAction,
+        [ANALYTICS_VIEW_ACTION_IDS.create]: accountActions[ANALYTICS_VIEW_ACTION_IDS.create],
         [ANALYTICS_VIEW_ACTION_IDS.list]: {
             ...readOnly, title: 'List analytics views', inputSchema: listInput,
             async run(input: ReturnType<typeof listInput.parse>, context: ActionContext) {
@@ -100,7 +89,7 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
                     savedQuery: view.source.savedQuery, parameters: [...(parameters ?? view.parameters ?? [])],
                     ...(range ? { range } : {}),
                 };
-                const output = await context.services.actions.execute(runStatement, operand, { signal: context.signal });
+                const output = await context.services.actions.execute(runViewStatement, operand, { signal: context.signal });
                 if (isPluginActionApprovalRequestCreated(output)) return projectNativeJsonValueForTransport(output);
                 // The registered Workbench Action validates its result before returning it.
                 const result = output as DatabaseOperationResultV1;
@@ -124,20 +113,7 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
                 });
             },
         },
-        [ANALYTICS_VIEW_ACTION_IDS.readSeries]: {
-            ...readOnly, title: 'Read analytics view series',
-            inputSchema: AnalyticsViewSeriesInputV1Schema,
-            resultSchema: WorkflowMetricSeriesResultV1ProtocolSchema,
-            run(input: AnalyticsViewSeriesInputV1, context: PluginInvocationContext) {
-                return readAnalyticsViewSeries(context, input, runStatement);
-            },
-            async observeRead({ viewRef }: AnalyticsViewSeriesInputV1, invalidate: PluginActionReadInvalidation, context: PluginInvocationContext) {
-                const view = await readAnalyticsViewSeriesDefinition(context, viewRef);
-                return isDatabaseQueryAnalyticsViewV1(view)
-                    ? context.services.actions.observe(queryReadAction, view.source.savedQuery, invalidate, { signal: context.signal })
-                    : context.services.actions.observe('artifact.get', { artifactId: view.artifactId }, invalidate, { signal: context.signal });
-            },
-        },
+        [ANALYTICS_VIEW_ACTION_IDS.readSeries]: accountActions[ANALYTICS_VIEW_ACTION_IDS.readSeries],
         [ANALYTICS_VIEW_ACTION_IDS.update]: {
             ...write, title: 'Update analytics view', confirmation: { title: 'Update this analytics view?' },
             inputSchema: AnalyticsViewUpdateInputV1Schema,

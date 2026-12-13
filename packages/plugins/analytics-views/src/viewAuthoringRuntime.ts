@@ -1,10 +1,11 @@
 import { definePlugin } from '@happier-dev/plugin-sdk';
-import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS } from './actionIds.js';
-import { createViewAction } from './createViewAction.js';
+import { SAVED_DATABASE_QUERY_READ_ACTION_V1 } from '@happier-dev/database-protocol/v1';
+import { ANALYTICS_VIEWS_PLUGIN_ID } from './actionIds.js';
+import { createAnalyticsViewAccountActions } from './viewAccountActions.js';
 
 export const { activateAccount } = definePlugin({
     id: ANALYTICS_VIEWS_PLUGIN_ID,
     version: '0.0.0',
     displayName: 'Analytics Views',
-    actions: { [ANALYTICS_VIEW_ACTION_IDS.create]: createViewAction },
+    actions: createAnalyticsViewAccountActions(SAVED_DATABASE_QUERY_READ_ACTION_V1),
 });

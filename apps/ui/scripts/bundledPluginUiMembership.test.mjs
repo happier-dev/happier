@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readBundledPluginPackageNames, pluginPackageNameToPackageId } from '../../cli/scripts/build-owned/bundledPluginMembership.ts';
-import { collectBundledPluginUiArtifactSources, generateBundledPluginUiArtifacts, listBundledPluginUiArtifactExports } from './generateBundledPluginUiArtifacts.mjs';
+import { collectBundledPluginUiArtifactSources, generateBundledPluginUiArtifacts, listBundledPluginUiArtifactExports, readBundledPluginUiArtifactsRetainedInventory } from './generateBundledPluginUiArtifacts.mjs';
 
 // All packaged inputs below are constructed in the fixture; no workspace dist
 // or publication output is consumed by this source-only contract.
@@ -62,4 +62,33 @@ test('every bundled executable UI plugin belongs to the app dependency closure',
     }
   }
   assert.deepEqual(missing, [], 'bundled executable UI must be installed before source artifact preparation');
+});
+
+test('bundled Analytics Views projects Create and Backtest to the invoking Account', async () => {
+  const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
+  const outputDir = await mkdtemp(join(tmpdir(), 'happier-analytics-ui-membership-'));
+  try {
+    const { prepareSourcePluginUiArtifacts } = await import('./prepareSourcePluginUiArtifacts.mjs');
+    const { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } = await import('../../../packages/plugins/analytics-views/src/actionIds.ts');
+    const { PLUGIN_MANIFEST } = await import('../../../packages/plugins/analytics-views/src/manifest.ts');
+    const { derivePluginAccountExecutionArtifactSlots } = await import('@happier-dev/protocol/plugins/contributions/catalog');
+    const inventory = await prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plugins: [
+      { directory: 'analytics-views', manifest: PLUGIN_MANIFEST },
+    ] });
+    assert.deepEqual(inventory.pluginFailures, []);
+    const { declarations } = readBundledPluginUiArtifactsRetainedInventory(inventory.outputPath);
+    const declaration = declarations.get(ANALYTICS_VIEWS_PLUGIN_ID);
+    assert.ok(declaration, 'Analytics Views is missing from the produced inventory');
+    const contributes = declaration.normalizedManifest.contributes;
+    const slots = derivePluginAccountExecutionArtifactSlots(contributes);
+    for (const id of [ANALYTICS_VIEW_ACTION_IDS.create, ANALYTICS_VIEW_ACTION_IDS.readSeries]) {
+      const action = contributes.actions.find(action => action.id === id);
+      assert.equal(action?.execution.invokingUi, true, `${id} must be available to a UI without a Machine`);
+      const target = slots.find(slot => slot.contributionId === id)?.registrationRight.target;
+      assert.ok(declaration.artifactGraphs.some(graph => graph.artifactId === target?.artifactId
+        && graph.executable?.exports.includes(target.exportName)), `${id} must have an executable Account artifact`);
+    }
+  } finally {
+    await rm(outputDir, { recursive: true, force: true });
+  }
 });

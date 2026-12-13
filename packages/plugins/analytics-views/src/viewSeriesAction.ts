@@ -1,6 +1,6 @@
 import type { DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
-import type { PluginContributionRef, PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import type { PluginContributionRef } from '@happier-dev/plugin-sdk';
+import { isPluginActionApprovalRequestCreated, type ActionsService, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import type { DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
@@ -10,8 +10,12 @@ import { projectAnalyticsViewSeries, type AnalyticsViewSeriesResult } from './vi
 import { readProductAnalyticsSeries } from './viewProductAnalytics.js';
 import { readAnalyticsView } from './viewStorage.js';
 
+type SeriesReadContext = Pick<PluginAccountActionContext, 'signal' | 'invokedAtMs'> & {
+    services: { actions: Pick<ActionsService, 'execute'> };
+};
+
 export async function readAnalyticsViewSeriesDefinition(
-    context: PluginInvocationContext, viewRef: AnalyticsViewSeriesInputV1['viewRef'],
+    context: SeriesReadContext, viewRef: AnalyticsViewSeriesInputV1['viewRef'],
 ) {
     const view = await readAnalyticsView(context, viewRef.artifactId);
     if (!pluginJsonValuesEqual(view.revision, viewRef.revision)) {
@@ -21,7 +25,7 @@ export async function readAnalyticsViewSeriesDefinition(
 }
 
 export async function readAnalyticsViewSeries(
-    context: PluginInvocationContext,
+    context: SeriesReadContext,
     input: AnalyticsViewSeriesInputV1,
     runStatement: PluginContributionRef,
 ): Promise<AnalyticsViewSeriesResult> {
