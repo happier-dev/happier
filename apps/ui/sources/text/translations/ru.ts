@@ -2822,6 +2822,7 @@ export const ru: TranslationStructure = {
       toggleSubtitleDefaultOn: "Показывает квоту и время сброса для аккаунтов этого сервиса.",
       noticeTitle: "О статусе аккаунта",
       noticeBody: "Считывает использование из сервиса аккаунтов Google. Google официально не поддерживает доступ третьих сторон к этим сервисам; включайте это на своё усмотрение.",
+      devinNoticeBody: "Отправляет учётные данные Devin CLI в службу аккаунтов Devin для получения лимитов использования.",
       learnMore: "Подробнее",
     },
     importAccounts: {

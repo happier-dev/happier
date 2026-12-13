@@ -391,7 +391,10 @@ export const AGENTS_CORE = {
         cloudConnect: null,
         connectedServices: {
             supportedServiceIds: [],
-            accountUsageReads: [{ serviceId: 'devin', defaultEnabled: false, confirmBeforeEnabling: true }],
+            accountUsageReads: [{
+                serviceId: 'devin', defaultEnabled: false, confirmBeforeEnabling: true,
+                learnMoreUrl: 'https://docs.devin.ai/cli/enterprise/devin-auth',
+            }],
         },
         resume: { vendorResume: 'supported', vendorResumeIdField: 'devinSessionId' },
         sessionStorage: { direct: true, persisted: true },

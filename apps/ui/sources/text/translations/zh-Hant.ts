@@ -1557,6 +1557,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             toggleSubtitleDefaultOn: "顯示此服務帳號的配額和重置時間。",
             noticeTitle: "關於帳號狀態",
             noticeBody: "從 Google 的帳號服務讀取用量。Google 並未正式支援第三方存取這些服務；是否啟用由你自行決定。",
+            devinNoticeBody: "將 Devin CLI 登入憑證傳送至 Devin 帳戶服務，以讀取用量上限。",
             learnMore: "了解更多",
         },
         importAccounts: {

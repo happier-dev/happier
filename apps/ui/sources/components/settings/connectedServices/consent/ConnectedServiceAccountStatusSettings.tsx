@@ -37,7 +37,7 @@ export const ConnectedServiceAccountStatusSettings = React.memo(function Connect
             <Item
                 testID={testID}
                 title={t('connectedServices.accountStatusConsent.toggleTitle')}
-                subtitle={declaration.confirmBeforeEnabling
+                subtitle={declaration.confirmBeforeEnabling && props.serviceId !== 'devin'
                     ? t('connectedServices.accountStatusConsent.toggleSubtitle')
                     : t('connectedServices.accountStatusConsent.toggleSubtitleDefaultOn')}
                 subtitleLines={0}
