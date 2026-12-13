@@ -11,7 +11,6 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { subscribeKvPrefixChanges } from '@/sync/engine/socket/kvUpdateDispatcher';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 
@@ -64,18 +63,19 @@ export function readUsageSourcesLastKnown(lifetime: ServerAccountScopeLifetime |
 /** Mounted UI state only. The Action owner admits effects; the Machine owns capture/status. */
 
 type UsageSourcesExecutor = Pick<ReturnType<typeof createDefaultActionExecutor>, 'execute'>;
-type UsageSourcesControllerOptions = Readonly<{
+export type UsageSourcesControllerOptions = Readonly<{
     machineId: string;
     lifetime: ServerAccountScopeLifetime;
     credentials?: AuthCredentials;
     executor?: UsageSourcesExecutor;
 }>;
 
-export function createUsageSourcesController(options: UsageSourcesControllerOptions): UsageSourcesController {
-    return createUsageSourcesOwner(options).controller;
-}
+const retiredSnapshot: UsageSourcesSnapshot = {
+    sources: [], dismissedSources: [], loaded: false, retired: true, pending: [], error: null, approval: null,
+    historyDeletion: null, machineReadFailed: false,
+};
 
-function createUsageSourcesOwner(options: UsageSourcesControllerOptions, shared = false) {
+function createUsageSourcesOwner(options: UsageSourcesControllerOptions) {
     const target = USAGE_SOURCE_ACTION_INPUT_SCHEMAS[USAGE_SOURCE_DISCOVER_ACTION_ID].parse({
         serverId: options.lifetime.scope.serverId, machineId: options.machineId,
     });
@@ -83,6 +83,8 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions, shared 
     let snapshot: UsageSourcesSnapshot = { ...(lastKnown ?? { sources: [], dismissedSources: [] }),
         loaded: lastKnown !== null, retired: false, pending: [], error: null, approval: null, historyDeletion: null, machineReadFailed: false };
     const listeners = new Set<() => void>();
+    const activePlacements = new Set<{ invoke: UsageSourcesExecutor['execute'] }>();
+    const notify = () => { for (const listener of listeners) listener(); };
     const operations = new Map<AbortController, UsageSourcesOperation>();
     let retirement: Readonly<{ dispose(): void }> | undefined;
     let unsubscribeWake: (() => void) | undefined;
@@ -96,7 +98,7 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions, shared 
             else known.delete(options.machineId);
             lastKnownSources.set(options.lifetime, known);
         }
-        for (const listener of listeners) listener();
+        notify();
     };
     const stopWatching = () => {
         refreshRequested = false;
@@ -109,14 +111,13 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions, shared 
         operations.clear();
         stopWatching();
         retirement?.dispose();
-        publish({ sources: [], dismissedSources: [], loaded: false, retired: true, pending: [], error: null, approval: null,
-            historyDeletion: null, machineReadFailed: false });
+        activePlacements.clear();
+        publish(retiredSnapshot);
     };
     const current = () => {
         if (!options.lifetime.isCurrent()) dispose();
         return !snapshot.retired;
     };
-    const execute = createFrontDoorActionExecute(options.executor);
     const reconcile = (sources: readonly UsageSourceV1[], previousSources = snapshot.sources) => {
         const next = sources.map(source => {
             const previous = previousSources.find(row => row.sourceId === source.sourceId);
@@ -161,10 +162,8 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions, shared 
             dismissalReadWarning: sourceId === undefined ? undefined : snapshot.dismissalReadWarning });
     };
 
-    async function run<K extends UsageSourceActionId>(actionId: K, input: UsageSourceActionInputById[K],
-        callerContext?: ActionExecutorContext, invoke: UsageSourcesExecutor['execute'] = execute): Promise<ActionExecuteResult> {
-        if (!current()) return failure('action_account_scope_changed');
-        subscribeWake();
+    async function run<K extends UsageSourceActionId>(invoke: UsageSourcesExecutor['execute'], actionId: K,
+        input: UsageSourceActionInputById[K], callerContext?: ActionExecutorContext): Promise<ActionExecuteResult> {
         const sourceId = 'sourceId' in input ? input.sourceId : undefined;
         // A root/consent transition must not be overwritten by an older metadata read.
         for (const [controller, operation] of operations) {
@@ -180,9 +179,7 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions, shared 
         try {
             let discovered: UsageSourcesActionListV1 | undefined;
             const result = await invoke(actionId, input, {
-                ...(callerContext ?? (shared && invoke === execute
-                    ? { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const
-                    : { surface: 'ui' as const })),
+                ...(callerContext ?? { surface: 'ui' as const }),
                 serverId: target.serverId, expectedAccountId: options.lifetime.scope.accountId,
                 signal: controller.signal,
                 ...(actionId === USAGE_SOURCE_DISCOVER_ACTION_ID && callerContext ? {
@@ -260,8 +257,10 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions, shared 
     }
     function drainRefresh() {
         if (!refreshRequested || operations.size > 0 || !current() || !snapshot.loaded) return;
+        const placement = activePlacements.values().next().value;
+        if (!placement) return;
         refreshRequested = false;
-        void run(USAGE_SOURCE_GET_ACTION_ID, target);
+        void run(placement.invoke, USAGE_SOURCE_GET_ACTION_ID, target);
     }
     // A retained list can be displayed before its mounted Action engine binds.
     // Push reads start with the first explicit demand, never with presentation alone.
@@ -282,40 +281,62 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions, shared 
     }
     retirement = options.lifetime.onRetire(dispose);
     if (!current()) retirement.dispose();
-    const bind = (invoke: UsageSourcesExecutor['execute'] = execute): UsageSourcesController => ({
-        disclosure: USAGE_SOURCE_CONSENT_DISCLOSURE,
-        getSnapshot: () => { current(); return snapshot; },
-        subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
-        discover: callerContext => run(USAGE_SOURCE_DISCOVER_ACTION_ID, target, callerContext, invoke),
-        refresh: sourceId => {
-            const source = sourceId === undefined ? undefined : snapshot.sources.find(source => source.sourceId === sourceId);
-            // Retry restarts the Machine's consented capture; passive reads never grant consent.
-            return source?.consent === 'enabled' && (source.status === 'unavailable' || source.status === 'error')
-                ? run(USAGE_SOURCE_CONSENT_SET_ACTION_ID, { ...target, sourceId: source.sourceId, enabled: true }, undefined, invoke)
-                : run(USAGE_SOURCE_GET_ACTION_ID, { ...target, ...(sourceId === undefined ? {} : { sourceId }) }, undefined, invoke);
-        },
-        setConsent: (sourceId, enabled) => run(USAGE_SOURCE_CONSENT_SET_ACTION_ID, { ...target, sourceId, enabled }, undefined, invoke),
-        notNow: sourceId => run(USAGE_SOURCE_DISMISS_ACTION_ID, { ...target, sourceId }, undefined, invoke),
-        restore: sourceId => run(USAGE_SOURCE_DISMISS_ACTION_ID, { ...target, sourceId, dismissed: false }, undefined, invoke),
-        setRoot: (sourceId, root, callerContext) => run(USAGE_SOURCE_ROOT_SET_ACTION_ID, { ...target, sourceId, root }, callerContext, invoke),
-        stop: sourceId => run(USAGE_SOURCE_STOP_ACTION_ID, { ...target, sourceId }, undefined, invoke),
-        deleteHistory: (sourceId, dateRange) => run(USAGE_SOURCE_HISTORY_DELETE_ACTION_ID, { ...target, sourceId,
-            ...(dateRange === undefined ? {} : { dateRange }) }, undefined, invoke),
-        stopWatching,
-        dispose,
-    });
-    let watchers = 0;
-    return {
-        controller: bind(),
-        bind,
-        watch() {
-            if (watchers++ === 0) {
-                subscribeWake();
-                void run(USAGE_SOURCE_DISCOVER_ACTION_ID, target);
-            }
-            return () => { if (--watchers === 0) stopWatching(); };
-        },
+    const bind = (invoke: UsageSourcesExecutor['execute'], releaseOwner: () => void) => {
+        const placement = { invoke };
+        let released = false;
+        const activate = () => {
+            if (released || !current()) return false;
+            activePlacements.add(placement);
+            subscribeWake();
+            return true;
+        };
+        const stopPlacementWatching = () => {
+            if (activePlacements.delete(placement) && activePlacements.size === 0) stopWatching();
+        };
+        const disposePlacement = () => {
+            if (released) return;
+            released = true;
+            stopPlacementWatching();
+            releaseOwner();
+            if (!snapshot.retired) notify();
+        };
+        const runMounted = <K extends UsageSourceActionId>(actionId: K, input: UsageSourceActionInputById[K],
+            callerContext?: ActionExecutorContext) => activate()
+            ? run(invoke, actionId, input, callerContext)
+            : Promise.resolve(failure('action_account_scope_changed'));
+        const controller: UsageSourcesController = {
+            disclosure: USAGE_SOURCE_CONSENT_DISCLOSURE,
+            getSnapshot: () => { if (released) return retiredSnapshot; current(); return snapshot; },
+            subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+            discover: callerContext => runMounted(USAGE_SOURCE_DISCOVER_ACTION_ID, target, callerContext),
+            refresh: sourceId => {
+                const source = sourceId === undefined ? undefined : snapshot.sources.find(source => source.sourceId === sourceId);
+                // Retry restarts the Machine's consented capture; passive reads never grant consent.
+                return source?.consent === 'enabled' && (source.status === 'unavailable' || source.status === 'error')
+                    ? runMounted(USAGE_SOURCE_CONSENT_SET_ACTION_ID, { ...target, sourceId: source.sourceId, enabled: true })
+                    : runMounted(USAGE_SOURCE_GET_ACTION_ID, { ...target, ...(sourceId === undefined ? {} : { sourceId }) });
+            },
+            setConsent: (sourceId, enabled) => runMounted(USAGE_SOURCE_CONSENT_SET_ACTION_ID, { ...target, sourceId, enabled }),
+            notNow: sourceId => runMounted(USAGE_SOURCE_DISMISS_ACTION_ID, { ...target, sourceId }),
+            restore: sourceId => runMounted(USAGE_SOURCE_DISMISS_ACTION_ID, { ...target, sourceId, dismissed: false }),
+            setRoot: (sourceId, root, callerContext) => runMounted(USAGE_SOURCE_ROOT_SET_ACTION_ID, { ...target, sourceId, root }, callerContext),
+            stop: sourceId => runMounted(USAGE_SOURCE_STOP_ACTION_ID, { ...target, sourceId }),
+            deleteHistory: (sourceId, dateRange) => runMounted(USAGE_SOURCE_HISTORY_DELETE_ACTION_ID, { ...target, sourceId,
+                ...(dateRange === undefined ? {} : { dateRange }) }),
+            stopWatching: stopPlacementWatching,
+            dispose: disposePlacement,
+        };
+        return {
+            controller,
+            watch() {
+                const first = activePlacements.size === 0;
+                if (activate() && first) void run(invoke, USAGE_SOURCE_DISCOVER_ACTION_ID, target);
+                return stopPlacementWatching;
+            },
+            dispose: disposePlacement,
+        };
     };
+    return { bind, dispose };
 }
 
 
@@ -331,19 +352,15 @@ export function acquireUsageSourcesPlacement(options: UsageSourcesControllerOpti
     let entry = [...placements].find(({ options: existing }) => existing.machineId === options.machineId
         && existing.credentials?.token === options.credentials?.token && existing.executor?.execute === options.executor?.execute);
     if (!entry) {
-        entry = { options, owner: createUsageSourcesOwner(options, true), placements: 0 };
+        entry = { options, owner: createUsageSourcesOwner(options), placements: 0 };
         placements.add(entry);
         mountedSources.set(options.lifetime, placements);
     }
     const mounted = entry;
     mounted.placements++;
-    return {
-        controller: mounted.owner.bind(invoke),
-        watch: mounted.owner.watch,
-        dispose() {
-            if (--mounted.placements !== 0) return;
-            placements.delete(mounted);
-            mounted.owner.controller.dispose();
-        },
-    };
+    return mounted.owner.bind(invoke, () => {
+        if (--mounted.placements !== 0) return;
+        placements.delete(mounted);
+        mounted.owner.dispose();
+    });
 }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { useOptionalAuth } from '@/auth/context/AuthContext';
 import { homeAccountCredentialScope } from '@/auth/storage/tokenStorage';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { acquireUsageSourcesPlacement, type createUsageSourcesController, type UsageSourcesController, type UsageSourcesSnapshot } from './usageSourcesController';
+import { acquireUsageSourcesPlacement, type UsageSourcesControllerOptions, type UsageSourcesController, type UsageSourcesSnapshot } from './usageSourcesController';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { UsageNativeImportCoverageResultSchema, type UsageNativeImportCoverageResult } from '@happier-dev/protocol/usage/usageNativeImportCoverage';
@@ -10,7 +10,7 @@ import type { UsageSourceInventoryScope } from '@happier-dev/protocol/inputs/usa
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
-export type UsageSourcesHookOptions = Omit<Parameters<typeof createUsageSourcesController>[0], 'lifetime' | 'credentials'> & Readonly<{
+export type UsageSourcesHookOptions = Omit<UsageSourcesControllerOptions, 'lifetime' | 'credentials'> & Readonly<{
     lifetime: ServerAccountScopeLifetime | null;
     discoverWhileOnline?: boolean;
 }>;
