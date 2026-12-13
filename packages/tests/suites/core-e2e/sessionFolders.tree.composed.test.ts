@@ -1,0 +1,233 @@
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  SessionSectionResultV1Schema,
+  SessionSectionSetResultV1Schema,
+  SessionSectionsArchiveResultV1Schema,
+  SessionSectionsListResultV1Schema,
+} from '@happier-dev/protocol/actions/sessionFolders';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SESSION_FOLDER_MAX_DEPTH, type SessionFolderWorkspaceRefV1 } from '@happier-dev/protocol/sessions/folders/folderSettings';
+import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 } from '@happier-dev/protocol/sessions/organization/batch';
+import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
+import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents } from '../../src/testkit/fakeClaude';
+import { createRunDirs } from '../../src/testkit/runDir';
+import { createSession, fetchSessionV2 } from '../../src/testkit/sessions';
+import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
+import { waitFor } from '../../src/testkit/timing';
+
+const run = createRunDirs({ runLabel: 'session-folders-tree' });
+type Account = Awaited<ReturnType<TeamSetupFFixture['createAccount']>>;
+type Execute = (actionId: ActionId, input: unknown) => Promise<ActionExecuteResult>;
+
+describe('Session Folders through the CLI and native Agent Actions', () => {
+  let fixture: TeamSetupFFixture;
+  let account: Account;
+  let prepareSession: ReturnType<TeamSetupFFixture['prepareSessionControl']>;
+  let agentLogPath: string;
+
+  beforeAll(async () => {
+    const testDir = run.testDir('signed-folder-actions');
+    fixture = await startTeamSetupFFixture({ testDir, dbProvider: 'sqlite', observeActionRequests: true,
+      advertiseRequestObservationEndpoint: true });
+    const shim = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'agent'),
+      invocationId: 'native-folder-actions', captureEnvironmentKeys: [], logFullStdin: false });
+    agentLogPath = shim.logPath;
+    account = await fixture.createAccount('folder-owner');
+    expect((await fixture.claimHomeOwner(account)).result.status).toBe('claimed');
+    prepareSession = fixture.prepareSessionControl(account, { env: { HAPPIER_CLAUDE_PATH: shim.executablePath } });
+  });
+
+  afterAll(async () => { await fixture?.stop(); });
+
+  const person: Execute = (actionId, input) => account.executeReviewed(actionId, input);
+  async function invoke(execute: Execute, actionId: ActionId, input: unknown) {
+    const outcome = await execute(actionId, input);
+    if (!outcome.ok) throw new Error(`${actionId} refused (${outcome.errorCode})`);
+    return outcome.result;
+  }
+
+  const createFolder = async (execute: Execute, name: string, parentId?: string) => SessionSectionResultV1Schema.parse(
+    await invoke(execute, 'session.folders.create', { name, ...(parentId ? { parentId } : {}) }),
+  ).folder;
+  const list = async (execute: Execute) => SessionSectionsListResultV1Schema.parse(
+    await invoke(execute, 'session.folders.list', {}),
+  ).folders;
+
+  const organizationWrites = (observations = fixture.takeRequestObservations()) => observations.filter(({ method, path }) =>
+    method !== 'GET' && path.startsWith('/v2/session-organization/'),
+  );
+
+  it('reopens the Section and two nested Folders with both Sessions filed by one write', async () => {
+    const [first, second] = await Promise.all(
+      Array.from({ length: 2 }, () => createSession(fixture.server.baseUrl, account.auth.token)),
+    );
+    fixture.takeRequestObservations();
+    const section = await createFolder(person, 'Release');
+    const folder = await createFolder(person, 'Evidence', section.folderId);
+    const child = await createFolder(person, 'Approved', folder.folderId);
+    expect(organizationWrites()).toEqual(Array.from({ length: 3 }, () =>
+      expect.objectContaining({ method: 'POST', path: '/v2/session-organization/folders' })));
+    const sessionIds = [first.sessionId, second.sessionId];
+    expect(await invoke(person, 'session.folder.set', { sessionIds, folderId: child.folderId })).toMatchObject({
+      results: sessionIds.map(sessionId => ({ ok: true, sessionId, folderId: child.folderId })),
+    });
+    expect(organizationWrites()).toEqual([expect.objectContaining({ method: 'POST', path: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 })]);
+    const savedTree = expect.arrayContaining([
+      expect.objectContaining({ folderId: section.folderId, parentId: null,
+        displayState: { status: 'available', value: { name: 'Release', icon: null } } }),
+      expect.objectContaining({ folderId: folder.folderId, parentId: section.folderId }),
+      expect.objectContaining({ folderId: child.folderId, parentId: folder.folderId }),
+    ]);
+    expect(await list(person)).toEqual(savedTree);
+    expect(await list(person)).toEqual(savedTree);
+    const snapshot = await fetch(`${fixture.server.baseUrl}/v2/session-organization?includeAllFolderAssignments=true`, {
+      headers: { authorization: `Bearer ${account.auth.token}` },
+    });
+    expect(snapshot.status).toBe(200);
+    expect(SessionOrganizationSnapshotResponseSchema.parse(await snapshot.json()).snapshot.folderAssignments)
+      .toEqual(expect.arrayContaining(sessionIds.map(sessionId => ({ sessionId, folderId: child.folderId }))));
+    expect(organizationWrites()).toEqual([]);
+  });
+
+  it('archives every filed Session exactly once across the selected subtree', async () => {
+    const root = await createFolder(person, 'Archive requests');
+    const nested = await createFolder(person, 'Completed work', root.folderId);
+    const unaffected = await createFolder(person, 'Active work');
+    const [rootSession, nestedSession, outsideSession] = await Promise.all(
+      Array.from({ length: 3 }, () => createSession(fixture.server.baseUrl, account.auth.token)),
+    );
+    for (const [{ sessionId }, folderId] of [
+      [rootSession, root.folderId], [nestedSession, nested.folderId], [outsideSession, unaffected.folderId],
+    ] as const) {
+      expect(await invoke(person, 'session.folder.set', { sessionIds: [sessionId], folderId })).toMatchObject({
+        results: [{ ok: true, sessionId, folderId }],
+      });
+    }
+
+    fixture.takeRequestObservations();
+    const archived = SessionSectionsArchiveResultV1Schema.parse(await invoke(person, 'session.folders.archive', {
+      folderId: root.folderId,
+    }));
+    const sessionIds = [rootSession.sessionId, nestedSession.sessionId];
+    expect(archived.failures).toEqual([]);
+    expect(archived.unknownSessionIds).toEqual([]);
+    expect(new Set(archived.archivedSessionIds)).toEqual(new Set(sessionIds));
+    expect(fixture.takeRequestObservations().filter(({ method, path }) =>
+      method === 'POST' && /^\/v2\/sessions\/[^/]+\/archive$/.test(path),
+    ).map(({ path }) => path).sort()).toEqual(sessionIds.map(id => `/v2/sessions/${id}/archive`).sort());
+    for (const id of sessionIds) {
+      expect(await fetchSessionV2(fixture.server.baseUrl, account.auth.token, id))
+        .toMatchObject({ archivedAt: expect.any(Number) });
+    }
+    expect(await fetchSessionV2(fixture.server.baseUrl, account.auth.token, outsideSession.sessionId))
+      .toMatchObject({ archivedAt: null });
+  });
+
+  it('opens the actual Folder parent chain from a native Agent without writing', async () => {
+    const { sessionControl } = await prepareSession();
+    const section = await createFolder(person, 'Native filing control');
+    const child = await createFolder(person, 'Prepared for review', section.folderId);
+    fixture.takeRequestObservations();
+    const native: Execute = (actionId, input) => fixture.executeSessionMcpAction(account,
+      { sessionId: sessionControl.sessionId, logPath: agentLogPath }, actionId, input);
+    expect(await list(native)).toEqual(expect.arrayContaining([section, child]));
+    const observations = fixture.takeRequestObservations();
+    expect(observations.filter(({ path }) => path.split('?')[0] === '/v2/session-organization'))
+      .toEqual([expect.objectContaining({ method: 'POST' })]);
+    expect(organizationWrites(observations)).toEqual([]);
+  });
+
+  it.fails('creates and files a nested tree through successive native Agent Actions (Session Core U2)', async () => {
+    const machine = await prepareSession();
+    const second = machine.sessionControl;
+    const first = await fixture.assertKnownGoodSessionControl(account, machine, { permissionMode: 'default' });
+    const readTurn = () => fetchSessionV2(fixture.server.baseUrl, account.auth.token, first.sessionId);
+    const native: Execute = async (actionId, input) => {
+      const previousTurn = await readTurn();
+      try {
+        const result = await fixture.executeSessionMcpAction(account,
+          { sessionId: first.sessionId, logPath: agentLogPath }, actionId, input);
+        // The vendor records the Action reply before emitting the final message.
+        // Wait for that turn to finish before sending a new Action to the Agent.
+        await waitFor(async () => {
+          const current = await readTurn();
+          return current.latestTurnId !== previousTurn.latestTurnId && current.latestTurnStatus === 'completed';
+        }, { context: `${actionId} native filing turn completes` });
+        return result;
+      } catch (error) {
+        const current = await readTurn().catch(() => undefined);
+        const events = await readFakeClaudeLogEvents(agentLogPath).catch(() => []);
+        const eventTypes = events.map(({ type }) => type);
+        throw new Error(`${actionId} native filing failed (turn=${current?.latestTurnStatus}, pending=${current?.pendingCount}, events=${JSON.stringify(eventTypes)})`, { cause: error });
+      }
+    };
+
+    const section = await createFolder(person, 'Agent files');
+    fixture.takeRequestObservations();
+    expect(await list(native)).toContainEqual(section);
+    expect(organizationWrites()).toEqual([]);
+    const folder = await createFolder(native, 'Current', section.folderId);
+    expect(organizationWrites()).toEqual([expect.objectContaining({ method: 'POST', path: '/v2/session-organization/folders' })]);
+    const child = await createFolder(native, 'Hotfixes', folder.folderId);
+    expect(organizationWrites()).toEqual([expect.objectContaining({ method: 'POST', path: '/v2/session-organization/folders' })]);
+    expect(child.parentId).toBe(folder.folderId);
+    expect(folder.parentId).toBe(section.folderId);
+    expect(await list(person)).toEqual(expect.arrayContaining([section, folder, child]));
+
+    fixture.takeRequestObservations();
+    const sessionIds = [first.sessionId, second.sessionId];
+    const filed = SessionSectionSetResultV1Schema.parse(await invoke(native, 'session.folder.set', {
+      sessionIds, folderId: child.folderId,
+    }));
+    expect(filed).toEqual({ results: sessionIds.map(sessionId => ({ sessionId, ok: true,
+      folderId: child.folderId, previousFolderId: null })) });
+    expect(organizationWrites()).toEqual([expect.objectContaining({ method: 'POST', path: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 })]);
+
+    expect(await list(native)).toEqual(expect.arrayContaining([section, folder, child]));
+    expect(organizationWrites()).toEqual([]);
+
+    const neighbor = await createFolder(person, 'Trunk');
+    fixture.takeRequestObservations();
+    const moved = SessionSectionResultV1Schema.parse(await invoke(native, 'session.folders.update', {
+      folderId: child.folderId, parentId: neighbor.folderId,
+    })).folder;
+    expect(moved.parentId).toBe(neighbor.folderId);
+    expect(organizationWrites()).toEqual([expect.objectContaining({ method: 'POST', path: '/v2/session-organization/folders' })]);
+    const beforeCycle = await list(person);
+    expect(await native('session.folders.update', { folderId: neighbor.folderId, parentId: child.folderId }))
+      .toMatchObject({ ok: false, errorCode: 'invalid-parent-folder' });
+    expect(await list(person)).toEqual(beforeCycle);
+    let parentId = child.folderId;
+    for (let depth = 2; depth < SESSION_FOLDER_MAX_DEPTH; depth++) {
+      parentId = (await createFolder(person, `Depth ${depth + 1}`, parentId)).folderId;
+    }
+    const beforeTooDeep = await list(person);
+    expect(await native('session.folders.create', { name: 'Too deep', parentId }))
+      .toMatchObject({ ok: false, errorCode: 'invalid-parent-folder' });
+    expect(await list(person)).toEqual(beforeTooDeep);
+  });
+
+  it('accepts a Session only inside its own Project folder', async () => {
+    const machine = await prepareSession();
+    const { sessionId } = machine.sessionControl;
+    const project: SessionFolderWorkspaceRefV1 = { t: 'workspaceScope', serverId: fixture.serverId,
+      machineId: machine.target.machineId, rootPath: machine.workspaceDir };
+    const makeProjectFolder = async (name: string, scope: SessionFolderWorkspaceRefV1) =>
+      SessionSectionResultV1Schema.parse(await invoke(person, 'session.folders.create', { name, project: scope })).folder;
+    const folder = await makeProjectFolder('Here', project);
+    const child = await createFolder(person, 'Release', folder.folderId);
+    expect(child.project).toEqual(project);
+    fixture.takeRequestObservations();
+    expect(await invoke(person, 'session.folder.set', { sessionIds: [sessionId], folderId: child.folderId }))
+      .toMatchObject({ results: [{ ok: true, sessionId, folderId: child.folderId }] });
+    expect(organizationWrites()).toEqual([expect.objectContaining({ method: 'POST', path: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 })]);
+
+    const other = await makeProjectFolder('Elsewhere', { ...project, rootPath: join(machine.workspaceDir, '..', 'other-project') });
+    fixture.takeRequestObservations();
+    expect(await person('session.folder.set', { sessionIds: [sessionId], folderId: other.folderId }))
+      .toMatchObject({ ok: false, errorCode: 'folder_project_mismatch' });
+    expect(organizationWrites()).toEqual([]);
+  });
+});
