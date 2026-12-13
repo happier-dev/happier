@@ -10501,7 +10501,7 @@ const ca: MachineAgentsTranslation = {
     lastSeenSignedOut: 'Darrer estat: sense sessió',
     lastSeenNotInstalled: 'No instal·lat el darrer cop',
     unknown: 'No s’ha pogut comprovar aquesta màquina',
-    signInUnknown: 'Instal·lat · estat d’inici de sessió desconegut',
+    signInUnknown: 'Instal·lat',
     actionInstall: 'Instal·la',
     actionUpdate: 'Actualitza',
     actionSignIn: 'Inicia sessió',

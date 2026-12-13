@@ -55,6 +55,7 @@ describe('machine agent presentation', () => {
         expect(installed.version).toBe('1.7.1');
         expect(resolveMachineAgentStatus(installed)).toEqual({ kind: 'signInUnknown', tone: 'quiet' });
         expect(formatMachineAgentStatus(resolveMachineAgentStatus(installed))).toBe(t('machineAgents.signInUnknown'));
+        expect(formatMachineAgentStatus(resolveMachineAgentStatus(installed))).toBe('Installed');
         expect(resolveMachineAgentRowAction(installed)).toBeNull();
         expect(resolveMachineAgentStatus(project(false))).toMatchObject({ kind: 'notInstalled' });
         expect(resolveMachineAgentStatus({ ...installed, stale: true, staleReason: 'error',

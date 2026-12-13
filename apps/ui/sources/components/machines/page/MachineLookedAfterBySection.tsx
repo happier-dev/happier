@@ -47,10 +47,7 @@ export function MachineLookedAfterBySection(props: Readonly<{
     return (
         <>
             <ItemGroup testID="machine-detail.alwaysOn.current" surface="none"
-                title={t('alwaysOnLookAfter.lookedAfterBy', { who: current.name })}
-                description={current.kind === 'home'
-                    ? t('alwaysOnLookAfter.lookedAfterByHomeLine', { machine: props.machineName })
-                    : t('alwaysOnLookAfter.lookedAfterByMachineLine', { machine: props.machineName })}>
+                title={t('alwaysOnLookAfter.lookedAfterBy', { who: current.name })}>
                 {null}
             </ItemGroup>
             {/* The choice is its own box, so its section draws no sheet or rule around it. */}

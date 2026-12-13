@@ -10455,7 +10455,7 @@ const ja: MachineAgentsTranslation = {
     lastSeenSignedOut: '前回はサインアウト',
     lastSeenNotInstalled: '前回は未インストール',
     unknown: 'このマシンを確認できませんでした',
-    signInUnknown: 'インストール済み · ログイン状態は不明',
+    signInUnknown: 'インストール済み',
     actionInstall: 'インストール',
     actionUpdate: '更新',
     actionSignIn: 'サインイン',

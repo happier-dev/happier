@@ -558,6 +558,15 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     ]));
   });
 
+  it('does not repeat the chosen row explanation in the Looked after by header', async () => {
+    const view = await mount('free');
+    const currentHeader = view.screen.root.findAll(
+      candidate => candidate.props.testID === 'machine-detail.alwaysOn.current',
+    )[0];
+    expect(currentHeader?.props.title).toBe(t('alwaysOnLookAfter.lookedAfterBy', { who: 'hetzner-vps' }));
+    expect(currentHeader?.props.description).toBeUndefined();
+  });
+
   it('says the Home\'s typed refusal in place', async () => {
     const view = await mount('proWithRoom');
     homes.answer(view.serverId, ENROLLMENT_PATH, { status: 404, body: { ok: false, error: 'machine_unavailable' } });

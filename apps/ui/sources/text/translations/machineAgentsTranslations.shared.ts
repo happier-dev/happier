@@ -162,7 +162,7 @@ export const en: MachineAgentsTranslation = {
     lastSeenSignedOut: 'Last seen signed out',
     lastSeenNotInstalled: 'Not installed when last seen',
     unknown: 'Couldn’t check this machine',
-    signInUnknown: 'Installed · sign-in status unknown',
+    signInUnknown: 'Installed',
 
     actionInstall: 'Install',
     actionUpdate: 'Update',

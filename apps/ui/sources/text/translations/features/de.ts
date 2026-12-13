@@ -10512,7 +10512,7 @@ const de: MachineAgentsTranslation = {
     lastSeenSignedOut: 'Zuletzt abgemeldet',
     lastSeenNotInstalled: 'Zuletzt nicht installiert',
     unknown: 'Dieses Gerät konnte nicht geprüft werden',
-    signInUnknown: 'Installiert · Anmeldestatus unbekannt',
+    signInUnknown: 'Installiert',
     actionInstall: 'Installieren',
     actionUpdate: 'Aktualisieren',
     actionSignIn: 'Anmelden',

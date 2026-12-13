@@ -10396,7 +10396,7 @@ const es: MachineAgentsTranslation = {
     lastSeenSignedOut: 'Última vez sin sesión',
     lastSeenNotInstalled: 'No instalado la última vez',
     unknown: 'No se pudo comprobar esta máquina',
-    signInUnknown: 'Instalado · estado de inicio de sesión desconocido',
+    signInUnknown: 'Instalado',
     actionInstall: 'Instalar',
     actionUpdate: 'Actualizar',
     actionSignIn: 'Iniciar sesión',

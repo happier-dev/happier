@@ -10544,7 +10544,7 @@ const ru: MachineAgentsTranslation = {
     lastSeenSignedOut: 'Последний раз: вход не выполнен',
     lastSeenNotInstalled: 'Не был установлен',
     unknown: 'Не удалось проверить эту машину',
-    signInUnknown: 'Установлен · статус входа неизвестен',
+    signInUnknown: 'Установлен',
     actionInstall: 'Установить',
     actionUpdate: 'Обновить',
     actionSignIn: 'Войти',

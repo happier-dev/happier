@@ -10535,7 +10535,7 @@ const pl: MachineAgentsTranslation = {
     lastSeenSignedOut: 'Ostatnio wylogowany',
     lastSeenNotInstalled: 'Ostatnio niezainstalowany',
     unknown: 'Nie udało się sprawdzić tej maszyny',
-    signInUnknown: 'Zainstalowano · status logowania nieznany',
+    signInUnknown: 'Zainstalowano',
     actionInstall: 'Zainstaluj',
     actionUpdate: 'Aktualizuj',
     actionSignIn: 'Zaloguj',

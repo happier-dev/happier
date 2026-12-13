@@ -10395,7 +10395,7 @@ const zhHans: MachineAgentsTranslation = {
     lastSeenSignedOut: '上次未登录',
     lastSeenNotInstalled: '上次未安装',
     unknown: '无法检查此机器',
-    signInUnknown: '已安装 · 登录状态未知',
+    signInUnknown: '已安装',
     actionInstall: '安装',
     actionUpdate: '更新',
     actionSignIn: '登录',
