@@ -30,6 +30,7 @@ const Tab = createBottomTabNavigator<SessionCockpitTabParamList>();
 const SESSION_COCKPIT_SURFACES_WITH_TERMINAL: readonly SessionMobileSurface[] = ['chat', 'browse', 'git', 'navigation', 'tabs', 'terminal'];
 const SESSION_COCKPIT_SURFACES_WITHOUT_TERMINAL: readonly SessionMobileSurface[] = ['chat', 'browse', 'git', 'navigation', 'tabs'];
 const DISABLED_NAVIGATION_LINKING = { enabled: false, prefixes: [] };
+const DISABLED_DOCUMENT_TITLE = { enabled: false };
 const SESSION_COCKPIT_TAB_SCREEN_OPTIONS = {
     headerShown: false,
     animation: 'none',
@@ -79,7 +80,7 @@ export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNa
     // mounts, instead of every surface session A had lazily mounted re-rendering with B's props.
     return (
         <NavigationIndependentTree key={props.sessionId}>
-            <NavigationContainer theme={navigationTheme} linking={DISABLED_NAVIGATION_LINKING}>
+            <NavigationContainer theme={navigationTheme} linking={DISABLED_NAVIGATION_LINKING} documentTitle={DISABLED_DOCUMENT_TITLE}>
                 <Tab.Navigator
                     backBehavior="history"
                     initialRouteName={initialSurface}

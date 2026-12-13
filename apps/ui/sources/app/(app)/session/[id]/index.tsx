@@ -169,10 +169,7 @@ function SessionRouteContent() {
     );
     const sessionCached = storage((state) => {
         return Boolean(selectSessionViewShellSessionForRouteState(
-            {
-                sessions: state.sessions,
-                sessionListViewDataByServerId: state.sessionListViewDataByServerId,
-            },
+            state,
             sessionId,
             routeHydrationState.serverId ?? routeScope.serverId ?? null,
         ));

@@ -26,12 +26,12 @@ afterEach(() => {
 });
 
 it('tracks the active session name as it loads, changes, and leaves the foreground route', async () => {
-    document.title = 'Happier (preview)';
+    document.title = 'Happier';
     route.segments = ['(app)', 'session', '[id]'];
     route.params = { id: 'alpha', serverId: 'server-a' };
     storage.setState({ sessions: {}, sessionListRenderables: {}, sessionListViewDataByServerId: {} });
     const screen = await renderScreen(<SessionDocumentTitle enabled />);
-    expect(document.title).toBe('Happier (preview)');
+    expect(document.title).toBe('Happier');
 
     const metadata = { path: '/project', host: 'host', machineId: 'machine', name: 'Alpha' };
     const alpha = { ...createSessionFixture({ id: 'alpha', metadata }), serverId: 'server-a' };
@@ -51,9 +51,12 @@ it('tracks the active session name as it loads, changes, and leaves the foregrou
     await React.act(async () => storage.setState({ sessions: { alpha: renamedAlpha, beta } }));
     expect(document.title).toBe('Happier - Renamed Alpha');
 
+    await React.act(async () => storage.setState({ sessions: { beta }, sessionListViewDataByServerId: {} }));
+    expect(document.title).toBe('Happier - Renamed Alpha');
+
     route.params = { id: 'alpha', serverId: 'server-b' };
     await screen.update(<SessionDocumentTitle enabled />);
-    expect(document.title).toBe('Happier (preview)');
+    expect(document.title).toBe('Happier');
 
     route.segments = ['(app)', 'session', '[id]', 'info'];
     route.params = { id: 'beta' };
@@ -62,11 +65,33 @@ it('tracks the active session name as it loads, changes, and leaves the foregrou
 
     route.segments = ['(app)', 'settings', 'index'];
     await screen.update(<SessionDocumentTitle enabled />);
-    expect(document.title).toBe('Happier (preview)');
+    expect(document.title).toBe('Happier');
 
     route.segments = ['(app)', 'session', '[id]'];
     await screen.update(<SessionDocumentTitle enabled />);
     expect(document.title).toBe('Happier - Beta');
     await screen.update(<SessionDocumentTitle enabled={false} />);
-    expect(document.title).toBe('Happier (preview)');
+    expect(document.title).toBe('Happier');
+    await screen.update(<SessionDocumentTitle enabled />);
+    expect(document.title).toBe('Happier - Beta');
+    await screen.unmount();
+    expect(document.title).toBe('Happier');
+});
+
+it('takes a scoped cached name without lending its server identity to an unscoped record', async () => {
+    route.segments = ['(app)', 'session', '[id]'];
+    route.params = { id: 'shared-id', serverId: 'server-b' };
+    const metadata = { path: '/project', host: 'host', machineId: 'machine', name: 'Unscoped record' };
+    const record = createSessionFixture({ id: 'shared-id', metadata });
+    const cachedRow = buildSessionListRenderableFromSession({ ...record, metadata: { ...metadata, name: 'Scoped row' } });
+    storage.setState({
+        sessions: { [record.id]: record },
+        sessionListViewDataByServerId: {
+            'server-b': [{ type: 'session', serverId: 'server-b', session: cachedRow }],
+        },
+    });
+
+    const screen = await renderScreen(<SessionDocumentTitle enabled />);
+    expect(document.title).toBe('Happier - Scoped row');
+    await screen.unmount();
 });
