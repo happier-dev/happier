@@ -190,7 +190,7 @@ async function countArtifactStorageInTx(tx: Tx, accountId: string, { config, tea
 }
 
 type InventorySelection = Readonly<{
-    discussion?: Readonly<{ id: string; withheldMessageIds: readonly string[] }>;
+    discussion?: Readonly<{ id: string; withheldMessageIds?: readonly string[] }>;
     kinds?: readonly StorageInventoryKindV1[];
     cursor?: string;
 }>;
@@ -202,7 +202,9 @@ export class InvalidStorageInventoryCursorError extends Error {
 const inventoryCursor = z.tuple([
     z.number().check(z.int(), z.minimum(-1)), StorageInventoryKindV1Schema, z.string(), z.string(),
 ]);
+type InventoryCursor = z.infer<typeof inventoryCursor>;
 const inventoryPageSize = 10; // Approved storage view's page size.
+type ReadWithheldMessages = (messageIds: readonly string[]) => Promise<ReadonlySet<string> | null>;
 
 type InventorySizeRow = { kind: StorageInventoryKindV1; storedSizeBytes: ByteCount | null };
 type InventoryItemRow = InventorySizeRow & { itemId: string; parentKey: string; parentItemId: string | null;
@@ -255,8 +257,10 @@ function projectInventoryItem(row: InventoryItemRow, viewerAccountId: string): S
 export async function readStorageInventoryInTx(tx: Tx, accountId: string, selection?: InventorySelection): Promise<StorageInventoryV1>;
 export async function readStorageInventoryInTx(tx: Tx, accountId: string, selection: InventorySelection, rowsOnly: boolean):
     Promise<StorageInventoryV1 | StorageInventoryContinuationV1>;
-export async function readStorageInventoryInTx(tx: Tx, accountId: string, selection?: InventorySelection, rowsOnly = false):
-    Promise<StorageInventoryV1 | StorageInventoryContinuationV1> {
+export async function readStorageInventoryInTx(tx: Tx, accountId: string, selection: InventorySelection & { discussion: { id: string } },
+    rowsOnly: true, readWithheld: ReadWithheldMessages): Promise<StorageInventoryContinuationV1 | null>;
+export async function readStorageInventoryInTx(tx: Tx, accountId: string, selection?: InventorySelection, rowsOnly = false,
+    readWithheld?: ReadWithheldMessages): Promise<StorageInventoryV1 | StorageInventoryContinuationV1 | null> {
     const dialect = storageSql();
     const { sql, identifier: name, mysql } = dialect;
     const ordinary = sql.raw(artifactOrdinarySqlPredicate(mysql));
@@ -348,7 +352,7 @@ export async function readStorageInventoryInTx(tx: Tx, accountId: string, select
         const shared = materialize && !mysql ? sql.sql`MATERIALIZED` : sql.empty;
         return sql.sql`WITH ${artifactUsage} inventory (${inventoryColumns}) AS ${shared} (${sql.join(arms, ' UNION ALL ')})`;
     };
-    let after: z.infer<typeof inventoryCursor> | undefined;
+    let after: InventoryCursor | undefined;
     if (selection?.cursor) {
         try { after = inventoryCursor.parse(JSON.parse(Buffer.from(selection.cursor, 'base64url').toString('utf8'))); }
         catch { throw new InvalidStorageInventoryCursorError(); }
@@ -358,7 +362,7 @@ export async function readStorageInventoryInTx(tx: Tx, accountId: string, select
     const size = sql.sql`COALESCE(${name("storedSizeBytes")}, -1)`;
     const position = sql.sql`kind, ${name("parentKey")}, ${name("itemId")}`;
     const order = sql.sql`${size} DESC, ${position}`;
-    const pageQuery = (kinds?: readonly StorageInventoryKindV1[]) => {
+    const pageQuery = (after: InventoryCursor | undefined, kinds?: readonly StorageInventoryKindV1[]) => {
         const conditions: Sql[] = [];
         if (after) {
             // Some narrowed inventories store sizes as Int, but a cursor can carry any safe byte count.
@@ -370,18 +374,34 @@ export async function readStorageInventoryInTx(tx: Tx, accountId: string, select
         const where = conditions.length ? sql.sql`WHERE ${sql.join(conditions, ' AND ')}` : sql.empty;
         return sql.sql`SELECT * FROM inventory ${where} ORDER BY ${order} LIMIT ${inventoryPageSize + 1}`;
     };
+    const positionOf = (row: InventoryItemRow): InventoryCursor => [row.storedSizeBytes === null ? -1 : storageSize(row.storedSizeBytes),
+        row.kind, row.parentKey, row.itemId];
     const projectPage = (found: readonly InventoryItemRow[]): StorageInventoryContinuationV1['page'] => {
         const visible = found.slice(0, inventoryPageSize);
         const last = visible.at(-1);
         const nextCursor = found.length > inventoryPageSize && last
-            ? Buffer.from(JSON.stringify([last.storedSizeBytes === null ? -1 : storageSize(last.storedSizeBytes),
-                last.kind, last.parentKey, last.itemId])).toString('base64url') : undefined;
+            ? Buffer.from(JSON.stringify(positionOf(last))).toString('base64url') : undefined;
         return { items: visible.map(row => projectInventoryItem(row, accountId)),
             ...(nextCursor ? { nextCursor } : {}) };
     };
     if (rowsOnly && selection) {
-        const found = wantsItems ? await tx.$queryRaw<InventoryItemRow[]>(sql.sql`
-            ${inventoryRows(discussionId ? undefined : selection.kinds)} ${pageQuery()}`) : [];
+        if (!wantsItems) return { page: projectPage([]) };
+        const inventory = inventoryRows(discussionId ? undefined : selection.kinds);
+        const readCandidates = (after: InventoryCursor | undefined) => tx.$queryRaw<InventoryItemRow[]>(sql.sql`${inventory} ${pageQuery(after)}`);
+        if (!readWithheld) return { page: projectPage(await readCandidates(after)) };
+        const found: InventoryItemRow[] = [];
+        let scanAfter = after;
+        while (found.length <= inventoryPageSize) {
+            const candidates = await readCandidates(scanAfter);
+            // This branch only reads Discussion rows, whose parentItemId is the joined message's ID.
+            const last = candidates.at(-1);
+            if (!last) break;
+            const withheld = await readWithheld([...new Set(candidates.map(row => row.parentItemId!))]);
+            if (!withheld) return null;
+            found.push(...candidates.filter(row => !withheld.has(row.parentItemId!)));
+            if (candidates.length <= inventoryPageSize) break;
+            scanAfter = positionOf(last);
+        }
         return { page: projectPage(found) };
     }
 
@@ -400,7 +420,7 @@ export async function readStorageInventoryInTx(tx: Tx, accountId: string, select
             SELECT totals.*, ${sql.join(itemColumns.map(column => sql.sql`NULL AS ${column}`))} FROM (${totals}) totals
             UNION ALL
             SELECT 'item', kind, NULL, NULL, NULL, ${sql.join(itemColumns)}
-            FROM (${pageQuery(selection.kinds)}) page
+            FROM (${pageQuery(after, selection.kinds)}) page
         ) result ORDER BY ${order}` : sql.sql`${inventory} ${totals}`);
     const kinds: NonNullable<StorageInventoryV1['kinds']> = {};
     const byKind: StorageInventoryV1['byKind'] = {

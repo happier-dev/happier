@@ -6,14 +6,13 @@ import { t } from '@/text';
 const formatBytes = (bytes: number) => formatHappierDataBytes(bytes, { kind: 'storage' });
 
 /**
- * Storage view lab scene 3: the two new confirmations, in the app's one dialog (`Modal.confirm`, the same owner as the
- * shipped Artifact delete). Each says what clearing frees as the dialog's facts; every number is the producer's (the trim or removal
- * owner's preview), never a sum made here. They are not yet wired: STORAGE-1119 owns the Actions that run after them.
+ * Storage view lab scene 3: the single-item confirmations use the same dialog as Artifact delete.
+ * The caller supplies the figures shown in the confirmation.
  */
 export async function confirmTrimOldVersions(input: Readonly<{
     title: string;
     freesBytes: number;
-    /** What the Artifact limit becomes, as the trim owner reports it; `null` when no limit is set. */
+    /** The client projects remaining Artifact allowance from quota and the displayed freesBytes. Null when uncapped. */
     limitAfter: Readonly<{ leftBytes: number; limitBytes: number }> | null;
 }>): Promise<boolean> {
     return Modal.confirm(t('artifacts.browser.storageView.confirm.trimTitle', { title: input.title }), undefined, {

@@ -89,9 +89,10 @@ export function DiscussionStorageView(props: Readonly<{
     discussionTitle?: string | null;
     /** The viewer takes part in the Discussion without owning it: the scoped total counts only the files they can see. */
     participant?: boolean;
-    /** The read failed and nothing is kept: the sentence says so and offers Try again. */
+    /** The inventory read failed: offer one Retry by the retained data or in the first-read section. */
     onRetry?: (() => void) | null;
     failure?: ArtifactActionFailure | null;
+    retainedReadFailure?: boolean;
     /** Reads the owner's next page; `null` when it has none. */
     onMore?: (() => void) | null;
     loadingMore?: boolean;
@@ -146,7 +147,7 @@ export function DiscussionStorageView(props: Readonly<{
                     : t('artifacts.browser.storageView.discussion.description')}
                     navigationTitle={props.discussionTitle || t('session.collaboration.discussion.title')} alwaysShowBack />
             ) : null}
-            {props.onRetry ? (
+            {props.onRetry && !props.retainedReadFailure ? (
                 <StorageFirstReadFailureSection testID="storage:discussion" failure={props.failure} onRetry={props.onRetry} />
             ) : (
                 // The count is the scope's own (every page); a Home that does not count says the size alone.
@@ -167,6 +168,10 @@ export function DiscussionStorageView(props: Readonly<{
                         total={Math.max(1, props.accountTotalBytes)} barSegments={share} legendSegments={NO_SEGMENTS} formatValue={formatBytes} />
                 </ItemGroup>
             ) : null}
+            {props.failure && props.onRetry && props.retainedReadFailure ? (
+                <StorageReadRetryLine testID="storage:discussion:refresh-failed" failure={props.failure} onRetry={props.onRetry}
+                    reason={t('surfaceState.couldNotUpdate')} />
+            ) : null}
             {/* The files are their own sheet, a section step under the sentence or the share, as in the Account's view. */}
             <ItemGroup>
                 {/* A failed name read heads the rows it leaves on the kind's label, on their sheet, as the foot's line does. */}
@@ -180,7 +185,8 @@ export function DiscussionStorageView(props: Readonly<{
                             // A few files people act on where they stand: each row's "…" shows at rest, in the pane and on a phone.
                             useRowActions={useFileRowActions} rowActionsAtRest accessibilityLabel={t('artifacts.browser.storageView.discussion.description')}
                             presentation="list" detail="none" scroll="page" minListWidth={0} minDetailWidth={0} preferredListRatio={1}
-                            loading={props.totalBytes === null && props.files.length === 0 && !props.onRetry} loadingRows={LOADING_ROWS} />
+                            loading={props.totalBytes === null && props.files.length === 0 && (!props.onRetry || props.retainedReadFailure === true)}
+                            loadingRows={LOADING_ROWS} />
                     </CoreCollectionScope>
                 </FileCommandsContext.Provider>
                 {props.onMore && props.moreFailure ? (

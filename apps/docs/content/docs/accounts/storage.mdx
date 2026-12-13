@@ -42,7 +42,7 @@ holds the most. Below it:
   wide window, **Map** shows the same items as a treemap. An Artifact this device
   cannot decrypt keeps its size and date and says its name is not readable here.
 
-Every size comes from the Home. The app does not add sizes up or estimate them.
+The storage totals and item sizes come from the Home.
 
 In development builds, an agent can use the visible **Show more** and **Retry**
 controls in Account or Discussion Storage. Read the mounted commands with
@@ -54,7 +54,12 @@ page or file names as the button.
 
 Each item's **…** menu offers **Open**, **Show old versions** and **Delete…**.
 Delete asks for confirmation first and is offered only when you may delete that
-Artifact. After a delete, the totals update from the Home.
+Artifact. After a cleanup, Storage reads the totals again. If that read fails,
+the last totals and rows stay visible. Use **Retry** to read them again.
+
+When an Artifact limit is set, the confirmation for deleting one Artifact's old
+versions shows how much room would be left based on the space shown under
+**Frees**.
 
 In 0.3 development builds, select several items with **Select**, or use **X**
 or **Space** on a focused row. **Shift + Arrow** extends the selection,

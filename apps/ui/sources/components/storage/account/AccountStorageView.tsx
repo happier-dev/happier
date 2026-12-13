@@ -151,13 +151,29 @@ export function AccountStorageView(props: Readonly<{ initialFilter: AccountStora
   // One exact-id header batch for the page's Artifacts this device has not read yet (the Artifacts read owner's
   // `refreshArtifactsByIds`); rows already in the store are not read again.
   const missing = artifactIds.filter((_, index) => rows[index] === null).join('\u0000');
+  const scope = useActiveServerAccountScope();
+  const [headerAttempt, setHeaderAttempt] = React.useState(0);
+  const headerDemand = React.useMemo(() => ({ scope, missing, attempt: headerAttempt }), [headerAttempt, missing, scope]);
+  const [failedHeaders, setFailedHeaders] = React.useState<{ demand: typeof headerDemand; failure: ArtifactActionFailure } | null>(null);
   React.useEffect(() => {
-    if (missing) void sync.refreshArtifactsByIds(missing.split('\u0000')).catch(() => {});
-  }, [missing]);
+    const { scope, missing } = headerDemand;
+    if (!scope || !missing) return;
+    const controller = new AbortController();
+    void sync.refreshArtifactsByIds(missing.split('\u0000'), { signal: controller.signal }).catch(error => {
+      if (!controller.signal.aborted) setFailedHeaders({ demand: headerDemand, failure: readArtifactActionFailure(error) });
+    });
+    return () => controller.abort();
+  }, [headerDemand]);
+  const headerFailure = failedHeaders?.demand === headerDemand ? failedHeaders.failure : null;
   // A Discussion file's name and where it lives are in its message: one exact read for the page's messages, never one
   // per file or per Discussion, and no Discussion is opened for it.
-  const scope = useActiveServerAccountScope();
   const exact = useDiscussionStorageExactMessages(scope, read.items);
+  const retryExact = exact.retry;
+  const exactFailure = exact.failure;
+  const retryNames = React.useCallback(() => {
+    if (headerFailure) setHeaderAttempt(attempt => attempt + 1);
+    if (exactFailure) retryExact();
+  }, [exactFailure, headerFailure, retryExact]);
   const authorLabel = useDiscussionStorageAuthorLabel(scope);
   const accountId = scope?.accountId ?? null;
   const files = React.useMemo(() => ({
@@ -167,13 +183,17 @@ export function AccountStorageView(props: Readonly<{ initialFilter: AccountStora
       : t('artifacts.browser.storageView.items.fromAuthor', { author: authorLabel(message) }),
   }), [accountId, authorLabel, exact]);
   const items = React.useMemo(() => {
-    const opened = new Map(artifactIds.flatMap((id, index) => rows[index] ? [[id, rows[index]!] as const] : []));
-    return projectAccountStorageItems(read.items, opened, folders, files);
-  }, [artifactIds, files, folders, read.items, rows]);
+    const headers = new Map(artifactIds.flatMap((id, index) => {
+      const header = rows[index];
+      // A refused batch settles the missing names until its next attempt opens them.
+      return header || headerFailure ? [[id, header ?? null] as const] : [];
+    }));
+    return projectAccountStorageItems(read.items, headers, folders, files);
+  }, [artifactIds, files, folders, headerFailure, read.items, rows]);
   return (
     <AccountStorageBody inventory={read.inventory} status={read.status} failure={read.failure} onRetry={read.retry} items={items}
       itemsLoaded={read.status === 'ready'} filter={filter} onFilter={setFilter} onMore={read.more} loadingMore={read.loadingMore}
-      moreFailure={read.moreFailure} namesFailure={exact.failure} onRetryNames={exact.retry} onChanged={read.retry}
+      moreFailure={read.moreFailure} namesFailure={headerFailure ?? exactFailure} onRetryNames={retryNames} onChanged={read.retry}
       history={<PlanHistorySection />} />
   );
 }
@@ -195,7 +215,7 @@ export function AccountStorageBody(
     loadingMore?: boolean;
     /** The owner refused the next page: the listed items stay, and the foot says so with Retry (`onMore` again). */
     moreFailure?: ArtifactActionFailure | null;
-    /** A page's Discussion file names could not be read: one line says so with Retry (`onRetryNames`). */
+    /** A page's names could not be read: one line says so with Retry (`onRetryNames`). */
     namesFailure?: ArtifactActionFailure | null;
     onRetryNames?: (() => void) | null;
     /** A deletion from a row settled: the owner's numbers are read again. */
@@ -244,7 +264,7 @@ export function AccountStorageBody(
   // The items' selection store, handed up so the bar stands in the page's frame, not in its scroll content.
   const [selectionStore, setSelectionStore] = React.useState<ListMultiSelectionStore | null>(null);
   return (
-    <StorageItemCommandsProvider onChanged={props.onChanged}>
+    <StorageItemCommandsProvider limit={limit} onChanged={props.onChanged}>
     <View style={stylesheet.frame}>
     <ItemList pageColumn="wide" style={stylesheet.list} testID="storage:view">
       <SettingsPageHeader
@@ -274,6 +294,10 @@ export function AccountStorageBody(
         onRetry={props.onRetry}
       />
       <ItemGroup testID="storage:capacity">
+        {status === 'ready' && props.failure ? (
+          <StorageReadRetryLine testID="storage:refresh-failed" failure={props.failure} onRetry={props.onRetry}
+            reason={t('surfaceState.couldNotUpdate')} />
+        ) : null}
         <AccountCapacityRow
           inventory={inventory}
           unread={status === 'failed'}
@@ -672,13 +696,16 @@ const ItemCommandsContext = React.createContext<Readonly<{
 }> | null>(null);
 
 /** The collection rows and the page-framed selection bar share one set of mounted operations. */
-function StorageItemCommandsProvider({ children, onChanged }: React.PropsWithChildren<{ onChanged?: () => void }>) {
+function StorageItemCommandsProvider({ children, limit, onChanged }: React.PropsWithChildren<{
+  limit: ArtifactLimitStanding | null;
+  onChanged?: () => void;
+}>) {
   const router = useRouter();
   const scope = useActiveServerAccountScope();
   const serverId = scope?.serverId ?? null;
   const artifactOperations = useArtifactOperations(null, () => { onChanged?.(); });
   const removeFile = useRemoveDiscussionFile(scope, onChanged);
-  const trim = useTrimOldVersions(null, onChanged);
+  const trim = useTrimOldVersions(limit, onChanged);
   const open = React.useCallback((item: AccountStorageItem) => {
     const route = itemRoute(item, serverId);
     if (route) router.push(route as never);
@@ -1107,17 +1134,19 @@ function StorageItemSelection(props: Readonly<{ store: ListMultiSelectionStore; 
 }
 
 /** Clear an Artifact's retained versions through the mounted `artifact.revisions.trim`, after its confirmation. */
-function useTrimOldVersions(item: AccountStorageItem | null, onChanged?: () => void) {
+function useTrimOldVersions(limit: ArtifactLimitStanding | null, onChanged?: () => void) {
   const scope = useActiveServerAccountScope();
   const mounted = useMountedActionExecution(scope, { retainInvocation: true });
   const client = React.useMemo(() => scope ? createArtifactActionsClient(scope, createMountedArtifactActionExecute(mounted.execute)) : null,
     [scope, mounted.execute]);
   const [busy, setBusy] = React.useState(false);
-  const run = React.useCallback(async (target = item, presentFailure = true, notifyChanged = true,
+  const run = React.useCallback(async (target: AccountStorageItem, presentFailure = true, notifyChanged = true,
     confirmation?: 'bulk'): Promise<ActionExecuteResult | null> => {
     const location = target?.location;
     if (!client || !target || location?.kind !== 'artifact' || target.kind !== 'artifactOldVersions' || busy) return null;
-    const confirmed = confirmation === 'bulk' || await confirmTrimOldVersions({ title: itemTitle(target), freesBytes: target.bytes ?? 0, limitAfter: null });
+    const freesBytes = target.bytes ?? 0;
+    const limitAfter = limit ? { limitBytes: limit.limitBytes, leftBytes: Math.max(0, limit.limitBytes - Math.max(0, limit.usedBytes - freesBytes)) } : null;
+    const confirmed = confirmation === 'bulk' || await confirmTrimOldVersions({ title: itemTitle(target), freesBytes, limitAfter });
     if (!confirmed) return null;
     setBusy(true);
     try {
@@ -1130,7 +1159,7 @@ function useTrimOldVersions(item: AccountStorageItem | null, onChanged?: () => v
       if (notifyChanged) onChanged?.();
       return { ok: true, result: outcome.value };
     } finally { setBusy(false); }
-  }, [busy, client, item, onChanged]);
+  }, [busy, client, limit, onChanged]);
   return { busy, run };
 }
 
@@ -1151,6 +1180,7 @@ function readItemKey(item: AccountStorageItem): string {
 function itemTitle(item: AccountStorageItem): string {
   const artifact = item.row?.artifact;
   if (artifact) return artifact.isDecrypted === false ? t('artifacts.browser.storageView.items.nameNotReadable') : artifact.title || t('artifacts.untitled');
+  if (item.location.kind === 'artifact' && !item.pending) return itemKindLabel(item);
   // A Discussion file is named in its message; one the Home left out says what it is.
   if (item.discussionFile?.name) return item.discussionFile.name;
   // The owner reports no name for these kinds: the row says what it is.

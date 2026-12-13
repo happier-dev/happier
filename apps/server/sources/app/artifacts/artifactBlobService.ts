@@ -273,12 +273,12 @@ async function deleteArtifactOrphanBlobs(artifactId: string, obsolete: readonly 
 }
 
 /** A committed update keeps its receipt while blob rows retain cleanup custody. */
-export async function cleanupArtifactOrphanBlobsAfterCommit(artifactId: string, obsolete?: readonly ArtifactBlobRow[]): Promise<void> {
+export async function cleanupArtifactOrphanBlobsAfterCommit(artifactId: string, obsolete?: readonly ArtifactBlobRow[]): Promise<bigint> {
     try {
-        if (obsolete === undefined) await cleanupArtifactOrphanBlobs(artifactId);
-        else await deleteArtifactOrphanBlobs(artifactId, obsolete);
+        return await (obsolete === undefined ? cleanupArtifactOrphanBlobs(artifactId) : deleteArtifactOrphanBlobs(artifactId, obsolete));
     } catch {
         // The next operation or Account erasure can resume cleanup from the retained rows.
         log({ module: 'api', level: 'warn', artifactId }, 'Artifact update committed but orphan blob cleanup failed');
+        return 0n;
     }
 }

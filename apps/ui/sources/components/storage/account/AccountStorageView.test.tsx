@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ReactTestInstance } from 'react-test-renderer';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { STORAGE_INVENTORY_PAGE_ACCEPT_V1, type StorageInventoryV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibrarySchemasV1';
 import {
@@ -11,7 +12,7 @@ import {
   encodePlainArtifactStoredContent,
 } from '@happier-dev/protocol/storage/artifactStoredContent';
 
-import { invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
+import { createDeferred, invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -165,6 +166,7 @@ let inventoryReads: URL[] = [];
 let artifactListReads = 0;
 let folderReads: string[] = [];
 let inventoryAccepts: (string | null)[] = [];
+let headerReads: string[][] = [];
 /** The view's own gestures reach the Home only through their Actions' requests. */
 let mutations: Array<Readonly<{ method: string; path: string }>> = [];
 const BLOB = '33333333-3333-4333-8333-000000000001';
@@ -270,17 +272,24 @@ async function serve(limit: number | null, options: Readonly<{
   refuseNextOnce?: boolean;
   continuation?: Promise<Response>;
   totalAfterMutation?: number;
+  refuseRefreshOnce?: boolean;
+  refuseHeadersOnce?: boolean;
+  headerRetry?: Promise<void>;
 }> = {}) {
   let refuseFirst = options.refuseFirstOnce === true;
   let refuseNext = options.refuseNextOnce === true;
   let refuseNames = options.refuseNamesOnce === true;
+  let refuseRefresh = options.refuseRefreshOnce === true;
+  let refuseHeaders = options.refuseHeadersOnce === true;
   inventoryReads = [];
   inventoryAccepts = [];
+  headerReads = [];
   folderReads = [];
   artifactListReads = 0;
   mutations = [];
   exactReads = [];
-  const [first, second] = options.pages ?? [PAGE_1, PAGE_2];
+  const [initial, second] = options.pages ?? [PAGE_1, PAGE_2];
+  let first = initial;
   const rows = [...ROWS, ...MANY];
   const served = await serveActionHomes({
     homes: [
@@ -307,6 +316,10 @@ async function serve(limit: number | null, options: Readonly<{
         const next = request.url.searchParams.get('cursor') === 'page-2';
         if (!next && refuseFirst) {
           refuseFirst = false;
+          return Response.json({ error: 'storage_size_out_of_range' }, { status: 503 });
+        }
+        if (!next && refuseRefresh && mutations.length > 0) {
+          refuseRefresh = false;
           return Response.json({ error: 'storage_size_out_of_range' }, { status: 503 });
         }
         if (next && options.continuation) return options.continuation;
@@ -337,8 +350,16 @@ async function serve(limit: number | null, options: Readonly<{
             keyContext: { encryptionMode: 'plain', keyReadiness: true, dataEncryptionKey: null }, messages }];
         }) });
       }
-      if (request.path === '/v1/artifacts/read' && request.method === 'POST')
-        return createArtifactReadBatchHttpResponse(request.body, (artifactId) => {
+      if (request.path === '/v1/artifacts/read' && request.method === 'POST') {
+        const input = ArtifactReadBatchHttpInputV1Schema.parse(request.body);
+        if ('projection' in input) {
+          headerReads.push(input.artifactIds);
+          if (refuseHeaders) {
+            refuseHeaders = false;
+            return Response.json({ error: 'database_connection_unavailable' }, { status: 503 });
+          }
+        }
+        const response = createArtifactReadBatchHttpResponse(request.body, (artifactId) => {
           const row = rows.find((candidate) => candidate.id === artifactId);
           // The read batch carries the header row only; sizes come from the storage read.
           if (!row) return { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
@@ -346,12 +367,17 @@ async function serve(limit: number | null, options: Readonly<{
           return row ? { artifactId, ok: true, artifact: { ...header, ...((request.body as { projection?: string }).projection === 'headers' ? {} : { body: encodePlainArtifactStoredContent({ body: 'Plan' }) }) }, recipientCensus: null }
             : { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
         });
+        return 'projection' in input && options.headerRetry ? options.headerRetry.then(() => response) : response;
+      }
       if (request.method === 'GET' && [LARGE, UNKNOWN].some(id => request.path === `/v1/artifacts/${id}`)) {
         if (request.path.endsWith(options.refuseArtifactRead ?? 'no-refusal')) return Response.json({ error: 'forbidden' }, { status: 403 });
         return Response.json({ ...rows.find(row => request.path.endsWith(row.id)), body: encodePlainArtifactStoredContent({ body: 'Plan' }) });
       }
       if (request.method === 'DELETE' && [LARGE, UNKNOWN].some(id => request.path.startsWith(`/v1/artifacts/${id}/revision/`))) {
         mutations.push({ method: request.method, path: request.path });
+        if (options.refuseRefreshOnce && request.path.startsWith(`/v1/artifacts/${LARGE}/revision/`)) {
+          first = first.filter(row => (row as { id: string }).id !== LARGE);
+        }
         return Response.json({ success: true });
       }
       if (request.method === 'GET' && request.path === `/v1/artifacts/${SMALL}/revisions`)
@@ -585,6 +611,43 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
     } finally { await screen.unmount(); await disconnect(); }
   });
 
+  it('keeps the successful delete when the Account inventory refresh fails and retries only the read', async () => {
+    const updatedTotal = 73_000_000;
+    const disconnect = await serve(null, { refuseRefreshOnce: true, totalAfterMutation: updatedTotal });
+    const inventoryFetch = vi.spyOn(await import('@/sync/api/artifacts/apiArtifacts'), 'fetchStorageInventory');
+    const screen = await renderScreen(<AppPaneProvider><StorageSettingsRoute /></AppPaneProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.findHostByTestId('storage:collection:stage')).not.toBeNull());
+      await layOut(screen, 'storage:collection:stage');
+      await vi.waitFor(() => expect(itemOrder(screen)).toContain(LARGE));
+      const collection = screen.findAll(node => node.props.testID === 'storage:collection' && node.props.model).at(0)!;
+      const store = collection.props.selection.multiple.store;
+      await act(async () => { store.setSelectedKeys([LARGE]); });
+      const bar = screen.findAll(node => node.props.testID === 'storage:selection' && node.props.actions).at(0)!;
+      await act(async () => { bar.props.actions.find((action: { id: string }) => action.id === 'delete').onPress(); });
+
+      const write = { method: 'DELETE', path: `/v1/artifacts/${LARGE}/revision/1/1` };
+      await vi.waitFor(() => expect(inventoryReads).toHaveLength(2));
+      expect(mutations).toEqual([write]);
+      expect([...store.getSnapshot().selectedKeys]).not.toContain(LARGE);
+      await act(async () => {
+        await expect(inventoryFetch.mock.results[1]?.value).rejects.toMatchObject({ code: 'storage_size_out_of_range' });
+      });
+      expect(itemOrder(screen)).toContain(`discussionAttachments-${BLOB}`);
+      expect(textOf(screen.findHostByTestId('storage:account-figure'))).toContain(storage(265_000_000));
+      expect(screen.findHostByTestId('storage:refresh-failed:retry'), 'Retry after the settled Account refresh refusal').not.toBeNull();
+      expect(screen.findHostByTestId('storage:retry')).toBeNull();
+      await screen.pressByTestIdAsync('storage:refresh-failed:details');
+      expect(JSON.stringify(vi.mocked(Modal.alert).mock.calls.at(-1))).toContain('storage_size_out_of_range');
+      await screen.pressByTestIdAsync('storage:refresh-failed:retry');
+      await vi.waitFor(() => expect(textOf(screen.findHostByTestId('storage:account-figure'))).toContain(storage(updatedTotal)));
+      expect(screen.findHostByTestId('storage:refresh-failed:retry')).toBeNull();
+      expect(itemOrder(screen)).not.toContain(LARGE);
+      expect(inventoryReads.map(url => url.searchParams.get('cursor'))).toEqual([null, null, null]);
+      expect(mutations).toEqual([write]);
+    } finally { retireActiveServerAccountScopeLifetime(); await screen.unmount(); await disconnect(); }
+  });
+
   it('excludes a selected Artifact with an unavailable header from confirmation and dispatch', async () => {
     const missing = { ...PAGE_2[0]!, id: 'missing-header', location: { kind: 'artifact', artifactId: 'missing-header' } };
     const disconnect = await serve(null, { pages: [[...PAGE_1, missing], []] });
@@ -700,6 +763,40 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
     } finally {
       await disconnect();
     }
+  });
+
+  it('recovers a refused Artifact title batch with an exact header read and keeps the inventory', async () => {
+    const headerRetry = createDeferred<void>();
+    const disconnect = await serve(null, { refuseHeadersOnce: true, headerRetry: headerRetry.promise });
+    const { sync } = await import('@/sync/sync');
+    const headerRefresh = vi.spyOn(sync, 'refreshArtifactsByIds');
+    const screen = await renderScreen(<AppPaneProvider><StorageSettingsRoute /></AppPaneProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.findHostByTestId('storage:collection:stage')).not.toBeNull());
+      await layOut(screen, 'storage:collection:stage');
+      await vi.waitFor(() => expect(headerReads).toHaveLength(1));
+      expect(itemOrder(screen)).toContain(LARGE);
+      await act(async () => {
+        await expect(headerRefresh.mock.results[0]?.value).rejects.toMatchObject({ code: 'database_connection_unavailable' });
+      });
+      expect(screen.findHostByTestId('storage:items:names-failed:retry'), 'Retry after the settled exact-header refusal').not.toBeNull();
+      const pendingTitle = `storage:item:${LARGE}:title-pending`;
+      expect(screen.findHostByTestId(pendingTitle), 'A refused name is no longer loading').toBeNull();
+      const refusedRow = textOf(screen.findHostByTestId(`storage:item:${LARGE}`));
+      expect(refusedRow).toContain('artifacts.browser.storageView.kinds.itemNames.artifacts');
+      expect(refusedRow).not.toContain('artifacts.untitled');
+      await screen.pressByTestIdAsync('storage:items:names-failed:details');
+      expect(JSON.stringify(vi.mocked(Modal.alert).mock.calls.at(-1))).toContain('database_connection_unavailable');
+      await screen.pressByTestIdAsync('storage:items:names-failed:retry');
+      await vi.waitFor(() => expect(headerReads).toHaveLength(2));
+      expect(screen.findHostByTestId(pendingTitle), 'The title loads again during Retry').not.toBeNull();
+      headerRetry.resolve(undefined);
+      await vi.waitFor(() => expect(textOf(screen.findHostByTestId(`storage:item:${LARGE}`))).toContain('Q4 launch plan'));
+      expect(screen.findHostByTestId('storage:items:names-failed:retry')).toBeNull();
+      expect(screen.findHostByTestId(pendingTitle)).toBeNull();
+      expect(headerReads).toEqual([[LARGE, SMALL], [LARGE, SMALL]]);
+      expect(inventoryReads).toHaveLength(1);
+    } finally { headerRetry.resolve(undefined); retireActiveServerAccountScopeLifetime(); await screen.unmount(); await disconnect(); }
   });
 
   it.each(['press', 'agent'] as const)('retries file names through the mounted Storage view (%s)', async (via) => {
@@ -847,6 +944,37 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
     } finally {
       await disconnect();
     }
+  });
+
+  it.each([
+    { limit: 500_000_000, billed: 205_000_000, expectedLeft: 303_000_000 },
+    { limit: null, billed: undefined, expectedLeft: null },
+  ])('shows the remaining billed Artifact allowance for a capped Account (limit $limit)', async ({ limit, billed, expectedLeft }) => {
+    const disconnect = await serve(limit, { artifactBilledBytes: billed });
+    const screen = await renderScreen(<AppPaneProvider><StorageSettingsRoute /></AppPaneProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.findHostByTestId('storage:collection:stage')).not.toBeNull());
+      await layOut(screen, 'storage:collection:stage');
+      const menu = () => screen.findAll(node => Array.isArray(node.props.items)
+        && typeof node.props.onSelect === 'function' && node.props.triggerIcon === 'more'
+        && (node.props.items as Array<{ id: string }>).some(item => item.id === 'trim')).at(0);
+      await vi.waitFor(() => expect(textOf(screen.findHostByTestId(`storage:item:artifactOldVersions-${SMALL}`))).toContain('Staging release checklist'));
+      const confirm = vi.mocked(Modal.confirm);
+      confirm.mockClear();
+      confirm.mockResolvedValueOnce(false);
+      await act(async () => { await menu()!.props.onSelect('trim'); });
+      const facts = confirm.mock.calls[0]?.[2]?.facts;
+      expect(facts).toContainEqual({ label: 'artifacts.browser.storageView.confirm.freesLabel', value: storage(8_000_000) });
+      const limitFact = facts?.find(fact => fact.label === 'artifacts.browser.storageView.confirm.limitAfterLabel');
+      if (expectedLeft !== null && limit !== null) {
+        expect(limitFact, 'Known billed usage and history should yield a quota allowance estimate').toBeDefined();
+        expect(limitFact?.value).toContain(storage(expectedLeft));
+        expect(limitFact?.value).toContain(storage(limit));
+      } else {
+        expect(limitFact).toBeUndefined();
+      }
+      expect(mutations).toEqual([]);
+    } finally { retireActiveServerAccountScopeLifetime(); await screen.unmount(); await disconnect(); }
   });
 
   it('shows the Home refusal and its HTTP status when removing one Discussion file', async () => {

@@ -303,7 +303,7 @@ export function useStorageInventoryRead(selection?: StorageInventorySelection): 
     const inventory = sameScope?.summary ?? null;
     const items = React.useMemo(() => pages ? pages.flatMap((page) => page.page?.items ?? []) : NO_STORAGE_ITEMS, [pages]);
     const retry = React.useCallback(() => { setFailed(null); setAttempt((value) => value + 1); }, []);
-    const failure = !selected && client !== null && failed?.client === client && failed.key === key ? failed.failure : null;
+    const failure = client !== null && failed?.client === client && failed.key === key ? failed.failure : null;
     const status = selected ? 'ready' : failure !== null ? 'failed' : 'loading';
     const moreFailure = selected?.moreFailure ?? null;
     return React.useMemo(() => ({ inventory, items, status, failure, retry, more: nextCursor ? more : null, loadingMore, moreFailure }),

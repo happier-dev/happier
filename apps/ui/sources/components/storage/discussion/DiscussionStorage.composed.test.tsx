@@ -9,6 +9,7 @@ import type {
   StorageInventoryItemV1,
   StorageInventoryV1,
 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import type { DiscussionAttachmentRemovedV1 } from '@happier-dev/protocol/discussions/attachments';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 
 import { invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
@@ -219,9 +220,11 @@ async function serve(options: Readonly<{
   rowsOnlyContinuation?: boolean;
   /** The first exact message read fails with the Discussion owner's typed refusal. */
   failFirstExactRead?: boolean;
+  refuseRefreshOnce?: 'discussion' | 'account';
 }> = {}) {
   let refuseNext = options.refuseNextOnce === true;
   let failExact = options.failFirstExactRead === true;
+  let refuseRefresh = options.refuseRefreshOnce;
   const readable = options.offWindowReadable ? [...WIRE_MESSAGES, OFF_WINDOW_MESSAGE] : WIRE_MESSAGES;
   scopedReads = [];
   scopedAccepts = [];
@@ -252,9 +255,14 @@ async function serve(options: Readonly<{
         return Response.json(features);
       }
       if (request.path === '/v1/artifacts/storage/usage') {
+        const afterRemoval = options.refuseRefreshOnce !== undefined && removals.length > 0;
         if (request.url.searchParams.get('discussionId') !== DISCUSSION) {
           accountReads.push(request.url);
-          return Response.json({ ...summary(1_840 * MB), page: { items: [] } });
+          if (afterRemoval && refuseRefresh === 'account') {
+            refuseRefresh = undefined;
+            return Response.json({ error: 'storage_size_out_of_range' }, { status: 503 });
+          }
+          return Response.json({ ...summary((afterRemoval ? 1_830.2 : 1_840) * MB), page: { items: [] } });
         }
         scopedReads.push(request.url);
         scopedAccepts.push(request.headers.get('accept'));
@@ -262,6 +270,10 @@ async function serve(options: Readonly<{
           return Response.json({ error: 'storage_size_out_of_range' }, { status: 503 });
         }
         const second = request.url.searchParams.get('cursor') === 'page-2';
+        if (afterRemoval && !second && refuseRefresh === 'discussion') {
+          refuseRefresh = undefined;
+          return Response.json({ error: 'storage_size_out_of_range' }, { status: 503 });
+        }
         if (second && refuseNext) {
           refuseNext = false;
           return Response.json({ error: 'invalid_storage_inventory_cursor' }, { status: 400 });
@@ -270,12 +282,12 @@ async function serve(options: Readonly<{
           return Response.json({ page: { items: PAGE_2 } });
         }
         return Response.json({
-          ...summary(77.6 * MB),
+          ...summary((afterRemoval ? 67.8 : 77.6) * MB),
           // The scope's whole count, across both pages.
-          kinds: { discussionAttachments: { storedSizeBytes: 77.6 * MB, itemCount: 3 } },
+          kinds: { discussionAttachments: { storedSizeBytes: (afterRemoval ? 67.8 : 77.6) * MB, itemCount: afterRemoval ? 2 : 3 } },
           page: request.url.searchParams.get('kinds') === ''
             ? { items: [] }
-            : second ? { items: PAGE_2 } : { items: PAGE_1, nextCursor: 'page-2' },
+            : second ? { items: PAGE_2 } : { items: afterRemoval ? PAGE_1.filter(item => item.id !== TRACE) : PAGE_1, nextCursor: 'page-2' },
         });
       }
       if (request.path === '/v1/discussions/messages/read' && request.method === 'POST') {
@@ -299,8 +311,7 @@ async function serve(options: Readonly<{
         return Response.json({
           blobId: TRACE,
           removedByAccountId: ACCOUNT,
-          removedAt: 5,
-        });
+        } satisfies DiscussionAttachmentRemovedV1);
       }
       return undefined;
     },
@@ -417,6 +428,63 @@ async function invokeDiscussionStorageCommand(title: string) {
 }
 
 describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', () => {
+  it.each(['discussion', 'account'] as const)('retries both inventory reads after a successful file removal and a %s refusal', async (failedRead) => {
+    const disconnect = await serve({ refuseRefreshOnce: failedRead });
+    const inventoryFetch = vi.spyOn(await import('@/sync/api/artifacts/apiArtifacts'), 'fetchStorageInventory');
+    const screen = await renderScreen(
+      <AppPaneProvider>
+        <SurfaceStateSizeProvider size="pane">
+          <PaneHeaderSlotProvider>
+            <PaneHeaderSlotScope slotKey="discussionDetails">
+              <DiscussionDetailsPanel actions={[]} storage={source()} />
+            </PaneHeaderSlotScope>
+          </PaneHeaderSlotProvider>
+        </SurfaceStateSizeProvider>
+      </AppPaneProvider>,
+    );
+    try {
+      await vi.waitFor(() => expect(textOf(screen.findHostByTestId('discussion-details-storage'))).toContain(storage(77.6 * MB)));
+      await act(async () => {
+        invokeTestInstanceHandler(screen.findHostByTestId('discussion-details-storage'), 'onPress');
+      });
+      const shareFigure = () => textOf(screen.findHostByTestId('storage:discussion:share-figure'));
+      await vi.waitFor(() => expect(shareFigure()).toContain(storage(1_840 * MB)));
+      await layOut(screen);
+      const menu = screen.findAll(node => Array.isArray(node.props.items) && typeof node.props.onSelect === 'function'
+        && (node.props.items as Array<{ id: string }>).some(item => item.id === 'remove')).at(0)!;
+      const readBeforeRemoval = inventoryFetch.mock.calls.length;
+      await act(async () => { await menu.props.onSelect('remove'); });
+      const failedFetchIndex = () => inventoryFetch.mock.calls.findIndex(([, options], index) =>
+        index >= readBeforeRemoval && (options?.input?.scope?.kind === 'discussion') === (failedRead === 'discussion'));
+      await vi.waitFor(() => expect(failedFetchIndex(), 'The failed inventory read started after Remove').toBeGreaterThanOrEqual(0));
+      expect(removals).toEqual([`/v1/discussions/${DISCUSSION}/messages/message-2/attachments/${TRACE}`]);
+      await act(async () => {
+        await expect(inventoryFetch.mock.results[failedFetchIndex()]?.value).rejects.toMatchObject({ code: 'storage_size_out_of_range' });
+      });
+      const prefix = 'storage:discussion:refresh-failed';
+      expect(screen.findHostByTestId(`storage:discussion:file:${VIDEO}`)).not.toBeNull();
+      if (failedRead === 'account') expect(shareFigure()).toContain(storage(1_840 * MB));
+      expect(screen.findHostByTestId(`${prefix}:retry`), `Retry after the settled ${failedRead} refresh refusal`).not.toBeNull();
+      expect(screen.findHostByTestId('storage:discussion:retry')).toBeNull();
+      await vi.waitFor(() => {
+        expect(scopedReads).toHaveLength(2);
+        expect(accountReads).toHaveLength(2);
+      });
+      const { Modal } = await import('@/modal');
+      await screen.pressByTestIdAsync(`${prefix}:details`);
+      expect(JSON.stringify(vi.mocked(Modal.alert).mock.calls.at(-1))).toContain('storage_size_out_of_range');
+      await screen.pressByTestIdAsync(`${prefix}:retry`);
+      await vi.waitFor(() => {
+        expect(screen.findHostByTestId(`storage:discussion:file:${TRACE}`)).toBeNull();
+        expect(shareFigure()).toContain(storage(1_830.2 * MB));
+        expect(screen.findHostByTestId(`${prefix}:retry`)).toBeNull();
+      });
+      expect(scopedReads).toHaveLength(3);
+      expect(accountReads).toHaveLength(3);
+      expect(removals).toHaveLength(1);
+    } finally { retireActiveServerAccountScopeLifetime(); await screen.unmount(); await disconnect(); }
+  });
+
   it('shows the Discussion’s stored size in Details and opens its files in the pane, one scoped read per page', async () => {
     const disconnect = await serve({ offWindowReadable: true });
     let header: ReturnType<typeof usePublishedPaneHeaderContent> = null;

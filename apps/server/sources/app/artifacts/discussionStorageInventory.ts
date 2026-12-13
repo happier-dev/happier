@@ -1,6 +1,7 @@
 import type { StorageInventoryKindV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { DiscussionContext } from '@/app/discussions/access';
 import { resolveDiscussionQuoteReadabilityInTx } from '@/app/discussions/quoteReadAdmission';
+import type { DiscussionResult } from '@/app/discussions/serviceTypes';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Tx } from '@/storage/inTx';
 import { readStorageInventoryInTx } from './artifactStorageService';
@@ -15,17 +16,23 @@ export async function readDiscussionStorageInventoryInTx(tx: Tx, input: Readonly
 }>, rowsOnly: boolean) {
     const { accountId, authentication, discussion, kinds, cursor } = input;
     const discussionId = discussion.discussionId;
-    let withheldMessageIds: string[] = [];
-    if (accountId !== discussion.ownerAccountId) {
+    const selection = { discussion: { id: discussionId }, kinds, cursor };
+    if (accountId === discussion.ownerAccountId) {
+        return readStorageInventoryInTx(tx, accountId, selection, rowsOnly);
+    }
+    const admissions = new Map<string, DiscussionResult<void>>();
+    const readWithheld = async (messageIds?: readonly string[]) => {
         const storedTargets = await tx.discussionMessage.findMany({
-            where: { discussionId, attachments: { some: { removedByAccountId: null } } },
+            where: { discussionId, ...(messageIds ? { id: { in: [...messageIds] } } : { attachments: { some: { removedByAccountId: null } } }) },
             select: { id: true, replyTargetV1: true },
         });
         const quotes = await resolveDiscussionQuoteReadabilityInTx(tx, {
-            actorAccountId: accountId, authentication, groups: [{ discussionId, storedTargets }],
+            actorAccountId: accountId, authentication, groups: [{ discussionId, storedTargets }], admissions,
         });
-        if (!quotes.ok) return null;
-        withheldMessageIds = [...quotes.value.failures.keys()];
-    }
-    return readStorageInventoryInTx(tx, accountId, { discussion: { id: discussionId, withheldMessageIds }, kinds, cursor }, rowsOnly);
+        return quotes.ok ? new Set(quotes.value.failures.keys()) : null;
+    };
+    if (rowsOnly) return readStorageInventoryInTx(tx, accountId, selection, true, readWithheld);
+    const withheld = await readWithheld();
+    if (!withheld) return null;
+    return readStorageInventoryInTx(tx, accountId, { ...selection, discussion: { id: discussionId, withheldMessageIds: [...withheld] } });
 }

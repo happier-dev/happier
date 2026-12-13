@@ -19,6 +19,7 @@ import { auth } from '@/app/auth/auth';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { publicProfilePictureAppliedReuseKey } from '@/storage/privateFiles/accountPrivateFileCustody';
 import { initFilesLocalFromEnv, loadFiles, readPrivateFile, writePrivateFile } from '@/storage/blob/files';
+import * as privateFiles from '@/storage/blob/files';
 
 describe('Account storage and admitted Artifact page', () => {
     it('measures only the authenticated Account while including admitted shared rows in the page', async () => {
@@ -391,6 +392,96 @@ describe('Account storage and admitted Artifact page', () => {
                 update: { expectedBodyVersion: own.bodyVersion - 1 } })).resolves.toBeNull();
             await expect(checkArtifactBlobUploadBudgetInSnapshot({ ...budgetInput, artifactId: plugin.id,
                 candidateBlobBytes: projectedBytes })).resolves.toBeNull();
+
+            const failedCleanupArtifact = await makeArtifact(owner.id, 'Trim with unavailable blob storage');
+            const failedBlobId = randomUUID();
+            const failedBlobKey = `artifacts/${failedCleanupArtifact.id}/${failedBlobId}`;
+            const failedBlobBytes = Buffer.alloc(17, 3);
+            await writePrivateFile(failedBlobKey, failedBlobBytes);
+            await db.artifactBlob.create({ data: { id: failedBlobId, artifactId: failedCleanupArtifact.id, storedSizeBytes: 17n,
+                storageKey: failedBlobKey, encryptionMode: 'plain' } });
+            const clearedBody = encoded({ body: 'Revision with an orphaned blob' });
+            await db.artifactRevision.create({ data: { artifactId: failedCleanupArtifact.id, bodyVersion: 1,
+                body: clearedBody, blobId: failedBlobId } });
+            const deleteFile = privateFiles.deletePrivateFile;
+            const failBlobDelete = vi.spyOn(privateFiles, 'deletePrivateFile').mockImplementation(async key => {
+                if (key === failedBlobKey) throw new Error('simulated trim blob cleanup failure');
+                await deleteFile(key);
+            });
+            const committedTrim = await app.inject({ method: 'DELETE', url: `/v1/artifacts/${failedCleanupArtifact.id}/revisions`, headers })
+                .finally(() => failBlobDelete.mockRestore());
+            expect(await db.artifactRevision.count({ where: { artifactId: failedCleanupArtifact.id } })).toBe(0);
+            expect(await db.artifactBlob.findUnique({ where: { id: failedBlobId } })).not.toBeNull();
+            expect(Buffer.from(await readPrivateFile(failedBlobKey))).toEqual(failedBlobBytes);
+            expect.soft(committedTrim.statusCode, committedTrim.body).toBe(200);
+            expect.soft(committedTrim.json()).toMatchObject({ artifactId: failedCleanupArtifact.id,
+                freedBytes: clearedBody.byteLength, storageUsage: { usedBytes: expect.any(Number), limitBytes: null } });
+
+            const participantDiscussionId = discussionIds[0]!;
+            await db.discussionGrant.create({ data: {
+                discussionId: participantDiscussionId, principalKind: 'account', accountId: foreign.id,
+                accessLevel: 'view', createdByAccountId: owner.id,
+            } });
+            const participantToken = await auth.createToken(foreign.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            const participantHeaders = { authorization: `Bearer ${participantToken}` };
+            async function addAttachments(start: number, count: number, firstSize: number, quotePrivateDoc = false) {
+                for (let seq = start; seq < start + count; seq++) {
+                    const message = await db.discussionMessage.create({ data: { discussionId: participantDiscussionId, localId: randomUUID(),
+                        requestEqualityEvidenceV1: {}, seq, authorAccountId: owner.id, content: {},
+                        ...(quotePrivateDoc ? { replyTargetV1: { kind: 'doc_passage', doc: {
+                            ref: { kind: 'doc', artifactId: failedCleanupArtifact.id, serverId: 'test-home' },
+                            revision: { headerVersion: failedCleanupArtifact.headerVersion, bodyVersion: failedCleanupArtifact.bodyVersion },
+                        } } } : {}) } });
+                    const blobId = randomUUID();
+                    await db.discussionAttachment.create({ data: { blobId, messageId: message.id, storageKey: blobId,
+                        encryptionMode: 'plain', storedSizeBytes: BigInt(quotePrivateDoc ? firstSize : firstSize + seq - start) } });
+                }
+            }
+            await addAttachments(2, 25, 52);
+            const firstParticipant = await app.inject({ url: scopePath + participantDiscussionId, headers: participantHeaders });
+            expect(firstParticipant.statusCode, firstParticipant.body).toBe(200);
+            const nextParticipant = StorageInventoryV1Schema.parse(firstParticipant.json()).page.nextCursor;
+            expect(nextParticipant).toBeTruthy();
+            const pageSize = 10;
+            const participantContinuationUrl = `${scopePath}${participantDiscussionId}&cursor=${nextParticipant}`;
+            async function participantContinuation() {
+                let candidateRows = 0;
+                const stop = observePrismaRequests(db, { after: ({ model, action }, result) => {
+                    if (!Array.isArray(result)) return;
+                    if (model === 'DiscussionMessage' && action === 'findMany') candidateRows += result.length;
+                    if (action === 'queryRaw') candidateRows += result.filter(row => row && Object.hasOwn(row, 'replyTargetV1')).length;
+                } });
+                const continued = await app.inject({
+                    url: participantContinuationUrl,
+                    headers: { ...participantHeaders, accept: STORAGE_INVENTORY_PAGE_ACCEPT_V1 },
+                }).finally(stop);
+                expect(continued.statusCode, continued.body).toBe(200);
+                const page = StorageInventoryContinuationV1Schema.parse(continued.json()).page;
+                expect(page.items).toHaveLength(pageSize);
+                return { candidateRows, items: page.items.map(({ id }) => id), nextCursor: page.nextCursor };
+            }
+            const beforeGrowth = await participantContinuation();
+            await addAttachments(27, 24, 77);
+            const afterEarlierGrowth = await participantContinuation();
+            expect(afterEarlierGrowth.items).toEqual(beforeGrowth.items);
+            await addAttachments(51, 24, 1);
+            const afterLaterGrowth = await participantContinuation();
+            expect(afterLaterGrowth.items).toEqual(beforeGrowth.items);
+            for (const [label, { candidateRows }] of Object.entries({ beforeGrowth, afterEarlierGrowth, afterLaterGrowth })) {
+                expect.soft(candidateRows, `Message candidates for one fully readable page with lookahead (${label})`)
+                    .toBeLessThanOrEqual(pageSize + 1);
+            }
+            const fullContinuation = async () => {
+                const response = await app.inject({ url: participantContinuationUrl, headers: participantHeaders });
+                expect(response.statusCode, response.body).toBe(200);
+                return StorageInventoryV1Schema.parse(response.json());
+            };
+            const beforeWithholding = await fullContinuation();
+            await addAttachments(75, 13, 66, true);
+            const sparse = await participantContinuation();
+            expect(sparse.items).toEqual(beforeGrowth.items);
+            expect(sparse.nextCursor).toBe(beforeGrowth.nextCursor);
+            expect(await fullContinuation()).toEqual(beforeWithholding);
         } finally {
             await app.close();
             await harness.close();
