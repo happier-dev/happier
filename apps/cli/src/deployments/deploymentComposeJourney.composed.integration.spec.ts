@@ -1594,6 +1594,8 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
                 () => installationBoundary.getStore() ?? readS0Installation(home));
+            const { logger } = await import('@/ui/logger');
+            const healthLog = vi.spyOn(logger, 'warnLocalFile');
             const controllerMachineId = home.machineId;
             const controllerInstallationId = home.installationId;
             const controllerInstallation = readS0Installation(home);
@@ -2257,7 +2259,10 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                         && JSON.stringify(machineServiceIdentityTupleV1(notice.source.subject))
                             === JSON.stringify(machineServiceIdentityTupleV1(noticeService.identity));
                 });
-                expect(matching).toHaveLength(1);
+                const healthWarnings = healthLog.mock.calls
+                    .map(([message]) => message)
+                    .filter(message => message.startsWith('[deploymentHealth]'));
+                expect(matching, healthWarnings.join('\n')).toHaveLength(1);
                 const notice = await noticeStore.read(matching[0]!.artifactId);
                 if (!notice) throw new Error('P50 requires the committed private notice');
                 return notice;
