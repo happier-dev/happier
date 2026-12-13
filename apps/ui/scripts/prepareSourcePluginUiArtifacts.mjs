@@ -1,6 +1,6 @@
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { join, relative, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isPluginUiHostRuntimeExternalSpecifierV1 } from '@happier-dev/protocol/plugins/ui/hostModuleAdmission';
 import { buildUniversalPluginUiArtifacts } from '../../../packages/plugin-sdk/src/ui/build/buildUniversalUiArtifacts.ts';
@@ -57,10 +57,26 @@ export async function attestBuildInputRecordManifest(manifest) {
   return PluginManifestV2Schema.safeParse(manifest).success ? digestBuildInputRecordManifest(manifest) : undefined;
 }
 
+async function retainSourcePluginUiInputGraph({ repoRoot, directory, manifest, root, cacheRoot, record }) {
+  await mkdir(dirname(cacheRoot), { recursive: true });
+  const stage = await mkdtemp(`${cacheRoot}.stage-`);
+  try {
+    const graph = await collectBundledPluginUiArtifactSources(repoRoot, [], { [directory]: root },
+      { [directory]: manifest }, { [directory]: stage });
+    if (graph.pluginFailures.length > 0) return;
+    await writeJsonAtomic(join(stage, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD), record);
+    await rm(cacheRoot, { recursive: true, force: true });
+    await rename(stage, cacheRoot);
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+  }
+}
+
 /** Reuse the universal UI artifact compiler and inventory owner without publishing
  * package dist or compiler projections. Callers publish a consumer-owned inventory
- * beside retained input roots, never the shared source-tree projection. */
-export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plugins, resolveSourceImport, sourceImportConditions: conditions = SOURCE_PLUGIN_UI_IMPORT_CONDITIONS, artifactOutputDirs = {}, artifactStoreDir, outputPath = join(outputDir, 'inventory.js'), retainedInventoryPath = outputPath }) {
+ * beside retained input roots, never the shared source-tree projection. A caller
+ * supplying an input cache serializes its preparation against other writers. */
+export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plugins, resolveSourceImport, sourceImportConditions: conditions = SOURCE_PLUGIN_UI_IMPORT_CONDITIONS, artifactOutputDirs = {}, artifactStoreDir, inputCacheDir, outputPath = join(outputDir, 'inventory.js'), retainedInventoryPath = outputPath }) {
   const artifactRoots = {};
   const pluginManifests = {};
   const outputDirs = { ...artifactOutputDirs };
@@ -141,6 +157,8 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
         packages, packageInputs, inputOptions: conditions });
       const options = [artifactInputs, ...compilerIdentity, readSourcePluginUiInstalledIdentity({ repoDir: repoRoot, installedImports }), conditions, SOURCE_CONDITION, process.version, process.platform, process.arch];
       const inputFingerprint = await readBuildInputIdentity({ sourceDir: repoRoot, files, options });
+      const cacheRoot = inputCacheDir && join(inputCacheDir, directory, inputFingerprint);
+      if (cacheRoot) candidates.unshift(cacheRoot);
       let retainedProtocolExternals;
       for (const root of candidates) {
         const record = await readJsonIfExists(join(root, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD));
@@ -207,14 +225,21 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
     const reusable = await readBuildInputIdentity({ sourceDir: repoRoot, files, options: input.options }) === input.inputFingerprint;
     const record = await readJsonIfExists(join(root, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD));
     const manifestDigest = await attestBuildInputRecordManifest(pluginManifests[directory]);
-    if (reusable && record?.version === 2 && record.fingerprint === input.inputFingerprint && record.manifest && record.packageName
+    const buildRecord = { version: 2, packageName: `@happier-dev/plugins-${directory}`,
+      manifest: pluginManifests[directory], ...(manifestDigest ? { manifestDigest } : {}),
+      ...(reusable ? { fingerprint: input.inputFingerprint, sourceInputs: input.sourceInputs, compilerInputs,
+        protocolExternals: input.protocolExternals } : {}) };
+    if (!(reusable && record?.version === 2 && record.fingerprint === input.inputFingerprint && record.manifest && record.packageName
       && record.sourceInputs?.identity === input.sourceInputs.identity && record.compilerInputs?.identity === compilerInputs.identity
       && record.manifestDigest === manifestDigest
-      && JSON.stringify(record.protocolExternals) === JSON.stringify(input.protocolExternals)) continue;
-    await writeJsonAtomic(join(root, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD), { version: 2,
-      packageName: `@happier-dev/plugins-${directory}`, manifest: pluginManifests[directory], ...(manifestDigest ? { manifestDigest } : {}),
-      ...(reusable ? { fingerprint: input.inputFingerprint, sourceInputs: input.sourceInputs, compilerInputs,
-        protocolExternals: input.protocolExternals } : {}) });
+      && JSON.stringify(record.protocolExternals) === JSON.stringify(input.protocolExternals))) {
+      await writeJsonAtomic(join(root, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD), buildRecord);
+    }
+    const cacheRoot = inputCacheDir && join(inputCacheDir, directory, input.inputFingerprint);
+    if (reusable && cacheRoot && input.reusedRoot !== cacheRoot) {
+      await retainSourcePluginUiInputGraph({ repoRoot, directory, manifest: pluginManifests[directory],
+        root, cacheRoot, record: buildRecord });
+    }
   }
   for (const diagnostic of result.diagnostics) {
     const unavailable = result.pluginFailures.some((failure) => failure.pluginId === diagnostic.pluginId);

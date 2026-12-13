@@ -144,8 +144,10 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES = ${JSON.stringify(locator
   const env = { ...process.env, HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
     TSX_TSCONFIG_PATH: fileURLToPath(new URL('../../../cli/tsconfig.runtime.json', import.meta.url)),
     HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT: join(repoDir, 'manual-payload') };
-  const prepare = component => prepareSourceTreeRuntimeComponents({ repoDir, env, stackBaseDir: fixture.path('stacks/qa'),
-    descriptorPath: revision.descriptorPath, components: [{ component }], logger: { error() {} } });
+  const prepare = (component, descriptor = revision, stack = 'qa') => prepareSourceTreeRuntimeComponents({
+    repoDir, env, stackBaseDir: fixture.path(`stacks/${stack}`), descriptorPath: descriptor.descriptorPath,
+    components: [{ component }], logger: { error() {} },
+  });
   const { server } = await prepare('server');
   const manifestAt = tree => join(tree, 'packages/plugins/voice-one/dist/happier-plugin-ui/ui-artifacts.json');
   assert.equal(await lstat(manifestAt(dirname(dirname(server.serverDir)))).catch(error => error.code), 'ENOENT',
@@ -153,13 +155,42 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES = ${JSON.stringify(locator
   const { daemon } = await prepare('daemon');
   assert.equal((await lstat(manifestAt(dirname(dirname(daemon.cliDir)))).catch(error => error.code))?.isFile?.(), true,
     'daemon preparation publishes the declared voice graph manifest');
+  const unrelated = ['apps/cli/src/session/create.ts', 'apps/cli/src/session/describe.ts'];
+  await mkdir(join(repoDir, 'apps/cli/src/session'), { recursive: true });
+  for (const path of unrelated) await writeFile(join(repoDir, path), 'export const marker = "other commit";');
+  await gitIn('add', ...unrelated);
+  await gitIn('commit', '--quiet', '-m', 'change only unrelated CLI session files');
+  const otherRevision = await resolveSourceTreeRevision({ repoDir, treesRoot: fixture.path('trees'), rev: 'HEAD', overlay: [],
+    outputDir: fixture.path('other-descriptors') });
+  assert.notEqual(otherRevision.base, revision.base, 'this reload needs a new revision base');
+  const stderr = process.stderr.write.bind(process.stderr);
+  let diagnostics = '';
+  const capture = t.mock.method(process.stderr, 'write', (chunk, ...args) => {
+    diagnostics += String(chunk);
+    return stderr(chunk, ...args);
+  });
+  let otherDaemon;
+  try {
+    ({ daemon: otherDaemon } = await prepare('daemon', otherRevision, 'other-qa'));
+  } finally {
+    capture.mock.restore();
+  }
+  assert.equal(otherDaemon.sourceCapture.revision, otherRevision.revision);
+  assert.equal(await readFile(manifestAt(otherDaemon.sourceTree.dir), 'utf8'),
+    await readFile(manifestAt(daemon.sourceTree.dir), 'utf8'));
+  const uiGraphs = locators.length - 1; // The fixture includes one plugin without UI.
+  assert.match(diagnostics, new RegExp(`phase=plugin-ui-input-reuse visited=${uiGraphs} compiled=0 reused=${uiGraphs - 1} failed=1`, 'u'),
+    'a dependency-neutral CLI commit reuses all unchanged executable Plugin UI graphs across cold bases');
   const { stdout: serverMarker } = await promisify(execFile)(process.execPath, ['--conditions=happier-source', '--input-type=module', '-e',
     'const {pathToFileURL}=await import("node:url"); console.log((await import(pathToFileURL(process.argv[1]))).marker);',
     join(server.serverDir, 'sources/main.light.ts')]);
   assert.equal(serverMarker.trim(), 'committed', 'an existing server clone keeps importing its own workspace after daemon preparation');
   const tree = dirname(dirname(daemon.cliDir));
-  const { readGeneratedPluginUiArtifactsManifest } = await import('../../../cli/src/plugins/install/ui/generatedArtifacts.ts');
-  const { findGeneratedReactNativeArtifactEntry } = await import('../../../cli/src/plugins/projection/registry/ui/generatedUiArtifactOwners.ts');
+  const { createCliSourceLoader } = await import('../../../../packages/cli-common/cliSourceLoader.mjs');
+  const loader = await createCliSourceLoader('source-revision-tree-plugin-ui-test');
+  t.after(() => loader.unregister());
+  const { readGeneratedPluginUiArtifactsManifest } = await loader.import('../../../cli/src/plugins/install/ui/generatedArtifacts.ts', import.meta.url);
+  const { findGeneratedReactNativeArtifactEntry } = await loader.import('../../../cli/src/plugins/projection/registry/ui/generatedUiArtifactOwners.ts', import.meta.url);
   for (const directory of ['voice-one', 'voice-two', 'voice-broken']) {
     const root = join(tree, 'packages/plugins', directory);
     const generated = await readGeneratedPluginUiArtifactsManifest(root);

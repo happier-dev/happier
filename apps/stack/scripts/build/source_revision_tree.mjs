@@ -234,7 +234,7 @@ async function buildRevisionBase({ repoDir, baseDir, descriptor, preparePluginUi
   await publishDependencyRefreshMarker({ installDir: baseDir, identity: install.identity });
   // Plugin UI preparation reads the manifests this derivation places.
   await deriveDaemonPluginPublication({ treeDir: baseDir, env, signal });
-  if (preparePluginUi) await prepareDaemonPluginUi({ treeDir: baseDir, env, signal });
+  if (preparePluginUi) await prepareDaemonPluginUi({ treeDir: baseDir, treesRoot: dirname(baseDir), env, signal });
   // Clones share inodes with the base; a write-in-place would leak into every Stack.
   await setBundleReadOnly(baseDir, true);
   // The marker publishes the base; until it exists the next builder starts over.
@@ -254,19 +254,21 @@ const SUPPORT_STORE = 'daemon-support-store';
 
 /** Source locators read package-local graphs, just like the source CLI. Keep
  * compilation, retained-input reuse and publication failures with that owner. */
-async function prepareDaemonPluginUi({ treeDir, env, signal }) {
+async function prepareDaemonPluginUi({ treeDir, treesRoot, env, signal }) {
   const locators = join(treeDir, 'apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts');
   if (!existsSync(locators)) return;
+  const inputCacheDir = join(treesRoot, 'plugin-ui-inputs');
   const code = `const { prepareSourceCliPluginUiArtifacts } = await import(${JSON.stringify(pathToFileURL(join(treeDir, 'apps/cli/scripts/prepareSourcePluginUiArtifacts.mjs')).href)});
 const { BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES } = await import(${JSON.stringify(pathToFileURL(locators).href)});
 await prepareSourceCliPluginUiArtifacts({ repoRoot: ${JSON.stringify(treeDir)},
-  workspaceNames: BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES.map(name => name.slice('@happier-dev/'.length)) });`;
+  workspaceNames: BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES.map(name => name.slice('@happier-dev/'.length)),
+  inputCacheDir: ${JSON.stringify(inputCacheDir)} });`;
   const buildEnv = process.platform === 'linux' ? env : {
     ...env, GOMAXPROCS: String(resolveColdAdmissionCpuCost(SOURCE_RELOAD_ADMISSION_CLASS)),
   };
-  await runSourceBuildCommand({ repoDir: treeDir, command: process.execPath,
+  await withBaseLock(inputCacheDir, signal, () => runSourceBuildCommand({ repoDir: treeDir, command: process.execPath,
     args: sourceBuildNodeArgs({ repoDir: treeDir, scriptPath: '--input-type=module', args: ['-e', code] }),
-    cwd: treeDir, env: buildEnv, signal, captureStdout: false, admissionClass: SOURCE_RELOAD_ADMISSION_CLASS });
+    cwd: treeDir, env: buildEnv, signal, captureStdout: false, admissionClass: SOURCE_RELOAD_ADMISSION_CLASS }));
 }
 
 function supportStoreDir(treesRoot) {
@@ -697,7 +699,7 @@ export async function prepareStackSourceRevisionTree({ repoDir, treesRoot, treeD
   if (touchesPluginInputs(changedPaths)) {
     await deriveDaemonPluginPublication({ treeDir, env, signal });
   }
-  if (preparePluginUi && changedPaths.length) await prepareDaemonPluginUi({ treeDir, env, signal });
+  if (preparePluginUi && changedPaths.length) await prepareDaemonPluginUi({ treeDir, treesRoot, env, signal });
   const { installIdentity } = base;
   const supportFingerprint = await stageTreeNativeSupport({ treeDir, treesRoot,
     dependencyRootDir: revisionInstallDir(treesRoot, installIdentity), env, signal });
