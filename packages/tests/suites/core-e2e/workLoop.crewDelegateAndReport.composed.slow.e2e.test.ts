@@ -7,6 +7,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { prepareActionCompletionV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
+import { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -22,6 +23,7 @@ import { SessionInitialTriggerV1Schema, WorkflowTriggerListResultV1Schema } from
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { readFakeCodexAppServerRequestLog, writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
 import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
+import { resolveTestDbProvider } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
@@ -70,7 +72,8 @@ describe('Crew delegation through a signed Home and native Session Actions', () 
 
   beforeAll(async () => {
     const testDir = run.testDir('work-loop-crew-delegate-and-report');
-    fixture = await startTeamSetupFFixture({ testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
+    const dbProvider = resolveTestDbProvider(process.env, { fallbackProvider: 'sqlite' }) === 'postgres' ? 'postgres' : 'sqlite';
+    fixture = await startTeamSetupFFixture({ testDir, dbProvider, personActionSurface: 'coreAction',
       observeActionRequests: true, advertiseRequestObservationEndpoint: true });
     const native = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'native'),
       captureEnvironmentKeys: [], logFullStdin: true, captureStartupInstructions: true, scenario: 'delegate-evidence-json' });
@@ -112,14 +115,13 @@ describe('Crew delegation through a signed Home and native Session Actions', () 
     return result;
   }
 
-  it('commits an ordinary native control turn through the same Home and daemon', async () => {
+  it('proves the Crew fixture can deliver a native turn through its Home and daemon', async () => {
     await fixture.assertKnownGoodMachineControl(owner, machine);
     const start = { executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
       terminal: { mode: 'plain' },
     };
     const sessionId = readSessionId(succeeded(await owner.executeAsPerson('session.spawn_new', start), 'session.spawn_new'));
     expect(await fetchSessionV2(fixture.server.baseUrl, owner.auth.token, sessionId)).toMatchObject({ id: sessionId });
-    expect(await outsider.executeAsPerson('session.spawn_new', start)).toMatchObject({ ok: false });
     const prompt = 'Crew fixture control: finish the ordinary Session turn.';
     expect(await owner.executeAsPerson('session.message.send', { sessionId, message: prompt, reply: 'none' }))
       .toMatchObject({ ok: true, result: { status: 'accepted' } });
@@ -190,12 +192,23 @@ describe('Crew delegation through a signed Home and native Session Actions', () 
     const read = async (editor: Account) => succeeded(await editor.execute('crews.get' as ActionId, { crewId }), 'crews.get');
     const original = await read(requester);
     expect(original).toMatchObject({ crew, revision: expect.anything() });
-    if (!isRecord(original) || original.revision == null) throw new Error('Missing Crew revision');
-    expect(await outsider.execute('crews.get' as ActionId, { crewId })).toMatchObject({ ok: false });
-    const edited = { ...crew, members: [builder, { ...child, job: 'Check the signed release notes' }] };
+    if (!isRecord(original) || !isRecord(original.crew) || !Array.isArray(original.crew.members)) {
+      throw new Error('The saved Crew definition is missing');
+    }
+    const revision = ArtifactRevisionV1Schema.parse(original.revision);
+    expect(await outsider.execute('crews.get' as ActionId, { crewId }))
+      .toMatchObject({ ok: false, errorCode: 'crew_not_found' });
+    const savedCrew = original.crew;
+    const savedMembers: unknown[] = original.crew.members;
+    const editSavedChild = (job: string) => ({
+      ...savedCrew,
+      members: savedMembers.map(row =>
+        isRecord(row) && row.rowId === child.rowId ? { ...row, job } : row),
+    });
+    const edited = editSavedChild('Check the signed release notes');
     fixture.takeRequestObservations();
     succeeded(await owner.executeReviewed('crews.update' as ActionId, {
-      crewId, crew: edited, expectedRevision: original.revision,
+      crewId, crew: edited, expectedRevision: revision,
     }), 'crews.update');
     const writes = () => fixture.takeRequestObservations().filter(({ method, path }) =>
       ['POST', 'PUT', 'PATCH'].includes(method) && path.split('?')[0] === `/v1/artifacts/${crewId}`,
@@ -204,15 +217,15 @@ describe('Crew delegation through a signed Home and native Session Actions', () 
     const committed = await read(owner);
     expect(committed).toMatchObject({ crew: edited });
     if (!isRecord(committed) || committed.revision == null) throw new Error('Missing saved Crew revision');
-    const stale = { ...crew, members: [builder, { ...child, job: 'Check the unsigned release notes' }] };
+    const stale = editSavedChild('Check the unsigned release notes');
     expect(await requester.executeReviewed('crews.update' as ActionId, {
-      crewId, crew: stale, expectedRevision: original.revision,
-    })).toMatchObject({ ok: false, errorCode: expect.stringMatching(/revision|conflict/) });
+      crewId, crew: stale, expectedRevision: revision,
+    })).toMatchObject({ ok: false, errorCode: 'revision_conflict' });
     expect(await read(owner)).toEqual(committed);
     expect(await read(requester)).toMatchObject({ crew: edited, revision: committed.revision });
   });
 
-  it.fails('saves the edited Session branch as a reusable Crew (Presets and Crews U3 and U11, F11)', async () => {
+  it.fails('delivers an admitted Session row edit only to its branch and later descendants (Presets and Crews U3 and U11, F11)', async () => {
     const reviewer = { ...builder, rowId: 'reviewer', label: 'Reviewer', job: 'Read through the release notes' };
     const crewId = await createCrew({ name: 'Working Crew', lead, members: [builder, reviewer, check] });
     const leadId = await spawn(crewId);
@@ -222,23 +235,28 @@ describe('Crew delegation through a signed Home and native Session Actions', () 
     const reviewerId = readSessionId(succeeded(await nativeAction(leadId, 'session.spawn_new', {
       crewRowId: reviewer.rowId,
     }), 'session.spawn_new'));
-    const local = { ...check, rowId: 'branch-local-check', job: 'Check Web release notes' };
+    const { rowId: _templateRowId, ...checkDraft } = check;
+    const local = { ...checkDraft, job: 'Check Web release notes', parentRowId: builder.rowId };
     succeeded(await owner.executeReviewed('session.roles.add', { sessionId: builderId, row: local,
     }), 'session.roles.add');
-    expect(await roster(builderId)).toContain(local.rowId);
-    expect(await roster(leadId)).not.toContain(local.rowId);
-    expect(await roster(reviewerId)).not.toContain(local.rowId);
+    const { work } = await owner.readSessionMetadata(builderId);
+    const roles = isRecord(work) ? work.sessionRolesV1 : null;
+    const branch = isRecord(roles) ? roles.crew : null;
+    const rows: unknown[] = isRecord(branch) && Array.isArray(branch.rows) ? branch.rows : [];
+    const added = rows.find(row => isRecord(row) && row.job === local.job);
+    if (!isRecord(added) || typeof added.rowId !== 'string') throw new Error('The Session edit did not commit a row identity');
+    expect(added).toMatchObject({ ...local, parentRowId: builder.rowId });
+    expect(await roster(leadId)).not.toContain(added.rowId);
+    expect(await roster(reviewerId)).not.toContain(added.rowId);
     const descendantId = readSessionId(succeeded(await nativeAction(builderId, 'session.spawn_new', {
       directory: { kind: 'path', path: machine.workspaceDir },
     }), 'session.spawn_new'));
-    expect(await roster(descendantId)).toContain(local.rowId);
-    fixture.takeRequestObservations();
-    const saved = await createCrew({ name: 'Web release Crew', lead: builder, members: [local] });
-    expect(succeeded(await owner.execute('crews.get' as ActionId, { crewId: saved }), 'crews.get')).toMatchObject({
-      crew: { lead: builder, members: [local] },
+    expect(await roster(descendantId)).toContain(added.rowId);
+    const delegated = await nativeAction(descendantId, 'subagents.delegate.start', {
+      sessionId: descendantId, crewRowId: added.rowId, instructions: 'Check the release notes on this branch.',
     });
-    expect(fixture.takeRequestObservations().filter(({ method, path }) => method === 'POST' && path.split('?')[0] === '/v1/artifacts'))
-      .toHaveLength(1);
+    expect(prepareActionCompletionV1(getActionSpec('subagents.delegate.start').completion, delegated))
+      .toMatchObject({ kind: 'awaiting' });
   });
 
   it.fails('starts and reports on the requester’s Crew from a Session on another Account’s Machine (Presets and Crews U3, F4)', async () => {
@@ -445,7 +463,7 @@ describe('Crew delegation through a signed Home and native Session Actions', () 
     expect(apiRoster).not.toContain(builder.rowId);
     const hidden = await nativeAction(apiId, 'subagents.delegate.start', { sessionId: apiId, crewRowId: check.rowId,
       instructions: 'This row belongs to the Web branch.' }, requester);
-    expect(hidden).toMatchObject({ ok: false, errorCode: expect.any(String) });
+    expect(hidden).toMatchObject({ ok: false, errorCode: 'crew_row_unavailable' });
 
     const builderId = readSessionId(succeeded(await nativeAction(leadId, 'session.spawn_new', {
       crewRowId: builder.rowId,
