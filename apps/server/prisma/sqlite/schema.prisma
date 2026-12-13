@@ -2821,6 +2821,7 @@ model AccountSessionFollow {
     @@index([sourceExecutionRunSessionId])
     @@index([sourceExecutionRunMachineId])
     @@index([sourceWorkflowRunId])
+    @@index([sourceKey], map: "AccountSessionFollow_sourceKey_idx")
 }
 
 enum SessionFollowDeliveredTurnStatus {
@@ -2878,6 +2879,7 @@ model SessionFollowEdge {
     @@index([sourceExecutionRunSessionId, sourceExecutionRunId], map: "SessionFollowEdge_executionRunSource_idx")
     @@index([sourceExecutionRunMachineId, sourceExecutionRunId], map: "SessionFollowEdge_executionRunMachineSource_idx")
     @@index([sourceWorkflowRunId])
+    @@index([sourceKey, relation, destinationSessionId], map: "SessionFollowEdge_sourceKey_relation_dest_idx")
 }
 
 /// One reaction from an authenticated Account on an exact message.
