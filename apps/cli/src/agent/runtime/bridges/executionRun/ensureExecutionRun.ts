@@ -25,8 +25,7 @@ import { isExecutionRunControllerCurrent, settleExecutionRunController } from '.
 import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/registry/executionRunBackendTypes';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
 import { resolveExecutionRunResumeBackendOptions, type ExecutionRunResumeBackendOptions } from './resolveExecutionRunResumeBackendOptions';
-import { readExecutionRunErrorCode } from './errors';
-import { CONNECTED_SERVICE_BINDING_UNSUPPORTED } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readExecutionRunErrorCode, readExecutionRunErrorMessage } from './errors';
 
 export type ExecutionRunEnsureResult =
   | Readonly<{ ok: true; actionInvocation?: ExecutionRunState['actionInvocation'] }>
@@ -326,12 +325,10 @@ export async function ensureExecutionRun(args: Readonly<{
     } catch (error: unknown) {
       if (!startedVoice) materialization.rollback();
       await retireVoiceResumeOccurrence();
-      const message = error instanceof Error ? error.message : 'Resume failed';
-      const code = readExecutionRunErrorCode(error);
       return {
         ok: false,
-        errorCode: code === CONNECTED_SERVICE_BINDING_UNSUPPORTED ? code : 'execution_run_not_allowed',
-        error: message,
+        errorCode: readExecutionRunErrorCode(error) ?? 'execution_run_not_allowed',
+        error: readExecutionRunErrorMessage(error, 'Resume failed'),
         resumeFailureKind: 'indeterminate',
       };
     } finally {

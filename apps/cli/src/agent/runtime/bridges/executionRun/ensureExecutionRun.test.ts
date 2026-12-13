@@ -9,6 +9,7 @@ import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import type { ExecutionRunManagerStartParams, ExecutionRunState } from './executionRunTypes';
 import { ensureExecutionRun } from './ensureExecutionRun';
+import { createExecutionRunCodedError } from './errors';
 import { createNativeAgentSessionInteractionHostRuntime } from './nativeAgentExecutionRun';
 import { createVoiceSessionContextLease } from './testkit/nativeSessionContext';
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
@@ -78,7 +79,8 @@ describe('Voice execution-run resume launch custody', () => {
         { connectedServices: null, teamChat: true, teamCommit: false },
         { connectedServices: null, teamChat: false, teamCommit: true },
         { connectedServices: null, teamChat: true, teamCommit: true },
-    ] satisfies { connectedServices: ConnectedServiceBindingsV2 | null; teamChat: boolean; teamCommit: boolean }[])('rehydrates the original credential selection %j and distinct role models', async ({ connectedServices, teamChat, teamCommit }) => {
+        { connectedServices: null, teamChat: true, teamCommit: false, rejectChatModel: true },
+    ] satisfies { connectedServices: ConnectedServiceBindingsV2 | null; teamChat: boolean; teamCommit: boolean; rejectChatModel?: boolean }[])('rehydrates credential selection and preserves a typed model refusal %j', async ({ connectedServices, teamChat, teamCommit, rejectChatModel }) => {
         const backendTarget = { kind: 'builtInAgent' as const, agentId: 'codex' };
         const chatModelSelection = ProviderBoundModelRefSchema.parse({ agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'original-chat-provider', modelId: 'chat-model' });
         const commitModelSelection = ProviderBoundModelRefSchema.parse({ ...chatModelSelection, providerConnectionId: 'original-commit-provider', modelId: 'commit-model' });
@@ -136,6 +138,9 @@ describe('Voice execution-run resume launch custody', () => {
                     expect(options.connectedServices).toEqual(options.modelId === 'commit-model' ? commitConnectedServices : connectedServices);
                     const runtime: AgentRuntime = { sessions: { async open(request) {
                         expect(request).toMatchObject({ kind: 'resume', providerSessionId: options.modelId === 'chat-model' ? 'vendor-chat' : 'vendor-commit' });
+                        if (rejectChatModel && options.modelId === 'chat-model') {
+                            throw createExecutionRunCodedError('model_not_granted', 'The retained Team model is no longer granted');
+                        }
                         let listener: ((event: AgentSessionRuntimeEvent) => void) | null = null;
                         providerIdentityPublications.push(() => listener?.({
                             kind: 'provider-session-id', providerSessionId: options.modelId === 'chat-model' ? 'vendor-chat' : 'vendor-commit',
@@ -163,6 +168,11 @@ describe('Voice execution-run resume launch custody', () => {
                     await Promise.resolve();
                 },
             });
+            if (rejectChatModel) {
+                expect(result).toMatchObject({ ok: false, errorCode: 'model_not_granted' });
+                expect(runs.get(run.runId)).toMatchObject({ status: 'cancelled' });
+                return;
+            }
             expect(result).toEqual({ ok: true });
             expect(runs.get(run.runId)).toMatchObject({ status: 'running', resumeHandle: run.resumeHandle });
             expect(seen.map((options) => options.modelSelection)).toEqual([teamChat ? undefined : chatModelSelection, teamCommit ? undefined : commitModelSelection]);
