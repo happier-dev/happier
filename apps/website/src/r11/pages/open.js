@@ -8,6 +8,7 @@ import { boot, $, $$, q, stateBar, mountPlanetStage, avatar } from '../engines/s
 import { paintCoverMark, prep } from '../engines/badge-art.js';
 import { mountSupporterPlanet } from '../engines/supporter-planet.js';
 import { segmentWords } from '../../i18n/segmentWords';
+import { parseFinances } from '../engines/publicFinances.js';
 import { isDark, reduced } from '../engines/lab-shim.js';
 import { escapeHtml as esc, fetchPublicStat, parseSupporters } from '../engines/publicWalls.ts';
 
@@ -23,45 +24,6 @@ const purchasesLive = q.get('purchases') !== 'off';
 if (!purchasesLive) $$('[data-purchase]').forEach((el) => el.remove());
 
 /* ── The money: finances.json v1, whole or not at all (the 0.2 MoneySheet rules, unchanged) ── */
-const isObj = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
-const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
-const isCount = (v) => isNum(v) && v >= 0 && Number.isInteger(v);
-const isText = (v) => typeof v === 'string' && v.trim().length > 0;
-function parseMonth(raw) {
-  if (!isObj(raw) || typeof raw.month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(raw.month)) return null;
-  const { costs, earnedUsd, people } = raw;
-  if (!isObj(costs) || !isObj(earnedUsd)) return null;
-  if (![costs.ai, costs.servers, costs.marketing, costs.software].every(isNum)) return null;
-  if (!isNum(raw.costsTotal) || !isNum(raw.incomeReceived) || !isNum(earnedUsd.hosted) || !isNum(earnedUsd.supporter)) return null;
-  let ppl = null;
-  if (people !== null) {
-    if (!isObj(people) || ![people.plus, people.teamSeats, people.supportersRecurring, people.supportersOneTime].every(isCount)) return null;
-    ppl = { plus: people.plus, teamSeats: people.teamSeats, supporters: people.supportersRecurring + people.supportersOneTime };
-  }
-  return { month: raw.month, costs: { ai: costs.ai, servers: costs.servers }, costsTotal: raw.costsTotal, incomeReceived: raw.incomeReceived, earned: earnedUsd.hosted + earnedUsd.supporter, people: ppl };
-}
-function parseGoal(raw) {
-  if (!isObj(raw) || !['servers', 'ai', 'everything'].includes(raw.id)) return null;
-  if (!isNum(raw.coveredPercent) || raw.coveredPercent < 0 || raw.coveredPercent > 100) return null;
-  if (raw.plusMembersToCover !== null && !isCount(raw.plusMembersToCover)) return null;
-  return { id: raw.id, coveredPercent: raw.coveredPercent, plusMembersToCover: raw.plusMembersToCover };
-}
-function parseFinances(raw) {
-  if (!isObj(raw) || raw.schemaVersion !== 1) return null;
-  if (!isText(raw.asOf) || !/^\d{4}-\d{2}-\d{2}$/.test(raw.asOf)) return null;
-  if (!isText(raw.currency) || !/^[A-Z]{3}$/.test(raw.currency) || !isText(raw.scope)) return null;
-  if (!Array.isArray(raw.months) || raw.months.length === 0 || !Array.isArray(raw.goals)) return null;
-  const months = raw.months.map(parseMonth); const goals = raw.goals.map(parseGoal);
-  if (months.some((m) => m === null) || goals.some((g) => g === null)) return null;
-  for (let i = 1; i < months.length; i += 1) if (months[i - 1].month >= months[i].month) return null;
-  let fx = null;
-  if (raw.fx !== null && raw.fx !== undefined) {
-    if (!isObj(raw.fx) || !isText(raw.fx.source)) return null;
-    fx = { source: raw.fx.source, sourceUrl: typeof raw.fx.sourceUrl === 'string' && raw.fx.sourceUrl.startsWith('https://') ? raw.fx.sourceUrl : null };
-  }
-  return { asOf: raw.asOf, currency: raw.currency, scope: raw.scope.trim(), fx, months, goals };
-}
-
 const COLUMNS = 12;
 const monthDate = (m) => new Date(`${m}-01T00:00:00Z`);
 const monthFmt = {
