@@ -11,7 +11,8 @@ import { registerQualifiedConnectedAccountCredentialRoutesV4 } from './registerQ
 import { createUsageSnapshot } from '../providerAccountUsageTestkit';
 import { pruneProviderAccountUsageSummaryDetail } from '../providerAccountUsage/daySummaryStorage';
 import { buildProviderAccountUsageDaySummaryV1, packProviderAccountUsageDaySummaryV1, PROVIDER_ACCOUNT_USAGE_DAY_MS,
-    sealProviderAccountUsageDaySummaryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+    sealProviderAccountUsageDaySummaryV1, type ProviderAccountUsageDaySummaryBatchFrameV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { getProviderAccountUsageQuota, type ProviderAccountUsageQuotaReadOptions } from '../../../../../../../ui/sources/sync/api/account/apiProviderAccountUsage';
 import { serveAccountHomes } from '../../../../../../../ui/sources/dev/testkit/harness/actionHomesHttpHarness';
 import { storage } from '../../../../../../../ui/sources/sync/domains/state/storage';
@@ -642,7 +643,8 @@ describe('B page projection through producer, qualified HTTP/SQLite, Usage Resou
                 if (init?.method !== 'HEAD' && init?.method !== 'PUT') {
                     if (query?.history) exactPages++;
                 }
-                const response = await app.inject({ method: init?.method === 'PUT' ? 'PUT' : init?.method === 'HEAD' ? 'HEAD' : 'GET', url: path,
+                const method = init?.method;
+                const response = await app.inject({ method: method === 'POST' || method === 'PUT' || method === 'HEAD' ? method : 'GET', url: path,
                     headers: { ...headers, ...(typeof init?.body === 'string' ? { 'content-type': 'application/json' } : {}),
                         ...(new Headers(init?.headers).has('if-none-match') ? { 'if-none-match': new Headers(init?.headers).get('if-none-match')! } : {}) },
                     ...(typeof init?.body === 'string' ? { payload: init.body } : {}) });
@@ -656,6 +658,16 @@ describe('B page projection through producer, qualified HTTP/SQLite, Usage Resou
                 const responseHeaders = new Headers();
                 for (const [name, value] of Object.entries(response.headers)) if (value !== undefined) responseHeaders.set(name, String(value));
                 if (path.startsWith('/v4/connect/qualified/provider-account-usage/record?') && response.statusCode === 200) allowanceReads++;
+                if (path === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH && method === 'POST' && response.statusCode === 200) {
+                    for (const line of response.body.trimEnd().split('\n')) {
+                        const frame: ProviderAccountUsageDaySummaryBatchFrameV1 = JSON.parse(line);
+                        if (frame.kind === 'record' && frame.value.status === 'resolved') allowanceReads++;
+                        if (frame.kind === 'projection' && frame.value.status === 'resolved' && frame.value.body.projection) {
+                            projectionReads++;
+                            projectionBytes += Buffer.byteLength(line) + 1;
+                        }
+                    }
+                }
                 return new Response(response.statusCode === 304 ? null : response.body, { status: response.statusCode, headers: responseHeaders });
             };
             const baseline = await getProviderAccountUsageQuota({ token: 'test' }, { source,
