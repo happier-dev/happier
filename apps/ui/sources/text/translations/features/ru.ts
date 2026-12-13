@@ -3064,7 +3064,7 @@ const machineResourceUiTranslations = {
                 security: "Только чтение, пока вы не одобрите",
                 memory: 'Нехватка памяти требует внимания', disk: Shared_machineResourceUiTranslations.amountPhrase('', ' свободно на этом томе'),
                 storage: Shared_machineResourceUiTranslations.amountPhrase('Happier использует ', ''), leftBehind: Shared_machineResourceUiTranslations.countPhrase('', ' оставшихся процессов'),
-                guard: 'Защита памяти выключена', calm: 'На этой машине всё спокойно',
+                guard: 'Защита выключена', calm: 'На этой машине всё спокойно',
                 currentReport: 'Из отчёта о ресурсах этой машины', weeklyReview: 'Еженедельное предложение для проверки',
                 offline: 'Эта машина не в сети; используйте последний отчёт',
             },

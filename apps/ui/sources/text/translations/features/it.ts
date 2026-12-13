@@ -3060,7 +3060,7 @@ const machineResourceUiTranslations = {
                 security: "Sola lettura finché non approvi",
                 memory: 'La pressione sulla memoria richiede attenzione', disk: Shared_machineResourceUiTranslations.amountPhrase('', ' liberi su questo volume'),
                 storage: Shared_machineResourceUiTranslations.amountPhrase('Happier usa ', ''), leftBehind: Shared_machineResourceUiTranslations.countPhrase('', ' processi rimasti'),
-                guard: 'La protezione della memoria è disattivata', calm: 'Questa macchina è tranquilla',
+                guard: 'La protezione è disattivata', calm: 'Questa macchina è tranquilla',
                 currentReport: 'Dal rapporto sulle risorse di questa macchina', weeklyReview: 'Una proposta di revisione settimanale',
                 offline: 'Questa macchina è offline; usa il suo ultimo rapporto',
             },

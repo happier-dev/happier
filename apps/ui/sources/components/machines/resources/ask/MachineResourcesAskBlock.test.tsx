@@ -128,7 +128,8 @@ it('keeps the presented Ask launch model quiet across unrelated resource publica
     const machine = createMachineFixture({ id: 'ask-tick-locality', active: true, activeAt: sampledAt, presenceProtocolVersion: 1, daemonStateVersion: 1,
       keyBasis: { dataEncryptionKey: null, metadataVersion: 1, daemonStateVersion: 1 },
       daemonState: { contributionRegistryProjectionRevision: 1 }, metadata: {
-        ...createMachineFixture().metadata!, resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, guard: { memoryGuard: { enabled: false } } }),
+        ...createMachineFixture().metadata!, resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1,
+            guard: { memoryGuard: { enabled: false }, idleSessions: { enabled: false } } }),
     } });
     await publishMachineInventoryForTest(captureActiveServerAccountScopeLifetime()!.scope, [machine]);
     storage.setState({ isDataReady: true, isSessionDraftsReady: true });
@@ -394,7 +395,8 @@ it('uses warmed Storage and Processes facts without extra reads and suppresses u
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://warmed-ask.example.test', serverIdentityId: serverId });
     onTestFinished(() => connection.dispose());
     const machine = createMachineFixture({ id: 'machine-warmed', active: true, activeAt: Date.now(), metadata: {
-        ...createMachineFixture().metadata!, resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, guard: { memoryGuard: { enabled: true } } }),
+        // Only the memory step is off; idle sessions keep Guard on, so Ask must not offer to turn Guard on (R4-7).
+        ...createMachineFixture().metadata!, resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, guard: { memoryGuard: { enabled: false } } }),
     } });
     const existingSession = createSessionFixture({ id: 'existing-warmed-ask', serverId });
     await publishMachineInventoryForTest(captureActiveServerAccountScopeLifetime()!.scope, [machine]);
@@ -429,6 +431,7 @@ it('uses warmed Storage and Processes facts without extra reads and suppresses u
             .toBe(t('machineResources.askSuggestions.reasons.storage', { amount: '4\u00A0GB' }));
         expect(suggestions.some((entry: { kind: string }) => entry.kind === 'weeklyReview')).toBe(false);
     });
+    expect(list().props.suggestions.some((entry: { kind: string }) => entry.kind === 'guard')).toBe(false);
     const sessionsBefore = storage.getState().sessions;
     expect(sessionsBefore).toEqual({ [existingSession.id]: existingSession });
     expect(screen.root.findByType(NewSessionEmbeddedHostProvider).props.host.demanded).toBe(false);

@@ -2956,7 +2956,7 @@ const machineResourceUiTranslations = {
                 security: "在你批准之前只读",
                 memory: '内存压力需要关注', disk: Shared_machineResourceUiTranslations.amountPhrase('此卷剩余 ', ''),
                 storage: Shared_machineResourceUiTranslations.amountPhrase('Happier 使用了 ', ''), leftBehind: Shared_machineResourceUiTranslations.countPhrase('遗留进程 ', ' 个'),
-                guard: '内存保护已关闭', calm: '这台机器状态平稳',
+                guard: '守护已关闭', calm: '这台机器状态平稳',
                 currentReport: '来自这台机器的资源报告', weeklyReview: '每周检查的建议',
                 offline: '这台机器已离线；使用其最新报告',
             },

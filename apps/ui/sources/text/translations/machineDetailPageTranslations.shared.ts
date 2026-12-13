@@ -915,7 +915,8 @@ export const english = {
         details: {
             swapping: ({ duration }: { duration: string }) => `Swapping for ${duration}.`,
             pressure: ({ duration }: { duration: string }) => `Under pressure for ${duration}.`,
-            disk: ({ duration }: { duration: string }) => `Short on space for ${duration}.`,
+            // The lead already says the disk is short ("System disk nearly full."), so the detail says only how long (R4-10).
+            disk: ({ duration }: { duration: string }) => `For ${duration}.`,
             limit: ({ used, max, limit }: { used: number; max: number; limit: string }) => `${used} of ${max} ${limit} in use.`,
             guardOutOfSteps: 'Memory is still short and nothing safe is left to stop.',
         },

@@ -17,6 +17,8 @@ export type MachineAttentionFact = Readonly<{
     attention: MachineAttentionSubject['attention'];
     /** Managed services the machine publishes as failing, as its row shows them. */
     failingServices?: number;
+    /** Its platform, so its row draws the same kind glyph as the table, sidebar and picker. */
+    platform?: string | null;
 }>;
 export type MachineAttentionEntry = MachineAttentionFact & MachineAttentionSubject;
 export type MachineAttentionReport = Readonly<{ entry: MachineAttentionFact; reporting: boolean }>;
@@ -43,6 +45,7 @@ export function readMachineAttentionRowInputs(
     const online = canPublishAttention(machine) && isMachineReachable(scope, machine, nowMs);
     const inputs: [boolean, ...unknown[]] = [online];
     if (!online) return inputs;
+    inputs.push(machine.metadata?.platform);
     // Machine content admission owns the published schema. This selects
     // its known fields; it does not re-validate or walk the whole blob.
     const daemon = inputObject(machine.daemonState);
@@ -81,6 +84,7 @@ export function collectMachineAttention(serverId: string, machines: readonly Mac
                 online: true,
                 attention: published.attention,
                 failingServices: readMachineFailingServices(machine.daemonState),
+                platform: machine.metadata?.platform ?? null,
                 lastAutomaticAction: published.lastAutomaticAction ?? null,
             },
             reporting: published.vitals.state === 'reporting',

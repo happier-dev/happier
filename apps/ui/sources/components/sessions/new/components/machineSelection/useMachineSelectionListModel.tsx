@@ -1361,7 +1361,10 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
             // Machines that exist come first; machines that don't exist yet follow: New machine
             // (presets, a one-off), a Temporary computer, then connecting one closes the list (lab m-pick).
             if (presetsFirstClass && managedMachineSection) {
-                const after = Math.max(sections.findIndex(section => section.id === 'favorites'), sections.findIndex(section => section.id === 'recent'));
+                // An empty Presets only teaches ("Save the choices you use…"), so it follows the machines it would
+                // otherwise outrank; Presets with something to choose keep their place after Favorites and Recent (R4-3).
+                const after = presetOffers.length === 0 && !presetsFailureOption ? sections.length - 1
+                    : Math.max(sections.findIndex(section => section.id === 'favorites'), sections.findIndex(section => section.id === 'recent'));
                 sections.splice(after + 1, 0, managedMachineSection);
             }
             for (const section of tailSections) if (section) sections.push(section);

@@ -11,7 +11,7 @@ describe('machine resource suggestions', () => {
     it('uses current pressure, disk severity and left-behind facts for the three slots', () => {
         const suggestions = deriveMachineResourceSuggestions({ ...calm, calm: false, memoryPressure: 'critical',
             disk: { availableBytes: 0, totalBytes: 100_000_000_000, tone: 'crit' }, leftBehindCount: 7,
-            guardEnabled: false, happierStorageBytes: 10_000_000_000, automationsEnabled: true });
+            guardOn: false, happierStorageBytes: 10_000_000_000, automationsEnabled: true });
         expect(suggestions.map((suggestion) => suggestion.kind)).toEqual(['memory', 'disk', 'leftBehind']);
         expect(suggestions.every((suggestion) => suggestion.machine === machine)).toBe(true);
         expect(suggestions.every((suggestion) => suggestion.fill.placement?.machineId === machine.machineId)).toBe(true);
@@ -20,7 +20,7 @@ describe('machine resource suggestions', () => {
     });
 
     it('gives the compact chips short titles without the machine, and still asks about the machine by name', () => {
-        const facts = { ...calm, calm: false, memoryPressure: 'critical' as const, leftBehindCount: 2, guardEnabled: false };
+        const facts = { ...calm, calm: false, memoryPressure: 'critical' as const, leftBehindCount: 2, guardOn: false };
         const full = deriveMachineResourceSuggestions(facts);
         const compact = deriveMachineResourceSuggestions({ ...facts, compact: true });
         expect(compact.map((suggestion) => suggestion.kind)).toEqual(full.map((suggestion) => suggestion.kind));
@@ -38,7 +38,7 @@ describe('machine resource suggestions', () => {
     // names the Machine, so the agent (or another Machine's draft, offline) knows which one is meant.
     it('says "this machine" in every tile on its own page and names the machine only in the prompt it fills', () => {
         const here = t('machine.thisMachineInSentence');
-        const online = deriveMachineResourceSuggestions({ ...calm, calm: false, memoryPressure: 'critical', leftBehindCount: 2, guardEnabled: false });
+        const online = deriveMachineResourceSuggestions({ ...calm, calm: false, memoryPressure: 'critical', leftBehindCount: 2, guardOn: false });
         const setup = deriveMachineResourceSuggestions({ ...calm, subject: 'setup' });
         const offline = deriveMachineResourceSuggestions({ ...calm, online: false, hasLastReport: true, happierStorageBytes: 0 });
         for (const suggestion of [...online, ...setup, ...offline]) {
@@ -58,7 +58,7 @@ describe('machine resource suggestions', () => {
     });
 
     it('offers Guard and Happier’s measured share with a weekly Automation intent only when supported', () => {
-        const facts = { ...calm, guardEnabled: false, happierStorageBytes: 12_000_000_000, automationsEnabled: true };
+        const facts = { ...calm, guardOn: false, happierStorageBytes: 12_000_000_000, automationsEnabled: true };
         const suggestions = deriveMachineResourceSuggestions(facts);
         expect(suggestions.map((suggestion) => suggestion.kind)).toEqual(['guard', 'storage', 'weeklyReview']);
         expect(suggestions[1]!.reason).toContain('12');
@@ -69,7 +69,7 @@ describe('machine resource suggestions', () => {
     it('offers three last-report prompts offline without targeting the unreachable machine', () => {
         const suggestions = deriveMachineResourceSuggestions({ ...calm, online: false,
             hasLastReport: true, happierStorageBytes: 0,
-            memoryPressure: 'critical', leftBehindCount: 3, guardEnabled: false, automationsEnabled: true });
+            memoryPressure: 'critical', leftBehindCount: 3, guardOn: false, automationsEnabled: true });
         expect(suggestions.map((suggestion) => suggestion.kind)).toEqual(['lastReport', 'lastStorageReport', 'notifyWhenBack']);
         expect(suggestions.every((suggestion) => suggestion.fill.placement === null && !suggestion.intent)).toBe(true);
         expect(suggestions.every((suggestion) => suggestion.fill.text.includes(machine.name))).toBe(true);
@@ -114,7 +114,7 @@ describe('machine resource suggestions', () => {
     });
 
     it('asks about the tab’s own subject on Setup and Security, never about resources there', () => {
-        const pressed = { ...calm, calm: false, memoryPressure: 'critical' as const, guardEnabled: false, happierStorageBytes: 10_000_000_000 };
+        const pressed = { ...calm, calm: false, memoryPressure: 'critical' as const, guardOn: false, happierStorageBytes: 10_000_000_000 };
         const setup = deriveMachineResourceSuggestions({ ...pressed, subject: 'setup' });
         expect(setup.map(suggestion => suggestion.kind)).toEqual(['setupDocker', 'setupReview', 'setupHarden']);
         const security = deriveMachineResourceSuggestions({ ...pressed, subject: 'security' });

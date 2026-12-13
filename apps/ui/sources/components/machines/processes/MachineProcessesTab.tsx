@@ -24,7 +24,7 @@ import { resolveMachineCpuCapacityCores } from '@/components/machines/vitals/mac
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS, HappierColumnEdgeContext } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_METRICS, HappierColumnEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -605,6 +605,8 @@ function MachineProcessesTree(
   );
   const clearQuery = React.useCallback(() => setQuery(''), []);
   const showAll = React.useCallback(() => setScope('all'), []);
+  // What could not be attributed is part of "Everything else", so it is that row's own line (R4-17).
+  const unattributedCount = answer && !allOff ? answer.unverifiableCount ?? 0 : 0;
   const summaryRows = React.useMemo((): readonly CollectionSummaryRow[] => {
     if (!totals || !view) return [];
     if (leftBehindOnly) {
@@ -690,6 +692,8 @@ function MachineProcessesTree(
     return buildProcessesSummaryRows({
       totals,
       machineName,
+      // How attribution works stays in a process's detail.
+      unattributedCount,
       ...(recipient
         ? {}
         : {
@@ -706,6 +710,7 @@ function MachineProcessesTree(
   }, [
       language,
     clearQuery,
+    unattributedCount,
     leftBehindOnly,
     showEverything,
     machineName,
@@ -1055,14 +1060,6 @@ function MachineProcessesTree(
               minListWidth={TABLE_MIN_WIDTH_PX}
               minDetailWidth={TABLE_MIN_WIDTH_PX}
               preferredListRatio={1}
-              // What could not be attributed is a fact about these totals; how attribution works stays in a process's detail.
-              footer={
-                answer && !allOff && (answer.unverifiableCount ?? 0) > 0 ? (
-                  <Text testID="machine-processes-unverifiable" style={styles.unverifiable}>
-                    {t('machineProcesses.states.unverifiable', { count: answer.unverifiableCount! })}
-                  </Text>
-                ) : null
-              }
               search={
                 allOff
                   ? undefined
@@ -1160,12 +1157,5 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.tabular(),
     color: theme.colors.text.secondary,
     textAlign: 'right',
-  },
-  unverifiable: {
-    ...Typography.variant('meta'),
-    color: theme.colors.text.tertiary,
-    paddingVertical: theme.space.s12,
-    // On the rows' content edge, like the group band's label above it.
-    paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.contentInset,
   },
 }));

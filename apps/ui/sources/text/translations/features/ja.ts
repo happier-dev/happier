@@ -3011,7 +3011,7 @@ const machineResourceUiTranslations = {
                 security: "承認するまでは読み取りのみ",
                 memory: 'メモリの逼迫を確認する必要があります', disk: Shared_machineResourceUiTranslations.amountPhrase('このボリュームの空き容量は ', ''),
                 storage: Shared_machineResourceUiTranslations.amountPhrase('Happier の使用量は ', ''), leftBehind: Shared_machineResourceUiTranslations.countPhrase('残されたプロセスは ', ' 件'),
-                guard: 'メモリ Guard はオフです', calm: 'このマシンは落ち着いています',
+                guard: 'ガードはオフです', calm: 'このマシンは落ち着いています',
                 currentReport: 'このマシンのリソースレポートから', weeklyReview: '毎週の確認の提案',
                 offline: 'このマシンはオフラインです。最新レポートを使います',
             },

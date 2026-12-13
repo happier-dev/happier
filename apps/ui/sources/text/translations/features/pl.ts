@@ -3065,7 +3065,7 @@ const machineResourceUiTranslations = {
                 security: "Tylko odczyt, dopóki nie zatwierdzisz",
                 memory: 'Presja pamięci wymaga uwagi', disk: Shared_machineResourceUiTranslations.amountPhrase('', ' wolnego na tym woluminie'),
                 storage: Shared_machineResourceUiTranslations.amountPhrase('Happier zajmuje ', ''), leftBehind: Shared_machineResourceUiTranslations.countPhrase('', ' pozostawionych procesów'),
-                guard: 'Ochrona pamięci jest wyłączona', calm: 'Na tej maszynie jest spokojnie',
+                guard: 'Ochrona jest wyłączona', calm: 'Na tej maszynie jest spokojnie',
                 currentReport: 'Z raportu zasobów tej maszyny', weeklyReview: 'Propozycja cotygodniowego przeglądu',
                 offline: 'Ta maszyna jest offline; użyj ostatniego raportu',
             },

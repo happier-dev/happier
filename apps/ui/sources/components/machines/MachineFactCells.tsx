@@ -5,6 +5,7 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { useDeviceType } from '@/utils/platform/responsive';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
+import { MachineSheetRule } from '@/components/machines/MachineSheetRule';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -17,6 +18,8 @@ export type MachineFactCell = Readonly<{
   detail?: string | null;
   /** The detail needs the person ("OpenCode needs sign-in"): it takes the attention ink. */
   detailNeedsYou?: boolean;
+  /** The value itself needs a look (a limit fully used): it takes the attention ink. */
+  valueNeedsYou?: boolean;
   /** The cell's glyph before its name (How it's set up); facts a machine reports stand without one. */
   icon?: IconName;
   /** The cell opens the setting it names. */
@@ -43,6 +46,7 @@ export const MachineFactCells = React.memo(function MachineFactCells(
         const label = [cell.label, cell.value, cell.detail]
           .filter(Boolean)
           .join(', ');
+        const valueInk = cell.valueNeedsYou ? { color: theme.colors.state.attention.textForeground } : null;
         const detail = cell.detail ? (
           <Text
             numberOfLines={1}
@@ -85,7 +89,7 @@ export const MachineFactCells = React.memo(function MachineFactCells(
               {name}
               {detail}
             </View>
-            <Text numberOfLines={1} style={styles.phoneValue}>
+            <Text numberOfLines={1} style={[styles.phoneValue, valueInk]}>
               {cell.value}
             </Text>
             {cell.onPress ? (
@@ -99,18 +103,21 @@ export const MachineFactCells = React.memo(function MachineFactCells(
         ) : (
           <>
             {name}
-            <Text numberOfLines={1} style={styles.value}>
+            <Text numberOfLines={1} style={[styles.value, valueInk]}>
               {cell.value}
             </Text>
             {detail}
           </>
         );
         const style = phone
-          ? [styles.phoneRow, index > 0 ? styles.rowDivider : null]
+          ? [styles.phoneRow]
           : [styles.cell, index > 0 ? styles.cellDivider : null];
-        return cell.onPress ? (
+        const rule = phone && index > 0 ? <MachineSheetRule /> : null;
+        return (
+          <React.Fragment key={cell.key}>
+          {rule}
+          {cell.onPress ? (
           <HappierPressable
-            key={cell.key}
             testID={cell.testID}
             accessibilityRole="button"
             accessibilityLabel={label}
@@ -126,7 +133,6 @@ export const MachineFactCells = React.memo(function MachineFactCells(
           </HappierPressable>
         ) : (
           <View
-            key={cell.key}
             testID={cell.testID}
             accessible
             accessibilityLabel={label}
@@ -134,6 +140,8 @@ export const MachineFactCells = React.memo(function MachineFactCells(
           >
             {body}
           </View>
+        )}
+          </React.Fragment>
         );
       })}
     </View>
@@ -155,10 +163,6 @@ const styles = StyleSheet.create((theme) => ({
   cellDivider: {
     borderLeftWidth: StyleSheet.hairlineWidth,
     borderLeftColor: theme.colors.border.subtle,
-  },
-  rowDivider: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: theme.colors.border.subtle,
   },
   nameLine: {
     flexDirection: 'row',

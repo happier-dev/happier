@@ -2977,7 +2977,7 @@ const machineResourceUiTranslations = {
                 security: "在你核准之前唯讀",
                 memory: '記憶體壓力需要留意', disk: Shared_machineResourceUiTranslations.amountPhrase('此磁碟區剩餘 ', ''),
                 storage: Shared_machineResourceUiTranslations.amountPhrase('Happier 使用了 ', ''), leftBehind: Shared_machineResourceUiTranslations.countPhrase('遺留程序 ', ' 個'),
-                guard: '記憶體保護已關閉', calm: '這部機器狀態平穩',
+                guard: '守護已關閉', calm: '這部機器狀態平穩',
                 currentReport: '來自這部機器的資源報告', weeklyReview: '每週檢查的建議',
                 offline: '這部機器已離線；使用最新報告',
             },

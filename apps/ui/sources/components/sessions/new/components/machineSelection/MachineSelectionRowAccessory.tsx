@@ -20,7 +20,6 @@ import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeurist
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { useItemSubtitleTextStyle } from '@/components/ui/lists/ItemSubtitleText';
-import { ITEM_STATUS_SUBTITLE_MAX_LINES } from '@/components/ui/lists/itemTextClamp';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { useManagedProvisionerPresentation } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
 import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
@@ -38,17 +37,25 @@ export function MachinePickerStatusLine({ serverId, machineId, line }: Readonly<
     const reason = useMachinePublishedHeadlineReason(serverId, machineId);
     const rowSubtitleStyle = useItemSubtitleTextStyle();
     const { theme } = useUnistyles();
+    // One line beside the columns (R4-6): the status gives way first, so the attention reason is always read whole and
+    // a reason that lands while the picker is open never wraps the row onto a second line.
     return (
-        <Text numberOfLines={ITEM_STATUS_SUBTITLE_MAX_LINES} style={rowSubtitleStyle}>
-            {line}
+        <View style={statusLineStyles.line}>
+            <Text numberOfLines={1} style={[rowSubtitleStyle, statusLineStyles.status]}>{line}</Text>
             {reason ? (
-                <Text useDefaultTypography={false} style={{ color: resolveMachineAttentionWordColor(theme.colors) }}>
+                <Text numberOfLines={1} style={[rowSubtitleStyle, statusLineStyles.reason, { color: resolveMachineAttentionWordColor(theme.colors) }]}>
                     {`${line ? ' · ' : ''}${describeMachineAttentionWord(reason)}`}
                 </Text>
             ) : null}
-        </Text>
+        </View>
     );
 }
+
+const statusLineStyles = StyleSheet.create({
+    line: { flexDirection: 'row', alignItems: 'baseline', minWidth: 0 },
+    status: { flexShrink: 1, minWidth: 0 },
+    reason: { flexShrink: 0 },
+});
 
 /**
  * The presence dot leading a machine row's status line ("● Online · …"). It carries the row's

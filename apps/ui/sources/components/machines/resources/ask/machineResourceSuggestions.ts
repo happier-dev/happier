@@ -62,7 +62,8 @@ export type MachineResourceSuggestionFacts = Readonly<{
     disk?: Readonly<Pick<MachineResourceSummaryV1['disk'], 'availableBytes' | 'totalBytes' | 'tone'>>;
     happierStorageBytes?: number | null;
     leftBehindCount?: number | null;
-    guardEnabled?: boolean | null;
+    /** Guard is on (any of its rules), from its one owner `isMachineGuardOn`. */
+    guardOn?: boolean | null;
     /** The canonical attention owner explicitly reported calm; absence never claims calm. */
     calm?: boolean;
     automationsEnabled?: boolean;
@@ -128,7 +129,7 @@ export function deriveMachineResourceSuggestions(
     if (facts.leftBehindCount != null && facts.leftBehindCount > 0) {
         suggestions.push(ask('leftBehind', t('machineResources.askSuggestions.reasons.leftBehind', { count: facts.leftBehindCount })));
     }
-    if (facts.guardEnabled === false) {
+    if (facts.guardOn === false) {
         suggestions.push(ask('guard', t('machineResources.askSuggestions.reasons.guard')));
     }
     if (facts.happierStorageBytes != null && facts.happierStorageBytes > 0) {

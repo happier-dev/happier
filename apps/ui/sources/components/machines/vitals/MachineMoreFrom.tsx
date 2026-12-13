@@ -1,15 +1,10 @@
 import * as React from 'react';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { MachineResourceAttentionV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 
-import { resolveMachineResourceToneColor } from '@/components/machines/summary/machineSummaryStripModel';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { MachineFactCells } from '@/components/machines/MachineFactCells';
-import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
-import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
+import { MachineFactCells, type MachineFactCell } from '@/components/machines/MachineFactCells';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 
@@ -183,7 +178,7 @@ export function buildMachineMoreFromFacts(
 /**
  * "More from <machine>" (lab `rv` O / OE): battery, GPU, thermal state or temperature, shared memory in a
  * container — only what this machine reports, never an empty tile — then the enforced limits it reports
- * (open files, terminals, processes, file watches) as one quiet line; a limit fully used takes the tone.
+ * (open files, terminals, processes, file watches) as one more cell; a limit fully used takes the attention ink.
  */
 export const MachineMoreFrom = React.memo(function MachineMoreFrom(
   props: Readonly<{
@@ -193,30 +188,42 @@ export const MachineMoreFrom = React.memo(function MachineMoreFrom(
   }>,
 ) {
   const language = usePreferredLanguage();
-  const { theme } = useUnistyles();
-  const facts = React.useMemo(
-    () => buildMachineMoreFromFacts(props.extras),
-    [language, props.extras],
-  );
-  const limits = props.extras.limits;
-  const limitEntries = limits
-    ? (['files', 'ptys', 'processes', 'inotify'] as const).flatMap((key) => {
-        const limit = limits[key];
-        if (!limit) return [];
-        const values = { name: t(LIMIT_KEYS[key]), used: formatWithCachedNumberFormatter(limit.used) };
-        return [
-          {
-            key,
+  const cells = React.useMemo((): readonly MachineFactCell[] => {
+    const facts = buildMachineMoreFromFacts(props.extras);
+    const limits = props.extras.limits;
+    const entries = limits
+      ? (['files', 'ptys', 'processes', 'inotify'] as const).flatMap((key) => {
+          const limit = limits[key];
+          if (!limit) return [];
+          const values = { name: t(LIMIT_KEYS[key]), used: formatWithCachedNumberFormatter(limit.used) };
+          return [{
             // The signed/unsigned 64-bit kernel infinity sentinels round to these JSON numbers.
             value: limit.max === 2 ** 63 || limit.max === 2 ** 64
               ? t('machineVitals.more.limits.unlimitedEntry', values)
               : t('machineVitals.more.limits.entry', { ...values, max: formatWithCachedNumberFormatter(limit.max) }),
-            tone: resolveLimitTone(props.attention, key),
-          },
-        ];
-      })
-    : [];
-  if (facts.length === 0 && limitEntries.length === 0) return null;
+            needsYou: resolveLimitTone(props.attention, key) !== 'calm',
+          }];
+        })
+      : [];
+    if (entries.length === 0) return facts;
+    // Limits is one more cell of the grid (lab `more3`): the limit that needs a look leads, the others follow on its
+    // quiet line, so a short fact never stretches across the page as a row of its own (R4-9).
+    const lead = entries.find((entry) => entry.needsYou) ?? entries[0]!;
+    const rest = entries.filter((entry) => entry !== lead);
+    return [
+      ...facts,
+      {
+        key: 'limits',
+        testID: 'machine-vitals-limits',
+        label: t('machineVitals.more.limits.title'),
+        value: lead.value,
+        valueNeedsYou: lead.needsYou,
+        detail: rest.length > 0 ? rest.map((entry) => entry.value).join(' · ') : null,
+        detailNeedsYou: rest.some((entry) => entry.needsYou),
+      },
+    ];
+  }, [language, props.extras, props.attention]);
+  if (cells.length === 0) return null;
   return (
     <ItemGroup
       title={t('machineVitals.more.title', { machine: props.machineName })}
@@ -224,64 +231,8 @@ export const MachineMoreFrom = React.memo(function MachineMoreFrom(
       descriptionPlacement="inline"
     >
       <View testID="machine-vitals-more">
-        {facts.length > 0 ? <MachineFactCells cells={facts} /> : null}
-        {limitEntries.length > 0 ? (
-          <View
-            style={[styles.limits, facts.length > 0 ? styles.rowDivider : null]}
-            testID="machine-vitals-limits"
-            accessible
-            accessibilityLabel={limitEntries
-              .map((entry) => entry.value)
-              .join(', ')}
-          >
-            <Text style={styles.label}>
-              {t('machineVitals.more.limits.title')}
-            </Text>
-            <Text style={styles.limitsText}>
-              {limitEntries.map((entry, index) => (
-                <Text
-                  key={entry.key}
-                  style={
-                    entry.tone === 'calm'
-                      ? null
-                      : {
-                          color: resolveMachineResourceToneColor(
-                            entry.tone,
-                            theme.colors,
-                          ),
-                        }
-                  }
-                >
-                  {index > 0 ? ' · ' : ''}
-                  {entry.value}
-                </Text>
-              ))}
-            </Text>
-          </View>
-        ) : null}
+        <MachineFactCells cells={cells} />
       </View>
     </ItemGroup>
   );
 });
-
-const styles = StyleSheet.create((theme) => ({
-  rowDivider: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: theme.colors.border.subtle,
-  },
-  label: {
-    ...Typography.variant('meta'),
-    ...Typography.default('medium'),
-    color: theme.colors.text.secondary,
-  },
-  limits: {
-    gap: theme.space.s2,
-    paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx,
-    paddingVertical: PAGE_LIST_METRICS.rowPaddingVerticalPx,
-  },
-  limitsText: {
-    ...Typography.variant('meta'),
-    ...Typography.tabular(),
-    color: theme.colors.text.secondary,
-  },
-}));

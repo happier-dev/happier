@@ -65,9 +65,9 @@ const COMPOSITION_KEYS = {
 export const COMPOSITION_INK = [0.62, 0.42, 0.28, 0.18] as const;
 
 /**
- * Memory (lab `rv` O / OX, R10): pressure is the signal. Calm, the tile leads with what is free and the
- * pressure indicator sits small beside the label; when the machine needs a look the toned word takes the
- * value's place with how long it has held. Its history is in use: zoomed with a labelled floor while
+ * Memory (lab `rv` O / OX, R10): pressure is the signal. The tile leads with what is free and the pressure
+ * indicator sits small beside the label; when the machine needs a look the indicator and the free figure take the
+ * tone and the indicator says how long it has held. Its history is in use: zoomed with a labelled floor while
  * calm, on a fixed 0–100 % scale when pressure is up, where the minutes the machine was under pressure
  * take its tone. Composition and swap follow; swap takes the tone only while the machine is swapping.
  * Where the OS reports no pressure (Windows) the tile says what it can — memory in use — and why.
@@ -207,16 +207,7 @@ export const MemoryTile = React.memo(function MemoryTile(
     ? null
     : formatMachineMemoryPressureSource(memory.pressure.source);
   const since = reason ? formatHeld(props.nowMs - reason.since) : null;
-  const value = pressured ? (
-    <MachinePressureIndicator
-      testID="machine-vitals-pressure"
-      level={reason.pressure}
-      tone={tone}
-      size="large"
-      source={sourceLabel}
-      detail={since}
-    />
-  ) : noPressure ? (
+  const value = noPressure ? (
     <VitalsValue
       value={formatVitalsPercent(
         memory.totalBytes > 0
@@ -231,6 +222,7 @@ export const MemoryTile = React.memo(function MemoryTile(
       value={free.value}
       unit={free.unit}
       phrase={t('machineVitals.memory.freeWord')}
+      color={pressured ? resolveMachineResourceToneColor(tone, theme.colors) : undefined}
     />
   );
   const freeOfTotal = formatMachinePartOfWhole(
@@ -239,15 +231,7 @@ export const MemoryTile = React.memo(function MemoryTile(
     'memory',
     'part',
   );
-  const freeFigure = formatMachineBytes(memory.availableBytes, 'memory');
-  const sub = pressured ? (
-    <VitalsSubLine testID="machine-vitals-memory-sub">
-      <VitalsEmphasis
-        text={t('machineVitals.memory.freeAndInUse', { free: freeFigure, used: formatMachineBytes(memory.usedBytes, 'memory') })}
-        emphasis={freeFigure}
-      />
-    </VitalsSubLine>
-  ) : noPressure ? (
+  const sub = noPressure ? (
     <VitalsSubLine>
       <VitalsEmphasis
         text={t('machineVitals.memory.freeOfTotal', { free: freeOfTotal.part, total: freeOfTotal.whole })}
@@ -266,15 +250,18 @@ export const MemoryTile = React.memo(function MemoryTile(
       testID="machine-vitals-memory"
       label={t('machineVitals.memory.title')}
       labelAccessory={
+        // The indicator always sits small beside the label (lab `rv` O); under pressure it takes the tone and says
+        // how long, and the figure it qualifies takes the same tone (R4-13).
         !held &&
-        !pressured &&
         !noPressure &&
         memory.pressure.level !== 'not_reported' ? (
           <MachinePressureIndicator
-            level="calm"
-            tone="calm"
+            testID={pressured ? 'machine-vitals-pressure' : undefined}
+            level={pressured ? reason.pressure : 'calm'}
+            tone={pressured ? tone : 'calm'}
             size="small"
             source={sourceLabel}
+            detail={since}
           />
         ) : null
       }

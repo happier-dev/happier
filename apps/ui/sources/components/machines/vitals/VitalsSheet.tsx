@@ -4,6 +4,7 @@ import { readHappierVisibleLayoutWidth } from '@happier-dev/plugin-ui/presentati
 import { StyleSheet } from 'react-native-unistyles';
 import { HAPPIER_DATA_METRICS, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
+import { MachineSheetRule } from '@/components/machines/MachineSheetRule';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { Text } from '@/components/ui/text/Text';
@@ -51,10 +52,9 @@ export const VitalsSheet = React.memo(function VitalsSheet(
       <VitalsSheetStackedContext.Provider value={stacked}>
       <View testID={props.testID} onLayout={phone ? undefined : onLayout}>
         {rows.map((row, rowIndex) => (
-          <View
-            key={rowIndex}
-            style={[styles.row, rowIndex > 0 ? styles.rowDivider : null]}
-          >
+          <React.Fragment key={rowIndex}>
+          {rowIndex > 0 ? <MachineSheetRule /> : null}
+          <View style={styles.row}>
             {row.map((tile, columnIndex) => (
               <View
                 key={columnIndex}
@@ -67,8 +67,9 @@ export const VitalsSheet = React.memo(function VitalsSheet(
               </View>
             ))}
           </View>
+          </React.Fragment>
         ))}
-        {props.foot ? <View style={styles.rowDivider}>{props.foot}</View> : null}
+        {props.foot ? <><MachineSheetRule />{props.foot}</> : null}
       </View>
       </VitalsSheetStackedContext.Provider>
       </VitalsHeldContext.Provider>
@@ -344,10 +345,6 @@ const styles = StyleSheet.create((theme) => ({
   row: {
     flexDirection: 'row',
     alignItems: 'stretch',
-  },
-  rowDivider: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: theme.colors.border.subtle,
   },
   cell: {
     flex: 1,

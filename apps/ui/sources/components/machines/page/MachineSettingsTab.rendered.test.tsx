@@ -170,6 +170,15 @@ it('Settings → This machine offers Remove beside Rename (lab b5: Rename · Rep
   expect(screen.findByTestId('machine-settings-rename')).not.toBeNull();
 });
 
+it('Settings ends with This machine: Ask an agent comes before it, so Remove is the last thing on the tab (R4-25)', async () => {
+  const screen = await mountSettings();
+  const text = screen.getTextContent();
+  const ask = text.indexOf(t('machineResources.ask.title'));
+  expect(ask).toBeGreaterThan(-1);
+  expect(text.indexOf(t('machineDetailPage.thisMachineTitle'))).toBeGreaterThan(ask);
+  expect(text.lastIndexOf(t('machineResources.ask.title'))).toBe(ask);
+});
+
 function terminalSelect(screen: Awaited<ReturnType<typeof mountSettings>>) {
   const select = screen
     .findAllByType(PolicyValueSelect)

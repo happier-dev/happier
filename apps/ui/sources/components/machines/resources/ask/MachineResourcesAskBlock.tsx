@@ -34,6 +34,7 @@ import { selectMachineProcessesLeftBehind } from '@/sync/domains/machines/proces
 import { captureActiveServerAccountScopeLifetime, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { Modal } from '@/modal';
 import { describeMachinePresenceSummary, type MachineRuntimePresence } from '@/utils/sessions/machinePresenceLine';
+import { isMachineGuardOn } from '@/sync/domains/machines/guard/useMachineGuardView';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 
@@ -274,9 +275,8 @@ function PresentedAskSuggestions(props: AskSuggestionsProps) {
     const diskTotalBytes = reported?.disk.totalBytes ?? null;
     const diskTone = reported?.disk.tone;
     const calm = summary?.kind === 'reporting' && summary.attention?.level === 'calm';
-    const guardEnabled = policy.policy
-      ? policy.policy.guard?.memoryGuard?.enabled === true
-      : null;
+    // Whether Guard is on comes from its one owner (any rule on), as Overview and Settings say (R4-7).
+    const guardOn = policy.policy?.guard ? isMachineGuardOn(policy.policy.guard) : null;
     const previousSuggestions = React.useRef<ReturnType<typeof deriveMachineResourceSuggestions>>(undefined);
     const suggestions = React.useMemo(
       () =>
@@ -302,7 +302,7 @@ function PresentedAskSuggestions(props: AskSuggestionsProps) {
                 },
               }
             : {}),
-          guardEnabled,
+          guardOn,
           happierStorageBytes,
           leftBehindCount,
           automationsEnabled: automations.enabled,
@@ -316,7 +316,7 @@ function PresentedAskSuggestions(props: AskSuggestionsProps) {
         props.subject,
         automations.enabled,
         calm,
-        guardEnabled,
+        guardOn,
         happierStorageBytes,
         leftBehindCount,
         directory,

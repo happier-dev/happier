@@ -339,9 +339,10 @@ export type DropdownMenuProps = Readonly<{
     overlayArrow?: boolean | Readonly<{ size?: number }>;
     /**
      * Optional portal alignment override for top/bottom placements (horizontal).
-     * Defaults to Popover's behavior (and DropdownMenu's historical 'start').
+     * Defaults to Popover's behavior (and DropdownMenu's historical 'start'). `auto` hangs from the edge facing the
+     * larger side of the boundary.
      */
-    popoverAnchorAlign?: 'start' | 'center' | 'end';
+    popoverAnchorAlign?: 'start' | 'center' | 'end' | 'auto';
     /**
      * Optional portal alignment override for left/right placements (vertical).
      */

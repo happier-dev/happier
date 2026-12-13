@@ -42,6 +42,7 @@ import { MACHINE_SUB_PAGE_TITLE_KEYS } from './machineSubPages';
 import { useMachineThisMachineSummaries } from './MachineThisMachineSection';
 import { describeMachineSharingSummary } from './machineThisMachineSummaries';
 import { useMachinesDoor } from './machinesDoor';
+import { MachineResourcesAskBlock } from '@/components/machines/resources/ask/MachineResourcesAskBlock';
 
 /**
  * Settings (machine-surfaces-1204 b5): the machine's own settings as cards in four groups (Sessions here, Work here,
@@ -55,6 +56,9 @@ export function MachineSettingsTab(props: MachinePageTabBodyProps) {
   return (
     <>
       <MachineSettingsBody {...props} machine={machine} machineName={target.machineSentenceName} />
+      {/* Ask an agent's one line stands before This machine, so Remove stays the tab's last action (R4-25). */}
+      <MachineResourcesAskBlock serverId={props.serverId} machineId={props.machineId} machineName={target.machineSentenceName}
+        presentation="compact" />
       <MachineThisMachineActions target={target} machine={machine} />
     </>
   );

@@ -89,6 +89,26 @@ describe('ItemGroup page presentation', () => {
         expect(row(meta)).toBe(row(title));
     });
 
+    it.each([
+        { width: 390, texts: ['Agents', 'What sessions here can run', 'ROW'] },
+        { width: 912, texts: ['Agents', 'what sessions here can run', 'ROW'] },
+    ])('keeps an inline description beside the title only where the $width px column has room (R4-12)', async ({ width, texts }) => {
+        const { ItemGroup } = await import('./ItemGroup');
+        const { ListPresentationProvider, PageFrameWidthsContext } = await import('./listPresentation');
+        const screen = await renderScreen(
+            <ListPresentationProvider value="page">
+                <PageFrameWidthsContext.Provider value={{ outer: 1440, column: width }}>
+                    <ItemGroup title="Agents" description="what sessions here can run" descriptionPlacement="inline">
+                        {React.createElement('Text', null, 'ROW')}
+                    </ItemGroup>
+                </PageFrameWidthsContext.Provider>
+            </ListPresentationProvider>,
+        );
+        // A phone column has no room for the phrase beside the title: it would wrap onto a line of its own, lower-case.
+        // There it reads as the section's description, a sentence under the title.
+        expect(textsInOrder(screen)).toEqual(texts);
+    });
+
     it('reads a description with inline code as one description text, in the section description step', async () => {
         const screen = await renderGroup('page', {
             description: React.createElement(React.Fragment, null, 'Run it with ', React.createElement('Text', { testID: 'inline-code' }, 'happier project script run'), ' in a terminal.'),

@@ -14,21 +14,10 @@ import { t } from '@/text';
 import { MachineCapabilitiesSection } from './MachineCapabilitiesSection';
 import { MachineInventoryBlock, type MachineInventoryBlockSection } from './MachineInventoryBlock';
 import { useMachinePageState } from './machinePageContext';
+import { listMachineToolsFilterChips, MACHINE_TOOLS_NO_COUNTS, type MachineToolsCounts, type MachineToolsFilter } from './machineToolsFilters';
 import type { MachinePageTabBodyProps } from './machinePageTabQuery';
 import { useMachineTabCompactLayout } from './useMachineTabCompactLayout';
 
-type ToolsFilter = 'all' | 'agents' | 'skills' | 'mcp' | 'installed' | 'apps' | 'setup';
-type ToolsCounts = Readonly<Record<Exclude<ToolsFilter, 'all'>, number | null>>;
-const FILTERS: readonly Readonly<{ id: ToolsFilter; key: `machineDetailPage.toolsTab.${ToolsFilter}` }>[] = [
-  { id: 'all', key: 'machineDetailPage.toolsTab.all' },
-  { id: 'agents', key: 'machineDetailPage.toolsTab.agents' },
-  { id: 'skills', key: 'machineDetailPage.toolsTab.skills' },
-  { id: 'mcp', key: 'machineDetailPage.toolsTab.mcp' },
-  { id: 'installed', key: 'machineDetailPage.toolsTab.installed' },
-  { id: 'apps', key: 'machineDetailPage.toolsTab.apps' },
-  { id: 'setup', key: 'machineDetailPage.toolsTab.setup' },
-];
-const NO_COUNTS: ToolsCounts = { agents: null, skills: null, mcp: null, installed: null, apps: null, setup: null };
 const SKILLS_ONLY = ['skill'] as const;
 const MCP_ONLY = ['mcp_server'] as const;
 const INSTALLED_ONLY: readonly MachineInventoryBlockSection[] = ['installed'];
@@ -46,10 +35,10 @@ export function MachineToolsTab(props: MachinePageTabBodyProps) {
   const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
   const scope = binding?.isCurrent() ? binding.scope : null;
   const layout = useMachineTabCompactLayout();
-  const [filter, setFilter] = React.useState<ToolsFilter>('all');
+  const [filter, setFilter] = React.useState<MachineToolsFilter>('all');
   const [query, setQuery] = React.useState('');
-  const [counts, setCounts] = React.useState<ToolsCounts>(NO_COUNTS);
-  const setCount = React.useCallback((key: keyof ToolsCounts, value: number | null) => {
+  const [counts, setCounts] = React.useState<MachineToolsCounts>(MACHINE_TOOLS_NO_COUNTS);
+  const setCount = React.useCallback((key: keyof MachineToolsCounts, value: number | null) => {
     setCounts((current) => (current[key] === value ? current : { ...current, [key]: value }));
   }, []);
   const onAgents = React.useCallback((count: number | null) => setCount('agents', count), [setCount]);
@@ -64,21 +53,16 @@ export function MachineToolsTab(props: MachinePageTabBodyProps) {
   const onSetup = React.useCallback((count: number | null) => setCount('setup', count), [setCount]);
   const openSetup = React.useCallback(() => props.setParams(SETUP_PARAMS), [props]);
 
-  const known = Object.values(counts);
-  const total = known.every((value) => value !== null) ? known.reduce<number>((sum, value) => sum + (value ?? 0), 0) : null;
-  const filters = React.useMemo<SelectionListFilter[]>(() => FILTERS.map((entry) => {
-    const count = entry.id === 'all' ? total : counts[entry.id];
-    return {
-      id: `machine-tools-filter-${entry.id}`,
-      testID: `machine-tools.filter.${entry.id}`,
-      label: t(entry.key),
-      selected: filter === entry.id,
-      onToggle: () => setFilter(entry.id),
-      // A count not known yet holds its slot, so the chips do not move when it lands.
-      ...(count === null ? { reserveCount: true } : { count: String(count) }),
-    };
-  }), [counts, filter, total]);
-  const shows = (section: Exclude<ToolsFilter, 'all'>) => filter === 'all' || filter === section;
+  const filters = React.useMemo<SelectionListFilter[]>(() => listMachineToolsFilterChips({ counts, filter }).map((chip) => ({
+    id: `machine-tools-filter-${chip.id}`,
+    testID: `machine-tools.filter.${chip.id}`,
+    label: t(`machineDetailPage.toolsTab.${chip.id}`),
+    selected: filter === chip.id,
+    onToggle: () => setFilter(chip.id),
+    // A count not known yet holds its slot, so the chips do not move when it lands.
+    ...(chip.count === null ? { reserveCount: true } : { count: String(chip.count) }),
+  })), [counts, filter]);
+  const shows = (section: Exclude<MachineToolsFilter, 'all'>) => filter === 'all' || filter === section;
   const offline = props.online === false;
 
   const search = (

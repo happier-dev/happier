@@ -93,7 +93,10 @@ export function PluginUiMenuPresentation({ input, controls }: Readonly<{ input: 
     return <DropdownMenu open={input.open} onOpenChange={open => { if (!open) input.onRequestClose(); }}
         trigger={null} items={items} search={menu.search !== undefined} searchControl={menu.search}
         {...(menu.search?.placeholder === undefined ? {} : { searchPlaceholder: menu.search.placeholder })} matchTriggerWidth={input.width === 'anchor'}
-        placement={input.placement} popoverAnchorRef={input.anchorRef} popoverFocusReturnRef={input.focusReturnRef}
+        // A menu hangs from the edge facing the room it has, so a trailing trigger's menu (a Collection's funnel at the end
+        // of its search field) stays over its own surface instead of running past it (R4-5); a leading one still hangs from
+        // its start.
+        placement={input.placement} popoverAnchorAlign="auto" popoverAnchorRef={input.anchorRef} popoverFocusReturnRef={input.focusReturnRef}
         popoverFollowScrollRef={input.followScrollRef} popoverAccessibilityLabel={input.sheet?.title ?? menu.accessibilityLabel}
         popoverSheetHeader={input.sheet?.header} popoverSheetFooter={input.sheet?.footer}
         {...(input.sheet ? { popoverPhonePresentation: 'sheet' as const } : {})}

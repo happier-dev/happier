@@ -72,10 +72,29 @@ it('says "Guard is off." with Guard as the subject, never a bare "Off."', async 
     const { screen, replies } = await mountLine();
     await act(async () => { await vi.waitFor(() => expect(replies).toHaveLength(1)); });
     const base = createMachineGuardViewFixture();
-    const view = createMachineGuardViewFixture({ policy: { ...base.policy, memoryGuard: { ...base.policy.memoryGuard, enabled: false } } });
+    // Guard is off only when every rule is off (isMachineGuardOn).
+    const view = createMachineGuardViewFixture({ policy: { ...base.policy,
+        memoryGuard: { ...base.policy.memoryGuard, enabled: false }, idleSessions: { ...base.policy.idleSessions, enabled: false },
+        idleTerminals: { ...base.policy.idleTerminals, enabled: false }, leftBehind: { ...base.policy.leftBehind, mode: 'off' } } });
     await act(async () => { replies[0]!.resolve({ changed: true, since: 1, view }); });
     await act(async () => { await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineGuard.lineOff'))); });
     expect(screen.getTextContent()).toContain(`${t('machineGuard.lineOff')} ${t('machineGuard.lineOffDetail')}`);
     expect(screen.getTextContent()).not.toContain(t('machineGuard.memory.off'));
+    await screen.unmount();
+});
+
+it('says "Guard is on." from the one Guard owner while only its memory step is off, and names the memory step', async () => {
+    // Overview and Settings read isMachineGuardOn (any rule on); the Processes line must agree with them (R4-7).
+    const { isMachineGuardOn } = await import('@/sync/domains/machines/guard/useMachineGuardView');
+    const { screen, replies } = await mountLine();
+    await act(async () => { await vi.waitFor(() => expect(replies).toHaveLength(1)); });
+    const base = createMachineGuardViewFixture();
+    const view = createMachineGuardViewFixture({ policy: { ...base.policy,
+        memoryGuard: { ...base.policy.memoryGuard, enabled: false }, idleSessions: { ...base.policy.idleSessions, enabled: true } } });
+    expect(isMachineGuardOn(view.policy)).toBe(true);
+    await act(async () => { replies[0]!.resolve({ changed: true, since: 1, view }); });
+    await act(async () => { await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineGuard.lineOffDetail'))); });
+    expect(screen.getTextContent()).toContain(`${t('machineGuard.lineOn')} ${t('machineGuard.lineOffDetail')}`);
+    expect(screen.getTextContent()).not.toContain(t('machineGuard.lineOff'));
     await screen.unmount();
 });

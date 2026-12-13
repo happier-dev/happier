@@ -36,7 +36,8 @@ export const en = {
             disk: amountPhrase('', ' free on this volume'),
             storage: amountPhrase('Happier is using ', ''),
             leftBehind: countPhrase('', ' processes left behind'),
-            guard: 'Memory guard is off',
+            // Guard as a whole (any of its rules), the same word Overview and Settings use (R4-7).
+            guard: 'Guard is off',
             calm: 'This machine is calm',
             currentReport: 'From this machine’s resource report',
             weeklyReview: 'A weekly proposal to review',

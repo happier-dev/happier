@@ -62,7 +62,7 @@ import { describeFleetDescription, describeFleetTitle, describeMachineAttentionW
 import { MachineEnrollmentRecoveryLine, MachineListRowSummary, useMachineRowNeedsAttention } from '@/components/machines/summary/MachineListRowSummary';
 import { MACHINE_CARD_METRICS_HEIGHT_PX, MachineCardBody } from './MachineCardBody';
 import { readCardAttentionKey, useMachineIndexCardAttention } from './machineIndexCardAttention';
-import { MachineSummaryColumnCaptions, MachineSummaryStrip, machineSummaryMetricTitle } from '@/components/machines/summary/MachineSummaryStrip';
+import { MachineSummaryColumnCaptions, MachineSummaryStrip, machineSummaryMetricTitle, type MachineSummaryColumnsShape } from '@/components/machines/summary/MachineSummaryStrip';
 import { useMachineSummaryFreshnessFacts } from '@/components/machines/summary/MachineSummaryFreshnessLine';
 import { formatMachineBytes, resolveMachineCoreCount } from '@/components/machines/vitals/machineVitalsPresentation';
 import { useMachineSummarySettingValue } from '@/components/machines/summary/useMachineSummarySetting';
@@ -79,6 +79,8 @@ import { useMachinePoolProjections } from '@/sync/engine/machines/useMachinePool
 import { MachinesDashboardArea } from '@/components/machines/widgets/MachinesDashboardArea';
 import { MachineAttentionStatedAbove } from '@/components/machines/widgets/machineAttentionStatedAbove';
 
+/** The disk column says what is free at every width, under "Disk free", as the picker does (R4-2). */
+const INDEX_COLUMNS: MachineSummaryColumnsShape = Object.freeze({ disk: 'free' });
 const NO_ATTENTION_KEYS: readonly string[] = [];
 const NO_ATTENTION_MEMBERS: ReadonlySet<string> = new Set();
 const NO_ITEMS: MachineIndexItem[] = [];
@@ -652,7 +654,7 @@ function useMachineIndexAnatomy(view: MachinesIndexView, style: MachineSummarySt
         ...(view === 'grid' || metrics.length === 0 ? {} : {
             titleMetaAlign: 'row' as const,
             titleMeta: (item: MachineIndexItem) => <MachineIndexColumns item={item} style={style} metrics={metrics} />,
-            titleMetaCaption: <MachineSummaryColumnCaptions metrics={metrics} />,
+            titleMetaCaption: <MachineSummaryColumnCaptions metrics={metrics} shape={INDEX_COLUMNS} />,
         }),
         fields: [
             // Offline machines retain one missing-value mark per metric; an online refusal says why in its Work cell.
@@ -672,7 +674,7 @@ function useMachineIndexAnatomy(view: MachinesIndexView, style: MachineSummarySt
                     priority: 1, listColumn: true, render: (item: MachineIndexItem) => <MachinePresenceCell item={item} /> },
             ] : metrics.map((metric, index) => ({
                 key: metric,
-                title: machineSummaryMetricTitle(metric),
+                title: metric === 'disk' ? t('machineSummary.diskFree') : machineSummaryMetricTitle(metric),
                 minWidth: metric === 'memory' ? MEMORY_COLUMN_WIDTH_PX : METRIC_COLUMN_WIDTH_PX,
                 priority: 1,
                 listColumn: true,
@@ -747,7 +749,7 @@ const MachineIndexColumns = React.memo(function MachineIndexColumns(props: Reado
         <MachineIndexMeter item={item} enabled>
             {quiet !== null ? <Text numberOfLines={1} style={stylesheet.columnsQuiet}>{quiet}</Text> : (
                 <MachineSummaryStrip testID={`machines.index.columns.${item.key}`} availability={availability} style={props.style}
-                    metrics={props.metrics} layout="columns" />
+                    metrics={props.metrics} layout="columns" columns={INDEX_COLUMNS} />
             )}
         </MachineIndexMeter>
     );

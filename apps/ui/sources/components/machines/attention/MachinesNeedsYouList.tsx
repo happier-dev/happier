@@ -10,6 +10,8 @@ import {
     selectHeadlineReason,
 } from '@/components/machines/summary/machineResourceSentences';
 import { resolveMachineAttentionWordColor } from '@/components/machines/summary/machineSummaryStripModel';
+import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
+import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { beginMachinePageTabIntent } from '@/components/machines/page/machinePageIntent';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -84,6 +86,7 @@ const MachineNeedsYouItem = React.memo(function MachineNeedsYouItem(props: Reado
 }>) {
     const { theme } = useUnistyles();
     const entry = useMachineAttentionRow(props.reader, props.rowKey);
+    const thisComputerMachineId = useThisComputerMachineId();
     usePreferredLanguage();
     if (!entry) return null;
     const reason = selectHeadlineReason(entry.attention);
@@ -106,7 +109,9 @@ const MachineNeedsYouItem = React.memo(function MachineNeedsYouItem(props: Reado
                 <Text style={[stylesheet.word, { color: tone }]}>{word}</Text>{detail ? ` · ${detail}` : null}
             </Text> : detail}
             accessibilityLabel={[`${entry.name}, ${word}.`, detail].filter(Boolean).join(' ')}
-            icon={<Icon name="desktop" color={theme.colors.text.secondary} />}
+            // The same Machine keeps one mark on the page: its kind glyph, as the table, sidebar and picker draw it.
+            icon={<Icon name={resolveMachineKindGlyph({ isThisComputer: entry.machineId === thisComputerMachineId, platform: entry.platform })}
+                color={theme.colors.text.secondary} />}
             showChevron={!action || props.compact}
             accessoryLayout="adaptive"
             onPress={() => {

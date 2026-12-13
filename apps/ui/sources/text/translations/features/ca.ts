@@ -3053,7 +3053,7 @@ const machineResourceUiTranslations = {
                 security: "Només lectura fins que ho aprovis",
                 memory: 'Cal revisar la pressió de memòria', disk: Shared_machineResourceUiTranslations.amountPhrase('', ' lliures en aquest volum'),
                 storage: Shared_machineResourceUiTranslations.amountPhrase('Happier utilitza ', ''), leftBehind: Shared_machineResourceUiTranslations.countPhrase('', ' processos han quedat enrere'),
-                guard: 'La protecció de memòria està desactivada', calm: 'Aquesta màquina està tranquil·la',
+                guard: 'La protecció està desactivada', calm: 'Aquesta màquina està tranquil·la',
                 currentReport: 'De l’informe de recursos d’aquesta màquina', weeklyReview: 'Una proposta de revisió setmanal',
                 offline: 'Aquesta màquina està fora de línia; consulta l’últim informe',
             },

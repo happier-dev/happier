@@ -1955,6 +1955,21 @@ describe('useMachineSelectionListModel', () => {
 });
 
 describe('useMachineSelectionListModel · Run on order (lab m-pick)', () => {
+    it('puts an empty Presets after the machines, so a teaching group never outranks the choice (R4-3)', async () => {
+        const fixture = createFixture();
+        const handlers = makeHandlers();
+        const rendered = await renderHook(() => useMachineSelectionListModel({
+            ...buildParams(fixture, handlers),
+            managedMachines: [{ id: 'managed-machine:server-a:one-off', homeId: 'server-a', kind: 'one-off', title: 'One-off', onSelect: vi.fn() }],
+            onConnectMachine: vi.fn(),
+            onOpenManagedPresets: vi.fn(),
+        }));
+        const ids = rendered.getCurrent().rootStep.sections.map((section) => section.id);
+        expect(ids).toContain('managed-machines');
+        expect(ids.indexOf('managed-machines')).toBeGreaterThan(ids.indexOf('all'));
+        expect(ids.at(-1)).toBe('actions');
+    });
+
     it('orders Recent, Favorites, Presets, your machines, then one actions group (machine-pick-1204, approved)', async () => {
         const fixture = createFixture();
         const handlers = makeHandlers();

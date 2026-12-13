@@ -3066,7 +3066,7 @@ const machineResourceUiTranslations = {
                 security: "Nur lesend, bis du zustimmst",
                 memory: 'Speicherdruck braucht Aufmerksamkeit', disk: Shared_machineResourceUiTranslations.amountPhrase('', ' auf diesem Volume frei'),
                 storage: Shared_machineResourceUiTranslations.amountPhrase('Happier nutzt ', ''), leftBehind: Shared_machineResourceUiTranslations.countPhrase('', ' Prozesse zurückgelassen'),
-                guard: 'Der Speicherschutz ist aus', calm: 'Auf diesem Rechner ist alles ruhig',
+                guard: 'Der Schutz ist aus', calm: 'Auf diesem Rechner ist alles ruhig',
                 currentReport: 'Aus dem Ressourcenbericht dieses Rechners', weeklyReview: 'Ein wöchentlicher Prüfvorschlag',
                 offline: 'Dieser Rechner ist offline; nutze seinen letzten Bericht',
             },

@@ -691,6 +691,8 @@ export function buildProcessesSummaryRows(
     showAll?: React.ReactNode;
     /** The way into the Processes tab on the first row (Overview's "N in Processes", lab `rv` O). */
     happierLink?: React.ReactNode;
+    /** Processes counted in "Everything else" that could not be attributed: said on that row, under its sentence. */
+    unattributedCount?: number;
   }>,
 ): readonly CollectionSummaryRow[] {
   const { totals } = input;
@@ -725,7 +727,21 @@ export function buildProcessesSummaryRows(
     {
       key: 'everything-else',
       testID: 'machine-processes-total-else',
-      title: (
+      title: (input.unattributedCount ?? 0) > 0 ? (
+        <View style={styles.stack}>
+          <View style={styles.where}>
+            <Text style={styles.quiet}>
+              {t('machineProcesses.totals.everythingElse', {
+                machine: input.machineName,
+              })}
+            </Text>
+            {input.showAll}
+          </View>
+          <Text testID="machine-processes-unverifiable" style={styles.unattributed}>
+            {t('machineProcesses.states.unverifiable', { count: input.unattributedCount! })}
+          </Text>
+        </View>
+      ) : (
         <View style={styles.where}>
           <Text style={styles.quiet}>
             {t('machineProcesses.totals.everythingElse', {
@@ -768,6 +784,15 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.variant('meta'),
     color: theme.colors.text.secondary,
     flexShrink: 1,
+  },
+  stack: {
+    gap: theme.space.s2,
+    minWidth: 0,
+    flexShrink: 1,
+  },
+  unattributed: {
+    ...Typography.variant('meta'),
+    color: theme.colors.text.tertiary,
   },
   // The phone line's CPU figure never gives its width to the status or chips beside it.
   cpuLine: {

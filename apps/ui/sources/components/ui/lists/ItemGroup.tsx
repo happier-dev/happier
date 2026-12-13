@@ -55,6 +55,7 @@ import {
     type HappierPageSectionHeaderProps,
     type HappierPageSheetProps,
     happierPageTextMetrics,
+    isHappierPageRowNarrow,
     resolveHappierItemGroupConstraints,
     useHappierPageSection,
 } from '@happier-dev/plugin-ui/presentation';
@@ -739,8 +740,13 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
     const floatingSurface = useFloatingListSurface();
     const sidePaneTextEdge = useSidePaneTextEdge();
     const inspector = usePageRowDensityOverride() === 'inspector';
-    // An inline description is the title row's meta: only a page section with a plain title and a short phrase has one.
-    const inlineDescription = descriptionPlacement === 'inline' && isPage && typeof title === 'string' && Boolean(description);
+    // An inline description is the title row's meta: only a page section with a plain title and a short phrase has one,
+    // in a column with room for it beside the title. A phone's column has none: the phrase would wrap onto a line of its
+    // own and read as a lower-case fragment, so there it is the section's description, a sentence under the title (R4-12).
+    const wantsInlineDescription = descriptionPlacement === 'inline' && isPage && typeof title === 'string' && Boolean(description);
+    const inlineDescription = wantsInlineDescription && !isHappierPageRowNarrow(pageFrameWidthPx);
+    const belowDescription = wantsInlineDescription && !inlineDescription && typeof description === 'string'
+        ? description.charAt(0).toLocaleUpperCase() + description.slice(1) : description;
     const renderPageDescription = (content: React.ReactNode) => (
         <Text style={[styles.pageDescription, inspector ? styles.pageDescriptionInspector : null]}>{content}</Text>
     );
@@ -869,7 +875,7 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
                                 {inlineDescription ? <Text style={styles.pageDescriptionInline}>{description}</Text> : null}
                             </View>
                         ) : title}
-                        description={inlineDescription ? undefined : typeof description === 'string' ? description : description ? renderPageDescription(description) : undefined}
+                        description={inlineDescription ? undefined : typeof belowDescription === 'string' ? belowDescription : belowDescription ? renderPageDescription(belowDescription) : undefined}
                         action={action ?? undefined}
                         actionLayout={actionLayout}
                         columnWidthPx={pageFrameWidthPx}

@@ -558,7 +558,7 @@ describe('retained vitals readings', () => {
       expect(tree).toContain('Terminals 5 of 4,096');
       expect(
         screen.findByTestId('machine-vitals-limits')?.props.accessibilityLabel,
-      ).toBe('Open files 46,688 · no limit, Terminals 5 of 4,096');
+      ).toBe('Limits, Open files 46,688 · no limit, Terminals 5 of 4,096');
     },
   );
 });

@@ -284,7 +284,9 @@ it('displays native ceiling utilization and the unverifiable count without inven
   answer.owners[0].ceiling = { limitBytes: 4 * GB, usedBytes: 3 * GB, observedAtMs: answer.capturedAtMs, throttleCount5m: 7 };
   const { screen } = await mount({ answer });
   expect(screen.getTextContent()).toContain('3 GiB of 4 GiB');
-  expect(screen.findByTestId('machine-processes-unverifiable')).not.toBeNull();
+  // The count is a fact about "Everything else", so it is that row's description, not a note under the table (R4-17).
+  const everythingElse = screen.findByTestId('machine-processes-total-else');
+  expect(everythingElse?.findAll((node) => node.props.testID === 'machine-processes-unverifiable')).not.toHaveLength(0);
   expect(screen.root.findAll(node => String(node.props.testID ?? '').startsWith('machine-processes-row-unknown'))).toHaveLength(0);
   const phone = await mount({ answer, params: { id: 'processes', page: 'owner', owner: answer.owners[0].rowId }, waitForRows: false });
   expect(phone.screen.findByTestId('machine-processes-ceiling-throttles')).not.toBeNull();
