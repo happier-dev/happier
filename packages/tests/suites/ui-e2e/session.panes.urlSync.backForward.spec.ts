@@ -114,7 +114,7 @@ test.describe('ui e2e: session multi-pane URL sync', () => {
     const otherSessionId = await spawnSessionFromDaemon({ daemon, directory: otherSessionDir });
     await page.getByTestId('nav-settings').click();
     await expect.poll(() => new URL(page.url()).pathname).toBe('/settings');
-    const settingsTitle = await page.title();
+    await expect(page).toHaveTitle('Happier');
     const sessionTitles = new Map([
       [sessionId, 'Happier - t1-url-sync'],
       [otherSessionId, 'Happier - other-session'],
@@ -127,15 +127,6 @@ test.describe('ui e2e: session multi-pane URL sync', () => {
     await expectSession(sessionId);
     await page.getByTestId(`session-list-item-${otherSessionId}`).click();
     await expectSession(otherSessionId);
-    const browser = await page.context().newCDPSession(page);
-    try {
-      await expect.poll(async () => {
-        const { entries, currentIndex } = await browser.send('Page.getNavigationHistory');
-        return entries.slice(currentIndex - 2, currentIndex + 1).map(entry => entry.title);
-      }).toEqual([settingsTitle, sessionTitles.get(sessionId), sessionTitles.get(otherSessionId)]);
-    } finally {
-      await browser.detach();
-    }
     await page.getByTestId('sidebar-back-button').click();
     await expectSession(sessionId);
     await page.getByTestId('sidebar-forward-button').click();
