@@ -1,9 +1,12 @@
 import { API_TOKEN_PRESENT_USER_REFUSAL } from "@happier-dev/protocol/auth/accountApiTokenCredentialV1";
 import type { FastifyRequest } from "fastify";
 import type { ActionId } from "@happier-dev/protocol/actions/actionIds";
+import { REVIEW_HUMAN_ACTION_IDS_V1 } from "@happier-dev/protocol/actions/actionIdsReviewHumanV1";
 import { SessionArchiveActionResultV1Schema } from "@happier-dev/protocol/sessions/control/contract";
 import { isSessionSectionActionIdV1 } from "@happier-dev/protocol/actions/sessionFolders";
 import { getActionSpec } from "@happier-dev/protocol/actions/actionSpecs";
+import { ReviewHumanErrorCodeV1Schema, ReviewHumanStateV1Schema } from "@happier-dev/protocol/reviews/reviewHumanV1";
+import { openReviewHumanStateV1 } from "@happier-dev/protocol/reviews/reviewHumanTransportV1";
 import {
     bindHomeDomainActionHttpRequestV1,
     isHomeDomainActionIdV1,
@@ -76,7 +79,27 @@ export async function executeAdmittedHomeDomainAction(
     } catch (error) {
         return { ok: false, errorCode: "invalid_parameters", error: "invalid_parameters", message: error instanceof Error ? error.message : "Invalid action input" };
     }
-    return executeBoundHomeDomainAction(app, request, actionId, bound);
+    const effect = await executeBoundHomeDomainAction(app, request, actionId, bound);
+    if (!effect?.ok || (actionId !== REVIEW_HUMAN_ACTION_IDS_V1.get && actionId !== REVIEW_HUMAN_ACTION_IDS_V1.setReviewers)) {
+        return effect;
+    }
+    const state = ReviewHumanStateV1Schema.safeParse(effect.result);
+    if (!state.success) return { ok: false, errorCode: "outcome_unknown", error: "outcome_unknown" };
+    try {
+        return { ok: true, result: await openReviewHumanStateV1(state.data, async () => ({
+            mode: "plain",
+            seal: async value => ({ t: "plain", v: value }),
+            open: async content => {
+                if (content.t === "plain" && execution?.encryptionMode === "plain") return content.v;
+                const code = "review_verdict_content_unavailable";
+                throw Object.assign(new Error(code), { code });
+            },
+        })) };
+    } catch (error) {
+        const code = ReviewHumanErrorCodeV1Schema.safeParse(error && typeof error === "object" && "code" in error ? error.code : undefined);
+        const errorCode = code.success ? code.data : "outcome_unknown";
+        return { ok: false, errorCode, error: errorCode };
+    }
 }
 
 async function executeBoundHomeDomainAction(

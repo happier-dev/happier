@@ -26,6 +26,7 @@ import type { ClientConnection } from '@/app/events/eventPayloadTypes';
 import { registerApiRoutes } from '@/app/api/api';
 import { resolveApiRateLimitPluginOptions } from '@/app/api/utils/apiRateLimitPolicy';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
+import { executeAdmittedHomeDomainAction } from '@/app/api/routes/actions/executeAdmittedHomeDomainAction';
 import type { Fastify } from '@/app/api/types';
 import { ReviewHumanStateV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { registerReviewHumanRoutes } from './reviewHumanRoutes';
@@ -43,6 +44,47 @@ describe('Review requested-person HTTP flow', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'review-human-', initAuth: true, initEncrypt: true }); }, 180_000);
     afterAll(async () => { await harness?.close(); });
+
+    it('returns the opened verdict and retains privacy through the admitted Home Action binding', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const reviewId = randomUUID();
+        const bytes = (value: unknown) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
+        await db.artifact.create({ data: { id: reviewId, accountId: owner.id,
+            kind: encodeArtifactKindV1({ kind: 'other', kindHint: 'review.v1' }),
+            header: bytes({ kind: 'review.v1', v: 1, reviewId, title: 'Review' }), body: bytes('{}'),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+            reviewMetadata: { create: { subjectKind: 'comparison', sourceKind: 'direct', state: 'completed',
+                currentRoundOrdinal: 1, startedAt: new Date(1), finishedAt: new Date(2) } },
+        } });
+        await withAuthenticatedTestApp(app => {
+            registerReviewHumanRoutes(app);
+            app.post('/test/admitted-review', { preHandler: app.authenticate }, async request => {
+                const { actionId, input } = request.body as { actionId: typeof REVIEW_HUMAN_ACTION_IDS_V1[keyof typeof REVIEW_HUMAN_ACTION_IDS_V1]; input: unknown };
+                return executeAdmittedHomeDomainAction(app, request, actionId, input, {
+                    encryptionMode: 'plain', signal: new AbortController().signal,
+                });
+            });
+        }, async app => {
+            const headers = async (id: string) => ({ authorization: `Bearer ${await createAccountTokenForTests(id,
+                { kind: 'account', authority: 'present_user' })}` });
+            const ownerHeaders = await headers(owner.id);
+            const reviewers = await app.inject({ method: 'POST', url: `/v1/reviews/${reviewId}/reviewers`, headers: ownerHeaders,
+                payload: { roundOrdinal: 1, reviewers: [{ principal: { kind: 'account', accountId: owner.id }, required: true }] } });
+            expect(reviewers.statusCode, reviewers.body).toBe(200);
+            const body = 'Ready to share';
+            const submitted = await app.inject({ method: 'POST', url: `/v1/reviews/${reviewId}/verdicts`, headers: ownerHeaders,
+                payload: { roundOrdinal: 1, verdict: 'approve', content: { t: 'plain', v: { reviewId, roundOrdinal: 1,
+                    accountId: owner.id, revision: 1, body } } } });
+            expect(submitted.statusCode, submitted.body).toBe(200);
+            const payload = { actionId: REVIEW_HUMAN_ACTION_IDS_V1.get, input: { reviewId } };
+            const result = await app.inject({ method: 'POST', url: '/test/admitted-review', headers: ownerHeaders, payload });
+            expect(result.json()).toMatchObject({ ok: true, result: { verdicts: [{ body, revision: 1 }] } });
+            expect(result.json().result.verdicts[0]).not.toHaveProperty('content');
+            const refused = await app.inject({ method: 'POST', url: '/test/admitted-review', headers: await headers(outsider.id), payload });
+            expect(refused.json()).toMatchObject({ ok: false, errorCode: 'review_not_found' });
+        }, { authentication: 'real' });
+    });
 
     it('retains the Review continuation refusal reason through the declared HTTP response schema', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
