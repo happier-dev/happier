@@ -709,8 +709,10 @@ export function useSessionAuthoringEngineSummary(params: Readonly<{
             ? modelControl.selectedOptionId === 'default' ? undefined
                 : resolveSessionAuthoringOptionLabel(modelControl.options, modelControl.selectedOptionId, modelControl.unselectedLabel)
             : params.values.modelSelection.ref.modelId;
+    const effortLabel = agentId === null ? null : controls.selectedEffortLabel;
     return formatSessionAuthoringEngineLabel({ engine: params.engine, workflowRoles: params.workflowRoles, roleName,
-        agentLabel: enginePicker.label, values: params.values, modelLabel });
+        agentLabel: enginePicker.label, values: params.values,
+        modelLabel: modelLabel && effortLabel ? `${modelLabel} · ${effortLabel}` : modelLabel });
 }
 
 export function SessionAuthoringControls(props: SessionAuthoringControlsProps): React.ReactElement {
