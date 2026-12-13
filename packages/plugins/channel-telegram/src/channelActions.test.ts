@@ -345,27 +345,31 @@ describe('Telegram Channel provider actions', () => {
     } finally { await kit.dispose(); }
   });
   it.each([
-    { botId: 123, withdrawn: false },
-    { botId: 789, withdrawn: false },
-    { botId: 123, withdrawn: true },
-  ])('proves a hosted Saved Secret belongs to the selected Telegram bot before delivery ($botId, withdrawn=$withdrawn)', async ({ botId, withdrawn }) => {
+    { botId: 123, cancelDuringIdentity: false },
+    { botId: 789, cancelDuringIdentity: false },
+    { botId: 123, cancelDuringIdentity: true },
+  ])('checks the selected hosted bot and stops on lease cancellation ($botId, cancel=$cancelDuringIdentity)', async ({ botId, cancelDuringIdentity }) => {
     const identity = botIdentity();
+    const lease = new AbortController();
+    const cancellation = new Error('Hosted lease lost');
     const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => {
-      if (input.url.endsWith('/getMe')) return response({ ...identity, result: { ...identity.result, id: botId } });
+      if (input.url.endsWith('/getMe')) {
+        if (cancelDuringIdentity) lease.abort(cancellation);
+        return response({ ...identity, result: { ...identity.result, id: botId } });
+      }
       if (input.url.endsWith('/sendMessage')) return response({ ok: true, result: { message_id: 88 } });
       throw new Error('Unexpected hosted Telegram request');
     }) };
-    const revoked = new PluginError({ code: 'offline_delivery_requires_home_custody', retryable: false });
     const pending = deliverLeasedTelegramMessage({
       ...connection, endpoint: { kind: 'direct', audience: 'direct', id: '456' },
       content: { text: 'Scheduled alert' }, deliveryKey: 'scheduled-alert', linkPreviewPolicy: 'suppress',
     }, {
       ...coreContext(http),
-      async assertHostedCredentialCurrent() { if (withdrawn) throw revoked; },
+      signal: lease.signal,
     });
     const methods = () => http.request.mock.calls.map(([request]) => new URL(request.url).pathname.split('/').at(-1));
-    if (withdrawn) {
-      await expect(pending).rejects.toBe(revoked);
+    if (cancelDuringIdentity) {
+      await expect(pending).rejects.toBe(cancellation);
       expect(methods()).toEqual(['getMe']);
     } else if (botId === 123) {
       await expect(pending).resolves.toEqual({ kind: 'delivered', providerMessageIds: ['88'] });

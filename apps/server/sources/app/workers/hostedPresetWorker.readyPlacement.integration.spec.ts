@@ -82,6 +82,7 @@ import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { ManagedMachineError, storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 import { MachineRegistrationReplacementError } from '@/app/machines/applyVerifiedMachineRegistrationReplacement';
 import {
@@ -879,7 +880,22 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
 
             const input = { claim, workerId, ...request, text: obligation.content.text };
             const delivered = { kind: 'settled', custody: { state: 'delivered' } };
-            expect(await runHostedDataViewDelivery(input, fetchTelegram)).toMatchObject(delivered);
+            let betweenIdentityAndSend = false;
+            const credentialReadsAfterIdentity = new Set<string>();
+            const stopObserving = observeSqliteRequests({ before({ model, transactionId }) {
+                if (betweenIdentityAndSend && model === 'SavedSecretResource' && transactionId !== undefined) {
+                    credentialReadsAfterIdentity.add(transactionId);
+                }
+            } });
+            try {
+                expect(await runHostedDataViewDelivery(input, async (url, init) => {
+                    betweenIdentityAndSend = new URL(String(url)).pathname.endsWith('/getMe');
+                    return fetchTelegram(url, init);
+                })).toMatchObject(delivered);
+            } finally {
+                stopObserving();
+            }
+            expect(credentialReadsAfterIdentity.size).toBe(0);
             expect(await runHostedDataViewDelivery(input, fetchTelegram)).toMatchObject(delivered);
             expect(providerMethods).toEqual(['getMe', 'sendMessage']);
             expect(providerRequests).toEqual([{
@@ -1011,23 +1027,17 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 expect(await ownerKeyFor(stored.id)).toEqual(oldKey);
                 current = { claim: nextClaim, delivery: renewed, record: renewedRow.record };
             }
-            const expiringClaim = await startOccurrence(scheduledFor + 2_000);
-            const expiringInput = { ...input, claim: expiringClaim, resultId: expiringClaim.runId };
-            const expiringMethods: string[] = [];
+            const expiredClaim = await startOccurrence(scheduledFor + 2_000);
+            const expiredInput = { ...input, claim: expiredClaim, resultId: expiredClaim.runId };
             await expect(runHostedDataViewDelivery({
-                ...expiringInput, claim: { ...expiringClaim, requesterAccountId: randomUUID() },
+                ...expiredInput, claim: { ...expiredClaim, requesterAccountId: randomUUID() },
             }, fetchTelegram)).resolves.toEqual(custodyRequired);
-            expect(await runHostedDataViewDelivery(expiringInput, async (url, init) => {
-                const method = new URL(String(url)).pathname.split('/').at(-1) ?? '';
-                expiringMethods.push(method);
-                if (method === 'getMe') {
-                    await db.automationRun.update({
-                        where: { id: expiringClaim.runId }, data: { leaseExpiresAt: new Date(0) },
-                    });
-                }
-                return fetchTelegram(url, init);
-            })).toEqual(custodyRequired);
-            expect(expiringMethods).toEqual(['getMe']);
+            await db.automationRun.update({
+                where: { id: expiredClaim.runId }, data: { leaseExpiresAt: new Date(0) },
+            });
+            const fetchExpired = vi.fn(fetchTelegram);
+            await expect(runHostedDataViewDelivery(expiredInput, fetchExpired)).resolves.toEqual(custodyRequired);
+            expect(fetchExpired).not.toHaveBeenCalled();
 
             expect(await invalidateHostedDataView({ requesterAccountId: accountId, hostedDataViewId: view.id, viewRevision: 2 }))
                 .toEqual({ ok: true, status: 'invalidated' });

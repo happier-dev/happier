@@ -1106,12 +1106,11 @@ export async function deliverTelegramMessage(input: unknown, context: PluginInvo
   return deliverTelegramHostMessage(input, context);
 }
 
-/** Deliver a leased notification using the host's check at the first provider effect. */
+/** Deliver a leased notification after verifying the admitted credential's bot identity. */
 export function deliverLeasedTelegramMessage(input: unknown, context: TelegramBotInvocationContext & Readonly<{
-  assertHostedCredentialCurrent: () => Promise<void>;
   report?: TelegramNotificationAttachment;
 }>): Promise<ConversationDeliveryResultV1> {
-  return deliverTelegramHostMessage(input, context, undefined, () => context.assertHostedCredentialCurrent(), context.report);
+  return deliverTelegramHostMessage(input, context, undefined, { report: context.report });
 }
 
 type TelegramNotificationAttachment = Readonly<{ filename: string; mime: string; bytes: Uint8Array }>;
@@ -1119,8 +1118,7 @@ type TelegramNotificationAttachment = Readonly<{ filename: string; mime: string;
 /** Shared transport for deliveries already admitted by their caller. */
 async function deliverTelegramHostMessage(input: unknown, context: TelegramBotInvocationContext,
   attachments?: readonly TelegramNotificationAttachment[],
-  assertHostedCredentialCurrent?: () => Promise<void>,
-  report?: TelegramNotificationAttachment,
+  hosted?: Readonly<{ report?: TelegramNotificationAttachment }>,
 ): Promise<ConversationDeliveryResultV1> {
   const request = ConversationDeliveryInputV1Schema.parse(input);
   if (attachments?.some(attachment => !attachment.mime.startsWith('image/'))) return { kind: 'notReady', reason: 'unsupported' };
@@ -1153,11 +1151,10 @@ async function deliverTelegramHostMessage(input: unknown, context: TelegramBotIn
   ) {
     return { kind: 'notDelivered', retry: 'never' };
   }
-  if (assertHostedCredentialCurrent) {
+  if (hosted) {
     // Home substitutes a scoped Saved Secret for the original Connected Account token.
     const identity = await readConnectionIdentity(api, request, context.signal);
     if ('kind' in identity) return preSendFailureResult(identity);
-    await assertHostedCredentialCurrent();
   }
   if (context.signal.aborted) return { kind: 'notDelivered', retry: 'safe' };
   if (request.newThread !== undefined) {
@@ -1197,7 +1194,7 @@ async function deliverTelegramHostMessage(input: unknown, context: TelegramBotIn
     return withPhotos.kind === 'delivered' ? { ...withPhotos, endpoint } : { kind: 'outcomeUnknown', endpoint };
   }
   const send = { api, chatId, messageThreadId, signal: context.signal };
-  if (report) return sendTelegramNotificationAttachments(send, [report], [], request.content.text);
+  if (hosted?.report) return sendTelegramNotificationAttachments(send, [hosted.report], [], request.content.text);
   const textResult = await sendTelegramText({ ...send, request });
   return textResult.kind === 'delivered' && attachments?.length
     ? sendTelegramNotificationAttachments(send, attachments, textResult.providerMessageIds)

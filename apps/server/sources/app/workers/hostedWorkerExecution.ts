@@ -191,19 +191,16 @@ fetchProvider: typeof fetch = globalThis.fetch): Promise<HostedDataViewDeliveryR
                 return credential;
             }
             try {
-                const report = input.report ? await renderHostedDataViewAttachment(input.report) : undefined;
-                const credential = await readCredential();
+                const [report, credential] = await Promise.all([
+                    input.report ? renderHostedDataViewAttachment(input.report) : undefined,
+                    readCredential(),
+                ]);
                 return await telegram.deliverLeasedTelegramMessage({
                     ...connection, endpoint: obligation.endpoint, content: obligation.content,
                     deliveryKey: obligation.deliveryKey, linkPreviewPolicy: obligation.linkPreviewPolicy,
                 }, {
                     signal: effectSignal,
                     ...(report ? { report } : {}),
-                    async assertHostedCredentialCurrent() {
-                        if (await readCredential() !== credential) {
-                            throw new HostedTelegramCredentialRefusal(currentnessUnavailable);
-                        }
-                    },
                     services: {
                         http,
                         logger: { warn(message, details) { warn({ module: 'hosted-data-view-alert', ...details }, message); } },
