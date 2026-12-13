@@ -15,6 +15,10 @@ import { z } from '../zodRuntimePolicy.js';
  */
 export const AUTOMATION_INT_COLUMN_MAX = 2_147_483_647;
 
+/** The stored interval in milliseconds, shared by schedule admission and the editor. */
+export const AutomationIntervalDurationMsV1Schema = lazyZodSchema(() =>
+    z.number().check(z.int(), z.minimum(1_000), z.maximum(AUTOMATION_INT_COLUMN_MAX)));
+
 /**
  * Shared positive counter/version primitive for Automation contracts persisted
  * in an Automation `Int` column. Keeping the parser with the physical bound

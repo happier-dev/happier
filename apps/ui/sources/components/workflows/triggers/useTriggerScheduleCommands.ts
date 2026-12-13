@@ -2,11 +2,19 @@ import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentU
 import { t } from '@/text';
 import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import { isRecord } from '@happier-dev/protocol/common/records';
-import { formatTriggerInterval } from './formatTriggerSummary';
+import { AutomationIntervalDurationMsV1Schema } from '@happier-dev/protocol/automations/automationColumnBoundsV1';
 import { readDeviceTimeZone, type TriggerWhenValue } from './sessionTriggerForm';
-import { buildSimpleScheduleCron, formatScheduleTimeInput, parseScheduleTime, SIMPLE_SCHEDULE_REPEATS } from './triggerSchedule';
+import { buildSimpleScheduleCron, formatScheduleTimeInput, parseScheduleTime, readTriggerIntervalUnit,
+    SIMPLE_SCHEDULE_REPEATS, TRIGGER_INTERVAL_UNIT_MS, type TriggerIntervalUnit } from './triggerSchedule';
 
 const REPEAT_LABEL_KEYS = { daily: 'everyDay', weekdays: 'weekdays', weekly: 'weekly' } as const;
+const INTERVAL_UNITS = Object.keys(TRIGGER_INTERVAL_UNIT_MS) as TriggerIntervalUnit[];
+
+function readIntervalDuration(value: string, unit: TriggerIntervalUnit): number | null {
+    if (!/^\d+$/u.test(value.trim())) return null;
+    const parsed = AutomationIntervalDurationMsV1Schema.safeParse(Number(value) * TRIGGER_INTERVAL_UNIT_MS[unit]);
+    return parsed.success ? parsed.data : null;
+}
 
 /** The controlled schedule draft is shared by its visible fields and mounted commands. */
 export function useTriggerScheduleCommands(props: Readonly<{
@@ -16,13 +24,19 @@ export function useTriggerScheduleCommands(props: Readonly<{
 }>) {
     const { when, currentUiContextCommandScope: scope } = props;
     const repeatValue = when.once ? 'once' : when.schedule?.repeat ?? (when.everyMs === undefined ? 'custom' : 'interval');
+    const intervalUnit = when.everyMs === undefined ? null : when.intervalUnit ?? readTriggerIntervalUnit(when.everyMs);
+    const interval = intervalUnit === null || when.everyMs === undefined ? null : {
+        amount: String(when.everyMs / TRIGGER_INTERVAL_UNIT_MS[intervalUnit]),
+        unit: intervalUnit,
+        units: INTERVAL_UNITS.map(id => ({ id, title: t(`workflows.triggers.popover.interval.${id}`) })),
+    };
     const authoredRepeats = [
         { id: 'once', label: t('workflows.triggers.once.label') },
+        { id: 'interval', label: t('workflows.triggers.popover.interval.mode') },
         ...SIMPLE_SCHEDULE_REPEATS.map(repeat => ({ id: repeat, label: t(`workflows.triggers.popover.${REPEAT_LABEL_KEYS[repeat]}`) })),
         { id: 'custom', label: t('automationChip.cron') },
     ];
-    const retainedRepeat = when.everyMs !== undefined ? formatTriggerInterval(when.everyMs)
-        : repeatValue === 'hourly' ? t('workflows.triggers.popover.everyHour') : null;
+    const retainedRepeat = repeatValue === 'hourly' ? t('workflows.triggers.popover.everyHour') : null;
     const repeatOptions = retainedRepeat === null ? authoredRepeats : [{ id: repeatValue, label: retainedRepeat }, ...authoredRepeats];
     const readValue = (input?: PluginUiJsonValueV1) => isRecord(input)
         && typeof input.value === 'string' ? input.value : null;
@@ -34,6 +48,12 @@ export function useTriggerScheduleCommands(props: Readonly<{
         }
         if (repeat === 'custom') {
             props.onChange({ kind: 'schedule', schedule: null, expression: when.expression, timezone: when.timezone });
+            return true;
+        }
+        if (repeat === 'interval') {
+            if (when.everyMs !== undefined) return true;
+            props.onChange({ kind: 'schedule', schedule: null, expression: '', timezone: when.timezone,
+                everyMs: TRIGGER_INTERVAL_UNIT_MS.hours, intervalUnit: 'hours' });
             return true;
         }
         const selected = SIMPLE_SCHEDULE_REPEATS.find(candidate => candidate === repeat);
@@ -53,6 +73,14 @@ export function useTriggerScheduleCommands(props: Readonly<{
     const changeExpression = (expression: string) => {
         if (when.once !== undefined || when.schedule !== null || when.everyMs !== undefined) return false;
         props.onChange({ ...when, expression });
+        return true;
+    };
+    const changeInterval = (amount: string, unit: TriggerIntervalUnit) => {
+        if (interval === null) return false;
+        if (amount === interval.amount && unit === interval.unit) return true;
+        const everyMs = readIntervalDuration(amount, unit);
+        if (everyMs === null) return false;
+        props.onChange({ ...when, everyMs, intervalUnit: unit });
         return true;
     };
     const changeOnceDateTime = (date: string, time: string) => {
@@ -87,12 +115,37 @@ export function useTriggerScheduleCommands(props: Readonly<{
         ...(when.once === undefined && when.schedule === null && when.everyMs === undefined ? [{ key: 'expression', title: t('workflows.triggers.popover.expression'),
             description: JSON.stringify({ control: `${scope}.schedule.expression`, value: when.expression, input: { value: 'cron expression' } }),
             invoke: (input?: PluginUiJsonValueV1) => { const value = readValue(input); return value !== null && changeExpression(value); } }] : []),
+        ...(interval === null ? [] : [
+            { key: 'period', title: t('workflows.triggers.popover.interval.period'),
+                description: JSON.stringify({ control: `${scope}.schedule.period`, value: interval.amount, input: { value: 'positive whole number' } }),
+                invoke: (input?: PluginUiJsonValueV1) => { const value = readValue(input); return value !== null && changeInterval(value, interval.unit); } },
+            { key: 'unit', title: t('workflows.triggers.popover.interval.unit'),
+                description: JSON.stringify({ control: `${scope}.schedule.unit`, value: interval.unit, input: { value: INTERVAL_UNITS } }),
+                invoke: (input?: PluginUiJsonValueV1) => {
+                    const value = readValue(input);
+                    const unit = INTERVAL_UNITS.find(id => id === value);
+                    return unit !== undefined && changeInterval(interval.amount, unit);
+                } },
+        ]),
     ], { foregroundOverlay: true, contextKey: scope });
 
     return {
         repeatValue,
         repeatOptions,
         useRepeatSelect: retainedRepeat !== null,
+        interval,
+        changeIntervalUnit: (value: string) => {
+            if (interval === null) return;
+            if (scope !== undefined) { void commands.invoke('unit', { value }); return; }
+            const unit = INTERVAL_UNITS.find(id => id === value);
+            if (unit !== undefined) changeInterval(interval.amount, unit);
+        },
+        commitIntervalAmount: (value: string) => {
+            if (interval === null || value === interval.amount) return;
+            if (scope === undefined) { if (!changeInterval(value, interval.unit)) return interval.amount; }
+            else if (readIntervalDuration(value, interval.unit) === null) return interval.amount;
+            else void commands.invoke('period', { value });
+        },
         changeRepeat: (repeat: string) => { if (scope === undefined) changeRepeat(repeat); else void commands.invoke('repeat', { value: repeat }); },
         changeOnceDateTime: (value: Readonly<{ date: string; time: string }>) => {
             if (scope === undefined) changeOnceDateTime(value.date, value.time);

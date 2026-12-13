@@ -102,6 +102,15 @@ export function resolveOnceSchedule(draft: OnceScheduleDraft, nowMs = Date.now()
 export const SIMPLE_SCHEDULE_REPEATS = ['daily', 'weekdays', 'weekly'] as const;
 export type SimpleScheduleRepeat = typeof SIMPLE_SCHEDULE_REPEATS[number] | 'hourly';
 
+export const TRIGGER_INTERVAL_UNIT_MS = { minutes: 60_000, hours: 3_600_000, days: 86_400_000 } as const;
+export type TriggerIntervalUnit = keyof typeof TRIGGER_INTERVAL_UNIT_MS;
+
+export function readTriggerIntervalUnit(everyMs: number): TriggerIntervalUnit {
+    if (everyMs % TRIGGER_INTERVAL_UNIT_MS.days === 0) return 'days';
+    if (everyMs % TRIGGER_INTERVAL_UNIT_MS.hours === 0) return 'hours';
+    return 'minutes';
+}
+
 export type SimpleSchedule = Readonly<{
     repeat: SimpleScheduleRepeat;
     /** Kept while the schedule is hourly, so switching back to a day keeps its time. */

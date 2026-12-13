@@ -20,7 +20,7 @@ import type { AutomationActionTrigger } from '@happier-dev/protocol/automations/
 import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
 
 import { readSessionLifecycleKind, SESSION_ATTENTION_KIND_FILTER_POINTER } from './formatTriggerSummary';
-import { buildSimpleScheduleCron, parseSimpleSchedule, resolveOnceSchedule, type OnceScheduleDraft, type SimpleSchedule } from './triggerSchedule';
+import { buildSimpleScheduleCron, parseSimpleSchedule, resolveOnceSchedule, type OnceScheduleDraft, type SimpleSchedule, type TriggerIntervalUnit } from './triggerSchedule';
 import { toHappierLocalDateTimeDraft } from '@happier-dev/plugin-ui/presentation';
 import { withWorkflowAuthoringEngineFields } from '@/sync/domains/workflows/workflowAuthoringEngineSelection';
 import { projectWorkflowRunInputFields, buildWorkflowRunStartInputs, type WorkflowRunInputFieldState } from '@/sync/domains/workflows/workflowAuthoring';
@@ -74,12 +74,9 @@ export type TriggerWhenValue =
     | Readonly<{ kind: 'pluginEvent'; value: PluginEventTriggerInput | null; eventRef?: Readonly<{ pluginId: string; localId: string }>;
         observationOnly?: Readonly<{ kind: 'observationOnly' }>; payloadSchema?: PluginJsonSchemaV2 | null }>
     | SessionLifecycleWhen
-    /**
-     * A simple schedule, a cron kept as written, or an interval ("Every hour", `everyMs`) kept as it
-     * was saved until the person picks a simple schedule instead.
-     */
+    /** A simple schedule, a raw cron, an interval, or one absolute occurrence. */
     | Readonly<{ kind: 'schedule'; schedule: SimpleSchedule | null; expression: string; everyMs?: number; timezone: string | null;
-        once?: OnceScheduleDraft }>
+        intervalUnit?: TriggerIntervalUnit; once?: OnceScheduleDraft }>
     | Readonly<{ kind: 'prComment' | 'ciFailed'; pullRequest: Readonly<{ repository: string; number: number }> | null;
         deadline?: Extract<AutomationTriggerDefinitionInput, { kind: 'prComment' | 'ciFailed' }>['deadline'] }>;
 

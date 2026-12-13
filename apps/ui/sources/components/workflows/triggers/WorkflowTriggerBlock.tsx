@@ -21,6 +21,7 @@ import {
 import { LocalDateTimeEditor } from '@/components/ui/dateTime/LocalDateTimeEditor';
 import { FIELD_BOX_METRICS, resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { FieldValueInput } from '@/components/ui/forms/FieldValueItem';
 import { Switch } from '@/components/ui/forms/Switch';
 import {
   ValueFieldSelect,
@@ -896,21 +897,48 @@ function ScheduleTrackRows(
             </Text>
           ) : null}
         </>
-      ) : schedule === null ? (
-        when.everyMs === undefined ? (
+      ) : commands.interval !== null ? (
+        <>
           <TrackRow
-            label={t('workflows.triggers.popover.expression')}
-            trackKey={`${props.testID}-expression`}
+            label={t('workflows.triggers.popover.interval.period')}
+            trackKey={`${props.testID}-period`}
           >
-            <TrackTextField
-              testID={`${props.testID}-expression`}
-              label={t('workflows.triggers.popover.expression')}
-              value={when.expression}
-              monospace
-              onCommit={commands.commitExpression}
+            <FieldValueInput
+              fieldTestID={`${props.testID}-period`}
+              accessibilityLabel={t('workflows.triggers.popover.interval.period')}
+              value={commands.interval.amount}
+              onCommit={commands.commitIntervalAmount}
+              kind="integer"
             />
           </TrackRow>
-        ) : null
+          <TrackRow
+            label={t('workflows.triggers.popover.interval.unit')}
+            trackKey={`${props.testID}-unit`}
+          >
+            <View style={styles.selectBox}>
+              <ValueFieldSelect
+                testID={`${props.testID}-unit`}
+                label={t('workflows.triggers.popover.interval.unit')}
+                selectedId={commands.interval.unit}
+                items={commands.interval.units}
+                onSelect={commands.changeIntervalUnit}
+              />
+            </View>
+          </TrackRow>
+        </>
+      ) : schedule === null ? (
+        <TrackRow
+          label={t('workflows.triggers.popover.expression')}
+          trackKey={`${props.testID}-expression`}
+        >
+          <TrackTextField
+            testID={`${props.testID}-expression`}
+            label={t('workflows.triggers.popover.expression')}
+            value={when.expression}
+            monospace
+            onCommit={commands.commitExpression}
+          />
+        </TrackRow>
       ) : (
         <TrackRow
           label={t('workflows.triggers.popover.at')}

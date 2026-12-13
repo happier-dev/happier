@@ -291,6 +291,31 @@ describe('Run a workflow trigger inputs', () => {
             kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: expression, timezone: 'Europe/Zurich' },
         });
     });
+    it('sets an interval in minutes, hours or days and rejects a value above the stored schedule limit', async () => {
+        const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
+        const { createDefaultWhen } = await import('./sessionTriggerForm');
+        const submit = vi.fn<ExistingTriggerSubmit>(async () => {});
+        const screen = await renderScreen(<TriggerPopover testID="new-interval" anchorRef={React.createRef()}
+            onRequestClose={() => {}} whenKinds={['schedule']} sessionId={null} showThen={false}
+            initial={{ enabled: true, when: createDefaultWhen('schedule'), then: { kind: 'runWorkflow', ref: null, inputs: {} } }}
+            workflowOptions={[]} onSubmit={submit} />);
+
+        expect(screen.findHostByTestId('new-interval-repeat:interval')).not.toBeNull();
+        await screen.pressByTestIdAsync('new-interval-repeat:interval');
+        const period = () => screen.findAllByType(FieldValueItem).find(row => row.props.testID === 'new-interval-period');
+        const unit = () => screen.findAllByType(FieldSelect).find(row => row.props.testID === 'new-interval-unit');
+        expect(period()?.props.value).toBe('1');
+        expect(unit()?.props.selectedId).toBe('hours');
+        expect(unit()?.props.items.map((row: { id: string }) => row.id)).toEqual(['minutes', 'hours', 'days']);
+        await act(async () => { unit()!.props.onSelect('days'); });
+        await act(async () => { period()!.props.onCommit('24'); });
+        expect(period()?.props.value).toBe('24');
+        await act(async () => { expect(period()!.props.onCommit('25')).toBe('24'); });
+        await screen.pressByTestIdAsync('new-interval-submit');
+        expect(submit.mock.calls[0]?.[1].trigger).toMatchObject({
+            kind: 'schedule', schedule: { kind: 'interval', everyMs: 2_073_600_000, scheduleExpr: null },
+        });
+    });
     it.each(['expression', 'interval'] as const)('edits a retained %s schedule through its mounted control', async kind => {
         const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
         const { readCurrentUiContextActionReader } = await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');
@@ -1469,21 +1494,23 @@ describe('a workflow trigger in its popover (07 S4)', () => {
         expect(runsIn()?.props.selectedId).toBe('backgroundRun');
     });
     it('edits a saved interval as itself: no session copy, its repeat shown, Done writes the same interval', async () => {
+        const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
         const submit = vi.fn<ExistingTriggerSubmit>(async () => {});
         const screen = await renderScreen(<TriggerPopover testID="wf-trigger" anchorRef={React.createRef()}
             onRequestClose={vi.fn()} whenKinds={['schedule']} sessionId={null} showThen={false}
-            initial={{ when: { kind: 'schedule', schedule: null, expression: '', everyMs: 3_600_000, timezone: 'Europe/Zurich' },
+            initial={{ when: { kind: 'schedule', schedule: null, expression: '', everyMs: 3_720_001, timezone: 'Europe/Zurich' },
                 then: { kind: 'runWorkflow', ref: null, inputs: {} }, enabled: true }}
             workflowOptions={[]} onSubmit={submit} onDelete={vi.fn(async () => {})} />);
         // "Continues this session on a schedule" is a session trigger's description, not a workflow's.
         expect(screen.getTextContent()).not.toContain('workflows.triggers.kindDescription.schedule');
         // The interval reads as its own repeat, not as an empty schedule field.
-        expect(screen.findAllByType(FieldSelect).find(row => row.props.testID === 'wf-trigger-repeat')?.props.selectedId).toBe('interval');
+        expect(screen.findHostByTestId('wf-trigger-repeat:interval')).not.toBeNull();
+        expect(screen.findAllByType(FieldValueItem).find(row => row.props.testID === 'wf-trigger-period')?.props.value).toBe(String(3_720_001 / 60_000));
         expect(screen.findByTestId('wf-trigger-expression')).toBeNull();
         await screen.pressByTestIdAsync('wf-trigger-submit');
         expect(submit.mock.calls[0]?.[1].trigger).toEqual({
             kind: 'schedule', enabled: true,
-            schedule: { kind: 'interval', scheduleExpr: null, everyMs: 3_600_000, timezone: 'Europe/Zurich' },
+            schedule: { kind: 'interval', scheduleExpr: null, everyMs: 3_720_001, timezone: 'Europe/Zurich' },
         });
     });
 });

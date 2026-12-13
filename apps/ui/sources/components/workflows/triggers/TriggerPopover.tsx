@@ -882,7 +882,6 @@ export function ScheduleRows(props: Readonly<{
     const { when } = props;
     const accessoryLayout = useTriggerFieldLayout();
     const schedule = when.schedule;
-    const everyMs = when.everyMs;
     const commands = useTriggerScheduleCommands(props);
     const repeatRow = commands.useRepeatSelect ? <FieldSelect
         testID={`${props.testID}-repeat`}
@@ -908,11 +907,20 @@ export function ScheduleRows(props: Readonly<{
                 error={when.once.relative.trim() && resolveOnceSchedule(when.once) === null ? t('workflows.triggers.once.relativeInvalid') : null} />
         </>;
     }
+    if (commands.interval !== null) {
+        return <>{repeatRow}
+            <FieldValueItem accessoryLayout={accessoryLayout} testID={`${props.testID}-period`}
+                title={t('workflows.triggers.popover.interval.period')} kind="integer"
+                value={commands.interval.amount} onCommit={commands.commitIntervalAmount} />
+            <FieldSelect testID={`${props.testID}-unit`} title={t('workflows.triggers.popover.interval.unit')}
+                selectedId={commands.interval.unit} items={commands.interval.units} onSelect={commands.changeIntervalUnit} />
+        </>;
+    }
     if (schedule === null) {
-        return <>{repeatRow}{everyMs === undefined ? <FieldValueItem
+        return <>{repeatRow}<FieldValueItem
             accessoryLayout={accessoryLayout} testID={`${props.testID}-expression`}
             title={t('workflows.triggers.popover.expression')} subtitle={when.timezone ?? undefined}
-            value={when.expression} monospace autoCapitalize="none" onCommit={commands.commitExpression} /> : null}</>;
+            value={when.expression} monospace autoCapitalize="none" onCommit={commands.commitExpression} /></>;
     }
     const setSchedule = (next: typeof schedule) => props.onChange({ ...when, schedule: next, expression: buildSimpleScheduleCron(next) });
     return (
