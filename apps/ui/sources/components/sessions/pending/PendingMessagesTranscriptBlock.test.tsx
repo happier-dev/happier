@@ -58,7 +58,6 @@ const resolvePreferredServerIdForSessionId = vi.fn();
 const setClipboardStringSafe = vi.hoisted(() => vi.fn(async (_value: string) => true));
 
 let sessionValue: any = null;
-let primaryModifierConfirmationBypassAcknowledged = false;
 let settingValues: Record<string, unknown> = {};
 
 installPendingMessagesCommonModuleMocks({
@@ -73,12 +72,6 @@ installPendingMessagesCommonModuleMocks({
                     ...sessionValue,
                 },
             useSetting: (key: string) => settingValues[key],
-            storage: { getState: () => ({
-                localSettings: { primaryModifierConfirmationBypassAcknowledged },
-                applyLocalSettings: (delta: { primaryModifierConfirmationBypassAcknowledged: boolean }) => {
-                    primaryModifierConfirmationBypassAcknowledged = delta.primaryModifierConfirmationBypassAcknowledged;
-                },
-            }) },
         });
     },
     modal: async () => {
@@ -270,7 +263,7 @@ vi.mock('@/components/ui/layout/layout', () => ({
 }));
 
 describe('PendingMessagesTranscriptBlock', () => {
-    beforeEach(() => {
+    beforeEach(async () => {
         vi.resetModules();
         sendPendingMessageNow.mockReset();
         sendPendingMessageNow.mockResolvedValue({ type: 'committed', persistence: 'provider_direct' });
@@ -291,7 +284,8 @@ describe('PendingMessagesTranscriptBlock', () => {
         setClipboardStringSafe.mockResolvedValue(true);
         sessionValue = null;
         settingValues = {};
-        primaryModifierConfirmationBypassAcknowledged = false;
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.getState().applyLocalSettings({ primaryModifierConfirmationBypassAcknowledged: false });
     });
 
     function flattenStyle(style: any): Record<string, any> {
