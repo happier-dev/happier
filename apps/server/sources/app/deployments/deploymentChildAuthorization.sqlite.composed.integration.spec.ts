@@ -221,7 +221,7 @@ import { readEnvironmentSecretLaunchAdmissionInTx } from './environmentSecretLau
 import { readAdmittedDeploymentReadScopeInTx, readDeploymentReadAuthorizationInTx, readDeploymentTargetAuthorizationInTx } from './deploymentReadAuthorization';
 import { createDeploymentDomainInTx, removeDeploymentDomainInTx, prepareDeploymentDomainContentInTx } from './deploymentDomainService';
 import { isCurrentDeploymentChildInTx, readDeploymentChildAdmissionInTx, readDeploymentChildMachineReadInTx } from './deploymentChildAuthorization';
-import { isDeploymentPreparationAuthorizedInTx, readDeploymentEnvironmentSetupHttpPurpose } from './deploymentPreparationAuthorization';
+import { isDeploymentPreparationAuthorizedInTx, readDeploymentCreateHttpPurposeInTx, readDeploymentEnvironmentSetupHttpPurpose } from './deploymentPreparationAuthorization';
 import { isDeploymentChildHttpPurposeInTx, readDeploymentChildHttpPurposeInTx } from '@/app/auth/deploymentChildHttpPurpose';
 import { registerManagedMachineRoutes } from '@/app/machines/managed/managedRoutes';
 import { managedQb56Input } from '@/app/api/routes/actions/managedQb56Input.testkit';
@@ -6411,6 +6411,70 @@ describe('deployment children retain their controller Action authority', () => {
         expect(await read(parent.id), 'Configure preparation must not borrow its root parent Environment').toBe(false);
         expect(await read(foreign.environment.id)).toBe(false);
         expect(await read(f.environment.id, `srv_${'f'.repeat(32)}`)).toBe(false);
+    });
+
+    it('admits reading the selected preview template data Target Link Artifact before preview child creation while refusing another Environment Link (JOURNEYS-1212)', async () => {
+        const f = await fixture('account', 'account', { readableEnvironment: true });
+        const foreign = await fixture('account', 'account', { readableEnvironment: true });
+        const templateDataArtifact = await f.content('deployment-target-link.v1');
+        const foreignDataArtifact = await foreign.content('deployment-target-link.v1');
+        await db.deploymentTargetLink.create({
+            data: {
+                environmentId: f.environment.id,
+                createdByAccountId: f.account.id,
+                role: 'data',
+                sourceKind: 'plugin',
+                pluginId: 'happier.deployment.neon',
+                contributionLocalId: 'neon',
+                targetKind: 'data',
+                state: 'configured',
+                ...templateDataArtifact,
+            },
+        });
+        await db.deploymentTargetLink.create({
+            data: {
+                environmentId: foreign.environment.id,
+                createdByAccountId: foreign.account.id,
+                role: 'data',
+                sourceKind: 'plugin',
+                pluginId: 'happier.deployment.neon',
+                contributionLocalId: 'neon',
+                targetKind: 'data',
+                state: 'configured',
+                ...foreignDataArtifact,
+            },
+        });
+        const preview = {
+            templateEnvironmentId: f.environment.id,
+            expectedTemplateRevision: f.environmentRevision,
+            pullRequestId: crypto.randomUUID(),
+            runtimeTargetLinkId: f.link.id,
+        };
+        const binding = withMintedChildPlan({
+            ...f.authorization.binding,
+            actionId: 'deployments.environments.create',
+            environmentId: undefined,
+            deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1('deployments.environments.create', {
+                mode: 'apply',
+                projectSourceId: f.environment.projectSourceId,
+                requestKey: crypto.randomUUID(),
+                preview,
+                protection: 'nonProduction',
+                purpose: 'preview',
+                deployerMode: 'managers',
+            }),
+        });
+        const readArtifact = (artifactId: string) => readDeploymentCreateHttpPurposeInTx(
+            db,
+            binding,
+            'deployments.environments.create',
+            { method: 'GET', path: `/v1/artifacts/${artifactId}`, routeInput: { id: artifactId } },
+        );
+        expect(await readArtifact(templateDataArtifact.contentArtifactId)).toMatchObject({
+            rootActionId: 'deployments.environments.create',
+            effectActionId: 'deployments.environments.create',
+        });
+        expect(await readArtifact(foreignDataArtifact.contentArtifactId)).toBeNull();
     });
 
     it('reads backup setup defaults under its exact signed Environment preview root', async () => {

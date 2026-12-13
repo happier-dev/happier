@@ -194,7 +194,9 @@ export async function readAdmittedDeploymentScopeInTx(tx: Tx,
                 catalogSources: preparation.catalogSources?.filter(selected => selected.machineId === setupReceiverMachineId),
                 deployments: preparation.deployments.filter(selected => selected.machineId === setupReceiverMachineId),
             }),
-        } : preparation;
+        } : preparation?.operation === 'template'
+            // Only the root's Environment GET below spends this copied source.
+            ? { ...preparation, copyFrom: undefined } : preparation;
     const admissions = selectedReferenceEnvironmentId !== undefined ? [] : [selectedPreparation, binding.deploymentNativeAdmission,
         binding.deploymentReadAdmission, binding.deploymentLinkAdmission, binding.registryAppUpdateAdmission].filter(admission => admission !== undefined);
     if (admissions.length === 0 && binding.environmentId === undefined && acceptedEnvironmentId === undefined
@@ -246,6 +248,9 @@ export async function readAdmittedDeploymentScopeInTx(tx: Tx,
                 if (preparation.preview) seeds.environment.add(preparation.preview.templateEnvironmentId);
                 if (preparation.copyFrom) seeds.environment.add(preparation.copyFrom.environmentId);
                 if (preparation.previewCompanionOfEnvironmentId) seeds.environment.add(preparation.previewCompanionOfEnvironmentId);
+            }
+            if (preparation.operation === 'template' && preparation.copyFrom && !preparationEffectRead) {
+                seeds.environment.add(preparation.copyFrom.environmentId);
             }
         }
         if (preparation?.operation === 'prepare') {
@@ -392,7 +397,7 @@ export async function readAdmittedDeploymentScopeInTx(tx: Tx,
     if (readActionId === PROJECT_SOURCE_READ_ACTION_ID_V1
         && deploymentOperationForRootActionV1(binding.actionId, preparation) === 'teardown') sourceIds.clear();
     if (selectedPreparation?.operation === 'setup' && readActionId === PROJECT_SOURCE_READ_ACTION_ID_V1) {
-        sourceIds.clear();
+        // Keep Sources expanded from the admitted deploy Environments alongside catalog app Sources.
         for (const selected of selectedPreparation.catalogSources ?? []) sourceIds.add(selected.source.id);
     }
     if (preparation?.operation === 'create' && readActionId === PROJECT_SOURCE_READ_ACTION_ID_V1 && !preparation.newProject) {
@@ -1969,15 +1974,12 @@ export async function readDeploymentCreateHttpPurposeInTx(tx: Tx, binding: Exter
             // Every Environment-creating root (Create, adoption) owns one create-only candidate id.
             || deploymentPreparationOperationForActionV1(binding.actionId) === 'create'
                 && admission.catalogApp === undefined
-                && artifactId === createDeploymentPreparationContentArtifactIdV1(binding, 'environment')
-            || admission.preview && await tx.deploymentEnvironment.findFirst({ where: {
-                id: admission.preview.templateEnvironmentId, contentArtifactId: artifactId,
-            }, select: { id: true } }))) return admit(true);
+                && artifactId === createDeploymentPreparationContentArtifactIdV1(binding, 'environment'))) return admit(true);
         if (!childEffect && admission.preview && await tx.deploymentDomain.findFirst({ where: {
             environmentId: admission.preview.templateEnvironmentId, contentArtifactId: artifactId,
         }, select: { id: true } })) return admit(true);
         const selectedEnvironmentIds = [environmentId, ...(!childEffect ? [admission.copyFrom?.environmentId,
-            admission.previewCompanionOfEnvironmentId] : [])]
+            admission.preview?.templateEnvironmentId, admission.previewCompanionOfEnvironmentId] : [])]
             .filter((id): id is string => id !== undefined && id !== null);
         if (selectedEnvironmentIds.length && await tx.deploymentEnvironment.findFirst({ where: { id: { in: selectedEnvironmentIds },
             OR: [{ contentArtifactId: artifactId }, ...(!childEffect || deployEffect
@@ -2197,10 +2199,21 @@ async function readTemplateInstantiationAuthorizationInTx(tx: Tx,
     if (!machine.ok) return machine;
     const environmentId = await readTemplateEnvironmentId(tx, binding, admission);
     if (!environmentId) return admission.environment.kind === 'create' && admission.target.kind === 'new' ? { ok: true } : preparationScopeDenied;
+    const knownSourceAdmission = source?.ok
+        ? { projectSourceId: source.source.id, admission: projectDeploymentSourceAdmission(source) } : undefined;
     const loaded = await loadDeploymentEnvironmentInTx(tx, binding.accountId, binding.serverIdentityId, environmentId, authentication,
-        undefined, source?.ok ? { projectSourceId: source.source.id, admission: projectDeploymentSourceAdmission(source) } : undefined);
-    return loaded.ok && loaded.admission.canManage && await matchesTemplateEnvironmentScopeInTx(tx, binding, admission, loaded.row)
-        ? { ok: true } : preparationScopeDenied;
+        undefined, knownSourceAdmission);
+    if (!loaded.ok || !loaded.admission.canManage || !await matchesTemplateEnvironmentScopeInTx(tx, binding, admission, loaded.row)) {
+        return preparationScopeDenied;
+    }
+    if (admission.copyFrom) {
+        const copied = await loadDeploymentEnvironmentInTx(tx, binding.accountId, binding.serverIdentityId,
+            admission.copyFrom.environmentId, authentication, undefined, knownSourceAdmission);
+        if (!copied.ok || !copied.admission.canManage || copied.row.deletedAt || copied.row.id === loaded.row.id
+            || copied.row.projectSourceId !== loaded.row.projectSourceId) return preparationScopeDenied;
+        if (copied.row.revision !== admission.copyFrom.expectedRevision) return { ok: false, code: 'source_changed' };
+    }
+    return { ok: true };
 }
 
 /** Setup spends current requester Manage on every prepared catalog app in one batched pass. */
@@ -2211,7 +2224,7 @@ async function admitSetupCatalogAppsInTx(tx: Tx, binding: ExternalActionExecutio
     if (catalogApps.length === 0) return true;
     const allowedTargets = new Set(machineTargets ?? []);
     for (const app of catalogApps) {
-        if (!allowedTargets.has(app.machineId)) return false;
+        if (app.copyFrom || !allowedTargets.has(app.machineId)) return false;
         if (app.environment.kind === 'create' && app.environment.controllerMachineId !== app.machineId) return false;
     }
     const sourceIds = [...new Set(catalogApps.flatMap(app => app.source ? [app.source.id] : []))];
