@@ -246,6 +246,8 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     const framed = props.framed !== false;
     const scrollHost = framed ? props.scrollHost ?? 'overlay' : 'overlay';
     const sheet = framed && props.presentation === 'sheet';
+    // A phone sheet's footer keeps this much under its actions: the flow footer's room, whatever the sheet's header.
+    const sheetFooterBottomPx = theme.space.s24;
     const fullscreen = framed && props.presentation === 'fullscreen';
     const bodyScroll = framed ? props.bodyScroll ?? 'none' : 'none';
     // `bounded` sizes to its content up to the viewport bound; `body` and fullscreen take the bound as their height.
@@ -547,7 +549,8 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
 
                 {framed && props.footer != null ? (
                     <View testID="modal-card-footer" onLayout={onFooterLayout} style={[styles.footer, props.header === 'question'
-                        ? [styles.questionFooter, { paddingHorizontal: resolveFlowSheetGutterPx(theme, sheet), ...(sheet ? { paddingTop: theme.space.s12, paddingBottom: theme.space.s24 } : null) }] : null, props.footerStyle]}>
+                        ? [styles.questionFooter, { paddingHorizontal: resolveFlowSheetGutterPx(theme, sheet), ...(sheet ? { paddingTop: theme.space.s12, paddingBottom: sheetFooterBottomPx } : null) }]
+                        : sheet ? { paddingBottom: sheetFooterBottomPx } : null, props.footerStyle]}>
                         {/* Dialog actions are one `normal`-tier family: primary, secondary and destructive all take
                             the same `label` words and geometry a WebAlert action uses. */}
                         <ModalCardFlowBackContext.Provider value={headBack === null ? props.back ?? null : null}>

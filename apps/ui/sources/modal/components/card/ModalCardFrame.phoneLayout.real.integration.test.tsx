@@ -94,3 +94,26 @@ it('reaches the last declared plan source through the real Compare plans sheet b
         host.remove();
     }
 });
+
+/** One footer rule on a phone sheet: its actions keep the flow footer's room below them, whatever the sheet's header. */
+it.each([undefined, 'question'] as const)('keeps 24 below a phone sheet footer\'s actions with header %s', async (header) => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    function Body() {
+        return <View style={{ height: 120 }} />;
+    }
+    try {
+        await act(async () => root.render(<CustomModal visible onClose={() => {}}
+            config={{ id: 'footer-room', type: 'custom', component: Body, chrome: {
+                kind: 'card', title: 'Footer room', testID: 'sheet', phonePresentation: 'sheet', scrollHost: 'bounded',
+                ...(header ? { header } : {}),
+                footer: <View testID="actions" style={{ height: 44 }} />,
+            } }} />));
+        const layout = await measureWebLayout(document.body, { viewport: { width: 390, height: 844 }, settle: (replay: () => Promise<void>) => act(replay) });
+        expect(layout.rect('modal-card-footer').bottom - layout.rect('actions').bottom).toBe(24);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});

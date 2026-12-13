@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { type ReactTestInstance } from 'react-test-renderer';
 import { StyleSheet } from 'react-native';
+import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { Text } from '@/components/ui/text/Text';
@@ -247,5 +248,39 @@ describe('PersonalizeConfigSlot', () => {
         expect(screen.findByTestId('personalize-config-primary')?.props.accessibilityState).toMatchObject({
             disabled: true,
         });
+    });
+
+    // A step's scroller meets the sheet footer: it fades into it, and into the head, at whichever edge has more to read.
+    it('fades the scrolled body into its footer instead of cutting it', async () => {
+        const rn = await import('react-native');
+        const originalPlatformOs = rn.Platform.OS;
+        (rn.Platform as unknown as { OS: string }).OS = 'web';
+        vi.resetModules();
+        const { PersonalizeConfigSlot: Slot } = await import('./PersonalizeConfigSlot');
+        const maskOf = (scrollView: ReactTestInstance): string | undefined => {
+            const entries: unknown[] = [scrollView.props.style].flat(Infinity);
+            return entries.map((entry) => (entry && typeof entry === 'object' ? (entry as { maskImage?: string }).maskImage : undefined)).find((mask) => mask !== undefined);
+        };
+        const measure = async (scrollView: ReactTestInstance, offsetY: number) => {
+            await act(async () => {
+                scrollView.props.onLayout({ nativeEvent: { layout: { width: 358, height: 300 } } });
+                scrollView.props.onContentSizeChange(358, 900);
+                scrollView.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: offsetY }, layoutMeasurement: { width: 358, height: 300 }, contentSize: { width: 358, height: 900 } } });
+            });
+        };
+        try {
+            const screen = await renderScreen(<Slot primarySizing="sheetFooter" controller={{ body: <Text>Tall body</Text>, primaryLabel: 'Next' }} testID="fade-config" />);
+            const body = screen.findByType('ScrollView');
+            await measure(body, 0);
+            const atTop = maskOf(screen.findByType('ScrollView'));
+            expect(atTop, 'the footer edge fades while more is below').toBeDefined();
+            await measure(body, 600);
+            const atEnd = maskOf(screen.findByType('ScrollView'));
+            expect(atEnd).toBeDefined();
+            expect(atEnd).not.toBe(atTop);
+        } finally {
+            (rn.Platform as unknown as { OS: string }).OS = originalPlatformOs;
+            vi.resetModules();
+        }
     });
 });

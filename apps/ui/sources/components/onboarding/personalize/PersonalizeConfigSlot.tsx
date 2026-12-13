@@ -1,9 +1,11 @@
 import * as React from 'react';
-import { ScrollView, View } from 'react-native';
+import { Platform, ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierModalCardFooterActions } from '@happier-dev/plugin-ui/presentation';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
+import { resolveVerticalScrollEdgeMaskStyle } from '@/components/ui/scroll/resolveScrollEdgeMaskStyle';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
@@ -200,6 +202,13 @@ export function PersonalizeConfigSlot(props: PersonalizeConfigSlotProps): React.
     const showSkip = controller.showSkip !== false && Boolean(controller.onSkip);
     const showPrimary = Boolean(controller.onPrimary);
     const hasActions = showBack || showSkip || showPrimary;
+    // The scrolled body fades into the head and the sheet footer at whichever edge has more to read (the mask is a web
+    // style), as a card's own scrolled body does, so a tile is never sliced by a hard cut.
+    const faded = Platform.OS === 'web';
+    const fades = useScrollEdgeFades({ enabledEdges: { top: faded, bottom: faded } });
+    const maskStyle = React.useMemo(() => faded
+        ? resolveVerticalScrollEdgeMaskStyle(fades.visibility, { fadeSize: theme.space.s16 }) : null,
+    [faded, fades.visibility, theme.space.s16]);
 
     // Flow layout (D18): the body flows at natural height inside the desktop
     // column's single outer ScrollView — never bounded by an inner scroller — and
@@ -257,9 +266,11 @@ export function PersonalizeConfigSlot(props: PersonalizeConfigSlotProps): React.
         <View testID={testID} style={styles.root}>
             <ScrollView
                 testID={`${testID}-body`}
-                style={styles.body}
+                style={[styles.body, maskStyle]}
                 contentContainerStyle={styles.bodyContent}
                 showsVerticalScrollIndicator={false}
+                {...(faded ? { onLayout: fades.onViewportLayout, onContentSizeChange: fades.onContentSizeChange, onScroll: fades.onScroll,
+                    onMomentumScrollEnd: fades.onMomentumScrollEnd, scrollEventThrottle: 16 } : null)}
             >
                 {controller.body}
             </ScrollView>
