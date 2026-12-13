@@ -1195,8 +1195,19 @@ export async function resolvePackageCommandPolicy(commandArgs, options = {}) {
   if (['sh', 'bash'].includes(facts.command)) {
     const repoRoot = options.repoRoot ?? COMMAND_REPO_ROOT;
     const cwd = options.cwd ?? process.cwd();
-    for (const args of await readShellCommandLines(commandArgs, { repoRoot, cwd })) {
+    const inline = commandArgs.length > 3 && commandArgs[1] === '-c';
+    const commands = await readShellCommandLines(inline ? commandArgs.slice(0, 3) : commandArgs, { repoRoot, cwd });
+    for (const args of commands) {
       refuseRawProjectCompiler(normalizeCommandArguments(args, cwd, repoRoot), repoRoot);
+    }
+    // Pinned UI journeys stage a source revision and overlay through shell
+    // positional arguments. Recognize the literal final runner, including
+    // expanded runner options, without rewriting the shell or its arguments.
+    const runner = commands.at(-1);
+    if (inline && /^pnpm --dir packages\/tests run test:ui:e2e(?:\s|$)/u.test(commandArgs[2].trimEnd().split('\n').at(-1)?.trimStart())
+      && runner?.slice(0, 5).join(' ') === 'pnpm --dir packages/tests run test:ui:e2e') {
+      const child = await resolvePackageCommandPolicy(runner, { ...options, repoRoot, cwd: repoRoot, packageDir: undefined });
+      if (child.browserRunner === '1' && child.kind === 'source-test') return child;
     }
   }
   if (['node', 'nodejs'].includes(facts.command)

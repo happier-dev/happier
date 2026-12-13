@@ -5630,3 +5630,39 @@ test('the UI e2e Playwright wrapper leaves artifact preparation to its runtime o
     assert.equal(policy.kind, 'runtime', config);
   }
 });
+
+test('the pinned shell launcher inherits the registered UI e2e validation policy', async () => {
+  const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
+  const options = { repoRoot, cwd: repoRoot, env: {} };
+  const runner = 'pnpm --dir packages/tests run test:ui:e2e suites/ui-e2e/auth.oauth.provisioningChoice.optional.plain.github.spec.ts --output="$journey_evidence/test-results" --workers=1 --retries=0 --reporter=line';
+  const launcher = [
+    'set -eu',
+    'journey_pin=d8edcebe5ddedec838de17c96461528587b9ae8d',
+    'journey_base=$(node --input-type=module - "$journey_pin" <<\'JS\'',
+    "throw new Error('classifier must never execute source discovery');",
+    'JS',
+    ')',
+    'journey_source="$HAPPIER_REMOTE_EXEC_COMMAND_TEMP/replay"',
+    'cp -a --reflink=auto "$journey_base" "$journey_source"',
+    'printf \'%s\' "$1" | base64 -d > "$HAPPIER_REMOTE_EXEC_COMMAND_TEMP/tests.patch"',
+    'cd "$journey_source"',
+    'patch --batch --forward --fuzz=0 -p1 < "$HAPPIER_REMOTE_EXEC_COMMAND_TEMP/tests.patch"',
+    'export HAPPIER_SESSION_JOURNEY_SOURCE_PIN="$journey_pin"',
+    runner,
+  ].join('\n');
+  const args = ['bash', '-c', launcher, 'session-journey-1213', 'cGF0Y2g='];
+  const policy = await commandPolicy.resolvePackageCommandPolicy(args, options);
+  assert.equal(policy.commandClass, 'targeted-validation');
+  assert.equal(policy.heavyClass, 'validation');
+  assert.equal(policy.kind, 'source-test');
+  assert.equal(policy.component, 'packages/tests');
+  assert.equal(policy.admissionScript, undefined, 'keep the original launcher and its positional overlay');
+  const data = await commandPolicy.resolvePackageCommandPolicy([
+    'bash', '-c', `cat <<'EOF_DATA'\n${runner}\nEOF_DATA`, args[3], args[4],
+  ], options);
+  assert.equal(data.commandClass, 'unclassified', 'a tool name in a heredoc is payload data');
+  const opaque = await commandPolicy.resolvePackageCommandPolicy([
+    'bash', '-c', launcher.replace(runner, 'pnpm --dir packages/tests run "$TEST_SCRIPT"'), args[3], args[4],
+  ], options);
+  assert.equal(opaque.commandClass, 'unclassified', 'the registered runner must be statically identified');
+});
