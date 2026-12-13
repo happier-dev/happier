@@ -1225,6 +1225,7 @@ export function createAdmissionBroker({ root,
       && (item === newArrival || item.waitingForCpu)
       && minimumCpuCores(item) <= initialBudget.unreservedCpuCores + (isCommitEntry(item) ? COMMIT_ENTRY_CPU_SHARE : 0)))) {
       await observe();
+      memoryObserved = true;
       cpu = readCpuForOffer();
       orderWaiting();
     }
@@ -1345,17 +1346,8 @@ export function createAdmissionBroker({ root,
         else if (item.locks.length) send(item.socket, { kind: 'capacity-wait' });
         continue;
       }
-      // Announced to the waiter (its client logs it), so a backfill is visible in the run's log.
-      const backfill = borrowKiB > 0 ? { borrowedKiB: borrowKiB, headStartInMs: Math.max(0, headStartAt - Date.now()) } : undefined;
-      if (backfill) backfillCount += 1;
-      if (borrowKiB > 0) {
-        availableMemoryKiB += borrowKiB;
-        lendableKiB -= borrowKiB;
-        // The counter can exceed the capped reservation; lend from the cap.
-        headPledge.memoryKiB = Math.min(headPledge.memoryKiB, headReservation(head).memoryKiB) - borrowKiB;
-      }
-      item.waitingForMemory = minimumFloorKiB > availableMemoryKiB;
       if (!fits) {
+        item.waitingForMemory = minimumFloorKiB > availableMemoryKiB;
         item.waitingForCpu = !item.waitingForMemory;
         if (item.noWait) refuse(item, item.waitingForMemory ? 'HSTACK_MEMORY_BUSY' : 'HSTACK_CPU_BUSY');
         else {
@@ -1392,6 +1384,21 @@ export function createAdmissionBroker({ root,
       // leave a slot that its client was never offered.
       const resources = readResources(item);
       if (!resources) continue;
+      // The shared recovery sample can predate growth outside every admitted
+      // slot. Re-evaluate the offer from a fresh host observation before charging it.
+      if (!memoryObserved) {
+        await observe();
+        return drain({ memoryObserved: true });
+      }
+      // Announced to the waiter (its client logs it), so a backfill is visible in the run's log.
+      const backfill = borrowKiB > 0 ? { borrowedKiB: borrowKiB, headStartInMs: Math.max(0, headStartAt - Date.now()) } : undefined;
+      if (backfill) {
+        backfillCount += 1;
+        availableMemoryKiB += borrowKiB;
+        lendableKiB -= borrowKiB;
+        // The counter can exceed the capped reservation; lend from the cap.
+        headPledge.memoryKiB = Math.min(headPledge.memoryKiB, headReservation(head).memoryKiB) - borrowKiB;
+      }
       const slotId = randomUUID();
       const pressureExempt = cpuCores > availableCpuCores;
       hasExemption ||= pressureExempt;

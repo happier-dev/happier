@@ -2727,6 +2727,50 @@ test('a reconnect burst shares one capacity walk and answers sample before anoth
   clients.forEach(client => client.socket.destroy());
 });
 
+test('new work cannot reserve memory from before an unadmitted resident grew', linux, async t => {
+  captureRecoveryClock(t);
+  let availableMemoryKiB = 40;
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB, totalMemoryKiB: 100 }),
+  });
+  const retained = await acquire(root, 70, t);
+  const oldObservation = await requestAdmissionSample(root);
+  assert.equal(oldObservation.waitingCount, 1);
+  assert.equal(oldObservation.unreservedMemoryKiB, 40);
+
+  // The host measurement already subtracts non-broker resident pages.
+  // This resident grows without releasing a slot or sending a broker event.
+  availableMemoryKiB = 5;
+  const next = await acquire(root, 20, t, { noWait: true });
+  const outcome = await next.next();
+  assert.equal(outcome.kind, 'refused');
+  assert.equal(outcome.reason, 'HSTACK_MEMORY_BUSY');
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 1);
+  retained.socket.destroy();
+});
+
+test('only an actual offer refreshes the sample shared by a burst of memory waiters', linux, async t => {
+  captureRecoveryClock(t);
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: 40, totalMemoryKiB: 100 }),
+  });
+  const head = await acquire(root, 70, t);
+  const before = await requestAdmissionSample(root);
+
+  const reconnects = await Promise.all(Array.from({ length: 8 }, (_, index) =>
+    acquire(root, 60, t, { arrivedAt: Date.now() - 100 - index })));
+  const blocked = await requestAdmissionSample(root);
+  assert.equal(blocked.waitingCount, reconnects.length + 1);
+  assert.equal(blocked.sampleCount, before.sampleCount);
+
+  const offer = await acquire(root, 20, t);
+  assert.equal((await offer.next()).kind, 'reserved');
+  assert.equal((await requestAdmissionSample(root)).sampleCount, blocked.sampleCount + 1);
+  offer.socket.destroy();
+  head.socket.destroy();
+  reconnects.forEach(client => client.socket.destroy());
+});
+
 test('broker replacement orders reconnecting waiters by their original arrival', linux, async t => {
   const clock = captureRecoveryClock(t);
   let availableMemoryKiB = 0;
