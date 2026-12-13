@@ -42,7 +42,10 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
   const limits = { ...defaultVoiceBridgeLimits, ...options.limits };
   validateProviderBudget(options.providerBudget ?? {});
   for (const [name, value] of Object.entries(limits)) {
-    if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`${name} must be a positive integer`);
+    if (name === 'maxTtsCharsPerTurn' && value === undefined) continue;
+    if (value === undefined || !Number.isSafeInteger(value) || value <= 0) {
+      throw new Error(`${name} must be a positive integer`);
+    }
   }
   const sockets = new WebSocketServer({
     noServer: true,

@@ -92,9 +92,13 @@ send buffer budget.
 | `VOICE_BRIDGE_MAX_MESSAGES_PER_SECOND` | 60 | Inbound data messages |
 | `VOICE_BRIDGE_MAX_TURNS_PER_SESSION` | 120 | LLM requests, including tool follow-ups |
 | `VOICE_BRIDGE_MAX_LLM_OUTPUT_TOKENS` | 1024 | OpenAI-compatible `max_tokens` |
-| `VOICE_BRIDGE_MAX_TTS_CHARS_PER_TURN` | 4000 | UTF-16 code units budgeted for speech |
+| `VOICE_BRIDGE_MAX_TTS_CHARS_PER_TURN` | Unset | Optional UTF-16 code unit budget for each turn. Reaching it ends the reply as incomplete. |
 | `VOICE_BRIDGE_MAX_CONCURRENT_SESSIONS` | 200 | Connections and pending admissions per replica |
 | `VOICE_BRIDGE_MAX_SOCKET_BUFFERED_BYTES` | 2097152 | Outbound WebSocket queue per client |
+
+Speech is sent to the synthesis provider in batches of at most 4,000 UTF-16
+code units. When the model reaches its output token limit, the reply is marked
+incomplete and includes any speech already synthesized. Partial tools are discarded.
 
 Each committed user turn and complete tool-result batch admits at most one
 assistant response. Repeated `response.create` events consume the same turn;

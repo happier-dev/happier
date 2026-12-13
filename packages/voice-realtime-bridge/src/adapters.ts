@@ -11,7 +11,8 @@ export type Tool = { type: 'function'; function: { name: string; description?: s
 export type Message =
   | { role: 'system' | 'user' | 'assistant'; content: string; tool_calls?: ToolCall[] }
   | { role: 'tool'; content: string; tool_call_id: string };
-export type LlmEvent = { text: string } | { firstToolDelta: true } | { calls: ToolCall[] } |
+export type LlmIncompleteReason = 'max_output_tokens' | 'content_filter';
+export type LlmEvent = { text: string } | { firstToolDelta: true } | { calls: ToolCall[] } | { incomplete: LlmIncompleteReason } |
   { usage: { input: number; output: number; cached: number } };
 export type Llm = (messages: Message[], tools: Tool[], signal: AbortSignal, maxOutputTokens?: number) => AsyncIterable<LlmEvent>;
 export type Tts = (text: string, signal: AbortSignal) => AsyncIterable<Uint8Array>;
@@ -115,7 +116,7 @@ export function createOpenAiCompatibleLlm(options: HttpOptions & { model: string
     }, signal);
     const calls = new Map<number, ToolCall>();
     let completedTurn = false;
-    let truncated = false;
+    let incomplete: LlmIncompleteReason | undefined;
     for await (const frame of sse(body)) {
       if (frame === null) { completedTurn = true; break; }
       if (frame.error) throw new Error('voice_upstream_failed');
@@ -126,7 +127,8 @@ export function createOpenAiCompatibleLlm(options: HttpOptions & { model: string
       }
       const choice = record(array(frame.choices)[0]);
       if (choice.finish_reason === 'tool_calls') completedTurn = true;
-      if (choice.finish_reason === 'length' || choice.finish_reason === 'content_filter') truncated = true;
+      if (choice.finish_reason === 'length') incomplete = 'max_output_tokens';
+      if (choice.finish_reason === 'content_filter') incomplete = 'content_filter';
       const delta = record(choice.delta);
       if (typeof delta.content === 'string' && delta.content) yield { text: delta.content };
       const fragments = array(delta.tool_calls);
@@ -142,7 +144,11 @@ export function createOpenAiCompatibleLlm(options: HttpOptions & { model: string
         calls.set(index, call);
       }
     }
-    if (calls.size && (!completedTurn || truncated)) throw new Error('voice_upstream_invalid_tool_call');
+    if (incomplete) {
+      yield { incomplete };
+      return;
+    }
+    if (calls.size && !completedTurn) throw new Error('voice_upstream_invalid_tool_call');
     const completed = [...calls.entries()].sort(([a], [b]) => a - b).map(([, call]) => call);
     for (const call of completed) {
       if (!call.id || !call.function.name) throw new Error('voice_upstream_invalid_tool_call');

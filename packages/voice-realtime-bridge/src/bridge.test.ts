@@ -46,7 +46,8 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
   budget?: bridgeModule.VoiceProviderBudget, initialUsage?: bridgeModule.VoiceProviderUsage, omitUsage = false,
   options: { measurePrompt?: boolean; allowReconnect?: boolean; ttsFailure?: {
     transport: 'http' | 'cartesia_message' | 'cartesia_upgrade'; status: number; code?: string;
-  }; interruptCartesia?: boolean; deadlineCause?: HostedVoiceDeadlineCause } = {}) {
+  }; interruptCartesia?: boolean; deadlineCause?: HostedVoiceDeadlineCause;
+    textTail?: string; textFinishReason?: 'length'; partialTool?: boolean } = {}) {
   const requests: Array<{ messages: unknown[]; tools?: unknown[]; max_tokens?: number }> = [];
   const synthesis: string[] = [];
   const closed = { llm: false, tts: false };
@@ -92,7 +93,16 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
       res.on('close', () => { closed.llm = true; });
     } else {
       delta({ content: alternateSpeech ? 'First clause, N' : 'First sentence. N' });
-      releaseText = () => { delta({ content: 'ext sentence.' }); end(); };
+      releaseText = () => {
+        delta({ content: options.textTail ?? 'ext sentence.' });
+        if (options.partialTool) {
+          delta({ tool_calls: [{ index: 0, id: 'a', function: { name: 'lookup', arguments: '{"id":' } }] });
+        }
+        if (options.textFinishReason) {
+          res.write('data: ' + JSON.stringify({ choices: [{ delta: {}, finish_reason: options.textFinishReason }] }) + '\n\n');
+        }
+        end();
+      };
     }
   });
   const stt = new WebSocketServer({ noServer: true });
@@ -630,7 +640,7 @@ it.each([
   expect(await client.closed).toBe(1008);
 });
 
-it('limits generated tokens and synthesized text independently', async () => {
+it('keeps an explicit speech budget and reports when it cuts off a reply', async () => {
   const f = await fixture(10_000, false, { maxLlmOutputTokens: 7, maxTtsCharsPerTurn: 5 });
   const client = f.connect();
   await client.event('session.created');
@@ -638,9 +648,69 @@ it('limits generated tokens and synthesized text independently', async () => {
   client.send(create);
   await vi.waitFor(() => expect(f.requests).toHaveLength(1));
   f.release();
-  await client.event('response.done');
+  const done = await client.event('response.done');
+  expect(f.requests).toHaveLength(1);
   expect(f.requests[0]?.max_tokens).toBe(7);
   expect(f.synthesis.join('')).toBe('First');
+  expect(done.response).toMatchObject({
+    status: 'incomplete',
+    status_details: { type: 'incomplete', reason: 'max_speech_characters' },
+  });
+});
+
+it('preserves the spoken prefix and discards a partial tool when the model reaches its output limit', async () => {
+  const f = await fixture(10_000, false, {}, false, { maxTokens: 50_000 }, undefined, false, {
+    textFinishReason: 'length', partialTool: true,
+  });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send(user);
+  client.send(create);
+  await client.event('response.output_audio.delta');
+  f.release();
+  const done = await client.event('response.done');
+  expect(f.requests).toHaveLength(1);
+  expect(f.synthesis.join(' ')).toBe('First sentence. Next sentence.');
+  expect(client.events.filter(event => event.type === 'response.function_call_arguments.done')).toHaveLength(0);
+  expect(done.response).toMatchObject({
+    status: 'incomplete',
+    status_details: { type: 'incomplete', reason: 'max_output_tokens' },
+    output: [{ content: [{ transcript: 'First sentence. Next sentence.' }] }],
+  });
+});
+
+it('synthesizes the whole reply across bounded provider requests after 4,000 code units', async () => {
+  const textTail = 'ext ' + 'voice output '.repeat(350) + 'finished.';
+  const text = 'First sentence. N' + textTail;
+  const f = await fixture(10_000, false, {}, false, undefined, undefined, false, { textTail });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send(user);
+  client.send(create);
+  await client.event('response.output_audio.delta');
+  f.release();
+  const done = await client.event('response.done');
+  expect(f.requests).toHaveLength(1);
+  expect(f.synthesis).toHaveLength(4);
+  expect(f.synthesis.every(chunk => chunk.length <= 4_000)).toBe(true);
+  expect(f.synthesis.join(' ')).toBe(text);
+  expect(done.response).toMatchObject({ status: 'completed', output: [{ content: [{ transcript: text }] }] });
+});
+
+it('ends with the typed turn limit refusal without sending another provider request', async () => {
+  const f = await fixture(10_000, false, { maxTurnsPerSession: 1 });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send(user);
+  client.send(create);
+  await client.event('response.output_audio.delta');
+  f.release();
+  await client.event('response.done', event => event.response.status === 'completed');
+  client.send(user);
+  client.send(create);
+  expect((await client.event('error')).error.code).toBe('voice_turn_limit');
+  expect(await client.closed).toBe(1008);
+  expect(f.requests).toHaveLength(1);
 });
 
 it('creates exactly one response for each user turn and complete tool-result batch', async () => {

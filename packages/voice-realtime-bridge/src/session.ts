@@ -1,14 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { createStreamingSpeechTextChunker } from '@happier-dev/protocol/voice/speechText';
+import { batchSpeechTextForSynthesis, createStreamingSpeechTextChunker } from '@happier-dev/protocol/voice/speechText';
 import type { HostedVoiceConversationStopCause, HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
 import WebSocket from 'ws';
 import { createIngressBudget, type VoiceBridgeLimits } from './limits.js';
-import { record, string, TtsProviderRejection, type Llm, type Message, type Stt, type SttEvent, type Tool, type ToolCall, type TtsSession } from './adapters.js';
+import { record, string, TtsProviderRejection, type Llm, type LlmIncompleteReason, type Message, type Stt, type SttEvent, type Tool, type ToolCall, type TtsSession } from './adapters.js';
 import { createProviderUsage, providerBudgetRefusal, usedProviderTokens, type VoiceProviderBudget, type VoiceProviderUsage } from './usage.js';
 
 export type Providers = { stt: Stt; llm: Llm; tts: TtsSession | null };
 type Output = { id: string; message: { role: 'assistant'; content: string; tool_calls?: ToolCall[] }; segments: { endMs: number; text: string }[] };
 type Send = (type: string, fields?: object) => void;
+
+// Stay below the OpenAI speech fallback's 4,096-character request limit.
+const synthesisInputLimits = { maxInputCharacters: 4000 };
 
 const BASE64_VALUE_TABLE = (() => {
   const table = new Int8Array(128).fill(-1);
@@ -214,31 +217,45 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     const message: Output['message'] = { role: 'assistant', content: '' };
     const segments: Output['segments'] = [];
     let calls: ToolCall[] = [];
+    let incomplete: LlmIncompleteReason | 'max_speech_characters' | undefined;
     let bytes = 0;
-    let ttsCharsRemaining = limits.maxTtsCharsPerTurn;
+    let ttsCharsRemaining = limits.maxTtsCharsPerTurn ?? Infinity;
     let audio: Promise<void> = Promise.resolve();
     let audioFailure: unknown;
     // LLM retrieval continues while each ready clause synthesizes. Only one clause owns the PCM stream.
-    const queue = (text: string) => {
+    const queue = (text: string, continuedWord = false) => {
       audio = audio.then(async () => {
         if (signal.aborted || audioFailure) return;
         const refusal = providerBudgetRefusal(usage, budget, text.length);
         if (refusal) return stop(refusal);
         usage.ttsCharacters += text.length;
-        send('response.output_audio_transcript.delta', { ...fields, delta: (segments.length ? ' ' : '') + text });
+        const transcript = (segments.length && !continuedWord ? ' ' : '') + text;
+        send('response.output_audio_transcript.delta', { ...fields, delta: transcript });
         for await (const pcm of tts.synthesize(text, signal)) {
           if (signal.aborted) break;
           bytes += pcm.byteLength;
           playingResponseId = id;
           send('response.output_audio.delta', { ...fields, delta: toBufferView(pcm).toString('base64') });
         }
-        if (!signal.aborted) segments.push({ endMs: bytes / 48, text });
+        if (!signal.aborted) segments.push({ endMs: bytes / 48, text: transcript });
       }).catch(error => {
         if (signal.aborted) return;
         if (error instanceof TtsProviderRejection) return stop(error.code);
         // Fail this response, while letting the model finish reporting its usage.
         audioFailure = error;
       });
+    };
+    const queueSpeech = (text: string) => {
+      if (text.length <= synthesisInputLimits.maxInputCharacters) {
+        queue(text);
+        return;
+      }
+      let end = 0;
+      for (const batch of batchSpeechTextForSynthesis(text, synthesisInputLimits)) {
+        const start = text.indexOf(batch, end);
+        queue(batch, end > 0 && start === end);
+        end = start + batch.length;
+      }
     };
 
     outputs.set(item_id, { id, message, segments });
@@ -264,25 +281,28 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           const refusal = providerBudgetRefusal(usage, budget);
           if (refusal) return stop(refusal);
         }
-        if ('text' in event && ttsCharsRemaining > 0) {
+        if ('text' in event) {
           const text = event.text.slice(0, ttsCharsRemaining);
           const truncated = text.length < event.text.length;
+          if (truncated) incomplete = 'max_speech_characters';
           ttsCharsRemaining -= text.length;
-          chunker.push(truncated ? text.replace(/[\uD800-\uDBFF]$/, '') : text).forEach(queue);
+          chunker.push(truncated ? text.replace(/[\uD800-\uDBFF]$/, '') : text).forEach(queueSpeech);
         }
         if ('calls' in event) calls = event.calls;
+        if ('incomplete' in event) incomplete = event.incomplete;
       }
       streaming = false;
       if (turn.awaitingUsage && requireUsage && !signal.aborted) {
         usage.llmUsageIncomplete = true;
         return stop('voice_provider_usage_unavailable');
       }
-      if (!signal.aborted) chunker.flush().forEach(queue);
+      if (!signal.aborted) chunker.flush().forEach(queueSpeech);
       await audio;
       if (audioFailure) throw audioFailure;
       if (signal.aborted || active?.id !== id) return;
-      message.content = segments.map(segment => segment.text).join(' ');
+      message.content = segments.map(segment => segment.text).join('');
       messageBytesCache.delete(message);
+      if (incomplete) calls = [];
       if (calls.length) {
         const allowed = new Set(session.tools.map(tool => tool.function.name));
         if (calls.some(call => !allowed.has(call.function.name)) || new Set(calls.map(call => call.id)).size !== calls.length) {
@@ -302,7 +322,10 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         });
       });
       if (bytes) send('response.output_audio_transcript.done', { ...fields, transcript: message.content });
-      send('response.done', { response: { id, status: 'completed', output: [
+      const outcome = incomplete
+        ? { status: 'incomplete', status_details: { type: 'incomplete', reason: incomplete } }
+        : { status: 'completed' };
+      send('response.done', { response: { id, ...outcome, output: [
         ...(bytes ? [{ ...output, content: [{ type: 'output_audio', transcript: message.content }] }] : []), ...toolItems,
       ] } });
     } catch {
@@ -490,7 +513,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           if (!output || typeof endMs !== 'number' || !Number.isInteger(endMs) || endMs < 0 || event.content_index !== 0) throw new Error();
           if (active?.id === output.id) cancel(output.id);
           output.segments = output.segments.filter(segment => segment.endMs <= endMs);
-          output.message.content = output.segments.map(segment => segment.text).join(' ');
+          output.message.content = output.segments.map(segment => segment.text).join('');
           messageBytesCache.delete(output.message);
           send('conversation.item.truncated', { item_id: event.item_id, content_index: 0, audio_end_ms: endMs });
           break;
