@@ -965,13 +965,13 @@ export async function runPermissionModePromptLoop(opts: {
     runtimeNeedsTeamBindingRecovery = false;
   };
 
-  const reopenRuntimeForRecovery = async (): Promise<void> => {
+  const reopenRuntimeForRecovery = async (admittedPermissionMode: PermissionMode): Promise<void> => {
     const providerSessionId = opts.runtime.readSessionIdentity().sessionId;
     const startupInstructions = opts.runtime.readSessionStartupInstructions?.();
     const intent: RuntimeTurnSessionOpenIntent = providerSessionId
       ? { kind: 'resume', providerSessionId, importHistory: false, ...(startupInstructions ? { startupInstructions } : {}) }
       : { kind: 'create' };
-    await replaceRuntimeForPrompt(intent, 'runtime_recovery');
+    await replaceRuntimeForPrompt({ ...intent, admittedPermissionMode }, 'runtime_recovery');
     wasStarted = false;
     nextSessionIsFresh = intent.kind === 'create';
     if (nextSessionIsFresh) lastDeliveredSessionSystemPrompt = null;
@@ -1207,7 +1207,7 @@ export async function runPermissionModePromptLoop(opts: {
       await opts.onBeforeReset?.({ reason: 'mode_change' });
       resetAssistantTextSnapshotTurnScope(opts.session, 'mode_change');
       await opts.permissionHandler.reset();
-      await replaceRuntimeForPrompt(nextSessionOpenIntent);
+      await replaceRuntimeForPrompt({ ...nextSessionOpenIntent, admittedPermissionMode: message.mode.permissionMode });
       wasStarted = false;
       nextSessionIsFresh = nextSessionOpenIntent.kind === 'create';
       if (nextSessionIsFresh) lastDeliveredSessionSystemPrompt = null;
@@ -1333,7 +1333,7 @@ export async function runPermissionModePromptLoop(opts: {
         // A failed replacement can leave the previous native lifetime closed.
         // Reopen only for new input, also giving a refused Team binding fresh
         // admission without retrying the failed input or renewing withdrawn authority.
-        await reopenRuntimeForRecovery();
+        await reopenRuntimeForRecovery(message.mode.permissionMode);
         pendingSessionSystemPromptDelivery = null;
       }
       const promptDeliveryIdentity = readQueuedPromptDeliveryIdentity(message.message);
@@ -1437,7 +1437,7 @@ export async function runPermissionModePromptLoop(opts: {
             await opts.onBeforeReset?.({ reason: 'mode_change' });
             resetAssistantTextSnapshotTurnScope(opts.session, 'mode_change');
             await opts.permissionHandler.reset();
-            await replaceRuntimeForPrompt(intent);
+            await replaceRuntimeForPrompt({ ...intent, admittedPermissionMode: message.mode.permissionMode });
             currentRuntimeRestartModeHash = runtimeRestartModeHash;
             runtimePermissionModeApplied = null;
             pendingSessionSystemPromptDelivery = null;
@@ -1655,7 +1655,9 @@ export async function runPermissionModePromptLoop(opts: {
           // A preserved terminal host retains old startup text. Close only the native runtime
           // incarnation and reopen the same conversation through its canonical factory.
           opts.resolveFreshSessionSystemPrompt?.assertPreparedPlanCurrent?.();
-          await replaceRuntimeForPrompt({ ...nextIntent, startupInstructions }, 'session_closed');
+          await replaceRuntimeForPrompt({
+            ...nextIntent, startupInstructions, admittedPermissionMode: message.mode.permissionMode,
+          }, 'session_closed');
           if (startupInstructions) {
             nativeSessionPlanRevision = startupInstructions.revision;
             hasNativeStartupPlan = true;
@@ -1995,7 +1997,7 @@ export async function runPermissionModePromptLoop(opts: {
           stopActiveTurnPendingPump();
           beganTurn = false;
           dispatchAbortSignal.throwIfAborted();
-          await reopenRuntimeForRecovery();
+          await reopenRuntimeForRecovery(message.mode.permissionMode);
           dispatchAbortSignal.throwIfAborted();
           await applyMessagePermissionMode();
           opts.runtime.beginTurnLifecycle();

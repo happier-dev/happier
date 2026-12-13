@@ -3644,6 +3644,7 @@ describe('runPermissionModePromptLoop', () => {
       kind: 'resume',
       providerSessionId: 'resume-from-runtime',
       importHistory: false,
+      admittedPermissionMode: 'read-only',
     });
     expect(onBeforeReset).toHaveBeenCalledWith({ reason: 'mode_change' });
     expect(onAfterReset).toHaveBeenCalledWith({ reason: 'mode_change' });
@@ -3694,7 +3695,10 @@ describe('runPermissionModePromptLoop', () => {
     expect(runtime.sendTurnPrompt).toHaveBeenNthCalledWith(1, 'first', localIdentityMeta('local-3b'));
     expect(runtime.sendTurnPrompt).toHaveBeenNthCalledWith(2, 'second', localIdentityMeta('local-4b'));
     expect(runtime.resetOrDisposeRuntime).toHaveBeenCalledTimes(1);
-    expect(runtime.resetOrDisposeRuntime).toHaveBeenCalledWith(undefined, { kind: 'create' });
+    expect(runtime.resetOrDisposeRuntime).toHaveBeenCalledWith(undefined, {
+      kind: 'create',
+      admittedPermissionMode: 'read-only',
+    });
   });
 
   it('disables ACP replay history import when resuming a forked session (acp_fork_latest)', async () => {

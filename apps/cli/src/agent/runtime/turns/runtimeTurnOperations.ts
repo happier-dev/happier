@@ -12,6 +12,7 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import type { PermissionMode } from '@/api/types';
 
 export type { RuntimeConfigUpdateOutcomeV1 };
 
@@ -60,7 +61,11 @@ export type RuntimeTurnConfigUpdate = Readonly<{
 }>;
 
 export type RuntimeTurnSessionOpenIntent =
-  Readonly<{ startupInstructions?: AgentSessionStartupInstructionsV1 | null }> & (
+  Readonly<{
+    startupInstructions?: AgentSessionStartupInstructionsV1 | null;
+    /** Effective permission mode already selected for the input that owns this replacement. */
+    admittedPermissionMode?: PermissionMode;
+  }> & (
   | Readonly<{ kind: 'create' }>
   | Readonly<{
     kind: 'resume';

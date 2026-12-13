@@ -43,7 +43,6 @@ import { buildUnsupportedSessionTerminalComposerClearResult } from '@happier-dev
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { isSessionModelRefSourceBound, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { SessionModelSelectionResolutionError, SessionModelSelectionV1Schema, resolveSessionModelSelectionInputRefV1 } from '@happier-dev/protocol/providers/model-selection';
-import type { AgentSessionStartupInstructionsV1 } from '@happier-dev/protocol';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import type {
@@ -82,14 +81,10 @@ import {
 } from './sessionLaunch';
 
 type NativeAgentSessionOpenIntent =
-    | Readonly<{ kind: 'create'; startupInstructions?: AgentSessionStartupInstructionsV1 | null }>
-    | Readonly<{
-        kind: 'resume';
-        providerSessionId: string;
-        importHistory: boolean;
+    | Extract<RuntimeTurnSessionOpenIntent, { kind: 'create' }>
+    | (Extract<RuntimeTurnSessionOpenIntent, { kind: 'resume' }> & Readonly<{
         strictNativeResumeIdentity?: boolean;
-        startupInstructions?: AgentSessionStartupInstructionsV1 | null;
-    }>
+    }>)
     | Readonly<{ kind: 'fork'; source: NativeForkSource }>;
 
 type NativeAgentSessionRuntimeCreation = Readonly<{
@@ -1177,16 +1172,7 @@ export async function createNativeAgentHostSessionRuntimePlan(params: Readonly<{
                         recreateOperations: async (intent) => {
                             return normalizeNativeAgentSessionRuntimeCreation(
                                 await params.createSessionRuntime(
-                                    intent.kind === 'resume'
-                                        ? Object.freeze({
-                                            kind: 'resume',
-                                            providerSessionId: intent.providerSessionId,
-                                            importHistory: intent.importHistory,
-                                            ...(intent.startupInstructions !== undefined ? { startupInstructions: intent.startupInstructions } : {}),
-                                        })
-                                        : Object.freeze({ kind: 'create',
-                                            ...(intent.startupInstructions !== undefined ? { startupInstructions: intent.startupInstructions } : {}),
-                                        }),
+                                    Object.freeze({ ...intent }),
                                     { ...runtimeParams, metadata: runtimeParams.session.getMetadataSnapshot() ?? runtimeParams.metadata },
                                 ),
                             );

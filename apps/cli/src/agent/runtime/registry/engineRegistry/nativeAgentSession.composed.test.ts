@@ -2636,6 +2636,98 @@ describe('native Agent session host adapter', () => {
         }
     });
 
+    it('opens a replacement with the admitted input mode when native permission is launch-only', async () => {
+        const agentId = 'acme-launch-only-permission';
+        const directory = `/tmp/${agentId}`;
+        const nativeSessionId = 'retained-native-session';
+        const contributions = createExternalContributionFixtures(agentId);
+        const agent = { ...contributions.agent, richDefinition: {
+            ...contributions.agent.richDefinition, definition: { ...contributions.agent.richDefinition.definition,
+                capabilities: { sessions: { open: ['create', 'resume'], delivery: ['newTurn'],
+                    cancel: false, configuration: true } },
+            },
+        } } satisfies ResolvedAgentContribution;
+        const nativePrompts: Array<{ text: string | null | undefined; launchMode: unknown }> = [];
+        const open = vi.fn<NonNullable<NonNullable<AgentRuntime['sessions']>['open']>>(async (request, context) => {
+            const launchMode = request.configuration?.permissionIntent.value;
+            let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+            let sequence = 0;
+            return {
+                async updateConfiguration(update) {
+                    return update.permissionIntent.value === launchMode
+                        ? { status: 'applied', changed: [] }
+                        : { status: 'unsupported', diagnostic: { code: 'permission_mode_launch_only', severity: 'error' } };
+                },
+                async send(input) {
+                    if (input.delivery.kind !== 'newTurn') throw new Error('Expected a new native turn');
+                    const { turnId } = input.delivery;
+                    nativePrompts.push({ text: input.input.text, launchMode });
+                    listener?.({ kind: 'input-accepted', sessionId: context.session.id, inputIds: input.inputIds,
+                        delivery: input.delivery, emittedAtMs: 1, sequence: ++sequence });
+                    listener?.({ kind: 'turn-start', sessionId: context.session.id, turnId,
+                        startedBy: 'host', emittedAtMs: 1, sequence: ++sequence });
+                    queueMicrotask(() => listener?.({ kind: 'turn-complete', sessionId: context.session.id, turnId,
+                        emittedAtMs: 2, sequence: ++sequence }));
+                    return { status: 'admitted' };
+                },
+                watch(handler) {
+                    listener = handler;
+                    handler({ kind: 'provider-session-id', sessionId: context.session.id, providerSessionId: nativeSessionId,
+                        emittedAtMs: 1, sequence: ++sequence });
+                    return { dispose() { listener = undefined; } };
+                },
+                async dispose() {},
+            };
+        });
+        const plan = await createNativeAgentRuntimeSessionPlan({
+            createRuntime: async () => ({ sessions: { open } }),
+            authorizeNewTurn: async () => ({ status: 'admitted' }),
+            lease: createLease(agentId), backend: contributions.backend, agent, createSessionHostServiceOwners,
+            sessionInput: buildPluginSessionBindingInput({ credentials, directory, permissionMode: 'safe-yolo', permissionModeUpdatedAt: 1 }),
+        });
+        if (!plan.config.createSessionRuntime) throw new Error('Expected the native Session factory');
+        const metadata = createTestMetadata({ path: directory, permissionMode: 'safe-yolo', permissionModeUpdatedAt: 1 });
+        const session = createMutableApiSessionClientFixture({ sessionId: `session-${agentId}`, metadata });
+        session.reconcileSessionInputForProviderDispatch = async () => 'admitted';
+        const permissionHandler = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Launch-only permission]' });
+        const messageQueue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(
+            mode => mode.permissionMode, { batcher: combinePermissionModeQueuedPrompts },
+        );
+        const created = await plan.config.createSessionRuntime({
+            directory, metadata, machineId: 'machine-1', session, transcriptSession: session, messageBuffer: {},
+            mcpServers: {}, permissionHandler, getPermissionMode: () => 'safe-yolo', setThinking() {}, memoryRecallGuidanceEnabled: false,
+        } as never);
+        const inputConsumer = createSessionProviderInputConsumer({ messageQueue,
+            session: createSessionProviderInputConsumerSessionAdapter(session) });
+        for (const [index, permissionMode] of (['default', 'safe-yolo'] as const).entries()) {
+            const causalPermissionAuthority = { kind: 'admittedSessionInputV1', admittedPermissionCeiling: permissionMode } as const;
+            messageQueue.push({ text: `input-${index}`, localId: `input-${index}`, userMessageSeq: 17 + index,
+                causalPermissionAuthority }, { permissionMode, causalPermissionAuthority });
+        }
+        let ready = 0;
+        try {
+            await runPermissionModePromptLoop({ providerName: 'External Agent', agentMessageType: 'qwen',
+                explicitPermissionMode: 'safe-yolo', session, messageQueue, inputConsumer, permissionHandler, runtime: created.operations,
+                createOverrideSynchronizer: () => ({ syncFromMetadata() {}, async flushPendingAfterStart() {} }),
+                messageBuffer: new MessageBuffer(), shouldExit: () => ready === 2,
+                getAbortSignal: () => new AbortController().signal, keepAlive() {}, setThinking() {},
+                sendReady: () => { ready += 1; }, currentPermissionModeUpdatedAt: 1,
+                setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {},
+                registerProviderAcceptedEffect() {}, formatPromptErrorMessage: String,
+            });
+            expect(nativePrompts).toEqual([{ text: 'input-0', launchMode: 'default' }, { text: 'input-1', launchMode: 'safe-yolo' }]);
+            expect(open.mock.calls.map(([request]) => request)).toMatchObject([
+                { kind: 'create', configuration: { permissionIntent: { value: 'safe-yolo' } } },
+                { kind: 'resume', providerSessionId: nativeSessionId, configuration: { permissionIntent: { value: 'default' } } },
+                { kind: 'resume', providerSessionId: nativeSessionId, configuration: { permissionIntent: { value: 'safe-yolo' } } },
+            ]);
+            expect(session.getMetadataSnapshot()?.permissionMode).toBe('safe-yolo');
+        } finally {
+            await created.operations.resetOrDisposeRuntime();
+            await permissionHandler.reset();
+        }
+    });
+
     it('keeps a rejected session-open prepare attestation pre-dispatch', async () => {
         const agentId = 'acme-session-open-prepare-failure';
         const contributions = createExternalContributionFixtures(agentId);

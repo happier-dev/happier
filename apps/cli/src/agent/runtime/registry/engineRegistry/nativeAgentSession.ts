@@ -1185,6 +1185,7 @@ function buildNativeAgentSessionOpenInputs(
         runtimeDescriptorV1: AgentSessionOpenRequest['runtimeDescriptorV1'];
         allowPendingProviderBinding?: boolean;
         providerBinding?: HostSessionRuntimeFactoryParams['providerBinding'];
+        admittedPermissionIntent?: AgentSessionConfigurationSnapshot['permissionIntent'];
         sessionConnectedAccounts?: NonNullable<AgentSessionOpenRequest['connectedAccounts']>;
         idleCompaction?: AgentSessionOpenRequest['idleCompaction'];
     }>,
@@ -1254,7 +1255,7 @@ function buildNativeAgentSessionOpenInputs(
             updatedAtMs: modelSelection?.updatedAt ?? 0,
             selectionSource: resolveModelSelectionSource({ selection: configurationModelSelection, metadata, launchSelection: launchModelSelection }),
         },
-        permissionIntent: {
+        permissionIntent: buildOptions.admittedPermissionIntent ?? {
             value: permission
                 ? parsePermissionIntentAlias(permission.mode)
                 : metadataPermission?.intent ?? parsePermissionIntentAlias(hostPermissionMode),
@@ -4756,6 +4757,11 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 protocol: 'native', agent: { pluginId: identity.pluginId, localId: contributionId },
             });
             const invokedAtMs = Date.now();
+            const admittedPermissionMode = openIntent.kind === 'fork' ? undefined : openIntent.admittedPermissionMode;
+            const admittedPermissionIntent = admittedPermissionMode === undefined ? undefined : {
+                value: parsePermissionIntentAlias(admittedPermissionMode),
+                updatedAtMs: invokedAtMs,
+            };
             const sessionId = hostRuntimeParams.session.sessionId;
             const acceptedBinding = hostRuntimeParams.session.getAcceptedTeamCredentialBinding?.();
             const sessionInput: PluginSessionBindingInput = acceptedBinding === undefined ? params.sessionInput : {
@@ -4933,7 +4939,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         : hostRuntimeParams.providerBindingMaterialization,
                     hostRuntimeParams.getPermissionMode(),
                     hostRuntimeParams.getWorkspaceWrites,
-                    { runtimeDescriptorV1, idleCompaction, providerBinding: hostRuntimeParams.providerBinding,
+                    { runtimeDescriptorV1, idleCompaction, admittedPermissionIntent, providerBinding: hostRuntimeParams.providerBinding,
                         allowPendingProviderBinding: resolveLateEnvironment !== undefined
                         || (useRunnerManagedProviderBinding && params.prepareManagedProviderBinding !== undefined) },
                 );
@@ -5070,6 +5076,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         {
                             runtimeDescriptorV1,
                             idleCompaction,
+                            admittedPermissionIntent,
                             providerBinding: providerBindingHandoff && 'providerBinding' in providerBindingHandoff
                                 ? providerBindingHandoff.providerBinding
                                 : hostRuntimeParams.providerBinding,
@@ -5591,6 +5598,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         {
                             runtimeDescriptorV1,
                             idleCompaction,
+                            admittedPermissionIntent,
                             ...(resolvedLateSessionConnectedAccounts ? {
                                 sessionConnectedAccounts:
                                     resolvedLateSessionConnectedAccounts,
@@ -6002,6 +6010,9 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 })),
             });
             const agentSkills = resolveSessionAgentSkills(hostRuntimeParams.skills);
+            const mcpToolPolicy = admittedPermissionMode === undefined
+                ? hostRuntimeParams.mcpToolPolicy
+                : hostRuntimeParams.resolveMcpToolPolicy?.(admittedPermissionMode) ?? hostRuntimeParams.mcpToolPolicy;
             const buildOpenRequest = (): AgentSessionOpenRequest =>
                 nativeForkSource
                     ? Object.freeze({
@@ -6011,7 +6022,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         source: nativeForkSource,
                         ...openInputs,
                         ...(mcpServers ? { mcpServers } : {}),
-                        ...(hostRuntimeParams.mcpToolPolicy ? { mcpToolPolicy: hostRuntimeParams.mcpToolPolicy } : {}),
+                        ...(mcpToolPolicy ? { mcpToolPolicy } : {}),
                         ...(hostRuntimeParams.mcpServersStrictMode !== undefined ? { mcpServersStrictMode: hostRuntimeParams.mcpServersStrictMode } : {}),
                         ...(agentSkills ? { skills: agentSkills } : {}),
                     })
@@ -6027,7 +6038,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         ...openInputs,
                         ...(startupInstructions ? { startupInstructions } : {}),
                         ...(mcpServers ? { mcpServers } : {}),
-                        ...(hostRuntimeParams.mcpToolPolicy ? { mcpToolPolicy: hostRuntimeParams.mcpToolPolicy } : {}),
+                        ...(mcpToolPolicy ? { mcpToolPolicy } : {}),
                         ...(hostRuntimeParams.mcpServersStrictMode !== undefined ? { mcpServersStrictMode: hostRuntimeParams.mcpServersStrictMode } : {}),
                         ...(agentSkills ? { skills: agentSkills } : {}),
                     })
@@ -6038,7 +6049,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         ...openInputs,
                         ...(startupInstructions ? { startupInstructions } : {}),
                         ...(mcpServers ? { mcpServers } : {}),
-                        ...(hostRuntimeParams.mcpToolPolicy ? { mcpToolPolicy: hostRuntimeParams.mcpToolPolicy } : {}),
+                        ...(mcpToolPolicy ? { mcpToolPolicy } : {}),
                         ...(hostRuntimeParams.mcpServersStrictMode !== undefined ? { mcpServersStrictMode: hostRuntimeParams.mcpServersStrictMode } : {}),
                         ...(agentSkills ? { skills: agentSkills } : {}),
                     });
