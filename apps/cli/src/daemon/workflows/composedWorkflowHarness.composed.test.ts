@@ -13,6 +13,8 @@ import { randomUUID } from 'node:crypto';
 import { SessionPullRequestUpdateV1Schema } from '@happier-dev/channels-protocol/v1';
 import { getAgentCliRuntimeSpec } from '@happier-dev/agents/cli/runtime';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import {
   admitAgentStartV1,
   createAccountScopedCryptoMaterialSnapshotV1,
@@ -75,6 +77,7 @@ import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workfl
 import { AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED, AUTOMATION_TEMPLATE_V02_EXISTING_PLAIN } from '../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
 import { projectWorkflowPermissionRequests } from '../../../../../apps/ui/sources/components/workflows/run/workflowPermissionRequests';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { encodeBase64, encryptLegacy } from '@/api/encryption';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
@@ -232,6 +235,7 @@ import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/ag
 import { resolveSpawnChildEnvironment } from '../spawn/resolveSpawnChildEnvironment';
 import { buildSpawnChildProcessEnv } from '../spawn/buildSpawnChildProcessEnv';
 import {
+  createPlainWorkflowRunKeyCensusFixture,
   createWorkflowRunStorageTestkit,
   type WorkflowRunStorageTestkit,
   type WorkflowRunStorageTestkitOperation,
@@ -4294,29 +4298,51 @@ describe('composed Automation workflow claim and optional receipt', () => {
   });
 });
 
+async function createDirectRunKeyFixture(mode: 'plain' | 'e2ee') {
+  const accountSecret = new Uint8Array(32).fill(7);
+  const material = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
+    accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: accountSecret,
+      contentRoot: deriveAccountContentRootV2(accountSecret) },
+  }) : undefined;
+  const encryption: AdmittedAutomationAccountEncryptionV1 = material
+    ? { kind: 'available', witness: { mode: 'e2ee', version: 1,
+      contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) },
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), material }
+    : { kind: 'available', witness: currentness };
+  const enrolled = material ? await createArtifactOwnerRecipientFixture({
+    homeId: 'srv_0123456789abcdefghijklmnopqrstuv', accountId, accountSecret,
+  }) : undefined;
+  const ownerRecipient = enrolled && projectVerifiedOtherResourceRecipientV1(enrolled.signedXWingRecipient.binding);
+
+  return {
+    encryption,
+    async prepare(runId: string, keyByte: number) {
+      const census = { ...createPlainWorkflowRunKeyCensusFixture({ runId, accountId }),
+        encryptionMode: mode, ownerAccountCurrentness: encryption.witness,
+        ...(ownerRecipient ? { ownerWriteRecipient: { kind: 'other' as const,
+          publicKey: encodeBase64(ownerRecipient.publicKey), bindingFingerprint: ownerRecipient.bindingFingerprint } } : {}) };
+      const { runCrypto, recipientKeyEnvelopes } = await prepareWorkflowRunDataKeyV1({ accountId, encryption, census,
+        randomBytes: length => new Uint8Array(length).fill(keyByte) });
+      const ownerEnvelope = recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
+      const keyCensus = { ...census, dataEncryptionKey: ownerEnvelope, callerDataEncryptionKey: ownerEnvelope };
+      return { runCrypto, keyCensus };
+    },
+  };
+}
+
 describe.each(['plain', 'e2ee'] as const)('composed occurrence-seeded workflow (%s)', (mode) => {
   it.each(['cut output', 'upstream Report'] as const)('runs only the revised cut with the admitted output and an independent destination key (%s)', async (output) => {
     const sourceRunId = 'c0c01212-9bc5-4efe-a8ed-b8ff8a399914';
     const destinationRunId = 'd47661d6-e1fd-482b-8fa4-9da4683ef74a';
     const directory = await projectDirectory();
-    const material = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
-      accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
-    }) : undefined;
-    const encryption: AdmittedAutomationAccountEncryptionV1 = material
-      ? { kind: 'available', witness: { mode: 'e2ee', version: 1,
-        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material }
-      : { kind: 'available', witness: currentness };
+    const { encryption, prepare } = await createDirectRunKeyFixture(mode);
     const sourceDefinition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: retainedConversationDefaults(), blocks: [
       step('first'), step('second'), step('third', { input: [{ kind: 'result', producer: { blockId: 'first', scope: { kind: 'current' } }, path: [] }] }),
     ], ...(output === 'upstream Report' ? { finalOutput: { kind: 'result', producer: { blockId: 'first', scope: { kind: 'current' } }, path: [] } } : {}) };
     const execute = async (id: string, definition: WorkflowDefinitionV1, byte: number, executionSeed?: WorkflowRunExecutionSeedV1) => {
-      const { runCrypto, recipientKeyEnvelopes } = await prepareWorkflowRunDataKeyV1({ accountId, encryption,
-        randomBytes: length => new Uint8Array(length).fill(byte) });
-      const ownerEnvelope = recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
+      const { runCrypto, keyCensus } = await prepare(id, byte);
       const acceptedEnvelope = await sealDirectAccepted({ runId: id, definition, directory, runCrypto, executionSeed });
-      const storage = createWorkflowRunStorageTestkit({ runId: id, machineId, origin: { kind: 'direct' }, acceptedEnvelope,
-        keyCensus: { runId: id, ownerAccountId: accountId, access: 'owner', visibleTeamId: null, encryptionMode: mode,
-          ownerAccountCurrentness: encryption.witness, dataEncryptionKey: ownerEnvelope, callerDataEncryptionKey: ownerEnvelope, recipients: [] } });
+      const storage = createWorkflowRunStorageTestkit({ runId: id, machineId, origin: { kind: 'direct' }, acceptedEnvelope, keyCensus });
       const sessionInput = sessionInputBoundary({ first: { kind: 'final_text', text: 'sealed source result' } });
       await expect(workflowDaemonProcess({ storage, sessionInput, directory, encryption })({ runId: id, attempt: 0,
         expectedRevision: 0, accountCurrentness: encryption.witness, acceptedEnvelope })).resolves.toMatchObject({ state: 'succeeded' });
@@ -4341,6 +4367,7 @@ describe.each(['plain', 'e2ee'] as const)('composed occurrence-seeded workflow (
     const target = rowFor(destination.storage, 'third', destination.runCrypto)!;
     expect(target.lifecycle).toBe('completed');
     if (mode === 'e2ee') expect(() => openRowProgress(destination.storage, target, source.runCrypto)).toThrow('contentInvalid');
+    else expect([source.runCrypto, destination.runCrypto]).toEqual([{ mode: 'plain' }, { mode: 'plain' }]);
     if (output === 'upstream Report') {
       const owner = createWorkflowRunActionOwner({ resolveAccountId: async () => accountId, storage: destination.storage,
         definitions: { get: async () => { throw new Error('unexpected_definition_read'); } }, resolveEncryption: async () => encryption });
@@ -4381,17 +4408,8 @@ describe.each(['plain', 'e2ee'] as const)('composed exact result live/recovery p
   ])('$name commits the same exact fact before the successor can run', async ({ contract, observed, valid }) => {
     const runId = '89898989-8989-4989-8989-898989898989';
     const directory = await projectDirectory();
-    const material = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
-      accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
-    }) : undefined;
-    const encryption: AdmittedAutomationAccountEncryptionV1 = mode === 'plain'
-      ? { kind: 'available', witness: currentness }
-      : { kind: 'available', witness: { mode, version: 1,
-        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material!.contentPublicKeyFingerprint) }, material: material! };
-    const prepared = await prepareWorkflowRunDataKeyV1({ accountId, encryption,
-      randomBytes: (length: number) => new Uint8Array(length).fill(3) });
-    const runCrypto = prepared.runCrypto;
-    const ownerEnvelope = prepared.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
+    const { encryption, prepare } = await createDirectRunKeyFixture(mode);
+    const { runCrypto, keyCensus } = await prepare(runId, 3);
     const definition: WorkflowDefinitionV1 = {
       version: 1, inputs: [], defaults: retainedConversationDefaults(),
       blocks: [step('first', { result: contract }), step('successor', {
@@ -4399,11 +4417,7 @@ describe.each(['plain', 'e2ee'] as const)('composed exact result live/recovery p
       })],
     };
     const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory, runCrypto });
-    const makeKit = () => createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope,
-      keyCensus: { runId, ownerAccountId: accountId, access: 'owner', visibleTeamId: null, encryptionMode: mode,
-        ownerAccountCurrentness: encryption.witness, dataEncryptionKey: ownerEnvelope,
-        callerDataEncryptionKey: ownerEnvelope, recipients: [] },
-    });
+    const makeKit = () => createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope, keyCensus });
     const claim = { runId, attempt: 0, expectedRevision: 0, accountCurrentness: encryption.witness, acceptedEnvelope };
     const ordinary = makeKit();
     const ordinaryBoundary = sessionInputBoundary({ first: observed });
