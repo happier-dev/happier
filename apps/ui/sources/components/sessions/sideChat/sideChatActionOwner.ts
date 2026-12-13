@@ -18,7 +18,7 @@ import {
     subscribeComposerPresentationTarget,
 } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 
-import { isSideChatBodyVisible, type SideChat, type SideChatOpenResult, type SideChatPresentation } from './sideChatPresentation';
+import { isSideChatBodyVisible, isSideChatOpenPresented, type SideChat, type SideChatOpenResult, type SideChatPresentation } from './sideChatPresentation';
 
 type MountedSideChatOwner = Readonly<{
     lifetime: ServerAccountScopeLifetime;
@@ -58,7 +58,7 @@ export async function presentSideChatSessionComposer(input: Readonly<{
     if (!isCurrent()) return false;
     const address = { serverId: scope.serverId, sessionId };
     const opened = await owner.open(address, undefined, isCurrent);
-    if (opened.status !== 'applied' || !isCurrent()) return false;
+    if (!isSideChatOpenPresented(opened) || !isCurrent()) return false;
 
     const ref = { kind: 'session' as const, sessionId };
     return new Promise<boolean>(resolve => {

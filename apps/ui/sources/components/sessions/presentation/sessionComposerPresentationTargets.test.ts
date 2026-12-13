@@ -381,7 +381,7 @@ describe('composer presentation targets', () => {
         expect(document.readCurrent()).toMatchObject({ text: 'My draft', attachments: [] });
     });
 
-    it('presents the exact closed Session before appending native evidence without submitting', async () => {
+    it('appends native evidence to the exact closed Session when its Side Chat route is occupied', async () => {
         const scope = { serverId: 'compose-home', accountId: 'compose-account' };
         activeScopeState.value = scope;
         const ref = { kind: 'session', sessionId: 'chosen-idle-session' } as const;
@@ -402,12 +402,14 @@ describe('composer presentation targets', () => {
         cleanups.push(registerSideChatActionOwner({
             lifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
             presentation: sideChat, isWindowPresented: () => true,
-            open: async address => {
-                if (address.sessionId !== session.sessionId || !sideChat.open(address)) {
-                    return { status: 'unavailable', reason: 'wrong_session' };
-                }
+            open: async (address, recordRef, isCurrent) => {
+                const result = await sideChat.openExisting(address, recordRef, {
+                    isCurrent: isCurrent ?? (() => true),
+                    resolve: async target => target.sessionId === session.sessionId ? null : 'wrong_session',
+                    claim: async () => ({ status: 'unavailable', reason: 'route_claim_refused' }),
+                });
                 opened();
-                return { status: 'applied' };
+                return result;
             },
             close: sideChat.close,
         }));
