@@ -927,7 +927,8 @@ describe('createClaudeNativeRuntime', () => {
     });
   });
 
-  it.each(['HOME', 'USERPROFILE'])('locates the native transcript from a default-home session runtime descriptor using %s', async (homeEnvKey) => {
+  it('locates the native transcript from the Session runtime descriptor using the platform home', async () => {
+    const homeEnvKey = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
     const home = await mkdtemp(join(tmpdir(), 'claude-default-report-home-'));
     const configDir = join(home, '.claude');
     const project = join(configDir, 'projects', 'selected-project');
@@ -2379,10 +2380,17 @@ describe('createClaudeNativeRuntime', () => {
     expect(observedTimes[2]).toBe(100);
     expect(observedTimes[4]).toBe(100);
     expect(observedTimes[6]).toBe(100);
-    expect(accounting[0]).toEqual({ nativeSessionId: 'native-message-session', inferenceId: 'shared-request-message', inputIncludesCache: false, outputIncludesReasoning: false });
-    expect(accounting[1]).toEqual(accounting[0]);
-    expect(accounting[2]).toEqual(accounting[0]);
-    expect(accounting[3]).toEqual(accounting[0]);
+    const accountingBase = { nativeSessionId: 'native-message-session', inferenceId: 'shared-request-message', inputIncludesCache: false, outputIncludesReasoning: false };
+    expect(accounting).toEqual([
+      { ...accountingBase, replayObservationId: ids[0] },
+      { ...accountingBase, replayObservationId: ids[1] },
+      { ...accountingBase, replayObservationId: ids[0] },
+      accountingBase,
+      { ...accountingBase, replayObservationId: ids[0] },
+      { ...accountingBase, replayObservationId: ids[5] },
+      { ...accountingBase, replayObservationId: ids[0] },
+      accountingBase,
+    ]);
     const unidentified = createNativeOperations('host-session-without-native-id');
     const unknownNativeSession = createClaudeNativeSessionRuntimeFromOperations({
       ...unidentified.runtime, readProviderIdentity: () => ({ sessionId: null }),

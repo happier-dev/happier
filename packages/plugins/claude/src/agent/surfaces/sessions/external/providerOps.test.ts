@@ -117,13 +117,14 @@ describe('Claude native External Sessions contribution', () => {
         roots.push(configDir);
         const file = await createTranscript({ configDir, projectId: 'project-a', remoteSessionId: 'session-a', title: 'private' });
         const physicalFile = await realpath(file);
-        const folder = join(await realpath(configDir), 'projects', 'project-a', 'session-a');
+        const physicalConfigDir = await realpath(configDir);
+        const folder = join(physicalConfigDir, 'projects', 'project-a', 'session-a');
         const child = join(folder, 'subagents', 'agent-child.jsonl');
         await mkdir(join(folder, 'subagents'), { recursive: true });
         await writeFile(child, '{}\n');
         const foreignFile = await createTranscript({ configDir, projectId: 'project-b', remoteSessionId: 'session-a', title: 'foreign' });
         const linkedDirectory = join(folder, 'linked');
-        await symlink(join(await realpath(configDir), 'projects', 'project-b'), linkedDirectory, 'junction');
+        await symlink(join(physicalConfigDir, 'projects', 'project-b'), linkedDirectory, 'junction');
         const history = createClaudeExternalSessionsContribution({ env: { HOME: configDir } }).localHistory;
         if (!history?.findCandidates) throw new Error('Claude exact Storage path lookup is unavailable');
         const request = { ...invocation(), source: { kind: 'claudeConfig', configDir } };
@@ -132,7 +133,7 @@ describe('Claude native External Sessions contribution', () => {
 
         const expected = {
             ok: true, value: { candidates: [{ remoteSessionId: 'session-a', linkData: { projectId: 'project-a' },
-                resolvedSource: { ...request.source, projectId: 'project-a' },
+                resolvedSource: { ...request.source, configDir: physicalConfigDir, projectId: 'project-a' },
                 updatedAtMs: Math.trunc(mtimeMs), logFacts: { sizeBytes: size, primaryPath: physicalFile, relatedPaths: [folder] } }] },
         };
         await expect(history.findCandidates({ ...request, paths: [child] })).resolves.toEqual(expected);

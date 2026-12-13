@@ -38,6 +38,7 @@ import { prepareDaemonSpawnChildEnvironment } from '@/daemon/spawn/prepareDaemon
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { resolveExplicitSpawnScopedEnvironmentFromProcessEnv } from '@/daemon/spawn/spawnExplicitEnvKeysMarker';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import { createConnectedAccountRequestAuthService } from './requestAuth/ConnectedAccountRequestAuthService';
@@ -61,6 +62,7 @@ const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' } as 
 // Keep real loopback HTTP separate from the provider transport replaced below.
 const loopbackFetch = globalThis.fetch;
 const credentials = { token: 'test-token', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
+const readEncryptionCurrentness = createAccountEncryptionCurrentnessRequestFixture(credentials);
 const revision = 'csr_0123456789ABCDEFGHJKMNPQRS';
 let lease: PluginRuntimeRegistryLease;
 let directory: string;
@@ -248,7 +250,9 @@ describe('qualified first-party spawn credential authority', () => {
     // Only the HTTP/storage boundary is replaced. Exercise opaque listings and
     // the existing refresh window; health, purpose and materialization stay real.
     const http = vi.spyOn(axios, 'get').mockImplementation(async url => {
-      expect(new URL(String(url)).pathname).toBe('/v4/connect/qualified/credential');
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption/currentness') return readEncryptionCurrentness();
+      expect(path).toBe('/v4/connect/qualified/credential');
       return { status: 200, data: snapshot };
     });
     const exchanges: string[] = [];
@@ -667,21 +671,11 @@ fi
     });
     let prepared: PreparedOpenCodeQualifiedConnectedAccounts<AgentSessionOpenRequest> | undefined;
     try {
-      // An ambient capability or merely materialized environment cannot replace
-      // the qualified request-auth binding (including when wiring drops it).
-      const unboundSnapshot = resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
-        agentId: 'opencode', bindings: { v: 2, bindingsByServiceId: {} },
-        contributions: lease.registry.contributes,
-        catalogEntry: await lease.registry.acquireAgentCatalogEntry?.('opencode'),
-      });
-      for (const auth of [null,
-        { ...hostMaterialization, qualifiedPurposeBindingSnapshot: null },
-        { ...hostMaterialization, qualifiedPurposeBindingSnapshot: unboundSnapshot },
-      ]) {
-        const unboundChild = await prepareChild(auth);
-        expect(unboundChild, unboundChild.ok ? 'Unexpected admitted native launch' : unboundChild.result.errorMessage).toMatchObject({ ok: false,
-          result: { errorCode: 'agent_signed_out', agentId: 'opencode' } });
-      }
+      // OpenCode can start without a native login or selected Connected Account.
+      // The unbound child must start without a request-auth capability.
+      const unboundChild = await prepareChild(null);
+      if (!unboundChild.ok) throw new Error(unboundChild.result.errorCode);
+      expect(unboundChild.extraEnvForChild[CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV]).toBeUndefined();
       const child = await prepareChild(hostMaterialization);
       expect(child, child.ok ? 'Admitted bound launch' : child.result.errorCode).toMatchObject({ ok: true });
       if (!child.ok) throw new Error(child.result.errorCode);
@@ -1063,6 +1057,7 @@ fi
     // invocation, purpose authority, and launch-file materialization remain real.
     const http = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
       const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption/currentness') return readEncryptionCurrentness();
       if (path === '/v4/connect/qualified/credential') return { status: 200, data: activeAccountId === backup.accountId ? { ...snapshot, ref: backup } : snapshot };
       throw new Error(`Unexpected HTTP read: ${path}`);
     });
