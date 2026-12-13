@@ -2,14 +2,19 @@ import * as React from 'react';
 import { renderSessionRoleBlockV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ResolvedRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
+import { roleArtifactSharingAdapterV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactSharingV1';
 
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { getPromptLibraryCatalogValue, subscribePromptLibraryCatalogSnapshots } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
+import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
+import { subscribeAccountCatalogInvalidation } from '@/sync/engine/settings/accountCatalogInvalidation';
 import { observePromptLibraryCatalog } from '@/sync/engine/settings/promptLibraryCatalogEngine';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { createRoleCatalogProjection, findRoleDisplayName, parseRolesListOutput, resolveRoleDisplayName, type RoleCatalogEntry, type RolesListItem } from '@/sync/domains/roles/roleCatalog';
+import { homeAccountChangeAffectsArtifactKinds } from '@/sync/runtime/orchestration/changesPlanner';
 import type { WorkflowRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 
 export type RoleCatalogState = Readonly<{
@@ -19,81 +24,75 @@ export type RoleCatalogState = Readonly<{
 }>;
 
 type ScopeSnapshot = Readonly<{ items: ReadonlyArray<RolesListItem> | null; failed: boolean }>;
+type Target = ScopedLoadTarget & Readonly<{ scope: ServerAccountScope }>;
 
 const EMPTY_ENTRIES: ReadonlyArray<RoleCatalogEntry> = Object.freeze([]);
-type ScopeCell = { snapshot: ScopeSnapshot; project: ReturnType<typeof createRoleCatalogProjection>; invalidated: boolean };
+const roleArtifactKinds = [roleArtifactSharingAdapterV1.kind];
+type ScopeCell = { scope: ServerAccountScope; snapshot: ScopeSnapshot; project: ReturnType<typeof createRoleCatalogProjection>; stale: boolean };
 const lastKnownByScope = new Map<string, ScopeCell>();
 const listeners = new Set<() => void>();
-const inFlightByScope = new Map<string, Promise<void>>();
 let execute: ReturnType<typeof createFrontDoorActionExecute> | null = null;
 
-function publish(scopeKey: string, snapshot: ScopeSnapshot): void {
-    const cell = lastKnownByScope.get(scopeKey);
-    if (!cell || sameStrictJsonValue(cell.snapshot, snapshot)) return;
+function publish(cell: ScopeCell, snapshot: ScopeSnapshot): void {
+    if (sameStrictJsonValue(cell.snapshot, snapshot)) return;
     cell.snapshot = snapshot;
     for (const listener of listeners) listener();
 }
 
-/** One `roles.list` per scope at a time; concurrent opens share it. */
-function loadRoleCatalog(scope: ServerAccountScope, invalidated = false, force = false): Promise<void> {
-    const scopeKey = serverAccountScopeKeySuffix(scope);
-    const lifetime = captureActiveServerAccountScopeLifetime();
-    if (!lifetime || !areServerAccountScopesEqual(lifetime.scope, scope)) return Promise.resolve();
-    const pending = inFlightByScope.get(scopeKey);
-    if (pending) {
-        const cell = lastKnownByScope.get(scopeKey);
-        if (invalidated && cell) cell.invalidated = true;
-        return pending;
-    }
-    if (!lastKnownByScope.has(scopeKey)) {
-        const cell: ScopeCell = { snapshot: { items: null, failed: false }, project: createRoleCatalogProjection(), invalidated: false };
-        lastKnownByScope.set(scopeKey, cell);
-        lifetime.onRetire(() => {
-            if (lastKnownByScope.get(scopeKey) !== cell) return;
-            lastKnownByScope.delete(scopeKey);
-            inFlightByScope.delete(scopeKey);
-            for (const listener of listeners) listener();
-        });
-    }
-    if (!invalidated && !force && lastKnownByScope.get(scopeKey)?.snapshot.items !== null) return Promise.resolve();
-    execute ??= createFrontDoorActionExecute();
-    const request = execute('roles.list', {}, { surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId })
-        .then((result) => {
-            if (!lifetime.isCurrent()) return;
-            const items = result.ok ? parseRolesListOutput(result.result) : null;
-            const previous = lastKnownByScope.get(scopeKey)?.snapshot;
-            publish(scopeKey, items === null
-                ? { items: previous?.items ?? null, failed: true }
-                : { items, failed: false });
-        }, () => {
-            if (!lifetime.isCurrent()) return;
-            const previous = lastKnownByScope.get(scopeKey)?.snapshot;
-            publish(scopeKey, { items: previous?.items ?? null, failed: true });
-        })
-        .finally(() => {
-            if (inFlightByScope.get(scopeKey) !== request) return;
-            inFlightByScope.delete(scopeKey);
-            const cell = lastKnownByScope.get(scopeKey);
-            if (lifetime.isCurrent() && cell?.invalidated) {
-                cell.invalidated = false;
-                return loadRoleCatalog(scope, true);
-            }
-        });
-    inFlightByScope.set(scopeKey, request);
-    return request;
+function targetFor(scope: ServerAccountScope): Target {
+    return { key: serverAccountScopeKeySuffix(scope), serverId: scope.serverId, scope };
 }
+
+const loader = createScopedSnapshotLoader<Target>({
+    subscribeRetainedInvalidation: subscribeAccountCatalogInvalidation,
+    matchesWake: event => homeAccountChangeAffectsArtifactKinds(event, roleArtifactKinds),
+    shouldLoadOnObserve: ({ key }) => lastKnownByScope.get(key)?.stale ?? true,
+    invalidateTarget: ({ key }) => {
+        const cell = lastKnownByScope.get(key);
+        if (cell) cell.stale = true;
+    },
+    invalidateServer: serverId => {
+        for (const cell of lastKnownByScope.values()) {
+            if (areServerProfileIdentifiersEquivalent(cell.scope.serverId, serverId)) cell.stale = true;
+        }
+    },
+    async load({ key, scope }, { signal, isCurrent }) {
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime || !areServerAccountScopesEqual(lifetime.scope, scope)) return;
+        let cell = lastKnownByScope.get(key);
+        if (!cell) {
+            cell = { scope, snapshot: { items: null, failed: false }, project: createRoleCatalogProjection(), stale: true };
+            lastKnownByScope.set(key, cell);
+            lifetime.onRetire(() => {
+                if (lastKnownByScope.get(key) !== cell) return;
+                lastKnownByScope.delete(key);
+                for (const listener of listeners) listener();
+            });
+        }
+        execute ??= createFrontDoorActionExecute();
+        const result = await execute('roles.list', {}, {
+            surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId, signal,
+        }).catch(() => null);
+        if (!lifetime.isCurrent() || !isCurrent()) return;
+        const items = result?.ok ? parseRolesListOutput(result.result) : null;
+        cell.stale = items === null;
+        publish(cell, items === null ? { items: cell.snapshot.items, failed: true } : { items, failed: false });
+    },
+});
 
 /** Re-reads the catalog after a role write, for every open surface of that scope. */
 export function invalidateRoleCatalog(scopeKey?: string): void {
     const scope = getActiveServerAccountScope();
-    if (scope && (scopeKey === undefined || scopeKey === serverAccountScopeKeySuffix(scope))) void loadRoleCatalog(scope, true);
+    if (!scope) return;
+    const target = targetFor(scope);
+    if (scopeKey === undefined || scopeKey === target.key) void loader.invalidate(target);
 }
 
 /**
  * Every role the reader can use: the documents `roles.list` returns (built-in, plugin, own and
  * shared), each resolved with the reader's current catalog override by the one resolver. Mount it only in
- * an open surface: the read happens on mount and keeps the last known list per account while it
- * refreshes.
+ * an open surface: the scoped loader reads on first demand and follows Home changes, keeping the
+ * last known list for the active Account while it refreshes.
  */
 const subscribeCatalog = (listener: () => void) => {
     listeners.add(listener);
@@ -115,10 +114,9 @@ function useRoleCatalogSelectionValue<T>(select: (entries: ReadonlyArray<RoleCat
     }, [active, scopeKey, scope, select]);
     const selection = React.useSyncExternalStore(active ? subscribeCatalog : subscribeNoCatalog, read, read);
     React.useEffect(() => active && scope ? observePromptLibraryCatalog(scope) : undefined, [active, scopeKey]);
-    React.useEffect(() => {
-        if (active && scope && refreshOnMount) void loadRoleCatalog(scope);
-    }, [active, scopeKey, refreshOnMount]);
-    const refresh = React.useCallback(() => { if (scope) void loadRoleCatalog(scope, false, true); }, [scopeKey]);
+    React.useEffect(() => active && scope && refreshOnMount ? loader.observe(targetFor(scope)) : undefined,
+        [active, scopeKey, refreshOnMount]);
+    const refresh = React.useCallback(() => { if (scope) void loader.refresh(targetFor(scope)); }, [scopeKey]);
     return { selection, refresh, scopeKey, scope };
 }
 

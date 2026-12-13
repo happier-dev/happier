@@ -13,12 +13,16 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import type { RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { roleArtifactSharingAdapterV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactSharingV1';
 import { roleActions } from '@/sync/ops/roles/roleActions';
 import { invalidateRoleCatalog, useRoleCatalog, useRoleCatalogEntry } from './useRoleCatalog';
 
@@ -128,6 +132,61 @@ describe('role catalog Account lifetime', () => {
             });
             expect(artifacts.read(roleId)?.bodyVersion).toBe(3);
         }
+    });
+
+    it('reuses the catalog on detail open and reloads once after a matching Home wake removes a Role', async () => {
+        await loadSyncSingletonForTests();
+        const bridge = await loadVitestModuleForNodeRequire(
+            new URL('../../../sync/ops/actions/defaultActionExecutor.ts', import.meta.url),
+            () => import('@/sync/ops/actions/defaultActionExecutor'),
+        );
+        onTestFinished(bridge.dispose);
+        const initial = storage.getState();
+        onTestFinished(() => storage.setState(initial, true));
+        const roleId = '55555555-5555-4555-8555-555555555555';
+        const role = { ...BUILT_IN_ROLES_V1.builder, name: 'Temporary Builder' };
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'alice', encryptionMode: 'plain' });
+        await artifacts.handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({ id: roleId,
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            header: encodePlainArtifactStoredContent({ kind: roleArtifactSharingAdapterV1.kind, title: role.name }),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(role) }),
+        }) });
+        let lists = 0;
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://role-catalog-wake.example.test', accountId: 'alice',
+            request: async (url, init) => {
+                const target = new URL(String(url));
+                const path = target.pathname;
+                if (path === '/v1/features') return Response.json({ features: {}, capabilities: { accountStoredContentCompatibility: {
+                    v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                    currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1',
+                } } });
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v1/account/entity-rows/prompt-library') return promptLibraryRowsResponse();
+                if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                if (path === '/v1/artifacts') lists += 1;
+                return await artifacts.handle(`${path}${target.search}`, init) ?? new Response(null, { status: 404 });
+            },
+        });
+        onTestFinished(connection.dispose);
+        storage.getState().activateProfileScope({ serverId: connection.home.id, accountId: 'alice' });
+        const catalog = await renderHook(() => useRoleCatalog());
+        await vi.waitFor(() => expect(catalog.getCurrent().entries.some(entry => entry.roleId === roleId)).toBe(true));
+        const initialLists = lists;
+        expect(initialLists).toBe(1);
+        const detail = await renderHook(() => useRoleCatalogEntry(roleId));
+        await vi.waitFor(() => expect(detail.getCurrent().entry?.role.name).toBe(role.name));
+        const wake = (artifactKind: string) => publishHomeAccountChange(connection.home.id, [roleId], {
+            feedPageConsumed: true, changeKinds: ['artifact'], artifactKinds: [deriveArtifactStoredKindV1({ kind: artifactKind })],
+        });
+        await act(async () => { wake(APPROVAL_PROFILE_ARTIFACT_KIND_V1); });
+        expect(lists).toBe(initialLists);
+        expect((await artifacts.handle(`/v1/artifacts/${roleId}`, { method: 'DELETE' }))?.ok).toBe(true);
+        await act(async () => { wake(roleArtifactSharingAdapterV1.kind); });
+        await vi.waitFor(() => expect({ lists, roleId: detail.getCurrent().entry?.roleId ?? null }).toEqual({
+            lists: initialLists + 1, roleId: null,
+        }));
     });
 
     it.each(['credential_retirement', 'account_switch', 'runtime_retirement'] as const)('drops retained roles on %s and reads again on reopening', async (transition) => {
