@@ -4,6 +4,7 @@ import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionE
 import type { ActionApprovalRequestCreatedResult, ActionSpec } from '@happier-dev/protocol/actions';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionRequestId';
+import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import type { AccountApiTokenChildCreateRequestV1, AccountApiTokenSelfV1, AccountApiTokensCreateActionOutputV1, AccountApiTokensRevokeActionOutputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
@@ -772,7 +773,8 @@ function createClient(
       );
       const code = transportError.code;
       throw new HappierTransportError(
-        `The Happier API returned HTTP ${response.statusCode}${code ? ` (${code})` : ''}.`, {
+        code === 'present_user_required' ? API_TOKEN_PRESENT_USER_REFUSAL
+          : `The Happier API returned HTTP ${response.statusCode}${code ? ` (${code})` : ''}.`, {
         code,
         status: response.statusCode,
         failureCause: transportError.failureCause,
@@ -1117,7 +1119,7 @@ function createClient(
               && rotatedFingerprint === undefined && writePolicy.writeRule === 'current';
             if ((!hasInitialEnrollment && rotatedFingerprint !== fingerprint)
                 || writePolicy.writeRule === 'current' && !material.contentRoot) {
-              throw new HappierTransportError('The API credential needs current Account encryption material.', {
+              throw new HappierTransportError(API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, {
                 code: 're_link_required', requestId,
               });
             }
@@ -1408,7 +1410,7 @@ function createClient(
         release: async (leaseId) => { await executeRequest('transcript.unfollow', { sessionId: id, leaseId }, { target }, true); },
         openContent: async (session, signal) => {
           if (session.encryptionMode === 'plain') return { context: { mode: 'plain' }, dispose: () => undefined };
-          if (!credential.encryption) throw new HappierTransportError('The Session content is locked.', { code: 'session_content_locked' });
+          if (!credential.encryption) throw new HappierTransportError(API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, { code: 'session_content_locked' });
           const [{ createSessionContentEncryption, openSessionDataKey }, material] = await Promise.all([
             loadOpenSessionDataKeyModule(),
             waitForClientMaterial(credential.encryption.getMaterial(async () => {

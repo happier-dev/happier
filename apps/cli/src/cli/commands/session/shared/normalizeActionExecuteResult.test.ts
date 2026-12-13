@@ -4,6 +4,20 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { formatCliActionFailureText, normalizeActionExecuteResult, normalizeCliActionThrownError, projectCliActionFailure } from './normalizeActionExecuteResult';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
+it('carries the API token refusal from the Home to the terminal', () => {
+  const refusal = {
+    ok: false as const,
+    errorCode: 'present_user_required',
+    error: 'This API token can’t complete this request, so use the signed-in Happier app.',
+  };
+  const result = normalizeActionExecuteResult(refusal);
+  expect(result).toMatchObject({
+    ok: false,
+    errorCode: 'present_user_required',
+    errorMessage: refusal.error,
+  });
+});
+
 it('guides only unfinished recipient enrollment to the existing recovery sign-in', () => {
   const project = (reason: 'encryption_setup_required' | 'encryption_inconsistent') =>
     projectCliActionFailure(normalizeCliActionThrownError(new AccountRecipientKeyUnavailableError(reason)).failure);

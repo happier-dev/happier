@@ -1,3 +1,4 @@
+import { API_TOKEN_PRESENT_USER_REFUSAL } from "@happier-dev/protocol/auth/accountApiTokenCredentialV1";
 import type { FastifyRequest } from "fastify";
 import type { ActionId } from "@happier-dev/protocol/actions/actionIds";
 import { getActionSpec } from "@happier-dev/protocol/actions/actionSpecs";
@@ -75,16 +76,16 @@ export async function executeAdmittedHomeDomainAction(
         return null;
     }
     const domainError = readHomeDomainActionErrorV1(parsedBody);
-    if (domainError) {
-        return { ok: false, errorCode: domainError.code, error: domainError.code, details: domainError.details };
-    }
-    if (
+    const errorCode = domainError?.code ?? ((
         parsedBody !== null
         && typeof parsedBody === "object"
         && "error" in parsedBody
         && typeof parsedBody.error === "string"
-    ) {
-        return { ok: false, errorCode: parsedBody.error, error: parsedBody.error, httpStatus: injected.statusCode };
-    }
-    return { ok: false, errorCode: "action_failed", error: "action_failed", httpStatus: injected.statusCode };
+    ) ? parsedBody.error : "action_failed");
+    return {
+        ok: false,
+        errorCode,
+        error: errorCode === "present_user_required" && request.apiTokenPrincipal ? API_TOKEN_PRESENT_USER_REFUSAL : errorCode,
+        ...(domainError ? { details: domainError.details } : { httpStatus: injected.statusCode }),
+    };
 }

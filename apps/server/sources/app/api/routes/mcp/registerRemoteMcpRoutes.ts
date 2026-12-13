@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 
+import { API_TOKEN_PRESENT_USER_REFUSAL } from "@happier-dev/protocol/auth/accountApiTokenCredentialV1";
 import { toWebRequest } from "@modelcontextprotocol/node";
 import { createMcpHandler, ProtocolError, ProtocolErrorCode, Server } from "@modelcontextprotocol/server";
 import type { FastifyReply, FastifyRequest } from "fastify";
@@ -288,10 +289,10 @@ function formatMcpToolError(
                 text: JSON.stringify({
                     errorCode,
                     error: errorCode,
-                    ...(extra ?? {}),
                     ...(errorCode === "e2ee_machine_required"
                         ? { message: "Open the protected content in the Happier app, or use a Home metadata Action from this MCP client." }
                         : {}),
+                    ...(extra ?? {}),
                 }),
             },
         ],
@@ -335,7 +336,8 @@ async function executeRemoteMcpToolCall(params: Readonly<{
 
     const principal = readExternalActionRequestPrincipal(request, actionId);
     if (principal === "present_user_required") {
-        return formatMcpToolError("present_user_required");
+        return formatMcpToolError("present_user_required",
+            request.apiTokenPrincipal ? { message: API_TOKEN_PRESENT_USER_REFUSAL } : undefined);
     }
     if (!principal) {
         return formatMcpToolError("credential_scope_denied");
@@ -430,7 +432,9 @@ async function executeRemoteMcpToolCall(params: Readonly<{
                 },
             });
         }
-        return formatMcpToolError(admission.errorCode);
+        return formatMcpToolError(admission.errorCode,
+            request.apiTokenPrincipal && admission.errorCode === "present_user_required"
+                ? { message: API_TOKEN_PRESENT_USER_REFUSAL } : undefined);
     }
 
     // Native Home handlers own their credential and content admission.
@@ -445,8 +449,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         );
         if (result) {
             if (result.ok) return formatMcpToolSuccess(result.result);
-            const { ok: _ok, error: _error, errorCode, ...details } = result;
-            return formatMcpToolError(errorCode, details);
+            return formatMcpActionFailure(result);
         }
     }
     if (homeAccountRead) {
@@ -457,7 +460,8 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         accountEncryptionMode: admission.encryptionMode,
         envelopeVersion: 1,
     })) {
-        return formatMcpToolError("e2ee_machine_required");
+        return formatMcpToolError("e2ee_machine_required",
+            request.apiTokenPrincipal ? { message: API_TOKEN_PRESENT_USER_REFUSAL } : undefined);
     }
     if (!dispatch) {
         return formatMcpToolError("target_unavailable");

@@ -1,3 +1,4 @@
+import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ExternalActionApiTokenContentAccessV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
@@ -57,7 +58,6 @@ export function readApiTokenDeploymentContentAccess(authorization: ExternalActio
  */
 export function apiTokenEncryptionAccessRequired() {
   return { ok: false as const, errorCode: 'client_required', effectAttempted: false,
-    error: 'This Home uses end-to-end encryption, and this API token has no encryption access.',
-    details: { requiredFact: 'api_token_encryption_access',
-      remedy: 'Create an API token with encryption access and use that credential as HAPPIER_TOKEN.' } };
+    error: API_TOKEN_ENCRYPTED_CONTENT_REFUSAL,
+    details: { requiredFact: 'api_token_encryption_access', remedy: API_TOKEN_ENCRYPTED_CONTENT_REFUSAL } };
 }

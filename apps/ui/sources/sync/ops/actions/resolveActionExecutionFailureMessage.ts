@@ -1,3 +1,4 @@
+import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { presentDemoUnavailableNotice } from '@/components/ui/surfaces/demoUnavailablePresentation';
 import { VENDOR_HANDOFF_UNSUPPORTED } from '@happier-dev/agents';
@@ -212,6 +213,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         return resolveSessionSpawnNewResultFailureMessage(childSession);
     }
     const code = record.errorCode ?? record.code ?? record.rpcErrorCode;
+    if (record.error === API_TOKEN_ENCRYPTED_CONTENT_REFUSAL) return t('errors.apiTokenEncryptedContentRefusal');
+    if (record.error === API_TOKEN_PRESENT_USER_REFUSAL) return t('errors.apiTokenPresentUserRefusal');
     if (code === 'recipient_key_unavailable' && asRecord(record.details)?.reason === 'encryption_setup_required') {
         return `${t('errors.clientRequired')} ${t('navigation.restoreWithSecretKey')}.`;
     }

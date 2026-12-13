@@ -1,3 +1,4 @@
+import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -40,7 +41,7 @@ export async function openSessionDataKey(
   if (tag === ENCRYPTED_DATA_KEY_LEGACY_TAG) {
     key = openEncryptedDataKeyEnvelopeV1({ envelope: bytes, recipientSecretKeyOrSeed: material.machineKey });
   } else {
-    if (!contentRoot) throw new HappierTransportError('Reissue this API token with encrypted Account content access to open this Session.', {
+    if (!contentRoot) throw new HappierTransportError(API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, {
       code: 'api_token_content_reissue_required',
     });
     key = tag === ENCRYPTED_DATA_KEY_SELF_TAG

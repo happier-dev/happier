@@ -36,7 +36,9 @@ separately from your signed-in sessions.
    token with full access and Encryption access can decrypt all encrypted content
    in that Account, including content created later. Tokens issued before the
    switch keep the original content key. Tokens with limited access receive only
-   that original key, which can decrypt content saved with it.
+   that original key, which can decrypt content saved with it. Limited API tokens
+   cannot read content encrypted with the current Account key. Open that content
+   in the signed-in Happier app.
    Either way, the token's grant still controls what it can request from
    Happier. Revoking the token stops its access but cannot take back content it
    already opened (see [Revoke access](#revoke-access)).

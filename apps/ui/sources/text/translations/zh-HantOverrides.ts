@@ -7202,6 +7202,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         authenticationFailed: '驗證失敗',
         permissionDenied: '權限被拒絕',
         clientRequired: '請在已登入的裝置上開啟此操作，然後重試。',
+        apiTokenEncryptedContentRefusal: "此 API 權杖無法讀取加密內容，請在已登入的 Happier 應用程式中開啟。",
+        apiTokenPresentUserRefusal: "此 API 權杖無法完成此請求，請使用已登入的 Happier 應用程式。",
         secretSaveClientRequired: '請在已登入且持有此帳戶加密金鑰的裝置上開啟此操作，然後重試儲存機密資料。',
         secretUseClientRequired: '請在已登入且持有此帳戶加密金鑰的裝置上開啟此操作，然後重試使用機密資料。',
         rolePolicyUnenforceable: "此代理無法落實此角色的存取限制。請為此角色選擇其他代理。",

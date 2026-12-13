@@ -8770,6 +8770,8 @@ localTailscale: {
     authenticationFailed: "認証に失敗しました",
     permissionDenied: "権限がありません",
     clientRequired: 'サインイン済みのデバイスでこのアクションを開いてから、もう一度お試しください。',
+    apiTokenEncryptedContentRefusal: "このAPIトークンでは暗号化されたコンテンツを読めないため、サインイン済みのHappierアプリで開いてください。",
+    apiTokenPresentUserRefusal: "このAPIトークンではリクエストを完了できないため、サインイン済みのHappierアプリをお使いください。",
     secretSaveClientRequired: 'このアカウントの暗号化キーを持つサインイン済みのデバイスでこのアクションを開いてから、シークレットの保存をもう一度お試しください。',
     secretUseClientRequired: 'このアカウントの暗号化キーを持つサインイン済みのデバイスでこのアクションを開いてから、シークレットの使用をもう一度お試しください。',
     rolePolicyUnenforceable: "このエージェントは、このロールのアクセス制限を適用できません。このロールには別のエージェントを選んでください。",

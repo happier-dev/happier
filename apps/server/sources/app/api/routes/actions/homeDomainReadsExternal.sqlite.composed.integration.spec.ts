@@ -187,7 +187,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
         } };
         const response = await invoke(actionId, input, grant);
         expect(response.statusCode, response.body).toBe(200);
-        expect(response.json()).toMatchObject({ execution: { ok: false, errorCode: 'present_user_required' } });
+        expect(response.json()).toMatchObject({ execution: {
+            ok: false, errorCode: 'present_user_required',
+            error: expect.stringMatching(/API token can’t complete this request.*signed-in Happier app/u),
+        } });
         await expect(mcp(actionId, input, grant)).resolves.toMatchObject({ errorCode: 'e2ee_machine_required' });
     });
 

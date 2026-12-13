@@ -20,7 +20,10 @@ describe('openSessionDataKey', () => {
     const machineKey = new Uint8Array(32).fill(36);
     await expect(openSessionDataKey(envelope, { machineKey, contentRoot }))
       .resolves.toEqual(dataKey);
-    await expect(openSessionDataKey(envelope, { machineKey })).rejects.toMatchObject({ code: 'api_token_content_reissue_required' });
+    await expect(openSessionDataKey(envelope, { machineKey })).rejects.toMatchObject({
+      code: 'api_token_content_reissue_required',
+      message: expect.stringMatching(/API token can’t read encrypted content.*signed-in Happier app/u),
+    });
     await expect(openSessionDataKey(makeEnvelope('machine'), { machineKey, contentRoot }))
       .rejects.toMatchObject({ code: 'session_content_locked' });
   });

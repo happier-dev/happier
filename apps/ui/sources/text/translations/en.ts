@@ -1,3 +1,4 @@
+import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
@@ -8999,6 +9000,8 @@ const enErrors = {
   authenticationFailed: 'Authentication failed',
   permissionDenied: 'Permission denied',
   clientRequired: 'Open this action on a signed-in device, then retry.',
+  apiTokenEncryptedContentRefusal: API_TOKEN_ENCRYPTED_CONTENT_REFUSAL,
+  apiTokenPresentUserRefusal: API_TOKEN_PRESENT_USER_REFUSAL,
   secretSaveClientRequired: 'Open this action on a signed-in device with this account’s encryption keys, then retry saving the secret.',
   secretUseClientRequired: 'Open this action on a signed-in device with this account’s encryption keys, then retry using the secret.',
   rolePolicyUnenforceable: "This Agent cannot enforce this role's access restrictions. Choose another Agent for this role.",

@@ -1,3 +1,4 @@
+import { API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { projectExternalActionHttpFailureV1, ExternalActionHttpErrorSchema, ExternalActionRequestEnvelopeV1Schema, parseExternalActionResponseEnvelopeV1, type ExternalActionTargetV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import type { ActionSpec } from '@happier-dev/protocol/actions/specs/definition';
@@ -65,7 +66,9 @@ export async function executeApiTokenAction(transport: ApiTokenActionTransport, 
         if (!failure.success || ('requestId' in failure.data && failure.data.requestId !== undefined)) {
             return refused('invalid_action_output');
         }
-        return projectExternalActionHttpFailureV1(failure.data);
+        const projected = projectExternalActionHttpFailureV1(failure.data);
+        return projected.errorCode === 'present_user_required'
+            ? { ...projected, error: API_TOKEN_PRESENT_USER_REFUSAL } : projected;
     }
     const parsed = parseExternalActionResponseEnvelopeV1(raw);
     if (!parsed || parsed.actionId !== actionId || parsed.requestId !== undefined) return refused('invalid_action_output');

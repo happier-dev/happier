@@ -8178,6 +8178,8 @@ export const zhHans: TranslationStructure = {
     authenticationFailed: "认证失败",
     permissionDenied: "权限被拒绝",
     clientRequired: '请在已登录的设备上打开此操作，然后重试。',
+    apiTokenEncryptedContentRefusal: "此 API 令牌无法读取加密内容，请在已登录的 Happier 应用中打开。",
+    apiTokenPresentUserRefusal: "此 API 令牌无法完成此请求，请使用已登录的 Happier 应用。",
     secretSaveClientRequired: '请在已登录且持有此账户加密密钥的设备上打开此操作，然后重试保存机密信息。',
     secretUseClientRequired: '请在已登录且持有此账户加密密钥的设备上打开此操作，然后重试使用机密信息。',
     rolePolicyUnenforceable: "此代理无法落实此角色的访问限制。请为此角色选择其他代理。",

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ServerFetch } from '@/sync/http/client';
 import { executeApiTokenAction } from './apiTokenActionTransport';
+import { resolveActionExecutionFailureMessage } from './resolveActionExecutionFailureMessage';
 import { applyComposerControlAcknowledgementV1 } from '@happier-dev/protocol/embed';
 import { ExternalActionRequestEnvelopeV1Schema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { PUBLIC_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
@@ -11,6 +12,17 @@ import { resolveSessionComposerStateFromAuthoringContext } from '@/components/se
 import { resolveSessionComposerState } from '@/components/sessions/authoring/context/resolveSessionComposerState';
 
 describe('API-token Action transport', () => {
+    it('shows a limited credential the signed-in recovery for the existing refusal', async () => {
+        const request: ServerFetch = async () => Response.json({
+            error: 'present_user_required',
+        }, { status: 403 });
+        const failure = await executeApiTokenAction({ request }, 'session.stop', { sessionId: 'session-1' });
+        expect(failure).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+        expect(resolveActionExecutionFailureMessage(failure, 'fallback')).toMatch(
+            /API token can’t complete this request.*signed-in Happier app/u,
+        );
+    });
+
     it('returns every safe schema issue and its path before requesting the Home', async () => {
         const request: ServerFetch = async () => { throw new Error('Invalid input must be refused locally'); };
         const rejected = 'private-permission-input';

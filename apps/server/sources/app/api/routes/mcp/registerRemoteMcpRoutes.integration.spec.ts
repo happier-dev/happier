@@ -662,7 +662,12 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             ] as const) {
                 expect(await call(actionId, input)).toMatchObject({
                     isError: true,
-                    value: { errorCode: "e2ee_machine_required" },
+                    value: {
+                        errorCode: "e2ee_machine_required",
+                        message: expect.stringMatching(actionId === "session.list"
+                            ? /API token can’t read encrypted content.*signed-in Happier app/u
+                            : /API token can’t complete this request.*signed-in Happier app/u),
+                    },
                 });
             }
             expect(dispatchSpy).not.toHaveBeenCalled();
@@ -698,6 +703,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             expect(result.isError).toBe(true);
             expect(JSON.parse(result.content[0].text)).toMatchObject({
                 errorCode: "present_user_required",
+                message: expect.stringMatching(/API token can’t complete this request.*signed-in Happier app/u),
             });
         } finally {
             await app.close();

@@ -1,3 +1,4 @@
+import { API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import {
   projectActionExecuteFailure,
   projectActionFailureForAgentV1,
@@ -26,7 +27,7 @@ export function resolveActionFailureMessage(
   errorCode?: string,
   details?: unknown,
 ): string | undefined {
-  if (errorCode === 'present_user_required') {
+  if (errorCode === 'present_user_required' && message !== API_TOKEN_PRESENT_USER_REFUSAL) {
     return 'Review and approve this Action in the Happier app.';
   }
   if (errorCode === 'recipient_key_unavailable' && isRecord(details) && details.reason === 'encryption_setup_required') {

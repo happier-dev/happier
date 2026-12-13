@@ -1,3 +1,4 @@
+import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL } from "@happier-dev/protocol/auth/accountApiTokenCredentialV1";
 import { isExternalActionRequestVersionAllowedForAccountModeV1 } from "@happier-dev/protocol/actions/externalActionApi";
 import type { FastifyRequest } from "fastify";
 import { createActionExecutor } from "@happier-dev/protocol/actions/actionExecutor";
@@ -305,7 +306,9 @@ export async function executeHomeAccountRead(
         envelopeVersion: 1,
     })) {
         return { ok: false, errorCode: "e2ee_machine_required",
-            error: "This action requires end-to-end encrypted Machine execution and cannot be decrypted on the Home server." };
+            error: request.apiTokenPrincipal
+                ? API_TOKEN_ENCRYPTED_CONTENT_REFUSAL
+                : "This action requires end-to-end encrypted Machine execution and cannot be decrypted on the Home server." };
     }
     return await read.execute(input, request, { ...admission.context, signal }, app);
 }
