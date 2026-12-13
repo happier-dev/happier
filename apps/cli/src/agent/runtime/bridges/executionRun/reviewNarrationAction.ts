@@ -5,6 +5,7 @@ import { resolveEffectiveReviewFindingFollowUps } from '@happier-dev/protocol/re
 import { projectReviewFindingsOverlay } from '@happier-dev/protocol/reviews/projectReviewFindingsOverlay';
 import { readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ReviewWalkthroughRequest, ReviewFindingsOverlayReview, ScmDiffSummaryReviewProvenance, SessionInputAdmissionResultV1, ReviewFindingsV2, ReviewPublicationEvidence } from '@happier-dev/protocol';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { resolveReviewNarratorPolicy } from '@happier-dev/protocol/reviews/reviewEngines';
 import { buildReviewEngineInventoryItems } from '@/session/actions/inventory/buildReviewEngineInventoryItems';
@@ -28,6 +29,13 @@ import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/cat
 import { resolve } from 'node:path';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 
+export type ReviewNarrationInputAdmission = SessionInputAdmissionResultV1 | Readonly<{
+  status: 'rejected' | 'outcomeUnknown';
+  code: string;
+  message?: string;
+  failureCause?: ActionFailureCauseV1;
+}>;
+
 type Host = Readonly<{
   runId: string; input: unknown; cwd: string;
   acpCatalogSnapshot?: AcpCatalogSnapshotV1;
@@ -37,7 +45,7 @@ type Host = Readonly<{
   startRun: (params: ExecutionRunManagerStartParams) => Promise<ExecutionRunStartResult>;
   ensureRun: (runId: string) => Promise<ExecutionRunEnsureResult>;
   waitForTerminal: (runId: string, signal: AbortSignal) => Promise<void>;
-  enqueueInput: (input: Readonly<{ runId: string; text: string; localId: string }>) => Promise<SessionInputAdmissionResultV1>;
+  enqueueInput: (input: Readonly<{ runId: string; text: string; localId: string }>) => Promise<ReviewNarrationInputAdmission>;
   onStateUpdated: (runId: string) => void;
   failNarration: (runId: string, inputId: string | undefined, code: string, message: string) => Promise<void>;
 }>;
@@ -135,35 +143,31 @@ function findingsContext(host: Host, runs: readonly ExecutionRunState[], request
   return JSON.stringify({ reviews: runs.map(run => readReview(run, host.runs)), launchFailures: request.launchFailures ?? [] });
 }
 
-function recordAdmission(host: Host, runId: string, disposition: SessionInputAdmissionResultV1): ExecutionRunActionResult | null {
-  if (disposition.status === 'accepted' || disposition.status === 'alreadyAccepted') return null;
-  const errorCode = disposition.status === 'outcomeUnknown' ? 'admission_unknown' : 'admission_failed';
-  const run = host.runs.get(runId);
-  if (run) {
-    host.runs.set(runId, { ...run, error: { code: disposition.status === 'outcomeUnknown' ? 'execution_run_send_outcome_unknown' : errorCode,
-      message: disposition.code } });
-    host.onStateUpdated(runId);
-  }
-  return failure(errorCode, disposition.code);
-}
-
 async function admitPrepared(host: Host, runId: string, prepared: Awaited<ReturnType<typeof prepareReviewWalkthroughTurn>>,
   current: () => boolean): Promise<ExecutionRunActionResult | null> {
   if (!current()) return failure('execution_run_not_allowed', 'The narrator retired before input admission.');
   const run = host.runs.get(runId)!;
   host.runs.set(runId, { ...run, intentInput: prepared.intentInput });
   host.onStateUpdated(runId);
-  let disposition: SessionInputAdmissionResultV1;
+  let disposition: ReviewNarrationInputAdmission;
   try { disposition = await host.enqueueInput({ runId, text: prepared.instructions, localId: prepared.localId }); }
   catch { disposition = { status: 'outcomeUnknown', localId: prepared.localId, code: 'narration_input_admission_unknown' }; }
-  const rejected = recordAdmission(host, runId, disposition);
+  if (disposition.status === 'accepted' || disposition.status === 'alreadyAccepted') return null;
+  const uncertain = disposition.status === 'outcomeUnknown';
+  const message = ('message' in disposition ? disposition.message : undefined) ?? disposition.code;
+  const cause = 'failureCause' in disposition && disposition.failureCause ? { failureCause: disposition.failureCause } : {};
+  const latest = host.runs.get(runId);
+  if (latest) {
+    host.runs.set(runId, { ...latest, error: { code: uncertain ? 'execution_run_send_outcome_unknown' : disposition.code, message, ...cause } });
+    host.onStateUpdated(runId);
+  }
   if (disposition.status === 'rejected') {
-    await host.failNarration(runId, prepared.localId, 'admission_failed', disposition.code);
+    await host.failNarration(runId, prepared.localId, disposition.code, message);
     const input = readScmDiffSummaryIntent(prepared.intentInput);
     if (typeof input.resultId === 'string') await scmDiffSummaryResultStore.abandonInput({ cwd: host.cwd,
       ...(run.sessionId ? { sessionId: run.sessionId } : {}), resultId: input.resultId, inputId: prepared.localId });
   }
-  return rejected;
+  return { ok: false, errorCode: uncertain ? 'admission_unknown' : disposition.code, error: message, ...cause };
 }
 
 export async function applyReviewWalkthroughAction(host: Host): Promise<ExecutionRunActionResult> {

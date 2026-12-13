@@ -36,13 +36,12 @@ import { buildBackendTargetKey } from '@happier-dev/protocol/backends/targets/ba
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, readBackendTargetRefV2, resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ExecutionRunApprovalProfileSetInputSchema, ExecutionRunScmDiffSummaryInputV1Schema, SessionTitleTaskInputV1Schema, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseExecutionRunStartOutsideCallerModelsV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { executionRunChildSelectionNeedsAppliedParent, readExecutionRunAppliedParentModelId, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
 import type { AcpConfigOptionOverridesV1, BackendTargetRefV1, ConnectedServiceBindingsV2, ExecutionRunConnectedServicesLaunchV1, ExecutionRunUserTranscriptDirective, ExecutionRunBridgeLifecycleHookEventIdV1, ExecutionRunListRequest, ExecutionRunPublicState, ExecutionRunStartRequest, ExecutionRunResultContractV1, TeamCredentialProviderModelSelectionV1, SessionRunPromptReadActionIdV1, SessionRunPromptContextV1, SessionInputCausalPermissionAuthorityV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
 import { SessionRunPromptContextV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
-import type { SessionInputAdmissionResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { buildTrustedHostSessionInputAdmissionV1, readSessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { renderSessionInputContextBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { isSessionProviderInputOutcomeTerminal, type DurableProviderInputAcceptanceV1, type SessionProviderInputOutcome } from '@/agent/runtime/session/input/providerInputOutcome';
@@ -112,7 +111,7 @@ import { getExecutionRunAvailableActionIds } from './availableActionIds';
 import { executeBoundedBackendRun } from './bounded/loop';
 import { ensureExecutionRun, type ExecutionRunEnsureResult } from './ensureExecutionRun';
 import { captureExecutionRunResumeMaterialization, type ExecutionRunResumeMaterializationAuthority } from './resumeBackendController';
-import { applyReviewWalkthroughAction, applyReviewExplainFindingsAction } from './reviewNarrationAction';
+import { applyReviewWalkthroughAction, applyReviewExplainFindingsAction, type ReviewNarrationInputAdmission } from './reviewNarrationAction';
 import { readEffectiveReviewFindings } from '@/agent/reviews/normalize/readEffectiveReviewFindings';
 import { readRetainedReviewFindings } from '@/agent/reviews/normalize/readRetainedReviewFindings';
 import { finishExecutionRun } from './finishExecutionRun';
@@ -4582,15 +4581,16 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
               ...(opts?.projectLaunchContext ? { projectLaunchContext: opts.projectLaunchContext } : {}),
               ...(opts?.causalPermissionAuthority ? { causalPermissionAuthority: opts.causalPermissionAuthority } : {}) }),
             waitForTerminal: (id: string, signal: AbortSignal) => this.waitForTerminal(id, { signal }),
-            enqueueInput: async ({ runId: id, text, localId }: Readonly<{ runId: string; text: string; localId: string }>): Promise<SessionInputAdmissionResultV1> => {
+            enqueueInput: async ({ runId: id, text, localId }: Readonly<{ runId: string; text: string; localId: string }>): Promise<ReviewNarrationInputAdmission> => {
               if (this.runs.get(id)?.sessionId !== null) return enqueue!.call(this.sessionInteractionHost!.session,
                 { text, localId, recipient: { kind: 'execution_run' as const, runId: id }, requestedAction: { v: 1 as const, kind: 'enqueue' as const } });
               // Detached turns use the incumbent Run sender and its exact input custody.
               const sent = await this.send(id, { message: text, localInputId: localId,
                 ...(opts?.causalPermissionAuthority ? { causalPermissionAuthority: opts.causalPermissionAuthority } : {}),
                 ...(opts?.effectiveCallerPermissionMode !== undefined ? { effectiveCallerPermissionMode: opts.effectiveCallerPermissionMode } : {}) });
-              return sent.ok ? { status: 'accepted', localId }
-                : { status: 'outcomeUnknown', localId, code: sent.errorCode ?? 'narration_input_admission_unknown' };
+              if (sent.ok) return { status: 'accepted', localId };
+              return { status: !sent.errorCode || isActionOutcomeUnknownErrorCodeV1(sent.errorCode) ? 'outcomeUnknown' : 'rejected',
+                code: sent.errorCode ?? 'narration_input_admission_unknown', message: sent.error, failureCause: sent.failureCause };
             },
             onStateUpdated: (id: string) => this.emitPublicStateUpdated(id),
             failNarration: async (id: string, inputId: string | undefined, code: string, message: string) => {

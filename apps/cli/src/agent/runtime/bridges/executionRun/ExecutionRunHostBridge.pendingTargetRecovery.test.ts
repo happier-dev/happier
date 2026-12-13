@@ -9,6 +9,8 @@ import nacl from 'tweetnacl';
 import { z } from 'zod/mini';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
+import { SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { signExternalActionApprovalInputV1, verifyScmRefineSavedSessionV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -20,11 +22,11 @@ import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import { type StoredCredentials } from '@/persistence';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 
-import type { ExecutionRunState } from './executionRunTypes';
+import type { ExecutionRunManagerStartParams, ExecutionRunState } from './executionRunTypes';
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { projectExecutionRunSessionUpdateState } from './publicState';
 import type { AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
-import { createEmptyBackendExecutionSurfaces, type EngineAdapterResolution } from '@/agent/runtime/registry/engineRegistryTypes';
+import { createEmptyBackendExecutionSurfaces, type EngineAdapterResolution, type ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistryTypes';
 import { resolveCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
 import { projectEngineRuntimeContributionFromAgent } from '@/agent/runtime/registry/engineRegistry/contributions';
 import { createNativeAgentSessionInteractionHostRuntime } from './nativeAgentExecutionRun';
@@ -46,6 +48,8 @@ import { EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
 import { executeScmActionOperation } from '@/scm/actions/executeScmActionOperation';
 import { ReviewProfile } from '@/agent/executionRuns/profiles/review/ReviewProfile';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import type { ExecutionRunProfileContributionCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review/reviewRole';
 import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
@@ -233,7 +237,12 @@ function runState(overrides: Partial<ExecutionRunState> = {}): ExecutionRunState
 function createHarness(detached = false, reviewerRole = false, sendAcp: ExecutionRunTranscriptPublisher = async () => {}, sessionId = 'session-1',
   parentSession?: ApiSessionClient,
   onPublicStateUpdated?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['onPublicStateUpdated'],
-  parentPermissionHandler?: ProviderEnforcedPermissionHandler) {
+  parentPermissionHandler?: ProviderEnforcedPermissionHandler,
+  resolution?: { engineRegistry: ResolvedCliEngineRegistry; profileCatalog: ExecutionRunProfileContributionCatalog;
+    nativeModelRegistry?: ResolvedCliEngineRegistry['contributions'];
+    runtimeAccountId?: string;
+    readNativeOfferedModel?: ExecutionRunManagerStartParams['readNativeOfferedModel'];
+  }) {
   const reviewer = reviewerRole ? resolveExecutionRunRoleV1({ roleId: 'reviewer',
     accountRoleOverrides: { status: 'ready', overrides: {} } }) : undefined;
   if (reviewerRole && !reviewer) throw new Error('Expected the reviewer role');
@@ -263,6 +272,7 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
     return { persisted: true, delivered: true };
   });
   const manager = new ExecutionRunHostBridge({
+    ...(resolution ? { resolveExecutionRunProfileCatalog: async () => resolution, runtimeAccountId: resolution.runtimeAccountId } : {}),
     ...(onPublicStateUpdated ? { onPublicStateUpdated } : {}),
     // External Account preference input for this recovery fixture.
     resolveRunReportPolicy: async () => ({ preset: 'important' }),
@@ -339,6 +349,25 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
     },
     consume: (input: ExecutionRunAdmittedPendingInputV1) => consume?.(input),
   };
+}
+
+async function createNarrationHarness(detached: boolean, runtimeAccountId?: string) {
+  const narrator = 'claude';
+  const modelId = getAgentStaticModels(narrator, { catalogOnly: true })[0]!.id;
+  const engineRegistry = await resolveCliEngineRegistry({ runtimeRegistry: runtimeFixture.registry });
+  const nativeModelRegistry = await resolveMergedContributionRegistry({ happyHomeDir: directory });
+  const profileCatalog = await engineRegistry.resolveExecutionRunProfileCatalog({ resolveAgentIdentity: agentId => {
+    const contribution = nativeModelRegistry.agentDefinitionsById.get(agentId);
+    return contribution?.pluginId ? { pluginId: contribution.pluginId, localId: contribution.definition.id } : null;
+  } });
+  const harness = createHarness(detached, !detached, undefined, undefined, undefined, undefined, undefined, {
+    engineRegistry, profileCatalog, nativeModelRegistry,
+    runtimeAccountId,
+    // The selected Agent's offered model is an external runtime fact.
+    readNativeOfferedModel: async ({ modelId: requested }) => requested === modelId
+      ? { id: modelId, name: modelId, capabilities: { structuredOutput: 'supported' } } : undefined,
+  });
+  return { harness, narrator, modelId };
 }
 
 describe('ExecutionRunHostBridge pending target recovery', () => {
@@ -1729,29 +1758,51 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       expect(text).toContain('"overviewMarkdown": string');
     }
   });
-  it.each(['continued_review', 'seeded_narrator'] as const)('admits a detached %s walkthrough from exact captured evidence through native Run input custody', async mode => {
+  it.each([
+    ['continued_review', 'admitted'],
+    ['seeded_narrator', 'admitted'],
+    ['seeded_narrator', 'rejected'],
+    ['seeded_narrator', 'lost_ack'],
+  ] as const)('settles a detached %s walkthrough through native Run input custody (%s)', async (mode, outcome) => {
     let emit: ((event: AgentSessionRuntimeEvent) => void) | undefined;
-    const sent = vi.fn<AgentSessionRuntime['send']>(async () => ({ status: 'admitted' as const }));
+    const requesterAccountId = 'account-1';
+    const refusalCode = 'provider_request_rejected';
+    const failureCause = ActionFailureCauseV1Schema.parse({ phase: 'agent.input', errorClass: 'HttpStatusError',
+      errorCode: 'invalid_input', httpStatus: 400, nativeErrorCode: 'invalid_request' });
+    const sessionCause = SessionRuntimeFailureCauseV1Schema.parse({ phase: 'turn_start',
+      failureReason: 'unclassified_provider_error', actionCause: failureCause });
+    const sent = vi.fn<AgentSessionRuntime['send']>(async request => {
+      if (outcome === 'admitted') return { status: 'admitted' };
+      const event = { sessionId: 'session-parent', sequence: 2, emittedAtMs: 2, inputIds: request.inputIds };
+      if (outcome === 'rejected') {
+        const diagnostic = { code: refusalCode, severity: 'error' as const, details: { failureCause: sessionCause } };
+        emit!({ ...event, kind: 'input-rejected', diagnostic, retryable: false });
+        return { status: 'rejected', diagnostic, retryable: false };
+      }
+      const diagnostic = { code: 'codex_send_outcome_unknown', severity: 'error' as const };
+      emit!({ ...event, kind: 'input-custody-unknown', issue: diagnostic });
+      return { status: 'unavailable', diagnostic, retryable: false };
+    });
     nativeOpen.mockImplementation(async () => ({
       watch(next) { emit = next; next({ kind: 'provider-session-id', providerSessionId: 'provider-session-1', sequence: 1,
         sessionId: 'session-parent', emittedAtMs: 1 }); return { dispose() {} }; },
       send: sent, async dispose() {},
     }));
-    const harness = createHarness(true);
-    const narrator = (await buildReviewEngineInventoryItems({})).find(item => item.backendId === 'claude' && item.enabled && item.capabilities.structuredNarration)!;
-    const modelId = getAgentStaticModels('claude', { catalogOnly: true })[0]!.id;
-    const captured = await captureScmComparison({ cwd: directory, source: { kind: 'workingTree' } });
+    const { harness, narrator, modelId } = await createNarrationHarness(true,
+      mode === 'continued_review' ? requesterAccountId : undefined);
+    const captured = await runWithScmAccountScope(requesterAccountId,
+      () => captureScmComparison({ cwd: directory, source: { kind: 'workingTree' } }));
     const review = runState({ sessionId: null, intent: 'review', status: 'succeeded', runClass: 'bounded', finishedAtMs: 2,
-      requesterWorkAttributionV1: { serverId: 'home-1', accountId: 'account-1', machineId: 'machine-1', installationId: 'installation-1' },
-      resumeHandle: { kind: 'provider_session.v1', backendTarget: { kind: 'backend', backendId: narrator.backendId, sourceKind: 'built_in' }, providerSessionId: 'provider-session-1' },
+      requesterWorkAttributionV1: { serverId: 'home-1', accountId: requesterAccountId, machineId: 'machine-1', installationId: 'installation-1' },
+      resumeHandle: { kind: 'provider_session.v1', backendTarget: { kind: 'backend', backendId: narrator, sourceKind: 'built_in' }, providerSessionId: 'provider-session-1' },
       ...(mode === 'seeded_narrator' ? { retentionPolicy: 'ephemeral' as const, resumeHandle: undefined } : {}),
-      backendId: narrator.backendId, backendTarget: { kind: 'builtInAgent', agentId: narrator.backendId },
+      backendId: narrator, backendTarget: { kind: 'builtInAgent', agentId: narrator },
       launch: { cwd: directory, modelId }, intentInput: { cwd: directory, comparisonId: captured.comparison.id },
-      structuredMeta: { kind: 'review_findings.v2', payload: { runRef: { runId: 'run-1', callId: 'call-1', backendId: narrator.backendId },
+      structuredMeta: { kind: 'review_findings.v2', payload: { runRef: { runId: 'run-1', callId: 'call-1', backendId: narrator },
         summary: 'Findings', overviewMarkdown: 'Completed review', findings: [], questions: [], assumptions: [], generatedAtMs: 2 } } });
     harness.runs.set('run-1', review);
     const acted = await harness.manager.applyAction('run-1', { actionId: 'review.walkthrough', input: {
-      reviewRunIds: ['run-1'], comparisonId: captured.comparison.id, narrator: { engineId: narrator.engineId },
+      reviewRunIds: ['run-1'], comparisonId: captured.comparison.id, narrator: { engineId: narrator, modelId },
     } });
     expect(acted, JSON.stringify(acted)).toMatchObject({ ok: true });
     if (!acted.ok) throw new Error('Detached narration was refused');
@@ -1762,6 +1813,19 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     expect(harness.enqueueSessionUserMessageWithDisposition).not.toHaveBeenCalled();
     expect(harness.runs.get(runId)).toMatchObject({ sessionId: null, launch: { cwd: directory },
       requesterWorkAttributionV1: review.requesterWorkAttributionV1 });
+    if (outcome !== 'admitted') {
+      const rejected = outcome === 'rejected';
+      await vi.waitFor(() => expect(harness.manager.get(runId)).toMatchObject({
+        error: rejected ? { code: refusalCode, failureCause } : { code: 'execution_run_send_outcome_unknown' },
+      }));
+      const { resultId } = harness.runs.get(runId)!.intentInput as { resultId: string };
+      await vi.waitFor(async () => expect(await runWithScmAccountScope(requesterAccountId,
+        () => scmDiffSummaryResultStore.read({ cwd: directory, resultId }))).toMatchObject({ success: true,
+        result: { output: { outputs: { walkthrough: { state: rejected ? 'failed' : 'pending' } } } },
+      }));
+      expect(sent).toHaveBeenCalledOnce();
+      return;
+    }
     const delivery = sent.mock.calls[0]![0];
     expect(JSON.stringify(delivery)).toContain(mode === 'continued_review' ? 'Do not repeat the review' : 'reading the diffs, not reviewing them');
     if (delivery.delivery.kind !== 'newTurn') throw new Error('Detached narration must be a native turn');
@@ -1772,12 +1836,15 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       text: JSON.stringify({ walkthrough: { title: 'Detached narration', intro: '', stops: [], otherChangeRefs: [] } }) });
     emit!({ kind: 'turn-complete', sessionId: 'session-parent', sequence: 5, emittedAtMs: 5, turnId });
     const input = harness.runs.get(runId)!.intentInput as { resultId: string };
-    await vi.waitFor(async () => expect(await scmDiffSummaryResultStore.read({ cwd: directory, resultId: input.resultId })).toMatchObject({ success: true,
+    await vi.waitFor(async () => expect(await runWithScmAccountScope(requesterAccountId,
+      () => scmDiffSummaryResultStore.read({ cwd: directory, resultId: input.resultId }))).toMatchObject({ success: true,
       result: { output: { runId, producer: { kind: 'review' }, outputs: { walkthrough: { value: { title: 'Detached narration' } } } } } }));
-    const savedScope = await scmDiffSummaryResultStore.readStoredScope({ cwd: directory, resultId: input.resultId });
+    const savedScope = await runWithScmAccountScope(requesterAccountId,
+      () => scmDiffSummaryResultStore.readStoredScope({ cwd: directory, resultId: input.resultId }));
     expect(savedScope).toMatchObject({ cwd: directory });
     expect(savedScope?.sessionId).toBeUndefined();
-    const privateCapture = await captureScmComparison({ cwd: directory, source: { kind: 'session', sessionId: 'private-session' }, sessionId: 'private-session' });
+    const privateCapture = await runWithScmAccountScope(requesterAccountId,
+      () => captureScmComparison({ cwd: directory, source: { kind: 'session', sessionId: 'private-session' }, sessionId: 'private-session' }));
     expect(await harness.manager.applyAction('run-1', { actionId: 'review.walkthrough', input: {
       reviewRunIds: ['run-1'], comparisonId: privateCapture.comparison.id,
     } })).toMatchObject({ ok: false, errorCode: 'comparison_unavailable' });
@@ -1793,12 +1860,13 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     expect(await harness.manager.applyAction('run-1', { actionId: 'review.walkthrough', input: {
       reviewRunIds: ['run-1', 'legacy-owner'], comparisonId: captured.comparison.id,
     } })).toMatchObject({ ok: false, errorCode: 'review_context_unavailable' });
-    const privateResult = await scmDiffSummaryResultStore.create({ cwd: directory, sessionId: 'private-session', output: {
+    const privateResult = await runWithScmAccountScope(requesterAccountId, () => scmDiffSummaryResultStore.create({
+      cwd: directory, sessionId: 'private-session', output: {
       success: true, sourceKey: captured.comparison.id, comparison: captured.comparison, metadata: captured.metadata,
       requestedOutputs: ['walkthrough'], outputs: { walkthrough: { state: 'pending' } },
       analysis: { suppliedChangeRefs: captured.comparison.inventory.files.flatMap(file => file.occurrences.map(change => change.id)),
         analysedChangeRefs: [], remainingChangeRefs: captured.comparison.inventory.files.flatMap(file => file.occurrences.map(change => change.id)) },
-    } });
+    } }));
     expect(await harness.manager.applyAction('run-1', { actionId: 'review.explain_findings', input: {
       reviewRunIds: ['run-1'], cwd: directory, resultId: privateResult.resultId, expectedRevision: privateResult.revision,
       findingIds: [{ runId: 'run-1', findingId: 'finding-1' }],
@@ -1919,29 +1987,27 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         { id: 'unrelated', explanationMarkdown: 'Unrelated prose' },
       ] } } } } } });
   });
-  it.each(['collect', 'cancel', 'rejected', 'outcomeUnknown'] as const)('returns one deferred narrator identity immediately and owns %s through its existing lifetime', async (outcome) => {
+  it.each(['collect', 'cancel', 'rejected', 'outcomeUnknown'] as const)('returns one deferred narrator identity immediately and owns %s through its existing lifetime', async (outcome) => runWithScmAccountScope('account-1', async () => {
     nativeOpen.mockImplementation(async () => ({
       watch(next) { next({ kind: 'provider-session-id', providerSessionId: 'narrator-session', sequence: 1, sessionId: 'session-parent', emittedAtMs: 1 }); return { dispose() {} }; },
       async send() { return { status: 'admitted' as const }; }, async dispose() {},
     }));
-    const harness = createHarness();
-    const narrator = (await buildReviewEngineInventoryItems({})).find(item => item.backendId === 'claude' && item.enabled && item.capabilities.structuredNarration);
-    expect(narrator).toBeDefined();
-    const modelId = getAgentStaticModels('claude', { catalogOnly: true })[0]?.id;
-    expect(modelId).toBeDefined();
+    const { harness, narrator, modelId } = await createNarrationHarness(false);
+    execFileSync('git', ['init', directory], { stdio: 'ignore' });
+    writeFileSync(join(directory, 'finding.ts'), 'export const observed = true;\n');
     const captured = await captureScmComparison({ cwd: directory, source: { kind: 'workingTree' }, sessionId: 'session-1' });
     const finding = { id: 'finding-1', title: 'Original', severity: 'high', category: 'correctness', summary: 'Original diagnosis' };
     const review = runState({ intent: 'review', status: 'succeeded', runClass: 'bounded', retentionPolicy: 'ephemeral', finishedAtMs: 2,
-      backendId: narrator!.backendId, backendTarget: { kind: 'builtInAgent', agentId: narrator!.backendId },
+      backendId: narrator, backendTarget: { kind: 'builtInAgent', agentId: narrator },
       launch: { cwd: directory, modelId },
       intentInput: { cwd: directory, comparisonId: captured.comparison.id },
-      structuredMeta: { kind: 'review_findings.v2', payload: { runRef: { runId: 'run-1', callId: 'call-1', backendId: narrator!.backendId },
+      structuredMeta: { kind: 'review_findings.v2', payload: { runRef: { runId: 'run-1', callId: 'call-1', backendId: narrator },
         summary: 'One finding', overviewMarkdown: 'Review completed.', findings: [finding], questions: [], assumptions: [], generatedAtMs: 2,
         reviewedFingerprint: 'host-reviewed-basis', commentIds: ['persisted-comment-1'], materialization: { kind: 'complete' } } } });
     harness.runs.set('run-1', review);
     harness.runs.set('run-2', { ...review, runId: 'run-2', callId: 'call-2', sidechainId: 'sidechain-2', status: 'running', structuredMeta: undefined });
     const acted = await harness.manager.applyAction('run-1', { actionId: 'review.walkthrough', input: {
-      reviewRunIds: ['run-1', 'run-2'], comparisonId: captured.comparison.id, narrator: { engineId: narrator!.engineId },
+      reviewRunIds: ['run-1', 'run-2'], comparisonId: captured.comparison.id, narrator: { engineId: narrator, modelId },
       launchFailures: [{ engineId: 'failed-engine', errorCode: 'engine_unavailable', error: 'Engine never started' }],
     } });
     expect(acted, JSON.stringify(acted)).toMatchObject({ ok: true, result: { mode: 'seeded_narrator', state: 'collecting' } });
@@ -1963,7 +2029,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         : { status: 'outcomeUnknown', localId, code: 'narrator_transport_failure' })
     ));
     harness.runs.set('follow-up', { ...review, runId: 'follow-up', callId: 'follow-up-call', structuredMeta: {
-      kind: 'review_follow_up.v1', payload: { parentRunRef: { runId: 'run-1', callId: 'call-1', backendId: narrator!.backendId }, threadId: 'thread-1',
+      kind: 'review_follow_up.v1', payload: { parentRunRef: { runId: 'run-1', callId: 'call-1', backendId: narrator }, threadId: 'thread-1',
         findingIds: ['finding-1'], requestMarkdown: 'Clarify', answerMarkdown: 'Latest answer', generatedAtMs: 3,
         updatedFindings: [{ ...finding, title: 'Current', summary: 'Current diagnosis' }] },
     } });
@@ -1972,7 +2038,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     expect(harness.enqueueSessionUserMessageWithDisposition).toHaveBeenCalledOnce();
     if (outcome === 'rejected' || outcome === 'outcomeUnknown') {
       await vi.waitFor(() => expect(harness.manager.get(result.runId)).toMatchObject({ error: {
-        code: outcome === 'outcomeUnknown' ? 'execution_run_send_outcome_unknown' : 'admission_failed' } }));
+        code: outcome === 'outcomeUnknown' ? 'execution_run_send_outcome_unknown' : 'session_input_target_unavailable' } }));
       if (outcome === 'rejected') await vi.waitFor(() => expect(harness.manager.get(result.runId)?.structuredMeta).toMatchObject({
         kind: 'scm_diff_summary.v1', payload: { outputs: { walkthrough: { state: 'failed' } } } }));
       await harness.manager.waitForOutput(result.runId, { kind: 'review_walkthrough', comparisonId: captured.comparison.id });
@@ -1993,7 +2059,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       launchFailures: [{ engineId: 'failed-engine', errorCode: 'engine_unavailable', error: 'Engine never started' }],
     } } });
     expect(acted).toMatchObject({ result: { comparison: captured.comparison } });
-  });
+  }));
 
   it.each(['succeeded', 'failed'] as const)('continues a finished %s bounded review with an explicitly requested walkthrough and keeps later chat from rewriting it', async (reviewStatus) => {
     let emit: ((event: AgentSessionRuntimeEvent) => void) | undefined;
