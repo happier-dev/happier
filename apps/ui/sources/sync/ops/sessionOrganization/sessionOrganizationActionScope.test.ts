@@ -1,10 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import React from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CreateOrUpdateSessionOrganizationFolderRequestSchema, CreateOrUpdateSessionOrganizationTagRequestSchema,
     ReorderSessionOrganizationRequestSchema, SetSessionFolderAssignmentRequestSchema, MutateSessionTagAssignmentsRequestSchema} from '@happier-dev/protocol/sessions/organization/mutations';
 import {
     type SessionOrganizationFolder} from '@happier-dev/protocol/sessions/organization/folders';
 import { type SessionOrganizationTag } from '@happier-dev/protocol/sessions/organization/tags';
 import { SessionOrganizationBatchRequestV1Schema, type SessionOrganizationBatchOpV1 } from '@happier-dev/protocol/sessions/organization/batch';
+import { makeToolCall, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createSectionSnapshotResponseFixture } from '@/dev/testkit/fixtures/sessionFolderTree';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -15,6 +17,9 @@ const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 // Charge the real executor graph's cold transform to collection, not an operation timeout.
 await import('@/sync/ops/actions/defaultActionExecutor');
+const { ToolView } = await import('@/components/tools/shell/views/ToolView');
+const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+const { settingsDefaults } = await import('@/sync/domains/settings/settings');
 beforeEach(async () => { await home.reset(); });
 
 /** The Home's batch route: each named Session is answered by the fake for the batch's op kind. */
@@ -122,7 +127,7 @@ describe('Session organization Action scope', () => {
         expect(assignmentWrites).toBe(0);
     });
 
-    it('checks current membership on Undo activation and preserves intervening changes and Account scope', async () => {
+    it('undoes a completed Agent move from the transcript and preserves intervening changes and Account scope', async () => {
         const accountId = 'account-undo';
         const serverId = await home.addHome({ name: 'Undo Home', serverUrl: 'https://undo.example', accountId });
         let folderId: string | null = 'destination';
@@ -138,12 +143,34 @@ describe('Session organization Action scope', () => {
         } }));
         const { readAcknowledgedActionResult } = await import('@/components/approvals/actionResultFacts');
         const { executeAcknowledgedActionInverse } = await import('@/sync/ops/actions/executeAcknowledgedActionInverse');
-        const fact = readAcknowledgedActionResult({ actionId: 'session.folder.set', result: { results: [{
+        const actionId = 'session.folder.set';
+        const result = { results: [{
             sessionId: 'session-a', ok: true, folderId: 'destination', previousFolderId: null,
-        }] } })!;
-        expect(home.requests.filter(row => row.path.startsWith('/v2/session-organization'))).toHaveLength(0);
-        expect(await executeAcknowledgedActionInverse(fact, { serverId, accountId }))
-            .toMatchObject({ ok: true, result: { sessionId: 'session-a', folderId: null } });
+        }] };
+        const fact = readAcknowledgedActionResult({ actionId, result })!;
+        const text = JSON.stringify({ ok: true, result });
+        const row = React.createElement(ToolView, {
+            serverId, sessionId: 'session-a', metadata: null, messages: [],
+            tool: makeToolCall({ name: 'mcp__happier__action_execute', state: 'completed',
+                input: { actionId, input: { sessionIds: ['session-a'], folderId: 'destination' } },
+                result: { content: [{ type: 'text', text }], structuredContent: null, text,
+                    _mcp: { serverId: 'happier', toolId: 'action_execute' } } }),
+            displaySettings: { ...settingsDefaults, toolViewExpandedDetailLevelDefault: 'summary', toolViewTapAction: 'expand' },
+        });
+        const screen = await renderScreen(React.createElement(AppSessionTranscriptSourceProvider,
+            { sessionId: 'session-a', serverId, children: row }));
+        try {
+            await pressTestInstanceAsync(screen.findByTestId('tool-view-header-primary'));
+            expect(screen.findByTestId('session-section-move-result')).not.toBeNull();
+            expect(home.requests.filter(row => row.path.startsWith('/v2/session-organization'))).toHaveLength(0);
+            await pressTestInstanceAsync(screen.findByTestId('session-section-move-undo'));
+            await vi.waitFor(() => {
+                expect(folderId).toBeNull();
+                expect(screen.findByTestId('session-section-move-undo')).toBeNull();
+            });
+        } finally {
+            await screen.unmount();
+        }
         folderId = 'changed-after-result';
         expect(await executeAcknowledgedActionInverse(fact, { serverId, accountId }))
             .toMatchObject({ ok: false, errorCode: 'section_membership_changed' });
