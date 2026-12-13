@@ -128,8 +128,68 @@ it('gives one worker exclusive reservation ownership and releases failed-start c
     const failed = await inTx(tx => settleHostedSandboxLeaseInTx(tx, { leaseId: owner.id,
         fenceToken: owner.fenceToken, endedAt: new Date(), status: 'failed' }));
     expect(failed).toMatchObject({ settledCredits: 0, status: 'failed' });
-    expect(await db.sandboxCreditEntry.count({ where: { accountId: account.id } })).toBe(1);
+    expect(await db.sandboxCreditEntry.count({ where: { accountId: account.id, bucket: { in: ['included', 'purchased'] } } })).toBe(1);
     await expect(reserve(randomUUID())).resolves.toMatchObject({ reservedCredits: 1000, status: 'reserved' });
+});
+
+it.each([true, false])('records failed-start gross spend only with an allocated resource (allocated=%s)', async (allocated) => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const start = new Date('2029-02-01T23:45:00Z');
+    const endedAt = new Date('2029-02-02T00:30:00Z');
+    for (const kind of ['included', 'purchased'] as const) {
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, { key: randomUUID(), accountId: account.id,
+            kind, credits: 500, createdAt: start }));
+    }
+    const lease = await reserveHostedSandboxLease({ funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
+        accountId: account.id, managedMachineId: randomUUID(), provider: 'fly',
+        resourceTier: 'large_4vcpu_8gb', now: start, maxLeaseSeconds: 3600,
+        globalDailyLimitUsd: 1, providerRates });
+    if (allocated) {
+        await inTx(tx => recordHostedSandboxResourceInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken,
+            providerResourceId: 'failed-bootstrap', resource: { machineId: 'failed-bootstrap' } }));
+    }
+    const failed = await inTx(tx => settleHostedSandboxLeaseInTx(tx, { leaseId: lease.id,
+        fenceToken: lease.fenceToken, endedAt, status: 'failed' }));
+    expect(failed).toMatchObject({ status: 'failed', startedAt: null, endedAt, settledCredits: 0 });
+    const entries = await db.sandboxCreditEntry.findMany({ where: { accountId: account.id }, orderBy: { createdAt: 'asc' } });
+    expect(entries.filter(entry => entry.kind === 'adjustment')).toEqual([]);
+    expect(await inTx(tx => readSandboxWalletInTx(tx, account.id, endedAt)))
+        .toEqual({ availableIncluded: 500, availablePurchased: 500 });
+    expect(entries.filter(entry => entry.kind === 'provider_spend').map(({ key, bucket, credits, createdAt }) =>
+        ({ key, bucket, credits, createdAt }))).toEqual(allocated ? [
+        { key: `sandbox:provider-spend:${lease.id}:${lease.fenceToken}:2029-02-01`, bucket: 'fly', credits: 250,
+            createdAt: new Date('2029-02-01T00:00:00Z') },
+        { key: `sandbox:provider-spend:${lease.id}:${lease.fenceToken}:2029-02-02`, bucket: 'fly', credits: 500,
+            createdAt: new Date('2029-02-02T00:00:00Z') },
+    ] : []);
+});
+
+it('preserves hibernation and writes no provider spend for a failed wake', async () => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const start = new Date('2029-02-03T22:00:00Z');
+    await inTx(tx => recordSandboxCreditEntryInTx(tx, { key: randomUUID(), accountId: account.id,
+        kind: 'included', credits: 2000, createdAt: start }));
+    const reserve = (now: Date) => reserveHostedSandboxLease({ funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
+        accountId: account.id, managedMachineId: account.id, provider: 'fly',
+        resourceTier: 'large_4vcpu_8gb', now, maxLeaseSeconds: 3600,
+        globalDailyLimitUsd: 1, providerRates, allowReopenHibernated: true });
+    const first = await reserve(start);
+    await inTx(tx => beginHostedSandboxLeaseInTx(tx, { leaseId: first.id, fenceToken: first.fenceToken,
+        providerResourceId: 'hibernated', resource: { machineId: 'hibernated' }, startedAt: start }));
+    const hibernatedAt = new Date('2029-02-03T22:30:00Z');
+    await inTx(tx => settleHostedSandboxLeaseInTx(tx, { leaseId: first.id, fenceToken: first.fenceToken,
+        endedAt: hibernatedAt, status: 'hibernated' }));
+    const priorEntries = await db.sandboxCreditEntry.findMany({ where: { accountId: account.id }, orderBy: { key: 'asc' } });
+    const wake = await reserve(new Date('2029-02-03T23:45:00Z'));
+    const endedAt = new Date('2029-02-04T00:30:00Z');
+    const failed = await inTx(tx => settleHostedSandboxLeaseInTx(tx, { leaseId: wake.id, fenceToken: wake.fenceToken,
+        endedAt, status: 'failed' }));
+    expect(failed).toMatchObject({ status: 'hibernated', hibernatedAt, endedAt: hibernatedAt,
+        settledCredits: 500, providerResourceId: 'hibernated', startedAt: null });
+    expect(await db.sandboxCreditEntry.findMany({ where: { accountId: account.id }, orderBy: { key: 'asc' } }))
+        .toEqual(priorEntries);
+    expect(await inTx(tx => readSandboxWalletInTx(tx, account.id, endedAt)))
+        .toEqual({ availableIncluded: 1500, availablePurchased: 0 });
 });
 
 it('keeps included grants in the included bucket', async () => {

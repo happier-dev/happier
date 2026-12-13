@@ -359,6 +359,7 @@ export type LoadedHostedSandboxLeaseForSettlement = Readonly<{
     createdAt: Date;
     startedAt: Date | null;
     hibernatedAt: Date | null;
+    providerResourceId: string | null;
 }>;
 
 type SandboxCreditEntryInsert = {
@@ -411,10 +412,11 @@ export async function settleLoadedHostedSandboxLeaseInTx(
         ...(input.status === 'hibernated' ? { hibernatedAt: input.endedAt } : {}) } });
     if (changed.count !== 1) throw new SandboxCreditError('lease_unavailable');
     const entries: SandboxCreditEntryInsert[] = [];
-    if (lease.startedAt && sessionCredits > 0) {
-        for (let day = utcDayStart(lease.startedAt); day < input.endedAt; day = nextUtcDay(day)) {
+    const spendStart = lease.startedAt ?? (lease.providerResourceId ? lease.createdAt : null);
+    if (spendStart) {
+        for (let day = utcDayStart(spendStart); day < input.endedAt; day = nextUtcDay(day)) {
             const overlap = Math.min(input.endedAt.getTime(), nextUtcDay(day).getTime())
-                - Math.max(lease.startedAt.getTime(), day.getTime());
+                - Math.max(spendStart.getTime(), day.getTime());
             entries.push({ key: providerSpendKey(lease.id, lease.fenceToken, day), accountId: lease.accountId,
                 kind: measuredSpendKind, bucket: lease.provider,
                 credits: sandboxCreditsForAwakeSeconds(Math.ceil(overlap / 1000), lease.resourceTier), createdAt: day });
