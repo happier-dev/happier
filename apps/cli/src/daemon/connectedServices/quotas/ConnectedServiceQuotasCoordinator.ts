@@ -3687,6 +3687,13 @@ export class ConnectedServiceQuotasCoordinator {
     let credential = await this.readCurrentCredentialForQuota(input);
     const currentRecord = credential.record;
     const bindingKey = this.makeBindingKey({ serviceId: input.serviceId, profileId: input.profileId });
+    const readCanonicalOrUnavailable = async (): Promise<ResolvedQuotaCredential | null> => {
+      try {
+        return await this.readCurrentCredentialForQuota(input);
+      } catch {
+        return null;
+      }
+    };
     const reconcileRefreshOutcome = async (
       refreshed: ConnectedServiceQuotaCredentialRefreshOutcome | null,
       mode: 'near_expiry' | 'provider_context',
@@ -3696,21 +3703,14 @@ export class ConnectedServiceQuotasCoordinator {
         if (mode === 'near_expiry') {
           this.nearExpiryRefreshRetryAtByKey.delete(bindingKey);
         }
-        const revisionDiffers = Boolean(
-          refreshed.reauthCredentialRevision
-          && credential.credentialRevision
-          && refreshed.reauthCredentialRevision !== credential.credentialRevision,
-        );
-        const canonical = revisionDiffers
-          ? await this.readCurrentCredentialForQuota(input)
-          : credential;
-        if (input.signal?.aborted) {
-          return { terminalReauth: true, credential: { ...canonical, record: null } };
-        }
-        const matchesFailedRevision = !refreshed.reauthCredentialRevision
-          || !canonical.credentialRevision
-          || canonical.credentialRevision === refreshed.reauthCredentialRevision;
-        if (matchesFailedRevision) {
+        if (refreshed.reauthCredentialRevision) {
+          const canonical = await readCanonicalOrUnavailable();
+          if (input.signal?.aborted || !canonical || !canonical.record) {
+            return { terminalReauth: true, credential: { ...credential, record: null } };
+          }
+          if (canonical.credentialRevision && canonical.credentialRevision !== refreshed.reauthCredentialRevision) {
+            return { terminalReauth: false, credential: canonical };
+          }
           return {
             terminalReauth: true,
             credential: {
@@ -3719,12 +3719,23 @@ export class ConnectedServiceQuotasCoordinator {
               credentialRevision: refreshed.credentialRevision ?? canonical.credentialRevision,
               reauthRequired: true,
               reauthHealthPersisted: refreshed.healthPersisted,
-              reauthCredentialRevision: refreshed.reauthCredentialRevision ?? canonical.credentialRevision,
+              reauthCredentialRevision: refreshed.reauthCredentialRevision,
               reauthFallbackRecord: canonical.record ?? fallbackRecord,
             },
           };
         }
-        return { terminalReauth: false, credential: canonical };
+        return {
+          terminalReauth: true,
+          credential: {
+            ...credential,
+            record: null,
+            credentialRevision: refreshed.credentialRevision ?? credential.credentialRevision,
+            reauthRequired: true,
+            reauthHealthPersisted: refreshed.healthPersisted,
+            reauthCredentialRevision: credential.credentialRevision,
+            reauthFallbackRecord: fallbackRecord,
+          },
+        };
       }
       if (refreshed?.record) {
         if (mode === 'near_expiry') {
@@ -3735,9 +3746,9 @@ export class ConnectedServiceQuotasCoordinator {
           && credential.credentialRevision
           && refreshed.credentialRevision !== credential.credentialRevision
         ) {
-          const canonical = await this.readCurrentCredentialForQuota(input);
-          if (input.signal?.aborted) {
-            return { terminalReauth: false, credential: { ...canonical, record: null } };
+          const canonical = await readCanonicalOrUnavailable();
+          if (input.signal?.aborted || !canonical || !canonical.record) {
+            return { terminalReauth: false, credential: { ...credential, record: null } };
           }
           if (canonical.credentialRevision && canonical.credentialRevision !== refreshed.credentialRevision) {
             return { terminalReauth: false, credential: canonical };

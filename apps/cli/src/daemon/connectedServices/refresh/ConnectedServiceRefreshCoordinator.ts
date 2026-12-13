@@ -260,6 +260,10 @@ export class ConnectedServiceRefreshCoordinator {
     credentialRevision: string | null;
     blockedByLocalReprobe: boolean;
   }>>();
+  private readonly committedQuotaCredentialByResult = new WeakMap<ConnectedServiceCredentialRefreshResult, Readonly<{
+    credential: ConnectedServiceCredentialRecordV1;
+    credentialRevision: string;
+  }>>();
   private readonly healthPersistedByRefreshResult = new WeakMap<ConnectedServiceCredentialRefreshResult, boolean>();
 
   constructor(private readonly params: Readonly<{
@@ -681,6 +685,16 @@ export class ConnectedServiceRefreshCoordinator {
         result.status === 'refresh_failed'
         && isReauthRequiredFailure(result.diagnostic.category ?? 'unknown')
       );
+    const committedAfterDistributionFailure = !reauthRequired
+      ? this.committedQuotaCredentialByResult.get(result)
+      : undefined;
+    if (committedAfterDistributionFailure) {
+      return {
+        record: committedAfterDistributionFailure.credential,
+        reauthRequired: false,
+        credentialRevision: committedAfterDistributionFailure.credentialRevision,
+      };
+    }
     const expectedRevisionMismatch = Boolean(
       input.expectedCredentialRevision
       && result.credentialRevision
@@ -1150,6 +1164,15 @@ export class ConnectedServiceRefreshCoordinator {
               now: this.params.now(),
               refreshWindowMs: this.params.refreshWindowMs,
             });
+            if (
+              result.credential
+              && !isReauthRequiredFailure(finalizedResult.diagnostic.category ?? 'unknown')
+            ) {
+              this.committedQuotaCredentialByResult.set(finalizedResult, {
+                credential: result.credential,
+                credentialRevision,
+              });
+            }
           }
         } finally {
           this.distributingRefreshedBindings.delete(distributionKey);

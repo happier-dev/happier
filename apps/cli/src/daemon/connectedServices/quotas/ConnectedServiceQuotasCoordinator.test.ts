@@ -14575,4 +14575,193 @@ describe('ConnectedServiceQuotasCoordinator', () => {
 
     expect(observedTokens).toEqual(['access-replacement-b']);
   });
+
+  it('discards stale reauth verdict even when reauthCredentialRevision matched the initial read if canonical storage moved to replacement B', async () => {
+    const now = 1_700_000_000_000;
+    const credentials = {
+      token: 'happy-token',
+      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
+    } satisfies Credentials;
+    const revARecord = buildConnectedServiceCredentialRecord({
+      now: now - 3_600_000,
+      serviceId: 'claude-subscription',
+      profileId: 'backup',
+      kind: 'oauth',
+      expiresAt: now - 60_000,
+      oauth: {
+        accessToken: 'access-stale-a',
+        refreshToken: 'refresh-stale-a',
+        idToken: null,
+        scope: CLAUDE_SUBSCRIPTION_OAUTH_SCOPE,
+        tokenType: 'Bearer',
+        providerAccountId: 'acct-backup',
+        providerEmail: 'backup@example.com',
+        raw: { claudeAiOauth: { organizationUuid: 'org-backup' } },
+      },
+    });
+    const revBRecord = buildConnectedServiceCredentialRecord({
+      now,
+      serviceId: 'claude-subscription',
+      profileId: 'backup',
+      kind: 'oauth',
+      expiresAt: now + 8 * 3_600_000,
+      oauth: {
+        accessToken: 'access-healthy-b',
+        refreshToken: 'refresh-healthy-b',
+        idToken: null,
+        scope: CLAUDE_SUBSCRIPTION_OAUTH_SCOPE,
+        tokenType: 'Bearer',
+        providerAccountId: 'acct-backup',
+        providerEmail: 'backup@example.com',
+        raw: { claudeAiOauth: { organizationUuid: 'org-backup' } },
+      },
+    });
+
+    let readCount = 0;
+    const api = {
+      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
+      getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => null),
+      getConnectedServiceCredentialPlain: vi.fn(async () => {
+        readCount += 1;
+        return readCount === 1
+          ? { revisionSemantics: 'revisioned' as const, credentialRevision: 'csr_revaaaaaaaaaaaaaaa0001', content: { t: 'plain' as const, v: revARecord } }
+          : { revisionSemantics: 'revisioned' as const, credentialRevision: 'csr_revbbbbbbbbbbbbbbb0002', content: { t: 'plain' as const, v: revBRecord } };
+      }),
+      getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
+      getConnectedServiceCredentialSealed: vi.fn(async () => null),
+    } as unknown as QuotaApi;
+
+    const observedTokens: string[] = [];
+    const fetcher: ConnectedServiceQuotaFetcher = {
+      serviceId: 'claude-subscription',
+      fetch: vi.fn(async ({ record }) => {
+        if (record.kind === 'oauth') observedTokens.push(record.oauth.accessToken);
+        return null;
+      }),
+    };
+    const refreshConnectedServiceCredentialForQuota = vi.fn(async () => ({
+      record: null,
+      reauthRequired: true,
+      reauthCredentialRevision: 'csr_revaaaaaaaaaaaaaaa0001',
+    }));
+
+    const coordinator = new ConnectedServiceQuotasCoordinator({
+      api,
+      credentials,
+      quotaFetchers: [fetcher],
+      now: () => now,
+      randomBytes: (length: number) => randomBytes(length),
+      credentialRefreshWindowMs: 10 * 60_000,
+      refreshConnectedServiceCredentialForQuota,
+    });
+    coordinator.registerSpawnTarget({
+      pid: 123,
+      connectedServicesBindingsRaw: {
+        v: 1,
+        bindingsByServiceId: { 'claude-subscription': { source: 'connected', profileId: 'backup' } },
+      },
+    });
+
+    await coordinator.tickOnce();
+
+    expect(observedTokens).toEqual(['access-healthy-b']);
+  });
+
+  it('marks credential unavailable rather than falling back to pre-refresh A when canonical verification GET fails', async () => {
+    const now = 1_700_000_000_000;
+    const credentials = {
+      token: 'happy-token',
+      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
+    } satisfies Credentials;
+    const expiredARecord = buildConnectedServiceCredentialRecord({
+      now: now - 3_600_000,
+      serviceId: 'claude-subscription',
+      profileId: 'backup',
+      kind: 'oauth',
+      expiresAt: now - 60_000,
+      oauth: {
+        accessToken: 'access-expired-a',
+        refreshToken: 'refresh-a',
+        idToken: null,
+        scope: CLAUDE_SUBSCRIPTION_OAUTH_SCOPE,
+        tokenType: 'Bearer',
+        providerAccountId: 'acct-backup',
+        providerEmail: 'backup@example.com',
+        raw: { claudeAiOauth: { organizationUuid: 'org-backup' } },
+      },
+    });
+    const rotatedBRecord = buildConnectedServiceCredentialRecord({
+      now,
+      serviceId: 'claude-subscription',
+      profileId: 'backup',
+      kind: 'oauth',
+      expiresAt: now + 8 * 3_600_000,
+      oauth: {
+        accessToken: 'access-rotated-b',
+        refreshToken: 'refresh-b',
+        idToken: null,
+        scope: CLAUDE_SUBSCRIPTION_OAUTH_SCOPE,
+        tokenType: 'Bearer',
+        providerAccountId: 'acct-backup',
+        providerEmail: 'backup@example.com',
+        raw: { claudeAiOauth: { organizationUuid: 'org-backup' } },
+      },
+    });
+    const sealedCiphertext = sealAccountScopedBlobCiphertext({
+      kind: 'connected_service_credential',
+      material: { type: 'legacy', secret: credentials.encryption.secret },
+      payload: expiredARecord,
+      randomBytes: (length: number) => randomBytes(length),
+    });
+
+    let sealedReadCount = 0;
+    const api = {
+      getAccountEncryptionMode: vi.fn(async () => 'e2ee' as const),
+      getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => null),
+      getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
+      getConnectedServiceCredentialSealed: vi.fn(async () => {
+        sealedReadCount += 1;
+        if (sealedReadCount === 1) {
+          return {
+            revisionSemantics: 'revisioned' as const,
+            credentialRevision: 'csr_sealedaaaaaaaaaaaa0001',
+            sealed: { format: 'account_scoped_v1' as const, ciphertext: sealedCiphertext },
+            metadata: { kind: 'oauth' },
+          };
+        }
+        throw new Error('transient sealed read failure during verification');
+      }),
+    } as unknown as QuotaApi;
+
+    const fetcher: ConnectedServiceQuotaFetcher = {
+      serviceId: 'claude-subscription',
+      fetch: vi.fn(async () => null),
+    };
+    const refreshConnectedServiceCredentialForQuota = vi.fn(async () => ({
+      record: rotatedBRecord,
+      reauthRequired: false,
+      credentialRevision: 'csr_sealedbbbbbbbbbbbb0002',
+    }));
+
+    const coordinator = new ConnectedServiceQuotasCoordinator({
+      api,
+      credentials,
+      quotaFetchers: [fetcher],
+      now: () => now,
+      randomBytes: (length: number) => randomBytes(length),
+      credentialRefreshWindowMs: 10 * 60_000,
+      refreshConnectedServiceCredentialForQuota,
+    });
+    coordinator.registerSpawnTarget({
+      pid: 123,
+      connectedServicesBindingsRaw: {
+        v: 1,
+        bindingsByServiceId: { 'claude-subscription': { source: 'connected', profileId: 'backup' } },
+      },
+    });
+
+    await coordinator.tickOnce();
+
+    expect(fetcher.fetch).not.toHaveBeenCalled();
+  });
 });
