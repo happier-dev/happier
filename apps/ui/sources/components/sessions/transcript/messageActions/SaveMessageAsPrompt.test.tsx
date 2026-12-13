@@ -30,7 +30,6 @@ installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
 const { SaveMessagePromptForm } = await import('./SaveMessageAsPrompt');
-const { BottomEdgeFootContext, useBottomFooterExtent } = await import('@/modal/components/card/bottomFooterExtent');
 
 beforeEach(async () => { await harness.reset(); });
 afterEach(async () => {
@@ -40,14 +39,7 @@ afterEach(async () => {
 });
 
 let nextHome = 0;
-/** What a notice host reads: the reach of the tallest presented bottom action bar. */
-const reportedExtent = { current: 0 };
-function ExtentProbe() {
-    reportedExtent.current = useBottomFooterExtent();
-    return null;
-}
-
-async function mount(actionsSettingsV1?: ReturnType<typeof ActionsSettingsV1Schema.parse>, sheetFootPx: number | null = null) {
+async function mount(actionsSettingsV1?: ReturnType<typeof ActionsSettingsV1Schema.parse>, sheet?: React.ComponentProps<typeof SaveMessagePromptForm>['sheet']) {
     // Each synthetic backend starts at revision 4. Give it a fresh Home rather than
     // rolling an already observed Account's catalog back after a previous test saved revision 5.
     const serverId = await harness.addHome({ name: 'Prompt Home', serverUrl: `https://prompt-save-${++nextHome}.test`, accountId: 'prompt-owner' });
@@ -70,12 +62,9 @@ async function mount(actionsSettingsV1?: ReturnType<typeof ActionsSettingsV1Sche
     act(() => storage.setState({ settingsScope: scope, profileScope: scope, settingsVersion: 1 }));
     const saved: string[] = [];
     let closed = false;
-    const screen = await renderScreen(<BottomEdgeFootContext.Provider value={sheetFootPx}>
-        <ExtentProbe />
-        <SaveMessagePromptForm messageId="u1" serverId={serverId}
-            text={'  First line  \n\nKeep these spaces.  '}
-            onClose={() => { closed = true; }} onSaved={(id) => saved.push(id)} />
-    </BottomEdgeFootContext.Provider>);
+    const screen = await renderScreen(<SaveMessagePromptForm messageId="u1" serverId={serverId}
+        text={'  First line  \n\nKeep these spaces.  '} sheet={sheet}
+        onClose={() => { closed = true; }} onSaved={(id) => saved.push(id)} />);
     const { getPromptLibraryCatalogValue } = await import('@/sync/store/settings/promptLibraryCatalogSnapshot');
     await waitForHomeGovernance(() => expect(getPromptLibraryCatalogValue(scope, 'invocations')).toMatchObject({ status: 'ready', stale: false }));
     return { screen, serverId, saved, catalog, isClosed: () => closed };
@@ -146,14 +135,13 @@ describe('Save a committed message through the prompt library and Account writer
         expect(storage.getState().settingsVersion).toBe(1);
     });
 
-    it('reports its Cancel and Save row to a notice on a phone sheet, and nothing on a popover', async () => {
+    it('hands Cancel and Save to a phone sheet frame instead of drawing its own row', async () => {
+        const footers: React.ReactNode[] = [];
+        const { screen } = await mount(undefined, { onFooterChange: footer => footers.push(footer) });
+        expect(screen.findByTestId('save-message-prompt-save')).toBeNull();
+        expect(footers.at(-1), 'the form published a footer').toBeTruthy();
         const popover = await mount();
-        await act(async () => popover.screen.findHostByTestId('save-message-prompt-actions')!.props.onLayout({ nativeEvent: { layout: { height: 36 } } }));
-        expect(reportedExtent.current).toBe(0);
-        const sheet = await mount(undefined, 46);
-        await act(async () => sheet.screen.findHostByTestId('save-message-prompt-actions')!.props.onLayout({ nativeEvent: { layout: { height: 36 } } }));
-        // The row, the form's own 16 under it and the sheet's 46 under that.
-        expect(reportedExtent.current).toBe(36 + 16 + 46);
+        expect(popover.screen.findByTestId('save-message-prompt-save')).not.toBeNull();
     });
 
     it('does not write on open or Cancel', async () => {

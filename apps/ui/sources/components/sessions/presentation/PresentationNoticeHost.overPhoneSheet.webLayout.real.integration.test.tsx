@@ -25,11 +25,17 @@ vi.mock('react-native-safe-area-context', async () => ({
     ...(await vi.importActual<Record<string, unknown>>('react-native-safe-area-context')),
     useSafeAreaInsets: () => ({ top: 47, bottom: 34, left: 0, right: 0 }),
 }));
+// The workflow Action front door is a network boundary: the copy sheet reads its exported YAML through it.
+vi.mock('@/sync/domains/workflows/callWorkflowAction', () => ({
+    callWorkflowAction: async () => ({ yaml: 'name: Release', title: 'Release' }),
+}));
 installWebLayoutBridge();
 
 const { ModalProvider } = await import('@/modal/ModalProvider');
 const { Modal } = await import('@/modal/ModalManager');
-const { PersonalizeFlowSheet } = await import('@/components/onboarding/personalize/PersonalizeFlowView');
+const { PersonalizeSheetModal } = await import('@/components/onboarding/personalize/useOpenPersonalize');
+const { personalizeSheetChrome } = await import('@/components/onboarding/personalize/personalizeSheetChrome');
+const { showWorkflowRepositoryCopySheet } = await import('@/components/workflows/library/WorkflowRepositoryCopySheet');
 const { PresentationNoticeHost } = await import('./PresentationNoticeHost');
 const { publishPresentationNotice, retirePresentationNotice } = await import('./presentationNotices');
 
@@ -82,31 +88,62 @@ it('keeps a phone sheet footer clear of the notice and pressable', async () => {
     }
 });
 
-/** Personalize Happier draws its own Skip and Next rail in the sheet's content, not in the card's footer slot. */
+/** Personalize Happier's Skip and Next stand in the sheet frame's footer slot, as on every phone sheet. */
 it('keeps the Personalize sheet rail clear of the notice and pressable', async () => {
     const host = document.createElement('div');
     document.body.append(host);
     const root = createRoot(host);
-    function PersonalizeSheet(props: Readonly<{ onClose: () => void }>) {
-        return <View style={{ flex: 1, minHeight: 0 }}><PersonalizeFlowSheet onClose={props.onClose} /></View>;
-    }
     try {
         await act(async () => root.render(<ModalProvider><PresentationNoticeHost /></ModalProvider>));
         await act(async () => {
-            Modal.show({ component: PersonalizeSheet, closeOnBackdrop: true, chrome: {
-                kind: 'card', header: 'none', title: 'Personalize Happier', phonePresentation: 'sheet',
-                scrollHost: 'body', testID: 'personalize-sheet.modal',
+            Modal.show({ component: PersonalizeSheetModal, closeOnBackdrop: true, chrome: personalizeSheetChrome() });
+        });
+        await showNotice();
+        await vi.waitFor(async () => {
+            const layout = await measureWebLayout(document.body, options);
+            expect(layout.rect('personalize-sheet-config-actions').height, 'the Skip and Next rail is on screen').toBeGreaterThan(0);
+        });
+        const layout = await measureWebLayout(document.body, options);
+        const notice = layout.rect('current-session-presentation-notice');
+        const footer = layout.rect('modal-card-footer');
+        const rail = layout.rect('personalize-sheet-config-actions');
+        expect(notice.height, 'the notice is on screen').toBeGreaterThan(0);
+        expect(rail.top, 'the rail stands in the frame footer').toBeGreaterThanOrEqual(footer.top);
+        expect(notice.bottom, 'the notice ends above the footer').toBeLessThanOrEqual(footer.top);
+        expect(layout.rect('personalize-sheet-config-skip').receivesPointer).toBe(true);
+        expect(layout.rect('personalize-sheet-config-primary').receivesPointer).toBe(true);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
+/** The workflow copy sheet's Copy stands in the frame footer once the YAML is read, so the notice stands above it. */
+it('keeps the workflow copy sheet footer clear of the notice and pressable', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+        await act(async () => root.render(<ModalProvider><PresentationNoticeHost /></ModalProvider>));
+        await act(async () => {
+            showWorkflowRepositoryCopySheet({ definitionId: 'wf-1', lifetime: {
+                scope: { serverId: 'server-a', accountId: 'account-a' },
+                isCurrent: () => true,
+                onRetire: () => ({ dispose: () => {} }),
             } });
         });
         await showNotice();
+        await vi.waitFor(async () => {
+            const layout = await measureWebLayout(document.body, options);
+            expect(layout.rect('workflow-repository-copy:write').height, 'Copy is on screen once the YAML is read').toBeGreaterThan(0);
+        });
         const layout = await measureWebLayout(document.body, options);
         const notice = layout.rect('current-session-presentation-notice');
-        const rail = layout.rect('personalize-sheet-config-actions');
-        expect(rail.height, 'the Skip and Next rail is on screen').toBeGreaterThan(0);
-        expect(notice.height, 'the notice is on screen').toBeGreaterThan(0);
-        expect(notice.bottom, 'the notice ends above the rail').toBeLessThanOrEqual(rail.top);
-        expect(layout.rect('personalize-sheet-config-skip').receivesPointer).toBe(true);
-        expect(layout.rect('personalize-sheet-config-primary').receivesPointer).toBe(true);
+        const footer = layout.rect('modal-card-footer');
+        const write = layout.rect('workflow-repository-copy:write');
+        expect(write.top, 'Copy stands in the frame footer').toBeGreaterThanOrEqual(footer.top);
+        expect(notice.bottom, 'the notice ends above the footer').toBeLessThanOrEqual(footer.top);
+        expect(write.receivesPointer).toBe(true);
     } finally {
         await act(async () => root.unmount());
         host.remove();

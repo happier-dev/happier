@@ -3,9 +3,8 @@ import type { LayoutChangeEvent } from 'react-native';
 
 /**
  * How far the action bars of the presented bottom-anchored cards (a phone's bottom sheet, a fullscreen page) reach up
- * from the window's bottom edge. The card frame reports its own footer and tells a bar drawn in its content what stands
- * under it (`BottomEdgeFootContext`); whatever floats at the bottom of the window (the notice host) stands above the
- * tallest one instead of over the card's primary actions.
+ * from the window's bottom edge. The card frame is the one reporter, from its footer slot; whatever floats at the
+ * bottom of the window (the notice host) stands above the tallest one instead of over the card's primary actions.
  */
 const extents = new Map<symbol, number>();
 const listeners = new Set<() => void>();
@@ -27,9 +26,6 @@ function subscribe(listener: () => void): () => void {
 const readSnapshot = () => snapshot;
 const readNone = () => 0;
 
-/** What a bottom-anchored card keeps under its content (edge inset, end room); null where the card is not bottom-anchored. */
-export const BottomEdgeFootContext = React.createContext<number | null>(null);
-
 function useReportExtent(extentPx: number | null): void {
     const [key] = React.useState(() => Symbol('bottom-footer'));
     React.useLayoutEffect(() => {
@@ -44,22 +40,17 @@ function useReportExtent(extentPx: number | null): void {
 }
 
 /**
- * An action bar standing on a bottom-anchored card's edge reports itself: `footPx` is what the card keeps under it,
- * `belowPx` what the bar's own container adds. Returns the bar's `onLayout`. Null `footPx` reports nothing.
+ * The card frame's footer reports itself: `footPx` is what the card keeps under it (the home-indicator inset); the
+ * footer's own height comes from its layout. Returns the footer's `onLayout`. Null `footPx` reports nothing.
  */
-export function useBottomEdgeBarExtent(footPx: number | null, belowPx = 0): (event: LayoutChangeEvent) => void {
+export function useBottomFooterReport(footPx: number | null): (event: LayoutChangeEvent) => void {
     const [heightPx, setHeightPx] = React.useState(0);
     const onLayout = React.useCallback((event: LayoutChangeEvent) => {
         const height = Math.round(event.nativeEvent.layout.height);
         setHeightPx(previous => (previous === height ? previous : height));
     }, []);
-    useReportExtent(footPx !== null && heightPx > 0 ? heightPx + belowPx + footPx : null);
+    useReportExtent(footPx !== null && heightPx > 0 ? heightPx + footPx : null);
     return onLayout;
-}
-
-/** The same report for a bar drawn in a card's content, on the foot the card publishes. */
-export function useBottomEdgeBar(belowPx = 0): (event: LayoutChangeEvent) => void {
-    return useBottomEdgeBarExtent(React.useContext(BottomEdgeFootContext), belowPx);
 }
 
 /** The tallest presented bottom action bar, from the window's bottom edge; 0 while none is presented. */

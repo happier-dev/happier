@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { ScrollView, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 import { WORKFLOW_REPOSITORY_DIRECTORY_V1, WorkflowRepositoryPathV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
@@ -10,7 +10,10 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
-import { useBottomEdgeBar } from '@/modal/components/card/bottomFooterExtent';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
+import type { CustomModalChromeCardConfig } from '@/modal/types';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { exportRepositoryWorkflowCopy, readRepositoryCopyDestination, writeRepositoryWorkflowCopy } from '@/sync/domains/workflows/workflowRepositoryActions';
@@ -27,11 +30,16 @@ type CopyProps = Readonly<{
 
 export function showWorkflowRepositoryCopySheet(props: CopyProps) {
     if (!props.lifetime.isCurrent()) return;
-    Modal.show({ component: WorkflowRepositoryCopySheet, props,
-        chrome: { kind: 'card', title: t('workflows.destination.repository.copy'), phonePresentation: 'sheet' } });
+    Modal.show({ component: WorkflowRepositoryCopySheet, props, chrome: copySheetChrome() });
 }
 
-function WorkflowRepositoryCopySheet({ definitionId, lifetime, onRemove, onClose }: CopyProps & CustomModalInjectedProps) {
+/** The sheet's head, and its footer once there is something to copy (or, after the copy, to close). */
+function copySheetChrome(footer?: React.ReactNode): CustomModalChromeCardConfig {
+    return { kind: 'card', title: t('workflows.destination.repository.copy'), phonePresentation: 'sheet',
+        ...(footer ? { footer } : {}) };
+}
+
+function WorkflowRepositoryCopySheet({ definitionId, lifetime, onRemove, onClose, setChrome }: CopyProps & CustomModalInjectedProps) {
     const [target, setTarget] = React.useState<WorkflowAuthoringTarget | null>(null);
     const [filename, setFilename] = React.useState('');
     const [exported, setExported] = React.useState<{ yaml: string } | null>(null);
@@ -46,9 +54,6 @@ function WorkflowRepositoryCopySheet({ definitionId, lifetime, onRemove, onClose
     const pathValid = WorkflowRepositoryPathV1Schema.safeParse(path).success;
     const approval = useActionApprovalContinuation({ scopeKey: `workflow-repository-copy:${serverAccountScopeKeySuffix(lifetime.scope)}`,
         serverId: lifetime.scope.serverId, onExecuted: () => {} });
-    const { theme } = useUnistyles();
-    // On a phone sheet the action row ends the content: it reports its reach so a notice stands above it.
-    const onActionsLayout = useBottomEdgeBar(theme.space.s12);
 
     React.useEffect(() => {
         if (!lifetime.isCurrent()) { onClose(); return; }
@@ -103,14 +108,26 @@ function WorkflowRepositoryCopySheet({ definitionId, lifetime, onRemove, onClose
         }
     };
 
+    const onCopy = useEventCallback(() => { void copy(); });
+    const onRemoveCopy = useEventCallback(() => { if (!lifetime.isCurrent() || !onRemove) return; onClose(); onRemove(); });
+    const canCopy = Boolean(project) && pathValid && !pending;
+    const footer = React.useMemo(() => {
+        if (written) return <ModalCardFooterActions>
+            {onRemove ? <RoundButton display="secondary" title={t('workflows.destination.repository.removeFromLibrary')}
+                testID="workflow-repository-copy:remove" onPress={onRemoveCopy} /> : null}
+            <RoundButton title={t('common.close')} onPress={onClose} />
+        </ModalCardFooterActions>;
+        if (!exported) return undefined;
+        return <ModalCardFooterActions cancel={{ onPress: onClose, testID: 'workflow-repository-copy:cancel' }}>
+            <RoundButton title={t(replacement ? 'workflows.destination.repository.replace' : 'workflows.destination.repository.copy')}
+                disabled={!canCopy} loading={pending} testID="workflow-repository-copy:write" onPress={onCopy} />
+        </ModalCardFooterActions>;
+    }, [written, exported, replacement, canCopy, pending, onClose, onCopy, onRemove, onRemoveCopy]);
+    useModalCardChrome(setChrome, React.useMemo(() => copySheetChrome(footer), [footer]));
+
     if (!lifetime.isCurrent()) return null;
     if (written) return <View style={styles.sheet} testID="workflow-repository-copy:saved">
         <SurfaceStateCard size="line" kind="success" title={t('workflows.destination.repository.copySucceeded')} reason={written} />
-        <View onLayout={onActionsLayout} style={styles.actions}>
-            {onRemove ? <RoundButton size="small" display="inverted" title={t('workflows.destination.repository.removeFromLibrary')}
-                testID="workflow-repository-copy:remove" onPress={() => { if (!lifetime.isCurrent()) return; onClose(); onRemove(); }} /> : null}
-            <RoundButton size="small" title={t('common.close')} onPress={onClose} />
-        </View>
     </View>;
     return <ScrollView contentContainerStyle={styles.sheet} keyboardShouldPersistTaps="handled" testID="workflow-repository-copy">
         {exported ? <>
@@ -127,11 +144,6 @@ function WorkflowRepositoryCopySheet({ definitionId, lifetime, onRemove, onClose
             action={exported ? undefined : { label: t('common.retry'), onPress: retry }} /> : null}
         {approval.approvalPending ? <ActionApprovalPendingNotice presentation="line" message={t('approvals.waitingForYou')}
             summary={approval.approvalSummary} onOpenApproval={approval.openApproval} /> : null}
-        <View onLayout={onActionsLayout} style={styles.actions}>
-            <RoundButton size="small" display="inverted" title={t('common.cancel')} onPress={onClose} />
-            {exported ? <RoundButton size="small" title={t(replacement ? 'workflows.destination.repository.replace' : 'workflows.destination.repository.copy')}
-                disabled={!project || !pathValid || pending} loading={pending} testID="workflow-repository-copy:write" onPress={() => { void copy(); }} /> : null}
-        </View>
     </ScrollView>;
 }
 
@@ -139,5 +151,4 @@ const styles = StyleSheet.create(theme => ({
     sheet: { gap: theme.space.s8, padding: theme.space.s12 },
     yaml: { ...Typography.mono(), color: theme.colors.text.secondary },
     directory: { ...Typography.mono(), color: theme.colors.text.tertiary },
-    actions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: theme.space.s8 },
 }));

@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
-import { PersonalizeConfigSlot, type PersonalizeConfigControllerSurface } from './PersonalizeConfigSlot';
+import { PersonalizeConfigSlot, PersonalizePhoneRail, type PersonalizeConfigControllerSurface } from './PersonalizeConfigSlot';
 import { PersonalizeSplitFrame } from './PersonalizeSplitFrame';
 import { Icon } from '@/components/ui/icons/Icon';
 import { MeterBar } from '@/components/ui/lists/MeterBar';
@@ -20,7 +20,9 @@ import { PERSONALIZE_STEPS, isPersonalizeStep, type PersonalizePageId } from './
 import { personalizeStepName } from './personalizeLabels';
 import { usePersonalizeFlow, type PersonalizeFlow } from './usePersonalizeFlow';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
-import { useBottomEdgeBar } from '@/modal/components/card/bottomFooterExtent';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
+import type { CustomModalInjectedProps } from '@/modal/types';
+import { personalizeSheetChrome } from './personalizeSheetChrome';
 
 /** Where the page stands in the six steps: the optional style sits between Look and Conversation. */
 function resolveProgress(page: PersonalizePageId): number {
@@ -45,7 +47,7 @@ function pageHeading(flow: PersonalizeFlow): Readonly<{ eyebrow: string; title: 
 }
 
 /** Skip · Back · Next for a page, on the tour's config slot (its one action bar). */
-function buildController(flow: PersonalizeFlow, body: React.ReactNode, phone: boolean): PersonalizeConfigControllerSurface {
+function buildController(flow: Pick<PersonalizeFlow, 'page' | 'status' | 'next' | 'skip' | 'back'>, body: React.ReactNode, phone: boolean): PersonalizeConfigControllerSurface {
     const failed = flow.status === 'failed';
     const step = isPersonalizeStep(flow.page);
     return {
@@ -65,9 +67,6 @@ function buildController(flow: PersonalizeFlow, body: React.ReactNode, phone: bo
         footerHint: failed ? t('personalize.saveFailed') : flow.page === 'summary' ? t('personalize.summaryFooter') : null,
     };
 }
-
-/** The space step under the phone sheet's rail; the rail reports it with its own height (`useBottomEdgeBar`). */
-const SHEET_BOTTOM_STEP = 's16' as const;
 
 /** Six segments: one per step, filled up to the current one. Each is the canonical meter. */
 function PersonalizeProgress(props: Readonly<{ done: number; testID: string }>) {
@@ -103,7 +102,7 @@ export function PersonalizeFlowView(props: Readonly<{
 }>) {
     const flow = usePersonalizeFlow({ initialPage: props.initialPage, onExit: props.onExit });
     return props.presentation === 'phone'
-        ? <PersonalizePhonePresentation flow={flow} testID={props.testID} />
+        ? <PersonalizePhonePresentation flow={flow} testID={props.testID} rail="content" />
         : <PersonalizeDesktopPresentation flow={flow} testID={props.testID} />;
 }
 
@@ -158,11 +157,25 @@ function PersonalizeDesktopPresentation(props: Readonly<{ flow: PersonalizeFlow;
  * Personalize Happier on a phone: a full-height sheet with Back, "n of 6" and Later in its header,
  * one preview card, the controls beneath, and Skip · Next pinned at the bottom.
  */
-export function PersonalizeFlowSheet(props: Readonly<{ initialPage?: PersonalizePageId; onClose: () => void; testID?: string }>) {
-    return <PersonalizeFlowView initialPage={props.initialPage} onExit={props.onClose} testID={props.testID} presentation="phone" />;
+export function PersonalizeFlowSheet(props: Readonly<{
+    initialPage?: PersonalizePageId;
+    onClose: () => void;
+    setChrome?: CustomModalInjectedProps['setChrome'];
+    testID?: string;
+}>) {
+    const flow = usePersonalizeFlow({ initialPage: props.initialPage, onExit: props.onClose });
+    const testID = props.testID ?? 'personalize-sheet';
+    // Skip · Back · Next stand in the sheet frame's footer slot, as on every phone sheet: the frame owns the edge.
+    const { page, status, next, skip, back } = flow;
+    const footer = React.useMemo(() => (
+        <PersonalizePhoneRail controller={buildController({ page, status, next, skip, back }, null, true)}
+            testID={`${testID}-config`} />
+    ), [page, status, next, skip, back, testID]);
+    useModalCardChrome(props.setChrome, React.useMemo(() => personalizeSheetChrome(footer), [footer]));
+    return <PersonalizePhonePresentation flow={flow} testID={props.testID} rail="sheetFooter" />;
 }
 
-function PersonalizePhonePresentation(props: Readonly<{ flow: PersonalizeFlow; testID?: string }>) {
+function PersonalizePhonePresentation(props: Readonly<{ flow: PersonalizeFlow; testID?: string; rail: 'content' | 'sheetFooter' }>) {
     const { theme } = useUnistyles();
     // The sheet's title row stands in the corner where a phone's Side Chat launcher floats: "Later" ends before it.
     const launcherReservePx = useSideChatLauncherReservePx();
@@ -170,8 +183,6 @@ function PersonalizePhonePresentation(props: Readonly<{ flow: PersonalizeFlow; t
     const { flow } = props;
     const progress = resolveProgress(flow.page);
     const heading = pageHeading(flow);
-    // The rail's Skip and Next sit on the sheet's bottom edge: they report how far they reach up, so a notice stands above them.
-    const onActionsLayout = useBottomEdgeBar(theme.space[SHEET_BOTTOM_STEP]);
     const body = (
         <SlideTransitionSwitch contentKey={flow.page} direction={flow.direction} preset="routine">
             <View style={styles.body}>
@@ -192,7 +203,7 @@ function PersonalizePhonePresentation(props: Readonly<{ flow: PersonalizeFlow; t
         </SlideTransitionSwitch>
     );
     return (
-        <View testID={testID} style={styles.sheet}>
+        <View testID={testID} style={[styles.sheet, props.rail === 'content' ? styles.sheetRailBelow : null]}>
             <View style={[styles.sheetHeader, launcherReservePx > 0 ? { paddingRight: launcherReservePx } : null]}>
                 <HappierPressable
                     testID={`${testID}-back`}
@@ -213,8 +224,8 @@ function PersonalizePhonePresentation(props: Readonly<{ flow: PersonalizeFlow; t
                 </HappierPressable>
             </View>
             <PersonalizeProgress done={progress} testID={`${testID}-progress`} />
-            <PersonalizeConfigSlot controller={buildController(flow, body, true)} layout="scroll" primarySizing="fill"
-                onActionsLayout={onActionsLayout} testID={`${testID}-config`} />
+            <PersonalizeConfigSlot controller={buildController(flow, body, true)} layout="scroll" primarySizing={props.rail === 'sheetFooter' ? 'sheetFooter' : 'fill'}
+                testID={`${testID}-config`} />
         </View>
     );
 }
@@ -276,8 +287,10 @@ const styles = StyleSheet.create((theme) => ({
         minHeight: 0,
         paddingHorizontal: PAGE_LIST_METRICS.sheetInsetPx,
         paddingTop: theme.space.s8,
-        paddingBottom: theme.space[SHEET_BOTTOM_STEP],
         gap: theme.space.s12,
+    },
+    sheetRailBelow: {
+        paddingBottom: theme.space.s16,
     },
     sheetHeader: {
         flexDirection: 'row',

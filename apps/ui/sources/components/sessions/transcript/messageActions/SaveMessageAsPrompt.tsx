@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 import { Popover } from '@/components/ui/popover';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -9,7 +9,10 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
-import { useBottomEdgeBar } from '@/modal/components/card/bottomFooterExtent';
+import type { CustomModalChromeCardConfig } from '@/modal/types';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { t } from '@/text';
 import { Typography } from '@/constants/Typography';
 import { useSaveMessageAsPrompt } from './useSaveMessageAsPrompt';
@@ -23,18 +26,36 @@ type SaveProps = Readonly<{
     serverId?: string | null;
     onClose: () => void;
     onSaved: (artifactId: string) => void;
+    /** On a phone sheet the frame's footer carries Cancel and Save: the form publishes them instead of drawing its own row. */
+    sheet?: Readonly<{ onFooterChange: (footer: React.ReactNode) => void }>;
 }>;
+
+/** The phone sheet: titled by its head (with the way out), Save in its footer. */
+function saveMessagePromptSheetChrome(footer?: React.ReactNode): CustomModalChromeCardConfig {
+    return { kind: 'card', title: t('committedMessageActions.savePrompt'), phonePresentation: 'sheet',
+        ...(footer ? { footer } : {}) };
+}
 
 /** Mounted only on demand; both presentations use this exact form. */
 export function SaveMessagePromptForm(props: SaveProps) {
     const { title, setTitle, favorite, setFavorite, shortcutExpanded, setShortcutExpanded, shortcut, setShortcut,
         error, setError, isSaving, canSave, save } = useSaveMessageAsPrompt({ text: props.text, serverId: props.serverId,
         onSaved: (saved) => props.onSaved(saved.artifactId) });
-    const { theme } = useUnistyles();
-    // On a phone sheet the Cancel / Save row ends the content: it reports its reach so a notice stands above it.
-    const onButtonsLayout = useBottomEdgeBar(theme.space.s16);
+    const onClose = useEventCallback(props.onClose);
+    const onSave = useEventCallback(save);
+    const footerChange = props.sheet?.onFooterChange;
+    const footer = React.useMemo(() => (
+        <ModalCardFooterActions cancel={{ onPress: onClose, testID: 'save-message-prompt-cancel' }}>
+            <RoundButton testID="save-message-prompt-save" title={t('common.save')} disabled={!canSave} loading={isSaving} action={onSave} />
+        </ModalCardFooterActions>
+    ), [canSave, isSaving, onClose, onSave]);
+    React.useLayoutEffect(() => {
+        if (!footerChange) return;
+        footerChange(footer);
+        return () => footerChange(null);
+    }, [footer, footerChange]);
     return <View testID="save-message-prompt-form" style={styles.form}>
-        <Text style={styles.heading} accessibilityRole="header">{t('committedMessageActions.savePrompt')}</Text>
+        {footerChange ? null : <Text style={styles.heading} accessibilityRole="header">{t('committedMessageActions.savePrompt')}</Text>}
         <FieldTextInput testID="save-message-prompt-name" accessibilityLabel={t('committedMessageActions.name')}
             value={title} onChangeText={setTitle} autoFocus selectTextOnFocus returnKeyType="done" onSubmitEditing={canSave ? save : undefined}
             trailing={<FavoriteToggleButton id={props.messageId} isFavorite={favorite} testID="save-message-prompt-favorite"
@@ -51,15 +72,18 @@ export function SaveMessagePromptForm(props: SaveProps) {
                     label={t('committedMessageActions.addShortcut')} onPress={() => setShortcutExpanded(true)} />
             </View>}
         {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
-        <View testID="save-message-prompt-actions" onLayout={onButtonsLayout} style={styles.buttons}>
+        {footerChange ? null : <View style={styles.buttons}>
             <RoundButton testID="save-message-prompt-cancel" size="small" display="inverted" title={t('common.cancel')} onPress={props.onClose} />
             <RoundButton testID="save-message-prompt-save" size="small" title={t('common.save')} disabled={!canSave} loading={isSaving} action={save} />
-        </View>
+        </View>}
     </View>;
 }
 
-function SaveMessagePromptSheet(props: Omit<SaveProps, 'onClose'> & Readonly<{ onCancel: () => void }> & CustomModalInjectedProps) {
-    return <SaveMessagePromptForm {...props} onClose={() => { props.onCancel(); props.onClose(); }} />;
+function SaveMessagePromptSheet(props: Omit<SaveProps, 'onClose' | 'sheet'> & Readonly<{ onCancel: () => void }> & CustomModalInjectedProps) {
+    const [footer, setFooter] = React.useState<React.ReactNode>(null);
+    const sheet = React.useMemo(() => ({ onFooterChange: setFooter }), []);
+    useModalCardChrome(props.setChrome, React.useMemo(() => saveMessagePromptSheetChrome(footer), [footer]));
+    return <SaveMessagePromptForm {...props} sheet={sheet} onClose={() => { props.onCancel(); props.onClose(); }} />;
 }
 
 export function SaveMessageAsPrompt(props: SaveProps & Readonly<{ anchorRef: React.RefObject<View | null> }>) {
@@ -69,7 +93,7 @@ export function SaveMessageAsPrompt(props: SaveProps & Readonly<{ anchorRef: Rea
         const modalId = Modal.show({ component: SaveMessagePromptSheet,
             props: { messageId: props.messageId, text: props.text, serverId: props.serverId,
                 onSaved: props.onSaved, onCancel: props.onClose }, onRequestClose: props.onClose,
-            chrome: { kind: 'card', header: 'none', title: t('committedMessageActions.savePrompt'), phonePresentation: 'sheet' },
+            chrome: saveMessagePromptSheetChrome(),
         });
         return () => Modal.hide(modalId);
     }, [native, props.messageId]);

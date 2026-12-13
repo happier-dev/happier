@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ScrollView, View, type LayoutChangeEvent } from 'react-native';
+import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierModalCardFooterActions } from '@happier-dev/plugin-ui/presentation';
 
@@ -41,10 +41,11 @@ export type PersonalizeConfigSlotLayout = 'scroll' | 'flow';
 export type PersonalizeConfigSlotProps = Readonly<{
     controller: PersonalizeConfigControllerSurface;
     layout?: PersonalizeConfigSlotLayout;
-    /** Scroll layout on a phone sheet: its actions take the shared phone footer (`HappierModalCardFooterActions`). */
-    primarySizing?: 'content' | 'fill';
-    /** The phone rail's layout, for a host that keeps what floats at the window's bottom above it. */
-    onActionsLayout?: (event: LayoutChangeEvent) => void;
+    /**
+     * Scroll layout on a phone: `fill` draws the actions as the phone rail under the body; `sheetFooter` leaves them to
+     * the sheet frame's footer slot, which draws the same `PersonalizePhoneRail`.
+     */
+    primarySizing?: 'content' | 'fill' | 'sheetFooter';
     testID?: string;
 }>;
 
@@ -157,6 +158,38 @@ function ConfigFooterHint(props: Readonly<{
     );
 }
 
+/**
+ * The phone rail (lab pphone-P1), in the sheet frame's footer slot or, on the route page, under the body: Skip leads as a quiet text action at its
+ * own width, and the button actions take the rest through the shared phone footer, the primary last, nearest the thumb.
+ */
+export function PersonalizePhoneRail(props: Readonly<{ controller: PersonalizeConfigControllerSurface; testID: string }>): React.ReactElement | null {
+    const styles = stylesheet;
+    const { theme } = useUnistyles();
+    const { controller, testID } = props;
+    const showBack = controller.showBack !== false && Boolean(controller.onBack);
+    const showSkip = controller.showSkip !== false && Boolean(controller.onSkip);
+    const showPrimary = Boolean(controller.onPrimary);
+    if (!showBack && !showSkip && !showPrimary) return null;
+    return (
+        <View testID={`${testID}-actions`} style={[styles.phoneRail, { gap: theme.space.s16 }]}>
+            {showSkip && controller.onSkip ? <ConfigActionButton testID={`${testID}-skip`}
+                label={controller.skipLabel ?? t('common.skip')} disabled={controller.skipDisabled}
+                onPress={controller.onSkip} quiet sheet /> : null}
+            <View style={styles.phoneRailActions}>
+                <HappierModalCardFooterActions phoneSheet gap={theme.space.s10}>
+                    {[
+                        showBack && controller.onBack ? <ConfigActionButton key="back" testID={`${testID}-back`}
+                            label={controller.backLabel ?? t('common.back')} onPress={controller.onBack} sheet /> : null,
+                        showPrimary && controller.onPrimary ? <ConfigActionButton key="primary" testID={`${testID}-primary`}
+                            label={controller.primaryLabel} disabled={controller.primaryDisabled}
+                            primary sheet onPress={controller.onPrimary} /> : null,
+                    ].filter(Boolean)}
+                </HappierModalCardFooterActions>
+            </View>
+        </View>
+    );
+}
+
 export function PersonalizeConfigSlot(props: PersonalizeConfigSlotProps): React.ReactElement {
     const styles = stylesheet;
     const { theme } = useUnistyles();
@@ -233,25 +266,8 @@ export function PersonalizeConfigSlot(props: PersonalizeConfigSlotProps): React.
             {controller.footerHint ? (
                 <ConfigFooterHint footerHint={controller.footerHint} testID={`${testID}-footer`} />
             ) : null}
-            {hasActions && props.primarySizing === 'fill' ? (
-                // The phone rail (lab pphone-P1): Skip leads as a quiet text action at its own width, and the button
-                // actions take the rest through the shared phone footer, the primary last, nearest the thumb.
-                <View testID={`${testID}-actions`} onLayout={props.onActionsLayout} style={[styles.phoneRail, { gap: theme.space.s16 }]}>
-                    {showSkip && controller.onSkip ? <ConfigActionButton testID={`${testID}-skip`}
-                        label={controller.skipLabel ?? t('common.skip')} disabled={controller.skipDisabled}
-                        onPress={controller.onSkip} quiet sheet /> : null}
-                    <View style={styles.phoneRailActions}>
-                        <HappierModalCardFooterActions phoneSheet gap={theme.space.s10}>
-                            {[
-                                showBack && controller.onBack ? <ConfigActionButton key="back" testID={`${testID}-back`}
-                                    label={controller.backLabel ?? t('common.back')} onPress={controller.onBack} sheet /> : null,
-                                showPrimary && controller.onPrimary ? <ConfigActionButton key="primary" testID={`${testID}-primary`}
-                                    label={controller.primaryLabel} disabled={controller.primaryDisabled}
-                                    primary sheet onPress={controller.onPrimary} /> : null,
-                            ].filter(Boolean)}
-                        </HappierModalCardFooterActions>
-                    </View>
-                </View>
+            {props.primarySizing === 'sheetFooter' ? null : props.primarySizing === 'fill' ? (
+                <PersonalizePhoneRail controller={controller} testID={testID} />
             ) : hasActions ? (
                 <>
                     <View testID={`${testID}-actions`} style={styles.actionBar}>

@@ -6,10 +6,10 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { Modal } from '@/modal';
 import type { CustomModalInjectedProps } from '@/modal/types';
-import { t } from '@/text';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 
 import type { PersonalizePageId } from './personalizeFlowModel';
+import { personalizeSheetChrome } from './personalizeSheetChrome';
 
 const LazyPersonalizeFlowSheet = retryableLazy(async () => {
     const module = await import('./PersonalizeFlowView');
@@ -25,11 +25,11 @@ export function buildPersonalizeHref(page?: PersonalizePageId): string {
 }
 
 /** The phone's full-height sheet: the flow fills the shared modal's bottom sheet. */
-function PersonalizeSheetModal(props: CustomModalInjectedProps & Readonly<{ initialPage?: PersonalizePageId }>) {
+export function PersonalizeSheetModal(props: CustomModalInjectedProps & Readonly<{ initialPage?: PersonalizePageId }>) {
     return (
         <View style={{ flex: 1, minHeight: 0 }}>
             <React.Suspense fallback={<View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivitySpinner /></View>}>
-                <LazyPersonalizeFlowSheet initialPage={props.initialPage} onClose={props.onClose} />
+                <LazyPersonalizeFlowSheet initialPage={props.initialPage} onClose={props.onClose} setChrome={props.setChrome} />
             </React.Suspense>
         </View>
     );
@@ -47,14 +47,7 @@ export function useOpenPersonalize(): (page?: PersonalizePageId) => void {
             Modal.show({
                 component: PersonalizeSheetModal,
                 props: { initialPage: page },
-                chrome: {
-                    kind: 'card',
-                    header: 'none',
-                    title: t('personalize.flowTitle'),
-                    phonePresentation: 'sheet',
-                    scrollHost: 'body',
-                    testID: 'personalize-sheet.modal',
-                },
+                chrome: personalizeSheetChrome(),
             });
             return;
         }

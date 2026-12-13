@@ -210,9 +210,15 @@ describe('Personalize responsive route', () => {
         await card.pressByTestIdAsync('hub-setup.personalize.action');
         const config = vi.mocked(Modal.show).mock.calls.at(-1)![0];
         const Content = config.component;
-        const modal = await renderScreen(<ModalCardFrame {...config.chrome} presentation="sheet">
-            <Content {...config.props} onClose={() => {}} />
-        </ModalCardFrame>);
+        // The sheet publishes its footer through the chrome the modal host applies to the frame.
+        function SheetHost() {
+            const [chrome, setChrome] = React.useState(config.chrome);
+            const publish = React.useCallback((next: typeof config.chrome | null) => setChrome(next ?? config.chrome), []);
+            return <ModalCardFrame {...chrome} presentation="sheet">
+                <Content {...config.props} onClose={() => {}} setChrome={publish} />
+            </ModalCardFrame>;
+        }
+        const modal = await renderScreen(<SheetHost />);
         await act(async () => {});
         const frame = modal.findHostByTestId('personalize-sheet.modal')!;
         const availableHeight = StyleSheet.flatten(frame.props.style).height;
@@ -231,8 +237,8 @@ describe('Personalize responsive route', () => {
         const body = modal.findHostByTestId('personalize-sheet-config-body')!;
         const primary = modal.findHostByTestId('personalize-sheet-config-primary')!;
         expect(body.findAll(node => node === primary)).toHaveLength(0);
-        // The primary stands in the sheet's action rail, beside the scrolling body, never inside it.
-        expect(modal.findHostByTestId('personalize-sheet-config-actions')!.findAll(node => node === primary)).toHaveLength(1);
+        // The primary stands in the sheet frame's footer, beside the scrolling body, never inside it.
+        expect(modal.findHostByTestId('modal-card-footer')!.findAll(node => node === primary)).toHaveLength(1);
     });
 
     it('keeps an unsaved draft, page, starting style and summary return across both breakpoint directions', async () => {
