@@ -2971,12 +2971,12 @@ async function executeContributedAction(
 
     if (input.isContributedActionAvailable?.() === false) {
         input.onPreInvocationUnavailable?.();
-        return contributedActionUnavailableFailure('binding_missing');
+        return contributedActionUnavailableFailure('interaction_disabled');
     }
     const binding = input.contributedAction;
     if (!binding) {
         input.onPreInvocationUnavailable?.();
-        return contributedActionUnavailableFailure('interaction_disabled');
+        return contributedActionUnavailableFailure('binding_missing');
     }
     if (caller?.materialization && caller.materialization.machineId !== binding.machineId) {
         return failure('unavailable', 'plugin_mounted_caller_unavailable');
