@@ -66,16 +66,17 @@ function binding(source, node) {
   return undefined;
 }
 
-function storageHookVisitors(source, file, report) {
-  const owner = 'apps/ui/sources/sync/domains/state/';
+const storageOwner = 'apps/ui/sources/sync/domains/state/';
+function storageBindings(source, file, modules) {
   function isStorageImport(node) {
     if (node?.type !== 'ImportDeclaration' || node.importKind === 'type') return false;
     const path = node.source.value;
     const resolved = path.startsWith('@/')
       ? 'apps/ui/sources/' + path.slice(2)
       : path.startsWith('.') ? posix.join(posix.dirname(file), path) : '';
-    return resolved === owner + 'storage' || resolved === owner + 'storageStore';
+    return modules.some(module => resolved === storageOwner + module);
   }
+  if (!source.ast.body.some(isStorageImport)) return undefined;
   function imports(node, name) {
     if (node?.type !== 'Identifier') return false;
     const specifier = binding(source, node);
@@ -85,17 +86,43 @@ function storageHookVisitors(source, file, report) {
   function readsStore(node) {
     return node?.type === 'CallExpression' && imports(node.callee, 'getStorage');
   }
-  if (!source.ast.body.some(isStorageImport)) return {};
+  function isStore(node) {
+    if (readsStore(node) || imports(node, 'storage')) return true;
+    if (node?.type !== 'Identifier') return false;
+    const definition = binding(source, node);
+    return definition?.type === 'VariableDeclarator' && definition.parent.kind === 'const'
+      && definition.id.type === 'Identifier' && readsStore(definition.init);
+  }
+  return { imports, isStore };
+}
+
+function storageHookVisitors(source, file, report) {
+  const store = storageBindings(source, file, ['storage', 'storageStore']);
+  if (!store) return {};
+  return {
+    CallExpression(node) {
+      if (store.isStore(node.callee)) report(node);
+    },
+  };
+}
+
+// An unscoped subscription wakes on every store write; a by-reference handoff loses its scope.
+function storageSubscriptionVisitors(source, file, report) {
+  const store = storageBindings(source, file, ['storage', 'storageStore', 'storageStateReaderBridge']);
+  if (!store) return {};
   return {
     CallExpression(node) {
       const { callee } = node;
-      if (readsStore(callee) || imports(callee, 'storage')) {
-        report(node);
-      } else if (callee.type === 'Identifier') {
-        const definition = binding(source, callee);
-        if (definition?.type === 'VariableDeclarator' && definition.parent.kind === 'const'
-          && definition.id.type === 'Identifier' && readsStore(definition.init)) report(node);
-      }
+      const subscribes = (propertyName(callee) === 'subscribe' && store.isStore(callee.object))
+        || store.imports(callee, 'subscribeRegisteredStorageState');
+      if (subscribes && node.arguments.length < 2) report(node);
+    },
+    MemberExpression(node) {
+      const { parent } = node;
+      if (propertyName(node) !== 'subscribe' || !store.isStore(node.object)) return;
+      if (parent?.type === 'CallExpression' && parent.callee === node) return;
+      if (parent?.type === 'UnaryExpression' && parent.operator === 'typeof') return;
+      report(node);
     },
   };
 }
@@ -233,6 +260,9 @@ export default {
   rules: {
     'require-use-storage-hook': wallRule('require-use-storage-hook',
       'Call useStorage for React subscriptions to application storage.', storageHookVisitors,
+      file => file.startsWith('apps/ui/sources/')),
+    'require-scoped-storage-subscription': wallRule('require-scoped-storage-subscription',
+      'Pass a subscription scope so this listener wakes only for the state it reads.', storageSubscriptionVisitors,
       file => file.startsWith('apps/ui/sources/')),
     'no-direct-owned-state-bypass': wallRule('no-direct-owned-state-bypass',
       'Use the canonical owned-state or client lifecycle entry point instead of calling this primitive directly.', ownedStateVisitors),

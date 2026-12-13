@@ -336,9 +336,9 @@ test('perf wall requires the statically named storage hook in UI production', as
     '  store(selector);',
     '  storage.getState();',
     '  storage.setState({});',
-    '  getStore().subscribe(() => {});',
+    '  getStore().subscribe(() => {}, { settings: true });',
     '  store.getState();',
-    '  useSyncExternalStore(store.subscribe, store.getState);',
+    '  useSyncExternalStore(listener => store.subscribe(listener, { settings: true }), store.getState);',
     '  otherStorage(selector);',
     '  return useStorage(selector);',
     '}',
@@ -355,6 +355,35 @@ test('perf wall requires the statically named storage hook in UI production', as
     ...[5, 6, 7].map(line => [file, rule, line]),
     [ownerFile, rule, 2],
   ]);
+});
+
+test('perf wall requires a scope on UI production storage subscriptions', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-perf-wall-storage-scope-' });
+  await copyLintConfig(fixture);
+  const file = 'apps/ui/sources/subscriptions.ts';
+  const source = [
+    "import { getStorage, storage } from '@/sync/domains/state/storage';",
+    "import { subscribeRegisteredStorageState as subscribeState } from './sync/domains/state/storageStateReaderBridge';",
+    "import { storage as otherStorage } from './otherStorage';",
+    'const store = getStorage();',
+    'storage.subscribe(listener);',
+    'getStorage().subscribe(listener);',
+    'store.subscribe(listener);',
+    'subscribeState(listener);',
+    'useSyncExternalStore(ready ? storage.subscribe : noop, read);',
+    'storage.subscribe(listener, { settings: true });',
+    'subscribeState(listener, { sessions: [id] });',
+    'useSyncExternalStore(listener => store.subscribe(listener, { machines: true }), read);',
+    "if (typeof storage.subscribe !== 'function') noop();",
+    'otherStorage.subscribe(listener);',
+  ].join('\n');
+  await writeLintSources(fixture, {
+    [file]: source,
+    'apps/ui/sources/subscriptions.test.ts': source,
+    'apps/server/sources/subscriptions.ts': source,
+  });
+  const rule = 'perf-wall(require-scoped-storage-subscription)';
+  await assertPerfWall(fixture, [5, 6, 7, 8, 9].map(line => [file, rule, line]));
 });
 
 test('perf wall requires an adjacent owner or reason and a stop condition on intervals', async t => {

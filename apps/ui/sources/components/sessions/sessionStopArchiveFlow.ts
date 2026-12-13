@@ -1,6 +1,4 @@
-import { SessionArchiveTimeoutError, withSessionArchiveDeadline } from '@/sync/ops/sessionArchiveLifecycle';
 import type { SessionStopOutcome } from '@happier-dev/protocol/sessions/control/contract';
-import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { HappyError } from '@/utils/errors/errors';
 import { storage } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -114,39 +112,11 @@ export type StopSessionAndRunActionParams = Readonly<{
     stopSession: () => Promise<SessionMutationResult>;
     stopErrorMessage: string;
     endAction?: Readonly<{
-        run: (signal?: AbortSignal) => Promise<SessionMutationResult>;
+        run: () => Promise<SessionMutationResult>;
         errorMessage: string;
         canRunAfterStopFailure?: (result: SessionMutationResult) => boolean;
-        readiness?: Readonly<{ isReady: () => boolean; signal: AbortSignal }>;
     }>;
 }>;
-
-/** Observe lifecycle publication only while this one confirmed end action needs it. */
-async function waitForEndActionReadiness(isReady: () => boolean, signal: AbortSignal): Promise<void> {
-    throwIfAborted(signal);
-    if (isReady()) return;
-    await new Promise<void>((resolve, reject) => {
-        let settled = false;
-        let unsubscribe = () => {};
-        const finish = (error?: unknown) => {
-            if (settled) return;
-            settled = true;
-            unsubscribe();
-            signal.removeEventListener('abort', abort);
-            if (error !== undefined) reject(error);
-            else resolve();
-        };
-        const abort = () => finish(signal.reason ?? new Error('Session end action cancelled'));
-        const check = () => {
-            try { throwIfAborted(signal); if (isReady()) finish(); }
-            catch (error) { finish(error); }
-        };
-        unsubscribe = storage.subscribe(check);
-        signal.addEventListener('abort', abort, { once: true });
-        // Cover a publication or cancellation between the initial check and admission.
-        check();
-    });
-}
 
 /** Stop acknowledgements never prove end-action eligibility; each end action keeps its own guard. */
 export async function stopSessionAndRunAction(params: StopSessionAndRunActionParams): Promise<SessionMutationResult | undefined> {
@@ -160,23 +130,12 @@ export async function stopSessionAndRunAction(params: StopSessionAndRunActionPar
     }
     const endAction = params.endAction;
     if (!endAction) return;
-    const run = async (signal?: AbortSignal) => {
-        if (endAction.readiness && !targetMissing) await waitForEndActionReadiness(endAction.readiness.isReady, signal ?? endAction.readiness.signal);
-        const result = await endAction.run(signal);
-        if (!result.success) {
-            throw new HappyError(isSessionActiveArchiveResult(result) ? endAction.errorMessage
-                : result.message || endAction.errorMessage, false, { code: result.code, details: result.details });
-        }
-        return result;
-    };
-    if (!endAction.readiness) return await run();
-    try {
-        // The existing end-stage owner supplies the budget; Stop itself is outside it.
-        return await withSessionArchiveDeadline(endAction.readiness.signal, run);
-    } catch (error) {
-        if (error instanceof SessionArchiveTimeoutError) throw new HappyError(endAction.errorMessage, false, { code: 'session_end_action_timeout' });
-        throw error;
+    const result = await endAction.run();
+    if (!result.success) {
+        throw new HappyError(isSessionActiveArchiveResult(result) ? endAction.errorMessage
+            : result.message || endAction.errorMessage, false, { code: result.code, details: result.details });
     }
+    return result;
 }
 
 export async function stopSessionAndMaybeArchive(params: StopSessionAndMaybeArchiveParams): Promise<void | false> {
