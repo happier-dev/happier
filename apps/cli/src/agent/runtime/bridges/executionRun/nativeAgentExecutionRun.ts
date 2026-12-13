@@ -30,7 +30,7 @@ import type {
     AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
-import { createFiniteExecutionRunHostRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createExecutionRunHostBackendFromConversationRuntime, createFiniteExecutionRunHostRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { WorkStateService } from '@happier-dev/plugin-sdk/sessions/work-state';
 import { randomUUID } from 'node:crypto';
 import { callSessionMcpTool } from '@/cli/commands/toolsSessionMcp';
@@ -1064,7 +1064,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     if (!params.executionRunContextV1 && !directExecutionRuns) {
         throw new Error(`Agent runtime '${params.lease.agentId}' does not support execution runs`);
     }
-    if (params.retainedConversation && !params.executionRunContextV1?.openConversation) {
+    if (params.retainedConversation && !params.executionRunContextV1) {
         throw createExecutionRunCodedError('execution_run_protocol_unsupported', 'Agent does not support retained detached conversations');
     }
     const runId = readRequiredString(params.options.runId, 'a run id');
@@ -1669,9 +1669,15 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 if (!('scope' in context) || context.scope.kind !== 'execution_run') {
                     throw new Error('Session-primary detached execution requires execution-run scope');
                 }
+                const factory = params.executionRunContextV1;
+                const openConversation = () => factory.openConversation(admittedRequest, context);
                 opened = params.retainedConversation
-                    ? { kind: 'conversation', runtime: await params.executionRunContextV1.openConversation!(admittedRequest, context) }
-                    : { kind: 'finite', runtime: await params.executionRunContextV1.open(admittedRequest, context) };
+                    ? { kind: 'conversation', runtime: await openConversation() }
+                    : { kind: 'finite', runtime: await createExecutionRunHostBackendFromConversationRuntime({
+                        request: admittedRequest,
+                        openConversation,
+                        readCheckpointId: event => event.kind === 'provider-session-id' ? event.providerSessionId : null,
+                    }) };
             } else if (context) {
                 opened = { kind: 'finite', runtime: await directExecutionRuns!.open(admittedRequest, context) };
             } else {

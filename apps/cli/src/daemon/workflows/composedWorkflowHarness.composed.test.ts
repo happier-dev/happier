@@ -1985,16 +1985,21 @@ it('settles a detached Workflow danger refusal even when its native Agent swallo
   // publishes completion after swallowing its tool error: the host must settle.
   const agentRuntime: import('@happier-dev/plugin-sdk/agents/runtime').AgentRuntime = { sessions: {
     async open() { throw new Error('Detached Workflow must not open a Session'); },
-    executionRunContextV1: { async open(request, nativeContext) {
+    executionRunContextV1: { async openConversation(_request, nativeContext) {
       context = nativeContext;
-      let listener: ((event: import('@happier-dev/plugin-sdk/agents/runtime').AgentExecutionRunEvent) => void) | undefined;
-      return { async send() { return { status: 'admitted' as const }; },
-        async stop() { listener?.({ kind: 'run-cancelled', runId: request.runId, sequence: 2, emittedAtMs: 2 });
-          return { status: 'requested' as const }; },
-        watch(next) { listener = next;
-          next({ kind: 'run-start', runId: request.runId, sequence: 1, emittedAtMs: 1 });
-          opened();
-          return { dispose() { listener = undefined; } }; }, async dispose() {} };
+      let listener: ((event: import('@happier-dev/plugin-sdk/agents/runtime').AgentExecutionRunConversationEventV1) => void) | undefined;
+      return {
+        async send(input) {
+          listener?.({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+          return { status: 'admitted' };
+        },
+        async cancel(input) {
+          listener?.({ kind: 'turn-cancelled', turnId: input.turnId, cause: input.reason });
+          return { status: 'requested', turnId: input.turnId };
+        },
+        watch(next) { listener = next; opened(); return { dispose() { listener = undefined; } }; },
+        async dispose() {},
+      };
     } },
   } };
   const plugin = definePlugin({ id: pluginId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
@@ -3380,7 +3385,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
     } : null;
     const open = vi.fn(async (): Promise<never> => { throw new Error('Agent opened without its required write limit'); });
     const agentRuntime: import('@happier-dev/plugin-sdk/agents/runtime').AgentRuntime = {
-      sessions: { open, executionRunContextV1: { open } },
+      sessions: { open, executionRunContextV1: { openConversation: open } },
     };
     const plugin = definePlugin({ id: pluginId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
       agents: {

@@ -1,3 +1,4 @@
+import { openFiniteAgentConversation } from '../../../../../../../packages/plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import { describe, expect, it } from 'vitest';
 import type { AgentSessionRuntime, AgentSessionRuntimeEvent, AgentAcpRuntimeOptions,
@@ -6,7 +7,7 @@ import { TestInteractions } from '@/agent/acp/testkit/interactionsFixture';
 import { createAcpSessionRuntimeContextFixture, createAcpExecutionRunRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
 import { PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/kimi/src/manifest';
 import { createKimiAgentRuntime } from '../../../../../../../packages/plugins/kimi/src/agent/runtime/factory';
-import { createPublicAcpSession, createPublicAcpExecutionRun, type PublicAcpComposerDependencies } from './createPublicAcpSession';
+import { createPublicAcpSession, createPublicAcpExecutionRunConversation, type PublicAcpComposerDependencies } from './createPublicAcpSession';
 import { answerKimiFixtureApproval, createKimiLoopbackEnvironment, createKimiLoopbackModel, KIMI_FIXTURE_BACKGROUND, KIMI_FIXTURE_FOREGROUND,
   type KimiLoopbackModelOptions } from '../../testkit/kimiLoopbackModel';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -55,7 +56,7 @@ async function fixture(options: KimiLoopbackModelOptions & { holdPlanPublication
       pluginVersion: PLUGIN_MANIFEST.version, sessionId: 'public-kimi', directory: model.workspace,
       signal: lifetime.signal, protocols: { acp: {
         open: (request: AgentSessionOpenRequest, options: AgentAcpRuntimeOptions) => createPublicAcpSession(request, options, dependencies),
-          openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, options, dependencies),
+          openExecutionRunConversationV1: (request, options) => createPublicAcpExecutionRunConversation(request, options, dependencies),
       } },
     });
     let runtime: AgentSessionRuntime | undefined;
@@ -211,13 +212,13 @@ it.skipIf(!executable || process.platform === 'win32')('opens the official Kimi 
       pluginVersion: PLUGIN_MANIFEST.version, agentId: 'kimi', executionRunId: 'kimi-run',
       directory: model.workspace, signal, protocols: { acp: {
       open: (request, options) => createPublicAcpSession(request, options, dependencies),
-      openExecutionRunV1: (request: AgentExecutionRunOpenRequest, options: AgentAcpRuntimeOptions) => {
+      openExecutionRunConversationV1: (request: AgentExecutionRunOpenRequest, options: AgentAcpRuntimeOptions) => {
         declaredObserver = typeof options.providerTurnSource === 'function';
-        return createPublicAcpExecutionRun(request, options, dependencies);
+        return createPublicAcpExecutionRunConversation(request, options, dependencies);
       },
     } } });
     try {
-      native = await factory.sessions!.executionRunContextV1!.open({ kind: 'create', runId: 'kimi-run', cwd: model.workspace,
+      native = await openFiniteAgentConversation(factory.sessions!.executionRunContextV1!, { kind: 'create', runId: 'kimi-run', cwd: model.workspace,
         profile: { pluginId: 'happier.agent.kimi', localId: 'kimi' }, input: { text: 'Complete this isolated run.' },
         localInputId: 'run-input', launchEnvironment: createKimiLoopbackEnvironment(model.home),
       }, contextFixture.context);

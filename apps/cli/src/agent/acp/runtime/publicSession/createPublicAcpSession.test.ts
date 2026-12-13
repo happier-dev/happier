@@ -1,3 +1,5 @@
+import { openFiniteAgentConversation } from '../../../../../../../packages/plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
+import { createFiniteAcpRunFixture } from '../../testkit/createFiniteAcpRunFixture';
 import { describe, expect, it, vi, type Mock } from 'vitest';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:net';
@@ -17,9 +19,10 @@ import type {
   AgentSessionOpenRequest,
   AgentSessionRuntimeEvent,
   AgentSessionRuntimeContext,
+  AgentRuntimeFactory,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
-import { AgentSessionRuntimeEventSchema } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AgentSessionRuntimeEventSchema, createExecutionRunHostBackendFromConversationRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createAgentLaunchObserver, type AgentLaunchObserverBoundaries } from '@happier-dev/plugin-sdk/testing';
 import { createCodexAgentRuntime } from '../../../../../../../packages/plugins/codex/src/agent/runtime/engine';
 import { prepareSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalTransport';
@@ -44,6 +47,14 @@ import { createQwenAgentRuntime } from '../../../../../../../packages/plugins/qw
 import { PLUGIN_MANIFEST as QWEN_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/qwen/src/manifest';
 import { createKimiAgentRuntime } from '../../../../../../../packages/plugins/kimi/src/agent/runtime/factory';
 import { PLUGIN_MANIFEST as KIMI_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/kimi/src/manifest';
+import { createCodeBuddyAgentRuntime } from '../../../../../../../packages/plugins/codebuddy/src/agent/runtime/factory';
+import { createCursorAgentRuntime } from '../../../../../../../packages/plugins/cursor/src/agent/runtime/engine';
+import { createGrokAgentRuntime } from '../../../../../../../packages/plugins/grok/src/agent/runtime/factory';
+import { createAntigravityAgentRuntime } from '../../../../../../../packages/plugins/antigravity/src/agent/runtime/factory';
+import { createKiroAgentRuntime } from '../../../../../../../packages/plugins/kiro/src/agent/runtime/factory';
+import { createOpenCodeAgentRuntime } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/nativeRuntime';
+import { assertAgentExecutionRunConversationContract } from '../../../../../../../packages/plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
+import { BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS } from '@/plugins/projection/registry/sources/generatedBundledPlugins';
 import { projectCodeBuddyTerminalEvidence } from '../../../../../../../packages/plugins/codebuddy/src/agent/acp/failures';
 import { FX_SESSION_UPDATES } from '../../../../../../../packages/plugins/fx/src/agent/acp/sessionUpdates';
 import { PLUGIN_MANIFEST as GEMINI_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/gemini/src/manifest';
@@ -119,7 +130,6 @@ import { GROK_ACP_HISTORY } from '../../../../../../../packages/plugins/grok/src
 import { normalizePluginDeclarativeAcpRuntime } from '../definition/plugin';
 
 import {
-  createPublicAcpExecutionRun,
   createPublicAcpExecutionRunConversation,
   createPublicAcpSession,
   createPublicAcpSessionFromAwaitableAdapter,
@@ -182,7 +192,7 @@ function writePublicComposerAgent(dir: string): string {
     dir,
     fileName: 'public-composer-agent.mjs',
     source: `
-      import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+      import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
       import { join } from 'node:path';
       const decoder = new TextDecoder();
       if (process.argv[2] === 'session' && process.argv[3] === 'fork') {
@@ -242,6 +252,9 @@ function writePublicComposerAgent(dir: string): string {
       } else {
       let buffer = '';
       const scenario = process.env.PUBLIC_ACP_SCENARIO || 'completed';
+      const kimiJournal = scenario === 'bundled-retained-kimi'
+        ? join(process.env.KIMI_CODE_HOME, 'sessions', 'fixture-workspace', 'provider-created', 'agents', 'main')
+        : null;
       const capturedStandardToolUpdates = ${JSON.stringify(SHARED_RAW_ACP_TOOL_TRANSITIONS.filter(fixture => fixture.expected.toolName === 'write_file').flatMap(fixture => fixture.updates))};
       if (process.env.PUBLIC_ACP_ENV_CAPTURE) {
         writeFileSync(process.env.PUBLIC_ACP_ENV_CAPTURE, JSON.stringify({
@@ -362,6 +375,9 @@ function writePublicComposerAgent(dir: string): string {
           ] };
         }
         if (result.sessionId && scenario === 'kimi-plan-review') result.modes = modeState();
+        if (result.sessionId && scenario === 'bundled-retained-kimi') {
+          result.modes = { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] };
+        }
         if (result.sessionId && scenario.startsWith('model-observation-')) {
           if (scenario === 'model-observation-empty') result.models = { currentModelId: 'current', availableModels: [] };
           if (scenario === 'model-observation-config') result.configOptions = [{ id: 'model', name: 'Model', type: 'select', currentValue: 'current', options: [] }];
@@ -503,11 +519,13 @@ function writePublicComposerAgent(dir: string): string {
                   : undefined,
               authMethods: scenario.startsWith('agy-select-') || scenario.startsWith('agy-api-key-')
                 ? [{ id: 'oauth-personal', name: 'Google OAuth' }, { id: 'gemini-api-key', name: 'Gemini key' }]
+                : scenario === 'bundled-retained-grok' ? [{ id: 'cached_token', name: 'Grok login' }]
                 : scenario.startsWith('agy-quota-') || scenario.startsWith('agy-auth-')
                 ? [{ id: 'oauth-personal', name: 'Google OAuth' }]
                 : scenario === 'auth-missing'
                   ? [{ id: 'different_login', name: 'Different login' }]
                 : scenario === 'auth' || scenario === 'auth-missing' || scenario === 'auth-dynamic' || scenario === 'auth-dynamic-large'
+                  || scenario === 'bundled-retained-cursor'
                   ? [{ id: 'cursor_login', name: 'Cursor login' }]
                   : [],
             });
@@ -554,6 +572,13 @@ function writePublicComposerAgent(dir: string): string {
               continue;
             }
             openedMcpServers = request.params.mcpServers;
+            if (kimiJournal) {
+              mkdirSync(kimiJournal, { recursive: true });
+              writeFileSync(join(process.env.KIMI_CODE_HOME, 'session_index.jsonl'), JSON.stringify({
+                sessionId: 'provider-created', workDir: request.params.cwd, sessionDir: join(kimiJournal, '..', '..'),
+              }) + '\\n');
+              writeFileSync(join(kimiJournal, 'wire.jsonl'), JSON.stringify({ type: 'metadata', protocol_version: '1.5' }) + '\\n');
+            }
             if (scenario === 'fx-session-updates') {
               send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'provider-created',
                 update: { sessionUpdate: 'session_info_update', _meta: { fx: { modelResponseRecovery: {
@@ -1170,10 +1195,20 @@ function writePublicComposerAgent(dir: string): string {
             } else if (scenario === 'kimi-native-reopen') {
               update(sessionId, JSON.stringify({ nativeOpenMethod, retainedPreviousInput, prompt: request.params.prompt }));
               ok(request.id, { stopReason: 'end_turn' });
-            } else if (scenario === 'retained-conversation') {
+            } else if (scenario === 'retained-conversation' || scenario.startsWith('bundled-retained-')) {
+              const nativeTurn = retainedPromptCount;
               retainedPromptCount += 1;
-              update(sessionId, JSON.stringify({ turn: retainedPromptCount, previousInput: retainedPreviousInput,
-                nativePolicy: process.env.KILO_PERMISSION ? JSON.parse(process.env.KILO_PERMISSION) : undefined }));
+              const text = JSON.stringify({ turn: retainedPromptCount, previousInput: retainedPreviousInput,
+                nativePolicy: process.env.KILO_PERMISSION ? JSON.parse(process.env.KILO_PERMISSION) : undefined });
+              if (kimiJournal) {
+                const records = [
+                  { type: 'turn.prompt', agentId: 'main', turnId: nativeTurn, origin: { kind: 'user' } },
+                  { type: 'context.append_loop_event', agentId: 'main', event: { type: 'content.part', turnId: String(nativeTurn), part: { type: 'text', text } } },
+                  { type: 'turn.ended', agentId: 'main', turnId: nativeTurn, reason: 'completed' },
+                ];
+                appendFileSync(join(kimiJournal, 'wire.jsonl'), records.map(record => JSON.stringify(record) + '\\n').join(''));
+              }
+              update(sessionId, text);
               retainedPreviousInput = request.params.prompt?.find(block => block?.type === 'text')?.text;
               ok(request.id, { stopReason: 'end_turn' });
             } else if (scenario === 'completed') {
@@ -1879,7 +1914,7 @@ describe('createPublicAcpSession', () => {
         // The actual OMP factory, ACP composer and native finalizer remain real.
         const context = { signal: controller.signal, services: { connectedAccounts }, protocols: { acp: {
           open: (request: AgentSessionOpenRequest, options: AgentAcpRuntimeOptions) => createPublicAcpSession(request, options, dependencies),
-          openExecutionRunV1: (request: AgentExecutionRunOpenRequest, options: AgentAcpRuntimeOptions) => createPublicAcpExecutionRun(request, options, dependencies),
+          openExecutionRunConversationV1: (request: AgentExecutionRunOpenRequest, options: AgentAcpRuntimeOptions) => createPublicAcpExecutionRunConversation(request, options, dependencies),
         } } } as unknown as AgentSessionRuntimeContext & AgentExecutionRunRuntimeContextV1;
         const runtime = await createOhMyPiAgentRuntime({ plugin: { id: 'happier.agent.ohmypi', version: '0.0.0' },
           agent: { id: 'ohmypi' }, signal: controller.signal });
@@ -1891,7 +1926,7 @@ describe('createPublicAcpSession', () => {
         try {
           if (!runtime.sessions) throw new Error('ACP runtime has no Session surface');
           const opening = kind === 'executionRun'
-            ? runtime.sessions.executionRunContextV1!.open({ kind: 'create', runId: 'member-run', cwd: dir,
+            ? runtime.sessions.executionRunContextV1!.openConversation({ kind: 'create', runId: 'member-run', cwd: dir,
               profile: { pluginId: 'happier.agent.ohmypi', localId: 'default' }, input: { text: 'Run once' }, providerBinding }, context)
             : runtime.sessions.open({ ...(kind === 'resume' ? { kind: 'resume', providerSessionId: 'native' } as const : { kind: 'create' } as const),
               sessionId: 'member-session', cwd: dir, providerBinding }, context);
@@ -2048,7 +2083,7 @@ describe('createPublicAcpSession', () => {
         protocols: { acp: {
           open: (request, options) => createPublicAcpSession(request, { ...options, transport: fixture.options.transport },
             { ...fixture.dependencies, agentId: agent.id, pluginId }),
-          openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, options, fixture.dependencies),
+          openExecutionRunConversationV1: (request, options) => createPublicAcpExecutionRunConversation(request, options, fixture.dependencies),
         } },
       });
       try {
@@ -2158,7 +2193,7 @@ describe('createPublicAcpSession', () => {
         const failureCause = { phase: 'turn', failureReason: 'authentication_required',
           providerErrorMessage: 'API key not valid. Please pass a valid API key.' };
         if (kind === 'execution') {
-          const run = await createPublicAcpExecutionRun({ kind: 'create', runId: 'invalid-key-run', cwd: dir,
+          const run = await createFiniteAcpRunFixture({ kind: 'create', runId: 'invalid-key-run', cwd: dir,
             profile: { pluginId: 'happier.agent.antigravity', localId: 'antigravity' },
             localInputId: 'invalid-key-input', input: { text: 'hello' },
           }, options, fixture.dependencies);
@@ -2438,14 +2473,19 @@ describe('createPublicAcpSession', () => {
   it.each(['completed', 'prompt-effect-unobserved', 'max_tokens', 'max_turn_requests'] as const)('projects witnessed ACP consumption through an Execution Run without creating a Session identity (%s)', async scenario => {
     await withTempDir('happier-public-acp-execution-run-', async (dir) => {
       const fixture = createFixture(dir, scenario);
-      const run = await createPublicAcpExecutionRun({
+      const request: AgentExecutionRunOpenRequest = {
         kind: 'create',
         runId: 'execution-run-1',
         cwd: dir,
         profile: { pluginId: 'acme.plugin', localId: 'acme-agent' },
         localInputId: 'execution-input-1',
         input: { text: 'hello' },
-      }, fixture.options, fixture.dependencies);
+      };
+      const run = await createExecutionRunHostBackendFromConversationRuntime({
+        request,
+        openConversation: () => createPublicAcpExecutionRunConversation(request, fixture.options, fixture.dependencies),
+        readCheckpointId: event => event.kind === 'provider-session-id' ? event.providerSessionId : null,
+      });
       const events: AgentExecutionRunEvent[] = [];
       const subscription = run.watch((event) => { events.push(event); });
       try {
@@ -2482,7 +2522,7 @@ describe('createPublicAcpSession', () => {
     });
   });
 
-  it.each(['configured', 'codex', 'declarative', 'kilo'] as const)('keeps a %s detached ACP conversation usable across completed turns', async (agent) => {
+  it.each(['configured', 'codex', 'declarative', 'kilo', 'gemini'] as const)('keeps a %s detached ACP conversation usable across completed turns', async (agent) => {
     await withTempDir('happier-public-acp-retained-run-', async (dir) => {
       const fixture = createFixture(dir, 'retained-conversation');
       const agentId = agent === 'configured' ? 'custom-acp' : agent === 'declarative' ? 'acme-agent' : agent;
@@ -2490,15 +2530,22 @@ describe('createPublicAcpSession', () => {
       const runtime = agent === 'configured' ? createCustomAcpAgentRuntime()
         : agent === 'codex' ? await createCodexAgentRuntime({} as Parameters<typeof createCodexAgentRuntime>[0])
         : agent === 'kilo' ? await createKiloAgentRuntime({} as Parameters<typeof createKiloAgentRuntime>[0])
+        : agent === 'gemini' ? await createGeminiAgentRuntime({} as Parameters<typeof createGeminiAgentRuntime>[0])
         : await createHostDeclarativeAcpAgentRuntimeFactory({ ...fixture.options, definition: { mcp: { policy: 'pass_through' } } },
           { executionRunContextV1: true })({} as Parameters<typeof createCodexAgentRuntime>[0]);
       const factory = runtime.sessions!.executionRunContextV1!;
+      const unavailableServices = createUnavailablePluginServices();
+      const runHelp: ExecService['run'] = async () => ({
+        termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
+        stdout: new TextEncoder().encode('--acp'), stderr: new Uint8Array(),
+        stdoutTruncated: false, stderrTruncated: false,
+      });
       const runFixture = createAcpExecutionRunRuntimeContextFixture({
         pluginId, agentId, executionRunId: 'retained-acp',
         directory: dir, signal: fixture.dependencies.signal,
+        services: { ...unavailableServices, exec: { ...unavailableServices.exec, run: runHelp, readEnvironment: () => ({}) } },
         protocols: { acp: {
           open: async () => { throw new Error('Detached Run cannot open a Happier Session'); },
-          openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, options, fixture.dependencies),
           openExecutionRunConversationV1: (request, options) => createPublicAcpExecutionRunConversation(request, {
             ...options, transport: { ...fixture.options.transport,
               ...(options.transport.kind === 'stdio' && options.transport.env ? { env: options.transport.env } : {}),
@@ -2509,7 +2556,8 @@ describe('createPublicAcpSession', () => {
       const { context } = runFixture;
       const request = { kind: 'create' as const, runId: context.executionRun.id,
         cwd: dir, profile: { pluginId, localId: 'default' },
-        launchEnvironment: { values: { HAPPIER_CODEX_BACKEND_MODE: 'acp' }, unset: [] },
+        launchEnvironment: { values: { HAPPIER_CODEX_BACKEND_MODE: 'acp', ...(agent === 'gemini'
+          ? { HOME: dir, GEMINI_CLI_HOME: dir, GEMINI_API_KEY: 'fixture-gemini-key' } : {}) }, unset: [] },
         configuration: AgentSessionConfigurationSnapshotV1Schema.parse({
           mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
           permissionIntent: { value: 'default', updatedAtMs: 0 }, options: {},
@@ -2571,6 +2619,121 @@ describe('createPublicAcpSession', () => {
       } finally { subscription.dispose(); await conversation.dispose(); await runFixture.dispose(); }
     });
   });
+
+  const bundledAcpFactories: Readonly<Partial<Record<string, AgentRuntimeFactory>>> = {
+    antigravity: createAntigravityAgentRuntime,
+    auggie: createAuggieAgentRuntime,
+    codebuddy: createCodeBuddyAgentRuntime,
+    codex: createCodexAgentRuntime,
+    copilot: createCopilotAgentRuntime,
+    cursor: createCursorAgentRuntime,
+    'custom-acp': createCustomAcpAgentRuntime,
+    droid: createDroidAgentRuntime,
+    fx: createFxAgentRuntime,
+    gemini: createGeminiAgentRuntime,
+    grok: createGrokAgentRuntime,
+    kilo: createKiloAgentRuntime,
+    kimi: createKimiAgentRuntime,
+    kiro: createKiroAgentRuntime,
+    ohmypi: createOhMyPiAgentRuntime,
+    opencode: createOpenCodeAgentRuntime,
+    qwen: createQwenAgentRuntime,
+  };
+  // These adapters run the same contract with their process protocols in their own suites.
+  const nativeContractFixtures = new Set(['claude', 'muse', 'pi']);
+  const bundledAcpAdapters = BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS.flatMap(binding => {
+    const { pluginId, localId } = binding.identity;
+    if (binding.registrationFamily !== 'agents' || nativeContractFixtures.has(localId)) return [];
+    const locator = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.find(plugin => plugin.pluginId === pluginId);
+    if (!locator) throw new Error(`Missing bundled locator for ${pluginId}`);
+    const bundled = ingestBundledPluginManifest(locator, readBundledPluginManifestInput(locator));
+    if (!bundled.ok) throw new Error(`Bundled ${pluginId} manifest was refused`);
+    const agent = bundled.manifest.contributes.agents?.find(agent => agent.id === localId);
+    if (!agent) throw new Error(`Missing Agent declaration for ${pluginId}/${localId}`);
+    return 'primary' in agent && agent.primary === 'sessions' ? [{ pluginId, localId, declaration: agent.runtime }] : [];
+  });
+
+  it.each(bundledAcpAdapters)(
+    'runs finite and retained conversations through the bundled $localId ACP adapter',
+    async ({ pluginId, localId, declaration }) => {
+      await withTempDir('happier-bundled-acp-run-contract-', async dir => {
+        const fixture = createFixture(dir, `bundled-retained-${localId}`);
+        let factory = bundledAcpFactories[localId];
+        if (!factory) {
+          if (declaration.kind !== 'acp') throw new Error(`Missing bundled conversation fixture for ${pluginId}/${localId}`);
+          factory = createHostDeclarativeAcpAgentRuntimeFactory(
+            normalizePluginDeclarativeAcpRuntime(declaration), { executionRunContextV1: true },
+          );
+        }
+        const { signal } = fixture.dependencies;
+        const unavailable = createUnavailablePluginServices();
+        const services = {
+          ...unavailable,
+          exec: {
+            ...unavailable.exec, readEnvironment: () => ({}),
+            async run() {
+              return { termination: { observed: { kind: 'exit' as const, exitCode: 0 }, requestedBy: { kind: 'none' as const } },
+                stdout: new TextEncoder().encode('--acp'), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false };
+            },
+          },
+          connectedAccounts: {
+            ...unavailable.connectedAccounts,
+            async getBinding() { return null; },
+            watch(_purpose, listener) {
+              queueMicrotask(() => { void listener({ kind: 'resync', authorityChanged: false }); });
+              return { dispose() {} };
+            },
+          } satisfies typeof unavailable.connectedAccounts,
+          settings: {
+            ...unavailable.settings,
+            forScope(scope) {
+              return { ...unavailable.settings.forScope(scope), async get() { return null; } };
+            },
+          } satisfies typeof unavailable.settings,
+        };
+        const runtime = await factory({ plugin: { id: pluginId, version: '0.0.0' }, agent: { id: localId }, signal });
+        const open = runtime.sessions?.executionRunContextV1;
+        if (!open) throw new Error(`Missing detached conversation for ${pluginId}`);
+        const runContexts: Array<ReturnType<typeof createAcpExecutionRunRuntimeContextFixture>> = [];
+        try {
+          const observations = new Map<string, { turn: number; input: string }>();
+          await assertAgentExecutionRunConversationContract(async request => {
+            const runContext = createAcpExecutionRunRuntimeContextFixture({ pluginId, agentId: localId,
+              executionRunId: request.runId, directory: dir, signal, services,
+              protocols: { acp: {
+                async open() { throw new Error('Detached ACP conversation cannot open a Happier Session'); },
+                openExecutionRunConversationV1: (prepared, options) => createPublicAcpExecutionRunConversation(prepared, {
+                  ...options, transport: { ...fixture.options.transport,
+                    ...(options.transport.kind === 'stdio' && options.transport.env ? { env: options.transport.env } : {}),
+                  },
+                }, fixture.dependencies),
+              } },
+            });
+            runContexts.push(runContext);
+            return open.openConversation(request, runContext.context);
+          }, kind => ({
+            signal,
+            request: { kind: 'create', runId: `${localId}-${kind}`, cwd: dir,
+              profile: { pluginId, localId }, input: { text: 'first input' },
+              launchEnvironment: { values: { HOME: dir, GEMINI_CLI_HOME: dir,
+                ...(localId === 'gemini' ? { GEMINI_API_KEY: 'test-key' } : {}),
+                ...(localId === 'kimi' ? { KIMI_CODE_HOME: path.join(dir, kind) } : {}),
+                HAPPIER_CODEX_BACKEND_MODE: 'acp', HAPPIER_OPENCODE_BACKEND_MODE: 'acp' }, unset: [] },
+              configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+                permissionIntent: { value: 'default', updatedAtMs: 0 }, options: {} },
+            },
+          }), ({ kind, input, output }) => {
+            const previous = observations.get(kind);
+            const turn = (previous?.turn ?? 0) + 1;
+            expect(JSON.parse(output)).toMatchObject({ turn, previousInput: previous?.input ?? null });
+            observations.set(kind, { turn, input });
+          });
+        } finally {
+          await Promise.all(runContexts.map(context => context.dispose()));
+        }
+      });
+    },
+  );
 
   it.each(['mapped', 'unmapped'] as const)('enforces raw ACP input policy before native prompts despite an explicit wider mode (%s)', async (mapping) => {
     await withTempDir('happier-public-acp-input-policy-', async dir => {
@@ -3200,7 +3363,7 @@ describe('createPublicAcpSession', () => {
           open: (request, options) => createPublicAcpSession(request, {
             ...options, transport: fixture.options.transport, providerTurnSource: undefined,
           }, dependencies),
-          openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, options, dependencies),
+          openExecutionRunConversationV1: (request, options) => createPublicAcpExecutionRunConversation(request, options, dependencies),
         } },
       });
       try {
@@ -3248,7 +3411,7 @@ describe('createPublicAcpSession', () => {
           open: (request, options) => createPublicAcpSession(request, {
             ...options, transport: fixture.options.transport, providerTurnSource: undefined,
           }, dependencies),
-          openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, options, dependencies),
+          openExecutionRunConversationV1: (request, options) => createPublicAcpExecutionRunConversation(request, options, dependencies),
         } },
       });
       const configuration = { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
@@ -3309,13 +3472,13 @@ describe('createPublicAcpSession', () => {
       const context = createAcpExecutionRunRuntimeContextFixture({ pluginId, agentId: 'kimi', executionRunId: runId,
         directory: dir, signal, protocols: { acp: {
           open: async () => { throw new Error('An Execution Run has no Session'); },
-          openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, {
+          openExecutionRunConversationV1: (request, options) => createPublicAcpExecutionRunConversation(request, {
             ...options, transport: fixture.options.transport, providerTurnSource: undefined,
           }, { ...fixture.dependencies, agentId: 'kimi', pluginId }),
         } },
       });
       try {
-        const run = await factory.sessions!.executionRunContextV1!.open({ kind: 'create', runId, cwd: dir,
+        const run = await openFiniteAgentConversation(factory.sessions!.executionRunContextV1!, { kind: 'create', runId, cwd: dir,
           profile: { pluginId, localId: 'default' }, input: { text: 'Plan' }, configuration: {
             mode: { value: 'plan', updatedAtMs: 10 }, model: { value: null, updatedAtMs: 0 },
             permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
@@ -4402,7 +4565,7 @@ describe('createPublicAcpSession', () => {
       // Only OS help and the ACP subprocess are external fakes; the native factory and composer are real.
       const protocols = { acp: {
           open: (request: AgentSessionOpenRequest, options: AgentAcpRuntimeOptions) => createPublicAcpSession(request, options, fixture.dependencies),
-          openExecutionRunV1: (request: Parameters<typeof createPublicAcpExecutionRun>[0], options: AgentAcpRuntimeOptions) => createPublicAcpExecutionRun(request, options, fixture.dependencies),
+          openExecutionRunConversationV1: (request: Parameters<typeof createPublicAcpExecutionRunConversation>[0], options: AgentAcpRuntimeOptions) => createPublicAcpExecutionRunConversation(request, options, fixture.dependencies),
       } };
       const unavailableServices = createUnavailablePluginServices();
       const services = { ...unavailableServices, exec: { ...unavailableServices.exec, run: runHelp, readEnvironment: () => ({}) } };
@@ -4423,7 +4586,7 @@ describe('createPublicAcpSession', () => {
         const contextFixture = createAcpExecutionRunRuntimeContextFixture({ pluginId: 'happier.agent.gemini', agentId: 'gemini',
           executionRunId: 'gemini-failure', directory: dir, signal, services, protocols });
         try {
-          const native = await runs.open({ kind: 'create', runId: 'gemini-failure', cwd: dir,
+          const native = await openFiniteAgentConversation(runs, { kind: 'create', runId: 'gemini-failure', cwd: dir,
             profile: { pluginId: 'happier.agent.gemini', localId: 'gemini' },
             input: { text: 'hello' }, localInputId: 'gemini-input',
             launchEnvironment: { values: { HOME: dir, GEMINI_CLI_HOME: dir, GEMINI_API_KEY: 'fixture-gemini-key', PUBLIC_ACP_PROMPT_COUNT_PATH: promptCountPath }, unset: [] } }, contextFixture.context);
@@ -5220,7 +5383,7 @@ describe('createPublicAcpSession', () => {
           open: (request, options) => createPublicAcpSession(request, {
             ...options, transport: fixture.options.transport, providerTurnSource: undefined,
           }, { ...fixture.dependencies, agentId: 'kimi', pluginId }),
-          openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, options, fixture.dependencies),
+          openExecutionRunConversationV1: (request, options) => createPublicAcpExecutionRunConversation(request, options, fixture.dependencies),
         } },
       });
       try {
@@ -6286,7 +6449,7 @@ describe('createPublicAcpSession', () => {
             // Reconnect may prefer resume independently of the vendor's exact fork adoption requirement.
             ...(agentId === 'copilot' ? { preferSessionResume: true } : {}),
           }, { ...fixture.dependencies, agentId: agent.id, pluginId, ...(exec ? { exec } : {}) }),
-          openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, options, fixture.dependencies),
+          openExecutionRunConversationV1: (request, options) => createPublicAcpExecutionRunConversation(request, options, fixture.dependencies),
         } },
       });
       try {
@@ -6356,8 +6519,9 @@ describe('createPublicAcpSession', () => {
               env: resolved.launch.env, release() {} };
           } },
         };
+        const services = createUnavailablePluginServices();
         const context = {
-          signal: dependencies.signal,
+          signal: dependencies.signal, services: { ...services, exec: { ...services.exec, readEnvironment: () => ({}) } },
           protocols: { acp: { open: (request: AgentSessionOpenRequest, options: AgentAcpRuntimeOptions) =>
             createPublicAcpSession(request, options, dependencies) } },
         } as unknown as AgentSessionRuntimeContext;
@@ -6793,7 +6957,7 @@ describe('createPublicAcpSession', () => {
       const context = createAcpSessionRuntimeContextFixture({ agent, pluginId, sessionId, directory: dir, signal,
         protocols: { acp: {
           open: (request, options) => createPublicAcpSession(request, { ...options, transport: fixture.options.transport }, dependencies),
-          openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, options, dependencies),
+          openExecutionRunConversationV1: (request, options) => createPublicAcpExecutionRunConversation(request, options, dependencies),
         } },
       });
       try {
@@ -6959,7 +7123,7 @@ describe('createPublicAcpSession', () => {
         services: { ...services, connectedAccounts: { ...services.connectedAccounts, async getBinding() { return null; } } },
         protocols: { acp: {
           open: (request, options) => createPublicAcpSession(request, { ...options, transport: fixture.options.transport }, fixture.dependencies),
-          openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, options, fixture.dependencies),
+          openExecutionRunConversationV1: (request, options) => createPublicAcpExecutionRunConversation(request, options, fixture.dependencies),
         } },
       });
       if (!factory.sessions) throw new Error('Droid Session factory missing');

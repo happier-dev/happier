@@ -1,3 +1,4 @@
+import { openFiniteAgentConversation } from '../../../../../plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
 import type {
   AgentExecutionRunConversationRuntimeV1,
   AgentExecutionRunEvent,
@@ -49,7 +50,7 @@ describe('Codex truthful detached execution scope', () => {
           toolExecution: {},
         },
       },
-      protocols: { acp: { openExecutionRunV1: vi.fn() } },
+      protocols: { acp: { openExecutionRunConversationV1: vi.fn() } },
       services: {},
       signal: new AbortController().signal,
     } as unknown as AgentExecutionRunRuntimeContextV1;
@@ -63,7 +64,7 @@ describe('Codex truthful detached execution scope', () => {
     };
 
     const agent = await createCodexAgentRuntime({} as AgentRuntimeFactoryContext);
-    const execution = await agent.sessions!.executionRunContextV1!.open(request, context);
+    const execution = await openFiniteAgentConversation(agent.sessions!.executionRunContextV1!, request, context);
     const events: AgentExecutionRunEvent[] = [];
     execution.watch((event) => { events.push(event); });
     await vi.waitFor(() => expect(events.some((event) => event.kind === 'run-complete')).toBe(true));

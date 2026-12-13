@@ -53,8 +53,7 @@ import { prepareActiveMcpServerCatalog } from '@/settings/mcp/hydrateMcpServerCa
 import { createDaemonPluginChangeService } from '@/plugins/daemon/changeService';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import type { ExecutionRunManagerStartParams } from '../executionRunTypes';
-import { createExecutionRunHostBackendFromConversationRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { AgentExecutionRunOpenRequest, AgentExecutionRunRuntime, AgentExecutionRunConversationEventV1,
+import type { AgentExecutionRunOpenRequest, AgentExecutionRunConversationEventV1,
   AgentExecutionRunConversationRuntimeV1,
   AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createProductionDaemonWorkflowRuntime } from '@/daemon/workflows/daemonRuntime';
@@ -111,7 +110,6 @@ import { readRequestedIntentPluginIds } from '@/testkit/http/accountPluginAvaila
 // source admission, activation, registry, Run factory and host context stay real.
 
 const nativeOpen = vi.fn<(request: AgentSessionOpenRequest) => Promise<AgentSessionRuntime>>();
-const nativeDetachedOpen = vi.fn<(request: AgentExecutionRunOpenRequest) => Promise<AgentExecutionRunRuntime>>();
 const nativeConversationOpen = vi.fn<(request: AgentExecutionRunOpenRequest) => Promise<AgentExecutionRunConversationRuntimeV1>>();
 type AdmittedSessionRunOptions = Readonly<{
   resume?: boolean;
@@ -162,7 +160,7 @@ export type AdmittedSessionRunFixture = Readonly<{
   directory: string;
   agentIdentity: Readonly<{ pluginId: string; localId: string }>;
   nativeOpen: typeof nativeOpen;
-  nativeDetachedOpen: typeof nativeDetachedOpen;
+  nativeDetachedOpen: typeof nativeConversationOpen;
   daemonObservations: readonly Readonly<{ operation: string; status: number; errorCode?: string; schemaIssuePaths?: readonly string[] }>[];
   readHomeBoundary(): readonly Readonly<{ operation: string; count: number }>[];
   bridge?: ExecutionRunHostBridge;
@@ -196,7 +194,7 @@ const createTestAgentPlugin = (skills: boolean, options?: AdmittedSessionRunOpti
             delivery: skills ? 'session_dir' : 'none', nativeDisable: 'unsupported', liveReload: 'unsupported',
           } } },
       factory: () => ({ sessions: { open: request => nativeOpen(request),
-        executionRunContextV1: { open: request => nativeDetachedOpen(request), openConversation: request => nativeConversationOpen(request) } } }),
+        executionRunContextV1: { openConversation: request => nativeConversationOpen(request) } } }),
       sessionRunnerFactory: { module: './agent-runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
     },
   },
@@ -222,7 +220,6 @@ beforeEach(() => {
 afterEach(async () => {
   vi.restoreAllMocks();
   nativeOpen.mockReset();
-  nativeDetachedOpen.mockReset();
   nativeConversationOpen.mockReset();
   restoreHttp?.(); restoreHttp = undefined;
   if (socketHome) await new Promise<void>(resolve => socketHome!.close(() => resolve()));
@@ -774,11 +771,11 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       replaceExisting,
       files: {
         ...(plugin.manifest.contributes?.executionRunProfiles?.length ? { 'resources/memory.md': 'Contributed memory policy' } : {}),
-        'agent-runtime.mjs': `let open, openDetached, openConversation;
-          export function configureUnitOpen(callback, detachedCallback, conversationCallback) {
-            open = callback; openDetached = detachedCallback; openConversation = conversationCallback; }
+        'agent-runtime.mjs': `let open, openConversation;
+          export function configureUnitOpen(callback, conversationCallback) {
+            open = callback; openConversation = conversationCallback; }
           export function createRuntime() { return { sessions: { open: request => open(request),
-            executionRunContextV1: { open: request => openDetached(request), openConversation: request => openConversation(request) } } }; }`,
+            executionRunContextV1: { openConversation: request => openConversation(request) } } }; }`,
         'daemon.mjs': `import * as leaf from './agent-runtime.mjs'; let onDispose;
           export function activate(api) {
             api.agents.register('agent', leaf.createRuntime, {
@@ -786,8 +783,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
             });
             return () => onDispose();
           }
-          export function createActivationUnitModule(open, openDetached, openConversation, dispose) { onDispose = dispose;
-            leaf.configureUnitOpen(open, openDetached, openConversation); return { activate }; }`,
+          export function createActivationUnitModule(open, openConversation, dispose) { onDispose = dispose;
+            leaf.configureUnitOpen(open, openConversation); return { activate }; }`,
       },
       // Same actual file-module callback boundary as targetAgents.testkit.ts.
       // The committed module authors registration; only its external SDK leaf is
@@ -796,7 +793,6 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         const factory = module.createActivationUnitModule;
         if (typeof factory !== 'function') throw new Error('Missing authored SDK fixture boundary');
         const instantiated: unknown = factory((request: AgentSessionOpenRequest) => nativeOpen(request),
-          (request: AgentExecutionRunOpenRequest) => nativeDetachedOpen(request),
           (request: AgentExecutionRunOpenRequest) => nativeConversationOpen(request),
           () => { activationDisposals.push(plugin.manifest.id); });
         if (!instantiated || typeof instantiated !== 'object' || !('activate' in instantiated)) {
@@ -879,11 +875,6 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       };
     resolveNativeOpened();
     return conversation;
-  });
-  nativeDetachedOpen.mockImplementation(async request => {
-    if (request.kind === 'fork') throw new Error('The fixture does not declare detached fork support');
-    return await createExecutionRunHostBackendFromConversationRuntime({
-      request, openConversation: () => nativeConversationOpen(request) });
   });
   const parentProcessIdentity = skillsScenario || options?.parentRuntime ? await processIdentity.readProcessIdentityByPid(process.pid) : null;
   if ((skillsScenario || options?.parentRuntime) && parentProcessIdentity?.processStartTimeMs === undefined) {
@@ -1055,7 +1046,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     bridge = createDirectBridge();
     if (options) {
       if (!session) throw new Error('The composed Session Run fixture requires a real Session');
-      await options.run({ credentials, serverHttpBaseUrl: origin, requesterWorkAttributionV1: attribution, rpc, session, trackedSessions: tracked, directory, agentIdentity, nativeOpen, nativeDetachedOpen, daemonObservations, bridge, lifecycleEvents, activationDisposals,
+      await options.run({ credentials, serverHttpBaseUrl: origin, requesterWorkAttributionV1: attribution, rpc, session, trackedSessions: tracked, directory, agentIdentity, nativeOpen, nativeDetachedOpen: nativeConversationOpen, daemonObservations, bridge, lifecycleEvents, activationDisposals,
         readHomeBoundary: () => [...homeBoundary].map(([operation, count]) => ({ operation, count })),
         get admittedRuntime() { return admittedRuntimeFixture!; },
         async replaceAgent(selection) {

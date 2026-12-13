@@ -6,7 +6,6 @@ import type {
   AgentAcpRuntimeDefinition,
   AgentExecutionRunConversationRuntimeV1,
   AgentExecutionRunOpenRequest,
-  AgentExecutionRunRuntime,
   AgentRuntimeContext,
   AgentSessionHostServices,
   AgentSessionOpenRequest,
@@ -154,16 +153,6 @@ export function createPublicAcpRuntimeProtocols(params: Readonly<{
         return await createPublicAcpSession(openRequest,
           params.runtimeDefinition ? { ...options, definition: params.runtimeDefinition } : options,
           createDependencies('session'));
-      },
-      async openExecutionRunV1(
-        request: AgentExecutionRunOpenRequest,
-        options: AgentAcpRuntimeOptions,
-      ): Promise<AgentExecutionRunRuntime> {
-        params.onSessionOpening?.();
-        const { createPublicAcpExecutionRun } = await import('./createPublicAcpSession');
-        return await createPublicAcpExecutionRun(request,
-          params.runtimeDefinition ? { ...options, definition: params.runtimeDefinition } : options,
-          createDependencies('execution_run'));
       },
       async openExecutionRunConversationV1(
         request: AgentExecutionRunOpenRequest,

@@ -16681,7 +16681,11 @@ matching `sessions.executionRunContextV1` runtime facet. Only that facet receive
 the host-stamped `execution_run` scope; it has no `context.session` and exposes
 only host services whose authority is meaningful without a Happier Session.
 
-The declaration and runtime facet are inseparable. A detached Run fails with the
+The declaration and runtime facet are inseparable. In unreleased 0.3 source,
+the facet requires `openConversation` and the host derives a finite Run from it.
+The Session-primary `open` member and the separate ACP finite composer were
+removed in the same source cut. Execution-primary Agents still implement
+`executionRuns.open`. A detached Run fails with the
 existing operation-scoped `execution_run_protocol_unsupported` result before a
 provider effect when either side is absent. Genuine Session operations remain
 available, so older plugins do not need a compatibility adapter and the host must

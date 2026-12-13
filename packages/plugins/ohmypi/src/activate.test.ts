@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type {
   AgentAcpRuntimeOptions,
-  AgentExecutionRunRuntime,
+  AgentExecutionRunConversationRuntimeV1,
   AgentExecutionRunRuntimeContextV1,
   AgentSessionOpenRequest,
   AgentSessionConfigurationSnapshot,
@@ -123,21 +123,21 @@ describe('OhMyPi plugin activation', () => {
     });
     const run = {
       send: vi.fn(async () => ({ status: 'admitted' as const })),
-      stop: vi.fn(async () => ({ status: 'requested' as const })),
+      cancel: vi.fn(async () => ({ status: 'requested' as const })),
       watch: () => ({ dispose() {} }),
       dispose: vi.fn(async () => undefined),
-    } satisfies AgentExecutionRunRuntime;
+    } satisfies AgentExecutionRunConversationRuntimeV1;
     const open = vi.fn();
-    const openExecutionRunV1 = vi.fn(async () => run);
+    const openExecutionRunConversationV1 = vi.fn(async () => run);
     const context = {
-      protocols: { acp: { open, openExecutionRunV1 } },
+      protocols: { acp: { open, openExecutionRunConversationV1 } },
       services: { connectedAccounts: createUnboundConnectedAccounts() },
       signal: new AbortController().signal,
       scope: { kind: 'execution_run', executionRunId: 'ohmypi-run-1' },
       executionRun: { id: 'ohmypi-run-1', services: {} },
     } as unknown as AgentExecutionRunRuntimeContextV1;
 
-    const opened = await runtime.sessions.executionRunContextV1?.open({
+    const opened = await runtime.sessions.executionRunContextV1?.openConversation({
       kind: 'create',
       runId: 'ohmypi-run-1',
       cwd: '/workspace',
@@ -147,7 +147,7 @@ describe('OhMyPi plugin activation', () => {
 
     expect(context).not.toHaveProperty('session');
     expect(open).not.toHaveBeenCalled();
-    expect(openExecutionRunV1).toHaveBeenCalledWith(expect.objectContaining({
+    expect(openExecutionRunConversationV1).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'create',
       runId: 'ohmypi-run-1',
     }), expect.objectContaining({

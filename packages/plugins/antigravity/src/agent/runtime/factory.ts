@@ -1,7 +1,8 @@
+import { requireAcpExecutionRunConversation } from '@happier-dev/plugin-sdk/agents/runtime';
 import { resolve } from 'node:path';
 import { canonicalizePathSync } from '@happier-dev/plugin-sdk/fs';
 import type {
-  AgentAcpRuntimeOptions, AgentLaunchEnvironment, AgentRuntimeFactory,
+  AgentAcpRuntimeOptions, AgentLaunchEnvironment, AgentRuntimeContext, AgentRuntimeFactory, AgentSessionOpenRequest,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
@@ -165,14 +166,22 @@ function readInheritedAntigravityEnvironment(context: Readonly<{ services?: { ex
   return context.services?.exec?.readEnvironment?.([GEMINI_HOME_ENV, ANTIGRAVITY_ADC_AUTH_ENV]);
 }
 
+function prepareAntigravityAcpLaunch(
+  request: Pick<AgentSessionOpenRequest, 'launchEnvironment'>,
+  context: AgentRuntimeContext,
+) {
+  return resolveAntigravityLaunch({
+    launchEnvironment: request.launchEnvironment,
+    inheritedEnvironment: readInheritedAntigravityEnvironment(context),
+    onTurnErrorRecordUnreadable: reason => context.services.logger.warn('[antigravity] Turn error record unreadable', { reason }),
+  });
+}
+
 export const createAntigravityAgentRuntime: AgentRuntimeFactory = () => ({
   surfaces: { terminal: createAntigravityNativeTerminalSurface() },
   sessions: {
     async open(request, context) {
-      const launch = resolveAntigravityLaunch({
-        launchEnvironment: request.launchEnvironment, inheritedEnvironment: readInheritedAntigravityEnvironment(context),
-        onTurnErrorRecordUnreadable: reason => context.services.logger.warn('[antigravity] Turn error record unreadable', { reason }),
-      });
+      const launch = prepareAntigravityAcpLaunch(request, context);
       if (request.kind === 'resume') {
         await adoptAntigravityLegacyConversation({ geminiDir: launch.geminiDir, conversationId: request.providerSessionId });
       }
@@ -204,12 +213,10 @@ export const createAntigravityAgentRuntime: AgentRuntimeFactory = () => ({
     ephemeralRunIsolation: createAntigravityEphemeralRunIsolation(
       launchEnvironment => resolveAntigravityLaunch({ launchEnvironment }).geminiDir),
     executionRunContextV1: {
-      async open(request, context) {
-        const launch = resolveAntigravityLaunch({
-          launchEnvironment: request.launchEnvironment, inheritedEnvironment: readInheritedAntigravityEnvironment(context),
-          onTurnErrorRecordUnreadable: reason => context.services.logger.warn('[antigravity] Turn error record unreadable', { reason }),
-        });
-        return await context.protocols.acp.openExecutionRunV1({ ...request, launchEnvironment: launch.launchEnvironment }, launch.options);
+      async openConversation(request, context) {
+        const open = requireAcpExecutionRunConversation(context.protocols.acp);
+        const launch = prepareAntigravityAcpLaunch(request, context);
+        return await open({ ...request, launchEnvironment: launch.launchEnvironment }, launch.options);
       },
     },
   },

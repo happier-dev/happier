@@ -75,7 +75,7 @@ it('prepares only supplied MCP servers for a detached Pi execution run without S
     },
   } as unknown as AgentExecutionRunRuntimeContextV1;
 
-  await expect(createPiAgentRuntime().sessions.executionRunContextV1!.open(request, context)).rejects.toBe(spawnBoundaryFailure);
+  await expect(createPiAgentRuntime().sessions.executionRunContextV1!.openConversation(request, context)).rejects.toBe(spawnBoundaryFailure);
   expect(launches).toHaveLength(1);
   // Exact projections reject added Happier transport, bearer, Session or tool context.
   expect(generatedConfig).toEqual({ v: 1, directory: request.cwd, systemPrompt: '', tools: [], mcpServers: request.mcpServers });

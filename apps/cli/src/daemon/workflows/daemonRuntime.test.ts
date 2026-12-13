@@ -99,7 +99,7 @@ import type { RpcRequest } from '@/api/rpc/types';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import { definePlugin } from '@happier-dev/plugin-sdk';
-import type { AgentRuntime, AgentExecutionRunEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentRuntime, AgentExecutionRunConversationEventV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createWorkflowRunMachineTransport } from './workflowMachineTransport';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { ConnectedServiceRunMaterializeRequestSchema, ConnectedServiceRunMaterializeSuccessResponseSchema,
@@ -1849,24 +1849,23 @@ describe('production daemon detached Workflow admission', () => {
     const nativeOpened = new Promise<void>(resolve => { nativeReady = resolve; });
     const agentRuntime: AgentRuntime = { sessions: {
       async open() { throw new Error('Unexpected Session open'); },
-      executionRunContextV1: { async open(request) {
+      executionRunContextV1: { async openConversation() {
         nativeOpens++;
-        const events: AgentExecutionRunEvent[] = [];
-        let listener: ((event: AgentExecutionRunEvent) => void) | undefined;
-        let sequence = 0;
-        const emit = (event: AgentExecutionRunEvent) => { events.push(event); listener?.(event); };
-        emit({ kind: 'run-start', runId: request.runId, sequence: ++sequence, emittedAtMs: sequence });
-        finishNative = () => {
-          finishNative = undefined;
-          emit({ kind: 'output-delta', runId: request.runId, sequence: ++sequence, emittedAtMs: sequence,
-            channel: 'assistant', text: 'complete' });
-          emit({ kind: 'run-complete', runId: request.runId, sequence: ++sequence, emittedAtMs: sequence });
-        };
+        let listener: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
         return {
-          async send() { return { status: 'admitted' as const }; },
-          async stop() { return { status: 'requested' as const }; },
-          watch(next) { listener = next; for (const event of events) next(event); nativeReady();
-            return { dispose() { listener = undefined; } }; },
+          async send(input) {
+            const turnId = input.delivery.turnId;
+            listener?.({ kind: 'turn-start', turnId, startedBy: 'host' });
+            finishNative = () => {
+              finishNative = undefined;
+              listener?.({ kind: 'message-delta', turnId, channel: 'assistant', text: 'complete' });
+              listener?.({ kind: 'turn-complete', turnId });
+            };
+            nativeReady();
+            return { status: 'admitted' };
+          },
+          async cancel(input) { return { status: 'requested', turnId: input.turnId }; },
+          watch(next) { listener = next; return { dispose() { listener = undefined; } }; },
           async dispose() {},
         };
       } },

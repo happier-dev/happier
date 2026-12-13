@@ -28,11 +28,13 @@ export async function completeOpenCodeTurnIfReady(params: Readonly<{
 
   const turnId = claimOpenCodeActiveTurnForTerminalEvent(params.state);
   if (!turnId) return;
+  const outputLimitReached = params.state.currentTurnOutputLimitReached;
   params.resetCurrentTurnObservations();
   await publishOpenCodeRuntimeEvent(params.publishRuntimeEvent, {
     kind: 'turn-complete',
     ...projectOpenCodeRuntimeScope(params.scope),
     turnId,
+    ...(outputLimitReached ? { outputLimitReached } : {}),
     emittedAtMs: Date.now(),
   });
 }

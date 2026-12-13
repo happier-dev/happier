@@ -1,9 +1,10 @@
+import { requireAcpExecutionRunConversation } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   type AgentRuntimeContext,
   type AgentRuntimeFactory,
   type AgentExecutionRunOpenRequest,
-  type AgentExecutionRunRuntime,
-  type AgentExecutionRunEvent,
+  type AgentExecutionRunConversationEventV1,
+  type AgentExecutionRunConversationRuntimeV1,
   type AgentExecutionRunRuntimeContextV1,
   type AgentSessionOpenRequest,
   type AgentSessionRuntime,
@@ -30,13 +31,14 @@ import { GEMINI_NATIVE_CONFIG_SOURCE_ENV_KEY, GEMINI_NATIVE_PATH_ENV_KEYS, readG
 
 const geminiRuntimeAuthAdapter = createGeminiConnectedServiceRuntimeAuthAdapter();
 
-function projectGeminiRuntimeAuthFailure<Event extends AgentSessionRuntimeEvent | AgentExecutionRunEvent>(event: Event): Event {
-  if (event.kind !== 'turn-failed' && event.kind !== 'run-failed' && event.kind !== 'input-rejected') return event;
-  const diagnostic = event.diagnostic;
+function projectGeminiRuntimeAuthFailure<Event extends AgentSessionRuntimeEvent | AgentExecutionRunConversationEventV1>(event: Event): Event {
+  if (event.kind !== 'turn-failed' && event.kind !== 'runtime-ended' && event.kind !== 'input-rejected'
+    && event.kind !== 'input-custody-unknown' && event.kind !== 'input-delivery-failed') return event;
+  const diagnostic = 'issue' in event ? event.issue : event.diagnostic;
   if (!diagnostic || !isRecord(diagnostic.details)) return event;
   const classification = geminiRuntimeAuthAdapter.classifyRuntimeAuthFailure({ target: { agentId: 'gemini' }, error: diagnostic });
   if (!classification) return event;
-  return { ...event, diagnostic: { ...diagnostic, details: {
+  return { ...event, ['issue' in event ? 'issue' : 'diagnostic']: { ...diagnostic, details: {
     ...diagnostic.details, runtimeAuthClassification: AgentRuntimeJsonValueSchema.parse(classification),
   } } };
 }
@@ -64,27 +66,28 @@ async function openGeminiSession(
   request: AgentSessionOpenRequest,
   context: AgentRuntimeContext,
 ): Promise<AgentSessionRuntime> {
-  const runtime = await openGeminiAcpRuntime(request, context, (preparedRequest, options) => (
-    context.protocols.acp.open(preparedRequest as AgentSessionOpenRequest, options)
-  ));
+  const runtime = await openGeminiAcpRuntime(request, context,
+    (preparedRequest, options) => context.protocols.acp.open(preparedRequest, options));
   return { ...runtime, watch(listener) { return runtime.watch(event => listener(projectGeminiRuntimeAuthFailure(event))); } };
 }
 
-async function openGeminiExecutionRun(
+async function openGeminiExecutionRunConversation(
   request: AgentExecutionRunOpenRequest,
   context: AgentExecutionRunRuntimeContextV1,
-): Promise<AgentExecutionRunRuntime> {
-  const runtime = await openGeminiAcpRuntime(request, context, (preparedRequest, options) => (
-    context.protocols.acp.openExecutionRunV1(preparedRequest as AgentExecutionRunOpenRequest, options)
-  ));
+): Promise<AgentExecutionRunConversationRuntimeV1> {
+  const open = requireAcpExecutionRunConversation(context.protocols.acp);
+  const runtime = await openGeminiAcpRuntime(request, context, open);
   return { ...runtime, watch(listener) { return runtime.watch(event => listener(projectGeminiRuntimeAuthFailure(event))); } };
 }
 
-async function openGeminiAcpRuntime<Runtime extends Readonly<{ dispose(): void | Promise<void> }>>(
-  request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
+async function openGeminiAcpRuntime<
+  Request extends AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
+  Runtime extends Readonly<{ dispose(): void | Promise<void> }>,
+>(
+  request: Request,
   context: Pick<AgentRuntimeContext, 'services' | 'signal'>,
   open: (
-    request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
+    request: Request,
     options: Parameters<AgentRuntimeContext['protocols']['acp']['open']>[1],
   ) => Promise<Runtime>,
 ): Promise<Runtime> {
@@ -190,6 +193,6 @@ async function openGeminiAcpRuntime<Runtime extends Readonly<{ dispose(): void |
 export const createGeminiAgentRuntime: AgentRuntimeFactory = () => ({
   sessions: {
     open: openGeminiSession,
-    executionRunContextV1: { open: openGeminiExecutionRun },
+    executionRunContextV1: { openConversation: openGeminiExecutionRunConversation },
   },
 });

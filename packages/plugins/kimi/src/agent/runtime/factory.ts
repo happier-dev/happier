@@ -1,3 +1,4 @@
+import { createAcpAgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { join } from 'node:path';
 import type { AgentAcpRuntimeOptions, AgentRuntimeFactory, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { KIMI_ACP_COMMAND, resolveKimiSessionModeIds } from '../acp/preflight.js';
@@ -52,12 +53,5 @@ function kimiAcpOptions(request: Pick<AgentSessionOpenRequest, 'providerBinding'
 
 export const createKimiAgentRuntime: AgentRuntimeFactory = () => ({
   surfaces: { terminal: KIMI_TERMINAL_CONTRIBUTION },
-  sessions: {
-    open(request, context) {
-      return context.protocols.acp.open(request, kimiAcpOptions(request));
-    },
-    executionRunContextV1: {
-      open: (request, context) => context.protocols.acp.openExecutionRunV1(request, kimiAcpOptions(request)),
-    },
-  },
+  ...createAcpAgentRuntime((_context, request) => kimiAcpOptions(request), { executionRunContextV1: true }),
 });

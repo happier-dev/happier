@@ -1,7 +1,8 @@
+import { requireAcpExecutionRunConversation } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
   AgentAcpRuntimeDefinition,
   AgentExecutionRunOpenRequest,
-  AgentExecutionRunRuntime,
+  AgentExecutionRunConversationRuntimeV1,
   AgentExecutionRunRuntimeContextV1,
   AgentPermissionIntent,
   AgentSessionOpenRequest,
@@ -97,10 +98,11 @@ export async function openCursorAcpSession(
   return withCursorEmptyResponseFailure(runtime);
 }
 
-export async function openCursorAcpExecutionRun(
+export async function openCursorAcpExecutionRunConversation(
   request: AgentExecutionRunOpenRequest,
   context: AgentExecutionRunRuntimeContextV1,
-): Promise<AgentExecutionRunRuntime> {
+): Promise<AgentExecutionRunConversationRuntimeV1> {
+  const open = requireAcpExecutionRunConversation(context.protocols.acp);
   const { options } = await resolveCursorAcpOptions(request, context);
-  return await context.protocols.acp.openExecutionRunV1(request, options);
+  return await open(request, options);
 }

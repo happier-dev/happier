@@ -220,7 +220,7 @@ async function fixture(dir: string, scenario: 'accept' | 'refuse' | 'current', a
     protocols: { acp: { open: (request, options) => {
       return createPublicAcpSession(request, options, dependencies);
     },
-      async openExecutionRunV1() { throw new Error('Unexpected execution run'); } } } });
+      async openExecutionRunConversationV1() { throw new Error('Unexpected execution run'); } } } });
   const runtimeContext = fxExec && context.context.session ? { ...context.context,
     session: { ...context.context.session, services: { ...context.context.session.services,
       nativeLaunch: issueAgentNativeLaunchQualifierForHost(fxExec) } },

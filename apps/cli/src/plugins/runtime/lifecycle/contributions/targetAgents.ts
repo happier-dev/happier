@@ -501,7 +501,7 @@ export function assertValidAgentRuntime(
     const hasExecutionRunContextV1 = hasSessions
         && typeof sessions.executionRunContextV1 === 'object'
         && sessions.executionRunContextV1 !== null
-        && typeof sessions.executionRunContextV1.open === 'function';
+        && typeof sessions.executionRunContextV1.openConversation === 'function';
     if (declaresExecutionRunContextV1 && !hasExecutionRunContextV1) {
         throw new Error('Agent declaration declares detached execution-run context v1 but returned no matching runtime facet');
     }

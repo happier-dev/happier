@@ -1,3 +1,4 @@
+import { requireAcpExecutionRunConversation } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
   AgentAcpRuntimeOptions,
   AgentRuntimeFactory,
@@ -42,7 +43,7 @@ export const createAuggieAgentRuntime: AgentRuntimeFactory = () => ({
       return request.skills ? { ...runtime, skillsDelivered: true } : runtime;
     },
     executionRunContextV1: {
-      open: (request, context) => context.protocols.acp.openExecutionRunV1(
+      openConversation: (request, context) => requireAcpExecutionRunConversation(context.protocols.acp)(
         request,
         createAuggieAcpOptions(request.configuration, request.skills),
       ),

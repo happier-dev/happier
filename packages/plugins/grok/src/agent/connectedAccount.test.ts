@@ -34,7 +34,7 @@ it.each(['subscription', 'api-key'] as const)('uses selected %s for registered S
   const context = {
     protocols: { acp: {
       async open(_request: unknown, options: AgentAcpRuntimeOptions) { observe(options); return sessionBoundary; },
-      async openExecutionRunV1(_request: unknown, options: AgentAcpRuntimeOptions) { observe(options); return runBoundary; },
+      async openExecutionRunConversationV1(_request: unknown, options: AgentAcpRuntimeOptions) { observe(options); return runBoundary; },
     } },
     services: { sessions: { current: null } },
     workState: { publisher: () => ({ publish: async () => ({ status: 'applied' }) }) },
@@ -46,7 +46,7 @@ it.each(['subscription', 'api-key'] as const)('uses selected %s for registered S
   await sessions.open({ kind: 'create', sessionId: 'fake-create', cwd: '/fake-workspace', launchEnvironment }, context);
   await sessions.open({ kind: 'resume', sessionId: 'fake-resume', cwd: '/fake-workspace',
     providerSessionId: 'fake-native-session', launchEnvironment }, context);
-  await runs.open({ kind: 'create', runId: 'fake-run', cwd: '/fake-workspace',
+  await runs.openConversation({ kind: 'create', runId: 'fake-run', cwd: '/fake-workspace',
     profile: { pluginId: PLUGIN_MANIFEST.id, localId: 'grok' }, input: { text: 'fake finite request' }, launchEnvironment },
   context as unknown as AgentExecutionRunRuntimeContextV1);
   expect(selected).toEqual(Array.from({ length: 3 }, () => ({

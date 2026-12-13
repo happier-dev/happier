@@ -11,7 +11,7 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { waitForCondition } from '@/testkit/async/waitFor';
 import { createPublicAcpRuntimeProtocols } from './createPublicAcpRuntimeProtocols';
 
-it.each(['openExecutionRunV1', 'openExecutionRunConversationV1'] as const)('reports the selected ACP source before %s connects', async (method) => {
+it('reports the selected ACP source before the detached conversation connects', async () => {
   await withTempDir('happier-acp-run-source-', async cwd => {
     let selectedProtocol = 'native';
     const protocolsAtInitialize: string[] = [];
@@ -42,9 +42,9 @@ it.each(['openExecutionRunV1', 'openExecutionRunConversationV1'] as const)('repo
     const protocols = createPublicAcpRuntimeProtocols({ pluginId: 'fixture', agentId: 'fixture',
       onSessionOpening: () => { selectedProtocol = 'acp'; },
       signal: new AbortController().signal, isCurrent: () => true, services: createUnavailablePluginServices() });
-    let runtime: Awaited<ReturnType<NonNullable<typeof protocols.acp[typeof method]>>> | undefined;
+    let runtime: Awaited<ReturnType<NonNullable<typeof protocols.acp.openExecutionRunConversationV1>>> | undefined;
     try {
-      const open = protocols.acp[method];
+      const open = protocols.acp.openExecutionRunConversationV1;
       if (!open) throw new Error('Expected ACP execution-run opener');
       runtime = await open({ kind: 'create', runId: 'run', cwd,
         profile: { pluginId: 'fixture', localId: 'review' }, input: { text: 'Review' } },

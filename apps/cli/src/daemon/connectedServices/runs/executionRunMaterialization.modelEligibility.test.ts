@@ -3174,7 +3174,7 @@ describe('composed finite Run model recovery', () => {
           return createNativeAgentExecutionRunHostRuntime({
             runtime,
             executionRunContextV1: {
-              open: async (request, context) => {
+              openConversation: async (request, context) => {
                 const files =
                   await context.executionRun.services.nativeHome!.readFiles([
                     'auth.json',
@@ -3189,7 +3189,7 @@ describe('composed finite Run model recovery', () => {
                 ).toBeTypeOf('function');
                 expect(context).not.toHaveProperty('session');
                 requests.push(request);
-                return runtime.sessions!.executionRunContextV1!.open(
+                return runtime.sessions!.executionRunContextV1!.openConversation(
                   request,
                   context,
                 );

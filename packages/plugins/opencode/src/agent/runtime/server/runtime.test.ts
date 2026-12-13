@@ -300,7 +300,6 @@ async function createStartedRuntime(params?: Readonly<{
   env?: Readonly<Record<string, string>>;
   harness?: AgentSessionRuntimeHarness;
   executionRunId?: string;
-  finiteExecutionRun?: boolean;
   dialect?: 'v1' | 'v2';
   readManagedServiceSnapshot?: () => ManagedServiceSnapshot | null;
   mcpRegistration?: Promise<Readonly<{
@@ -316,7 +315,6 @@ async function createStartedRuntime(params?: Readonly<{
     ctx: params?.ctx ?? createContextFixture().ctx,
     directory: '/repo',
     ...(params?.executionRunId ? { executionRunId: params.executionRunId } : { happierSessionId: 'happy-session-1' }),
-    ...(params?.finiteExecutionRun ? { finiteExecutionRun: true } : {}),
     ...(params?.dialect ? { dialect: params.dialect } : {}),
     baseUrl: 'http://127.0.0.1:49196',
     client: params?.client ?? createClientFixture(),
@@ -603,14 +601,16 @@ describe('createOpenCodeServerRuntime', () => {
     } finally { await runtime.dispose(); }
   });
   it.each([
-    { finite: true, finish: 'length', terminal: 'run-failed' },
-    { finite: true, finish: 'stop', terminal: 'run-complete' },
-    { finite: false, finish: 'length', terminal: 'turn-complete' },
-  ] as const)('settles native output limits according to the finite contract ($finite, $finish)', async ({ finite, finish, terminal }) => {
+    { finite: true, finish: 'length', output: 'native partial output', terminal: 'run-failed' },
+    { finite: true, finish: 'length', output: '', terminal: 'run-failed' },
+    { finite: true, finish: 'stop', output: 'native partial output', terminal: 'run-complete' },
+    { finite: false, finish: 'length', output: 'native partial output', terminal: 'turn-complete' },
+    { finite: false, finish: 'length', output: '', terminal: 'turn-failed' },
+  ] as const)('settles native output limits according to the finite contract ($finite, $finish, $output)', async ({ finite, finish, output, terminal }) => {
     const client = createClientFixture();
     let parentID = '';
-    client.sessionPromptImplementation.mockImplementationOnce(async input => { parentID = input.messageId ?? ''; });
-    const operations = await createStartedRuntime({ client, executionRunId: 'output-limit-run', finiteExecutionRun: finite });
+    client.sessionPromptImplementation.mockImplementation(async input => { parentID = input.messageId ?? ''; });
+    const operations = await createStartedRuntime({ client, executionRunId: 'output-limit-run' });
     const conversation = createOpenCodeExecutionRunConversation({
       operations, executionRunId: 'output-limit-run', disposeOperations: () => operations.resetOrDisposeRuntime(),
     });
@@ -627,15 +627,71 @@ describe('createOpenCodeServerRuntime', () => {
       client.setMessages([
         { info: { id: parentID, role: 'user', sessionID: 'ses-1', time: { created: Date.now() } }, parts: [{ type: 'text', text: 'hello' }] },
         { info: { id: 'limit-answer', role: 'assistant', sessionID: 'ses-1', parentID, finish,
-          time: { created: Date.now() + 1, completed: Date.now() + 2 } }, parts: [{ type: 'text', text: 'native partial output' }] },
+          time: { created: Date.now() + 1, completed: Date.now() + 2 } }, parts: output ? [{ type: 'text', text: output }] : [] },
       ]);
       await operations.handleProviderEvent({ type: 'session.idle', properties: { sessionID: 'ses-1' } });
       await vi.waitFor(() => expect(events.some(event => event.kind === terminal), JSON.stringify(events)).toBe(true));
-      expect(events).toContainEqual(expect.objectContaining({ kind: finite ? 'output-message-committed' : 'transcript-message-committed', text: 'native partial output' }));
-      if (terminal === 'run-failed') {
-        expect(events).toContainEqual(expect.objectContaining({ kind: 'run-failed', diagnostic: expect.objectContaining({ code: 'opencode_provider_session_error' }) }));
-        expect(events.some(event => event.kind === 'run-complete')).toBe(false);
+      if (output) {
+        expect(events).toContainEqual(expect.objectContaining({
+          kind: finite ? 'output-message-committed' : 'transcript-message-committed', text: output,
+        }));
       }
+      if (terminal === 'run-failed') {
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'run-failed', diagnostic: expect.objectContaining({
+          code: output ? 'opencode_provider_session_error' : 'opencode_empty_provider_response',
+        }) }));
+        expect(events.some(event => event.kind === 'run-complete')).toBe(false);
+      } else if (terminal === 'turn-failed') {
+        expect(events).toContainEqual(expect.objectContaining({
+          kind: 'turn-failed', diagnostic: expect.objectContaining({ code: 'opencode_empty_provider_response' }),
+        }));
+      }
+      if (!finite && terminal === 'turn-complete') {
+        const previousParent = parentID;
+        await expect(conversation.send({ inputIds: ['follow-up-input'], input: { text: 'follow-up' },
+          delivery: { kind: 'newTurn', turnId: 'follow-up-turn' },
+        })).resolves.toMatchObject({ status: 'admitted' });
+        await vi.waitFor(() => expect(parentID).not.toBe(previousParent));
+        client.setMessages([
+          { info: { id: parentID, role: 'user', sessionID: 'ses-1', time: { created: Date.now() } }, parts: [{ type: 'text', text: 'follow-up' }] },
+          { info: { id: 'follow-up-answer', role: 'assistant', sessionID: 'ses-1', parentID, finish: 'stop',
+            time: { created: Date.now() + 1, completed: Date.now() + 2 } }, parts: [{ type: 'text', text: 'native follow-up output' }] },
+        ]);
+        await operations.handleProviderEvent({ type: 'session.idle', properties: { sessionID: 'ses-1' } });
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'follow-up-turn' }));
+        expect(events).toContainEqual(expect.objectContaining({
+          kind: 'transcript-message-committed', turnId: 'follow-up-turn', text: 'native follow-up output',
+        }));
+      }
+    } finally { await runtime.dispose(); }
+  });
+
+  it('preserves a finite output-limit failure across a busy provider response and later idle', async () => {
+    const client = createClientFixture();
+    const operations = await createStartedRuntime({ client, executionRunId: 'delayed-output-limit' });
+    client.sessionPromptImplementation.mockImplementationOnce(async input => {
+      await operations.handleProviderEvent({ type: 'session.status', properties: { sessionID: 'ses-1', status: { type: 'busy' } } });
+      return { info: { id: 'output-limit-reply', role: 'assistant', sessionID: 'ses-1', parentID: input.messageId,
+        finish: 'length', time: { created: Date.now(), completed: Date.now() } },
+        parts: [{ type: 'text', text: 'partial response' }] };
+    });
+    const runtime = await createExecutionRunHostBackendFromConversationRuntime({
+      request: { kind: 'create', runId: 'delayed-output-limit', cwd: '/repo',
+        profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' }, input: { text: 'hello' } },
+      openConversation: () => createOpenCodeExecutionRunConversation({ operations, executionRunId: 'delayed-output-limit',
+        disposeOperations: () => operations.resetOrDisposeRuntime() }),
+    });
+    const events: AgentExecutionRunEvent[] = [];
+    runtime.watch(event => events.push(event));
+    try {
+      await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+        kind: 'output-message-committed', text: 'partial response',
+      })));
+      expect(events.some(event => event.kind === 'run-complete' || event.kind === 'run-failed')).toBe(false);
+      await operations.handleProviderEvent({ type: 'session.idle', properties: { sessionID: 'ses-1' } });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({
+        kind: 'run-failed', diagnostic: { code: 'opencode_provider_session_error' },
+      }));
     } finally { await runtime.dispose(); }
   });
 
@@ -6105,10 +6161,12 @@ describe('createOpenCodeServerRuntime', () => {
     const operations = await createStartedRuntime({ ctx, harness, client, env: prepared.request.launchEnvironment?.values,
       ...(isRun ? { executionRunId: runRequest.runId } : {}) });
     const native = isRun
-      ? prepared.bindExecutionRun(await createExecutionRunHostBackendFromConversationRuntime({ request: runRequest,
-          async openConversation() { return createOpenCodeExecutionRunConversation({ operations, executionRunId: runRequest.runId, disposeOperations: () => operations.resetOrDisposeRuntime() }); },
+      ? await createExecutionRunHostBackendFromConversationRuntime({ request: runRequest,
+          openConversation: () => prepared.bindExecutionRun(createOpenCodeExecutionRunConversation({
+            operations, executionRunId: runRequest.runId, disposeOperations: () => operations.resetOrDisposeRuntime(),
+          })),
           readCheckpointId(event) { return event.kind === 'provider-session-id' ? event.providerSessionId : null; },
-        }))
+        })
       : prepared.bindSession(createNativeSessionRuntimeForTest(operations));
     const events: Array<AgentSessionRuntimeEvent | AgentExecutionRunEvent> = [];
     const subscription = native.watch(event => { events.push(event); });

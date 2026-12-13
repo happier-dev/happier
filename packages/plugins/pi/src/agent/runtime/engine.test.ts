@@ -1,3 +1,5 @@
+import { openFiniteAgentConversation } from '../../../../../plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
+import { assertAgentExecutionRunConversationContract } from '../../../../../plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
 import { hostBoundaries } from './nativeProcess.test-support.js';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -34,6 +36,40 @@ describe('Pi Agent runtime', () => {
   afterEach(async () => {
     for (const session of openedSessions.splice(0)) await session.dispose();
     vi.useRealTimers();
+  });
+
+  it('runs finite and consecutive retained turns through the Pi process protocol', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'happier-pi-run-contract-'));
+    const signal = new AbortController().signal;
+    const runtime = createPiAgentRuntime();
+    try {
+      await assertAgentExecutionRunConversationContract(request => {
+        const boundary = hostBoundaries(signal);
+        const vendorWrite = boundary.write.getMockImplementation()!;
+        let lastInput: string | null = null;
+        boundary.write.mockImplementation(async command => {
+          await vendorWrite(command);
+          if (!command || typeof command !== 'object' || Array.isArray(command)
+            || command.type !== 'prompt' || typeof command.message !== 'string') return;
+          const reply = lastInput === null ? command.message : `${lastInput}, then ${command.message}`;
+          lastInput = command.message;
+          await boundary.emit({ type: 'agent_start' });
+          await boundary.emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: reply } });
+          await boundary.emit({ type: 'agent_end', willRetry: false });
+        });
+        return runtime.sessions.executionRunContextV1!.openConversation(request, {
+          signal, services: boundary.context.services, scope: { kind: 'execution_run', executionRunId: request.runId },
+          executionRun: { id: request.runId, services: {} },
+        } as AgentExecutionRunRuntimeContextV1);
+      }, kind => ({
+        signal,
+        request: { kind: 'create', runId: `pi-${kind}`, cwd: root,
+          profile: { pluginId: 'happier.agent.pi', localId: 'pi' }, input: { text: 'first input' },
+        },
+      }), ({ input, output }) => {
+        expect(output).toBe(input === 'first input' ? input : `first input, then ${input}`);
+      });
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
   it('uses the completed Pi entry checkpoint to open and publish the native child instead of the parent', async () => {
@@ -768,7 +804,7 @@ Fatal startup marker: ${launchKey}
   it.each(['deny', 'allow'] as const)('launches a Pi judge run with workspace writes set to %s', async (workspaceWrites) => {
     const boundary = hostBoundaries();
     const runId = 'pi-judge-policy';
-    const run = await createPiAgentRuntime().sessions.executionRunContextV1!.open({
+    const run = await openFiniteAgentConversation(createPiAgentRuntime().sessions.executionRunContextV1!, {
       kind: 'create', runId, cwd: '/workspace',
       profile: { pluginId: 'happier.agent.pi', localId: 'default' },
       input: { text: 'Judge whether the work is complete.' },
@@ -791,7 +827,8 @@ Fatal startup marker: ${launchKey}
 
   it('refuses an exclusive empty tool allowlist before starting a Pi run', async () => {
     const boundary = hostBoundaries();
-    const open = createPiAgentRuntime().sessions.executionRunContextV1!.open;
+    const open = (request: Parameters<typeof openFiniteAgentConversation>[1], context: AgentExecutionRunRuntimeContextV1) =>
+      openFiniteAgentConversation(createPiAgentRuntime().sessions.executionRunContextV1!, request, context);
     const outcome = open({
       kind: 'create', runId: 'pi-no-tools', cwd: '/workspace',
       profile: { pluginId: 'happier.agent.pi', localId: 'default' },
@@ -821,7 +858,8 @@ Fatal startup marker: ${launchKey}
 
   it('keeps an admitted finite run alive across Connected Account resync until explicit disposal', async () => {
     const boundary = hostBoundaries();
-    const open = createPiAgentRuntime().sessions.executionRunContextV1!.open;
+    const open = (request: Parameters<typeof openFiniteAgentConversation>[1], context: AgentExecutionRunRuntimeContextV1) =>
+      openFiniteAgentConversation(createPiAgentRuntime().sessions.executionRunContextV1!, request, context);
     const run = await open({
       kind: 'create', runId: 'pi-account-continuity', cwd: '/workspace',
       profile: { pluginId: 'happier.agent.pi', localId: 'default' },

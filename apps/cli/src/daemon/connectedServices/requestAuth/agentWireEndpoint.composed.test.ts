@@ -5,7 +5,7 @@ import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugi
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import type { AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 
-import { createPublicAcpSession, createPublicAcpExecutionRun, type PublicAcpComposerDependencies } from '@/agent/acp/runtime/publicSession/createPublicAcpSession';
+import { createPublicAcpSession, createPublicAcpExecutionRunConversation, type PublicAcpComposerDependencies } from '@/agent/acp/runtime/publicSession/createPublicAcpSession';
 import { createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
@@ -115,7 +115,7 @@ for (const scenario of scenarios) {
             }) } },
             protocols: { acp: {
               open: (request, options) => createPublicAcpSession(request, options, dependencies),
-              openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, options, dependencies),
+              openExecutionRunConversationV1: (request, options) => createPublicAcpExecutionRunConversation(request, options, dependencies),
             } },
           });
           let session: AgentSessionRuntime | undefined;

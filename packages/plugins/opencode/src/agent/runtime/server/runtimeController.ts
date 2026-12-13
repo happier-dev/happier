@@ -151,7 +151,6 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   ctx: OpenCodeRuntimeContext;
   directory: string;
   scope: OpenCodeRuntimeScope;
-  finiteExecutionRun?: boolean;
   client: OpenCodeServerClient;
   env?: Readonly<Record<string, string>>;
   permissionMode?: string | null;
@@ -592,6 +591,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     state.currentTurnPromptAcceptedAtMs = null;
     state.currentTurnIdleObserved = false;
     state.currentTurnTerminalAssistantMessageIds.clear();
+    state.currentTurnOutputLimitReached = false;
     state.currentTurnPublishedAssistantMessageIds.clear();
     pendingPermissionRequestKeys.clear();
     currentTurnPermissionRejectionMessage = null;
@@ -871,6 +871,9 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       if (!ownsActiveHostTurn(hostTurnId)) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
       if (parts.length > 0) currentTurnAssistantWithPartsCount += 1;
       if (terminalAssistant && terminalAssistant.message === message && terminalAssistant.providerError === null) {
+        if (params.scope.kind === 'execution_run' && terminalAssistant.finish === 'length') {
+          state.currentTurnOutputLimitReached = true;
+        }
         if (text) {
           terminalAssistantMessageCount += 1;
           state.currentTurnTerminalAssistantMessageIds.add(messageId);
@@ -907,11 +910,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       currentTurnAssistantWithPartsCount,
       terminalAssistantMessageCount,
       publishedAssistantMessageCount,
-      providerSessionError: terminalAssistant?.providerError ?? (
-        params.finiteExecutionRun && terminalAssistant?.finish === 'length'
-          ? new Error('OpenCode stopped at its output limit before the finite helper completed.')
-          : null
-      ),
+      providerSessionError: terminalAssistant?.providerError ?? null,
       providerSessionErrorProviderId: terminalAssistant?.providerError != null ? terminalAssistant.providerId : null,
     };
   };
@@ -2615,6 +2614,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         if (!steering) {
           state.currentTurnProviderUserMessageIds.clear();
           state.currentTurnTerminalAssistantMessageIds.clear();
+          state.currentTurnOutputLimitReached = false;
           state.currentTurnProviderUserMessageId = null;
           state.currentTurnIdleObserved = false;
         }
@@ -2750,7 +2750,10 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           providerUserMessageId = providerUserMessageResolution.providerUserMessageId;
         }
         assertPromptTurnStillOwnsDispatch();
-        if (steering) state.currentTurnTerminalAssistantMessageIds.clear();
+        if (steering) {
+          state.currentTurnTerminalAssistantMessageIds.clear();
+          state.currentTurnOutputLimitReached = false;
+        }
         state.currentTurnPromptAcceptedAtMs = Date.now();
         if (promptAgent && (params.dialect ?? 'v1') === 'v1') {
           observeNativeMode(promptAgent, state.currentTurnPromptAcceptedAtMs);

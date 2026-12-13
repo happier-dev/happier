@@ -124,10 +124,6 @@ export const createKiloAgentRuntime: AgentRuntimeFactory = () => ({
           },
         } satisfies AgentExecutionRunConversationRuntimeV1;
       },
-      open: async (request, context) => {
-        const prepared = await createKiloAcpOptions(request);
-        return context.protocols.acp.openExecutionRunV1({ ...request, launchEnvironment: prepared.launchEnvironment }, prepared.options);
-      },
     },
   },
 });

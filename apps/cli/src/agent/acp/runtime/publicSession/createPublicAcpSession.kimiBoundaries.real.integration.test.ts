@@ -16,7 +16,7 @@ import type { HostSessionApprovalRequest, HostSessionApprovalResult, HostSession
 import { createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
 import { PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/kimi/src/manifest';
 import { createKimiAgentRuntime } from '../../../../../../../packages/plugins/kimi/src/agent/runtime/factory';
-import { createPublicAcpSession, createPublicAcpExecutionRun, type PublicAcpComposerDependencies } from './createPublicAcpSession';
+import { createPublicAcpSession, createPublicAcpExecutionRunConversation, type PublicAcpComposerDependencies } from './createPublicAcpSession';
 import {
   answerKimiFixtureApproval,
   createKimiLoopbackModel,
@@ -97,7 +97,7 @@ async function withOfficialSession(options: Options, run: (fixture: Fixture) => 
         pluginVersion: PLUGIN_MANIFEST.version, sessionId: 'public-boundary', directory: model.workspace,
         signal: lifetime.signal, protocols: { acp: {
           open: (request: AgentSessionOpenRequest, options: AgentAcpRuntimeOptions) => createPublicAcpSession(request, options, dependencies),
-          openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, options, dependencies),
+          openExecutionRunConversationV1: (request, options) => createPublicAcpExecutionRunConversation(request, options, dependencies),
         } },
       });
       runtime = await factory.sessions.open({

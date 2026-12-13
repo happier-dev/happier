@@ -65,7 +65,7 @@ describe('FX connected-account native launch', () => {
     const signal = new AbortController().signal;
     const runtime = await createFxAgentRuntime({ plugin: { id: 'happier.agent.fx', version: '0.0.0' }, agent: { id: 'fx' }, signal });
     const request = { cwd: '/workspace', launchEnvironment: input.launchEnvironment };
-    const context = { signal, protocols: { acp: { open, openExecutionRunV1: open, openExecutionRunConversationV1: open } } };
+    const context = { signal, protocols: { acp: { open, openExecutionRunConversationV1: open } } };
     const run: AgentExecutionRunOpenRequest = { ...request, kind: 'create', runId: 'default-refusal',
       profile: { pluginId: 'happier.agent.fx', localId: 'default' }, input: { text: 'Hello' } };
     const opened = lane === 'terminal'
@@ -73,7 +73,7 @@ describe('FX connected-account native launch', () => {
       : lane === 'session'
         ? runtime.sessions!.open({ ...request, kind: 'create', sessionId: 'default-refusal' }, context as unknown as AgentSessionRuntimeContext)
         : lane === 'run'
-          ? runtime.sessions!.executionRunContextV1!.open(run, context as unknown as AgentExecutionRunRuntimeContextV1)
+          ? runtime.sessions!.executionRunContextV1!.openConversation(run, context as unknown as AgentExecutionRunRuntimeContextV1)
           : runtime.sessions!.executionRunContextV1!.openConversation!(run, context as unknown as AgentExecutionRunRuntimeContextV1);
     const failure = await Promise.resolve(opened).catch(error => sanitizeNativeAgentSessionBoundaryError(error, true));
     expect(readSessionPreparationFailureDiagnostic(failure).failureCause).toMatchObject({
@@ -102,12 +102,12 @@ describe('FX connected-account native launch', () => {
       value: resolvedConfiguration.model.value, updatedAtMs: resolvedConfiguration.model.updatedAtMs,
     } } : resolvedConfiguration;
     const request = { cwd: '/workspace', launchEnvironment: input.launchEnvironment, configuration };
-    const context = { signal, protocols: { acp: { open, openExecutionRunV1: open, openExecutionRunConversationV1: open } } };
+    const context = { signal, protocols: { acp: { open, openExecutionRunConversationV1: open } } };
     if (lane === 'session') await runtime.sessions!.open({ ...request, kind: 'create', sessionId: 'selected-model' }, context as unknown as AgentSessionRuntimeContext);
     else {
       const run: AgentExecutionRunOpenRequest = { ...request, kind: 'create', runId: 'selected-model',
         profile: { pluginId: 'happier.agent.fx', localId: 'default' }, input: { text: 'Hello' } };
-      if (lane === 'run') await runtime.sessions!.executionRunContextV1!.open(run, context as unknown as AgentExecutionRunRuntimeContextV1);
+      if (lane === 'run') await runtime.sessions!.executionRunContextV1!.openConversation(run, context as unknown as AgentExecutionRunRuntimeContextV1);
       else await runtime.sessions!.executionRunContextV1!.openConversation!(run, context as unknown as AgentExecutionRunRuntimeContextV1);
     }
     expect(open).toHaveBeenCalled();

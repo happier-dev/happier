@@ -3,7 +3,7 @@ import { canonicalAbsolutePathsEqual } from '@happier-dev/plugin-sdk/fs';
 import { classifyJsonRpcSubmissionFailure, readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import type { AgentRuntime, AgentSessionCatalogControl, AgentSessionConfigurationUpdate, AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext,
   AgentSessionHostServices, AgentSessionCompactResult, AgentSessionCancelResult, AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { AgentInputImageUnavailableError, AgentRuntimeJsonValueSchema, createExecutionRunHostBackendFromConversationRuntime, readDistinctNativeForkChildSessionId } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AgentInputImageUnavailableError, AgentRuntimeJsonValueSchema, readDistinctNativeForkChildSessionId } from '@happier-dev/plugin-sdk/agents/runtime';
 import { ACTIVITY_SESSION_SYSTEM_RECORD_KINDS, SESSION_SYSTEM_RECORD_ACTIVITY_NAMESPACE,
   buildWorkflowRunSystemRecordLocalId, createWorkflowActivityPublisher, SessionWorkflowRunSnapshotV1Schema,
   type SessionWorkflowRunSnapshotV1 } from '@happier-dev/plugin-sdk/sessions/work-state';
@@ -648,11 +648,6 @@ export function createMuseAgentRuntime(): AgentRuntime & { sessions: NonNullable
     open: (request, context) => openMuseConversation(request, context, request.sessionId),
     catalog,
     executionRunContextV1: {
-      async open(request, context) {
-        if (request.kind === 'fork') throw new PluginError({ code: 'unsupported', message: 'Native Muse Run fork is unavailable.' });
-        return await createExecutionRunHostBackendFromConversationRuntime({ request,
-          openConversation: () => openMuseConversation(request, context, undefined) });
-      },
       openConversation: (request, context) => openMuseConversation(request, context, undefined),
     },
   } };

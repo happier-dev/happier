@@ -147,7 +147,7 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
     if (!answer || typeof answer !== 'object' || typeof answer.output_text !== 'string') throw new Error('Missing controlled upstream answer');
     return answer.output_text;` : ''}
   }
-  export function fixtureAgentRuntimeFactory() { return { sessions: { executionRunContextV1: { async open(request, context) {
+  function openFiniteEngine(request, context) {
     if (request.kind !== 'create') throw new Error('Fixture supports create only');
     return createFiniteExecutionRunHostRuntime({ request, signal: context.signal,
       async execute({ signal, emit }) { const answer = await requestEndpoint(request, request.input, signal);
@@ -156,7 +156,32 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
       mapFailure() { return { code: 'fixture_endpoint_failed', message: 'Fixture endpoint refused' }; },
       unsupportedSendDiagnostic: { code: 'fixture_finite_run', message: 'Fixture Run is finite' }
     });
-  } }, async open(request, context) {
+  }
+  function openConversation(request, context) {
+    if (request.kind !== 'create') throw new Error('Fixture supports create only');
+    const listeners = new Set();
+    const emit = event => { for (const listener of listeners) listener(event); };
+    return {
+      async send(input, options) {
+        const turnId = input.delivery.turnId;
+        emit({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+        emit({ kind: 'turn-start', turnId, startedBy: 'host' });
+        try {
+          const answer = await requestEndpoint(request, input.input, options?.signal ? AbortSignal.any([context.signal, options.signal]) : context.signal);
+          emit({ kind: 'message-delta', turnId, channel: 'assistant', text: answer ?? 'Managed Run completed' });
+          emit({ kind: 'turn-complete', turnId });
+        } catch {
+          emit({ kind: 'turn-failed', turnId, diagnostic: { code: 'fixture_endpoint_failed', message: 'Fixture endpoint refused', severity: 'error' } });
+        }
+        return { status: 'admitted' };
+      },
+      async cancel(input) { emit({ kind: 'turn-cancelled', turnId: input.turnId, cause: input.reason });
+        return { status: 'requested', turnId: input.turnId }; },
+      watch(listener) { listeners.add(listener); return { dispose() { listeners.delete(listener); } }; },
+      async dispose() { listeners.clear(); }
+    };
+  }
+  export function fixtureAgentRuntimeFactory() { return { sessions: { executionRunContextV1: { openConversation }, async open(request, context) {
     const listeners = new Set();
     let sequence = 0;
     const emit = event => { const value = { ...event, sequence: ++sequence, sessionId: request.sessionId, emittedAtMs: Date.now() };
@@ -180,7 +205,7 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
   } } }; }
   export function fixtureEngineRuntimeFactory() { return { executionRuns: { async open(request, context) {
     if (request.runnerAgentTarget?.identity.localId !== 'agent') throw new Error('Selected runner missing at engine open');
-    return fixtureAgentRuntimeFactory().sessions.executionRunContextV1.open(request, context);
+    return openFiniteEngine(request, context);
   } } }; }
   `, 'utf8');
   await writeFile(join(pluginRoot, 'daemon.mjs'), `import { fixtureAgentRuntimeFactory, fixtureEngineRuntimeFactory } from './agentRuntime.mjs';

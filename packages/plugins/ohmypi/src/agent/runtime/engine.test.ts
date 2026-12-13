@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import type { AgentExecutionRunRuntime, AgentExecutionRunRuntimeContextV1, AgentSessionRuntime, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentExecutionRunConversationRuntimeV1, AgentExecutionRunRuntimeContextV1, AgentSessionRuntime, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ConnectedAccountBindingEvent } from '@happier-dev/plugin-sdk/connected-accounts';
 import { createOhMyPiAgentRuntime } from './engine.js';
 
@@ -57,9 +57,9 @@ it('keeps admitted finite native work alive across account resync until explicit
   const disposeNative = vi.fn(async () => {});
   const native = {
     send: async () => ({ status: 'admitted' as const }),
-    stop: async () => ({ status: 'requested' as const }),
+    cancel: async () => ({ status: 'requested' as const }),
     watch: () => ({ dispose() {} }), dispose: disposeNative,
-  } satisfies AgentExecutionRunRuntime;
+  } satisfies AgentExecutionRunConversationRuntimeV1;
   // Native ACP and the host Connected Accounts service are external plugin boundaries.
   const context = {
     signal: new AbortController().signal,
@@ -71,13 +71,13 @@ it('keeps admitted finite native work alive across account resync until explicit
         return { dispose() { listeners.delete(listener); } };
       },
     } },
-    protocols: { acp: { openExecutionRunV1: async () => native } },
+    protocols: { acp: { openExecutionRunConversationV1: async () => native } },
   } as unknown as AgentExecutionRunRuntimeContextV1;
   const agent = await createOhMyPiAgentRuntime({
     plugin: { id: 'happier.agent.ohmypi', version: '0.0.0' },
     agent: { id: 'ohmypi' }, signal: context.signal,
   });
-  const run = await agent.sessions.executionRunContextV1!.open({
+  const run = await agent.sessions.executionRunContextV1!.openConversation({
     kind: 'create', runId: 'omp-account-continuity', cwd: '/workspace',
     profile: { pluginId: 'happier.agent.ohmypi', localId: 'default' }, input: { text: 'Keep working.' },
   }, context);

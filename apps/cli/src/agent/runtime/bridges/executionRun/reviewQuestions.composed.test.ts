@@ -6,7 +6,6 @@ import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { ExecutionRunPermissionRespondInputSchema, type ExecutionRunPermissionRespondActionInput } from '@happier-dev/protocol/actions/specs/executionRuns';
 import { buildSessionUserActionAnswerMap, buildSessionUserActionAnswerDetails, buildSessionUserActionAnswerItems } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
-import { createExecutionRunHostBackendFromConversationRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentExecutionRunRuntimeContextV1, AgentExecutionRunConversationEventV1, AgentRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
 import type { AgentState } from '@/api/types';
@@ -138,8 +137,6 @@ describe('native review clarification through the Run and Action owners', () => 
                 };
             },
             executionRunContextV1: {
-                open: async (request, context) => createExecutionRunHostBackendFromConversationRuntime({ request,
-                    openConversation: () => openConversation(request, context) }),
                 openConversation,
             },
         } };

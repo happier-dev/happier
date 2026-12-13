@@ -2,7 +2,7 @@ import { isRecord } from '@happier-dev/plugin-sdk';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 
-import { openCursorAcpExecutionRun, openCursorAcpSession } from '../acp/connection.js';
+import { openCursorAcpExecutionRunConversation, openCursorAcpSession } from '../acp/connection.js';
 import { CURSOR_CLOUD_SESSION_PURPOSE, readCursorCloudAgentId } from '../cloudIdentity.js';
 import { buildCursorCloudDescriptor, openCursorCloudSession, readCursorCloudDescriptor } from './cloud.js';
 
@@ -24,7 +24,7 @@ export const createCursorAgentRuntime: AgentRuntimeFactory = () => ({
         ? openCursorCloudSession(request, context)
         : await openCursorAcpSession(request, context);
     },
-    executionRunContextV1: { open: openCursorAcpExecutionRun },
+    executionRunContextV1: { openConversation: openCursorAcpExecutionRunConversation },
   },
 });
 export { cursorExternalSessionsContribution } from '../externalSessions/contribution.js';

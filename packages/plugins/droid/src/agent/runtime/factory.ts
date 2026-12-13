@@ -91,9 +91,6 @@ export const createDroidAgentRuntime: AgentRuntimeFactory = () => ({ surfaces: {
     return openDroid(request, context, prepared => context.protocols.acp.open(prepared.request, prepared.options));
   },
   executionRunContextV1: {
-    open(request, context) {
-      return openDroid(request, context, prepared => context.protocols.acp.openExecutionRunV1(prepared.request, prepared.options));
-    },
     openConversation(request, context) {
       const open = requireAcpExecutionRunConversation(context.protocols.acp);
       return openDroid(request, context, prepared => open(prepared.request, prepared.options));

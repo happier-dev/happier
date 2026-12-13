@@ -54,7 +54,7 @@ function context() {
         boundaries.recordLaunch({ argv: options?.transport.args ?? [], env: prepared.launchEnvironment?.values });
         return sessionBoundary(prepared.skills !== undefined);
       },
-      openExecutionRunV1: async (prepared: { skills?: unknown; launchEnvironment?: { values: Readonly<Record<string, string>> } }, options: { transport: { args: readonly string[] } }) => {
+      openExecutionRunConversationV1: async (prepared: { skills?: unknown; launchEnvironment?: { values: Readonly<Record<string, string>> } }, options: { transport: { args: readonly string[] } }) => {
         boundaries.recordLaunch({ argv: options.transport.args, env: prepared.launchEnvironment?.values });
         return sessionBoundary(prepared.skills !== undefined);
       },
@@ -84,7 +84,7 @@ async function openRun(request: AgentSessionOpenRequest, mode: 'server' | 'acp' 
   boundaries.reset();
   const prepared = prepare(request, mode, external, v2);
   const ctx = context();
-  const runtime = await factory().sessions!.executionRunContextV1!.open({
+  const runtime = await factory().sessions!.executionRunContextV1!.openConversation({
     kind: 'resume', checkpointId: 'oc-skill-contract', runId: 'opencode-skill-run', cwd: request.cwd,
     profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' }, skills: request.skills,
     launchEnvironment: prepared.launchEnvironment, configuration: prepared.configuration,

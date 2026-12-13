@@ -75,7 +75,7 @@ it.each(['selected', 'wrong-account', 'expired-before-delivery'] as const)('uses
             },
           } } });
         },
-        async openExecutionRunV1() { throw new Error('Unexpected detached Execution Run'); },
+        async openExecutionRunConversationV1() { throw new Error('Unexpected detached Execution Run'); },
       } },
     });
     const openAcp: typeof host.context.protocols.acp.open = (request, options) =>

@@ -100,7 +100,7 @@ describe('Qwen ACP Provider binding', () => {
         agent, pluginId: PLUGIN_MANIFEST.id, sessionId, directory, signal, publications,
         services: { ...services, connectedAccounts: { ...services.connectedAccounts, async getBinding() { return null; } } },
         protocols: { acp: { open: (request, options) => createPublicAcpSession(request, options, dependencies),
-          async openExecutionRunV1() { throw new Error('Unexpected Run'); } } },
+          async openExecutionRunConversationV1() { throw new Error('Unexpected Run'); } } },
       });
       try {
         const factory = await createQwenAgentRuntime({ plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },

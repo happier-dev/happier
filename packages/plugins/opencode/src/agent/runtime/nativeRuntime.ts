@@ -1,7 +1,9 @@
+import { requireAcpExecutionRunConversation } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   type AgentAcpRuntimeDefinition,
+  type AgentAcpRuntimeOptions,
   type AgentExecutionRunOpenRequest,
-  type AgentExecutionRunRuntime,
+  type AgentExecutionRunConversationRuntimeV1,
   type AgentExecutionRunRuntimeContextV1,
   type AgentRuntimeFactory,
   type AgentRuntimeContext,
@@ -23,7 +25,7 @@ import {
 import { openOpenCodeServerSession } from './server/nativeSession.js';
 import { AGENT_DEFINITION } from '../definition.js';
 import { openCodeTranscriptIdentityCodec } from './server/transcript/committedIdentities.js';
-import { openOpenCodeServerExecutionRun } from './server/nativeExecutionRun.js';
+import { openOpenCodeServerExecutionRunConversation } from './server/nativeExecutionRun.js';
 import {
   createOpenCodeNativeSessionControls,
   type OpenCodeActiveSkillsReaderRegistrar,
@@ -129,36 +131,28 @@ function withOpenCodeConfigLaunchEnvironment<
   };
 }
 
-async function openOpenCodeAcpExecutionRun(
+async function openOpenCodeAcpExecutionRunConversation(
   request: AgentExecutionRunOpenRequest,
   context: AgentExecutionRunRuntimeContextV1,
   catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'],
-): Promise<AgentExecutionRunRuntime> {
+): Promise<AgentExecutionRunConversationRuntimeV1> {
+  const open = requireAcpExecutionRunConversation(context.protocols.acp);
   const launchRequest = withOpenCodeConfigLaunchEnvironment(request);
-  return await context.protocols.acp.openExecutionRunV1(launchRequest, {
-    transport: {
-      kind: 'stdio',
-      executable: { kind: 'systemTool', id: readOpenCodeSystemToolId(request) },
-      args: ['acp'],
-      env: { NODE_ENV: 'production', DEBUG: '' },
-      timeouts: { initializeMs: 60_000, idleMs: 1_500 },
-    },
-    definition: openCodeAcpDefinition(request, catalogConfidence),
-  });
+  return await open(launchRequest, openCodeAcpOptions(request, catalogConfidence));
 }
 
-async function openOpenCodeExecutionRun(
+async function openOpenCodeExecutionRunConversation(
   request: AgentExecutionRunOpenRequest,
   context: AgentExecutionRunRuntimeContextV1,
-): Promise<AgentExecutionRunRuntime> {
+): Promise<AgentExecutionRunConversationRuntimeV1> {
   const prepared = await prepareOpenCodeQualifiedConnectedAccounts(request, context);
   try {
     if (prepared.isInvalidated()) {
       throw new Error('OpenCode qualified Connected Account launch was invalidated before opening the runtime.');
     }
     const runtime = readOpenCodeNativeMode(prepared.request) === 'acp'
-      ? await openOpenCodeAcpExecutionRun(prepared.request, context, prepared.catalogConfidence)
-      : await openOpenCodeServerExecutionRun(prepared.request, context);
+      ? await openOpenCodeAcpExecutionRunConversation(prepared.request, context, prepared.catalogConfidence)
+      : await openOpenCodeServerExecutionRunConversation(prepared.request, context);
     return prepared.bindExecutionRun(runtime);
   } catch (error) {
     await prepared.disposeAfterFailure();
@@ -172,7 +166,14 @@ async function openOpenCodeAcpSession(
   catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'],
 ) {
   const launchRequest = withOpenCodeConfigLaunchEnvironment(request);
-  return context.protocols.acp.open(launchRequest, {
+  return context.protocols.acp.open(launchRequest, openCodeAcpOptions(request, catalogConfidence));
+}
+
+function openCodeAcpOptions(
+  request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
+  catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'],
+): AgentAcpRuntimeOptions {
+  return {
     transport: {
       kind: 'stdio',
       executable: {
@@ -190,7 +191,7 @@ async function openOpenCodeAcpSession(
       },
     },
     definition: openCodeAcpDefinition(request, catalogConfidence),
-  });
+  };
 }
 
 async function openOpenCodeSession(
@@ -297,7 +298,7 @@ export const createOpenCodeAgentRuntime: AgentRuntimeFactory = () => {
         controlsOwner.bindActiveSkillsReader,
       ),
       executionRunContextV1: {
-        open: (request, context) => openOpenCodeExecutionRun(request, context),
+        openConversation: (request, context) => openOpenCodeExecutionRunConversation(request, context),
       },
     },
     surfaces: {

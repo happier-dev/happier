@@ -18,7 +18,7 @@ import {
   isWorkflowInteractionCapacityError,
   WORKFLOW_INTERACTION_CAPACITY_EXCEEDED,
 } from '@/agent/permissions/interactionPersistenceError';
-import { AgentInputImageUnavailableError, createExecutionRunHostBackendFromConversationRuntime, type AgentAcpTerminalEvidence } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AgentInputImageUnavailableError, type AgentAcpTerminalEvidence } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
   AgentAcpCompletionEvidenceOutcome,
   AgentAcpHistorySession,
@@ -30,7 +30,6 @@ import type {
   AgentExecutionRunConversationRuntimeV1,
   AgentExecutionRunConversationSendOptionsV1,
   AgentExecutionRunOpenRequest,
-  AgentExecutionRunRuntime,
   AgentSessionCancelResult,
   AgentSessionConfigurationResult,
   AgentSessionConfigurationSnapshot,
@@ -639,7 +638,6 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   options: AgentAcpRuntimeOptions,
   dependencies: PublicAcpComposerDependencies,
   awaitableAdapter: PublicAcpAwaitableAdapter,
-  finiteExecutionRun = false,
 ): Promise<PublicAcpSessionRuntime | PublicAcpConversationRuntime> {
   const executionRunRequest = 'runId' in request ? request : null;
   if (request.configuration?.workspaceWrites === 'deny') {
@@ -1573,10 +1571,6 @@ async function createPublicAcpConversationFromAwaitableAdapter(
               outcome.kind === 'failed' ? outcome.error : undefined,
             ),
           });
-        } else if (finiteExecutionRun && outcome?.kind === 'completed'
-          && (outcome.stopReason === 'max_tokens' || outcome.stopReason === 'max_turn_requests')) {
-          publish({ kind: 'turn-failed', turnId: turn.turnId,
-            diagnostic: { ...diagnostic('acp_turn_failed'), details: { stopReason: outcome.stopReason } } });
         } else {
           if (current.providerCheckpoint !== null && !current.providerCheckpointAmbiguous) {
             publish({
@@ -1585,7 +1579,12 @@ async function createPublicAcpConversationFromAwaitableAdapter(
               providerCheckpoint: current.providerCheckpoint,
             });
           }
-          publish({ kind: 'turn-complete', turnId: turn.turnId });
+          const lengthStop = executionRunRequest && outcome?.kind === 'completed'
+            && (outcome.stopReason === 'max_tokens' || outcome.stopReason === 'max_turn_requests')
+            ? { ...diagnostic('acp_turn_failed'), details: { stopReason: outcome.stopReason } }
+            : undefined;
+          publish({ kind: 'turn-complete', turnId: turn.turnId,
+            ...(lengthStop ? { lengthStop } : {}) });
         }
         activeTurn = null;
         await backend.catchUpProviderTurns();
@@ -3370,32 +3369,6 @@ export async function createPublicAcpSessionFromAwaitableAdapter(
     dependencies,
     awaitableAdapter,
   ) as PublicAcpSessionRuntime;
-}
-
-/**
- * Opens the same canonical ACP transport/parser for a truthful detached Run.
- * The core publishes scope-neutral turn facts; the SDK's single Run lifecycle
- * owner stamps only the Execution Run identity.
- */
-export async function createPublicAcpExecutionRun(
-  request: AgentExecutionRunOpenRequest,
-  options: AgentAcpRuntimeOptions,
-  dependencies: PublicAcpComposerDependencies,
-): Promise<AgentExecutionRunRuntime> {
-  if (request.kind === 'fork') {
-    throw new Error('ACP execution-run V1 cannot derive a provider checkpoint from a source Run id');
-  }
-  return await createExecutionRunHostBackendFromConversationRuntime({
-    request,
-    async openConversation() {
-      return await createPublicAcpConversationFromAwaitableAdapter(
-        request, options, dependencies, Object.freeze({}), true,
-      ) as PublicAcpConversationRuntime;
-    },
-    readCheckpointId(event) {
-      return event.kind === 'provider-session-id' ? event.providerSessionId : null;
-    },
-  });
 }
 
 /** Opens the canonical ACP conversation without submitting or terminalizing a turn. */

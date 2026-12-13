@@ -121,7 +121,7 @@ it.each(['renewal', 'kilo', 'acp', 'acp-failure', 'external', 'foreign'] as cons
               cwd: { root: 'workspace', relativePath: '' } }, { nativeLaunch: context.executionRun.services.nativeLaunch });
             throw new Error('fixture_vendor_unavailable');
           } return { sessions: { async open() { throw new Error('Unexpected Session'); },
-            executionRunContextV1: { open: openRun, openConversation: openRun } } }; }` } }] }));
+            executionRunContextV1: { openConversation: openRun } } }; }` } }] }));
   } else {
     pluginFixtures.push(await createAdmittedPluginRuntimeFixture({ happyHomeDir: h.f.directory,
       controller: pluginReloadController, runtimeOptions: { pluginIds: [configuredAcp ? 'happier.agent.custom-acp' : 'happier.agent.kilo'] } }));

@@ -58,13 +58,6 @@ export const createQwenAgentRuntime: AgentRuntimeFactory = () => ({ sessions: {
     } catch (error) { prepared.dispose(); throw error; }
   },
   executionRunContextV1: {
-    async open(request, context) {
-      const prepared = await prepare(request, context);
-      try {
-        const runtime = await context.protocols.acp.openExecutionRunV1(prepared.launchRequest, prepared.options);
-        return withDispose(runtime, async () => { try { await runtime.dispose(); } finally { prepared.dispose(); } });
-      } catch (error) { prepared.dispose(); throw error; }
-    },
     async openConversation(request, context) {
       const open = requireAcpExecutionRunConversation(context.protocols.acp);
       const prepared = await prepare(request, context);

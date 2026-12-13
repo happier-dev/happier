@@ -322,7 +322,7 @@ describe('activate', () => {
       watch: () => ({ dispose: () => undefined }),
       dispose: vi.fn(),
     } satisfies AgentExecutionRunRuntime;
-    const openExecutionRunV1 = vi.fn(async () => execution);
+    const openExecutionRunConversationV1 = vi.fn(async () => execution);
     const request = {
       kind: 'create',
       runId: 'opencode-run-1',
@@ -339,26 +339,26 @@ describe('activate', () => {
     const context = {
       scope: { kind: 'execution_run', executionRunId: request.runId },
       executionRun: { id: request.runId, services: {} },
-      protocols: { acp: { openExecutionRunV1 } },
+      protocols: { acp: { openExecutionRunConversationV1 } },
       services: { connectedAccounts: createUnboundConnectedAccounts() },
     } as unknown as AgentExecutionRunRuntimeContextV1;
 
     expect(context).not.toHaveProperty('session');
     if (workspaceWrites === 'deny') {
-      await expect(runtime.sessions.executionRunContextV1?.open(request, context))
+      await expect(runtime.sessions.executionRunContextV1?.openConversation(request, context))
         .rejects.toMatchObject({ code: 'role_policy_unenforceable' });
-      expect(openExecutionRunV1).not.toHaveBeenCalled();
+      expect(openExecutionRunConversationV1).not.toHaveBeenCalled();
       await activation.dispose();
       return;
     }
-    const opened = await runtime.sessions.executionRunContextV1?.open(request, context);
+    const opened = await runtime.sessions.executionRunContextV1?.openConversation(request, context);
 
     expect(opened).toMatchObject({
       send: execution.send,
       stop: execution.stop,
       watch: execution.watch,
     });
-    expect(openExecutionRunV1).toHaveBeenCalledWith(expect.objectContaining({
+    expect(openExecutionRunConversationV1).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'create',
       runId: 'opencode-run-1',
       cwd: '/workspace',

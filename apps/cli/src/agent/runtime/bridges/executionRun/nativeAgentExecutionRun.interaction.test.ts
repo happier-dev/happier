@@ -10,7 +10,6 @@ import { readExecutionRunErrorCode } from './errors';
 
 function createRetainedHost(provideConversation: () => AgentExecutionRunConversationRuntimeV1) {
     const executionRunContextV1 = {
-        async open(): Promise<never> { throw new Error('Expected the conversation port'); },
         openConversation: provideConversation,
     };
     return createNativeAgentExecutionRunHostRuntime({

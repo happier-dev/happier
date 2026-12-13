@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import type { AgentAcpRuntimeOptions, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 
-import { createPublicAcpExecutionRun, createPublicAcpSession, type PublicAcpComposerDependencies } from '../../../../../../apps/cli/src/agent/acp/runtime/publicSession/createPublicAcpSession';
+import { createPublicAcpExecutionRunConversation, createPublicAcpSession, type PublicAcpComposerDependencies } from '../../../../../../apps/cli/src/agent/acp/runtime/publicSession/createPublicAcpSession';
 import { createNativeAgentSessionPublications } from '../../../../../../apps/cli/src/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
 import { writeAcpTestAgentScript } from '../../../../../../apps/cli/src/agent/acp/testkit/subprocessHarness';
 import { createAcpSessionRuntimeContextFixture } from '../../../../../../apps/cli/src/agent/acp/testkit/runtimeContextFixture';
@@ -84,8 +84,8 @@ describe('FX permission presets through host ACP configuration', () => {
           open: (request: AgentSessionOpenRequest, options: AgentAcpRuntimeOptions) => (
             createPublicAcpSession(request, options, dependencies)
           ),
-          openExecutionRunV1: (request: Parameters<typeof createPublicAcpExecutionRun>[0], options: AgentAcpRuntimeOptions) => (
-            createPublicAcpExecutionRun(request, options, dependencies)
+          openExecutionRunConversationV1: (request: Parameters<typeof createPublicAcpExecutionRunConversation>[0], options: AgentAcpRuntimeOptions) => (
+            createPublicAcpExecutionRunConversation(request, options, dependencies)
           ),
         } },
       });

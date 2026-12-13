@@ -63,27 +63,9 @@ export function createFirstConversationAgentFixture(promptMarker: string, option
       }
       export function factory() { return { sessions: {
         executionRunContextV1: { ${options.nativeAcp?.executionRuns ? `
-          open(request, context) {
-            return context.protocols.acp.openExecutionRunV1(request, acpOptions);
-          },
           openConversation(request, context) {
             return context.protocols.acp.openExecutionRunConversationV1(request, acpOptions);
-          },` : `async open(request, { services }) {
-          if (request.kind !== 'create') throw new Error('First conversation must create one native Run');
-          const text = await answer(services, request.cwd, request.input.text, request.localInputId ? [request.localInputId] : []);
-          const bodies = [{ kind: 'run-start' }, { kind: 'output-delta', channel: 'assistant', text }, { kind: 'run-complete' }];
-          let watched = false;
-          return {
-            watch(listener) {
-              if (watched) throw new Error('First conversation may subscribe only once');
-              watched = true;
-              bodies.forEach((body, index) => listener({ runId: request.runId, sequence: index + 1, emittedAtMs: Date.now(), ...body }));
-              return { dispose() {} };
-            },
-            async send() { throw new Error('First input must not be sent twice'); },
-            async stop() { return { status: 'notRunning' }; }, async dispose() {},
-          };
-        }, async openConversation(request, { services }) {
+          },` : `async openConversation(request, { services }) {
           ${options.nativeSession
             ? `if (request.kind === 'fork' || request.kind === 'resume' && request.checkpointId !== ${JSON.stringify(options.nativeSession.providerSessionId)}) throw new Error('Native resume changed the provider Session id');`
             : "if (request.kind !== 'create') throw new Error('First conversation must create one native Run');"}

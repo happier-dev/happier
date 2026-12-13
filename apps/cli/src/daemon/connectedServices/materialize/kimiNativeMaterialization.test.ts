@@ -1,3 +1,4 @@
+import { openFiniteAgentConversation } from '../../../../../../packages/plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -17,7 +18,7 @@ import { withAgentPreflightCatalog } from '@/capabilities/probes/withAgentPrefli
 import { probeAgentModelsBestEffort, resetAgentModelsProbeCacheForTests } from '@/capabilities/probes/agentModelsProbe';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { createPublicAcpSession, createPublicAcpExecutionRun, type PublicAcpComposerDependencies } from '@/agent/acp/runtime/publicSession/createPublicAcpSession';
+import { createPublicAcpSession, createPublicAcpExecutionRunConversation, type PublicAcpComposerDependencies } from '@/agent/acp/runtime/publicSession/createPublicAcpSession';
 import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
@@ -111,7 +112,7 @@ async function completeThroughNativeFactory(result: Materialized, directory: str
   };
   const protocols = { acp: {
     open: (request: Parameters<typeof createPublicAcpSession>[0], options: Parameters<typeof createPublicAcpSession>[1]) => createPublicAcpSession(request, options, dependencies),
-    openExecutionRunV1: (request: Parameters<typeof createPublicAcpExecutionRun>[0], options: Parameters<typeof createPublicAcpExecutionRun>[1]) => createPublicAcpExecutionRun(request, options, dependencies),
+    openExecutionRunConversationV1: (request: Parameters<typeof createPublicAcpExecutionRunConversation>[0], options: Parameters<typeof createPublicAcpExecutionRunConversation>[1]) => createPublicAcpExecutionRunConversation(request, options, dependencies),
   } };
   const factory = await createKimiAgentRuntime({ plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version }, agent: { id: 'kimi' }, signal: lifetime.signal });
   if (!factory.sessions) throw new Error('Kimi native Session factory missing');
@@ -147,7 +148,7 @@ async function completeThroughNativeFactory(result: Materialized, directory: str
       const context = createAcpExecutionRunRuntimeContextFixture({ pluginId: PLUGIN_MANIFEST.id, agentId: 'kimi',
         executionRunId: 'selected-finite', directory, signal: lifetime.signal, protocols });
       try {
-        const runtime = await factory.sessions.executionRunContextV1.open({ kind: 'create', runId: 'selected-finite', cwd: directory,
+        const runtime = await openFiniteAgentConversation(factory.sessions.executionRunContextV1, { kind: 'create', runId: 'selected-finite', cwd: directory,
           profile: { pluginId: 'happier.core', localId: 'delegate' }, input: { text: 'Complete the selected finite turn.' }, launchEnvironment }, context.context);
         const events: AgentExecutionRunEvent[] = [];
         const subscription = runtime.watch(event => { events.push(event); });

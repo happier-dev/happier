@@ -456,7 +456,6 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         const nativeTurnIds: string[] = [];
         const cancel = vi.fn(async (_input: { turnId: string; reason: string }) => ({ status: 'requested' as const }));
         const factory: AgentSessionExecutionRunRuntimeFactoryV1 = {
-            async open() { throw new Error('Finite open is not a retained conversation'); },
             async openConversation() { return {
                 watch(listener) { publish = listener; listener({ kind: 'provider-session-id', providerSessionId: 'detached-native' }); return { dispose() {} }; },
                 async send(input) {

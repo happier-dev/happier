@@ -80,10 +80,10 @@ describe('Oh My Pi selected account model preparation', () => {
           watch: () => ({ dispose() {} }), async dispose() {} };
         const open = vi.fn(async (_request: { launchEnvironment?: { values: Readonly<Record<string, string>> } }) => native);
         // Connected Accounts and native ACP are public host/process boundaries.
-        const context = { ...boundary.context, protocols: { acp: { open, openExecutionRunV1: open } } };
+        const context = { ...boundary.context, protocols: { acp: { open, openExecutionRunConversationV1: open } } };
         const common = { cwd: '/workspace', ...(model === undefined ? {} : { configuration: configuration(model) }) };
         const pending = finite
-          ? runtime.sessions.executionRunContextV1!.open({ ...common, kind: 'create', runId: 'selected-run',
+          ? runtime.sessions.executionRunContextV1!.openConversation({ ...common, kind: 'create', runId: 'selected-run',
               profile: { pluginId: PLUGIN_MANIFEST.id, localId: 'default' }, input: { text: 'Work.' } }, context as unknown as AgentExecutionRunRuntimeContextV1)
           : runtime.sessions.open({ ...common, kind: 'create', sessionId: 'selected-session' }, context as unknown as AgentSessionRuntimeContext);
         try {

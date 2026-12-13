@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type {
   AgentAcpRuntimeOptions,
   AgentExecutionRunOpenRequest,
-  AgentExecutionRunRuntime,
+  AgentExecutionRunConversationRuntimeV1,
   AgentExecutionRunRuntimeContextV1,
   AgentSessionOpenRequest,
   AgentSessionRuntime,
@@ -88,13 +88,13 @@ it('keeps Run skills on the host carrier and preserves existing config-file envi
   const context = {
     signal: new AbortController().signal,
     services: { connectedAccounts: connectedAccounts() },
-    protocols: { acp: { async openExecutionRunV1(request: AgentExecutionRunOpenRequest, options: AgentAcpRuntimeOptions) {
+    protocols: { acp: { async openExecutionRunConversationV1(request: AgentExecutionRunOpenRequest, options: AgentAcpRuntimeOptions) {
       forwardedSkills = request.skills;
       recordLaunch(request, options);
-      return { send: async () => ({ status: 'admitted' as const }), stop: async () => ({ status: 'requested' as const }), watch: () => ({ dispose() {} }), dispose: async () => {} } satisfies AgentExecutionRunRuntime;
+      return { send: async () => ({ status: 'admitted' as const }), cancel: async () => ({ status: 'requested' as const }), watch: () => ({ dispose() {} }), dispose: async () => {} } satisfies AgentExecutionRunConversationRuntimeV1;
     } } },
   } as unknown as AgentExecutionRunRuntimeContextV1;
-  const run = await agent.sessions.executionRunContextV1?.open({ kind: 'create', runId: 'omp-run', cwd: home, profile: { pluginId: 'happier.agent.ohmypi', localId: 'default' }, input: { text: 'Run.' }, skills, launchEnvironment: { values: { HOME: home, XDG_CONFIG_HOME: join(home, '.config'), PI_CONFIG_FILES: 'user.yml' }, unset: [] } }, context);
+  const run = await agent.sessions.executionRunContextV1?.openConversation({ kind: 'create', runId: 'omp-run', cwd: home, profile: { pluginId: 'happier.agent.ohmypi', localId: 'default' }, input: { text: 'Run.' }, skills, launchEnvironment: { values: { HOME: home, XDG_CONFIG_HOME: join(home, '.config'), PI_CONFIG_FILES: 'user.yml' }, unset: [] } }, context);
   try {
     expect(forwardedSkills).toBe(skills);
     expect(JSON.stringify(observer.observeLaunch())).not.toContain(skills.pluginRoot);

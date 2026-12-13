@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import type { AgentProviderBindingAdapter, AgentProviderBindingMaterializeInput, AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionConfigurationSnapshot, AgentExecutionRunRuntimeContextV1, AgentExecutionRunRuntime, AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentProviderBindingAdapter, AgentProviderBindingMaterializeInput, AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionConfigurationSnapshot, AgentExecutionRunRuntimeContextV1, AgentExecutionRunConversationRuntimeV1, AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
 import { activate, PLUGIN_MANIFEST } from '../index.js';
 import { join } from 'node:path';
 import { ProviderPublicHeadersV1Schema } from '@happier-dev/protocol';
@@ -113,18 +113,18 @@ describe('Oh My Pi selected Provider binding', () => {
     const factory = fixture.registration('agents', 'ohmypi')?.factory;
     if (!factory) throw new Error('Expected native Agent factory');
     const runtime = await factory({ plugin: { id: 'happier.agent.ohmypi', version: '0.0.0' }, agent: { id: 'ohmypi' }, signal: new AbortController().signal });
-    const run = { send: vi.fn(async () => ({ status: 'admitted' as const })), stop: vi.fn(async () => ({ status: 'requested' as const })), watch: () => ({ dispose() {} }), dispose: vi.fn() } satisfies AgentExecutionRunRuntime;
-    const openExecutionRunV1 = vi.fn(async () => run);
+    const run = { send: vi.fn(async () => ({ status: 'admitted' as const })), cancel: vi.fn(async () => ({ status: 'requested' as const })), watch: () => ({ dispose() {} }), dispose: vi.fn() } satisfies AgentExecutionRunConversationRuntimeV1;
+    const openExecutionRunConversationV1 = vi.fn(async () => run);
     const request = { kind: 'create' as const, runId: 'bound-run', cwd: '/workspace', profile: { pluginId: 'happier.agent.ohmypi', localId: 'default' }, input: { text: 'Run once.' },
       providerBinding: { connectionId: 'gateway', upstream: { protocol: 'openai-responses', normalizedUrl: 'http://127.0.0.1:7777/v1', credential: 'apiKey' as const },
         model: { id: 'vendor/selected-model', name: 'Selected' },
         materialization: { v: 1 as const, kind: 'configFile' as const, rootPath: '/private/binding', relativePaths: ['provider.mjs'] } } };
-    const context = { protocols: { acp: { openExecutionRunV1 } }, signal: new AbortController().signal,
+    const context = { protocols: { acp: { openExecutionRunConversationV1 } }, signal: new AbortController().signal,
       services: { connectedAccounts: { getBinding: async () => null, materialize: vi.fn(), watch: (_purpose: string, listener: (event: {kind: 'resync'; authorityChanged: boolean}) => void) => {
         queueMicrotask(() => listener({ kind: 'resync', authorityChanged: false })); return { dispose() {} };
       } } } } as unknown as AgentExecutionRunRuntimeContextV1;
-    const opened = await runtime.sessions.executionRunContextV1?.open(request, context);
-    expect(openExecutionRunV1).toHaveBeenCalledWith(request, expect.objectContaining({ transport: expect.objectContaining({
+    const opened = await runtime.sessions.executionRunContextV1?.openConversation(request, context);
+    expect(openExecutionRunConversationV1).toHaveBeenCalledWith(request, expect.objectContaining({ transport: expect.objectContaining({
       args: ['acp', '--extension', join('/private/binding', 'provider.mjs'), '--model', 'happier-provider/vendor/selected-model'],
     }) }));
     await opened?.dispose(); await fixture.dispose();

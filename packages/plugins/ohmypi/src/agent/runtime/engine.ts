@@ -1,8 +1,10 @@
+import { requireAcpExecutionRunConversation } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import type {
   AgentAcpRuntimeDefinition,
+  AgentAcpRuntimeOptions,
   AgentExecutionRunOpenRequest,
-  AgentExecutionRunRuntime,
+  AgentExecutionRunConversationRuntimeV1,
   AgentExecutionRunRuntimeContextV1,
   AgentRuntimeContext,
   AgentRuntimeFactory,
@@ -45,66 +47,39 @@ const OH_MY_PI_ACP_RUNTIME_DEFINITION = Object.freeze({
   },
 }) satisfies AgentAcpRuntimeDefinition;
 
-async function openOhMyPiExecutionRun(
-  request: AgentExecutionRunOpenRequest,
-  context: AgentExecutionRunRuntimeContextV1,
-): Promise<AgentExecutionRunRuntime> {
-  const prepared = await prepareOhMyPiQualifiedAccounts(request, context);
-  try {
-    if (prepared.isInvalidated()) {
-      throw new Error('Oh My Pi qualified Connected Account launch was invalidated before opening the runtime.');
-    }
-    const providerLaunch = ohMyPiProviderLaunch(prepared.request.providerBinding);
-    const run = await context.protocols.acp.openExecutionRunV1(
-      prepared.request,
-      {
-        requiredFiles: providerLaunch.requiredFiles,
-        transport: {
-          kind: 'stdio',
-          executable: {
-            kind: 'systemTool',
-            id: OH_MY_PI_SYSTEM_TOOL_ID,
-          },
-          args: [...OH_MY_PI_ACP_COMMAND.args, ...providerLaunch.args],
-        },
-        definition: { ...OH_MY_PI_ACP_RUNTIME_DEFINITION, models: ohMyPiProviderModelControls(prepared.request.providerBinding, prepared.nativeModelProvider),
-          sessionUpdates: { ...OH_MY_PI_ACP_RUNTIME_DEFINITION.sessionUpdates,
-            projectOutputDiagnostic: createOhMyPiOutputDiagnosticProjector(prepared.servicesByNativeProvider) } },
-      },
-    );
-    return prepared.bindExecutionRun(run);
-  } catch (error) {
-    prepared.cleanup();
-    throw error;
-  }
-}
-
-async function openOhMyPiSession(
-  request: AgentSessionOpenRequest,
+async function openOhMyPiAcp<
+  Request extends AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
+  Runtime extends AgentSessionRuntime | AgentExecutionRunConversationRuntimeV1,
+>(
+  request: Request,
   context: AgentRuntimeContext,
-): Promise<AgentSessionRuntime> {
+  open: (request: Request, options: AgentAcpRuntimeOptions) => Promise<Runtime>,
+  bind: (prepared: Awaited<ReturnType<typeof prepareOhMyPiQualifiedAccounts>>, runtime: Runtime) => Runtime,
+): Promise<Runtime> {
   const prepared = await prepareOhMyPiQualifiedAccounts(request, context);
   try {
     if (prepared.isInvalidated()) {
       throw new Error('Oh My Pi qualified Connected Account launch was invalidated before opening the runtime.');
     }
     const providerLaunch = ohMyPiProviderLaunch(prepared.request.providerBinding);
-    const session = await context.protocols.acp.open(prepared.request, {
-      extensions: { notifications: ohMyPiRetryNotifications },
+    const runtime = await open(prepared.request, {
+      ...('sessionId' in request ? { extensions: { notifications: ohMyPiRetryNotifications } } : {}),
       requiredFiles: providerLaunch.requiredFiles,
       transport: {
         kind: 'stdio',
-        executable: {
-          kind: 'systemTool',
-          id: OH_MY_PI_SYSTEM_TOOL_ID,
-        },
+        executable: { kind: 'systemTool', id: OH_MY_PI_SYSTEM_TOOL_ID },
         args: [...OH_MY_PI_ACP_COMMAND.args, ...providerLaunch.args],
       },
-      definition: { ...OH_MY_PI_ACP_RUNTIME_DEFINITION, models: ohMyPiProviderModelControls(prepared.request.providerBinding, prepared.nativeModelProvider),
-          sessionUpdates: { ...OH_MY_PI_ACP_RUNTIME_DEFINITION.sessionUpdates,
-            projectOutputDiagnostic: createOhMyPiOutputDiagnosticProjector(prepared.servicesByNativeProvider) } },
+      definition: {
+        ...OH_MY_PI_ACP_RUNTIME_DEFINITION,
+        models: ohMyPiProviderModelControls(prepared.request.providerBinding, prepared.nativeModelProvider),
+        sessionUpdates: {
+          ...OH_MY_PI_ACP_RUNTIME_DEFINITION.sessionUpdates,
+          projectOutputDiagnostic: createOhMyPiOutputDiagnosticProjector(prepared.servicesByNativeProvider),
+        },
+      },
     });
-    return prepared.bind(session);
+    return bind(prepared, runtime);
   } catch (error) {
     prepared.cleanup();
     throw error;
@@ -113,7 +88,13 @@ async function openOhMyPiSession(
 
 export const createOhMyPiAgentRuntime: AgentRuntimeFactory = () => ({
   sessions: {
-    open: openOhMyPiSession,
-    executionRunContextV1: { open: openOhMyPiExecutionRun },
+    open: (request, context) => openOhMyPiAcp(request, context,
+      (prepared, options) => context.protocols.acp.open(prepared, options),
+      (prepared, runtime) => prepared.bind(runtime)),
+    executionRunContextV1: {
+      openConversation: (request, context: AgentExecutionRunRuntimeContextV1) =>
+        openOhMyPiAcp(request, context, requireAcpExecutionRunConversation(context.protocols.acp),
+          (prepared, runtime) => prepared.bindExecutionRun(runtime)),
+    },
   },
 });

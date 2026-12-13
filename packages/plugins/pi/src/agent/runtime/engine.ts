@@ -1,13 +1,12 @@
 import { readSessionRuntimeFailureCause, projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
 import {
   type AgentExecutionRunOpenRequest,
-  type AgentExecutionRunRuntime,
+  type AgentExecutionRunConversationRuntimeV1,
   type AgentExecutionRunRuntimeContextV1,
   type AgentRuntimeFactory,
   type AgentSessionOpenRequest,
   type AgentSessionRuntime,
   type AgentSessionRuntimeContext,
-  createExecutionRunHostBackendFromConversationRuntime,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError, redactBugReportSensitiveText, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from '@happier-dev/plugin-sdk/sessions';
@@ -246,119 +245,111 @@ async function openPiSession(
   }
 }
 
-async function openPiExecutionRun(
+async function openPiExecutionRunConversation(
   request: AgentExecutionRunOpenRequest,
   context: AgentExecutionRunRuntimeContextV1,
-): Promise<AgentExecutionRunRuntime> {
+): Promise<AgentExecutionRunConversationRuntimeV1> {
   if (request.kind === 'fork') {
     throw new Error('Pi does not support native execution-run fork');
   }
   assertPiToolPolicySupported(request.configuration);
   const permissionMode = resolvePiConfiguredPermissionMode(request.configuration);
-  return await createExecutionRunHostBackendFromConversationRuntime({
-    request,
-    async openConversation() {
-      const lifecycle = createPiSessionOpenLifecycle({
-        signal: context.signal,
-        onLateCleanupError: (error) => {
-          context.services.logger.warn('[PiRuntime] Late execution-run resource cleanup failed', {
-            error: error instanceof Error ? error.message : String(error),
-          });
-        },
+  const lifecycle = createPiSessionOpenLifecycle({
+    signal: context.signal,
+    onLateCleanupError: (error) => {
+      context.services.logger.warn('[PiRuntime] Late execution-run resource cleanup failed', {
+        error: error instanceof Error ? error.message : String(error),
       });
-      let prepared: PreparedPiQualifiedConnectedAccounts | null = null;
-      let preparedTools: PreparedPiHappierToolsExtension | null = null;
-      let conversation: Awaited<ReturnType<typeof createPiExecutionRunConversation>> | null = null;
-      try {
-        prepared = await lifecycle.waitFor(
-          preparePiQualifiedConnectedAccounts({
-            request,
-            launchEnvironment: request.launchEnvironment,
-            context: { ...context, signal: lifecycle.signal },
-          }),
-          'qualified Connected Account preparation',
-          async (latePreparation) => await latePreparation.dispose(),
-        );
-        if (prepared.isInvalidated()) {
-          throw new Error('Pi qualified Connected Account launch was invalidated before opening the runtime.');
-        }
-        if (Object.keys(request.mcpServers ?? {}).length > 0) {
-          preparedTools = await lifecycle.waitFor(preparePiHappierToolsExtension({
-            permissionMode,
-            directory: request.cwd,
-            mcpServersStrictMode: request.mcpServersStrictMode,
-            mcpServers: request.mcpServers, mcpToolPolicy: request.mcpToolPolicy,
-          }), 'MCP tools extension preparation', async lateTools => await lateTools.dispose());
-        }
-        conversation = await lifecycle.waitFor(
-          createPiExecutionRunConversation({
-            skills: request.skills,
-            services: context.services,
-            inputFiles: context.executionRun.services.inputFiles,
-            logger: context.services.logger,
-            cwd: request.cwd,
-            env: prepared.launchEnvironment.values,
-            providerModelId: request.providerBinding?.model.id,
-            providerModelAcceptsImageInput: readPiProviderModelImageSupport(request.providerBinding?.model),
-            unsetEnvKeys: prepared.launchEnvironment.unset,
-            permissionMode,
-            resumeSessionSelector: request.kind === 'resume' ? request.checkpointId : null,
-            resumeProviderSessionId: request.kind === 'resume' ? request.checkpointId : null,
-            ...(context.executionRun.services.nativeLaunch ? { nativeLaunch: context.executionRun.services.nativeLaunch } : {}),
-            eagerStart: true,
-            sessionOpenLifecycle: lifecycle,
-            mcpServersStrictMode: request.mcpServersStrictMode,
-            mcpServerNames: Object.keys(request.mcpServers ?? {}),
-            ...(preparedTools ? { happierToolsExtension: preparedTools } : {}),
-          }),
-          undefined, // The nested runtime owns the active startup phase.
-          async (lateRuntime) => await lateRuntime.dispose(),
-        );
-        if (preparedTools) {
-          const inner = conversation;
-          const tools = preparedTools;
-          conversation = { ...inner, async dispose() {
-            try { await inner.dispose(); }
-            finally { await tools.dispose(); }
-          } };
-        }
-        conversation = prepared.bindExecutionRun(conversation);
-        if (request.configuration !== undefined) {
-          const result = await lifecycle.waitFor(
-            conversation.updateConfiguration!(request.configuration, { signal: lifecycle.signal }),
-            'initial execution-run configuration',
-          );
-          if (result.status !== 'applied') {
-            throw initialConfigurationFailure(result);
-          }
-        }
-        return conversation;
-      } catch (error) {
-        try {
-          await Promise.all([
-            conversation?.dispose(),
-            prepared?.dispose(),
-            conversation ? undefined : preparedTools?.dispose(),
-          ]);
-        } catch (disposeError) {
-          throw Object.assign(new AggregateError([error, disposeError], 'Pi execution-run preparation failed', { cause: error }), {
-          failureCause: projectSessionRuntimeFailureCause(error, 'client_start', 'agent.launch'),
-        });
-        }
-        throw error;
-      } finally {
-        lifecycle.dispose();
-      }
-    },
-    readCheckpointId(event) {
-      return event.kind === 'provider-session-id' ? event.providerSessionId : null;
     },
   });
+  let prepared: PreparedPiQualifiedConnectedAccounts | null = null;
+  let preparedTools: PreparedPiHappierToolsExtension | null = null;
+  let conversation: Awaited<ReturnType<typeof createPiExecutionRunConversation>> | null = null;
+  try {
+    prepared = await lifecycle.waitFor(
+      preparePiQualifiedConnectedAccounts({
+        request,
+        launchEnvironment: request.launchEnvironment,
+        context: { ...context, signal: lifecycle.signal },
+      }),
+      'qualified Connected Account preparation',
+      async (latePreparation) => await latePreparation.dispose(),
+    );
+    if (prepared.isInvalidated()) {
+      throw new Error('Pi qualified Connected Account launch was invalidated before opening the runtime.');
+    }
+    if (Object.keys(request.mcpServers ?? {}).length > 0) {
+      preparedTools = await lifecycle.waitFor(preparePiHappierToolsExtension({
+        permissionMode,
+        directory: request.cwd,
+        mcpServersStrictMode: request.mcpServersStrictMode,
+        mcpServers: request.mcpServers, mcpToolPolicy: request.mcpToolPolicy,
+      }), 'MCP tools extension preparation', async lateTools => await lateTools.dispose());
+    }
+    conversation = await lifecycle.waitFor(
+      createPiExecutionRunConversation({
+        skills: request.skills,
+        services: context.services,
+        inputFiles: context.executionRun.services.inputFiles,
+        logger: context.services.logger,
+        cwd: request.cwd,
+        env: prepared.launchEnvironment.values,
+        providerModelId: request.providerBinding?.model.id,
+        providerModelAcceptsImageInput: readPiProviderModelImageSupport(request.providerBinding?.model),
+        unsetEnvKeys: prepared.launchEnvironment.unset,
+        permissionMode,
+        resumeSessionSelector: request.kind === 'resume' ? request.checkpointId : null,
+        resumeProviderSessionId: request.kind === 'resume' ? request.checkpointId : null,
+        ...(context.executionRun.services.nativeLaunch ? { nativeLaunch: context.executionRun.services.nativeLaunch } : {}),
+        eagerStart: true,
+        sessionOpenLifecycle: lifecycle,
+        mcpServersStrictMode: request.mcpServersStrictMode,
+        mcpServerNames: Object.keys(request.mcpServers ?? {}),
+        ...(preparedTools ? { happierToolsExtension: preparedTools } : {}),
+      }),
+      undefined, // The nested runtime owns the active startup phase.
+      async (lateRuntime) => await lateRuntime.dispose(),
+    );
+    if (preparedTools) {
+      const inner = conversation;
+      const tools = preparedTools;
+      conversation = { ...inner, async dispose() {
+        try { await inner.dispose(); }
+        finally { await tools.dispose(); }
+      } };
+    }
+    conversation = prepared.bindExecutionRun(conversation);
+    if (request.configuration !== undefined) {
+      const result = await lifecycle.waitFor(
+        conversation.updateConfiguration!(request.configuration, { signal: lifecycle.signal }),
+        'initial execution-run configuration',
+      );
+      if (result.status !== 'applied') {
+        throw initialConfigurationFailure(result);
+      }
+    }
+    return conversation;
+  } catch (error) {
+    try {
+      await Promise.all([
+        conversation?.dispose(),
+        prepared?.dispose(),
+        conversation ? undefined : preparedTools?.dispose(),
+      ]);
+    } catch (disposeError) {
+      throw Object.assign(new AggregateError([error, disposeError], 'Pi execution-run preparation failed', { cause: error }), {
+      failureCause: projectSessionRuntimeFailureCause(error, 'client_start', 'agent.launch'),
+    });
+    }
+    throw error;
+  } finally {
+    lifecycle.dispose();
+  }
 }
 
 export const createPiAgentRuntime: AgentRuntimeFactory = () => ({
   sessions: {
     open: openPiSession,
-    executionRunContextV1: { open: openPiExecutionRun },
+    executionRunContextV1: { openConversation: openPiExecutionRunConversation },
   },
 });

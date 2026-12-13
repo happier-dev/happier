@@ -51,7 +51,7 @@ export type OpenCodeRuntimeEvent =
   | (TurnEventBase & Readonly<{ kind: 'turn-start'; startedBy?: 'host' | 'provider' }>)
   | (TurnEventBase & Pick<Extract<AgentSessionRuntimeEvent, { kind: 'turn-progress' }>, 'kind' | 'retry'>)
   | (TurnEventBase & Readonly<{ kind: 'message-delta'; channel: 'assistant' | 'reasoning'; text: string; messageId?: string }>)
-  | (TurnEventBase & Readonly<{ kind: 'turn-complete' }>)
+  | (TurnEventBase & Readonly<{ kind: 'turn-complete'; outputLimitReached?: true }>)
   | (TurnEventBase & Readonly<{ kind: 'turn-cancelled'; reason?: string }>)
   | (TurnEventBase & Readonly<{ kind: 'turn-failed'; issue: OpenCodeRuntimeIssue }>)
   | (EventBase & Readonly<{

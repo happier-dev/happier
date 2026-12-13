@@ -7,9 +7,9 @@ import tweetnacl from 'tweetnacl';
 import axios from 'axios';
 import { afterAll, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
-import { createExecutionRunHostBackendFromConversationRuntime,
+import {
   type AgentExecutionRunConversationEventV1, type AgentExecutionRunConversationRuntimeV1, type AgentExecutionRunOpenRequest,
-  type AgentExecutionRunRuntime, type AgentRuntimeFactory, type AgentSessionOpenRequest,
+  type AgentRuntimeFactory, type AgentSessionOpenRequest,
   type AgentSessionRuntime, type AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { SessionExecutionRunBrokerAuthorityResponseV1 } from '@happier-dev/protocol';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
@@ -230,9 +230,7 @@ else if (args[0] === 'review') {
     };
     const createResumableRuntime: AgentRuntimeFactory = () => ({ sessions: {
       async open() { throw new Error('Detached review does not open a Session'); },
-      executionRunContextV1: { open: request => createExecutionRunHostBackendFromConversationRuntime({ request,
-        readCheckpointId: event => event.kind === 'provider-session-id' ? event.providerSessionId : null,
-        openConversation }), openConversation },
+      executionRunContextV1: { openConversation },
     } });
     const resumable = definePlugin({ id: 'test.review-follow-up', version: '0.0.0', displayName: 'Resumable reviewer',
       entrypoints: { daemon: './daemon.mjs' }, agents: { reviewer: {
@@ -491,42 +489,6 @@ else if (args[0] === 'review') {
     const finiteTurnAuthorities: SessionExecutionRunBrokerAuthorityResponseV1[] = [];
     // The authored public-SDK leaf stands in for the external provider process.
     // Its canonical SDK conversation adapter and every host owner remain real.
-    const openProvider = async (request: AgentExecutionRunOpenRequest): Promise<AgentExecutionRunRuntime> => {
-      providerRequests.push(request);
-      if (request.kind === 'fork') throw new Error('Fixture does not support fork');
-      if (request.kind === 'resume') {
-        loadEntered?.();
-        await loadGate;
-        if (failLoad) throw new Error('Provider refused resume');
-      }
-      let emit: ((event: AgentExecutionRunConversationEventV1) => void) | null = null;
-      const runtime = await createExecutionRunHostBackendFromConversationRuntime({ request,
-        readCheckpointId: (event) => event.kind === 'turn-start' ? 'provider-thread' : null,
-        openConversation: () => ({
-          watch(listener) {
-            emit = listener;
-            emitCheckpoint = () => emit?.({ kind: 'turn-start', turnId: 'checkpoint', startedBy: 'host' });
-            return { dispose() { emit = null; } };
-          },
-          async send(input) {
-            if (intent === 'task') finiteTurnAuthorities.push(bridge!.resolveLiveBrokerAuthority({
-              v: 1, executionRunId: request.runId, expectedOccurrenceId: null,
-            }));
-            emit?.({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
-            return { status: 'admitted' };
-          },
-          async cancel(input) {
-            emit?.({ kind: 'turn-cancelled', turnId: input.turnId, cause: input.reason });
-            return { status: 'requested', turnId: input.turnId };
-          },
-          async dispose() {},
-        }),
-      });
-      resolveProviderOpened();
-      return runtime;
-    };
-    // Retained Runs open the conversation facet; finite open terminalizes after
-    // one turn and cannot supply the retained handle this test exercises.
     const openConversation = async (request: AgentExecutionRunOpenRequest): Promise<AgentExecutionRunConversationRuntimeV1> => {
       providerRequests.push(request);
       if (request.kind === 'fork') throw new Error('Fixture does not support fork');
@@ -541,10 +503,13 @@ else if (args[0] === 'review') {
         watch(listener) {
           emit = listener;
           emitCheckpoint = () => emit?.({ kind: 'provider-session-id', providerSessionId: 'provider-thread', emittedAtMs: 1 });
-          emitCheckpoint();
+          if (intent !== 'task') emitCheckpoint();
           return { dispose() { emit = null; } };
         },
         async send(input) {
+          if (intent === 'task') finiteTurnAuthorities.push(bridge!.resolveLiveBrokerAuthority({
+            v: 1, executionRunId: request.runId, expectedOccurrenceId: null,
+          }));
           emit?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery, emittedAtMs: 1 });
           emit?.({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host', emittedAtMs: 1 });
           return { status: 'admitted' };
@@ -610,7 +575,7 @@ else if (args[0] === 'review') {
           capabilities: { sessions: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true,
             executionRunContext: { versions: [1] } } } },
         factory: () => ({ sessions: { open: openSession,
-          executionRunContextV1: { open: openProvider, openConversation } } }),
+          executionRunContextV1: { openConversation } } }),
         sessionRunnerFactory: { module: './agent-runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
       } } });
     const agent = { pluginId: plugin.manifest.id, localId: 'agent' };
@@ -623,20 +588,20 @@ else if (args[0] === 'review') {
         read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
       } },
       plugins: [{ manifest: plugin.manifest, files: {
-        'agent-runtime.mjs': `let open, openSession, openConversation, prepare; export function configure(callback, sessionCallback, conversationCallback, prepareCallback) { open = callback; openSession = sessionCallback; openConversation = conversationCallback; prepare = prepareCallback; }
+        'agent-runtime.mjs': `let openSession, openConversation, prepare; export function configure(sessionCallback, conversationCallback, prepareCallback) { openSession = sessionCallback; openConversation = conversationCallback; prepare = prepareCallback; }
           export function prepareEnvironment(input) { return prepare(input); }
           export function createRuntime() { return { sessions: {
             open: request => openSession(request),
-            executionRunContextV1: { open: request => open(request), openConversation: request => openConversation(request) } } }; }`,
+            executionRunContextV1: { openConversation: request => openConversation(request) } } }; }`,
         'daemon.mjs': `import * as leaf from './agent-runtime.mjs';
           export function activate(api) { api.agents.register('agent', leaf.createRuntime, {
             sessionRunnerFactory: { module: './agent-runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
             connectedAccountLaunch: { prepareEnvironment: input => leaf.prepareEnvironment(input) } }); }
-          export function configureUnitLeaf(open, openSession, openConversation, prepare) { leaf.configure(open, openSession, openConversation, prepare); return { activate }; }`,
+          export function configureUnitLeaf(openSession, openConversation, prepare) { leaf.configure(openSession, openConversation, prepare); return { activate }; }`,
       }, instantiateCommittedModule(module) {
         const configure = module.configureUnitLeaf;
         if (typeof configure !== 'function') throw new Error('Missing provider boundary fixture');
-        const configured: unknown = configure(openProvider, openSession, openConversation, prepareCodexConnectedAccountLaunchEnvironment);
+        const configured: unknown = configure(openSession, openConversation, prepareCodexConnectedAccountLaunchEnvironment);
         if (!configured || typeof configured !== 'object' || !('activate' in configured)) throw new Error('Missing activation');
         return configured as PluginDaemonModuleNamespace;
       } }] });

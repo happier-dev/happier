@@ -110,7 +110,7 @@ describe('OpenCode selected native accounts', () => {
         const signal = new AbortController().signal;
         // The native ACP process is the external boundary; launch preparation stays real.
         const native = { ...context, signal, protocols: { acp: {
-          open: async () => { throw primary; }, openExecutionRunV1: async () => { throw primary; },
+          open: async () => { throw primary; }, openExecutionRunConversationV1: async () => { throw primary; },
         } } };
         const runtime = createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
           agent: { id: 'opencode' }, signal });
@@ -119,7 +119,7 @@ describe('OpenCode selected native accounts', () => {
         } } };
         const opened = scenario === 'session_open_failure'
           ? runtime.sessions!.open({ ...configuration, kind: 'create', cwd: tmpdir(), sessionId: 'cleanup-failure' }, native as unknown as AgentRuntimeContext)
-          : runtime.sessions!.executionRunContextV1!.open({ ...configuration, kind: 'create', cwd: tmpdir(),
+          : runtime.sessions!.executionRunContextV1!.openConversation({ ...configuration, kind: 'create', cwd: tmpdir(),
             runId: 'cleanup-failure', profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' }, input: { text: 'Work.' } },
           native as unknown as AgentExecutionRunRuntimeContextV1);
         await expect(opened).rejects.toBe(primary);

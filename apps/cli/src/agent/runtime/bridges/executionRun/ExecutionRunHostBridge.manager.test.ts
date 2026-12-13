@@ -20,7 +20,7 @@ import type { AgentState } from '@/api/types';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createVoiceSessionRuntimeThroughNativeFactory } from './testkit/nativeSessionContext';
-import { createExecutionRunHostBackendFromConversationRuntime, type AgentExecutionRunConversationRuntimeV1, type AgentRuntime, type AgentSessionRuntime, type AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { type AgentExecutionRunConversationRuntimeV1, type AgentRuntime, type AgentSessionRuntime, type AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { buildRunScopedExecutionPermissionRequestId } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
 import type { ExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
@@ -790,14 +790,6 @@ function createPromptRuntime(
         if (request.kind === 'fork') throw new Error('Fixture fork is not supported');
         await opts.onProvisionRuntime?.(request.kind === 'resume' ? { resumeRuntimeId: request.checkpointId } : {});
         return createConversation();
-      },
-      async open(request) {
-        if (request.kind === 'fork') throw new Error('Fixture fork is not supported');
-        await opts.onProvisionRuntime?.(request.kind === 'resume' ? { resumeRuntimeId: request.checkpointId } : {});
-        return createExecutionRunHostBackendFromConversationRuntime({ request,
-          readCheckpointId: event => event.kind === 'provider-session-id' ? event.providerSessionId : null,
-          openConversation: async () => createConversation(),
-        });
       },
     },
   } };

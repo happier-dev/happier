@@ -1,3 +1,4 @@
+import { openFiniteAgentConversation } from '../../../plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -382,7 +383,7 @@ describe('activate', () => {
     const runtime = await registration.factory(context.factory);
     expect(runtime.sessions).toEqual({
       open: expect.any(Function),
-      executionRunContextV1: { open: expect.any(Function) },
+      executionRunContextV1: { openConversation: expect.any(Function) },
       usageLimitRecovery: undefined,
     });
     expect(runtime.executionRuns).toBeUndefined();
@@ -400,7 +401,7 @@ describe('activate', () => {
     expect(runFactory).toBeDefined();
     if (!runFactory) throw new Error('Expected Pi execution-run context v1');
 
-    const opening = runFactory.open({
+    const opening = openFiniteAgentConversation(runFactory, {
       kind: 'create',
       runId: 'pi-detached-run-1',
       cwd: '/tmp/pi-workspace',

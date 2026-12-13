@@ -15,7 +15,7 @@ import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/a
 
 import type {
   AgentExecutionRunRuntime,
-  AgentExecutionRunEvent,
+  AgentExecutionRunConversationRuntimeV1,
   AgentExecutionRunOpenRequest,
   AgentExecutionRunRuntimeContextV1,
   AgentRuntime,
@@ -566,7 +566,6 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
     // The Agent is the only runtime substitution. The retained adapter, native
     // interaction service, scoped response target and request store are real.
     const factory: AgentSessionExecutionRunRuntimeFactoryV1 = {
-      async open() { throw new Error('Expected the retained conversation'); },
       async openConversation(_request, context) {
         let publish: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
         return {
@@ -624,7 +623,6 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
     // Only the external native Agent is substituted; adapter selection, public
     // projection, saved-result admission and input delivery are production owners.
     const factory: AgentSessionExecutionRunRuntimeFactoryV1 = {
-      async open() { throw new Error('Expected the retained conversation facet'); },
       async openConversation() { return {
         watch(listener) { publish = listener; return { dispose() {} }; },
         async send(input) {
@@ -1018,21 +1016,19 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
     const readOpenedContext = (): AgentExecutionRunRuntimeContextV1 | null => openedContext;
     const executionRunOpen = vi.fn(async (request: AgentExecutionRunOpenRequest, context: AgentExecutionRunRuntimeContextV1) => {
       openedContext = context;
-      const events: AgentExecutionRunEvent[] = [
-        { kind: 'run-start', runId: request.runId, sequence: 1, emittedAtMs: 1 },
-        { kind: 'output-delta', runId: request.runId, sequence: 2, emittedAtMs: 2,
-          channel: 'assistant', text: '{"verdict":"done"}' },
-        { kind: 'run-complete', runId: request.runId, sequence: 3, emittedAtMs: 3 },
-      ];
+      let publish: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
       return {
-        send: vi.fn(async () => ({ status: 'admitted' as const })),
-        stop: vi.fn(async () => ({ status: 'notRunning' as const })),
-        watch: vi.fn((listener: (event: AgentExecutionRunEvent) => void) => {
-          for (const event of events) listener(event);
-          return { dispose: vi.fn() };
-        }),
-        dispose: vi.fn(async () => undefined),
-      } satisfies AgentExecutionRunRuntime;
+        async send(input) {
+          const turnId = input.delivery.turnId;
+          publish?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+          publish?.({ kind: 'turn-start', turnId, startedBy: 'host' });
+          publish?.({ kind: 'message-delta', turnId, channel: 'assistant', text: '{"verdict":"done"}' });
+          publish?.({ kind: 'turn-complete', turnId });
+          return { status: 'admitted' };
+        },
+        watch(listener) { publish = listener; return { dispose() { publish = undefined; } }; },
+        async dispose() {},
+      } satisfies AgentExecutionRunConversationRuntimeV1;
     });
     const adapter = await resolveBackendRuntimeCore({
       backend,
@@ -1049,7 +1045,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       nativeAgentRuntime: {
         sessions: {
           open: sessionOpen,
-          executionRunContextV1: { open: executionRunOpen },
+          executionRunContextV1: { openConversation: executionRunOpen },
         },
       } as unknown as AgentRuntime,
       nativeAgentRuntimeIdentity: {
@@ -1135,7 +1131,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       sidechainId: 'run-detached-sidechain',
       backendId: AGENT_ID,
       permissionMode: 'default',
-      start: { intent: 'agent', runClass: 'long_lived', retentionPolicy: 'resumable',
+      start: { intent: 'agent', runClass: 'bounded', retentionPolicy: 'resumable',
         instructions: 'Check the supplied goal and most recent turn.', localInputId: 'judge-input',
         resultContract: { kind: 'json', schema: { type: 'object', properties: { verdict: { enum: ['progress', 'no_progress', 'done'] } }, required: ['verdict'], additionalProperties: false } },
         capabilitySelection: { mcp: {

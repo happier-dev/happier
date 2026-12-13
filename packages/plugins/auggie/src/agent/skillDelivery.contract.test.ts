@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type {
-  AgentAcpRuntimeOptions, AgentExecutionRunOpenRequest, AgentExecutionRunRuntime,
+  AgentAcpRuntimeOptions, AgentExecutionRunOpenRequest, AgentExecutionRunConversationRuntimeV1,
   AgentExecutionRunRuntimeContextV1, AgentRuntime, AgentSessionOpenRequest,
   AgentSessionRuntime, AgentSessionRuntimeContext,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -60,7 +60,7 @@ const sessionBoundary: AgentSessionRuntime = {
   watch() { return { dispose() {} }; },
   async dispose() {},
 };
-const runBoundary: AgentExecutionRunRuntime = {
+const runBoundary: AgentExecutionRunConversationRuntimeV1 = {
   async send() { return { status: 'admitted' }; },
   async stop() { return { status: 'notRunning' }; },
   watch() { return { dispose() {} }; },
@@ -73,7 +73,7 @@ const context = {
       recordOpen(request, options);
       return sessionBoundary;
     },
-    async openExecutionRunV1(request: AgentExecutionRunOpenRequest, options: AgentAcpRuntimeOptions) {
+    async openExecutionRunConversationV1(request: AgentExecutionRunOpenRequest, options: AgentAcpRuntimeOptions) {
       recordOpen(request, options);
       return runBoundary;
     },
@@ -108,7 +108,7 @@ describe('Auggie detached Run skills declaration', () => {
   });
 
   it('K10 delivers skills through the actual registered Run leaf', async () => {
-    const openRun = agentRuntime.sessions?.executionRunContextV1?.open;
+    const openRun = agentRuntime.sessions?.executionRunContextV1?.openConversation;
     if (!openRun) throw new Error('Auggie detached Run facet is missing.');
     const request: AgentExecutionRunOpenRequest = {
       kind: 'create', runId: 'auggie-run', cwd: home,

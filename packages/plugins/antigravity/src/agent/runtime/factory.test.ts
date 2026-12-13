@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import type {
-  AgentAcpRuntimeOptions, AgentExecutionRunRuntime, AgentExecutionRunRuntimeContextV1, AgentLaunchEnvironment,
+  AgentAcpRuntimeOptions, AgentExecutionRunConversationRuntimeV1, AgentExecutionRunRuntimeContextV1, AgentLaunchEnvironment,
   AgentRuntime, AgentSessionRuntime, AgentSessionRuntimeContext,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -33,7 +33,7 @@ async function openAll(values: Record<string, string>, inherited: Record<string,
   const sessionBoundary: AgentSessionRuntime = {
     async send() { return { status: 'admitted' }; }, watch() { return { dispose() {} }; }, async dispose() {},
   };
-  const runBoundary: AgentExecutionRunRuntime = {
+  const runBoundary: AgentExecutionRunConversationRuntimeV1 = {
     async send() { return { status: 'admitted' }; }, async stop() { return { status: 'notRunning' }; },
     watch() { return { dispose() {} }; }, async dispose() {},
   };
@@ -45,7 +45,7 @@ async function openAll(values: Record<string, string>, inherited: Record<string,
       Object.fromEntries(keys.flatMap(key => inherited[key] === undefined ? [] : [[key, inherited[key]]])) } },
     protocols: { acp: {
       async open(request: { launchEnvironment?: AgentLaunchEnvironment }, options: AgentAcpRuntimeOptions) { record(request, options); return sessionBoundary; },
-      async openExecutionRunV1(request: { launchEnvironment?: AgentLaunchEnvironment }, options: AgentAcpRuntimeOptions) { record(request, options); return runBoundary; },
+      async openExecutionRunConversationV1(request: { launchEnvironment?: AgentLaunchEnvironment }, options: AgentAcpRuntimeOptions) { record(request, options); return runBoundary; },
     } },
   } as unknown as AgentSessionRuntimeContext;
   const sessions = runtime.sessions;
@@ -55,7 +55,7 @@ async function openAll(values: Record<string, string>, inherited: Record<string,
   await sessions.open({ kind: 'create', sessionId: 'fake-create', cwd: '/fake-workspace', launchEnvironment }, context);
   await sessions.open({ kind: 'resume', sessionId: 'fake-resume', cwd: '/fake-workspace',
     providerSessionId: 'fake-native-session', launchEnvironment }, context);
-  await runs.open({ kind: 'create', runId: 'fake-run', cwd: '/fake-workspace',
+  await runs.openConversation({ kind: 'create', runId: 'fake-run', cwd: '/fake-workspace',
     profile: { pluginId: PLUGIN_MANIFEST.id, localId: 'antigravity' }, input: { text: 'fake request' }, launchEnvironment },
   context as unknown as AgentExecutionRunRuntimeContextV1);
   return opened;

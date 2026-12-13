@@ -1,10 +1,11 @@
+import { createFiniteAcpRunFixture } from '../../testkit/createFiniteAcpRunFixture';
 import { expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import { createPublicAcpExecutionRun, createPublicAcpSession, type PublicAcpComposerDependencies } from './createPublicAcpSession';
+import { createPublicAcpSession, type PublicAcpComposerDependencies } from './createPublicAcpSession';
 
 it.each([
   { scope: 'session', withSkills: false },
@@ -49,7 +50,7 @@ it.each([
     const session = scope === 'session'
       ? await createPublicAcpSession({ kind: 'create', sessionId: 'session', cwd: dir, mcpServers,
         ...(withSkills ? { skills } : {}) }, options, dependencies) : null;
-    const runtime = session ?? await createPublicAcpExecutionRun({ kind: 'create', runId: 'run', cwd: dir, mcpServers,
+    const runtime = session ?? await createFiniteAcpRunFixture({ kind: 'create', runId: 'run', cwd: dir, mcpServers,
           profile: { pluginId: 'fixture', localId: 'default' }, input: { text: 'Use guide' } }, options, dependencies);
     try {
       expect(JSON.parse(readFileSync(capture, 'utf8'))).toMatchObject({

@@ -93,7 +93,7 @@ it.each(['supported', 'unknown', 'unsupported'] as const)(
         } });
       api.agents.register('agent', () => ({ sessions: {
         async open() { throw new Error('No Session creation in catalog admission test'); },
-        executionRunContextV1: { async open() { boundary.nativeOpens++; throw new Error('Native admission observed'); } },
+        executionRunContextV1: { async openConversation() { boundary.nativeOpens++; throw new Error('Native admission observed'); } },
       } }), { sessionRunnerFactory: { module: './agent.mjs', export: 'factory', runtimeApiVersion: 1 },
         providerBinding: { v: 1, adapterVersion: 1,
           prepare() { return { v: 1, materialization: 'spawnEnv' }; },

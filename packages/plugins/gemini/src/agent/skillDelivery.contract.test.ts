@@ -44,7 +44,7 @@ function context() {
       // The ACP port applies no data knob; Gemini's leaf owns its private-home delivery.
       return { skillsDelivered: prepared.skills ? false : undefined,
         send: async () => ({ status: 'admitted' as const }), watch: () => ({ dispose() {} }), dispose: async () => {} };
-    }, openExecutionRunV1: async (prepared: AgentExecutionRunOpenRequest, options: Parameters<AgentSessionRuntimeContext['protocols']['acp']['open']>[1]) => {
+    }, openExecutionRunConversationV1: async (prepared: AgentExecutionRunOpenRequest, options: Parameters<AgentSessionRuntimeContext['protocols']['acp']['open']>[1]) => {
       recordLaunch(prepared, options);
       return { send: async () => ({ status: 'admitted' as const }), stop: async () => ({ status: 'notRunning' as const }),
         watch: () => ({ dispose() {} }), dispose: async () => {} };
@@ -60,7 +60,7 @@ async function openSession(request: AgentSessionOpenRequest): Promise<AgentSessi
 
 async function openRun(request: AgentSessionOpenRequest): Promise<AgentSessionRuntime> {
   boundaries.reset();
-  const run = await createGeminiAgentRuntime().sessions.executionRunContextV1!.open({
+  const run = await createGeminiAgentRuntime().sessions.executionRunContextV1!.openConversation({
     kind: 'resume', checkpointId: 'gemini-checkpoint', runId: 'gemini-skill-run', cwd: request.cwd,
     profile: { pluginId: 'happier.agent.gemini', localId: 'gemini' }, skills: request.skills,
     launchEnvironment: { values: { HOME: home, GEMINI_API_KEY: 'fixture-gemini-api-key' }, unset: [] },
@@ -122,7 +122,7 @@ it.each(['session', 'run'] as const)('preserves a nonretryable native policy ref
   const runtime = createGeminiAgentRuntime();
   const pending = surface === 'session'
     ? runtime.sessions.open(request, context() as unknown as AgentSessionRuntimeContext)
-    : runtime.sessions.executionRunContextV1!.open({
+    : runtime.sessions.executionRunContextV1!.openConversation({
       ...request, kind: 'create', runId: `refused-${surface}`,
       profile: { pluginId: 'happier.agent.gemini', localId: 'gemini' }, input: { text: 'Review.' },
     }, context() as unknown as AgentExecutionRunRuntimeContextV1);

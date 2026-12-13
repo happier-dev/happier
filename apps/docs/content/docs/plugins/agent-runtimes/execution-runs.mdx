@@ -187,12 +187,15 @@ assignment, replay, terminalization, cancellation, and cleanup. The plugin owns
 Session opening and its Agent-native event/checkpoint mapping; it does not
 register a parallel execution-run lifecycle.
 
-The optional detached `executionRunContextV1.openConversation` facet enables
-retained multi-turn interaction. When a Session Agent exposes only the finite
-`open` facet, the host uses it for completed-turn work such as fresh Workflow
-Judge checks. Session `newTurn` support alone does not assert that the Agent
-implements detached retained conversations. This selection applies equally to
-bundled and installed Agent plugins in development source.
+A Session Agent can declare the optional detached `executionRunContextV1`
+facet. Its required `openConversation` member opens a conversation without
+submitting input. The host derives finite execution from that conversation or
+keeps it open for subsequent turns according to the Run's lifecycle. Authors
+using `createAcpAgentRuntime` can prepare launch options from the context and
+request in one resolver. If a provider stop has a different finite outcome,
+its terminal conversation event can carry the finite failure diagnostic. The
+host projects that diagnostic for the finite Run and preserves the native
+retained turn outcome.
 
 One-off helper Runs (retention `ephemeral`, such as a commit message) can be
 isolated by the Agent through the optional `sessions.ephemeralRunIsolation`

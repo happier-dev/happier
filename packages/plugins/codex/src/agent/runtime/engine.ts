@@ -4,7 +4,6 @@ import type {
   AgentRuntimeFactory,
   AgentExecutionRunOpenRequest,
   AgentExecutionRunConversationRuntimeV1,
-  AgentExecutionRunRuntime,
   AgentExecutionRunRuntimeContextV1,
   AgentSessionOpenRequest,
   AgentSessionRuntime,
@@ -12,7 +11,6 @@ import type {
   AgentSessionRuntimeFactory,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
-  createExecutionRunHostBackendFromConversationRuntime,
   resolveProviderAttachStartingMode,
   readNonBlankOpaqueIdentifier,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -64,32 +62,6 @@ function readCodexBackendMode(
       ?? environment.CODEX_BACKEND_MODE,
   });
   return resolved === 'acp' ? 'acp' : 'appServer';
-}
-
-async function openCodexExecutionRun(
-  request: AgentExecutionRunOpenRequest,
-  context: AgentExecutionRunRuntimeContextV1,
-): Promise<AgentExecutionRunRuntime> {
-  if (readCodexBackendMode(request) === 'acp') {
-    return await context.protocols.acp.openExecutionRunV1(
-      request,
-      buildCodexNativeAcpRuntimeOptions(request, context.services.exec),
-    );
-  }
-  return await createExecutionRunHostBackendFromConversationRuntime({
-    request: request.kind === 'fork'
-      ? {
-          ...request,
-          kind: 'resume',
-          checkpointId: request.checkpointId
-            ?? (() => { throw new Error('Codex detached fork requires an exact provider checkpoint.'); })(),
-        }
-      : request,
-    openConversation: async () => await openCodexNativeAppServerExecutionRunConversation(request, context),
-    readCheckpointId: (event) => event.kind === 'provider-session-id'
-      ? event.providerSessionId
-      : null,
-  });
 }
 
 async function openCodexExecutionRunConversation(
@@ -209,7 +181,6 @@ export const createCodexAgentRuntime = ((_context: Parameters<AgentRuntimeFactor
       },
       open: async (request, context) => await openCodexSession(request, context, goalProjection, bindSessionCatalog),
       executionRunContextV1: {
-        open: async (request, context) => await openCodexExecutionRun(request, context),
         openConversation: openCodexExecutionRunConversation,
       },
     },

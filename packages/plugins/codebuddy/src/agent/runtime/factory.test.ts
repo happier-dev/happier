@@ -87,7 +87,7 @@ describe('CodeBuddy selected account default', () => {
 });
 
 describe('CodeBuddy admitted Provider startup', () => {
-  it.each(['create', 'resume', 'execution_run', 'execution_conversation'] as const)(
+  it.each(['create', 'resume', 'execution_run'] as const)(
     'starts %s on the admitted model and suppresses saved environment overrides',
     async (entry) => {
       const providerBinding = {
@@ -108,7 +108,7 @@ describe('CodeBuddy admitted Provider startup', () => {
       });
       const context = {
         services: { connectedAccounts: { getBinding: async () => null } },
-        protocols: { acp: { open, openExecutionRunV1: open, openExecutionRunConversationV1: open } },
+        protocols: { acp: { open, openExecutionRunConversationV1: open } },
       } as unknown as AgentRuntimeContext;
       const request = {
         cwd: '/repo', providerBinding,
@@ -120,9 +120,9 @@ describe('CodeBuddy admitted Provider startup', () => {
         },
       } as const;
       const sessions = createCodeBuddyAgentRuntime().sessions!;
-      if (entry === 'execution_run' || entry === 'execution_conversation') {
+      if (entry === 'execution_run') {
         const owner = sessions.executionRunContextV1!;
-        const openRun = entry === 'execution_run' ? owner.open : owner.openConversation!;
+        const openRun = owner.openConversation;
         const runtime = await openRun({
           ...request, kind: 'create', runId: 'run', input: { text: 'Prompt' },
           profile: { pluginId: 'happier.agent.codebuddy', localId: 'codebuddy' },

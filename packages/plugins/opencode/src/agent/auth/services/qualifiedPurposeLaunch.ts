@@ -6,8 +6,8 @@ import {
   GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import type {
-  AgentExecutionRunRuntime,
-  AgentExecutionRunEvent,
+  AgentExecutionRunConversationRuntimeV1,
+  AgentExecutionRunConversationEventV1,
   AgentRuntimeContext,
   AgentSessionOpenRequest,
   AgentSessionRuntime,
@@ -58,7 +58,7 @@ export type PreparedOpenCodeQualifiedConnectedAccounts<
   catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'];
   isInvalidated(): boolean;
   bindSession(session: AgentSessionRuntime): AgentSessionRuntime;
-  bindExecutionRun(runtime: AgentExecutionRunRuntime): AgentExecutionRunRuntime;
+  bindExecutionRun(runtime: AgentExecutionRunConversationRuntimeV1): AgentExecutionRunConversationRuntimeV1;
   dispose(): Promise<void>;
   disposeAfterFailure(): Promise<void>;
 }>;
@@ -404,10 +404,11 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
         })
       : request;
 
-    function projectNativeAccountFailure<Event extends AgentSessionRuntimeEvent | AgentExecutionRunEvent>(event: Event): Event {
+    function projectNativeAccountFailure<Event extends AgentSessionRuntimeEvent | AgentExecutionRunConversationEventV1>(event: Event): Event {
       if (disposed || context.signal?.aborted || !qualifiedAuth
-        || (event.kind !== 'turn-failed' && event.kind !== 'run-failed')) return event;
-      const diagnostic = event.diagnostic;
+        || (event.kind !== 'turn-failed' && event.kind !== 'runtime-ended' && event.kind !== 'input-rejected'
+          && event.kind !== 'input-custody-unknown' && event.kind !== 'input-delivery-failed')) return event;
+      const diagnostic = 'issue' in event ? event.issue : event.diagnostic;
       if (!diagnostic || !isRecord(diagnostic.details)) return event;
       const evidence = diagnostic.details.nativeProviderFailure;
       if (!isRecord(evidence) || evidence.httpStatus !== 429
@@ -420,7 +421,7 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
         resetsAtMs: null, retryAfterMs: null, planType: null, rateLimits: null,
         source: 'structured_provider_error',
       };
-      return { ...event, diagnostic: { ...diagnostic, details: {
+      return { ...event, ['issue' in event ? 'issue' : 'diagnostic']: { ...diagnostic, details: {
         ...diagnostic.details, runtimeAuthClassification: AgentRuntimeJsonValueSchema.parse(classification),
       } } };
     }
@@ -458,8 +459,8 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
         // The admitted run retains its source and assets until explicit disposal.
         retirePurposeObservations();
         let runtimeDisposed = false;
-        const watch: AgentExecutionRunRuntime['watch'] = listener => runtime.watch(event => listener(projectNativeAccountFailure(event)));
-        const preparedRuntime: AgentExecutionRunRuntime = {
+        const watch: AgentExecutionRunConversationRuntimeV1['watch'] = listener => runtime.watch(event => listener(projectNativeAccountFailure(event)));
+        const preparedRuntime: AgentExecutionRunConversationRuntimeV1 = {
           ...runtime,
           watch: hasDirectAccountSource ? watch : runtime.watch,
           async dispose() {

@@ -1,7 +1,7 @@
 import { requireAgentLaunchModelId } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
   AgentExecutionRunOpenRequest,
-  AgentExecutionRunRuntime,
+  AgentExecutionRunConversationRuntimeV1,
   AgentRuntimeContext,
   AgentSessionDisposeReason,
   AgentSessionOpenRequest,
@@ -23,7 +23,7 @@ type PreparedOhMyPiConnectedAccounts<Request extends OhMyPiAccountPreparationReq
   servicesByNativeProvider: ReadonlyMap<string, Readonly<{ pluginId: string; localId: string }>>;
   isInvalidated(): boolean;
   bind(session: AgentSessionRuntime): AgentSessionRuntime;
-  bindExecutionRun(run: AgentExecutionRunRuntime): AgentExecutionRunRuntime;
+  bindExecutionRun(run: AgentExecutionRunConversationRuntimeV1): AgentExecutionRunConversationRuntimeV1;
   cleanup(): void;
 }>;
 
@@ -226,7 +226,7 @@ export async function prepareOhMyPiQualifiedAccounts<Request extends OhMyPiAccou
         };
       },
       bindExecutionRun(run) {
-        // A finite run owns its admitted credential snapshot until explicit disposal.
+        // A detached Run owns its admitted credential snapshot until explicit disposal.
         cleanup();
         let disposed = false;
         const dispose = async (): Promise<void> => {

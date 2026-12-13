@@ -1,3 +1,5 @@
+import { openFiniteAgentConversation } from '../../../../../../../plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
+import { assertAgentExecutionRunConversationContract } from '../../../../../../../plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -11,6 +13,37 @@ import { createClaudeAgentRuntime, createClaudeNativeSessionRuntimeFromOperation
 import type { AgentExecutionRunEvent, AgentExecutionRunRuntimeContextV1, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { PluginProtocolClientHandle } from '@happier-dev/plugin-sdk/exec/protocol-clients';
+
+function createDetachedClaudeExec(
+    sdk: ReturnType<typeof createSdkExecFixture>,
+    observeWrite?: (value: unknown) => void | Promise<void>,
+): ExecService {
+    // Genuine capsule boundary: only native process/system-tool ports are faked, not the opener or event codecs.
+    return {
+        readEnvironment: () => ({}),
+        systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'claude-cli' }, executablePath: '/managed/claude' }) },
+        run: async () => ({ termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
+            stdout: new TextEncoder().encode('--effort <level>'), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false }),
+        clients: { spawn: async () => {
+            const handle = await sdk.service.spawnClient({ launch: { kind: 'agent-cli', agentId: 'claude' },
+                transport: { kind: 'stdio', framing: { kind: 'strict-lf-json' } }, protocol: { kind: 'json-stream' } });
+            const wait = async () => {
+                const result = await handle.process.exit;
+                return { termination: { observed: { kind: 'exit' as const, exitCode: result.exitCode ?? 0 }, requestedBy: { kind: 'none' as const } },
+                    stdout: new TextEncoder().encode(result.stdout), stderr: new TextEncoder().encode(result.stderr), stdoutTruncated: false, stderrTruncated: false };
+            };
+            return { client: { async write(value) {
+                    await handle.client.writeRecord(value);
+                    await observeWrite?.(value);
+                },
+                subscribe(listener) { return { dispose: handle.client.subscribe(listener) }; }, dispose: () => handle.dispose() },
+                process: { write: data => handle.process.writeStdin(data), closeStdin: async () => {}, async waitForExit() { return (await this.wait()).termination; },
+                wait,
+                    onOutput: () => ({ dispose() {} }), dispose: () => handle.dispose() }, wait, dispose: () => handle.dispose(),
+            } satisfies PluginProtocolClientHandle<'jsonStream'>;
+        } },
+    } as unknown as ExecService;
+}
 
 describe('Claude SDK turn failure diagnostics', () => {
     it.each([
@@ -255,37 +288,49 @@ describe('Claude SDK turn failure diagnostics', () => {
         },
     );
 
+    it('runs finite and consecutive retained turns through Claude stream-json', async () => {
+        const signal = new AbortController().signal;
+        const runtime = createClaudeAgentRuntime({ plugin: { id: 'happier.agent.claude', version: '0.0.0' },
+            agent: { id: 'claude' }, signal });
+        await assertAgentExecutionRunConversationContract(request => {
+            const sdk = createSdkExecFixture();
+            const boundary = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service);
+            let turn = 0;
+            const exec = createDetachedClaudeExec(sdk, async value => {
+                if (!value || typeof value !== 'object' || Reflect.get(value, 'type') !== 'user') return;
+                const text = `native reply ${++turn}`;
+                await sdk.emit({ type: 'assistant', uuid: `assistant-${turn}`, session_id: 'native-claude-contract',
+                    message: { id: `message-${turn}`, role: 'assistant', content: [{ type: 'text', text }] } });
+                await sdk.emit({ type: 'result', uuid: `result-${turn}`, subtype: 'success', is_error: false,
+                    session_id: 'native-claude-contract', result: text });
+            });
+            return runtime.sessions.executionRunContextV1!.openConversation(request, {
+                services: { exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage },
+                signal, scope: { kind: 'execution_run', executionRunId: request.runId },
+                executionRun: { id: request.runId, services: {} },
+            } as AgentExecutionRunRuntimeContextV1);
+        }, kind => ({
+            signal,
+            request: { kind: 'create', runId: `claude-${kind}`, cwd: '/tmp/claude-diagnostics',
+                profile: { pluginId: 'happier.agent.claude', localId: 'claude' }, input: { text: 'first input' },
+            },
+        }), ({ input, output }) => {
+            expect(output).toBe(`native reply ${input === 'first input' ? 1 : 2}`);
+        });
+    });
+
     it('retains the admitted Anthropic service through a real native Execution Run failure', async () => {
         const sdk = createSdkExecFixture();
         const boundary = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service);
-        // Genuine capsule boundary: only native process/system-tool ports are faked, not the opener or event codecs.
-        const exec = {
-            systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'claude-cli' }, executablePath: '/managed/claude' }) },
-            run: async () => ({ termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
-                stdout: new TextEncoder().encode('--effort <level>'), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false }),
-            clients: { spawn: async () => {
-                const handle = await sdk.service.spawnClient({ launch: { kind: 'agent-cli', agentId: 'claude' },
-                    transport: { kind: 'stdio', framing: { kind: 'strict-lf-json' } }, protocol: { kind: 'json-stream' } });
-                const wait = async () => {
-                    const result = await handle.process.exit;
-                    return { termination: { observed: { kind: 'exit' as const, exitCode: result.exitCode ?? 0 }, requestedBy: { kind: 'none' as const } },
-                        stdout: new TextEncoder().encode(result.stdout), stderr: new TextEncoder().encode(result.stderr), stdoutTruncated: false, stderrTruncated: false };
-                };
-                return { client: { async write(value) { await handle.client.writeRecord(value); },
-                    subscribe(listener) { return { dispose: handle.client.subscribe(listener) }; }, dispose: () => handle.dispose() },
-                    process: { write: data => handle.process.writeStdin(data), closeStdin: async () => {}, async waitForExit() { return (await this.wait()).termination; },
-                    wait,
-                        onOutput: () => ({ dispose() {} }), dispose: () => handle.dispose() }, wait, dispose: () => handle.dispose(),
-                } satisfies PluginProtocolClientHandle<'jsonStream'>;
-            } },
-        } as unknown as ExecService;
+        const exec = createDetachedClaudeExec(sdk);
         const context = {
             services: { exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage },
             signal: new AbortController().signal,
             executionRun: { id: 'source-qualified-run', services: {} },
         } as unknown as AgentExecutionRunRuntimeContextV1;
         const runtime = await createClaudeAgentRuntime({ plugin: { id: 'happier.agent.claude', version: '0.0.0' }, agent: { id: 'claude' }, signal: context.signal });
-        const open = runtime.sessions?.executionRunContextV1?.open;
+        const facet = runtime.sessions?.executionRunContextV1;
+        const open = facet ? (request: Parameters<typeof openFiniteAgentConversation>[1], context: AgentExecutionRunRuntimeContextV1) => openFiniteAgentConversation(facet, request, context) : undefined;
         if (!open) throw new Error('Native Claude Run factory is unavailable');
         const execution = await open({ kind: 'create', runId: 'source-qualified-run', cwd: '/tmp/claude-diagnostics',
             profile: { pluginId: 'happier.agent.claude', localId: 'default' }, input: { text: 'prompt' }, localInputId: 'input-run',

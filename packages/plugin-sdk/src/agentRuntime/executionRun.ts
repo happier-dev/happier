@@ -153,16 +153,8 @@ export type AgentExecutionRunRuntimeContextV1 = Omit<AgentRuntimeContext, 'sessi
  * Execution Run; it must not call the Session V1 factory with a Run id.
  */
 export interface AgentSessionExecutionRunRuntimeFactoryV1 {
-  open(
-    request: AgentExecutionRunOpenRequest,
-    context: AgentExecutionRunRuntimeContextV1,
-  ): AgentExecutionRunRuntime | Promise<AgentExecutionRunRuntime>;
-  /**
-   * Optional retained conversation. Opening does not submit the initial input;
-   * the host watches first, then owns every turn and the conversation lifetime.
-   * Absence means retained detached interaction is unsupported, never a finite fallback.
-   */
-  openConversation?(
+  /** Opens without submitting input. The host chooses the finite or retained lifetime. */
+  openConversation(
     request: AgentExecutionRunOpenRequest,
     context: AgentExecutionRunRuntimeContextV1,
   ): AgentExecutionRunConversationRuntimeV1 | Promise<AgentExecutionRunConversationRuntimeV1>;
@@ -171,6 +163,9 @@ export interface AgentSessionExecutionRunRuntimeFactoryV1 {
 export type AgentExecutionRunConversationEventV1 = AgentSessionRuntimeEvent extends infer Event
   ? Event extends AgentSessionRuntimeEvent
     ? Omit<Event, 'sequence' | 'sessionId' | 'emittedAtMs'> & Readonly<{ emittedAtMs?: number }>
+      & (Event extends { kind: 'turn-complete' }
+        ? Readonly<{ /** The provider's length-stop diagnostic, used by finite Runs. */ lengthStop?: PluginDiagnosticData }>
+        : unknown)
     : never
   : never;
 
@@ -578,7 +573,9 @@ function createExecutionRunRuntimeFromConversation<Event extends AgentExecutionR
         lifecycle.emit({ kind: 'run-progress' }, event.emittedAtMs);
         return;
       case 'turn-complete':
-        lifecycle.emit({ kind: 'run-complete' }, event.emittedAtMs);
+        lifecycle.emit(event.lengthStop
+          ? { kind: 'run-failed', diagnostic: event.lengthStop }
+          : { kind: 'run-complete' }, event.emittedAtMs);
         disposeAfterTerminal();
         return;
       case 'turn-failed':

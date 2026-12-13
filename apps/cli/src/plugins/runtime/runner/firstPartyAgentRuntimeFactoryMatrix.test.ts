@@ -3,6 +3,7 @@ import {
     cp,
     mkdir,
     mkdtemp,
+    readFile,
     rm,
     writeFile,
 } from 'node:fs/promises';
@@ -54,6 +55,7 @@ import {
     prepareImmutablePluginGeneration,
 } from '@/plugins/store/registry/generationStore';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
+import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { activateContributionModule } from '@/plugins/runtime/lifecycle/activation/activateContributionModule';
 import type { ContributionRuntimeRegistration } from '@/plugins/runtime/api/registrationRightsHost';
@@ -65,6 +67,8 @@ import {
     type NativeAgentSessionHostServiceOwners,
 } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
+
+import { createMuseMspProcessFixture } from '../../../../../../packages/plugins/muse/src/agent/testkit/mspProcess.js';
 
 import { createAgentSessionRunnerFactoryBinding } from './agentSessionRunnerFactoryBinding';
 import { loadRetainedAgentRuntimeLeaf } from './loadRetainedAgentRuntimeLeaf';
@@ -120,6 +124,7 @@ const EXTERNAL_SESSION_AGENT_IDS = new Set([
     'gemini',
     'grok',
     'kilo',
+    'muse',
     'ohMyPi',
     'opencode',
     'pi',
@@ -291,6 +296,7 @@ function createAcpBoundaryContext(
     agentId: string,
     sessions: AgentSessionRuntime[],
     hostSessionId: string = `session-${agentId}`,
+    directory: string = '/workspace',
 ): AgentSessionRuntimeContext {
     const pluginId = `happier.agent.${agentId.toLowerCase()}`;
     const sessionId = hostSessionId;
@@ -365,7 +371,7 @@ function createAcpBoundaryContext(
         owners,
         agentId,
         sessionId,
-        directory: '/workspace',
+        directory,
         signal,
         isCurrent: () => true,
         session: {
@@ -443,7 +449,7 @@ function createAcpBoundaryContext(
                     sessions.push(session);
                     return session;
                 },
-                openExecutionRunV1: async (): Promise<never> => {
+                openExecutionRunConversationV1: async (): Promise<never> => {
                     throw new Error('Execution Run ACP composition is unavailable in this Session fixture');
                 },
             },
@@ -947,6 +953,66 @@ function createPiExecBoundaryContext(input: Readonly<{
     });
 }
 
+async function exerciseMuseSessionThroughMsp(
+    open: NonNullable<Awaited<ReturnType<AgentRuntimeFactory>>['sessions']>['open'],
+    request: AgentSessionOpenRequest,
+    cwd: string,
+): Promise<void> {
+    const fixtureDirectory = resolve(repoRoot, 'packages/plugins/muse/src/agent/testkit/fixtures');
+    const providerSessionId = '00000000-0000-7000-8000-000000000002';
+    const resumed = request.kind === 'resume';
+    const input = resumed ? 'ISOLATED-HISTORY-0001' : 'ISOLATED-HISTORY-0000';
+    const recordedCreate = {
+        recordingPath: resolve(fixtureDirectory, 'isolated-three-turns.json'),
+        playbackSteps: [{ requestRow: 3, receiveUntilRow: 6 }, { requestRow: 6, receiveUntilRow: 25 }],
+    };
+    let playback: NonNullable<Parameters<typeof createMuseMspProcessFixture>[0]> = recordedCreate;
+    if (resumed) {
+        const readRows = async (name: string): Promise<JsonValue[]> => {
+            // These curated fixture files contain the recorded MSP rows.
+            const recording: { rows: JsonValue[] } = JSON.parse(await readFile(resolve(fixtureDirectory, name), 'utf8'));
+            return recording.rows;
+        };
+        const [resume, pending] = await Promise.all([
+            readRows('isolated-resume-fork-after.json'),
+            readRows('isolated-empty-pending.json'),
+        ]);
+        // Insert the captured empty pending-interaction query between resume and Send.
+        playback = {
+            recording: { rows: [...resume.slice(0, 5), ...pending, ...resume.slice(5, 23)] },
+            playbackSteps: [{ requestRow: 3, receiveUntilRow: 5 }, { requestRow: 5, receiveUntilRow: 7 },
+                { requestRow: 7, receiveUntilRow: 25 }],
+        };
+    }
+    const native = await createMuseMspProcessFixture({ ...playback, cwd });
+    const base = createAcpBoundaryContext('muse', [], request.sessionId, cwd);
+    const session = await withinMatrixDeadline(`muse:${request.kind}:open`, Promise.resolve(open({
+        ...request, cwd, ...(resumed ? { providerSessionId } : {}),
+    }, {
+        ...base,
+        services: { ...base.services, exec: createStablePluginExecService({
+            ...native, signal: base.signal, isOccurrenceCurrent: () => true,
+        }) },
+    })));
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = session.watch(event => events.push(event));
+    const turnId = `turn-muse-${request.kind}`;
+    try {
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'provider-session-id', providerSessionId }));
+        await expect(session.send({ inputIds: [turnId], input: { text: input },
+            delivery: { kind: 'newTurn', turnId },
+        })).resolves.toEqual({ status: 'admitted' });
+        await vi.waitFor(() => {
+            expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId }));
+            expect(events).toContainEqual(expect.objectContaining({ kind: 'transcript-message-committed',
+                role: 'assistant', text: `echo: ${input}`, turnId }));
+        });
+    } finally {
+        await subscription.dispose();
+        await session.dispose('session_closed');
+    }
+}
+
 describe('first-party runner Agent factory matrix', () => {
     it('loads every real Session runtime through its retained custody binding', async () => {
         const happyHomeDir = await mkdtemp(
@@ -979,6 +1045,7 @@ describe('first-party runner Agent factory matrix', () => {
             'kilo',
             'kimi',
             'kiro',
+            'muse',
             'ohMyPi',
             'opencode',
             'pi',
@@ -1494,6 +1561,13 @@ describe('first-party runner Agent factory matrix', () => {
                                 session,
                                 `${agent.id}-${kind}`,
                             ),
+                        );
+                        continue;
+                    }
+                    if (agent.id === 'muse') {
+                        await withinMatrixDeadline(
+                            `${agent.id}:${kind}:lifecycle`,
+                            exerciseMuseSessionThroughMsp(runtime.sessions.open, request, happyHomeDir),
                         );
                         continue;
                     }

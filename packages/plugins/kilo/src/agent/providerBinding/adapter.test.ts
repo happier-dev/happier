@@ -3,7 +3,6 @@ import type {
   AgentAcpRuntimeOptions,
   AgentExecutionRunConversationRuntimeV1,
   AgentExecutionRunOpenRequest,
-  AgentExecutionRunRuntime,
   AgentExecutionRunRuntimeContextV1,
   AgentProviderBindingAdapter,
   AgentProviderBindingMaterializeInput,
@@ -287,16 +286,17 @@ describe('registered Kilo Provider binding', () => {
     } finally { await activation.dispose(); }
   });
 
-  it.each(['finite', 'conversation'] as const)('applies bound native models in %s Runs', async kind => {
+  it('applies bound native models in detached Runs', async () => {
     const { activation, agent, adapter } = await registeredAgent();
     try {
       const input = materializeInput(adapter);
       const materialized = await adapter.materialize(input);
       const runtime = await agent.factory!({ plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version }, agent: { id: 'kilo' }, signal: new AbortController().signal });
-      const run = { send: async () => ({ status: 'admitted' as const }), stop: async () => ({ status: 'requested' as const }),
-        watch: () => ({ dispose() {} }), dispose() {} } satisfies AgentExecutionRunRuntime;
-      const conversation = { ...run, send: async () => ({ status: 'admitted' as const }) } satisfies AgentExecutionRunConversationRuntimeV1;
-      const open = vi.fn(async (_request: AgentExecutionRunOpenRequest, _options: AgentAcpRuntimeOptions) => run);
+      const conversation = {
+        send: async () => ({ status: 'admitted' as const }),
+        cancel: async () => ({ status: 'requested' as const }),
+        watch: () => ({ dispose() {} }), dispose() {},
+      } satisfies AgentExecutionRunConversationRuntimeV1;
       const openConversation = vi.fn(async (_request: AgentExecutionRunOpenRequest, _options: AgentAcpRuntimeOptions) => conversation);
       const request: AgentExecutionRunOpenRequest = {
         kind: 'create', runId: 'kilo-run', cwd: '/workspace', profile: { pluginId: PLUGIN_MANIFEST.id, localId: 'default' }, input: { text: 'Run' },
@@ -307,10 +307,9 @@ describe('registered Kilo Provider binding', () => {
         configuration: { mode: { value: null, updatedAtMs: 1 }, model: { value: 'vendor/model', updatedAtMs: 2 },
           permissionIntent: { value: 'read-only', updatedAtMs: 3 }, options: {} },
       };
-      const context = { protocols: { acp: { openExecutionRunV1: open, openExecutionRunConversationV1: openConversation } } } as unknown as AgentExecutionRunRuntimeContextV1;
-      if (kind === 'finite') await runtime.sessions.executionRunContextV1!.open(request, context);
-      else await runtime.sessions.executionRunContextV1!.openConversation!(request, context);
-      const options = (kind === 'finite' ? open.mock.calls : openConversation.mock.calls)[0]![1];
+      const context = { protocols: { acp: { openExecutionRunConversationV1: openConversation } } } as unknown as AgentExecutionRunRuntimeContextV1;
+      await runtime.sessions.executionRunContextV1!.openConversation(request, context);
+      const options = openConversation.mock.calls[0]![1];
       expect(options.definition?.models?.resolveModelUpdate?.({ modelId: 'vendor/model', modelState: null }))
         .toEqual({ modelId: `${input.prepared.adapterBindingKey}/vendor/model` });
     } finally { await activation.dispose(); }

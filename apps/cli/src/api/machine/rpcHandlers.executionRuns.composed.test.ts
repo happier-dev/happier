@@ -357,8 +357,7 @@ describe('detached execution-run Machine composition', () => {
         files: { 'daemon.mjs': `import { factory } from './agent.mjs';
           export function activate(api) { api.agents.register('agent', factory, {
             sessionRunnerFactory: { module: './agent.mjs', export: 'factory', runtimeApiVersion: 1 } }); }`,
-          'agent.mjs': `import { createExecutionRunHostBackendFromConversationRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
-          async function openConversation(request, context) {
+          'agent.mjs': `          async function openConversation(request, context) {
             if (request.kind === 'fork') throw new Error('Fixture supports create and resume');
             if (${Boolean(selectedMcp)}) {
               const servers = await context.executionRun.services.mcp.resolveServers();
@@ -391,12 +390,7 @@ describe('detached execution-run Machine composition', () => {
           }
           export function factory() { return { sessions: {
             async open() { throw new Error('A detached Run cannot open a Happier Session'); },
-            executionRunContextV1: { openConversation, async open(request, context) {
-              if (request.kind === 'fork') throw new Error('Fixture supports create and resume');
-              return await createExecutionRunHostBackendFromConversationRuntime({ request,
-                readCheckpointId: event => event.kind === 'provider-session-id' ? event.providerSessionId : null,
-                openConversation: () => openConversation(request, context) });
-            } },
+            executionRunContextV1: { openConversation },
           } }; }` } }] });
     onTestFinished(() => plugin.dispose());
     // The loopback daemon admission endpoint is the network boundary. Its real

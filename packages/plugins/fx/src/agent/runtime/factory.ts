@@ -85,11 +85,6 @@ export const createFxAgentRuntime: AgentRuntimeFactory = () => ({ surfaces: { te
     return context.protocols.acp.open({ ...request, ...(launchEnvironment ? { launchEnvironment } : {}) }, createFxAcpOptions(request));
   },
   executionRunContextV1: {
-    async open(request, context) {
-      await verifyProviderBinding(request, context);
-      const launchEnvironment = await prepareFxConnectedAccount(request.launchEnvironment, context.signal, request.configuration?.model.value);
-      return context.protocols.acp.openExecutionRunV1({ ...request, ...(launchEnvironment ? { launchEnvironment } : {}) }, createFxAcpOptions(request));
-    },
     async openConversation(request, context) {
       const open = requireAcpExecutionRunConversation(context.protocols.acp);
       await verifyProviderBinding(request, context);

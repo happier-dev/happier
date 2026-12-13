@@ -10,7 +10,7 @@ import type { HostSessionInteractionRequest, HostSessionInteractionResult } from
 import { isForegroundTurnRuntimeTranscriptEvent } from '@/agent/runtime/session/events/runtimeTranscriptScope';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import { createPublicAcpExecutionRun, createPublicAcpSession, type PublicAcpComposerDependencies } from './createPublicAcpSession';
+import { createPublicAcpExecutionRunConversation, createPublicAcpSession, type PublicAcpComposerDependencies } from './createPublicAcpSession';
 
 const SUBAGENT_CALL = 'sub-1:call_7';
 
@@ -228,7 +228,7 @@ it('projects Qwen child text before and after the native launch arrives while ke
       services: { ...unavailable, connectedAccounts: { ...unavailable.connectedAccounts, getBinding: async () => null } },
       protocols: { acp: {
         open: (request, options) => createPublicAcpSession(request, options, dependencies),
-        openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, options, dependencies),
+        openExecutionRunConversationV1: (request, options) => createPublicAcpExecutionRunConversation(request, options, dependencies),
       } },
     });
     try {

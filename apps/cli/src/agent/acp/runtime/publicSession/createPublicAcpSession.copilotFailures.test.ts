@@ -1,3 +1,4 @@
+import { createFiniteAcpRunFixture } from '../../testkit/createFiniteAcpRunFixture';
 import { expect, it } from 'vitest';
 import type { AgentAcpRuntimeDefinition, AgentExecutionRunEvent, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { COPILOT_ACP_RUNTIME_DEFINITION } from '../../../../../../../packages/plugins/copilot/src/agent/acp/definition';
@@ -7,7 +8,7 @@ import { createRuntimeFailureTranscriptProjector } from '@/agent/runtime/session
 import type { RuntimeTranscriptProjectionSession } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
-import { createPublicAcpSession, createPublicAcpExecutionRun, type PublicAcpComposerDependencies } from './createPublicAcpSession';
+import { createPublicAcpSession, type PublicAcpComposerDependencies } from './createPublicAcpSession';
 
 it.each([
   { kind: 'create', reply: 'Error: 400 Bad Request', failed: true },
@@ -58,7 +59,7 @@ it.each([
       },
     } } };
     if (kind === 'execution') {
-      const run = await createPublicAcpExecutionRun({ kind: 'create', runId: 'run', cwd: directory,
+      const run = await createFiniteAcpRunFixture({ kind: 'create', runId: 'run', cwd: directory,
         profile: { pluginId: 'happier.agent.copilot', localId: 'copilot' }, localInputId: 'input', input: { text: 'No tools. Reply QA_OK.' } }, options, dependencies);
       const events: AgentExecutionRunEvent[] = [];
       const watch = run.watch(event => { events.push(event); });

@@ -1,3 +1,4 @@
+import { createFiniteAcpRunFixture } from '../../testkit/createFiniteAcpRunFixture';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile, lstat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -17,7 +18,7 @@ import { readBundledPluginManifest } from '@/plugins/projection/registry/builtIn
 import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 import { waitForCondition } from '@/testkit/async/waitFor';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import { createPublicAcpSession, createPublicAcpExecutionRun, type PublicAcpComposerDependencies } from './createPublicAcpSession';
+import { createPublicAcpSession, createPublicAcpExecutionRunConversation, type PublicAcpComposerDependencies } from './createPublicAcpSession';
 
 const nativeConfig = {
   configRootEnvKey: { posix: 'XDG_CONFIG_HOME', win32: 'APPDATA' },
@@ -250,7 +251,7 @@ describe('declarative ACP skills delivery through the production composer', () =
   it('delivers the same declared knob through the detached Run composer', async () => {
     await withTempDir('happier-acp-run-skills-', async dir => {
       const skills = await skillFixture(dir); const f = fixture(dir, { HOME: dir });
-      const runtime = await createPublicAcpExecutionRun({ kind: 'create', runId: 'run', cwd: dir,
+      const runtime = await createFiniteAcpRunFixture({ kind: 'create', runId: 'run', cwd: dir,
         profile: { pluginId: 'fixture', localId: 'default' }, input: { text: 'Use review' }, skills }, options(knobs[0]!), f.dependencies);
       try { expect(f.observe().env.COPILOT_SKILLS_DIRS).toBe(skills.skillsRoot); }
       finally { await runtime.dispose(); }
@@ -305,7 +306,7 @@ for (const agentId of ['copilot', 'qwen', 'codebuddy', 'devin']) {
         pluginVersion: manifest.version, sessionId: request.sessionId, directory: request.cwd, signal: f.dependencies.signal,
         protocols: { acp: {
           open: (r, o) => createPublicAcpSession(r, o, f.dependencies),
-          openExecutionRunV1: (r, o) => createPublicAcpExecutionRun(r, o, f.dependencies),
+          openExecutionRunConversationV1: (r, o) => createPublicAcpExecutionRunConversation(r, o, f.dependencies),
         } },
       });
       try {

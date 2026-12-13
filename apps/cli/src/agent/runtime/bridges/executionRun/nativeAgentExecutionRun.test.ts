@@ -1,3 +1,4 @@
+import type { AgentExecutionRunConversationEventV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { getSessionCommittedTranscriptLocalIds, loadCommittedTranscriptLocalIdBaseline } from '@/api/session/client/transcript/committedTranscriptLocalIdBaseline';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -192,10 +193,16 @@ it.each(['session', 'detached', 'execution-only'] as const)(
                         watch() { return { dispose() {} }; }, async dispose() {},
                     };
                 } };
+                const detached = { async openConversation(): Promise<AgentExecutionRunConversationRuntimeV1> {
+                    return {
+                        async send(input) { accept(input.input); return { status: 'admitted' }; },
+                        watch() { return { dispose() {} }; }, async dispose() {},
+                    };
+                } };
                 const runtime: AgentRuntime = facet === 'session' ? { sessions: { async open() { return {
                     async send(request) { accept(request.input); return { status: 'admitted' as const }; },
                     watch() { return { dispose() {} }; }, async dispose() {},
-                }; } } } : { executionRuns };
+                }; } } } : facet === 'detached' ? {} : { executionRuns };
                 const common = {
                     runtime, supportsResume: false,
                     lease: { pluginId: 'acme.native', pluginVersion: '1.0.0', agentId: 'acme.native/default',
@@ -211,7 +218,7 @@ it.each(['session', 'detached', 'execution-only'] as const)(
                         createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
                     })
                     : createNativeAgentExecutionRunHostRuntime({ ...common,
-                        ...(facet === 'detached' ? { executionRunContextV1: executionRuns } : {}),
+                        ...(facet === 'detached' ? { executionRunContextV1: detached } : {}),
                     });
                 try {
                     await host.provisionRuntime(admission === 'provision' ? { initialPrompt: prompt } : undefined);
@@ -240,6 +247,20 @@ it.each(['session', 'retained-session', 'detached', 'execution-only'] as const)(
                     async stop() { return { status: 'requested' as const }; },
                     watch() { return { dispose() {} }; }, async dispose() {} };
             } };
+            const detached = { async openConversation(): Promise<AgentExecutionRunConversationRuntimeV1> {
+                let emit: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
+                return {
+                    async send(input) {
+                        inputs.push(input.input);
+                        emit?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+                        emit?.({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+                        emit?.({ kind: 'turn-complete', turnId: input.delivery.turnId });
+                        return { status: 'admitted' };
+                    },
+                    watch(listener) { emit = listener; return { dispose() { emit = undefined; } }; },
+                    async dispose() {},
+                };
+            } };
             const runtime: AgentRuntime = facet === 'session' || facet === 'retained-session'
                 ? { sessions: { async open(request) {
                     let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
@@ -253,7 +274,7 @@ it.each(['session', 'retained-session', 'detached', 'execution-only'] as const)(
                             text: input.input.text, nativeContent: [{ type: 'text', text: input.input.text }] });
                         return { status: 'admitted' as const };
                     }, watch(next) { listener = next; return { dispose() {} }; }, async dispose() {} };
-                } } } : { executionRuns };
+                } } } : facet === 'detached' ? {} : { executionRuns };
             const resolveStructuredInputForDispatch: NonNullable<NativeAgentSessionContextLeaseFactory['resolveStructuredInputForDispatch']> = async ({ input }) => {
                 return input;
             };
@@ -274,7 +295,7 @@ it.each(['session', 'retained-session', 'detached', 'execution-only'] as const)(
                 : facet === 'session'
                     ? createNativeAgentSessionExecutionRunHostRuntime({ ...common, createSessionContext })
                     : createNativeAgentExecutionRunHostRuntime({ ...common, resolveStructuredInputForDispatch,
-                        ...(facet === 'detached' ? { executionRunContextV1: executionRuns } : {}) });
+                        ...(facet === 'detached' ? { executionRunContextV1: detached, retainedConversation: true } : {}) });
             const authoredInput = { text: 'Review the implementation against the request.\n\nSource Session transcript (partial):\nPreserve the original behavior.' };
             host.subscribeRuntimeEvents?.(event => { observedEvents.push(event); });
             try {
@@ -308,7 +329,6 @@ it.each(['provider-secret-value', 'https://example.test/provider-secret'])(
     let turnId = '';
     const observedEvents: unknown[] = [];
     const executionRuns: NonNullable<Parameters<typeof createNativeAgentExecutionRunHostRuntime>[0]['executionRunContextV1']> = {
-        async open() { throw new Error('Expected retained native conversation'); },
         async openConversation() { return {
             async send(request) {
                 turnId = request.delivery.turnId;

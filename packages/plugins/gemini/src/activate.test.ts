@@ -43,7 +43,7 @@ describe('Gemini native runtime migration', () => {
     const open = vi.fn(async (_request: AgentExecutionRunOpenRequest) => ({
       send: vi.fn(), stop: vi.fn(), watch: () => ({ dispose() {} }), dispose: vi.fn(),
     }));
-    const session = await runtime.sessions.executionRunContextV1!.open({
+    const session = await runtime.sessions.executionRunContextV1!.openConversation({
       kind: 'create', runId: 'gemini-tools', cwd: '/workspace', input: { text: 'answer' },
       profile: { pluginId: 'happier.agent.gemini', localId: 'gemini' },
       configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
@@ -52,7 +52,7 @@ describe('Gemini native runtime migration', () => {
       mcpServers: { docs: { command: 'docs-server' } },
       launchEnvironment: { values: { GEMINI_API_KEY: 'fixture-key' }, unset: [] },
     }, { signal: new AbortController().signal, services: { exec: { run }, connectedAccounts: disconnectedConnectedAccounts() },
-      protocols: { acp: { openExecutionRunV1: open } } } as unknown as AgentExecutionRunRuntimeContextV1);
+      protocols: { acp: { openExecutionRunConversationV1: open } } } as unknown as AgentExecutionRunRuntimeContextV1);
     const prepared = open.mock.calls[0]![0];
     const systemSettingsPath = prepared.launchEnvironment?.values.GEMINI_CLI_SYSTEM_SETTINGS_PATH;
     try {

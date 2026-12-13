@@ -28,7 +28,6 @@ import type { SessionRollbackMode } from '@happier-dev/protocol/sessions/rollbac
 import type {
   AgentExecutionRunConversationRuntimeV1,
   AgentExecutionRunOpenRequest,
-  AgentExecutionRunRuntime,
 } from './executionRun.js';
 
 export type AgentAcpHistorySession = Readonly<{
@@ -499,12 +498,7 @@ export interface AgentAcpRuntimeComposer {
     request: AgentSessionOpenRequest,
     options: AgentAcpRuntimeOptions,
   ): Promise<AgentSessionRuntime>;
-  /** Versioned ACP composition for a truthful detached Execution Run. */
-  openExecutionRunV1(
-    request: AgentExecutionRunOpenRequest,
-    options: AgentAcpRuntimeOptions,
-  ): Promise<AgentExecutionRunRuntime>;
-  /** Optional retained detached conversation; the host submits all inputs after watch. */
+  /** Versioned ACP conversation for a truthful detached Run; the host submits input after watch. */
   openExecutionRunConversationV1?(
     request: AgentExecutionRunOpenRequest,
     options: AgentAcpRuntimeOptions,

@@ -8788,29 +8788,20 @@ The shared predicate also checks explicitly forwarded model, Provider-connection
 attachment, source and idempotency operands. It never changes the actual caller's
 public-versus-Plugin input schema or grants authority to author protected fields.
 
-In 0.3 development source, Session-primary Agent factories may expose
-`executionRunContextV1.openConversation(request, context)` alongside finite
-`open`. It returns the existing `AgentExecutionRunConversationRuntimeV1` with
-send/watch/dispose and optional cancellation, under the same truthful detached
-Run context. Retained host Runs discover this optional operation on installed
-factories as well as bundled ones; absence refuses retained execution rather
-than opening a finite or fresh conversation. Existing finite callers keep `open`
-and its terminal semantics. ACP Agent leaves forward through the optional host
-operation `context.protocols.acp.openExecutionRunConversationV1`; an older host
-without it cannot supply retained ACP execution. Existing finite requests,
-authority envelopes and event unions retain their V1 contracts. This is an additive
-operation under the [SDK evolution doctrine](compatibility.md#sdk-protocol-evolution),
-not an ignorable retention input or a new Session identity.
+In 0.3 development source, a Session-primary Agent can declare the optional
+`executionRunContextV1` facet. Its required `openConversation(request, context)`
+member returns `AgentExecutionRunConversationRuntimeV1` under the same detached
+Run context. The host derives finite execution from the conversation or keeps it
+open for retained input. Run-primary review tools implement `executionRuns.open`.
+ACP Agent leaves use `context.protocols.acp.openExecutionRunConversationV1`.
+`createAcpAgentRuntime` passes the admitted context and open request to the same
+launch options resolver for Sessions and detached Runs.
 
-Implementing this new conversation operation guarantees that a supplied send
-option `permissionIntent` is enforced before native input effects, or the input
-is refused. It is the host-resolved public native policy for that input, not
-private caller metadata and not a replacement for its immutable causal witness.
-Use the Agent's existing configuration owner; an unsupported native mapping must
-not silently retain the opener's broader policy. Older finite operations are
-unchanged and do not receive this authority-bearing option. The guarantee belongs
-to the new optional operation, not to an ignorable extension of a previously
-supported finite path.
+When a retained send supplies `permissionIntent`, apply that native policy
+before input effects or refuse the input. The option carries the host-resolved
+public native policy for the current input. The host separately retains its
+immutable causal witness and private caller metadata. Use the Agent's existing
+configuration owner, and refuse an unsupported mapping before dispatch.
 
 In 0.3 development source, `/components` and the package root form one Plugin UI author layer. They expose themed adapters and domain-neutral shared producers from their existing implementation owners. `/presentation` remains the host app's implementation entrypoint, including mounted host controls; plugin UI artifacts cannot import that entrypoint or its nested subpaths, and author API governance excludes them. The package-owned generated reports describe the author exports.
 

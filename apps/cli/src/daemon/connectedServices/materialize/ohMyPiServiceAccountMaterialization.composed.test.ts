@@ -1,3 +1,4 @@
+import { openFiniteAgentConversation } from '../../../../../../packages/plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
 import { lstat, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,7 +22,7 @@ import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRu
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
-import { createPublicAcpExecutionRun, createPublicAcpSession, type PublicAcpComposerDependencies } from '@/agent/acp/runtime/publicSession/createPublicAcpSession';
+import { createPublicAcpExecutionRunConversation, createPublicAcpSession, type PublicAcpComposerDependencies } from '@/agent/acp/runtime/publicSession/createPublicAcpSession';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
 import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn, resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from '../requestAuth/prepareConnectedAccountRequestAuthForSpawn';
@@ -127,7 +128,7 @@ describe('Oh My Pi selected Gemini service-account native delivery', () => {
         };
         const context = { signal: lifetime.signal, services: { connectedAccounts }, protocols: { acp: {
           open: (request: Parameters<typeof createPublicAcpSession>[0], options: Parameters<typeof createPublicAcpSession>[1]) => createPublicAcpSession(request, options, dependencies),
-          openExecutionRunV1: (request: Parameters<typeof createPublicAcpExecutionRun>[0], options: Parameters<typeof createPublicAcpExecutionRun>[1]) => createPublicAcpExecutionRun(request, options, dependencies),
+          openExecutionRunConversationV1: (request: Parameters<typeof createPublicAcpExecutionRunConversation>[0], options: Parameters<typeof createPublicAcpExecutionRunConversation>[1]) => createPublicAcpExecutionRunConversation(request, options, dependencies),
         } } };
         const common = { kind: 'create' as const, cwd: root, connectedAccounts: [{ purpose: purpose.purpose, account }],
           configuration: { model: { value: 'google-vertex/gemini-2.5-pro', updatedAtMs: 1 }, mode: { value: null, updatedAtMs: 0 },
@@ -149,7 +150,7 @@ describe('Oh My Pi selected Gemini service-account native delivery', () => {
               expect(publications.modelsSource.read().currentModelId).toBe('google-vertex/gemini-2.5-flash');
             } finally { subscription.dispose(); await session.dispose(); }
           } else {
-            const run = await runtime.sessions.executionRunContextV1!.open({ ...common, runId: 'omp-run', profile: { pluginId: 'happier.agent.ohmypi', localId: 'default' },
+            const run = await openFiniteAgentConversation(runtime.sessions.executionRunContextV1!, { ...common, runId: 'omp-run', profile: { pluginId: 'happier.agent.ohmypi', localId: 'default' },
               input: { text: 'Use selected Vertex account.' } }, context as unknown as AgentExecutionRunRuntimeContextV1);
             const events: AgentExecutionRunEvent[] = []; const subscription = run.watch(event => { events.push(event); });
             try {

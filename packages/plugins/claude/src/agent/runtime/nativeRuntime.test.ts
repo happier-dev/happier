@@ -1,3 +1,4 @@
+import { openFiniteAgentConversation } from '../../../../../plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
 import { describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -673,7 +674,7 @@ describe('createClaudeNativeRuntime', () => {
       signal: new AbortController().signal,
     } as unknown as AgentExecutionRunRuntimeContextV1;
 
-    const execution = await runtime.sessions!.executionRunContextV1!.open(request, runContext);
+    const execution = await openFiniteAgentConversation(runtime.sessions!.executionRunContextV1!, request, runContext);
     const events: AgentExecutionRunEvent[] = [];
     execution.watch((event) => { events.push(event); });
 
@@ -749,7 +750,7 @@ describe('createClaudeNativeRuntime', () => {
     const facet = runtime.sessions.executionRunContextV1!;
     const execution = retained
       ? await facet.openConversation!(request, runContext)
-      : await facet.open(request, runContext);
+      : await openFiniteAgentConversation(facet, request, runContext);
     const observed: AgentExecutionRunEvent[] = [];
     const conversationEvents: AgentExecutionRunConversationEventV1[] = [];
     if (retained) {
@@ -859,7 +860,7 @@ describe('createClaudeNativeRuntime', () => {
       openExecutionRunConversation,
     });
 
-    await expect(runtime.sessions!.executionRunContextV1!.open({
+    await expect(openFiniteAgentConversation(runtime.sessions!.executionRunContextV1!, {
       kind: 'fork',
       runId: 'claude-run-fork',
       cwd: '/repo',

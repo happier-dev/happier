@@ -1,8 +1,7 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import {
-  createExecutionRunHostBackendFromConversationRuntime,
   type AgentExecutionRunOpenRequest,
-  type AgentExecutionRunRuntime,
+  type AgentExecutionRunConversationRuntimeV1,
   type AgentExecutionRunRuntimeContextV1,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
@@ -10,10 +9,10 @@ import { createOpenCodeServerRuntimeAssembly } from './assembly.js';
 import { readOpenCodeServerEndpoint } from './endpoint.js';
 import { createOpenCodeRuntimeContext } from './runtimeContext.js';
 
-export async function openOpenCodeServerExecutionRun(
+export async function openOpenCodeServerExecutionRunConversation(
   request: AgentExecutionRunOpenRequest,
   context: AgentExecutionRunRuntimeContextV1,
-): Promise<AgentExecutionRunRuntime> {
+): Promise<AgentExecutionRunConversationRuntimeV1> {
   if (request.kind === 'fork') {
     throw new PluginError({
       code: 'opencode_execution_run_fork_unsupported',
@@ -24,27 +23,18 @@ export async function openOpenCodeServerExecutionRun(
     request, context, undefined, undefined, undefined, context.executionRun.services.nativeLaunch,
   );
   const env = request.launchEnvironment?.values ?? {};
-  const runtime = await createExecutionRunHostBackendFromConversationRuntime({
+  const assembly = await createOpenCodeServerRuntimeAssembly({
+    ctx: runtimeContext,
+    directory: request.cwd,
+    executionRunId: request.runId,
+    endpoint: readOpenCodeServerEndpoint(runtimeContext, { env, configuration: request.configuration }),
+    env,
+    permissionMode: request.configuration?.permissionIntent.value ?? null,
+    mcpServers: request.mcpServers,
+    mcpService: context.executionRun.services.mcp,
     request,
-    openConversation: async () => {
-      const assembly = await createOpenCodeServerRuntimeAssembly({
-        ctx: runtimeContext,
-        directory: request.cwd,
-        executionRunId: request.runId,
-        finiteExecutionRun: true,
-        endpoint: readOpenCodeServerEndpoint(runtimeContext, { env, configuration: request.configuration }),
-        env,
-        permissionMode: request.configuration?.permissionIntent.value ?? null,
-        mcpServers: request.mcpServers,
-        mcpService: context.executionRun.services.mcp,
-        request,
-        signal: context.signal,
-      });
-      return assembly.runtime;
-    },
-    readCheckpointId: (event) => event.kind === 'provider-session-id'
-      ? event.providerSessionId
-      : null,
+    signal: context.signal,
   });
-  return { ...runtime, ...(request.skills ? { skillsDelivered: false } : {}) };
+  const delivery = request.skills ? { skillsDelivered: false } : {};
+  return { ...assembly.runtime, ...delivery };
 }

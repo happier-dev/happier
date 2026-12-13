@@ -1,5 +1,6 @@
 // Real admitted plugin -> existing detached Run host composer -> native OS child.
 // No ApiSessionClient, Happier Session id, or Session context is created by this draft.
+import { assertAgentExecutionRunConversationContract } from '../../../../plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
 import { expect, it } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -16,6 +17,9 @@ import {
   createNativeAgentExecutionRunHostRuntime,
   type NativeAgentRuntimeLeaseIdentity,
 } from '@/agent/runtime/bridges/executionRun/nativeAgentExecutionRun';
+import { createAcpExecutionRunRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { createMuseAgentRuntime } from './runtime.js';
 import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { loadRetainedAgentRuntimeLeaf } from '@/plugins/runtime/runner/loadRetainedAgentRuntimeLeaf';
@@ -174,6 +178,40 @@ async function withDetachedRun(
     }
   }
 }
+
+it('runs the SDK finite and retained conversation contract through Muse MSP', async () => {
+  const scratch = await mkdtemp(join(tmpdir(), 'happier-muse-run-contract-'));
+  const signal = new AbortController().signal;
+  const runtime = createMuseAgentRuntime();
+  const contexts: Array<ReturnType<typeof createAcpExecutionRunRuntimeContextFixture>> = [];
+  const replies = { finite: 0, retained: 0 };
+  const pluginId = 'happier.agent.muse';
+  const cwd = process.cwd();
+  try {
+    await assertAgentExecutionRunConversationContract(async request => {
+      const fixture = await createMuseMspProcessFixture({ ...threeTurns, cwd, auditPath: join(scratch, `${request.runId}.json`) });
+      const exec = createStablePluginExecService({ ...fixture, signal, isOccurrenceCurrent: () => true,
+        async prepareAgentNativeLaunch() { return undefined; },
+      });
+      const context = createAcpExecutionRunRuntimeContextFixture({ pluginId, agentId: 'muse', executionRunId: request.runId,
+        directory: scratch, signal, services: { ...createUnavailablePluginServices(), exec },
+        protocols: { acp: { async open() { throw new Error('Muse uses MSP'); } } },
+      });
+      contexts.push(context);
+      return runtime.sessions.executionRunContextV1!.openConversation(request, context.context);
+    }, kind => ({
+      signal,
+      request: { kind: 'create', runId: `muse-${kind}`, cwd, profile: { pluginId, localId: 'muse' },
+        input: { text: 'Reply with exactly PEBBLE. Do not use tools.' } },
+    }), ({ kind, output }) => {
+      expect(output).toBe(`echo: ISOLATED-HISTORY-000${replies[kind]}`);
+      replies[kind] += 1;
+    });
+  } finally {
+    await Promise.all(contexts.map(context => context.dispose()));
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
 
 it('admits a selected native-file Account for Sessions as well as detached Runs', async () => {
   const home = await mkdtemp(join(tmpdir(), 'muse-selected-native-account-'));

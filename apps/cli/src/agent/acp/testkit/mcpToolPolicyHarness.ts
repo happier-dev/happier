@@ -37,7 +37,7 @@ import { createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runti
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { materializeMcpServerConfigRecord } from '@/mcp/servers/materializeMcpServerConfigRecord';
 import { resolveNodeBackedMcpServerCommand } from '@/mcp/runtime/resolveNodeBackedMcpServerCommand';
-import { createPublicAcpExecutionRun, createPublicAcpSession, type PublicAcpComposerDependencies } from '../runtime/publicSession/createPublicAcpSession';
+import { createPublicAcpExecutionRunConversation, createPublicAcpSession, type PublicAcpComposerDependencies } from '../runtime/publicSession/createPublicAcpSession';
 import { isPrimaryAgentContributionDefinition, readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 
 const require = createRequire(import.meta.url);
@@ -440,8 +440,8 @@ export function createAcpMcpPolicyFixture(params: Readonly<{
             nativeConfigFiles.push(join(capture.env[rootKey]!, params.nativeConfig.directory, params.nativeConfig.fileName));
           }
           return composed;
-        }, openExecutionRunV1: (openRequest, options) =>
-          createPublicAcpExecutionRun(openRequest, options, createComposerDependencies(options)),
+        }, openExecutionRunConversationV1: (openRequest, options) =>
+          createPublicAcpExecutionRunConversation(openRequest, options, createComposerDependencies(options)),
         } } });
       sessionDisposals.push(() => contextFixture.dispose());
       if (!runtime.sessions) throw new Error('The Agent has no Session factory');

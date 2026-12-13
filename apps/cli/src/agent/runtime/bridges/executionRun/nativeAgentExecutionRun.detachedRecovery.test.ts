@@ -6,7 +6,6 @@ import type {
     AgentExecutionRunConversationRuntimeV1,
     AgentExecutionRunRuntimeContextV1,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { createExecutionRunHostBackendFromConversationRuntime } from '../../../../../../../packages/plugin-sdk/src/agentRuntime/executionRun';
 import { createNativeAgentExecutionRunContextLeaseFactory, createNativeAgentExecutionRunHostRuntime, type NativeAgentSessionContextLeaseFactory } from './nativeAgentExecutionRun';
 import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import type { CreateCliExecutionRunBackendParams } from '@/agent/runtime/registry/engineRegistryTypes';
@@ -318,30 +317,28 @@ it.each([
     const lease = { pluginId: 'acme.detached', pluginVersion: '1.0.0', agentId: 'acme.detached/default',
         localAgentId: 'default', occurrenceId: runId, isCurrent: () => true };
     const factory = {
-        async open(request: AgentExecutionRunOpenRequest, context: AgentExecutionRunRuntimeContextV1) {
+        async openConversation(request: AgentExecutionRunOpenRequest, context: AgentExecutionRunRuntimeContextV1) {
             if (request.kind === 'fork') throw new Error('No fork');
             // Only the provider-native conversation is a boundary fake. It can
             // finish normally after an unavailable prompt was denied by its SDK.
-            return await createExecutionRunHostBackendFromConversationRuntime({ request, openConversation: async () => {
-                let listener: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
-                return {
-                    watch(next) { listener = next; return { dispose() { listener = undefined; } }; },
-                    async send(input) {
-                        listener?.({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
-                        if (interaction === 'approval') await context.services.interactions.requestApproval({
-                            kind: 'approval', title: 'Write file',
-                            subject: { kind: 'tool', name: 'Write', input: { path: '/repo/a', content: 'changed' } },
-                        });
-                        else await context.services.interactions.askQuestions({ kind: 'questions', title: 'Choose scope',
-                            questions: [{ id: 'scope', prompt: 'Which scope?', type: 'text', required: true }],
-                        });
-                        listener?.({ kind: 'message-delta', turnId: input.delivery.turnId, channel: 'assistant', text: 'Partial answer' });
-                        listener?.({ kind: 'turn-complete', turnId: input.delivery.turnId });
-                        return { status: 'admitted' as const };
-                    },
-                    async dispose() {},
-                };
-            } });
+            let listener: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
+            return {
+                watch(next) { listener = next; return { dispose() { listener = undefined; } }; },
+                async send(input) {
+                    listener?.({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+                    if (interaction === 'approval') await context.services.interactions.requestApproval({
+                        kind: 'approval', title: 'Write file',
+                        subject: { kind: 'tool', name: 'Write', input: { path: '/repo/a', content: 'changed' } },
+                    });
+                    else await context.services.interactions.askQuestions({ kind: 'questions', title: 'Choose scope',
+                        questions: [{ id: 'scope', prompt: 'Which scope?', type: 'text', required: true }],
+                    });
+                    listener?.({ kind: 'message-delta', turnId: input.delivery.turnId, channel: 'assistant', text: 'Partial answer' });
+                    listener?.({ kind: 'turn-complete', turnId: input.delivery.turnId });
+                    return { status: 'admitted' as const };
+                },
+                async dispose() {},
+            } satisfies AgentExecutionRunConversationRuntimeV1;
         },
     };
     const start = { intent, runClass: 'bounded', retentionPolicy: 'ephemeral', ioMode: 'request_response' } as const;
@@ -382,7 +379,6 @@ it.each(['public', 'narrowed', 'no_tools'] as const)('keeps detached %s native a
     const approve = (name: string, input: { readonly [key: string]: JsonValue } = { path: '/repo/a' }) => context.services.interactions.requestApproval({ kind: 'approval', title: 'Native tool',
         subject: { kind: 'tool', name, input } });
     const factory = {
-        async open(): Promise<never> { throw new Error('Retained input must use the conversation'); },
         async openConversation(_request: AgentExecutionRunOpenRequest, current: AgentExecutionRunRuntimeContextV1): Promise<AgentExecutionRunConversationRuntimeV1> {
             context = current;
             return {
@@ -493,16 +489,7 @@ it.each(lifetimes)('recovers only accepted failure, never an unknown-custody inp
                     async dispose() {},
                 };
     };
-    const factory = {
-        openConversation,
-        async open(request: AgentExecutionRunOpenRequest) {
-            if (request.kind === 'fork') throw new Error('Fixture does not offer fork');
-            return await createExecutionRunHostBackendFromConversationRuntime({ request,
-                readCheckpointId: event => event.kind === 'provider-session-id' ? event.providerSessionId : null,
-                openConversation: () => openConversation(request),
-            });
-        },
-    };
+    const factory = { openConversation };
     const runtime: AgentRuntime = { sessions: { async open() { throw new Error('Unexpected Session'); }, executionRunContextV1: factory } };
     const recovery = vi.fn<NonNullable<CreateCliExecutionRunBackendParams['prepareRuntimeFailureRecovery']>>(async () => ({
         status: 'continue', input: 'Continue where you left off', async prepareResume() { return undefined; },
@@ -576,11 +563,6 @@ it.each(['retained', 'finite'] as const)('keeps detached %s conversation lifetim
         dispose,
     };
     const factory = {
-        async open(request: AgentExecutionRunOpenRequest) {
-            opens.push(request);
-            if (request.kind === 'fork') throw new Error('No fork');
-            return await createExecutionRunHostBackendFromConversationRuntime({ request, openConversation: () => conversation });
-        },
         async openConversation(request: AgentExecutionRunOpenRequest, context: AgentExecutionRunRuntimeContextV1) {
             expect(context.scope).toEqual({ kind: 'execution_run', executionRunId: 'detached-lifetime' });
             expect('session' in context).toBe(false);
@@ -638,7 +620,7 @@ it.each(['unsupported', 'supported', 'pending-custody'] as const)('preserves an 
     const recovery = vi.fn<NonNullable<CreateCliExecutionRunBackendParams['prepareRuntimeFailureRecovery']>>(async () => ({
         status: 'continue', input: 'must not replay completed work', async prepareResume() { return undefined; },
     }));
-    const factory = { async open(): Promise<never> { throw new Error('Finite open is not retained'); }, openConversation };
+    const factory = { openConversation };
     const lease = { pluginId: 'acme.detached', pluginVersion: '1.0.0', agentId: 'acme.detached/default',
         localAgentId: 'default', occurrenceId: 'idle-fixture', isCurrent: () => true };
     let acknowledgeCustody!: () => void;

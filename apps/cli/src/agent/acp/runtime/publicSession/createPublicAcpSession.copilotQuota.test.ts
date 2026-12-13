@@ -110,7 +110,7 @@ describe('Copilot account allowance on the active Session', () => {
           interactions: { async request() { throw new Error('Unexpected interaction'); } },
           media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
           models: publications.services.models, modes: publications.services.modes,
-        }), async openExecutionRunV1() { throw new Error('Unexpected execution run'); } } },
+        }), async openExecutionRunConversationV1() { throw new Error('Unexpected execution run'); } } },
       });
       let session: AgentSessionRuntime | undefined;
       try {

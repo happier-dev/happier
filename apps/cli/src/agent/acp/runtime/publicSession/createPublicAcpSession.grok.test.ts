@@ -61,7 +61,7 @@ it.each([
     const agent = PluginAgentContributionV2Schema.parse(PLUGIN_MANIFEST.contributes.agents?.find(value => value.id === 'grok'));
     const context = createAcpSessionRuntimeContextFixture({ agent, pluginId: PLUGIN_MANIFEST.id, sessionId, directory, signal, publications,
       protocols: { acp: { open: (request, options) => createPublicAcpSession(request, options, dependencies),
-        async openExecutionRunV1() { throw new Error('Unexpected finite request'); } } } });
+        async openExecutionRunConversationV1() { throw new Error('Unexpected finite request'); } } } });
     const configuration = { mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
       permissionIntent: { value: 'default' as const, updatedAtMs: 1 }, options: {} };
     try {
@@ -137,7 +137,7 @@ it('lists and toggles only the hooks of the opened Grok Session over vendor ACP'
     const context = createAcpSessionRuntimeContextFixture({ agent, pluginId: PLUGIN_MANIFEST.id,
       sessionId, directory, signal, publications,
       protocols: { acp: { open: (request, options) => createPublicAcpSession(request, options, dependencies),
-        async openExecutionRunV1() { throw new Error('Unexpected finite request'); } } } });
+        async openExecutionRunConversationV1() { throw new Error('Unexpected finite request'); } } } });
     try {
       const factory = await createGrokAgentRuntime({ plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version }, agent: { id: 'grok' }, signal });
       const session = await factory.sessions!.open({ kind: 'create', sessionId, cwd: directory,
@@ -220,7 +220,7 @@ it.each([
     const context = createAcpSessionRuntimeContextFixture({ agent, pluginId:PLUGIN_MANIFEST.id,
       sessionId:'grok-model-session', directory, signal, publications,
       protocols:{acp:{open:(request,options) => createPublicAcpSession(request,options,dependencies),
-        async openExecutionRunV1() {throw new Error('Unexpected finite request');}}} });
+        async openExecutionRunConversationV1() {throw new Error('Unexpected finite request');}}} });
     let metadata = createTestMetadata({ sessionModelsV1: { v: 1, agentId: 'grok', updatedAt: 1,
       currentModelId: 'native-default', availableModels: [{id:'old-global',name:'Previous global catalog'}] } });
     const publisher = catalogPresent || mode === 'provider-binding' ? null : createSessionRuntimeModelsPublisher({

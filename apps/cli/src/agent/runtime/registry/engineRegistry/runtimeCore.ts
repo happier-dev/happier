@@ -670,7 +670,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 scope: options.scope,
                                 hasParentSessionCustody: host !== undefined && host !== null,
                                 agentExposesSessionRuntime: Boolean(nativeAgentRuntime.sessions),
-                                agentExposesDetachedConversation: typeof executionRunContextV1?.openConversation === 'function',
+                                agentExposesDetachedConversation: executionRunContextV1 !== undefined,
                                 sessionCapabilities: effectiveSessionCapabilities ?? null,
                                 intent: options.start?.intent ?? null,
                                 runClass: options.start?.runClass ?? null,

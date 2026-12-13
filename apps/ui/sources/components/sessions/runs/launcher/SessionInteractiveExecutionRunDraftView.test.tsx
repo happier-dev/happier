@@ -1158,7 +1158,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         const context: AgentExecutionRunRuntimeContextV1 = { plugin: { id: DEEPSEC_MANIFEST.id, version: DEEPSEC_MANIFEST.version },
             contribution: { id: 'deepsec', qualifiedId: `${DEEPSEC_MANIFEST.id}/agents/deepsec` },
             surface: 'agent', invokedAtMs: 1, signal, services, agent: { id: 'deepsec' },
-            protocols: { acp: { open: unexpected, openExecutionRunV1: unexpected } },
+            protocols: { acp: { open: unexpected, openExecutionRunConversationV1: unexpected } },
             scope: { kind: 'execution_run', executionRunId: 'paid-review' },
             executionRun: { id: 'paid-review', services: {
                 get features(): never { return unexpected(); },

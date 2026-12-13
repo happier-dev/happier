@@ -7,7 +7,6 @@ import type {
   AgentRuntimeFactory,
   AgentSessionConfigurationSnapshot,
   AgentSessionRuntime,
-  AgentExecutionRunRuntime,
   AgentExecutionRunConversationRuntimeV1,
   AgentExecutionRunOpenRequest,
   AgentSessionOpenRequest,
@@ -52,9 +51,6 @@ export const createCopilotAgentRuntime: AgentRuntimeFactory = () => ({
       }));
     },
     executionRunContextV1: {
-      open(request, context) {
-        return openCopilot(request, context, (prepared, options) => context.protocols.acp.openExecutionRunV1(prepared, options));
-      },
       async openConversation(request, context) {
         const open = requireAcpExecutionRunConversation(context.protocols.acp);
         return openCopilot(request, context, (prepared, options) => open(prepared, options));
@@ -65,7 +61,7 @@ export const createCopilotAgentRuntime: AgentRuntimeFactory = () => ({
 
 async function openCopilot<
   TRequest extends AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
-  TRuntime extends AgentSessionRuntime | AgentExecutionRunRuntime | AgentExecutionRunConversationRuntimeV1,
+  TRuntime extends AgentSessionRuntime | AgentExecutionRunConversationRuntimeV1,
 >(request: TRequest, context: Pick<AgentRuntimeContext, 'services' | 'signal'>,
   open: (request: TRequest, options: AgentAcpRuntimeOptions) => TRuntime | Promise<TRuntime>,
 ): Promise<TRuntime> {

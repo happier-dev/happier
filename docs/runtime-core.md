@@ -1357,15 +1357,13 @@ for its transcript anchor: a proven block returns its typed refusal, not an
 outcome-unknown timeout. Missing evidence still means unknown; observing a refusal
 does not resend the input or implicitly recover its native occurrence.
 
-Detached long-lived Runs select the same retained-interaction
-eligibility owner as Session-owned Runs. They open the optional
-`sessions.executionRunContextV1.openConversation` operation, which returns the
-existing scope-neutral `AgentExecutionRunConversationRuntimeV1`. The host admits
-each input, correlates its turn, and settles its output without disposing the
-conversation. Host Run settlement disposes it. Missing conversation support
-refuses that retained operation before native opening; the finite `open` facet
-keeps its single-turn terminal semantics. Bundled and installed Agent factories
-use the same operation discovery. Neither open nor recovery supplies a Happier
+Detached Session-primary Runs use the Session factory's declared
+`sessions.executionRunContextV1.openConversation(request, context)`.
+Opening never submits the initial input. For bounded work the host adapts the
+conversation through `createExecutionRunHostBackendFromConversationRuntime` and
+projects its terminal turn as a finite result. For retained work it can admit
+later turns on the same conversation until Run settlement. Both paths use the
+same bundled or installed Agent opener and native launch preparation. Neither open nor recovery supplies a Happier
 Session identity for a detached Run, and recovery retains canonical credential
 preparation and exact native checkpoint admission.
 

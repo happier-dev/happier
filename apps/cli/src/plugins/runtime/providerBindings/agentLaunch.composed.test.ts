@@ -7,7 +7,7 @@ import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import type { AgentProviderBindingMaterializeInput, AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionModelsSnapshot } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentSessionProviderBindingV1Schema, resolveProviderBindingCompatibilityWithFingerprintV1 } from '@happier-dev/protocol';
 
-import { createPublicAcpSession, createPublicAcpExecutionRun, type PublicAcpComposerDependencies } from '@/agent/acp/runtime/publicSession/createPublicAcpSession';
+import { createPublicAcpSession, createPublicAcpExecutionRunConversation, type PublicAcpComposerDependencies } from '@/agent/acp/runtime/publicSession/createPublicAcpSession';
 import { createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
@@ -225,7 +225,7 @@ for (const scenario of cases) {
           } } },
           protocols: { acp: {
             open: (request, options) => createPublicAcpSession(request, options, dependencies),
-            openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, options, dependencies),
+            openExecutionRunConversationV1: (request, options) => createPublicAcpExecutionRunConversation(request, options, dependencies),
           } },
         });
         const runtime = await factory({ plugin: { id: parsed.manifest.id, version: parsed.manifest.version },

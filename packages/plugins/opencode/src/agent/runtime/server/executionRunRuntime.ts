@@ -7,10 +7,20 @@ import { AgentInputImageUnavailableError } from '@happier-dev/plugin-sdk/agents/
 
 import type { OpenCodeRuntimeTurnOperations } from './operations.js';
 import { asRecord, readNonBlankOpaqueIdentifier } from './openCodeParsing.js';
-import { createOpenCodeRuntimeDiagnostic as diagnostic, projectOpenCodeTurnCancellationCause, projectOpenCodeRuntimeIssueDiagnostic } from './openCodeRuntimeEvents.js';
+import { buildOpenCodeProviderErrorIssue, createOpenCodeRuntimeDiagnostic as diagnostic, projectOpenCodeTurnCancellationCause, projectOpenCodeRuntimeIssueDiagnostic } from './openCodeRuntimeEvents.js';
+import type { OpenCodeRuntimeEvent } from './runtimeEvents.js';
 import { buildOpenCodePromptParts, OpenCodePromptProjectionError } from './promptParts.js';
 import { OpenCodePromptIdentityUnresolvedError } from './promptSubmissionError.js';
 
+
+function readOutputLimitFailure(event: Extract<OpenCodeRuntimeEvent, { kind: 'turn-complete' }>) {
+  if (!event.outputLimitReached) return {};
+  return { lengthStop: projectOpenCodeRuntimeIssueDiagnostic(buildOpenCodeProviderErrorIssue({
+    code: 'opencode_provider_session_error',
+    error: new Error('OpenCode stopped at its output limit before the finite helper completed.'),
+    occurredAt: event.emittedAtMs,
+  })) };
+}
 
 /** Scope-neutral projection of the one OpenCode provider conversation owner. */
 export function createOpenCodeExecutionRunConversation(params: Readonly<{
@@ -68,7 +78,7 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
     }
     if (event.kind === 'turn-complete') {
       activeTurnId = null;
-      publish({ kind: 'turn-complete', turnId: event.turnId, emittedAtMs: event.emittedAtMs });
+      publish({ kind: 'turn-complete', turnId: event.turnId, emittedAtMs: event.emittedAtMs, ...readOutputLimitFailure(event) });
       return;
     }
     if (event.kind === 'turn-failed') {

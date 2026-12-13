@@ -59,8 +59,7 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import type { PluginDaemonModuleNamespace } from '@/plugins/runtime/types';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { CLAUDE_PLUGIN } from '@happier-dev/plugins-claude/manifest';
-import { createExecutionRunHostBackendFromConversationRuntime,
-    type AgentRuntime, type AgentExecutionRunConversationEventV1, type AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentRuntime, AgentExecutionRunConversationEventV1, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import { createMutableApiSessionClientFixture, createSessionRecordFixture, type MutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -197,10 +196,10 @@ describe('SCM generation through real host admission', () => {
                                 if (!nativeRuntime?.sessions) throw new Error('Native runtime may open only in the behavior test');
                                 return nativeRuntime.sessions.open(request, context);
                             },
-                            executionRunContextV1: { open: (request, context) => {
+                            executionRunContextV1: { openConversation: (request, context) => {
                                 const sessions = nativeRuntime?.sessions;
                                 if (!sessions?.executionRunContextV1) throw new Error('Native Run context fixture is unavailable');
-                                return sessions.executionRunContextV1.open(request, context);
+                                return sessions.executionRunContextV1.openConversation(request, context);
                             } },
                         } };
                         const configured: unknown = configure(() => nativeBoundary, realAgent,
@@ -447,10 +446,9 @@ describe('SCM generation through real host admission', () => {
                                     sessionId: request.sessionId, emittedAtMs: event.emittedAtMs ?? Date.now() }));
                             } };
                     },
-                    executionRunContextV1: { async open(request) {
+                    executionRunContextV1: { async openConversation(request) {
                         if (request.kind === 'fork') throw new Error('Unexpected fork');
-                        return await createExecutionRunHostBackendFromConversationRuntime({ request,
-                            openConversation: async () => createNativeConversation() });
+                        return createNativeConversation();
                     } },
                 } };
                 const pendingInputs = new Map<string, ExecutionRunAdmittedPendingInputV1[]>();

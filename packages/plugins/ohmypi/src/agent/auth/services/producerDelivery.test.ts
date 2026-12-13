@@ -110,14 +110,14 @@ describe('Oh My Pi service producer to native launch', () => {
             queueMicrotask(() => void listener({ kind: 'resync', authorityChanged: false }));
             return { dispose() {} };
           },
-        } }, protocols: { acp: { open, openExecutionRunV1: open } } };
+        } }, protocols: { acp: { open, openExecutionRunConversationV1: open } } };
         const common = { kind: 'create' as const, cwd: '/workspace', configuration: {
           model: { value: `${row.provider}/selected`, updatedAtMs: 1 }, mode: { value: null, updatedAtMs: 1 },
           permissionIntent: { value: null, updatedAtMs: 1 }, options: {},
         }, launchEnvironment: { values: { ...Object.fromEntries(ownedEnvironmentKeys.map(key => [key, 'fake-ambient'])),
           PI_CODING_AGENT_DIR: home, OMP_PROFILE: 'ambient-omp', PI_PROFILE: 'ambient-pi' }, unset: [] } };
         const opened = finite
-          ? await runtime.sessions.executionRunContextV1!.open({ ...common, runId: 'fake-run', profile: { pluginId: PLUGIN_MANIFEST.id, localId: 'default' }, input: { text: 'Work' } }, context as unknown as AgentExecutionRunRuntimeContextV1)
+          ? await runtime.sessions.executionRunContextV1!.openConversation({ ...common, runId: 'fake-run', profile: { pluginId: PLUGIN_MANIFEST.id, localId: 'default' }, input: { text: 'Work' } }, context as unknown as AgentExecutionRunRuntimeContextV1)
           : await runtime.sessions.open({ ...common, sessionId: 'fake-session' }, context as unknown as AgentSessionRuntimeContext);
         try {
           const launchEnvironment = open.mock.calls[0]?.[0].launchEnvironment;

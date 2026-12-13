@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type {
-  AgentExecutionRunRuntime,
+  AgentExecutionRunConversationRuntimeV1,
   AgentExecutionRunRuntimeContextV1,
   AgentSessionOpenRequest,
   AgentSessionRuntime,
@@ -20,8 +20,8 @@ const { openOpenCodeServerSession } = vi.hoisted(() => ({
   openOpenCodeServerSession: vi.fn(),
 }));
 
-const { openOpenCodeServerExecutionRun } = vi.hoisted(() => ({
-  openOpenCodeServerExecutionRun: vi.fn(),
+const { openOpenCodeServerExecutionRunConversation } = vi.hoisted(() => ({
+  openOpenCodeServerExecutionRunConversation: vi.fn(),
 }));
 
 vi.mock('./server/nativeSession.js', () => ({
@@ -29,7 +29,7 @@ vi.mock('./server/nativeSession.js', () => ({
 }));
 
 vi.mock('./server/nativeExecutionRun.js', () => ({
-  openOpenCodeServerExecutionRun,
+  openOpenCodeServerExecutionRunConversation,
 }));
 
 import { createOpenCodeAgentRuntime } from './nativeRuntime.js';
@@ -46,10 +46,10 @@ function createSession(): AgentSessionRuntime {
   };
 }
 
-function createExecutionRun(): AgentExecutionRunRuntime {
+function createExecutionRun(): AgentExecutionRunConversationRuntimeV1 {
   return {
     send: vi.fn(async () => ({ status: 'admitted' as const })),
-    stop: vi.fn(async () => ({ status: 'requested' as const })),
+    cancel: vi.fn(async () => ({ status: 'requested' as const })),
     watch: () => ({ dispose: () => undefined }),
     dispose: vi.fn(async () => undefined),
   };
@@ -148,7 +148,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
 
   it('opens detached server execution through the run facet without fabricating a Session', async () => {
     const execution = createExecutionRun();
-    openOpenCodeServerExecutionRun.mockResolvedValueOnce(execution);
+    openOpenCodeServerExecutionRunConversation.mockResolvedValueOnce(execution);
     const runtime = createOpenCodeAgentRuntime({
       plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
       agent: { id: 'opencode' },
@@ -172,13 +172,13 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
     } as unknown as AgentExecutionRunRuntimeContextV1;
 
     expect(context).not.toHaveProperty('session');
-    await expect(runtime.sessions.executionRunContextV1?.open(request, context))
+    await expect(runtime.sessions.executionRunContextV1?.openConversation(request, context))
       .resolves.toMatchObject({
         send: execution.send,
-        stop: execution.stop,
+        cancel: execution.cancel,
         watch: execution.watch,
       });
-    expect(openOpenCodeServerExecutionRun).toHaveBeenCalledWith(
+    expect(openOpenCodeServerExecutionRunConversation).toHaveBeenCalledWith(
       expect.objectContaining({ runId: request.runId }),
       context,
     );

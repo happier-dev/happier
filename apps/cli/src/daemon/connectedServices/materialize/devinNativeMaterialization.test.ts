@@ -1,3 +1,4 @@
+import { createFiniteAcpRunFixture } from '../../../agent/acp/testkit/createFiniteAcpRunFixture';
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
@@ -20,7 +21,7 @@ import { normalizePluginDeclarativeAcpRuntime } from '@/agent/acp/runtime/defini
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
 import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
-import { createPublicAcpSession, createPublicAcpExecutionRun, type PublicAcpComposerDependencies } from '@/agent/acp/runtime/publicSession/createPublicAcpSession';
+import { createPublicAcpSession, type PublicAcpComposerDependencies } from '@/agent/acp/runtime/publicSession/createPublicAcpSession';
 import { withAgentPreflightCatalog } from '@/capabilities/probes/withAgentPreflightCatalog';
 import { probeAgentModelsBestEffort, resetAgentModelsProbeCacheForTests } from '@/capabilities/probes/agentModelsProbe';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
@@ -147,7 +148,7 @@ async function nativeTurn(result: Materialized, root: string, route: 'session' |
         expect(publications.modelsSource.read().currentModelId).toBe('model-B-next');
       } finally { subscription.dispose(); await runtime.dispose(); }
     } else {
-      const runtime = await createPublicAcpExecutionRun({ kind: 'create', runId: 'finite', cwd: root,
+      const runtime = await createFiniteAcpRunFixture({ kind: 'create', runId: 'finite', cwd: root,
         profile: { pluginId: 'happier.core', localId: 'delegate' }, input: { text: 'Complete the selected turn.' }, launchEnvironment, mcpServers }, options, dependencies);
       const events: AgentExecutionRunEvent[] = [];
       const subscription = runtime.watch(event => { events.push(event); });

@@ -21,6 +21,7 @@ export type OpenCodeServerRuntimeState = {
   currentTurnPromptAcceptedAtMs: number | null;
   currentTurnIdleObserved: boolean;
   currentTurnTerminalAssistantMessageIds: Set<string>;
+  currentTurnOutputLimitReached: boolean;
   currentTurnPublishedAssistantMessageIds: Set<string>;
   emittedAssistantMessageIds: Set<string>;
 };
@@ -46,6 +47,7 @@ export function createOpenCodeServerRuntimeState(): OpenCodeServerRuntimeState {
     currentTurnPromptAcceptedAtMs: null,
     currentTurnIdleObserved: false,
     currentTurnTerminalAssistantMessageIds: new Set<string>(),
+    currentTurnOutputLimitReached: false,
     currentTurnPublishedAssistantMessageIds: new Set<string>(),
     emittedAssistantMessageIds: new Set<string>(),
   };

@@ -22,18 +22,18 @@ describe('OpenCode finite-run admission lifetime', () => {
         queueMicrotask(() => listener({ kind: 'resync', authorityChanged: false }));
         return { dispose() { listeners.delete(listener); } };
       },
-    } }, protocols: { acp: { openExecutionRunV1: open } } } as unknown as AgentExecutionRunRuntimeContextV1;
+    } }, protocols: { acp: { openExecutionRunConversationV1: open } } } as unknown as AgentExecutionRunRuntimeContextV1;
     const runtime = await createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
       agent: { id: 'opencode' }, signal: context.signal });
     const request = { kind: 'create' as const, runId: 'admitted-run', cwd: '/workspace',
       profile: { pluginId: 'happier.agent.opencode', localId: 'default' }, input: { text: 'Work.' },
       runtimeDescriptorV1: { v: 1 as const, agentId: 'opencode', agent: { backendMode: 'acp' } } };
-    const run = await runtime.sessions!.executionRunContextV1!.open(request, context);
+    const run = await runtime.sessions!.executionRunContextV1!.openConversation(request, context);
     try {
       expect(dispose).not.toHaveBeenCalled();
       await expect(run.send({ text: 'Continue.' })).resolves.toMatchObject({ status: 'admitted' });
       invalidateBeforeOpen = true;
-      await expect(runtime.sessions!.executionRunContextV1!.open({ ...request, runId: 'next-run' }, context))
+      await expect(runtime.sessions!.executionRunContextV1!.openConversation({ ...request, runId: 'next-run' }, context))
         .rejects.toThrow('invalidated before opening');
       expect(open).toHaveBeenCalledOnce();
     } finally { await run.dispose(); }

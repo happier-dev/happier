@@ -157,12 +157,12 @@ describe('Copilot selected native GitHub account', () => {
     const { context: hostContext, materialize } = fixture();
     const open = vi.fn(async () => ({ dispose: async () => {} }));
     const context = { ...hostContext, protocols: {
-      acp: { open, openExecutionRunV1: open, openExecutionRunConversationV1: open },
+      acp: { open, openExecutionRunConversationV1: open },
     } } as unknown as AgentSessionRuntimeContext;
     const runtime = await createCopilotAgentRuntime({} as never);
     await runtime.sessions.open(request, context);
     await runtime.sessions.open({ ...request, kind: 'resume', providerSessionId: 'native-session' }, context);
-    await runtime.sessions.executionRunContextV1!.open({ ...request, executionRunId: 'finite-run' }, context);
+    await runtime.sessions.executionRunContextV1!.openConversation({ ...request, executionRunId: 'finite-run' }, context);
     await runtime.sessions.executionRunContextV1!.openConversation!({ ...request, executionRunId: 'retained-run' }, context);
     expect(materialize).toHaveBeenCalledTimes(4);
     expect(open).toHaveBeenCalledTimes(4);

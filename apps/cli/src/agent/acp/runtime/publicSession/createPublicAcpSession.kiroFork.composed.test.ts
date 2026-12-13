@@ -98,7 +98,7 @@ function nativeKiroFixture(cwd: string, forkCapability: null | { _meta?: { kiro:
             models: host.context.session.services.models,
             modes: host.context.session.services.modes,
           }),
-          async openExecutionRunV1() { throw new Error('Unexpected finite run'); },
+          async openExecutionRunConversationV1() { throw new Error('Unexpected finite run'); },
         } },
       });
       try {

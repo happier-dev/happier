@@ -1186,7 +1186,7 @@ describe('ApiSessionClient socket write readiness', () => {
         surface: 'background' as const, invokedAtMs: 1, agent: { id: 'codex' },
         protocols: { acp: {
           open: async () => { throw new Error('Native Goal control must not open ACP'); },
-          openExecutionRunV1: async () => { throw new Error('Native Goal control must not open ACP'); },
+          openExecutionRunConversationV1: async () => { throw new Error('Native Goal control must not open ACP'); },
         } },
         services: { ...createUnavailablePluginServices(), exec }, session: {
         id: session.id, cwd: directory, activity: 'inactive' as const, providerSessionId: 'fresh-thread', connectedAccounts: [],

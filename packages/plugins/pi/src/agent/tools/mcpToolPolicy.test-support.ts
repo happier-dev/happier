@@ -1,3 +1,4 @@
+import { openFiniteAgentConversation } from '../../../../../plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
@@ -401,7 +402,8 @@ export function createPiMcpToolPolicyContractFixture(options: Readonly<{
     return runtime;
   },
   async openRun(request) {
-    const open = createPiAgentRuntime().sessions.executionRunContextV1!.open;
+    const open = (request: Parameters<typeof openFiniteAgentConversation>[1], context: AgentExecutionRunRuntimeContextV1) =>
+      openFiniteAgentConversation(createPiAgentRuntime().sessions.executionRunContextV1!, request, context);
     return await open({ ...request, mcpServers: addBrokenServer(request.mcpServers),
       mcpServersStrictMode: request.mcpServersStrictMode ?? true,
       launchEnvironment: { values: { PI_CODING_AGENT_DIR: cwd }, unset: [] } },

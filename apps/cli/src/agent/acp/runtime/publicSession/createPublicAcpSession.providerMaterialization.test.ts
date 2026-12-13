@@ -97,7 +97,7 @@ describe('ACP Provider files in a member launch', () => {
             const fixture = createAcpSessionRuntimeContextFixture({ agent, pluginId: parsed.manifest.id,
               sessionId: request.sessionId, directory: root, signal: controller.signal,
               protocols: { acp: { open: (request, options) => createPublicAcpSession(request, options, dependencies),
-                openExecutionRunV1: async () => { throw new Error('Unexpected Run'); } } } });
+                openExecutionRunConversationV1: async () => { throw new Error('Unexpected Run'); } } } });
             try {
               const runtime = await createKimiAgentRuntime({ plugin: { id: parsed.manifest.id, version: parsed.manifest.version },
                 agent: { id: 'kimi' }, signal: controller.signal });

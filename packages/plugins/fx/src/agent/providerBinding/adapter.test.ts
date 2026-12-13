@@ -107,10 +107,10 @@ describe('registered FX Provider binding', () => {
         opened = true;
         return {} as never;
       };
-      const common = { signal: controller.signal, services: { exec }, protocols: { acp: { open, openExecutionRunV1: open } } };
+      const common = { signal: controller.signal, services: { exec }, protocols: { acp: { open, openExecutionRunConversationV1: open } } };
       if (lane === 'session') await runtime.sessions!.open({ kind: 'create', sessionId: 'bound-fx', cwd: process.cwd(), providerBinding: binding },
         { ...common, session: { id: 'bound-fx', services: { nativeLaunch } } } as unknown as AgentSessionRuntimeContext);
-      else await runtime.sessions!.executionRunContextV1!.open({ kind: 'create', runId: 'bound-fx', cwd: process.cwd(), providerBinding: binding, profile: { pluginId: FX_PLUGIN.manifest.id, localId: 'default' }, input: { text: 'Reply OK' } },
+      else await runtime.sessions!.executionRunContextV1!.openConversation({ kind: 'create', runId: 'bound-fx', cwd: process.cwd(), providerBinding: binding, profile: { pluginId: FX_PLUGIN.manifest.id, localId: 'default' }, input: { text: 'Reply OK' } },
         { ...common, executionRun: { services: { nativeLaunch } } } as unknown as AgentExecutionRunRuntimeContextV1);
       expect(opened).toBe(true);
     } finally { controller.abort(); cleanup?.(); await activation.dispose(); }
@@ -310,8 +310,8 @@ describe('registered FX Provider binding', () => {
       const context = { signal: new AbortController().signal, executionRun: { services: { nativeLaunch: Object.freeze({}) } }, services: { exec: { run: async () => {
         probes += 1;
         return { termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } }, stdout: new TextEncoder().encode(JSON.stringify({ kind: 'status', auth: 'AI_GATEWAY_API_KEY', auth_refreshable: false, model: request.providerBinding!.model.id })), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false };
-      } } }, protocols: { acp: { openExecutionRunV1: open, openExecutionRunConversationV1: open } } } as unknown as AgentExecutionRunRuntimeContextV1;
-      await runtime.sessions!.executionRunContextV1!.open(request, context);
+      } } }, protocols: { acp: { openExecutionRunConversationV1: open } } } as unknown as AgentExecutionRunRuntimeContextV1;
+      await runtime.sessions!.executionRunContextV1!.openConversation(request, context);
       await runtime.sessions!.executionRunContextV1!.openConversation!(request, context);
       expect(opened).toBe(2);
       expect(probes).toBe(2);

@@ -17,7 +17,7 @@ import type {
   AgentSessionRuntimeContext,
   AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { AgentInputImageUnavailableError, compareVersions, createExecutionRunHostBackendFromConversationRuntime, readAgentInputImageReferences, resolveVerifiedAgentInputImages } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AgentInputImageUnavailableError, compareVersions, readAgentInputImageReferences, resolveVerifiedAgentInputImages } from '@happier-dev/plugin-sdk/agents/runtime';
 import { claudeHandoffSurface } from '../surfaces/sessions/handoff/providerOps.js';
 import { describeOpenedClaudeTranscriptSource } from '../surfaces/sessions/external/files.js';
 import { isDeepStrictEqual } from 'node:util';
@@ -1424,18 +1424,6 @@ export function createClaudeNativeRuntime(
       },
       executionRunContextV1: {
         openConversation: openExecutionRunConversation,
-        async open(request, context) {
-          if (request.kind === 'fork') {
-            throw new Error('Claude does not support native execution-run fork');
-          }
-          return await createExecutionRunHostBackendFromConversationRuntime({
-            request,
-            openConversation: async () => await openExecutionRunConversation(request, context),
-            readCheckpointId: (event) => event.kind === 'provider-session-id'
-              ? event.providerSessionId
-              : null,
-          });
-        },
       },
     },
     surfaces: {
