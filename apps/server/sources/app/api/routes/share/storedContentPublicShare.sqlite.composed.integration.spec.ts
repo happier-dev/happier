@@ -348,11 +348,18 @@ describe("stored-content public share owner (real SQLite)", () => {
             expect(enabled.json()).toMatchObject({ publicShare: { id: legacyLink.id, commentMode: 'open', useCount: 0 } });
             const created = await app.inject({ method: 'POST', url: '/v1/public-shares', headers: ownerHeaders, payload: {
                 subject: { kind: 'artifact', id: artifactId }, lookupId, keyDerivation: 'fragment_v1', maxUses: 2,
-                encryptedDataKey: wrapGuest(artifactKey), commentMode: 'open', commentVisibility: 'everyone',
+                encryptedDataKey: wrapGuest(artifactKey), commentMode: 'off', commentVisibility: 'everyone',
                 reviewKeys,
             } });
             expect(created.statusCode, created.body).toBe(200);
             const { publicShare, viewerOrigin } = StoredContentPublicShareCreateResponseV1Schema.parse(created.json());
+            // Reopening Share carries only the selected publication, never the guest bearer.
+            for (const commentMode of ['view_only', 'open'] as const) {
+                const updated = await app.inject({ method: 'PATCH', url: `/v1/public-shares/${publicShare.id}`,
+                    headers: ownerHeaders, payload: { artifactId, commentMode } });
+                expect(updated.statusCode, updated.body).toBe(200);
+                expect(updated.json()).toMatchObject({ publicShare: { id: publicShare.id, commentMode } });
+            }
             const url = `/v1/public-shares/${lookupId}`;
             const a = { host: new URL(viewerOrigin).host, 'x-public-share-guest-secret': 'A'.repeat(43) };
             const b = { ...a, 'x-public-share-guest-secret': 'B'.repeat(43) };
@@ -403,10 +410,16 @@ describe("stored-content public share owner (real SQLite)", () => {
             expect(new TextDecoder().decode(openBoxBundleWithSecretKey({
                 bundle: privacyKit.decodeBase64(storedEmail), recipientSecretKey: ownerBox.secretKey,
             })!)).toBe(emailText);
-            const rotated = await app.inject({ method: 'POST', url: '/v1/public-shares', headers: ownerHeaders, payload: {
+            const invalidRotation = await app.inject({ method: 'POST', url: '/v1/public-shares', headers: ownerHeaders, payload: {
                 subject: { kind: 'artifact', id: artifactId }, lookupId: crypto.randomUUID(), keyDerivation: 'fragment_v1',
                 encryptedDataKey: wrapGuest(artifactKey), commentMode: 'off',
                 reviewKeys: { ...reviewKeys, expectedOwnerContentPublicKeyFingerprint: '0'.repeat(64) },
+            } });
+            expect(invalidRotation.statusCode, invalidRotation.body).toBe(400);
+            expect(invalidRotation.json()).toEqual({ error: 'public_share_invalid_review_key' });
+            const rotated = await app.inject({ method: 'POST', url: '/v1/public-shares', headers: ownerHeaders, payload: {
+                subject: { kind: 'artifact', id: artifactId }, lookupId: crypto.randomUUID(), keyDerivation: 'fragment_v1',
+                encryptedDataKey: wrapGuest(artifactKey), commentMode: 'off',
             } });
             expect(rotated.statusCode, rotated.body).toBe(200);
             expect(rotated.json()).toMatchObject({ publicShare: { commentMode: 'off' } });

@@ -404,7 +404,8 @@ async function writeAdmittedArtifactPublicShareInTx(tx: Tx, input: ArtifactPubli
     const rotates = !!input.lookupId && publicShareMaterialRotates(existing, createHash('sha256').update(input.lookupId).digest(), 'fragment_v1');
     const commentMode = input.commentMode ?? (existing ? readArtifactPublicReviewSettings(existing).commentMode
         : mode === 'plain' || input.reviewKeys || input.useReviewDefaults ? defaultArtifactPublicShareCommentModeV1(shareKind) : 'off');
-    const needsReview = commentMode !== 'off' && mode === 'e2ee'
+    // Keep supplied review keys while comments are Off so the owner can enable them later.
+    const needsReview = mode === 'e2ee' && (commentMode !== 'off' || input.reviewKeys !== undefined)
         && (rotates || !existing?.reviewDiscussionId || !existing.sealedDiscussionKey);
     const review = needsReview && input.reviewKeys
         ? await prepareEncryptedArtifactReviewInTx(tx, { accountId: input.userId, authentication: input.authentication, keys: input.reviewKeys })
