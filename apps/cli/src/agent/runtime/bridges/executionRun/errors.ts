@@ -7,7 +7,7 @@ import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { AgentIdV1Schema } from '@happier-dev/protocol/agents/agentIdV1';
 import { ExecutionRunContextRefusalReasonSchema, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { readAgentStartupFailureDetails, sanitizeSessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readAgentStartupFailureDetails, readSessionRuntimeFailureCause, sanitizeSessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@/agent/runtime/turns/runtimeTurnOperations';
@@ -18,7 +18,7 @@ import { isSensitiveUrlPathSegment } from '@happier-dev/protocol/browser/diagnos
 import axios from 'axios';
 import { normalizeConnectedServiceUxDiagnosticV1, readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
-import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1Schema, projectActionFailureCauseV1, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
 import { redactPluginInvocationResultData } from '@happier-dev/cli-common/plugins/registration';
 
@@ -123,9 +123,9 @@ export function readExecutionRunProviderRefusal(error: unknown): ProviderErrorV1
 }
 
 function readExecutionRunFailureCause(error: unknown, providerError?: ProviderErrorV1) {
-  return providerError?.failureCause
-    ?? ActionFailureCauseV1Schema.safeParse(error && typeof error === 'object' && 'failureCause' in error
+  return ActionFailureCauseV1Schema.safeParse(error && typeof error === 'object' && 'failureCause' in error
       ? error.failureCause : undefined).data
+    ?? providerError?.failureCause
     ?? (isPluginError(error) ? ActionFailureCauseV1Schema.safeParse(error.data.failureCause).data : undefined);
 }
 
@@ -145,14 +145,15 @@ function readExecutionRunContextRefusalReason(error: unknown) {
   return ExecutionRunContextRefusalReasonSchema.safeParse(error.details.reason).data;
 }
 
-export function projectExecutionRunError(error: unknown, context?: Readonly<{ runId: string }>): NonNullable<ExecutionRunState['error']> & Readonly<{ message: string }> {
+export function projectExecutionRunError(error: unknown, context?: Readonly<{ runId: string; requestId?: string | null }>): NonNullable<ExecutionRunState['error']> & Readonly<{ message: string }> {
   recordExecutionRunHttpFailure(error, value => value, context);
   const issue = readExecutionRunRuntimeIssue(error);
   const runtimeIssueV1 = issue ? projectRuntimeIssueForServer(issue) : undefined;
   const uxDiagnostic = readConnectedServiceUxDiagnosticFromError(error);
   const reason = readTeamCredentialRefusal(error)?.reason ?? readExecutionRunContextRefusalReason(error);
   const providerError = readExecutionRunProviderRefusal(error);
-  const failureCause = readExecutionRunFailureCause(error, providerError);
+  const cause = readExecutionRunFailureCause(error, providerError);
+  const failureCause = cause && !('kind' in cause) && !cause.requestId && context?.requestId ? { ...cause, requestId: context.requestId } : cause;
   const message = runtimeIssueV1 ? runtimeIssueV1.sanitizedPreview ?? 'Execution failed' : readExecutionRunErrorMessage(error);
   return { code: readExecutionRunErrorCode(error) ?? 'execution_run_failed', message,
     ...(uxDiagnostic ? { uxDiagnostic } : {}),
@@ -244,7 +245,21 @@ export function createExecutionRunCodedError(code: string, message: string): Err
 }
 
 export function createExecutionRunDiagnosticError(diagnostic: AgentRuntimeDiagnosticDataV1, occurredAt: number, agentId?: string): Error {
+  const details = diagnostic.details;
+  const actionCause = ActionFailureCauseV1Schema.safeParse(details && typeof details === 'object' && 'failureCause' in details
+    ? details.failureCause : undefined).data;
+  const runtimeCause = actionCause ? undefined : readSessionRuntimeFailureCause(diagnostic);
+  const nativeCode = runtimeCause?.providerErrorCode ?? runtimeCause?.code;
+  const failureCause = actionCause ?? runtimeCause?.actionCause ?? (runtimeCause ? readActionFailureCauseV1({
+    phase: `agent.${runtimeCause.phase}`,
+    errorClass: 'Error',
+    errorCode: diagnostic.code,
+    httpStatus: runtimeCause.httpStatus ?? null,
+    ...(nativeCode === undefined ? {} : { nativeErrorCode: String(nativeCode) }),
+    nativeErrorReason: runtimeCause.failureReason,
+  }) : undefined);
   return Object.assign(createExecutionRunCodedError(diagnostic.code, diagnostic.message ?? diagnostic.code), {
+    ...(failureCause ? { failureCause } : {}),
     // The issue's preview quotes the message; the Error keeps it raw for the one masking projector.
     runtimeIssueV1: classifyPrimarySessionRuntimeIssue({ cause: 'session_error', occurredAt, provider: agentId,
       error: diagnostic.message === undefined ? diagnostic : { ...diagnostic, message: readExecutionRunErrorMessage(diagnostic, '') } }),

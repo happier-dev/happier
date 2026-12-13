@@ -218,13 +218,17 @@ describe('workflow detached Execution Run step executor', () => {
     expect(approvals).toBe(1);
     if (decision === 'unknown') {
       if (!approval) throw new Error('Expected retained native start Approval');
+      const failureCause = { phase: 'execution.run.start', errorClass: 'Error', errorCode: 'ECONNRESET',
+        httpStatus: null, requestId: approval.executionOriginV1.requestId } as const;
       approval = ApprovalRequestV2Schema.parse({ ...approval, status: 'outcome_unknown',
         decision: { kind: 'approve', authority: 'present_user', decidedAtMs: Date.now() },
         execution: { executedAtMs: Date.now(), ok: false, effectAttempted: true,
-          errorCode: 'approval_execution_outcome_unknown', error: 'Acknowledgement lost' } });
+          errorCode: 'approval_execution_outcome_unknown', error: 'Acknowledgement lost', failureCause } });
       expect(await makeCoordinator().run(input)).toMatchObject({ state: 'interrupted', reason: 'approval_execution_outcome_unknown' });
       expect(await makeCoordinator().run(input)).toMatchObject({ state: 'interrupted', reason: 'approval_execution_outcome_unknown' });
-      expect(store.list().find(row => row.blockId === params.step.id)).toMatchObject({ lifecycle: 'outcome_uncertain' });
+      expect(store.list().find(row => row.blockId === params.step.id)).toMatchObject({
+        lifecycle: 'outcome_uncertain', failureCause,
+      });
       expect(approvals).toBe(1);
       expect(starts).toBe(0);
       return;
@@ -247,10 +251,13 @@ describe('workflow detached Execution Run step executor', () => {
     { approvalProfileId: null, decision: 'approve' },
     { approvalProfileId: null, decision: 'reject' },
     { approvalProfileId: null, decision: 'approve', refusal: true },
+    { approvalProfileId: null, decision: 'approve', unknown: true },
   ] as const)('retains a shared Run send approval across coordinator reclaim (%j)', async (scenario) => {
     const { approvalProfileId, decision } = scenario;
     const refusal = 'refusal' in scenario;
-    const failureCause = { phase: 'execution.run.send', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } as const;
+    const unknown = 'unknown' in scenario;
+    const failureCause = { phase: 'execution.run.send', errorClass: 'Error', errorCode: 'ECONNRESET',
+      httpStatus: null, requestId: 'original-native-send' } as const;
     let approvals = 0;
     let sends = 0;
     let starts = 0;
@@ -283,6 +290,8 @@ describe('workflow detached Execution Run step executor', () => {
         sends++; localInputId = String(request.localInputId);
         if (refusal) throw createActionExecuteFailureError({ ok: false, errorCode: 'target_unavailable',
           error: 'Target unavailable', failureCause });
+        if (unknown) throw createActionExecuteFailureError({ ok: false, errorCode: 'execution_run_send_outcome_unknown',
+          error: 'Acknowledgement lost', failureCause });
         return { ok: true };
       },
       executionRunGet: async (_sessionId, request) => {
@@ -313,6 +322,17 @@ describe('workflow detached Execution Run step executor', () => {
     expect(await actionExecutor.execute('approval.request.decide', { artifactId: 'retained-send-review', decision },
       { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account-1',
         actionCaller: { kind: 'host' }, actionRequestId: 'retained-decision' })).toMatchObject({ ok: true });
+    if (unknown) {
+      expect(await makeCoordinator().run(input)).toMatchObject({ state: 'interrupted' });
+      expect(store.list().find(row => row.blockId === params.step.id)).toMatchObject({
+        lifecycle: 'outcome_uncertain', failureCause,
+      });
+      expect(await makeCoordinator().run(input)).toMatchObject({ state: 'interrupted' });
+      expect(sends).toBe(1);
+      expect(starts).toBe(0);
+      expect(approvals).toBe(1);
+      return;
+    }
     expect(await makeCoordinator().run(input)).toMatchObject(refusal ? { state: 'interrupted', reason: 'target_unavailable' }
       : decision === 'approve' ? { state: 'succeeded' } : { state: 'interrupted', reason: 'approval_rejected' });
     expect(store.list().find(row => row.blockId === params.step.id)).toMatchObject(decision === 'approve'
@@ -468,19 +488,21 @@ describe('workflow detached Execution Run step executor', () => {
     },
   );
 
-  it('retains the classified detached startup failure cause on the Workflow invocation', async () => {
+  it.each(['noRunCreated', 'outcomeUnknown'] as const)('retains the classified detached startup failure cause (%s)', async runCreation => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const params = baseParams({ execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default',
       conversation: { kind: 'fresh' } } });
     const failureCause = { phase: 'execution.run.start', errorClass: 'Error',
       errorCode: 'ECONNRESET', httpStatus: null } as const;
+    let requestId: string | undefined;
     const executionRunGet = vi.fn(async () => completedRun('unexpected-run', 'unexpected-input', {}));
     const actionExecutor = createActionExecutor({
       executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
-      executionRunStart: async () => ({
-        ok: false, errorCode: 'target_unavailable', error: 'Target unavailable', failureCause,
-        details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } },
-      }),
+      executionRunStart: async (_sessionId, _request, options) => {
+        requestId = options?.actionRequestId;
+        return { ok: false, errorCode: 'target_unavailable', error: 'Target unavailable', failureCause,
+          details: { executionRunStart: { v: 1, runCreation } } };
+      },
       executionRunGet,
     });
     const executeStep = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, workDepth: 0,
@@ -490,10 +512,79 @@ describe('workflow detached Execution Run step executor', () => {
     await expect(coordinator.run({ runId: params.runId,
       definition: { version: 1, inputs: [], defaults: params.execution, blocks: [params.step] },
       inputs: {}, executionTarget: { kind: 'detached_run' }, authorization: params.authorization,
-    })).resolves.toEqual({ state: 'interrupted', reason: 'target_unavailable' });
-    expect(store.list().find(row => row.blockId === params.step.id))
-      .toMatchObject({ lifecycle: 'failed', reason: 'target_unavailable', failureCause });
+    })).resolves.toEqual({ state: runCreation === 'noRunCreated' ? 'interrupted' : 'outcome_uncertain', reason: 'target_unavailable' });
+    expect(requestId).toEqual(expect.stringMatching(/:execution-run-start$/u));
+    expect(store.list().find(row => row.blockId === params.step.id)).toMatchObject({
+      lifecycle: runCreation === 'noRunCreated' ? 'failed' : 'outcome_uncertain',
+      reason: 'target_unavailable', failureCause: { ...failureCause, requestId },
+    });
     expect(executionRunGet).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { disposition: 'rejected', errorCode: 'execution_run_not_allowed', lifecycle: 'failed' },
+    { disposition: 'acknowledgement_lost', errorCode: 'execution_run_send_outcome_unknown', lifecycle: 'outcome_uncertain' },
+    { disposition: 'result_lost', errorCode: 'execution_run_send_outcome_unknown', lifecycle: 'outcome_uncertain' },
+  ] as const)('keeps the typed cause and input custody of a retained send ($disposition)', async ({ disposition, errorCode, lifecycle }) => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const params = baseParams({ execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default',
+      conversation: { kind: 'shared_run' } } });
+    const runId = 'retained-cause';
+    const followup = { ...params.step, id: 'followup' };
+    let initialInputId: string | undefined;
+    let followupInputId: string | undefined;
+    let requestId: string | undefined;
+    const failureCause = { phase: 'execution.run.send', errorClass: 'Error',
+      errorCode: disposition === 'rejected' ? 'execution_run_not_allowed' : 'ECONNRESET', httpStatus: null } as const;
+    const send = vi.fn<NonNullable<ActionExecutorDeps['detachedExecutionRunSend']>>(async (_sessionId, input, options) => {
+      expect(input.runId).toBe(runId);
+      followupInputId = input.localInputId;
+      requestId = options?.actionRequestId;
+      if (disposition === 'result_lost') return { ok: true };
+      // The response's exact Action context is available even if the native
+      // cause was projected before it reached the Action transport.
+      return { ok: false, code: errorCode, message: errorCode, failureCause };
+    });
+    const actionExecutor = createActionExecutor({
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+      executionRunStart: async (_sessionId, input) => {
+        initialInputId = input.localInputId;
+        return { runId, callId: 'call', sidechainId: 'side' };
+      },
+      detachedExecutionRunSend: send,
+      executionRunGet: async (_sessionId, request) => {
+        if (request.waitForInputId === initialInputId && initialInputId) return completedRun(runId, initialInputId, { done: true });
+        expect(request.waitForInputId).toBe(followupInputId);
+        if (disposition !== 'result_lost' || !followupInputId || !requestId) throw new Error('Unexpected follow-up observation');
+        const { run } = completedRun(runId, followupInputId, 'unused');
+        return { run: { ...run, inputTurns: { occurrenceId: run.inputTurns.occurrenceId, last: {
+          turnId: `turn-${followupInputId}`, inputIds: [followupInputId], state: 'failed',
+          error: { code: errorCode, failureCause: { ...failureCause, requestId } },
+        } } } };
+      },
+    });
+    const executeStep = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, workDepth: 0,
+      buildActionContext: execution => ({ ...buildActionContext(execution),
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'execution.run.send': ['agent'] } }) }),
+      resolveSharedRunConversation: async () => store.list().some(row => row.blockId === params.step.id && row.lifecycle === 'completed')
+        ? { runId, machineId: 'machine-1', directory: '/repo', runtimeSelection: projectWorkflowRetainedRuntimeSelectionV1(params.execution) }
+        : null,
+      resolveProducerConversation: async () => null });
+    const coordinator = createWorkflowCoordinator({ store, executeStep,
+      resolveWorkspace: async () => ({ ok: true, workspace: params.workspace }) });
+    const input = { runId: params.runId,
+      definition: { version: 1 as const, inputs: [], defaults: params.execution, blocks: [params.step, followup] },
+      inputs: {}, executionTarget: params.executionTarget, authorization: params.authorization };
+    await coordinator.run(input);
+    await coordinator.run(input);
+
+    expect(store.list().find(row => row.blockId === params.step.id)).toMatchObject({ lifecycle: 'completed', result: { done: true } });
+    expect(send).toHaveBeenCalledOnce();
+    expect(requestId).toBe(`${followupInputId}:execution-run-send`);
+    const settled = store.list().find(row => row.blockId === followup.id);
+    expect(settled).toMatchObject({ lifecycle, reason: errorCode, failureCause: { ...failureCause, requestId } });
+    if (disposition === 'result_lost') expect(settled?.execution).toMatchObject({ kind: 'detached_run', runId, localInputId: followupInputId });
+    else expect(settled?.execution).toBeUndefined();
   });
 
   it('stores the exact Team offer refusal on a failed detached Workflow invocation', async () => {

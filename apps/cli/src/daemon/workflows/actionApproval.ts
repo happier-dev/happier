@@ -1,5 +1,5 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
-import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { prepareActionCompletionV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { ApprovalRequestPublicReadSchema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -16,6 +16,12 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import type { MachineActionDirectTargetTransport } from '@/session/actions/createCliActionDeps';
 
 type ActionExecution = Extract<NonNullable<WorkflowProgressEnvelopeV1['execution']>, { kind: 'action' }>;
+type ApprovalSettlement = Extract<WorkflowInvocationRecoveryObservation, { kind: 'completed' | 'failed' | 'unresolved' | 'outcome_uncertain' }>;
+
+/** Use the admitted Action identity only when the producer did not supply one. */
+export function withWorkflowActionFailureRequestId(cause: ActionFailureCauseV1 | undefined, requestId: string): ActionFailureCauseV1 | undefined {
+  return cause && !('kind' in cause) && cause.requestId === undefined ? { ...cause, requestId } : cause;
+}
 
 /** In-process custody for approval and Machine execution within a Workflow Run. */
 export type WorkflowActionApprovalContext = ActionExecutorContext & Readonly<{
@@ -59,7 +65,7 @@ export async function readWorkflowActionApprovalSettlement(params: Readonly<{
   runId: string;
   execution: ActionExecution;
   read: (artifactId: string) => Promise<unknown>;
-}>): Promise<WorkflowInvocationRecoveryObservation | null> {
+}>): Promise<ApprovalSettlement | null> {
   const envelope = ActionApprovalRequestCreatedResultSchema.safeParse(params.execution.output);
   if (!envelope.success) return null;
   const builtin = envelope.data.actionId === params.execution.actionId && envelope.data.actionId !== 'action.invoke';
@@ -95,13 +101,16 @@ export async function readWorkflowActionApprovalSettlement(params: Readonly<{
     if (request.data.status === 'canceled') return { kind: 'failed', code: 'approval_canceled' };
     const execution = request.data.execution;
     if (!execution) return { kind: 'unresolved', code: 'approval_required' };
+    const failureCause = !execution.ok && 'failureCause' in execution
+      ? withWorkflowActionFailureRequestId(execution.failureCause, params.execution.actionRequestId) : undefined;
     if (request.data.status === 'outcome_unknown' || !execution.ok && isActionOutcomeUnknownErrorCodeV1(execution.errorCode)) {
-      return { kind: 'outcome_uncertain', code: execution.errorCode ?? 'approval_execution_outcome_unknown' };
+      return { kind: 'outcome_uncertain', code: execution.errorCode ?? 'approval_execution_outcome_unknown',
+        ...(failureCause === undefined ? {} : { failureCause }) };
     }
     const completion = prepareActionCompletionV1(undefined, execution.ok ? { ok: true, result: execution.result }
       : { ok: false, errorCode: execution.errorCode ?? 'action_failed', error: execution.error ?? 'action_failed',
         ...('details' in execution ? { details: execution.details } : {}),
-        ...('failureCause' in execution ? { failureCause: execution.failureCause } : {}) });
+        ...(failureCause === undefined ? {} : { failureCause }) });
     if (completion.kind === 'completed') return { kind: 'completed', result: completion.value };
     if (completion.kind === 'awaiting') return { kind: 'outcome_uncertain', code: 'outcome_uncertain' };
     return { kind: 'failed', code: completion.errorCode,

@@ -240,7 +240,7 @@ export type WorkflowStepExecutionResult = (
   | Readonly<{ kind: 'failed'; code: string; message?: string; reasonDetails?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['details']; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; failureCause?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause']; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'needs_attention'; code: string; message?: string; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; failureCause?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause']; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'cancelled'; code?: string; usage?: WorkflowUsageV1 }>
-  | Readonly<{ kind: 'outcome_uncertain'; code: string; usage?: WorkflowUsageV1 }>
+  | Readonly<{ kind: 'outcome_uncertain'; code: string; failureCause?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause']; usage?: WorkflowUsageV1 }>
 ) & Readonly<{ replyOutcome?: WorkflowProgressEnvelopeV1['replyOutcome'] }>;
 
 export type WorkflowStepExecutor = (params: Readonly<{
@@ -3315,7 +3315,9 @@ async function executeActionBlock(
         signal: context.signal ?? new AbortController().signal,
       }));
       assertWorkflowAbortSignal(context);
-      if (!observed.ok && isActionOutcomeUnknownErrorCodeV1(observed.errorCode)) return await fail(observed.errorCode, 'outcome_uncertain');
+      if (!observed.ok && isActionOutcomeUnknownErrorCodeV1(observed.errorCode)) {
+        return await fail(observed.errorCode, 'outcome_uncertain', false, undefined, observed.failureCause);
+      }
       const phase = prepareActionCompletionV1(undefined, observed);
       if (phase.kind === 'completed') settlement = { kind: 'completed', result: phase.value };
       else if (phase.kind === 'failed') {
@@ -3334,7 +3336,9 @@ async function executeActionBlock(
         } }));
     }
     if (!settlement || settlement.kind === 'unresolved') throw new WorkflowControlBoundary('paused', settlement?.code ?? 'approval_unavailable');
-    if (settlement.kind === 'outcome_uncertain') return await fail(settlement.code, 'outcome_uncertain');
+    if (settlement.kind === 'outcome_uncertain') {
+      return await fail(settlement.code, 'outcome_uncertain', false, undefined, settlement.failureCause);
+    }
     if (settlement.kind !== 'completed') {
       if (settlement.kind === 'failed') {
         await trySettleStaleSessionAttentionFailure({
@@ -4218,12 +4222,12 @@ async function executeStepBlock(
     }
     const generationContinuationRefused = execution.kind === 'needs_attention' && !rejoining && !durableExecution
       && (execution.code === 'continuation_unavailable' || execution.code === 'workflow_conversation_unavailable');
+    const failureCause = 'failureCause' in execution ? execution.failureCause : undefined;
     if (classifyWorkflowReviewEntryV1({ mayEnterReview: !context.signal?.aborted, pauseForReview: step.pauseForReview === true,
       isGeneration: isReviewGeneration, inputCompleted: false, observation: execution,
       continuationRefusedBeforeAdmission: generationContinuationRefused }) === 'waiting_for_review') {
       const row = await enterReview({ key, lifecycle: 'waiting_for_review', reason: execution.code,
-        ...((execution.kind === 'failed' || execution.kind === 'needs_attention') && execution.failureCause
-          ? { failureCause: execution.failureCause } : {}),
+        ...(failureCause ? { failureCause } : {}),
         ...((execution.kind === 'failed' || execution.kind === 'needs_attention') && execution.runtimeIssueV1 ? { runtimeIssueV1: execution.runtimeIssueV1 } : {}),
         ...(execution.kind === 'failed' && execution.reasonDetails ? { reasonDetails: execution.reasonDetails } : {}),
         ...(execution.kind === 'failed' && execution.message !== undefined ? { reasonMessage: execution.message } : {}),
@@ -4273,8 +4277,7 @@ async function executeStepBlock(
       key,
       lifecycle: failStopClosure ? 'cancelled' : execution.kind,
       reason,
-      ...((execution.kind === 'failed' || execution.kind === 'needs_attention') && execution.failureCause && reason === execution.code
-        ? { failureCause: execution.failureCause } : {}),
+      ...(failureCause && reason === execution.code ? { failureCause } : {}),
       ...((execution.kind === 'failed' || execution.kind === 'needs_attention') && execution.runtimeIssueV1 && reason === execution.code
         ? { runtimeIssueV1: execution.runtimeIssueV1 } : {}),
       ...(execution.kind === 'failed' && execution.reasonDetails && reason === execution.code

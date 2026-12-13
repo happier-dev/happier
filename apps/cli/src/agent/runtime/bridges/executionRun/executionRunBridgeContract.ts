@@ -5,6 +5,7 @@ import type {
   ExecutionRunResultContractV1,
   SessionInputCausalPermissionAuthorityV1,
 } from '@happier-dev/protocol';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 export type ExecutionRunObservedInputTurn = Readonly<{
   occurrenceId: string;
@@ -94,6 +95,7 @@ export interface ExecutionRunHostBridgeContract {
       resume?: boolean;
       delivery?: unknown;
       localInputId?: string;
+      actionRequestId?: string;
       resultContract?: ExecutionRunResultContractV1;
       structuredInput?: import('@happier-dev/protocol').HappierStructuredInputV1;
       causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
@@ -104,7 +106,7 @@ export interface ExecutionRunHostBridgeContract {
       /** Host-private exact-input interaction target; never an RPC field. */
       permissionRequestStore?: ExecutionRunPermissionRequestStore;
     }>,
-  ): Promise<{ ok: boolean; errorCode?: string; error?: string }>;
+  ): Promise<{ ok: boolean; errorCode?: string; error?: string; failureCause?: ActionFailureCauseV1 }>;
   ensure(
     runId: string,
     params: Readonly<{ actionInvocation?: ExecutionRunState['actionInvocation']; resume?: boolean; signal?: AbortSignal; causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1 }>,

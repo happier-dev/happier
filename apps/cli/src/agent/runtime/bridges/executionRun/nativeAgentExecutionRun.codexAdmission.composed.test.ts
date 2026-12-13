@@ -245,8 +245,13 @@ describe('native start admission through the host Run adapter', () => {
             { id: 'review', name: 'review', path: '/skills/review/SKILL.md', displayName: 'Review' },
           ] } };
           const delivery = host.deliverInput(runtimeId, input);
-          if (overflow) await expect(delivery.then(() => null, readExecutionRunErrorCode)).resolves.toBe('provider_input_too_large');
-          else await expect(delivery).resolves.toMatchObject({ status: 'admitted' });
+          if (!overflow) {
+            await expect(delivery).resolves.toMatchObject({ status: 'admitted' });
+          } else if (kind === 'retained') {
+            await expect(delivery).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'provider_input_too_large' } });
+          } else {
+            await expect(delivery.then(() => null, readExecutionRunErrorCode)).resolves.toBe('provider_input_too_large');
+          }
           const turnStarts = requests.filter(request => request.method === 'turn/start');
           expect(turnStarts).toHaveLength(1);
           const submitted = turnStarts[0]?.params.input;
@@ -337,14 +342,14 @@ describe('native start admission through the host Run adapter', () => {
       const unsubscribe = host.subscribeProviderInputOutcomes?.(observeOutcome);
       try {
         const { runtimeId } = await host.provisionRuntime();
-        await expect(host.deliverInput(runtimeId, { text: 'Reply OK.' }, { localId: 'refused-input' })
-          .then(() => null, readExecutionRunErrorCode)).resolves.toBe('provider_request_rejected');
+        const admission = await host.deliverInput(runtimeId, { text: 'Reply OK.' }, { localId: 'refused-input' });
+        expect(admission).toMatchObject({ status: 'rejected', diagnostic: { code: 'provider_request_rejected' } });
         expect(requests.filter(({ method }) => method === 'turn/start')).toHaveLength(1);
         expect(observeOutcome).toHaveBeenCalledWith(expect.objectContaining({
           kind: 'rejected_before_effect', localId: 'refused-input',
           diagnostic: expect.objectContaining({ code: 'provider_request_rejected' }),
         }));
-        expect(JSON.stringify(observeOutcome.mock.calls)).not.toContain('PRIVATE_PROVIDER_DETAIL');
+        expect(JSON.stringify({ admission, observations: observeOutcome.mock.calls })).not.toContain('PRIVATE_PROVIDER_DETAIL');
       } finally {
         unsubscribe?.();
         await host.dispose();

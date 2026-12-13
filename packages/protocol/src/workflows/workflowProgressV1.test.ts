@@ -328,6 +328,11 @@ describe('workflow progress v1', () => {
     expect(applyWorkflowInvocationFactV1(held, {}, {
       previousLifecycle: 'waiting_for_approval', lifecycle: 'needs_attention', observedAtMs: 2,
     }).reason).toEqual({ code: 'approval_required' });
+    const failureCause = { phase: 'execution.run.send', errorClass: 'Error',
+      errorCode: 'ECONNRESET', httpStatus: null, requestId: 'original-send' } as const;
+    expect(applyWorkflowInvocationFactV1(held, { reason: 'execution_run_send_outcome_unknown', failureCause }, {
+      previousLifecycle: 'waiting_for_approval', lifecycle: 'outcome_uncertain', observedAtMs: 2,
+    }).reason).toEqual({ code: 'execution_run_send_outcome_unknown', failureCause });
   });
   it('retires an approval hold with the exact terminal native failure', () => {
     const held = WorkflowProgressEnvelopeV1Schema.parse({

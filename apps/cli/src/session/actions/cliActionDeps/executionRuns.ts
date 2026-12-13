@@ -172,6 +172,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     opts?: ExecutionRunActionTransportOptions,
   ): Promise<unknown> => {
     const isStart = method === SESSION_RPC_METHODS.EXECUTION_RUN_START;
+    const isSend = method === SESSION_RPC_METHODS.EXECUTION_RUN_SEND;
     const failure = (code: string, runCreation: 'noRunCreated' | 'outcomeUnknown', message?: string,
       failureCause?: ActionFailureCauseV1) => ({
       ok: false as const,
@@ -274,21 +275,22 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         ? 'noRunCreated'
         : 'outcomeUnknown';
       if (
-        method === SESSION_RPC_METHODS.EXECUTION_RUN_SEND
+        isSend
         && requestDisposition !== 'notSent'
       ) {
         return failure(
           'execution_run_send_outcome_unknown',
           'outcomeUnknown',
           'The execution-run input may have been accepted before its response failed',
+          projectActionFailureCauseV1(error, method),
         );
       }
       if (isExecutionRunActionAbort(error, opts?.signal)) {
         return failure('cancelled', runCreation);
       }
-      // A failed Start keeps its transport's code-only cause (for example ECONNRESET) under the outer disposition.
+      // Start and Send keep the transport's code-only cause under the outer disposition.
       return failure('execution_run_target_unavailable', runCreation, undefined,
-        isStart ? projectActionFailureCauseV1(error, method) : undefined);
+        isStart || isSend ? projectActionFailureCauseV1(error, method) : undefined);
     }
     // A received refusal is not a lost acknowledgement. Keep it outside the
     // transport uncertainty handler and ahead of any successful Run schema.

@@ -27,6 +27,8 @@ export type ExecutionRunHostRuntimeMessageHandler = (message: AgentMessage) => v
 export type ExecutionRunHostRuntimeEvent = AgentSessionRuntimeEvent
     | Readonly<{ kind: 'recovery-waiting'; turnId: string; recovery: SessionUsageLimitRecoveryV1 }>
     | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'input-accepted' }>, 'sessionId' | 'sequence'>
+    | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'input-rejected' }>, 'sessionId' | 'sequence'>
+    | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'input-custody-unknown' }>, 'sessionId' | 'sequence'>
     | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'runtime-ended' }>, 'sessionId' | 'sequence'>;
 
 export type ExecutionRunRuntimeProvisionOptions = Readonly<{

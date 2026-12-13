@@ -1414,10 +1414,10 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             return;
         }
         if (!active) return;
-        if (event.kind === 'input-accepted') {
+        if (event.kind === 'input-accepted' || event.kind === 'input-rejected' || event.kind === 'input-custody-unknown') {
             const evidence = { ...event, emittedAtMs: event.emittedAtMs ?? Date.now() };
             for (const listener of runtimeEventListeners) listener(evidence);
-            return;
+            if (event.kind === 'input-accepted') return;
         }
         if (event.kind === 'input-rejected' || event.kind === 'input-custody-unknown' || event.kind === 'input-delivery-failed') {
             // Typed non-admission/custody facts prohibit continuation regardless
@@ -2732,15 +2732,36 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                     return rejectStructuredInputBeforeProviderEffect(error);
                 }
                 resolvedInput = withSupportedNativeOutputSchema(resolvedInput, params.options.selectedModelSupportsStructuredOutput);
-                await operations.steerInFlightTurn(resolvedInput.text, {
-                    ...meta,
-                    localId,
-                    ...(resolvedInput.structuredInput === undefined ? {} : { structuredInput: resolvedInput.structuredInput }),
-                    ...(resolvedInput.outputSchema === undefined ? {} : { outputSchema: resolvedInput.outputSchema }),
-                    ...(meta?.userMessageSeq !== undefined ? { userMessageSeq: meta.userMessageSeq } : {}),
-                    ...(meta?.userMessageSeqs ? { userMessageSeqs: meta.userMessageSeqs } : {}),
-                    ...(meta?.causalPermissionAuthority ? { causalPermissionAuthority: meta.causalPermissionAuthority } : {}),
-                });
+                const observed: { outcome?: SessionProviderInputOutcome } = {};
+                const observe = (outcome: SessionProviderInputOutcome) => {
+                    if (outcome.localId === localId) observed.outcome = outcome;
+                };
+                inputOutcomeListeners.add(observe);
+                try {
+                    await operations.steerInFlightTurn(resolvedInput.text, {
+                        ...meta,
+                        localId,
+                        ...(resolvedInput.structuredInput === undefined ? {} : { structuredInput: resolvedInput.structuredInput }),
+                        ...(resolvedInput.outputSchema === undefined ? {} : { outputSchema: resolvedInput.outputSchema }),
+                        ...(meta?.userMessageSeq !== undefined ? { userMessageSeq: meta.userMessageSeq } : {}),
+                        ...(meta?.userMessageSeqs ? { userMessageSeqs: meta.userMessageSeqs } : {}),
+                        ...(meta?.causalPermissionAuthority ? { causalPermissionAuthority: meta.causalPermissionAuthority } : {}),
+                    });
+                } catch (error) {
+                    const outcome = observed.outcome;
+                    if (outcome?.kind === 'rejected_before_effect') {
+                        return { status: 'rejected' as const, retryable: outcome.retryable,
+                            diagnostic: sanitizeNativeProviderDiagnostic(outcome.diagnostic, sanitize) };
+                    }
+                    if (outcome?.kind === 'effect_may_have_occurred') {
+                        throw createExecutionRunDiagnosticError(
+                            sanitizeNativeProviderDiagnostic(outcome.issue, sanitize), Date.now(), params.lease.agentId,
+                        );
+                    }
+                    throw error;
+                } finally {
+                    inputOutcomeListeners.delete(observe);
+                }
                 return { status: 'admitted' as const };
             },
         } : {}),

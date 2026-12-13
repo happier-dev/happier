@@ -5428,6 +5428,12 @@ local checkout; the agent builds and commits in that Session. Catalog apps conti
 target selection without opening a Session. The shared task lifecycle reports the
 accepted run before waiting, so Stop reaches that run through `execution.run.stop`.
 
+A retained native Send reports a refusal when the provider rejected the input
+before accepting it. When delivery may have occurred and the response is lost,
+the Run keeps the existing input in custody until its observer can settle it.
+Workflow History carries the available sanitized cause and the originating
+Action request identity. An uncertain Send is never replayed automatically.
+
 ## Execution Run recovery and observation
 
 Execution Run capability preflight in 0.3 development treats

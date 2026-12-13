@@ -3316,6 +3316,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       resultContract?: ExecutionRunResultContractV1;
       structuredInput?: import('@happier-dev/protocol').HappierStructuredInputV1;
       causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
+      actionRequestId?: string;
       actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
       effectiveCallerPermissionMode?: string;
       signal?: AbortSignal;
@@ -3329,7 +3330,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         observe: (outcome: SessionProviderInputOutcome) => void;
       }>;
     }>,
-  ): Promise<{ ok: boolean; errorCode?: string; error?: string }> {
+  ): ReturnType<typeof sendBackendLongLivedRun> {
     // Every turn of a Run masks with the secrets its own launches registered (detached: in the daemon).
     return await runInExecutionRunTranscriptSecretScope(this.readRunTranscriptSecrets(runId), () => this.sendInRunSecretScope(runId, params));
   }
@@ -3337,7 +3338,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private async sendInRunSecretScope(
     runId: string,
     params: Parameters<ExecutionRunHostBridge['send']>[1],
-  ): Promise<{ ok: boolean; errorCode?: string; error?: string }> {
+  ): ReturnType<typeof sendBackendLongLivedRun> {
     if (params.actionRequestAttributionV1) params = { ...params,
       actionRequestAttributionV1: materializeActionRequestAttributionV1(params.actionRequestAttributionV1) };
     if (!params.admittedRun) await this.recoverRetainedRun(runId);
@@ -3380,7 +3381,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         }
       : {};
 
-    let result: { ok: boolean; errorCode?: string; error?: string };
+    let result: Awaited<ReturnType<typeof sendBackendLongLivedRun>>;
 
     if (params.resume === true && run.runClass === 'bounded') {
       const localInputId = params.localInputId;
@@ -3490,11 +3491,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         try {
           await admission;
         } catch (error) {
-          return {
-            ok: false,
-            errorCode: readExecutionRunErrorCode(error) ?? 'execution_run_failed',
-            error: error instanceof Error ? error.message : 'Execution failed',
-          };
+          const failure = projectExecutionRunError(error, {
+            runId, requestId: params.actionRequestId ?? params.actionRequestAttributionV1?.requestRef,
+          });
+          return { ok: false, errorCode: failure.code, error: failure.message,
+            ...(failure.failureCause ? { failureCause: failure.failureCause } : {}) };
         }
         await this.emitLifecycleHookEvent({
           eventId: 'executionRun.messageSent',

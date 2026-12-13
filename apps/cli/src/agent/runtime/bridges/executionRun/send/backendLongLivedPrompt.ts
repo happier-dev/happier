@@ -66,6 +66,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     resultContract?: ExecutionRunResultContractV1;
     structuredInput?: import('@happier-dev/protocol').HappierStructuredInputV1;
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
+    actionRequestId?: string;
     actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
     effectiveCallerPermissionMode?: string;
     workflowObservationSink?: ExecutionRunWorkflowObservationSink;
@@ -98,7 +99,9 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   readNativeOfferedModel?: ExecutionRunController['readNativeOfferedModel'];
   nativeModelRegistry?: ExecutionRunController['nativeModelRegistry'];
   authorizeProviderEffect?: () => Promise<{ ok: boolean; errorCode?: string; error?: string }>;
-  }>): Promise<{ ok: boolean; errorCode?: string; error?: string }> {
+  }>): Promise<{ ok: boolean; errorCode?: string; error?: string; failureCause?: NonNullable<ExecutionRunState['error']>['failureCause'] }> {
+  const failureContext = { runId: args.runId,
+    requestId: args.params.actionRequestId ?? args.params.actionRequestAttributionV1?.requestRef };
   const admittedController = args.controllers.get(args.runId) ?? null;
   if (
     args.params.resume !== true
@@ -260,8 +263,9 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         if (result.status !== 'admitted') {
           const error = projectExecutionRunError(createExecutionRunDiagnosticError(
             result.diagnostic, args.getNowMs(), run.backendId,
-          ), { runId: args.runId });
-          return { ok: false, errorCode: error.code, error: error.message };
+          ), failureContext);
+          return { ok: false, errorCode: error.code, error: error.message,
+            ...(error.failureCause ? { failureCause: error.failureCause } : {}) };
         }
       } catch (e) {
         await args.writeActivityMarker(args.runId, args.getNowMs(), { force: true }).catch(() => {});
@@ -270,8 +274,10 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         // second steer cannot overlap or duplicate the first one.
         ctrl2.turnCancelReason = 'outcome_unknown';
         ctrl2.turnCancelEpoch = ctrl2.turnEpoch;
+        const { failureCause } = projectExecutionRunError(e, failureContext);
         return {
           ok: false,
+          ...(failureCause ? { failureCause } : {}),
           errorCode: 'execution_run_send_outcome_unknown',
           error: 'The steer may have been accepted before the provider response failed',
         };
@@ -351,20 +357,26 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   if (!localInputId) args.onPublicStateUpdated?.(args.runId);
   // One effectful provider send only. A thrown error after invocation does not prove the
   // provider rejected the prompt, so replaying it here could execute the same input twice.
-  const unsubscribeAcceptance = ctrl2.workflowObservation?.localInputId === localInputId
+  const observedInputFailure: { current?: Readonly<{ kind: 'input-rejected' | 'input-custody-unknown'; cause: Error }> } = {};
+  const unsubscribeInputObservation = localInputId
     ? ctrl2.backend.subscribeRuntimeEvents?.((event) => {
-      if (event.kind === 'input-accepted' && localInputId && event.inputIds.includes(localInputId)) {
-        projectExecutionRunWorkflowInputAcceptance(ctrl2, args.runId, event);
+      if (event.kind === 'input-accepted') {
+        if (event.inputIds.includes(localInputId)) projectExecutionRunWorkflowInputAcceptance(ctrl2, args.runId, event);
+      } else if ((event.kind === 'input-rejected' || event.kind === 'input-custody-unknown')
+        && event.inputIds.includes(localInputId)) {
+        observedInputFailure.current = { kind: event.kind, cause: createExecutionRunDiagnosticError(
+          event.kind === 'input-rejected' ? event.diagnostic : event.issue, event.emittedAtMs, run.backendId,
+        ) };
       }
     }) : undefined;
   const runtimeLifetime = ctrl2.backend.getRuntimeLifetimeSignal();
-  const releaseAcceptanceObservation = () => {
-    unsubscribeAcceptance?.();
-    runtimeLifetime.removeEventListener('abort', releaseAcceptanceObservation);
+  const releaseInputObservation = () => {
+    unsubscribeInputObservation?.();
+    runtimeLifetime.removeEventListener('abort', releaseInputObservation);
   };
-  if (unsubscribeAcceptance) {
-    if (runtimeLifetime.aborted) releaseAcceptanceObservation();
-    else runtimeLifetime.addEventListener('abort', releaseAcceptanceObservation, { once: true });
+  if (unsubscribeInputObservation) {
+    if (runtimeLifetime.aborted) releaseInputObservation();
+    else runtimeLifetime.addEventListener('abort', releaseInputObservation, { once: true });
   }
   let providerSendInvoked = false;
   const sendPromise = Promise.resolve().then(async () => {
@@ -494,7 +506,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       if (failedTurn?.diagnostic.code === 'agent_context_window_exceeded' && ctrl2.turnEpoch === thisEpoch) {
         ctrl2.turnInFlight = false;
         if (localInputId && ctrl2.currentInputTurn) {
-          ctrl2.lastInputTurn = { ...ctrl2.currentInputTurn, state: 'failed', error: projectExecutionRunError(e, { runId: args.runId }) };
+          ctrl2.lastInputTurn = { ...ctrl2.currentInputTurn, state: 'failed', error: projectExecutionRunError(e, failureContext) };
           ctrl2.currentInputPermissionRequestStore?.releaseResponseTarget();
           ctrl2.currentInputPermissionRequestStore = undefined;
           ctrl2.currentInputTurn = undefined;
@@ -563,7 +575,10 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         return;
       }
 
-      const error = projectExecutionRunError(e, { runId: args.runId });
+      const observedFailure = observedInputFailure.current;
+      const custodyUnknown = observedFailure?.kind === 'input-custody-unknown';
+      const projected = projectExecutionRunError(custodyUnknown ? observedFailure.cause : e, failureContext);
+      const error = custodyUnknown ? { ...projected, code: 'execution_run_send_outcome_unknown' } : projected;
       const message = error.message;
       if (ctrl2.turnEpoch === thisEpoch) ctrl2.turnInFlight = false;
       if (localInputId && ctrl2.currentInputTurn) {
@@ -617,7 +632,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         }
       }
     } finally {
-      releaseAcceptanceObservation();
+      releaseInputObservation();
       if (
         isExecutionRunControllerCurrent({ runId: args.runId, controller: ctrl2, controllers: args.controllers })
         && ctrl2.turnEpoch === thisEpoch
@@ -627,31 +642,57 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     }
   };
 
+  const rejectInput = (cause: Error) => {
+    releaseInputObservation();
+    if (ctrl2.turnEpoch === thisEpoch) {
+      ctrl2.turnInFlight = false;
+      ctrl2.turnCount -= 1;
+      if (localInputId) {
+        ctrl2.currentInputPermissionRequestStore?.releaseResponseTarget();
+        ctrl2.currentInputPermissionRequestStore = undefined;
+        ctrl2.currentInputTurn = undefined;
+        clearWorkflowObservation();
+        publishInputTurns();
+      }
+      const currentRun = args.runs.get(args.runId);
+      if (currentRun) args.runs.set(args.runId, { ...currentRun, turnCount: ctrl2.turnCount });
+      if (!localInputId) args.onPublicStateUpdated?.(args.runId);
+    }
+    const error = projectExecutionRunError(cause, failureContext);
+    return { ok: false as const, errorCode: error.code, error: error.message,
+      ...(error.failureCause ? { failureCause: error.failureCause } : {}) };
+  };
+
+  const reportUnknownSend = async (cause: unknown) => {
+    await args.writeActivityMarker(args.runId, args.getNowMs(), { force: true }).catch(() => {});
+    if (ctrl2.turnEpoch === thisEpoch) {
+      ctrl2.turnCancelReason = 'outcome_unknown';
+      ctrl2.turnCancelEpoch = thisEpoch;
+    }
+    // Only an actual completion observer may release ambiguous provider custody. A
+    // backend without one stays busy until its existing terminal/liveness/stop path settles it.
+    if (ctrl2.backend.waitForTurnCompletion) void runCompletionLoop();
+    const { failureCause } = projectExecutionRunError(cause, failureContext);
+    return {
+      ok: false as const,
+      ...(failureCause ? { failureCause } : {}),
+      errorCode: 'execution_run_send_outcome_unknown',
+      error: isAbortLikeError(cause)
+        ? 'The prompt may have been accepted before the provider cancelled the request'
+        : 'The prompt may have been accepted before the provider response failed',
+    };
+  };
+
   // Long-lived send should ACK quickly so UIs can steer/interrupt without timing out.
   // Completion is handled asynchronously; output is streamed via onMessage and flushed
   // to the sidechain once the backend signals the turn has completed.
   try {
     const admission = await raceExecutionRunControllerFailure(ctrl2, sendPromise);
+    const observedFailure = observedInputFailure.current;
+    if (observedFailure?.kind === 'input-rejected') return rejectInput(observedFailure.cause);
+    if (observedFailure?.kind === 'input-custody-unknown') return await reportUnknownSend(observedFailure.cause);
     if (admission.status !== 'admitted') {
-      releaseAcceptanceObservation();
-      if (ctrl2.turnEpoch === thisEpoch) {
-        ctrl2.turnInFlight = false;
-        ctrl2.turnCount -= 1;
-        if (localInputId) {
-          ctrl2.currentInputPermissionRequestStore?.releaseResponseTarget();
-          ctrl2.currentInputPermissionRequestStore = undefined;
-          ctrl2.currentInputTurn = undefined;
-          clearWorkflowObservation();
-          publishInputTurns();
-        }
-        const currentRun = args.runs.get(args.runId);
-        if (currentRun) args.runs.set(args.runId, { ...currentRun, turnCount: ctrl2.turnCount });
-        if (!localInputId) args.onPublicStateUpdated?.(args.runId);
-      }
-      const error = projectExecutionRunError(createExecutionRunDiagnosticError(
-        admission.diagnostic, args.getNowMs(), run.backendId,
-      ), { runId: args.runId });
-      return { ok: false, errorCode: error.code, error: error.message };
+      return rejectInput(createExecutionRunDiagnosticError(admission.diagnostic, args.getNowMs(), run.backendId));
     }
     // Direct detached delivery owns native admission instead of the Session Pending subscriber.
     if (localInputId && ctrl2.pendingHostInput === localInputId) ctrl2.pendingHostInput = undefined;
@@ -666,30 +707,15 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     // Best-effort: record explicit user activity immediately so machine-level dashboards can
     // surface active long-lived runs even if model output streams are throttled.
     await args.writeActivityMarker(args.runId, args.getNowMs(), { force: true }).catch(() => {});
-  } catch (e: any) {
-    if (providerSendInvoked || isAbortLikeError(e)) {
-      await args.writeActivityMarker(args.runId, args.getNowMs(), { force: true }).catch(() => {});
-      if (ctrl2.turnEpoch === thisEpoch) {
-        ctrl2.turnCancelReason = 'outcome_unknown';
-        ctrl2.turnCancelEpoch = thisEpoch;
-      }
-      // Only an actual completion observer may release ambiguous provider custody. A
-      // backend without one stays busy until its existing terminal/liveness/stop path
-      // settles the controller.
-      if (ctrl2.backend.waitForTurnCompletion) {
-        void runCompletionLoop();
-      }
-      return {
-        ok: false,
-        errorCode: 'execution_run_send_outcome_unknown',
-        error: isAbortLikeError(e)
-          ? 'The prompt may have been accepted before the provider cancelled the request'
-          : 'The prompt may have been accepted before the provider response failed',
-      };
+  } catch (e) {
+    const observedFailure = observedInputFailure.current;
+    if (observedFailure?.kind === 'input-rejected') return rejectInput(observedFailure.cause);
+    if (providerSendInvoked || observedFailure || isAbortLikeError(e)) {
+      return await reportUnknownSend(observedFailure?.cause ?? e);
     }
 
     await args.writeActivityMarker(args.runId, args.getNowMs(), { force: true }).catch(() => {});
-    const error = projectExecutionRunError(e, { runId: args.runId });
+    const error = projectExecutionRunError(e, failureContext);
     const message = error.message;
     const finishedAtMs = args.getNowMs();
     try {
@@ -718,7 +744,8 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       });
       args.onPublicStateUpdated?.(args.runId);
     }
-    return { ok: false, errorCode: error.code, error: message };
+    return { ok: false, errorCode: error.code, error: message,
+      ...(error.failureCause ? { failureCause: error.failureCause } : {}) };
   }
 
   return { ok: true };

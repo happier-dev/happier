@@ -874,6 +874,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         delivery: parsed.delivery,
         ...(params.context.projectLaunchContext ? { projectLaunchContext: params.context.projectLaunchContext } : {}),
         ...(parsed.localInputId ? { localInputId: parsed.localInputId } : {}),
+        ...(actionOptions?.actionRequestId ? { actionRequestId: actionOptions.actionRequestId } : {}),
         ...(parsed.resultContract ? { resultContract: parsed.resultContract } : {}),
         ...(parsed.structuredInput ? { structuredInput: parsed.structuredInput } : {}),
         ...(actionOptions?.causalPermissionAuthority
@@ -891,6 +892,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           ok: false,
           error: sent.error ?? 'Send failed',
           errorCode: sent.errorCode ?? 'execution_run_failed',
+          ...(sent.failureCause ? { failureCause: sent.failureCause } : {}),
         };
       }
       return { ok: true };

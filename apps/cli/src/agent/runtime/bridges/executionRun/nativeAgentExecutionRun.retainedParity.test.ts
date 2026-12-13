@@ -18,6 +18,8 @@ import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invo
 import { createRetainedExecutionRunInputDelivery } from './pending/retainedExecutionRunInputDelivery';
 import { createVoiceSessionRuntimeThroughNativeFactory, createNativeSessionBoundary } from './testkit/nativeSessionContext';
 import { createDeferred } from '@/testkit/async/deferred';
+import type { ExecutionRunState } from './executionRunTypes';
+import { sendBackendLongLivedRun } from './send/backendLongLivedPrompt';
 
 describe('native Session Run parity', () => {
     it.each(['finite', 'retained'] as const)('awaits the %s Session context cleanup before retirement', async adapter => {
@@ -150,6 +152,71 @@ describe('native Session Run parity', () => {
             boundary.complete();
             await host.waitForTurnCompletion?.();
         } finally { delivery.dispose(); await host.dispose(); }
+    });
+
+    it.each([
+        { custody: 'rejected', code: 'claude_send_rejected', actionCode: 'claude_send_rejected' },
+        { custody: 'unknown', code: 'claude_send_outcome_unknown', actionCode: 'execution_run_send_outcome_unknown' },
+    ] as const)('reports native steer as $custody without replacing the active input', async scenario => {
+        const runId = 'retained-steer-custody';
+        const actionRequestId = 'retained-steer-action';
+        const runtimeSend = vi.fn<AgentSessionRuntime['send']>();
+        const runtime: AgentRuntime = { sessions: { async open({ sessionId }) {
+            let emit: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+            let sequence = 0;
+            const base = () => ({ sessionId, sequence: ++sequence, emittedAtMs: sequence });
+            runtimeSend.mockImplementation(async request => {
+                if (request.delivery.kind === 'newTurn') {
+                    emit?.({ ...base(), kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
+                    emit?.({ ...base(), kind: 'turn-start', turnId: request.delivery.turnId, startedBy: 'host' });
+                    return { status: 'admitted' };
+                }
+                const diagnostic = { code: scenario.code, severity: 'error' as const, details: { failureCause: {
+                    phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorMessage: 'PRIVATE_STEER_DETAIL',
+                } } };
+                emit?.(scenario.custody === 'rejected'
+                    ? { ...base(), kind: 'input-rejected', inputIds: request.inputIds, diagnostic, retryable: false }
+                    : { ...base(), kind: 'input-custody-unknown', inputIds: request.inputIds, issue: diagnostic });
+                return { status: scenario.custody === 'rejected' ? 'rejected' : 'unavailable', diagnostic, retryable: false };
+            });
+            return { send: runtimeSend, watch(listener) { emit = listener; return { dispose() {} }; }, async dispose() {} };
+        } } };
+        const host = createNativeAgentSessionInteractionHostRuntime({ runtime,
+            lease: { pluginId: 'acme.retained', pluginVersion: '1.0.0', agentId: 'acme.retained/default',
+                localAgentId: 'default', occurrenceId: 'retained-steer-fixture', isCurrent: () => true },
+            options: { cwd: '/repo', runId, scope: 'session_owned', backendId: 'acme.retained/default', permissionMode: 'read_only' },
+            sessionCapabilities: { open: ['create'], delivery: ['newTurn', 'steer'], cancel: false },
+            createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
+        });
+        const run: ExecutionRunState = { runId, callId: 'steer', sidechainId: 'sidechain', sessionId: 'session-parent',
+            depth: 0, intent: 'agent', backendId: 'claude', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+            instructions: '', permissionMode: 'read_only',
+            retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', status: 'running', startedAtMs: 1 };
+        const controller: ExecutionRunBackendController = {
+            kind: 'backend', controllerOccurrenceId: 'retained-steer-controller', backend: host, backendSupportsResume: false,
+            runtimeId: runId, buffer: '', sidechainStreamBuffer: '', sidechainStreamKey: '', streamWriter: null,
+            cancelled: false, turnCount: 1, turnEpoch: 1, turnInFlight: true, turnCancelReason: null, turnCancelEpoch: null,
+            admittedLiveInterventions: [], admittedLiveInterventionsSignal: null, lastMarkerWriteAtMs: 0,
+            terminalPromise: Promise.resolve(), resolveTerminal() {},
+        };
+        try {
+            await host.provisionRuntime();
+            await host.deliverInput(runId, { text: 'Start the incumbent input' }, { localId: 'incumbent-input' });
+            const send = { runId, params: { message: 'Please steer this input once', delivery: 'steer_if_supported', actionRequestId },
+                runs: new Map([[runId, run]]), controllers: new Map([[runId, controller]]), budgetRegistry: null,
+                createRuntime: () => host, maxTurns: null, getNowMs: () => 1, finishRun: async () => {},
+                sendAcp: async () => {}, parentProvider: 'claude' as const, streamedTranscriptSession: null, writeActivityMarker: async () => {} };
+            const result = await sendBackendLongLivedRun(send);
+            expect(result).toMatchObject({ ok: false, errorCode: scenario.actionCode,
+                failureCause: { phase: 'agent.turn', errorCode: scenario.code, requestId: actionRequestId } });
+            expect(JSON.stringify(result)).not.toContain('PRIVATE_STEER_DETAIL');
+            expect(controller.turnInFlight).toBe(true);
+            expect(controller.turnCancelReason).toBe(scenario.custody === 'unknown' ? 'outcome_unknown' : null);
+            if (scenario.custody === 'unknown') {
+                await expect(sendBackendLongLivedRun(send)).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_busy' });
+            }
+            expect(runtimeSend.mock.calls.map(([request]) => request.delivery.kind)).toEqual(['newTurn', 'steer']);
+        } finally { await host.dispose(); }
     });
 
     it('preserves a correlated asynchronous native refusal after dispatch admission', async () => {

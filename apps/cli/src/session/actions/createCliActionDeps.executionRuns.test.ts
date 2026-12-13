@@ -487,7 +487,7 @@ function createExecutionRunActionsService(detachedTransport?: 'installed' | 'pub
     actionExecutor,
     invokeContributedAction: vi.fn(),
   });
-  return { service, retirement, directInvoke };
+  return { service, retirement, directInvoke, actionExecutor };
 }
 
 describe('createCliActionDeps execution-run plugin bindings', () => {
@@ -1213,8 +1213,9 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       ['notSent', 'execution_run_target_unavailable'],
       ['outcomeUnknown', 'execution_run_send_outcome_unknown'],
     ] as const)('classifies a detached send transport failure with %s disposition', async (disposition, errorCode) => {
-      const sendError = new Error(`send ${disposition}`);
-      const { service, directInvoke } = createExecutionRunActionsService(transport);
+      const requestId = 'retained-send-transport-request';
+      const sendError = Object.assign(new Error(`send ${disposition} with an internal provider diagnostic`), { code: 'ECONNRESET' });
+      const { actionExecutor, directInvoke } = createExecutionRunActionsService(transport);
       serveSessionRecord({ id: 'session-1', active: true, machineId: 'machine-1' });
       const rpc = transport === 'installed' ? directInvoke : callMachineRpc;
       rpc
@@ -1224,11 +1225,15 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
         error === sendError ? disposition : null
       ));
 
-      await expect(service.execute('execution.run.send', {
+      const result = await actionExecutor.execute('execution.run.send', {
         sessionId: null,
         runId: 'run-1',
         message: 'Continue',
-      })).rejects.toMatchObject({ code: errorCode });
+      }, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+        executionRunTargetMachineId: 'machine-1', actionRequestId: requestId });
+      expect(result).toMatchObject({ ok: false, errorCode, requestId,
+        failureCause: { phase: 'execution.run.send', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } });
+      expect(JSON.stringify(result)).not.toContain('internal provider diagnostic');
       // The notSent code also describes a pre-dispatch refusal, so prove this
       // fixture actually reached the transport whose disposition it classifies.
       expect(rpc).toHaveBeenCalledTimes(2);

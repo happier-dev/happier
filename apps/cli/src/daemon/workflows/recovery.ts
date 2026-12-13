@@ -62,11 +62,11 @@ export type WorkflowInvocationRecoveryObservation = (
     setupConsentOutput?: Readonly<{ operation: ActionOperationSnapshotV1 }> }>
   | Readonly<{ kind: 'completed'; result: JsonValue; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'skipped'; code?: string; usage?: WorkflowUsageV1 }>
-  | Readonly<{ kind: 'needs_attention'; code: string; message?: string; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; usage?: WorkflowUsageV1 }>
+  | Readonly<{ kind: 'needs_attention'; code: string; message?: string; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'failed'; code: string; result?: JsonValue; message?: string; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'cancelled'; code?: string; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'stopped'; code: string }>
-  | Readonly<{ kind: 'outcome_uncertain'; code: string; usage?: WorkflowUsageV1 }>
+  | Readonly<{ kind: 'outcome_uncertain'; code: string; failureCause?: ActionFailureCauseV1; usage?: WorkflowUsageV1 }>
 ) & Readonly<{ execution?: WorkflowProgressEnvelopeV1['execution']; replyOutcome?: WorkflowProgressEnvelopeV1['replyOutcome'] }>;
 
 type ReconciledInvocationTransition = Readonly<{
@@ -474,7 +474,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
           ? { result: observation.result } : {}),
         ...(observation.kind !== 'unresolved' && observation.usage ? { usage: observation.usage } : {}),
         ...(observation.kind !== 'completed' && observation.code ? { reason: observation.code,
-          ...(observation.kind === 'failed' && observation.failureCause ? { failureCause: observation.failureCause } : {}),
+          ...('failureCause' in observation && observation.failureCause ? { failureCause: observation.failureCause } : {}),
           ...((observation.kind === 'failed' || observation.kind === 'needs_attention') && observation.runtimeIssueV1
             ? projectWorkflowRuntimeIssueFact(observation.runtimeIssueV1, observation.message)
             : (observation.kind === 'failed' || observation.kind === 'needs_attention') && observation.message !== undefined

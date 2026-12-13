@@ -20,6 +20,7 @@ import type { CliServerFeaturesSnapshot } from '@/features/featureDecisionServic
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { ActionExecuteResultSchema, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { createScopedRuntimeActionSettingsProvider } from '@/settings/scopedRuntimeActionSettingsProvider';
 import { markExecutionRunStartPreparationFailure } from '@/agent/runtime/bridges/executionRun/errors';
@@ -27,6 +28,7 @@ import { SessionTeamCredentialBindingRejectedError } from '@/api/session/session
 import { resolveExecutionRunConnectedServicesSelection } from '@/agent/runtime/bridges/executionRun/runtime/connectedServicesEnv';
 import { findCatalogEntry } from '@/agent/catalog/registry';
 import { sendBackendLongLivedRun } from '@/agent/runtime/bridges/executionRun/send/backendLongLivedPrompt';
+import { createTestExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/testkit/runtime';
 import { ExecutionRunTransportErrorCodeSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
 import {
@@ -462,6 +464,41 @@ describe('createExecutionRunRpcActionExecutor', () => {
     if (!result || typeof result !== 'object' || !('errorCode' in result)) throw new Error('Missing input refusal');
     expect(ExecutionRunTransportErrorCodeSchema.safeParse(result.errorCode).success).toBe(true);
     expect(result).toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed', error: 'causal_permission_authority_invalid' });
+  });
+
+  it('returns the declared Action failure and originating request ID when the detached native Send loses its reply', async () => {
+    const requestId = 'retained-send-action-request';
+    const { runtime } = createTestExecutionRunHostRuntime({
+      deliverInput: async () => {
+        const error = Object.assign(new Error('private native response detail'), { code: 'ECONNRESET' });
+        throw Object.assign(error, { failureCause: projectActionFailureCauseV1(error, 'execution.run.send') });
+      },
+    });
+    const run: ExecutionRunState = { runId: 'native-retained-run', callId: 'call', sidechainId: 'sidechain',
+      sessionId: null, depth: 0, intent: 'agent', backendId: 'codex', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      instructions: '', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived',
+      ioMode: 'request_response', status: 'cancelled', startedAtMs: 1,
+      resumeHandle: { kind: 'provider_session.v1', backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+        providerSessionId: 'native-conversation' } };
+    const executor = createExecutionRunRpcActionExecutor({
+      manager: createUnusedExecutionRunBridge({ get: id => id === run.runId ? run : null,
+        send: (id, params) => sendBackendLongLivedRun({ runId: id, params,
+          runs: new Map([[run.runId, run]]), controllers: new Map(), budgetRegistry: null, createRuntime: () => runtime,
+          maxTurns: null, getNowMs: () => 1, finishRun: async () => {}, sendAcp: async () => {},
+          parentProvider: 'codex', streamedTranscriptSession: null, writeActivityMarker: async () => {},
+        }),
+      }), context: { sessionId: null, cwd: '/workspace' },
+      policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null,
+        reviewBoundedTimeoutMs: null, maxTurns: null } }), isExecutionRunsEnabled: () => true,
+    });
+    try {
+      const observed = ActionExecuteResultSchema.parse(await executor.execute('execution.run.send', { sessionId: null,
+        runId: run.runId, message: 'Continue the retained Run', localInputId: 'the-next-input', resume: true },
+      { surface: 'ui', authority: 'present_user', actionRequestId: requestId }));
+      expect(observed).toMatchObject({ ok: false, errorCode: 'execution_run_send_outcome_unknown', requestId,
+        failureCause: { errorCode: 'ECONNRESET', requestId } });
+      expect(JSON.stringify(observed)).not.toContain('private native response detail');
+    } finally { await runtime.dispose(); }
   });
 
   it('forwards the exact detached send interaction and Workflow observation owners to the retained turn', async () => {

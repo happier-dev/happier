@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 
 import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
-import type { ExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
+import type { ExecutionRunHostRuntime, ExecutionRunHostRuntimeEvent } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
 import {
   createTestExecutionRunHostRuntime,
   type TestExecutionRunHostRuntimeActions,
@@ -491,9 +491,11 @@ describe('sendBackendLongLivedRun (resume)', () => {
   });
 
   it('preserves a typed non-admission without reporting success or ending a resumable Run', async () => {
+    const failureCause = { phase: 'provider.input', errorClass: 'TypeError', errorCode: 'provider_refused', httpStatus: 429 };
     const deliverInput = vi.fn(async () => ({
       status: 'unavailable' as const,
-      diagnostic: { code: 'provider_busy', message: 'PRIVATE_NATIVE_ADMISSION_BODY', severity: 'error' as const },
+      diagnostic: { code: 'provider_busy', message: 'PRIVATE_NATIVE_ADMISSION_BODY', severity: 'error' as const,
+        details: { failureCause } },
       retryable: true,
     }));
     const steerInput = vi.fn(async () => ({
@@ -517,7 +519,9 @@ describe('sendBackendLongLivedRun (resume)', () => {
     };
     const result = await sendBackendLongLivedRun(args);
     expect(deliverInput).toHaveBeenCalledWith('test_runtime_1', { text: 'try this' }, { causalPermissionAuthority, actionRequestAttributionV1, effectiveCallerPermissionMode: 'read-only' });
-    expect(result).toMatchObject({ ok: false, errorCode: 'provider_busy' });
+    expect(result).toMatchObject({ ok: false, errorCode: 'provider_busy', failureCause: {
+      ...failureCause, requestId: 'resumed-request',
+    } });
     expect(JSON.stringify(result)).not.toContain('PRIVATE_NATIVE_ADMISSION_BODY');
     expect(finishRun).not.toHaveBeenCalled();
     expect(controllers.get(run.runId)?.turnInFlight).toBe(false);
@@ -822,9 +826,10 @@ describe('sendBackendLongLivedRun (resume)', () => {
     expect(sendPrompt).toHaveBeenCalledOnce();
   });
 
-  it('keeps custody when an effectful send throws an untyped error', async () => {
+  it('keeps custody and the typed cause when an accepted send loses its provider response', async () => {
+    const failureCause = { phase: 'provider.input', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null };
     const deliverInput = vi.fn(async () => {
-      throw new Error('provider response was lost');
+      throw Object.assign(new Error('PRIVATE_LOST_PROVIDER_RESPONSE'), { failureCause });
     });
     const { runtime } = createTestExecutionRunHostRuntime({ deliverInput });
     const run = createLongLivedResumableRun({ status: 'running' });
@@ -856,11 +861,15 @@ describe('sendBackendLongLivedRun (resume)', () => {
 
     await expect(sendBackendLongLivedRun({
       ...sendArgs,
-      params: { message: 'perform once' },
+      params: { message: 'perform once', actionRequestAttributionV1: materializeActionRequestAttributionV1({
+        requestRef: 'accepted-input-request', requester: null,
+        persona: { serverId: 'home', sessionId: 'bot-session' }, origin: null,
+      }) },
     })).resolves.toEqual({
       ok: false,
       errorCode: 'execution_run_send_outcome_unknown',
       error: 'The prompt may have been accepted before the provider response failed',
+      failureCause: { ...failureCause, requestId: 'accepted-input-request' },
     });
 
     expect(deliverInput).toHaveBeenCalledOnce();
@@ -872,6 +881,49 @@ describe('sendBackendLongLivedRun (resume)', () => {
       ...sendArgs,
       params: { message: 'must not redrive' },
     })).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_busy' });
+    expect(deliverInput).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { status: 'rejected', event: 'input-rejected', code: 'provider_request_rejected', providerErrorCode: -32602,
+      outcome: 'provider_request_rejected' },
+    { status: 'unavailable', event: 'input-custody-unknown', code: 'codex_send_outcome_unknown', providerErrorCode: 'CODEX_APP_SERVER_CLOSED',
+      outcome: 'execution_run_send_outcome_unknown' },
+  ] as const)('settles native $event with its original typed cause and input custody', async scenario => {
+    const localInputId = 'retained-native-input';
+    const actionRequestId = 'retained-native-send';
+    const diagnostic = { code: scenario.code, severity: 'error' as const, details: { failureCause: {
+      phase: 'turn_start', failureReason: 'unclassified_provider_error', providerErrorCode: scenario.providerErrorCode,
+      providerErrorMessage: 'PRIVATE_NATIVE_DIAGNOSTIC_BODY',
+    } } };
+    const events = new Set<(event: ExecutionRunHostRuntimeEvent) => void>();
+    const deliverInput = vi.fn(async () => {
+      for (const receive of events) {
+        const base = { sessionId: 'native-conversation', sequence: 1, emittedAtMs: 1, inputIds: [localInputId] as [string] };
+        receive(scenario.event === 'input-rejected' ? { ...base, kind: scenario.event, diagnostic, retryable: false }
+          : { ...base, kind: scenario.event, issue: diagnostic });
+      }
+      return { status: scenario.status, diagnostic, retryable: scenario.status === 'unavailable' };
+    });
+    const boundary = createTestExecutionRunHostRuntime({ deliverInput });
+    const runtime: ExecutionRunHostRuntime = { ...boundary.runtime, subscribeRuntimeEvents: receive => {
+      events.add(receive);
+      return () => { events.delete(receive); };
+    } };
+    const run = createLongLivedResumableRun();
+    const controllers = new Map<string, ExecutionRunBackendController>();
+    const send = { runId: run.runId, params: { message: 'Submit this input once', localInputId, actionRequestId, resume: true },
+      runs: new Map([[run.runId, run]]), controllers, budgetRegistry: null, createRuntime: () => runtime,
+      maxTurns: null, getNowMs: () => 1, finishRun: async () => {}, sendAcp: async () => {}, parentProvider: 'codex' as const,
+      streamedTranscriptSession: null, writeActivityMarker: async () => {}, };
+    const result = await sendBackendLongLivedRun(send);
+    expect(result).toMatchObject({ ok: false, errorCode: scenario.outcome, failureCause: { phase: 'agent.turn_start',
+      errorCode: scenario.code, nativeErrorCode: String(scenario.providerErrorCode), httpStatus: null, requestId: actionRequestId } });
+    expect(JSON.stringify(result)).not.toContain('PRIVATE_NATIVE_DIAGNOSTIC_BODY');
+    expect(controllers.get(run.runId)?.turnInFlight).toBe(scenario.event === 'input-custody-unknown');
+    if (scenario.event === 'input-custody-unknown') {
+      await expect(sendBackendLongLivedRun(send)).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed' });
+    }
     expect(deliverInput).toHaveBeenCalledOnce();
   });
 
