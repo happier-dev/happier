@@ -922,15 +922,15 @@ through the same checks. A failed push leaves the packet uncommitted locally.
 If Git cannot fast-forward, reconcile the local work and the origin history
 before resubmitting the packet.
 
-For packets that touch generated inputs, the publication lock covers source
-replay, regeneration and the ref update. The gate waits for an exact worker
-worktree slot and heavyweight admission before taking the publication lock. It
-uses that admitted worker for all generators in the turn. A moved tip with
-different dependency inputs sends the worker back through preparation outside
-the lock. Action type map outputs, the SDK census and bundled manifests come
-from the resulting candidate tree. The gate drops
-submitted copies of outputs owned by a producer that will run in that turn.
-The worker uses a private capture and a failed renderer leaves the ref unchanged.
+For packets that touch generated inputs, the gate replays source changes and
+runs the freshness registry's generators on exact candidate trees through
+one-shot worker commands. Worker admission, rendering and candidate checks
+finish before the gate takes the publication lock. The gate publishes the
+prepared candidate only if its parent is still the target tip. If another
+writer wins, the gate releases the lock and prepares a fresh candidate
+against the new tip. The gate drops submitted copies of outputs owned by a
+producer that will run in that turn. A failed renderer leaves the ref
+unchanged.
 
 For an authorized dependency packet, prefix the partial writer invocation with
 `P03_CP_EXACT_PREIMAGE=1`. Reconciliation applies the landed changes, including

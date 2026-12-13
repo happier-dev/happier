@@ -50,7 +50,7 @@ import { BOARD_PATH, commitLane } from '../board/postBoardEntry.mjs';
 import packageExportMatch from '../../packages/cli-common/packageExportMatch.cjs';
 import { packageNameOfSpecifier, resolveWorkspaceSource, workspaceSourcePackageClosure } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { generatedOutputDriftRepair, affectsBundledPluginCompile, defaultCommitTreeLedger, locateBundledManifestDrift, readCommitTreeWorkspacePackages,
-  selectCommitTreeEntryGraphs, ROLLING_ENTRY_LOAD_RESULT, BUNDLED_MANIFEST_PUBLICATION_RESULT, COMMIT_PUBLICATION_WORKER_READY,
+  selectCommitTreeEntryGraphs, ROLLING_ENTRY_LOAD_RESULT, BUNDLED_MANIFEST_PUBLICATION_RESULT,
   reportRollingEntryLoadDiskRefusal } from './commitTreeEntryLoads.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
@@ -2144,7 +2144,7 @@ export const GIT_WORKER_TOOL_PATHS = [
 ];
 
 export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, entry, args, cwd, env, worker = ssh.alias,
-  log = console.error, spawnWorker = spawn, signal, toolPaths = GIT_WORKER_TOOL_PATHS, request, onStdoutLine, control }) {
+  log = console.error, spawnWorker = spawn, signal, toolPaths = GIT_WORKER_TOOL_PATHS, request, onStdoutLine }) {
   const { buildSshWorkerArgs, posixQuote, wrapRemoteScript } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
   const target = { ...ssh, ssh: ssh.alias, platform: 'posix' };
   const execution = `commit-typecheck-${randomUUID()}`;
@@ -2170,7 +2170,7 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
     ...(gateArrival ? [`export HAPPIER_COMMIT_GATE_ARRIVED_AT=${posixQuote(gateArrival)}`] : []),
     ...(compiler ? [`export HAPPIER_TYPESCRIPT_COMPILER=${posixQuote(compiler)}`] : []),
     `export HAPPIER_STACK_PM_CACHE_BASE_DIR=${posixQuote(`${ssh.cliHomeDir}/cache`)}`,
-    `HAPPIER_REMOTE_EXEC_LIFELINE=1 ${control ? 'HAPPIER_REMOTE_EXEC_CONTROL_STDIN=1 ' : ''}bash apps/stack/scripts/utils/dev_targets/remote_execution_custody.sh run ${[pidFile, execution].map(posixQuote).join(' ')} node "$runner/"${posixQuote(entry)} ${args.map(posixQuote).join(' ')}`,
+    `HAPPIER_REMOTE_EXEC_LIFELINE=1 bash apps/stack/scripts/utils/dev_targets/remote_execution_custody.sh run ${[pidFile, execution].map(posixQuote).join(' ')} node "$runner/"${posixQuote(entry)} ${args.map(posixQuote).join(' ')}`,
   ].join('\n'));
   const sshArgs = buildSshWorkerArgs(target, {
     remoteCommand: command, sshArgs: ['-F', ssh.config, '-o', 'ConnectTimeout=20'], tty: false,
@@ -2214,11 +2214,8 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
     }
     const output = [];
     child.stdout.setEncoding('utf8');
-    if (!control) child.stdout.on('data', chunk => output.push(chunk));
-    if (onStdoutLine || control) createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', line => {
-      onStdoutLine?.(line);
-      control?.line(line, message => child.stdin.write(JSON.stringify(message) + '\n'));
-    });
+    child.stdout.on('data', chunk => output.push(chunk));
+    if (onStdoutLine) createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', onStdoutLine);
     child.stdin.on('error', () => {});
     if (request !== undefined) child.stdin.write(JSON.stringify(request) + '\n');
     let failure;
@@ -2305,7 +2302,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
   const refSuffix = lane || publicationScope;
   const ref = refSuffix ? `rolling-${refSuffix}` : 'rolling';
   const git = gitAt(repo);
-  return async (treeIds, { label, args, unavailable, toolingTree, retry, signal, request, onStdoutLine, control }) => {
+  return async (treeIds, { label, args, unavailable, toolingTree, retry, signal, request, onStdoutLine }) => {
     const connections = transport ? undefined : typecheckWorkerConnections(repo, env, resourceClass);
     // An explicit typecheck worker list restricts the executor pool.
     const configured = env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u) ?? [...connections?.keys() ?? []];
@@ -2380,16 +2377,9 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
         writeFileSync(`${tipPath}.${process.pid}`, commit);
         renameSync(`${tipPath}.${process.pid}`, tipPath);
       }
-      const shipTree = tree => {
-        if (git(['rev-parse', `${commit}^{tree}`]).trim() === tree) return;
-        const revision = typecheckTreeCommit(git, tree, commit);
-        const pushed = pushTurn(revision);
-        if (pushed.status !== 0) throw new Error(`Could not send exact publication tree ${tree} to ${worker}`);
-        commit = revision;
-      };
       const dispatchTurn = turn => io.dispatch(worker, [...args, `--slug=${slug}`, `--ref=${turnRef}`,
         ...(controllerTree ? [`--tooling-tree=${controllerTree}`] : [])], ssh, controllerTree, turn,
-      { request, onStdoutLine, control: control && { line: (line, send) => control.line(line, send, shipTree) } });
+      { request, onStdoutLine });
       const reserve = activeWorkers && !activeWorkers.has(worker);
       if (reserve) activeWorkers.add(worker);
       try {
@@ -2790,56 +2780,25 @@ export async function workerCommitEntryLoads({ repo, base, tree, selected, phase
   return await runtimeEntryLoadWorker({ repo, state, env, log: console.error, phase, workers: ['nl3'], signal })(base, tree, selected);
 }
 
-export function publicationWorkerDependencyInputsChanged(repo, preparedTree, head) {
-  return preparedTree !== head && nulList(gitAt(repo)(['diff', '--name-only', '-z', preparedTree, head, '--']))
-    .some(path => DEPENDENCY_PREPARATION_INPUT.test(path));
-}
-
-export async function withCommitPublicationWorker({ repo, env, toolingTree, transport }, run) {
+export async function renderCommitPublicationOnWorker({ repo, env, toolingTree, tree, paths, generatedPaths, afterManifests, transport }) {
   const state = commitPackageTypecheckStateDir(repo, env);
   mkdirSync(state, { recursive: true });
   const workers = (env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u) ?? LINUX_ENTRY_LOAD_WORKERS)
     .filter(worker => LINUX_ENTRY_LOAD_WORKERS.includes(worker));
   const dispatch = gitTreeWorker({ repo, state, env, log: console.error, workers, lane: RUNTIME_ENTRY_LANE,
     entry: 'scripts/workspaces/commitPackageTypecheck.mjs', resourceClass: 'gate-entry-loads', rankingScope: 'packages', transport });
-  let publication;
-  let pending;
-  let ended;
-  const control = {
-    line(line, send, shipTree) {
-      if (line === COMMIT_PUBLICATION_WORKER_READY && !publication) {
-        // Both the exact worktree slot and heavyweight admission are held.
-        publication = Promise.resolve().then(() => run(async request => {
-          if (ended) throw ended;
-          shipTree(request.tree);
-          const response = Promise.withResolvers();
-          pending = response;
-          send(request);
-          try { return await response.promise; }
-          finally { pending = undefined; }
-        })).finally(() => { if (!ended) send(null); });
-        publication.catch(() => {}); // Awaited after transport cleanup.
-      } else if (pending && line.startsWith(BUNDLED_MANIFEST_PUBLICATION_RESULT)) {
-        try { pending.resolve(JSON.parse(line.slice(BUNDLED_MANIFEST_PUBLICATION_RESULT.length))); }
-        catch (error) { pending.reject(error); }
-      }
-    },
-  };
-  let outcome;
-  try {
-    outcome = await dispatch([toolingTree], {
-      label: 'commit publication worker', toolingTree, control,
-      unavailable: code => code,
-      retry: result => !publication && (result.status === COMMIT_GATE_EXIT.unavailable || result.status === 255),
-      args: ['--worker-runtime-entry-loads', '--publication-session', `--base=${toolingTree}`, `--tree=${toolingTree}`, '--graphs=[]'],
-    });
-  } catch (error) {
-    ended = error;
+  const outcome = await dispatch([tree], {
+    label: `commit publication render ${tree}`, toolingTree,
+    request: { paths, generatedPaths, afterManifests },
+    unavailable: code => code,
+    retry: result => result.status === COMMIT_GATE_EXIT.unavailable || result.status === 255,
+    args: ['--worker-runtime-entry-loads', '--render-publication', `--base=${tree}`, `--tree=${tree}`, '--graphs=[]'],
+  });
+  const line = outcome?.stdout?.split('\n').find(row => row.startsWith(BUNDLED_MANIFEST_PUBLICATION_RESULT));
+  if (outcome?.status !== 0 || !line) {
+    throw new Error(`Publication worker unavailable for tree ${tree} (${outcome?.diagnostic ?? outcome?.status ?? outcome})`);
   }
-  ended ??= new Error(`Publication worker unavailable (${outcome?.diagnostic ?? outcome?.status ?? outcome})`);
-  pending?.reject(ended);
-  if (!publication) throw ended;
-  return await publication;
+  return JSON.parse(line.slice(BUNDLED_MANIFEST_PUBLICATION_RESULT.length));
 }
 
 // Keep the first slot's existing warm checkout and lock. Older workers can
@@ -2959,7 +2918,7 @@ async function workerRuntimeEntryLoads(argv, entry) {
   const tree = option('tree');
   const controllerTree = option('tooling-tree');
   const graphs = option('graphs');
-  const publicationSession = argv.includes('--publication-session');
+  const renderPublication = argv.includes('--render-publication');
   const phase = option('phase') ?? 'commit';
   if (!['commit', 'deferred', 'report'].includes(phase) || !slug || !/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..' || !acceptsExactWorkerRef(ref, RUNTIME_ENTRY_LANE)
     || !graphs || ![base, tree, controllerTree].every(value => /^[a-f0-9]{40,64}$/u.test(value ?? ''))) return 75;
@@ -2992,8 +2951,8 @@ async function workerRuntimeEntryLoads(argv, entry) {
     }
     const payload = [process.execPath, join(worktree, 'scripts/workspaces/commitTreeEntryLoads.mjs'),
       '--repo', repo, '--base', base, '--tree', tree, '--install-dir', worktree];
-    const command = publicationSession
-      ? admittedCommand(worktree, [...payload, '--publication-session'], false, undefined, 'gate-entry-loads')
+    const command = renderPublication
+      ? admittedCommand(worktree, [...payload, '--render-publication'], false, undefined, 'gate-entry-loads')
       : [...payload, '--rolling-runtime', '--phase', phase, '--graphs', graphs];
     const child = spawn(command[0], command.slice(1), { cwd: worktree, stdio: 'inherit' });
     const [status] = await once(child, 'close');

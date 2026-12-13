@@ -1,5 +1,4 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { createInterface } from 'node:readline';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, writeFileSync, openSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readdir, rename, rm, stat } from 'node:fs/promises';
@@ -779,7 +778,6 @@ export async function readBundledManifestDrift({ repo, git = gitAt(repo), tree, 
     : await run();
 }
 
-export const COMMIT_PUBLICATION_WORKER_READY = 'HAPPIER_COMMIT_PUBLICATION_WORKER_READY';
 export const BUNDLED_MANIFEST_PUBLICATION_RESULT = 'HAPPIER_BUNDLED_MANIFEST_PUBLICATION ';
 
 function isBundledManifestVerdict(rows) {
@@ -1771,34 +1769,27 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
       if (selected.length) console.log(selected.join('\n'));
       process.exit(0);
     }
-    if (args.includes('--publication-session')) {
+    if (args.includes('--render-publication')) {
       try {
-        const installDir = resolve(option('install-dir') ?? repo);
-        const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
-        console.log(COMMIT_PUBLICATION_WORKER_READY);
-        for await (const line of lines) {
-          const request = JSON.parse(line);
-          if (request === null) break;
-          if (!/^[a-f0-9]{40,64}$/u.test(request?.tree ?? '')) throw new Error('Expected an exact publication tree');
-          const paths = request.paths ?? [];
-          if (!Array.isArray(paths) || !paths.every(path => typeof path === 'string')) {
-            throw new Error('Expected the publication packet’s changed paths');
-          }
-          const options = { repo, tree: request.tree, env: process.env, installDir };
-          let packet = paths.length ? await renderBundledManifestPublication({ ...options, paths }) : undefined;
-          if (request.generatedPaths) {
-            if (!Array.isArray(request.generatedPaths) || !request.generatedPaths.every(path => typeof path === 'string')) {
-              throw new Error('Expected generated-output input paths');
-            }
-            packet = { ...packet, generated: await renderRegisteredGeneratedOutputs({
-              ...options, paths: request.generatedPaths, afterManifests: request.afterManifests === true,
-            }) };
-          }
-          await new Promise((resolve, reject) => {
-            process.stdout.write(BUNDLED_MANIFEST_PUBLICATION_RESULT + JSON.stringify(packet ?? null) + '\n',
-              error => error ? reject(error) : resolve());
-          });
+        const request = JSON.parse(readFileSync(process.env.HAPPIER_GIT_WORKER_REQUEST, 'utf8'));
+        const { paths = [], generatedPaths, afterManifests } = request;
+        if (!Array.isArray(paths) || !paths.every(path => typeof path === 'string')) {
+          throw new Error('Expected the publication packet’s changed paths');
         }
+        const options = { repo, tree, env: process.env, installDir: resolve(option('install-dir') ?? repo) };
+        let packet = paths.length ? await renderBundledManifestPublication({ ...options, paths }) : undefined;
+        if (generatedPaths !== undefined) {
+          if (!Array.isArray(generatedPaths) || !generatedPaths.every(path => typeof path === 'string')) {
+            throw new Error('Expected generated-output input paths');
+          }
+          packet = { ...packet, generated: await renderRegisteredGeneratedOutputs({
+            ...options, paths: generatedPaths, afterManifests: afterManifests === true,
+          }) };
+        }
+        await new Promise((resolve, reject) => {
+          process.stdout.write(BUNDLED_MANIFEST_PUBLICATION_RESULT + JSON.stringify(packet ?? null) + '\n',
+            error => error ? reject(error) : resolve());
+        });
       } catch (error) {
         console.error(`publication generator unavailable: ${error.message}`);
         process.exitCode = 75;

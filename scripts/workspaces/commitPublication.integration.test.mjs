@@ -400,13 +400,13 @@ test('publication validates a bundled manifest against replayed transitive works
     return await publish();
   });
   assert.ok(result.commit, JSON.stringify(result));
-  assert.equal(publicationTurns, 1, 'render and publish must share the same lock turn');
+  assert.equal(publicationTurns, 2, 'the stale render is discarded before publishing the replacement');
   assert.equal(git('rev-parse', 'HEAD^'), winner);
   assert.equal(git('show', `HEAD:${asset}`), render('revised-newer').trim());
   assert.equal(readFileSync(join(repo, input), 'utf8'), 'export const id = "dirty";\n');
 });
 
-test('publication leaves all registered outputs fresh after an Action edit on the locked tip', async t => {
+test('publication leaves all registered outputs fresh after an Action edit on the published tip', async t => {
   allowFixtureCapture(t);
   const actions = 'packages/protocol/src/actions/specs/fixture.ts';
   const output = 'packages/protocol/src/tools/autoApprovedNames.generated.ts';
@@ -523,7 +523,7 @@ test('publication leaves all registered outputs fresh after an Action edit on th
       return await publish();
     });
     assert.ok(result.commit, JSON.stringify(result));
-    assert.equal(publicationTurns, 1);
+    assert.equal(publicationTurns, 2);
     assert.equal(git('rev-parse', 'HEAD^'), winner);
     assert.equal(git('show', `HEAD:${output}`), (updated + winnerInput).trim());
     assert.equal(git('show', `HEAD:${map}`), (updated + winnerInput).trim());
@@ -834,20 +834,19 @@ test('a generated packet waits for worker admission outside the publication lock
       assert.equal(admissionStarted, true, 'worker admission must start before publication');
       turns += 1;
       return withCommitLock(options, run);
-    }, async ({ toolingTree }, run) => {
+    }, async ({ tree, toolingTree, generatedPaths }) => {
       workerTrees.push(toolingTree);
       admissionStarted = true;
       markQueued();
       await admitted;
-      return await run(async ({ tree, generatedPaths, afterManifests }) => {
-        assert.ok(generatedPaths.includes(source));
-        if (afterManifests) return { generated: [] };
-        const movedPath = dependencyChange ? 'pnpm-workspace.yaml' : 'shared.txt';
+      assert.ok(generatedPaths?.includes(source), 'a single exact tree accompanies each admitted render');
+      assert.equal(existsSync(join(repo, '.git', 'p03-commit-partial.lock.holder')), false);
+      assert.equal(git('show', `${tree}:${source}`), 'export const action = "added";');
+      const movedPath = dependencyChange ? 'pnpm-workspace.yaml' : 'shared.txt';
+      if (workerTrees.length === 2) {
         assert.equal(git('show', `${tree}:${movedPath}`), dependencyChange ? 'packages: []' : 'advanced while queued');
-        assert.equal(workerTrees.length, dependencyChange ? 2 : 1);
-        assert.equal(git('show', `${tree}:${source}`), 'export const action = "added";');
-        return { generated: [[output, { mode: '100644', content: Buffer.from('export const published = "added";\n').toString('base64') }]] };
-      });
+      }
+      return { generated: [[output, { mode: '100644', content: Buffer.from('export const published = "added";\n').toString('base64') }]] };
     });
     const observed = await Promise.race([queued.then(() => 'queued'), pending.then(() => 'settled', () => 'failed')]);
     assert.equal(observed, 'queued', 'worker admission must start before publication');
@@ -862,8 +861,8 @@ test('a generated packet waits for worker admission outside the publication lock
       admit();
     }
     const result = await pending;
-    assert.equal(turns, dependencyChange ? 2 : 1);
-    assert.equal(workerTrees.at(-1), git('rev-parse', `${dependencyChange ? contender : base}^{tree}`));
+    assert.equal(turns, 2);
+    assert.deepEqual(workerTrees, [base, contender].map(ref => git('rev-parse', `${ref}^{tree}`)));
     assert.equal(result.head, contender);
     assert.equal(git('show', `HEAD:${output}`), 'export const published = "added";');
   });

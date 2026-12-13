@@ -195,7 +195,7 @@ function publishToOrigin(git, { head, commit, ref, checkedOut }) {
 
 export async function finalizeFrozenCommit({
   repo, candidate, label = 'commit-partial', ref = 'HEAD', dry = false, sign = false, verifyTooling,
-}, beforePublish, withPublicationLock = withCommitLock, withWorker) {
+}, beforePublish, withPublicationLock = withCommitLock, renderOnWorker) {
   const git = gitIn(repo);
   const [, base, ...mergeParents] = git(['rev-list', '--parents', '-1', candidate]).trim().split(' ');
   if (!base) throw new Error('a candidate must have a parent');
@@ -227,11 +227,14 @@ export async function finalizeFrozenCommit({
   const { needsRegisteredGeneration, registeredReplayOutputs, renderRegisteredGeneratedOutputs } =
     await import('./commitTreeEntryLoads.mjs');
   const generated = needsRegisteredGeneration({ repo, tree: originalTree, paths: changedPaths });
-  let workerRender;
-  let workerBasisChanged;
-  const renderGenerated = async (tree, paths, afterManifests) => {
+  const readHead = () => git(['rev-parse', '--verify', targetRef]).trim();
+  const workerRender = async (head, request) => {
+    renderOnWorker ??= (await import('./commitPackageTypecheck.mjs')).renderCommitPublicationOnWorker;
+    return await renderOnWorker({ repo, env: process.env, toolingTree: git(['rev-parse', `${head}^{tree}`]).trim(), ...request });
+  };
+  const renderGenerated = async (head, tree, paths, afterManifests) => {
     if (targetRef === 'refs/heads/v0.3') {
-      const packet = await workerRender({ tree, generatedPaths: paths, afterManifests });
+      const packet = await workerRender(head, { tree, generatedPaths: paths, afterManifests });
       if (!Array.isArray(packet?.generated)) throw new Error(`Worker did not render registered outputs for tree ${tree}`);
       return packet.generated;
     }
@@ -239,11 +242,11 @@ export async function finalizeFrozenCommit({
   };
   const { selected, sharedRoots, generatorChanged } = selectBundledManifestChecks(changedPaths, { includeOutputChanges: false });
   const renderManifests = !mergeParents.length && (selected.size > 0 || sharedRoots.size > 0 || generatorChanged);
-  const renderManifestPacket = async tree => {
+  const renderManifestPacket = async (head, tree) => {
     const request = { repo, tree, paths: changedPaths, env: process.env };
     const { planBundledManifestPublication, renderBundledManifestPublication } = await import('./commitTreeEntryLoads.mjs');
     if (targetRef !== 'refs/heads/v0.3') return await renderBundledManifestPublication(request);
-    if (await planBundledManifestPublication(request)) return await workerRender({ tree, paths: changedPaths });
+    if (await planBundledManifestPublication(request)) return await workerRender(head, { tree, paths: changedPaths });
   };
   const mayGenerate = generated || renderManifests;
   if (!mayGenerate) {
@@ -282,11 +285,9 @@ export async function finalizeFrozenCommit({
     }
     return { mode, blob: git(['hash-object', '-w', '--stdin'], { input: Buffer.from(content, 'base64') }).trim() };
   };
-  const publish = async () => {
-    const head = git(['rev-parse', '--verify', targetRef]).trim();
+  const prepare = async head => {
     const staleTooling = checkTooling(head);
     if (staleTooling) return staleTooling;
-    if (workerBasisChanged?.(head)) return { workerNeedsRefresh: true };
     let commit = candidate;
     let tree = originalTree;
     const env = { ...process.env, GIT_INDEX_FILE: join(scratch, 'index') };
@@ -321,7 +322,7 @@ export async function finalizeFrozenCommit({
     }
     const renderIntoTree = async (paths, afterManifests) => {
       if (!needsRegisteredGeneration({ repo, tree, paths, afterManifests })) return;
-      const outputs = await renderGenerated(tree, paths, afterManifests);
+      const outputs = await renderGenerated(head, tree, paths, afterManifests);
       tree = replaceOutputs(tree, outputs.map(([path, output]) => {
         if (typeof path !== 'string' || path.startsWith('/') || path.split('/').some(part => !part || part === '.' || part === '..')
           || /[\t\r\n\0]/u.test(path)) throw new Error(`Invalid generated path: ${path}`);
@@ -331,7 +332,7 @@ export async function finalizeFrozenCommit({
     if (generated) await renderIntoTree(changedPaths, false);
     let outputPaths = [];
     if (renderManifests) {
-      const packet = await renderManifestPacket(tree);
+      const packet = await renderManifestPacket(head, tree);
       if (packet?.findings?.length) return { gate: refusal('bundled manifest generation', packet.findings) };
       const files = packet?.files ?? [];
       outputPaths = files.map(([path]) => path);
@@ -354,6 +355,11 @@ export async function finalizeFrozenCommit({
         env: { ...process.env, GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_AUTHOR_DATE: date },
       }).trim();
     }
+    return { commit, head, tree };
+  };
+  const publish = prepared => {
+    if (prepared.gate) return prepared;
+    const { commit, head, tree } = prepared;
     if (!dry) {
       const changedTooling = currentTooling();
       if (changedTooling) return changedTooling;
@@ -386,31 +392,28 @@ export async function finalizeFrozenCommit({
   scratch = mkdtempSync(join(tmpdir(), 'happier-commit-replay-'));
   const removeScratch = registerCommitIndexScratch(scratch);
   try {
-    const publishUntilSettled = async () => {
-      let result;
-      // An older publisher can still win on origin. Reconcile and regenerate
-      // from its exact tip before allowing the next local publication turn.
+    const finalize = run => dry ? run() : withPublicationLock({ repo, lane }, run);
+    if (mayGenerate) {
       do {
-        result = await publish();
-      } while (result.retryOrigin);
-      return result;
-    };
-    const finalize = () => dry ? publish() : withPublicationLock({ repo, lane }, publishUntilSettled);
-    if (mayGenerate && targetRef === 'refs/heads/v0.3') {
-      const worker = await import('./commitPackageTypecheck.mjs');
-      withWorker ??= worker.withCommitPublicationWorker;
-      do {
-        const head = git(['rev-parse', '--verify', targetRef]).trim();
-        const staleTooling = checkTooling(head);
-        if (staleTooling) { result = staleTooling; break; }
-        const toolingTree = git(['rev-parse', `${head}^{tree}`]).trim();
-        result = await withWorker({ repo, toolingTree, env: process.env }, async render => {
-          workerRender = render;
-          workerBasisChanged = current => current !== head && worker.publicationWorkerDependencyInputsChanged(repo, toolingTree, current);
-          return await finalize();
+        const head = readHead();
+        // An exact render ends and releases its worker before waiting for
+        // publication. Retry against a new tip outside the lock if either ref moves.
+        const prepared = await prepare(head).then(value => ({ value }), error => ({ error }));
+        result = await finalize(() => {
+          if (readHead() !== head) return { retryOrigin: true };
+          if ('error' in prepared) throw prepared.error;
+          return publish(prepared.value);
         });
-      } while (result.workerNeedsRefresh);
-    } else result = await finalize();
+      } while (result.retryOrigin);
+    } else {
+      result = await finalize(async () => {
+        let turn;
+        do {
+          turn = publish(await prepare(readHead()));
+        } while (turn.retryOrigin);
+        return turn;
+      });
+    }
   } catch (error) {
     const staleTooling = currentTooling();
     if (staleTooling) return staleTooling;

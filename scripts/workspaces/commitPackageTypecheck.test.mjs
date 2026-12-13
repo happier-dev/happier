@@ -1798,25 +1798,19 @@ test('rolling scopes use executor ranking rather than dedicated hosts', async t 
   assert.deepEqual(dispatched, scopes.flatMap(scope => [[scope, 'nl3'], [scope, 'mac-host']]));
 });
 
-test('an admitted publication worker renders successive exact trees without taking a second slot', async t => {
-  const { withCommitPublicationWorker } = await import('./commitPackageTypecheck.mjs');
+test('a publication render sends the exact tree and receives one terminal result', async t => {
+  const { renderCommitPublicationOnWorker } = await import('./commitPackageTypecheck.mjs');
   const { repo, commit } = await workspace(t);
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
   const toolingTree = git('rev-parse', 'HEAD^{tree}');
   await commit('shared.txt', 'replayed source');
-  const firstTree = git('rev-parse', 'HEAD^{tree}');
-  await commit('shared.txt', 'source with action outputs');
-  const secondTree = git('rev-parse', 'HEAD^{tree}');
+  const tree = git('rev-parse', 'HEAD^{tree}');
   const transferred = [];
   const generated = [
     ['packages/protocol/src/tools/autoApprovedNames.generated.ts', { mode: '100644', content: 'c2RrCg==' }],
     ['packages/plugin-sdk/src/actions/dtos/strictJsonValue.generated.ts', null],
   ];
-  const sdkProjection = [['packages/plugin-sdk/API.md', { mode: '100644', content: 'c2RrCg==' }]];
-  const requests = [];
-  const { promise: admit, resolve: admitted } = Promise.withResolvers();
-  const { promise: closed, resolve: close } = Promise.withResolvers();
-  let dispatches = 0;
+  const generatedPaths = ['packages/protocol/src/actions'];
   const transport = {
     ssh: worker => ({ alias: worker, config: '/dev/null' }),
     listRefs: () => '',
@@ -1824,33 +1818,17 @@ test('an admitted publication worker renders successive exact trees without taki
       transferred.push(git('rev-parse', `${candidate}^{tree}`));
       return { status: 0 };
     },
-    async dispatch(_worker, args, _ssh, _tooling, _signal, { control }) {
-      dispatches += 1;
-      assert.ok(args.includes('--publication-session'));
-      await admit;
-      const send = request => {
-        if (request === null) return close({ status: 0 });
-        assert.equal(transferred.at(-1), request.tree);
-        requests.push(request);
-        const result = request.generatedPaths.includes('packages/protocol/src/actions') ? { generated } : { generated: sdkProjection };
-        control.line(`HAPPIER_BUNDLED_MANIFEST_PUBLICATION ${JSON.stringify(result)}`, send);
-      };
-      control.line('HAPPIER_COMMIT_PUBLICATION_WORKER_READY', send);
-      return await closed;
+    dispatch(_worker, args, _ssh, _tooling, _signal, { request }) {
+      assert.ok(args.includes('--render-publication'));
+      assert.ok(args.includes(`--tree=${tree}`));
+      assert.deepEqual(request.generatedPaths, generatedPaths);
+      return { status: 0, stdout: `HAPPIER_BUNDLED_MANIFEST_PUBLICATION ${JSON.stringify({ generated })}\n` };
     },
   };
-  const publication = withCommitPublicationWorker({ repo, toolingTree, transport,
-    env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3' } }, async render => {
-    assert.deepEqual(await render({ tree: firstTree, generatedPaths: ['packages/protocol/src/actions'] }), { generated });
-    assert.deepEqual(await render({ tree: secondTree, generatedPaths: ['packages/plugin-sdk/src'] }), { generated: sdkProjection });
-    return 'published';
-  });
-  assert.deepEqual(requests, []);
-  admitted();
-  assert.equal(await publication, 'published');
-  assert.equal(dispatches, 1);
-  assert.deepEqual(transferred, [toolingTree, firstTree, secondTree]);
-  assert.equal(requests.length, 2);
+  const rendered = await renderCommitPublicationOnWorker({ repo, toolingTree, tree, generatedPaths, transport,
+    env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3' } });
+  assert.deepEqual(rendered, { generated });
+  assert.deepEqual(transferred, [tree]);
 });
 
 test('rolling transport failures try the next executor-ranked worker', async t => {
