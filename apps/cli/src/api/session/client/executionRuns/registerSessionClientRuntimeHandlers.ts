@@ -61,7 +61,7 @@ import { createRoleSourceReader, type RoleSourceReader } from '@/session/roles/r
 import type { RoleWorkspaceWritesPolicyPreparer } from '@/session/actions/roleActions';
 import type { registerCapabilitiesHandlers } from '@/rpc/handlers/capabilities';
 import type { SessionRuntimeControls } from '@/rpc/handlers/sessionControls';
-import { registerExecutionRunHandlers } from '@/rpc/handlers/executionRuns';
+import { registerExecutionRunHandlers, type ExecutionRunRpcHandlerContext } from '@/rpc/handlers/executionRuns';
 import { createExecutionRunRpcApprovalDeps } from '@/rpc/handlers/executionRuns/createExecutionRunRpcApprovalDeps';
 import { createAccountScopedProviderModelProjectionReader } from '@/providers/modelManagement/remoteProjection';
 import { createExecutionRunManagedProviderEndpointPreparer, type ExecutionRunManagedProviderEndpointPreparer } from '@/agent/runtime/bridges/executionRun/runtime/managedProvider';
@@ -434,7 +434,7 @@ export function registerSessionClientRuntimeHandlers(
         return (await resolveOwnerAccountSettingsSnapshot())?.settings ?? null;
     };
     const protectedRequesterLaunch = readHostedSessionScope()?.protectedRequesterLaunch;
-    const readProtectedRunSettings: Parameters<typeof registerExecutionRunRpcHandlers>[1]['readProtectedRunSettings'] =
+    const readProtectedRunSettings: ExecutionRunRpcHandlerContext['readProtectedRunSettings'] =
         protectedRequesterLaunch?.projection.sessionId === params.sessionId ? async (context) => {
             const signal = context?.signal;
             const requesterAccountId = readAdmittedActionRequesterAccountId(context);
