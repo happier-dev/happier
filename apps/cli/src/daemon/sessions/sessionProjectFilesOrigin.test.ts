@@ -5,7 +5,13 @@ import { SessionMetadataTuplePatchV1Schema, V2SessionByIdResponseSchema } from '
 import { buildSessionCreationCorrespondence, type SessionProjectFilesOriginV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { SessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { decrypt, decodeBase64, encodeBase64, getRandomBytes } from '@/api/encryption';
+import { openServedSessionDataEncryptionKey } from '@/api/client/openSessionDataEncryptionKey';
+import type { StoredCredentials } from '@/persistence';
+import { createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
@@ -35,18 +41,23 @@ const origin = (sourceRoot = 'C:\\Users\\person\\project'): SessionProjectFilesO
   ...{ contentPolicyDigest: originalPolicyDigest },
 });
 
-function createHome() {
-  const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+function createHome(encrypted?: Readonly<{ credentials: StoredCredentials; dataKey: Uint8Array; dataEncryptionKey: string }>) {
+  const ownerCredentials = encrypted?.credentials ?? credentials;
+  const mode = encrypted ? 'e2ee' : 'plain';
+  const currentness = createAccountEncryptionCurrentnessRequestFixture(ownerCredentials);
+  const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), credentials: ownerCredentials, accountEncryptionMode: mode,
+    ...(encrypted ? { storedContentMode: 'e2ee' as const, encryptionKey: encrypted.dataKey, encryptionVariant: 'dataKey' as const } : { storedContentMode: 'plain' as const }),
     metadata: createTestMetadata({ sessionCreationCorrespondenceV1: correspondence() }), agentState: null });
-  let raw = createSessionRecordFixture({ id: 'same-session', encryptionMode: 'plain', metadataLayoutVersion: 1,
+  let raw = createSessionRecordFixture({ id: 'same-session', encryptionMode: mode, metadataLayoutVersion: 1,
+    ...(encrypted ? { dataEncryptionKey: encrypted.dataEncryptionKey } : {}),
     metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,
     metadataVersion: 1, agentState: null, agentStateVersion: 0, share: null });
   V2SessionByIdResponseSchema.parse({ session: raw });
   vi.mocked(axios.get).mockImplementation(async url => {
     const path = new URL(String(url)).pathname;
     if (path === '/v2/sessions/same-session') return { status: 200, data: { session: raw } };
-    if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
-    if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+    if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 0 } };
+    if (path === '/v1/account/encryption/currentness') return currentness();
     return { status: 404, data: {} };
   });
   vi.mocked(axios.patch).mockImplementation(async (_url, body) => {
@@ -61,6 +72,31 @@ function createHome() {
 }
 
 describe('native copied Project files retained by the existing Session recipe owner', () => {
+  it('persists Project files origin with a KEM-sealed Session data key', async () => {
+    const secret = new Uint8Array(32).fill(7);
+    const ownerCredentials = { token: 'project-files-owner', encryption: { type: 'legacy' as const, secret } };
+    const dataKey = new Uint8Array(32).fill(19);
+    const kem = await loadXWingDraft11();
+    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(secret)));
+    const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      suite: 'other', purpose: 'session', dataKey, kem, recipientPublicKey: recipient.publicKey, randomBytes: getRandomBytes,
+    }));
+    recipient.secretKey.fill(0);
+    const readRaw = createHome({ credentials: ownerCredentials, dataKey, dataEncryptionKey });
+    expect(await openServedSessionDataEncryptionKey({ credential: ownerCredentials, session: readRaw() })).toEqual(dataKey);
+
+    const retained = await persistSessionProjectFilesOrigin({ credentials: ownerCredentials, sessionId: 'same-session', origin: origin() });
+    expect(retained.origin).toEqual(origin());
+    expect(retained.snapshot.ownerMetadata).toMatchObject({ system: { sessionCreationCorrespondenceV1: {
+      recipe: { projectFilesOrigin: origin() },
+    } } });
+    expect(readRaw().ownerMetadata).toMatchObject({ t: 'encrypted' });
+    expect(SessionSharedMetadataV1Schema.parse(decrypt(dataKey, 'dataKey', decodeBase64(readRaw().metadata))))
+      .toEqual(retained.snapshot.metadata);
+    const recovered = await persistSessionProjectFilesOrigin({ credentials: ownerCredentials, sessionId: 'same-session', origin: origin('/other/project') });
+    expect(recovered.origin).toEqual(origin());
+  });
+
   it.each(['new', 'legacy'] as const)('retains the exact native Git checkout and repository for a %s ref', async (refKind) => {
     const serverId = 'srv_native_git';
     await seedTestServerProfile({ id: serverId, homeId: serverId, serverUrl: 'https://native-git.invalid' });

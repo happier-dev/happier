@@ -11,7 +11,7 @@ import type { SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayl
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import type { StoredCredentials } from '@/persistence';
 import { readSessionMetadataTupleWriterSnapshot, updateSessionMetadataEnvelopeTupleWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
-import { resolveSessionEncryptionContextFromCredentials, resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
+import { openSessionEncryptionContextFromCredentials, resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { createProjectAccountSnapshotMutation, type ProjectAccountSessionCustody } from '@/workspaces/projectAccountRows';
 import { materializeWorkspaceRefForMachineRoot, materializeWorkspaceRefForManagedRoot } from '@/workspaces/workspaceRefsV1';
@@ -94,7 +94,7 @@ async function persistSessionRecipe(input: Readonly<{
   const accountEncryptionCurrentness = await fetchAccountEncryptionCurrentness({ token: input.credentials.token });
   const initialSnapshot = await readSessionMetadataTupleWriterSnapshot({ credentials: input.credentials, rawSession, accountEncryptionCurrentness });
   const mode = resolveSessionStoredContentEncryptionMode(rawSession);
-  const ctx = mode === 'e2ee' ? resolveSessionEncryptionContextFromCredentials(input.credentials, rawSession) : null;
+  const ctx = mode === 'e2ee' ? await openSessionEncryptionContextFromCredentials(input.credentials, rawSession) : null;
   if (mode === 'e2ee' && !ctx) throw Object.assign(new Error('Session encryption is unavailable'), { code: 'metadata_privacy_upgrade_required' });
   const crypto = ctx ? { mode: 'e2ee' as const, ctx } : { mode: 'plain' as const, ctx: null };
   const snapshot = await updateSessionMetadataEnvelopeTupleWithRetry({ token: input.credentials.token, sessionId: input.sessionId,
