@@ -5,7 +5,6 @@ import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/ingest';
-import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import type { DaemonDatabaseMigrationReadTransaction, DaemonDatabaseMigrationTransaction } from '@happier-dev/plugin-sdk/storage';
 
 import { openSqliteDatabaseSync } from '@/daemon/persistence/sqliteSync';
@@ -160,18 +159,14 @@ describe('plugin daemon database owner', () => {
         }
     }, sequentialWorkerTestTimeoutMs);
 
-    it('reports the Machine reserve on a large and nearly full disk and preserves recovery', async () => {
+    it('allows growth with free bytes and refuses growth on a full disk', async () => {
         const { createMachinePluginDaemonDatabaseLimitsPolicy } = await import('./daemonDatabaseLimitsPolicy');
-        const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
         const home = await makeHappyHome();
         let reads = 0;
-        const totalBytes = 1_888_429_338_624;
-        const reservedBytes = Math.floor(0.1 * totalBytes);
-        let freeBytes = reservedBytes + 144 * 1024 * 1024;
-        const expectedBudget = freeBytes - reservedBytes;
+        let freeBytes = 16 * 1024 * 1024;
+        const expectedBudget = freeBytes;
         const policy = createMachinePluginDaemonDatabaseLimitsPolicy({
-            readPolicy: () => ({ status: 'ready', revision: 1, source: 'default', policy: MachineResourcesPolicyV1Schema.parse({ v: 1 }) }),
-            readCapacity: async path => { reads++; return { status: 'known', path, freeBytes, totalBytes, observedAt: 0 }; },
+            readCapacity: async path => { reads++; return { status: 'known', path, freeBytes, observedAt: 0 }; },
         });
         const paths = resolvePluginStorePaths({ happyHomeDir: home });
         const definition = { migrations: [{ version: 1, id: 'create', up: async (tx: DaemonDatabaseMigrationTransaction) => {
@@ -190,13 +185,11 @@ describe('plugin daemon database owner', () => {
             expect(host.readCapability(input.pluginId)).toMatchObject({ status: 'available', protocolMaximumDatabaseBytes: expectedBudget, limits: { maximumDatabaseBytes: expectedBudget } });
             const database = await host.bind(input).database('main', definition);
             const readsBeforeWrites = reads;
-            await database.execute('INSERT INTO events VALUES (0, zeroblob(136314880))');
-            // A new sample includes the space consumed by the first commit.
-            freeBytes = 103_355_351_040;
-            await expect(database.execute('INSERT INTO events VALUES (1, zeroblob(16777216))')).rejects.toMatchObject({ code: 'daemon_database_quota_exceeded', message: expect.stringMatching(/disk reserve.*free up space.*Machine storage settings/i) });
+            await database.execute('INSERT INTO events VALUES (0, zeroblob(1048576))');
+            freeBytes = 0;
+            await expect(database.execute('INSERT INTO events VALUES (1, zeroblob(16777216))')).rejects.toMatchObject({ code: 'daemon_database_quota_exceeded', message: expect.stringContaining('database volume') });
             expect(await database.query('SELECT COUNT(*) AS count FROM events')).toEqual([{ count: 1 }]);
             expect(reads - readsBeforeWrites).toBe(2);
-            freeBytes = reservedBytes + 64 * 1024 * 1024;
             const readsBeforeNonGrowingWrites = reads;
             const repliesBeforeNonGrowingWrites = observedWorkerResponses.length;
             for (let batch = 0; batch < 10; batch++) {
@@ -209,23 +202,20 @@ describe('plugin daemon database owner', () => {
             expect.soft(controlReplies).toHaveLength(20); // BEGIN and COMMIT only.
             const readsBeforeReopen = reads;
             await host.close();
-            freeBytes = 1024 * 1024;
             host = createStablePluginDaemonDatabaseHost({ paths, daemonDatabaseLimits: policy });
             await host.prepare(input);
             const reopened = await host.bind(input).database('main', definition);
-            await expect(reopened.execute('INSERT INTO events VALUES (1, zeroblob(1048576))')).rejects.toMatchObject({ code: 'daemon_database_quota_exceeded', message: expect.stringMatching(/disk reserve.*free up space.*Machine storage settings/i) });
+            await expect(reopened.execute('INSERT INTO events VALUES (1, zeroblob(1048576))')).rejects.toMatchObject({ code: 'daemon_database_quota_exceeded', message: expect.stringContaining('database volume') });
             await reopened.execute('DELETE FROM events');
             expect(await reopened.query('SELECT COUNT(*) AS count FROM events')).toEqual([{ count: 0 }]);
             expect(reads - readsBeforeReopen).toBe(2);
         } finally { await host.close(); await rm(home, { recursive: true, force: true }); }
     });
 
-    it('projects policy unavailable for an opted-in store with unknown capacity', async () => {
+    it('projects storage policy unavailable for an opted-in store with unknown capacity', async () => {
         const { createMachinePluginDaemonDatabaseLimitsPolicy } = await import('./daemonDatabaseLimitsPolicy');
-        const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
         const home = await makeHappyHome();
         const host = createStablePluginDaemonDatabaseHost({ paths: resolvePluginStorePaths({ happyHomeDir: home }), daemonDatabaseLimits: createMachinePluginDaemonDatabaseLimitsPolicy({
-            readPolicy: () => ({ status: 'ready', revision: 1, source: 'stored', policy: MachineResourcesPolicyV1Schema.parse({ v: 1 }) }),
             readCapacity: async path => ({ status: 'unknown', path, reason: 'ENOTSUP' }),
         }) });
         try {
@@ -1949,7 +1939,7 @@ describe('plugin daemon database owner', () => {
         }
     });
 
-    it.each(['retained only', 'new declaration'] as const)('opens WAL-backed data below the Machine disk reserve and recovers growth with %s', async (upgrade) => {
+    it.each(['retained only', 'new declaration'] as const)('opens WAL-backed data on a full filesystem and recovers growth with %s', async (upgrade) => {
         const happyHomeDir = await makeHappyHome();
         const paths = resolvePluginStorePaths({ happyHomeDir });
         const binding = {
@@ -1982,10 +1972,7 @@ describe('plugin daemon database owner', () => {
         const databasePath = join(paths.storageDir, binding.pluginId, 'databases', 'capture.sqlite');
         let freeBytes = 512 * 1024 * 1024;
         const daemonDatabaseLimits = createMachinePluginDaemonDatabaseLimitsPolicy({
-            readPolicy: () => ({ status: 'ready', revision: 1, source: 'stored', policy: MachineResourcesPolicyV1Schema.parse({
-                v: 1, alerts: { disk: { threshold: { freeFraction: 0.1 } } },
-            }) }),
-            readCapacity: async path => ({ status: 'known', path, observedAt: 1, freeBytes, totalBytes: 1024 ** 3 }),
+            readCapacity: async path => ({ status: 'known', path, observedAt: 1, freeBytes }),
         });
         const seed = createStablePluginDaemonDatabaseHost({ paths, daemonDatabaseLimits });
         const cold = createStablePluginDaemonDatabaseHost({ paths, daemonDatabaseLimits });
@@ -2002,7 +1989,7 @@ describe('plugin daemon database owner', () => {
                 expect((await stat(`${databasePath}-shm`)).size).toBeGreaterThan(0);
                 expect((await stat(databasePath)).size).toBe(mainBytes);
 
-                freeBytes = 45 * 1024 * 1024;
+                freeBytes = 0;
                 const coldBinding = { ...binding, occurrenceId: 'cold' };
                 const upgradedPrepare = upgrade === 'new declaration' ? {
                     declarations: [...declarations, { ...declarations[0]!, id: 'analytics', retention: [] }],

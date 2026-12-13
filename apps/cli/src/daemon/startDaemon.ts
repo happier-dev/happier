@@ -2173,7 +2173,7 @@ export async function startDaemon(
         withSource: (sourceId, use) => runWithServerHttpBaseUrl(readPluginRegistrySourceHome(), () => pluginRegistrySourceHost.withSource(sourceId, use)),
       },
       ...(managedResourcePreflight ? { managedResourcePreflight } : {}),
-      daemonDatabaseLimits: createMachinePluginDaemonDatabaseLimitsPolicy({ readPolicy: () => machineResourcesPolicy?.read() ?? { status: 'unavailable' } }),
+      daemonDatabaseLimits: createMachinePluginDaemonDatabaseLimitsPolicy(),
       resolveCurrentMachineId: () => machineId,
       readDaemonRequesterWorkAttribution: () => projectDaemonRequesterWorkAttribution(
         machineResourceTarget(), resolveBoundHomeServerIdentityId()),
@@ -2320,11 +2320,8 @@ export async function startDaemon(
       if (result.status === 'ready') return accountCatalogWarmup.prepareMcpEventSources();
     }).catch(() => logger.debug('[DAEMON RUN] MCP event catalog warmup unavailable'));
     const recoverPluginDatabaseAllocations = () => {
-      if (machineResourcesPolicy?.read().status === 'ready') {
-        void pluginRuntimeOwner.recoverDaemonDatabaseAllocations();
-      }
+      void pluginRuntimeOwner.recoverDaemonDatabaseAllocations();
     };
-    machineResourcesPolicy.subscribeKey('alerts', recoverPluginDatabaseAllocations);
     const unsubscribeDatabaseVolumeRecovery = storageVitals.subscribeVolumes(recoverPluginDatabaseAllocations);
     homeTransportCancellation.signal.addEventListener('abort', unsubscribeDatabaseVolumeRecovery, { once: true });
     // A role toggle republishes only the plugins whose role admission changed; no restart.
@@ -4822,8 +4819,10 @@ export async function startDaemon(
         orphanedDeadDaemonSessions,
         onMachineConnectionOnline: async () => {
           void pluginRuntimeOwner.recoverAccountCensusAfterConnect();
-          if (machineResourcesPolicy?.read().status === 'ready') recoverPluginDatabaseAllocations();
-          else void machineResourcesPolicy?.reload().catch(error => logger.debug('[DAEMON RUN] Resources policy refresh failed', error));
+          recoverPluginDatabaseAllocations();
+          if (machineResourcesPolicy?.read().status !== 'ready') {
+            void machineResourcesPolicy?.reload().catch(error => logger.debug('[DAEMON RUN] Resources policy refresh failed', error));
+          }
           await sessionMachineControlRecovery.reconcilePending();
           await refreshServerFeaturesAndBrowserRouteOwners();
           pluginRuntimeOwner.reportCurrentAvailability();

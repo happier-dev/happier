@@ -1042,7 +1042,7 @@ function createTransactionDeadline(params: Readonly<{
 
 type DatabaseGrowthAllowance = Readonly<{
     availableBytes: number;
-    limitedBy: 'machineDiskReserve' | 'pluginQuota';
+    limitedBy: 'machineDiskSpace' | 'pluginQuota';
 }>;
 type ReadDatabaseGrowthAllowance = (committedBytes?: number) => Promise<DatabaseGrowthAllowance | null>;
 type HostDatabaseAccess = Readonly<{
@@ -1449,8 +1449,8 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
                 totalBytes += Math.max(0, captured.pageBytes - (captured.peer.pageBytes ?? 0));
             }
             if (totalBytes > maximumPluginDatabaseBytes) {
-                if (growthAllowance?.limitedBy === 'machineDiskReserve') {
-                    fail('daemon_database_quota_exceeded', 'There is not enough free space above the Machine disk reserve. Free up space on the database volume or adjust the reserve in Machine storage settings, then retry.');
+                if (growthAllowance?.limitedBy === 'machineDiskSpace') {
+                    fail('daemon_database_quota_exceeded', 'There is not enough free space on the database volume. Free up space, then retry.');
                 }
                 if (growthAllowance === null) {
                     fail('daemon_database_quota_exceeded', 'The Machine could not check available space on the database volume. Check that the volume is available, then retry.');

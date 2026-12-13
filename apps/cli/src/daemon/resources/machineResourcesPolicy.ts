@@ -97,20 +97,12 @@ export function createMachineResourcesPolicyRuntime(dependencies: Readonly<{
 
 /** Derive the retained allocation and available growth from the database filesystem. */
 export async function resolveMachineDatabaseAllocation(input: Readonly<{
-  readPolicy: () => MachineResourcesPolicyGetResultV1;
   readCapacity: (path: string) => ReturnType<typeof import('../../storage/pathCapacity').readStoragePathCapacity>;
   directory: string;
   retainedBytes: number;
 }>): Promise<number | null> {
-  const snapshot = input.readPolicy();
-  if (snapshot.status !== 'ready') return null;
   const capacity = await input.readCapacity(input.directory);
   if (capacity.status !== 'known') return null;
-  const threshold = snapshot.policy.alerts.disk.threshold;
-  if ('freeFraction' in threshold && capacity.totalBytes === undefined) return null;
-  const reservedBytes = 'freeBytes' in threshold
-    ? threshold.freeBytes
-    : Math.floor(threshold.freeFraction * capacity.totalBytes!);
-  const allocation = input.retainedBytes + Math.max(0, capacity.freeBytes - reservedBytes);
+  const allocation = input.retainedBytes + capacity.freeBytes;
   return Number.isSafeInteger(allocation) ? allocation : null;
 }

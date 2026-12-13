@@ -31,15 +31,13 @@ export const DEFAULT_PLUGIN_DAEMON_DATABASE_LIMITS_POLICY = Object.freeze({
 
 /** Retention declarations opt the existing plugin-wide owner into Machine allocation. */
 export function createMachinePluginDaemonDatabaseLimitsPolicy(dependencies: Readonly<{
-    readPolicy: Parameters<typeof resolveMachineDatabaseAllocation>[0]['readPolicy'];
     readCapacity?: Parameters<typeof resolveMachineDatabaseAllocation>[0]['readCapacity'];
-}>): PluginDaemonDatabaseLimitsPolicy {
+}> = {}): PluginDaemonDatabaseLimitsPolicy {
     return {
         protocolMaximumDatabaseBytes: PLUGIN_DAEMON_DATABASE_PROTOCOL_MAXIMUM_BYTES_V1,
         resolvePluginLimits(_pluginId, context) {
             if (!context) return limits;
             const allocate = (retainedBytes: number) => resolveMachineDatabaseAllocation({
-                readPolicy: dependencies.readPolicy,
                 readCapacity: dependencies.readCapacity ?? (path => readStoragePathCapacity(path, { readVolumes: () => [] })),
                 directory: context.directory,
                 retainedBytes,
@@ -62,7 +60,7 @@ export function createMachinePluginDaemonDatabaseLimitsPolicy(dependencies: Read
                         const analyticsHeadroom = analyticsCap === undefined ? Infinity : Math.max(0, analyticsCap - committedBytes);
                         return analyticsHeadroom < diskHeadroom
                             ? { availableBytes: analyticsHeadroom, limitedBy: 'pluginQuota' }
-                            : { availableBytes: diskHeadroom, limitedBy: 'machineDiskReserve' };
+                            : { availableBytes: diskHeadroom, limitedBy: 'machineDiskSpace' };
                     },
                 };
             });

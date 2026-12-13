@@ -3803,22 +3803,20 @@ existing policy, volume and idle edges discover newly retained data. Stopping a
 recording does not remove its declared database from retention. The native log
 byte budget applies only to native logs. Retention-declared plugin databases opt
 into a Machine allocation. On daemon cold startup, the registry publishes its
-declarations for Machine registration. These databases prepare after the Machine
-resource policy loads and before plugin background services start. When a
-transaction grows the database page count, the owner reads available bytes on
-the database filesystem at commit admission and subtracts the Machine's
-fixed-byte or percentage reserve. It checks the resulting headroom against
-growth across the plugin's databases before SQLite writes dirty pages to the
-WAL. Transactions that reuse existing pages skip the capacity read. At or below
-reserve, prepared stores serve reads and
-non-growth deletion. Growth reports `daemon_database_quota_exceeded`. If the
-Machine reserve limits a write, the error explains how to free space on the
-database volume or adjust the reserve in Machine storage settings. If initial
+declarations for Machine registration. These databases prepare before plugin
+background services start. When a transaction grows the database page count, the
+owner reads available bytes on the database filesystem at commit admission and
+checks them against growth across the plugin's databases before SQLite writes
+dirty pages to the WAL. Machine disk thresholds govern alerts only. Transactions
+that reuse existing pages skip the capacity read. When space runs out, prepared
+stores still serve reads and non-growth deletion. Growth reports
+`daemon_database_quota_exceeded` and directs the person to free space on the
+database volume. If initial
 schema creation for an empty declaration needs unavailable growth, preparation
 defers that schema until the database is opened. Existing migration histories
-and incumbent checks still apply. Unknown policy or capacity at preparation
-yields `daemon_database_policy_unavailable`. When the Machine resource policy or
-volume availability changes, or the Machine reconnects, the daemon asks the
+and incumbent checks still apply. Unknown capacity at preparation yields
+`daemon_database_policy_unavailable`. When volume availability changes or the
+Machine reconnects, the daemon asks the
 existing runtime reload owner to prepare affected plugins again. A successful
 allocation makes their database and background services available without a
 daemon restart. After free space recovers, the next admitted write can use the
