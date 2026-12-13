@@ -2640,6 +2640,11 @@ delivery uses the existing Activity dispatcher, the current requester Account's
 catalog and the shared Machines channel. These development-source seams do not
 certify loaded-daemon behavior or the visual countdown/action consumers.
 
+The Linux process launch composer delegates systemd argument construction to
+the user resource governor. It can prepare an ordinary scope when a user
+manager is available without memory-controller delegation. An explicit Session
+memory ceiling requires usable scope preparation.
+
 Linux scoped Session launches use the existing native support helper's
 `scope-exec` operation to retain scope membership until the runner exits. It
 reads that scope's `memory.events` OOM counters once before returning, including
@@ -2648,11 +2653,12 @@ private exit capture; the existing ceiling/Activity owner consumes it before
 remainder retirement and records positively witnessed kernel OOM kills. A signal
 alone supplies no OOM attribution. The existing accepted-runner marker retains
 the launch unit across daemon reattachment. This adds one small native wrapper
-per scoped Session and no polling or collection change. Jobs-slice Session scopes
-set `OOMPolicy=continue`, so a kernel OOM kill of one process inside the scope, such
-as a tool command, fails only that process instead of stopping the runner and its
-agent; the exit capture still records the witnessed kill when the runner exits. macOS and
-Windows retain their existing behavior without Linux OOM attribution. These are
+per scoped Session and no polling or collection change. On systemd v253 and later,
+the user resource governor sets `OOMPolicy=continue` for jobs-slice Session scopes.
+A kernel OOM kill of a tool process can then leave the runner and Agent running.
+The exit capture records the witnessed kill when the runner exits. Earlier systemd
+versions retain their manager's default scope policy. macOS and Windows retain
+their existing behavior without Linux OOM attribution. These are
 development-source contracts, not certification of the composed loaded daemon.
 
 Retained terminal warnings project `terminalGuardStateV1` through the existing

@@ -1,7 +1,5 @@
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
-import { access, stat } from 'node:fs/promises';
 
 import { buildHappyCliSubprocessLaunchSpec, type HappyCliSubprocessLaunchOptions, type HappyCliSubprocessLaunchSpec } from '@/utils/spawnHappyCLI';
 import { resolveDaemonSessionScopeBaseRelativePath } from './resolveDaemonSessionScopeBaseRelativePath';
@@ -11,9 +9,8 @@ import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import {
   buildSystemdUserScopedLaunchSpec,
-  isSystemdUserResourceGovernorReady,
-  readSystemdUserManager,
-  supportsSystemdRunEnvironmentExpansionOption,
+  prepareSystemdUserScopeLaunch,
+  type SystemdUserScopeLaunch,
   type SystemdUserResourceGovernorExecFile,
   buildSessionScopeExitLaunchSpec, sessionScopeExitEvidencePath, type SessionScopeExitCapture,
 } from './systemdUserResourceGovernor';
@@ -30,8 +27,7 @@ export type ExecutableLaunchSpec = Readonly<{
   linuxLaunchUnit?: string;
 }>;
 
-export type LinuxProcessLaunchScope =
-  | Readonly<{ kind: 'systemd'; systemdRunPath: string; transportEnvironment: Record<string, string>; supportsEnvironmentExpansionOption: boolean }>
+export type LinuxProcessLaunchScope = SystemdUserScopeLaunch
   | Readonly<{ kind: 'cgroup'; baseDir: string }>;
 
 export async function prepareCgroupProcessLaunchScope(params: Readonly<{
@@ -42,31 +38,11 @@ export async function prepareCgroupProcessLaunchScope(params: Readonly<{
   memoryHighBytes?: number | null;
   systemdUserResourceGovernorExecFile?: SystemdUserResourceGovernorExecFile;
 }> = {}): Promise<LinuxProcessLaunchScope | null> {
-  const environment = params.environment ?? process.env;
-  if (await isSystemdUserResourceGovernorReady({
-    environment,
+  const scope = await prepareSystemdUserScopeLaunch({
+    environment: params.environment ?? process.env,
     execFile: params.systemdUserResourceGovernorExecFile,
-  }) || (await readSystemdUserManager({ environment, execFile: params.systemdUserResourceGovernorExecFile }))?.controlGroup !== undefined) {
-    // All roots need their own scope when a user manager is available. Jobs
-    // policy and memory-controller delegation are separate capabilities.
-    // Resolve using the host's PATH, not the admitted target's possibly empty PATH.
-    for (const directory of (environment.PATH ?? process.env.PATH ?? '').split(':')) {
-      const systemdRunPath = resolve(directory, 'systemd-run');
-      try {
-        await access(systemdRunPath, constants.X_OK);
-        if (!(await stat(systemdRunPath)).isFile()) continue;
-        const supportsEnvironmentExpansionOption = await supportsSystemdRunEnvironmentExpansionOption({
-          systemdRunPath, environment, execFile: params.systemdUserResourceGovernorExecFile,
-        });
-        if (supportsEnvironmentExpansionOption === null) continue;
-        const transportEnvironment: Record<string, string> = {};
-        for (const key of ['DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR']) {
-          if (environment[key] !== undefined) transportEnvironment[key] = environment[key]!;
-        }
-        return { kind: 'systemd', systemdRunPath, transportEnvironment, supportsEnvironmentExpansionOption };
-      } catch {}
-    }
-  }
+  });
+  if (scope) return scope;
   const daemonPath = await readUnifiedProcessCgroupRelativePath(normalizePid(params.daemonPid) ?? process.pid, params.procfsRootDir ?? '/proc');
   const base = daemonPath ? resolveDaemonSessionScopeBaseRelativePath(daemonPath) : null;
   if (!base || base === '.' || base === daemonPath) {
@@ -105,6 +81,7 @@ export function buildCgroupProcessLaunchSpec(params: Readonly<{
     const scoped = buildSystemdUserScopedLaunchSpec({
       unit: params.unit,
       sessionExitCapture: params.sessionExitCapture,
+      supportsScopeOomPolicy: params.scope.supportsScopeOomPolicy,
       ...(params.memoryHighBytes === undefined || params.memoryHighBytes === null ? {} : {
         properties: ['MemoryAccounting=yes', `MemoryHigh=${params.memoryHighBytes}`],
       }),

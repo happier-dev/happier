@@ -21,9 +21,10 @@ import {
 } from './systemdUserResourceGovernor';
 
 describe('systemd user resource governor', () => {
-  it('retains a launch-owned exit capture inside an unbounded Session scope without changing native policy or collection', () => {
+  it('retains a launch-owned exit capture inside an unbounded Session scope that survives a single OOM-killed process', () => {
     const spec = buildSystemdUserScopedLaunchSpec({
       unit: 'owned.scope',
+      supportsScopeOomPolicy: true,
       sessionExitCapture: { executable: '/opt/happier/happier-process-custody', evidencePath: '/private/exact-exit.json' },
       launchSpec: { filePath: '/opt/happier/happier', args: ['codex', 'opaque $input'] },
     });
@@ -31,7 +32,8 @@ describe('systemd user resource governor', () => {
     expect(target).toEqual(['/opt/happier/happier-process-custody', 'scope-exec', '--unit=owned.scope',
       '--evidence=/private/exact-exit.json', '--', '/opt/happier/happier', 'codex', 'opaque $input']);
     expect(spec.args).toContain('--collect');
-    expect(spec.args.join(' ')).not.toMatch(/OOMPolicy|MemoryMax|MemoryHigh/);
+    expect(spec.args).toContain('--property=OOMPolicy=continue');
+    expect(spec.args.join(' ')).not.toMatch(/MemoryMax|MemoryHigh/);
   });
   it.runIf(process.platform === 'linux')('probes the current host executable once and retries a failed observation', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-systemd-run-help-'));
@@ -153,6 +155,7 @@ printf '%s\\n' LoadState=loaded CPUWeight=50 IOWeight=50 MemoryHigh=1
 
   it('wraps an admitted agent session in the lower-weight jobs slice without imposing a cap', () => {
     const spec = buildSystemdUserScopedLaunchSpec({
+      supportsScopeOomPolicy: true,
       unit: 'happier-session-0123456789ab.session-123-nonce.scope',
       launchSpec: {
         filePath: '/opt/happier/runtime/bin/happier-js-runtime',
@@ -177,6 +180,7 @@ printf '%s\\n' LoadState=loaded CPUWeight=50 IOWeight=50 MemoryHigh=1
         '--unit=happier-session-0123456789ab.session-123-nonce.scope',
         '--slice=happier-jobs.slice',
         '--nice=10',
+        '--property=OOMPolicy=continue',
         '--',
         '/opt/happier/runtime/bin/happier-js-runtime',
         '--no-warnings',

@@ -14,7 +14,7 @@ vi.mock('node:os', async (importOriginal) => {
 });
 
 const mocks = vi.hoisted(() => ({
-  execFileWithDeadline: vi.fn(async () => ({ stdout: '', stderr: '' })),
+  execFileWithDeadline: vi.fn(async (_command: string, _args: readonly string[]) => ({ stdout: '', stderr: '' })),
 }));
 
 vi.mock('@happier-dev/cli-common/process', async (importOriginal) => ({
@@ -193,7 +193,10 @@ describe('buildCgroupSelfMigratingHappyCliLaunchSpec', () => {
     });
   });
 
-  it('uses the provisioned lower-weight jobs slice instead of the daemon control-plane slice', async () => {
+  it.each([
+    { version: '252', expectedOomPolicy: false },
+    { version: '253', expectedOomPolicy: true },
+  ])('uses the provisioned jobs slice with the policy supported by systemd $version', async ({ version, expectedOomPolicy }) => {
     sandboxDir = await mkdtemp(join(tmpdir(), 'happier-systemd-launch-spec-'));
     const systemdRunPath = join(sandboxDir, 'systemd-run');
     await writeFile(systemdRunPath, '#!/bin/sh\n', { mode: 0o755 });
@@ -203,10 +206,11 @@ describe('buildCgroupSelfMigratingHappyCliLaunchSpec', () => {
       configurable: true,
       value: 'linux',
     });
-    mocks.execFileWithDeadline.mockResolvedValue({
-      stdout: 'LoadState=loaded\nCPUWeight=50\nIOWeight=50\nMemoryHigh=60129542144\n',
+    mocks.execFileWithDeadline.mockImplementation(async (_command, args) => ({
+      stdout: args.includes('--property=Version') ? 'Version=' + version + '\n'
+        : 'LoadState=loaded\nCPUWeight=50\nIOWeight=50\nMemoryHigh=60129542144\n',
       stderr: '',
-    });
+    }));
 
     try {
       const result = await buildCgroupSelfMigratingHappyCliLaunchSpec({
@@ -229,7 +233,8 @@ describe('buildCgroupSelfMigratingHappyCliLaunchSpec', () => {
         '--',
         'codex',
       ]));
-      expect(result?.args.join(' ')).not.toMatch(/MemoryMax|MemoryHigh|MemoryLimit|OOM/u);
+      expect(result?.args.includes('--property=OOMPolicy=continue')).toBe(expectedOomPolicy);
+      expect(result?.args.join(' ')).not.toMatch(/MemoryMax|MemoryHigh|MemoryLimit/u);
       expect(result?.env?.HAPPIER_DAEMON_SPAWN_SELF_MIGRATE_CGROUP).toBe('');
       expect(mocks.execFileWithDeadline).toHaveBeenCalledWith(
         'systemctl',

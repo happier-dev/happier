@@ -2136,6 +2136,7 @@
     "src/daemon/plannedRunnerRestart/versionRuntimeRefreshAttemptHandoff.test.ts",
     "src/daemon/platform/linux/applySpawnedChildOomScoreAdjustment.test.ts",
     "src/daemon/platform/linux/buildCgroupSelfMigratingHappyCliLaunchSpec.test.ts",
+    "src/daemon/platform/linux/linuxProcessLaunchScope.test.ts",
     "src/daemon/platform/linux/migrateTrackedSessionsOutOfDaemonServiceCgroup.test.ts",
     "src/daemon/platform/linux/sessionMemoryCeiling.test.ts",
     "src/daemon/platform/linux/systemdUserResourceGovernor.test.ts",

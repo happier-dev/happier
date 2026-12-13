@@ -1151,6 +1151,7 @@
     "src/daemon/plannedRunnerRestart/versionRuntimeRefreshAttemptHandoff.ts",
     "src/daemon/platform/linux/buildCgroupSelfMigratingHappyCliLaunchSpec.ts",
     "src/daemon/platform/linux/daemonSpawnedSessionCgroupSelfMigration.ts",
+    "src/daemon/platform/linux/linuxProcessLaunchScope.ts",
     "src/daemon/platform/linux/migrateTrackedSessionsOutOfDaemonServiceCgroup.ts",
     "src/daemon/platform/linux/sessionMemoryCeiling.ts",
     "src/daemon/platform/tmux/spawnConfig.ts",

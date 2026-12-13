@@ -1,6 +1,9 @@
 import { getPriority } from 'node:os';
-import { readFile, stat } from 'node:fs/promises';
-import { join, posix } from 'node:path';
+import { constants } from 'node:fs';
+import { access, readFile, stat } from 'node:fs/promises';
+import { join, posix, resolve } from 'node:path';
+
+import { LINUX_USER_SESSION_ENV_KEYS } from '@/utils/processEnv/environmentKeys';
 
 import { execFileWithDeadline } from '@happier-dev/cli-common/process';
 import type { MachineGuardStateV1 } from '@happier-dev/protocol/machines/guard/guardStateV1';
@@ -79,15 +82,21 @@ export async function readSystemdUserManager(params: Readonly<{
   platform?: NodeJS.Platform;
   environment?: NodeJS.ProcessEnv;
   execFile?: SystemdUserResourceGovernorExecFile;
-}> = {}): Promise<Readonly<{ controlGroup: string | undefined }> | null> {
+}> = {}): Promise<Readonly<{ controlGroup: string | undefined; supportsScopeOomPolicy: boolean }> | null> {
   if ((params.platform ?? process.platform) !== 'linux') return null;
   try {
-    const result = await (params.execFile ?? execFileWithDeadline)('systemctl', ['--user', 'show', '--property=ControlGroup'], {
+    const result = await (params.execFile ?? execFileWithDeadline)('systemctl', ['--user', 'show', '--property=ControlGroup', '--property=Version'], {
       timeout: SYSTEMD_USER_RESOURCE_GOVERNOR_PROBE_TIMEOUT_MS,
       env: params.environment ?? process.env,
       maxBuffer: 16 * 1024,
     });
-    return { controlGroup: parseSystemdProperties(String(result.stdout)).get('ControlGroup') };
+    const properties = parseSystemdProperties(String(result.stdout));
+    const majorVersion = /^(\d+)(?:\D|$)/u.exec(properties.get('Version') ?? '')?.[1];
+    return {
+      controlGroup: properties.get('ControlGroup'),
+      // The transient scope property was added in systemd v253.
+      supportsScopeOomPolicy: majorVersion !== undefined && Number(majorVersion) >= 253,
+    };
   } catch {
     return null;
   }
@@ -247,18 +256,70 @@ export async function isSystemdUserResourceGovernorReady(params: Readonly<{
   return read;
 }
 
+export type SystemdUserScopeLaunch = Readonly<{
+  kind: 'systemd';
+  systemdRunPath: string;
+  transportEnvironment: Record<string, string>;
+  supportsEnvironmentExpansionOption: boolean;
+  supportsScopeOomPolicy?: boolean;
+}>;
+
+export async function prepareSystemdUserScopeLaunch(params: Readonly<{
+  environment: NodeJS.ProcessEnv;
+  execFile?: SystemdUserResourceGovernorExecFile;
+}>): Promise<SystemdUserScopeLaunch | null> {
+  const { environment, execFile } = params;
+  if (process.platform !== 'linux') return null;
+  const manager = await readSystemdUserManager(params);
+  if (manager?.controlGroup === undefined && !(await isSystemdUserResourceGovernorReady(params))) return null;
+
+  // Resolve from the host PATH. The admitted target can use a different PATH.
+  for (const directory of (environment.PATH ?? process.env.PATH ?? '').split(':')) {
+    const systemdRunPath = resolve(directory, 'systemd-run');
+    try {
+      await access(systemdRunPath, constants.X_OK);
+      if (!(await stat(systemdRunPath)).isFile()) continue;
+    } catch {
+      continue;
+    }
+    const supportsEnvironmentExpansionOption = await supportsSystemdRunEnvironmentExpansionOption({
+      systemdRunPath, environment, execFile,
+    });
+    if (supportsEnvironmentExpansionOption === null) continue;
+    const transportEnvironment: Record<string, string> = {};
+    for (const key of LINUX_USER_SESSION_ENV_KEYS) {
+      const value = environment[key];
+      if (value !== undefined) transportEnvironment[key] = value;
+    }
+    return {
+      kind: 'systemd',
+      systemdRunPath,
+      transportEnvironment,
+      supportsEnvironmentExpansionOption,
+      supportsScopeOomPolicy: manager?.supportsScopeOomPolicy === true,
+    };
+  }
+  return null;
+}
+
 export function buildSystemdUserScopedLaunchSpec(params: Readonly<{
   launchSpec: SystemdUserScopedLaunchSpec;
   unit?: string;
   properties?: readonly string[];
   expandEnvironment?: false;
+  supportsScopeOomPolicy?: boolean;
   sessionExitCapture?: SessionScopeExitCapture;
 }>): SystemdUserScopedLaunchSpec {
   // Raising an inherited nice value requires privileges that agent runners may not have.
   const niceValue = Math.max(10, getPriority());
   const launchSpec = params.sessionExitCapture && params.unit
     ? buildSessionScopeExitLaunchSpec({ launchSpec: params.launchSpec, unit: params.unit, capture: params.sessionExitCapture }) : params.launchSpec;
-  return buildSystemdUserScopedLaunchSpecForSlice({ ...params, launchSpec }, HAPPIER_JOBS_SLICE_NAME, [`--nice=${niceValue}`]);
+  // A scope's default OOMPolicy=stop tears down the runner and its agent when the kernel OOM-kills any
+  // one process inside it, such as a tool command; with continue only the killed process fails.
+  return buildSystemdUserScopedLaunchSpecForSlice({ ...params, launchSpec }, HAPPIER_JOBS_SLICE_NAME, [
+    `--nice=${niceValue}`,
+    ...(params.supportsScopeOomPolicy ? ['--property=OOMPolicy=continue'] : []),
+  ]);
 }
 
 /** Older systemd releases already leave scope arguments literal and lack this option. */
