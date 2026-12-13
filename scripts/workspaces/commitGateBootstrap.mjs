@@ -22,17 +22,29 @@ export async function withCommittedCommitGate({
   const sameRepo = resolve(repo) === toolingRepo;
   const targetRef = git('rev-parse', '--symbolic-full-name', ref).toString().trim();
   const toolingGit = gitAt(toolingRepo);
-  const gate = pathToFileURL(resolve(toolingRepo, gatePath));
-  if (!sameRepo && !revision) return await run(await import(gate.href));
-  const tip = revision ?? toolingGit('rev-parse', '--verify', sameRepo ? targetRef : 'HEAD').toString().trim();
+  const gateUrl = pathToFileURL(resolve(toolingRepo, gatePath));
+  if (!sameRepo && !revision) return await run(await import(gateUrl.href));
+  const readTargetTip = () => git('rev-parse', '--verify', targetRef).toString().trim();
+  let tip = revision ?? readTargetTip();
 
   // Standalone packet fixtures can use the tool checkout to judge repositories
   // which carry no publication tooling of their own.
   if (!toolingGit('ls-tree', '--name-only', tip, '--', gatePath).length) {
-    return await run(await import(gate.href));
+    return await run(await import(gateUrl.href));
   }
+  for (;;) {
+    const result = await runCommittedTooling({ toolingRepo, toolingGit, gateUrl, tip }, run);
+    if (result?.gate?.reason?.code !== 'stale_publication_tooling') return result;
+    const current = readTargetTip();
+    if (current === tip || toolingGit('diff', '--name-only', tip, current, '--', bootstrapPath).length) return result;
+    tip = current;
+  }
+}
+
+async function runCommittedTooling({ toolingRepo, toolingGit, gateUrl, tip }, run) {
   const query = 'commit-gate';
   const scope = randomUUID();
+  const gate = new URL(gateUrl);
   gate.searchParams.set(query, scope);
   const loaded = new Set([bootstrapPath]);
   const pathInTooling = url => {
@@ -62,8 +74,8 @@ export async function withCommittedCommitGate({
       return { format: formats.get(extname(path)), source, shortCircuit: true };
     },
   });
-  const verifyTooling = sameRepo ? head => head === tip
-    || !git('diff', '--name-only', tip, head, '--', ...loaded).length : undefined;
+  const verifyTooling = head => head === tip
+    || !toolingGit('diff', '--name-only', tip, head, '--', ...loaded).length;
   try {
     return await run(await import(gate.href), verifyTooling);
   } finally {
@@ -75,8 +87,13 @@ if (process.argv[1] === '--committed-gate') {
   const [, , toolingRepo, revision, ...args] = process.argv;
   const ref = args.find(arg => arg.startsWith('--ref='))?.slice(6);
   try {
-    await withCommittedCommitGate({ repo: process.cwd(), ref, toolingRepo, revision },
-      (gate, verifyTooling) => gate.runCommitGateCli(args, verifyTooling));
+    let reportCandidate;
+    const result = await withCommittedCommitGate({ repo: process.cwd(), ref, toolingRepo, revision }, (gate, verifyTooling) => {
+      const installSignals = !reportCandidate;
+      reportCandidate = gate.reportCommitGateCandidate;
+      return gate.runCommitGateCli(args, verifyTooling, { deferCandidateReport: true, installSignals });
+    });
+    if (result && reportCandidate) process.exitCode = reportCandidate(result, args.includes('--dry'));
   } catch (error) {
     console.error(`commit gate unavailable: ${error.message}`);
     process.exitCode = 75;

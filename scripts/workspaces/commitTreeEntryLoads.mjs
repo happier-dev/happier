@@ -12,6 +12,7 @@ import { withJsonOwnerFileLock } from '../../apps/stack/scripts/utils/proc/jsonO
 import { ACTION_TYPE_MAP_ENTRY, ACTION_TYPE_MAP_REPAIR, actionDtoPathsTouched, isActionDtoOutput, readActionDtoOutputInventory, sdkApiPathsTouched, TEST_OR_DOC, SDK_API_CENSUS, SDK_ROOT, SDK_TOOLCHAIN_OUTPUT, PROTOCOL_POLICY_INPUTS } from './actionDtoCommitInputs.mjs';
 import { BUNDLED_MANIFEST_ASSET, selectBundledManifestChecks } from './commitPluginManifests.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
+import { reportCommitPublicationSegment } from './commitGateStatus.mjs';
 import { parsePnpmWorkspacePackages } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
 import { BUNDLED_MANIFEST_GRAPH, ENTRY_GRAPHS } from '../../apps/stack/scripts/perf/entry-graphs.mjs';
 import { TEST_FILE_RE } from '../testing/lib/testFileNames.mjs';
@@ -1771,6 +1772,7 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
     }
     if (args.includes('--render-publication')) {
       try {
+        reportCommitPublicationSegment('worker-admitted', { tree });
         const request = JSON.parse(readFileSync(process.env.HAPPIER_GIT_WORKER_REQUEST, 'utf8'));
         const { paths = [], generatedPaths, afterManifests } = request;
         if (!Array.isArray(paths) || !paths.every(path => typeof path === 'string')) {

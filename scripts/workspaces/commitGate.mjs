@@ -13,7 +13,7 @@ import { COMMIT_SOURCE_PATH, commitChangedPaths, commitLocalImportClosure,
 import { commitSourceSyntax } from './commitSourceSyntax.mjs';
 import { syncPublishedIndex } from './commitSharedIndex.mjs';
 import { withCommitLock } from './commitWriterLock.mjs';
-import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
+import { COMMIT_GATE_EXIT, reportCommitPublicationSegment } from './commitGateStatus.mjs';
 import { installCommitIndexExitSignals, registerCommitIndexScratch } from './commitGateScratch.mjs';
 
 export { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
@@ -203,7 +203,7 @@ export async function finalizeFrozenCommit({
   const pushToOrigin = !dry && targetRef === 'refs/heads/v0.3'
     && git(['remote']).split('\n').includes('origin');
   const gatePath = 'scripts/workspaces/commitGate.mjs';
-  const checkTooling = head => {
+  const checkTooling = (head, boundary) => {
     if (targetRef !== 'refs/heads/v0.3') return;
     if (verifyTooling) {
       if (verifyTooling(head)) return;
@@ -212,11 +212,12 @@ export async function finalizeFrozenCommit({
       if (!git(['ls-tree', '--name-only', head, '--', gatePath]).trim()) return;
       if (git(['show', `${head}:${gatePath}`]).includes(finalizeFrozenCommit.toString())) return;
     }
+    reportCommitPublicationSegment('stale-tooling', { candidate, head, boundary });
     return { gate: { verdict: 'incomplete', check: 'publication tooling',
       reason: { code: 'stale_publication_tooling', message: 'Replay on current tooling', head } } };
   };
-  const currentTooling = () => checkTooling(git(['rev-parse', '--verify', targetRef]).trim());
-  const toolingAtStart = currentTooling();
+  const currentTooling = boundary => checkTooling(git(['rev-parse', '--verify', targetRef]).trim(), boundary);
+  const toolingAtStart = currentTooling('start');
   if (toolingAtStart) return toolingAtStart;
   const lane = commitLane(git, candidate);
   if (targetRef === 'refs/heads/v0.3' && !lane) {
@@ -230,7 +231,12 @@ export async function finalizeFrozenCommit({
   const readHead = () => git(['rev-parse', '--verify', targetRef]).trim();
   const workerRender = async (head, request) => {
     renderOnWorker ??= (await import('./commitPackageTypecheck.mjs')).renderCommitPublicationOnWorker;
-    return await renderOnWorker({ repo, env: process.env, toolingTree: git(['rev-parse', `${head}^{tree}`]).trim(), ...request });
+    const toolingTree = git(['rev-parse', `${head}^{tree}`]).trim();
+    const requested = performance.now();
+    const rendered = await renderOnWorker({ repo, env: process.env, toolingTree, ...request });
+    reportCommitPublicationSegment('render-done', { candidate, tree: request.tree, toolingTree,
+      elapsedMs: Math.round(performance.now() - requested) });
+    return rendered;
   };
   const renderGenerated = async (head, tree, paths, afterManifests) => {
     if (targetRef === 'refs/heads/v0.3') {
@@ -251,7 +257,7 @@ export async function finalizeFrozenCommit({
   const mayGenerate = generated || renderManifests;
   if (!mayGenerate) {
     const gate = await runCommitGate({ repo, base, tree: originalTree });
-    if (gate.verdict !== 'pass') return currentTooling() ?? { gate };
+    if (gate.verdict !== 'pass') return currentTooling('initial-check') ?? { gate };
   }
   let manifestOutputs = [];
   if (renderManifests && changedPaths.some(path => BUNDLED_MANIFEST_ASSET.test(path))) {
@@ -261,6 +267,7 @@ export async function finalizeFrozenCommit({
   }
   let scratch;
   let syncIndex = false;
+  let published = false;
 
   const replaceOutputs = (tree, entries, env) => {
     if (!entries.length) return tree;
@@ -286,7 +293,7 @@ export async function finalizeFrozenCommit({
     return { mode, blob: git(['hash-object', '-w', '--stdin'], { input: Buffer.from(content, 'base64') }).trim() };
   };
   const prepare = async head => {
-    const staleTooling = checkTooling(head);
+    const staleTooling = checkTooling(head, 'prepare');
     if (staleTooling) return staleTooling;
     let commit = candidate;
     let tree = originalTree;
@@ -344,7 +351,7 @@ export async function finalizeFrozenCommit({
     if (generated || outputPaths.length) await renderIntoTree([...changedPaths, ...outputPaths], true);
     if (mayGenerate || head !== base) {
       const replayGate = await runCommitGate({ repo, base: head, tree });
-      if (replayGate.verdict !== 'pass') return currentTooling() ?? { gate: replayGate };
+      if (replayGate.verdict !== 'pass') return currentTooling('replay-check') ?? { gate: replayGate };
     }
     if (head !== base || tree !== originalTree) {
       if (tree === git(['rev-parse', `${head}^{tree}`]).trim()) return stale('Patch is already present in HEAD.');
@@ -361,7 +368,7 @@ export async function finalizeFrozenCommit({
     if (prepared.gate) return prepared;
     const { commit, head, tree } = prepared;
     if (!dry) {
-      const changedTooling = currentTooling();
+      const changedTooling = currentTooling('publish');
       if (changedTooling) return changedTooling;
       beforePublish?.({ commit, head, tree });
       syncIndex = git(['rev-parse', '--symbolic-full-name', 'HEAD']).trim() === targetRef
@@ -369,6 +376,7 @@ export async function finalizeFrozenCommit({
       if (pushToOrigin) {
         const remote = publishToOrigin(git, { head, commit, ref: targetRef, checkedOut: syncIndex });
         if (remote) return remote;
+        published = true;
       }
       if (syncIndex) {
         // A killed process cannot report recovery after the ref has already moved.
@@ -376,6 +384,7 @@ export async function finalizeFrozenCommit({
       }
       try {
         git(['update-ref', '-m', label, targetRef, commit, head]);
+        published = true;
       } catch (error) {
         if (git(['rev-parse', '--verify', targetRef]).trim() !== head) {
           if (pushToOrigin) return { gate: { verdict: 'incomplete', check: 'origin publication',
@@ -392,7 +401,14 @@ export async function finalizeFrozenCommit({
   scratch = mkdtempSync(join(tmpdir(), 'happier-commit-replay-'));
   const removeScratch = registerCommitIndexScratch(scratch);
   try {
-    const finalize = run => dry ? run() : withPublicationLock({ repo, lane }, run);
+    const finalize = run => {
+      if (dry) return run();
+      const requested = performance.now();
+      return withPublicationLock({ repo, lane }, () => {
+        reportCommitPublicationSegment('lock-acquired', { candidate, waitMs: Math.round(performance.now() - requested) });
+        return run();
+      });
+    };
     if (mayGenerate) {
       do {
         const head = readHead();
@@ -415,7 +431,8 @@ export async function finalizeFrozenCommit({
       });
     }
   } catch (error) {
-    const staleTooling = currentTooling();
+    if (published) throw error;
+    const staleTooling = currentTooling('failed-before-publication');
     if (staleTooling) return staleTooling;
     throw error;
   } finally {
@@ -434,18 +451,25 @@ export async function finalizeFrozenCommit({
 
 const send = message => new Promise((resolve, reject) => process.send(message, error => error ? reject(error) : resolve()));
 
+function report(result) {
+  if (result.verdict === 'pass') return 0;
+  if (result.verdict === 'incomplete') {
+    console.error(formatCommitGateIncomplete(result));
+    return COMMIT_GATE_EXIT.incomplete;
+  }
+  console.error(formatCommitGateRefusal(result));
+  return COMMIT_GATE_EXIT.refused;
+}
+
+export function reportCommitGateCandidate(result, dry) {
+  if (result.gate) return report(result.gate);
+  console.log(`${dry ? 'DRY candidate' : 'COMMITTED'} ${result.commit} parent ${result.head}`);
+  return 0;
+}
+
 async function main(args, verifyTooling) {
   const repo = gitIn(process.cwd())(['rev-parse', '--show-toplevel']).trim();
   const option = name => args.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
-  const report = result => {
-    if (result.verdict === 'pass') return 0;
-    if (result.verdict === 'incomplete') {
-      console.error(formatCommitGateIncomplete(result));
-      return COMMIT_GATE_EXIT.incomplete;
-    }
-    console.error(formatCommitGateRefusal(result));
-    return COMMIT_GATE_EXIT.refused;
-  };
   if (args.includes('--writer-attempt') && process.connected) {
     // Writers already waiting at deployment use the previous parent's IPC
     // protocol once. New writers call finalizeFrozenCommit directly.
@@ -468,10 +492,7 @@ async function main(args, verifyTooling) {
       process.disconnect();
     }
     const dry = args.includes('--dry');
-    const result = await finalizeFrozenCommit({ repo, candidate: option('candidate'), ref: option('ref'), dry, verifyTooling });
-    if (result.gate) return report(result.gate);
-    console.log(`${dry ? 'DRY candidate' : 'COMMITTED'} ${result.commit} parent ${result.head}`);
-    return 0;
+    return await finalizeFrozenCommit({ repo, candidate: option('candidate'), ref: option('ref'), dry, verifyTooling });
   }
   const base = option('base');
   const tree = option('tree');
@@ -489,12 +510,15 @@ async function main(args, verifyTooling) {
   return report(result);
 }
 
-export async function runCommitGateCli(args, verifyTooling) {
+export async function runCommitGateCli(args, verifyTooling, { deferCandidateReport = false, installSignals = true } = {}) {
   try {
-    if (args.some(argument => argument.startsWith('--candidate=') || argument === '--writer-attempt')) {
+    if (installSignals && args.some(argument => argument.startsWith('--candidate=') || argument === '--writer-attempt')) {
       installCommitIndexExitSignals();
     }
-    process.exitCode = await main(args, verifyTooling);
+    const result = await main(args, verifyTooling);
+    if (typeof result === 'number') process.exitCode = result;
+    else if (deferCandidateReport) return result;
+    else process.exitCode = reportCommitGateCandidate(result, args.includes('--dry'));
   } catch (error) {
     console.error(`commit gate unavailable: ${error.message}`);
     process.exitCode = COMMIT_GATE_EXIT.unavailable;

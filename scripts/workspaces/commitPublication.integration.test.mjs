@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import childProcess, { execFileSync, fork, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { renderIndexedBundledDeclaration } from '../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { finalizeFrozenCommit, runCommitGate } from './commitGate.mjs';
 import { checkCommitGeneratedOutputFreshness } from './commitTreeEntryLoads.mjs';
+import { withCommittedCommitGate } from './commitGateBootstrap.mjs';
+import { commitGateLockPath, withCommitLock } from './commitWriterLock.mjs';
 
 const gate = fileURLToPath(new URL('./commitGate.mjs', import.meta.url));
 const privateIndex = fileURLToPath(new URL('../git/commitFromPrivateIndex.mjs', import.meta.url));
@@ -145,23 +147,24 @@ test('a different migration directory cannot reuse an existing migration timesta
   assert.equal(git('rev-parse', 'HEAD'), base);
 });
 
-test('commit-partial uses committed tooling while the shared gate has an unpublished edit', {
-  skip: process.platform === 'win32',
-}, t => {
+const gatePath = 'scripts/workspaces/commitGate.mjs';
+const bootstrapPath = 'scripts/workspaces/commitGateBootstrap.mjs';
+const ref = 'refs/heads/v0.3';
+
+function committedToolingFixture(t) {
   const { repo, git } = fixture(t);
-  const gatePath = 'scripts/workspaces/commitGate.mjs';
   const wrapperPath = '.project/scripts/p03/cw-head/commit-partial.sh';
-  const bootstrap = 'scripts/workspaces/commitGateBootstrap.mjs';
   const source = fileURLToPath(new URL('../..', import.meta.url));
   const archive = execFileSync('git', ['archive', 'HEAD', wrapperPath, 'scripts/workspaces',
-    'scripts/board', 'scripts/testing/lib', 'apps/stack/scripts/utils', 'apps/stack/scripts/perf/entry-graphs.mjs',
+    'scripts/board', 'scripts/git', 'scripts/plugins', 'scripts/testing/lib', 'apps/stack/scripts/utils', 'apps/stack/scripts/perf/entry-graphs.mjs',
     'apps/ui/scripts', 'apps/cli/scripts', 'packages/cli-common'],
     { cwd: source, maxBuffer: 64 * 1024 * 1024 });
   execFileSync('tar', ['-xf', '-'], { cwd: repo, input: archive });
   // The fixture's published tooling is the version under test.
   const actionInputs = 'scripts/workspaces/actionDtoCommitInputs.mjs';
   const treeLoader = 'scripts/workspaces/commitTreeEntryLoads.mjs';
-  for (const path of [gatePath, wrapperPath, bootstrap, actionInputs, treeLoader]) {
+  for (const path of [gatePath, wrapperPath, bootstrapPath, actionInputs, treeLoader, 'scripts/git/commitFromPrivateIndex.mjs',
+    'scripts/workspaces/commitGateStatus.mjs']) {
     const file = join(source, path);
     if (existsSync(file)) writeFileSync(join(repo, path), readFileSync(file));
   }
@@ -169,6 +172,28 @@ test('commit-partial uses committed tooling while the shared gate has an unpubli
   git('commit', '-qm', 'publish gate tooling');
   git('branch', '-m', 'v0.3');
   const base = git('rev-parse', 'HEAD');
+  const freeze = (path, bytes, parent = base) => {
+    const staged = join(repo, '.git', 'fixture-index');
+    const packet = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8',
+      env: { ...process.env, GIT_INDEX_FILE: staged } }).trim();
+    const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: repo, input: bytes, encoding: 'utf8' }).trim();
+    packet('read-tree', parent);
+    packet('update-index', '--add', '--cacheinfo', '100644', blob, path);
+    return packet('commit-tree', packet('write-tree'), '-p', parent, '-m', 'fix: frozen fixture\n\nLane: FIXTURE');
+  };
+  const origin = join(repo, 'origin.git');
+  const attachOrigin = () => {
+    git('init', '--bare', '-qb', 'v0.3', origin);
+    git('remote', 'add', 'origin', origin);
+    git('push', '-q', 'origin', ref);
+  };
+  return { repo, git, base, freeze, origin, attachOrigin, wrapperPath };
+}
+
+test('commit-partial uses committed tooling while the shared gate has an unpublished edit', {
+  skip: process.platform === 'win32',
+}, t => {
+  const { repo, git, base, wrapperPath } = committedToolingFixture(t);
   const gateFile = join(repo, gatePath);
   const publishedGate = readFileSync(gateFile, 'utf8');
   const dirtyGate = publishedGate.replace("label = 'commit-partial'", "label = 'unpublished gate edit'");
@@ -186,6 +211,213 @@ test('commit-partial uses committed tooling while the shared gate has an unpubli
   assert.equal(git('show', 'HEAD:shared.txt'), 'packet change');
   assert.equal(readFileSync(gateFile, 'utf8'), dirtyGate);
 });
+
+for (const policy of ['accept', 'refuse', 'bootstrap']) {
+  test(`stale-tooling bootstrap settles a queued attempt when the new revision says ${policy}`, {
+    skip: process.platform === 'win32' || spawnSync('flock', ['--version']).status !== 0,
+  }, async t => {
+    const { repo, git, base, freeze, origin, attachOrigin } = committedToolingFixture(t);
+    attachOrigin();
+    const authorPath = 'queued.txt';
+    const candidate = freeze(authorPath, 'selected\n');
+    const toolingPath = policy === 'bootstrap' ? bootstrapPath : gatePath;
+    let tooling = readFileSync(join(repo, toolingPath), 'utf8');
+    if (policy === 'refuse') {
+      const marker = '  const paths = commitChangedPaths({ repo, base, tree });';
+      assert.ok(tooling.includes(marker));
+      tooling = tooling.replace(marker, `${marker}
+  if (paths.some(({ path }) => path === '${authorPath}')) return refusal('fixture policy', ['queued path refused']);`);
+    }
+    const successor = freeze(toolingPath, tooling + '\n// newer tooling\n');
+    const scratchAtStart = new Set(readdirSync(tmpdir()).filter(path => path.startsWith('happier-commit-replay-')));
+    let attempts = 0;
+    const result = await withCommittedCommitGate({ repo, toolingRepo: repo }, async (tooling, verifyTooling) => {
+      attempts++;
+      if (attempts === 2) {
+        assert.equal(git('--git-dir', origin, 'rev-parse', ref), successor);
+        assert.equal(existsSync(commitGateLockPath(repo) + '.holder'), false);
+        assert.equal(spawnSync('flock', ['-n', commitGateLockPath(repo), 'true']).status, 0);
+        assert.deepEqual(readdirSync(tmpdir()).filter(path => path.startsWith('happier-commit-replay-')
+          && !scratchAtStart.has(path)), []);
+      }
+      return await tooling.finalizeFrozenCommit({ repo, candidate, verifyTooling }, undefined,
+        (options, publish) => withCommitLock(options, async () => {
+          if (attempts === 1) {
+            assert.equal(git('--git-dir', origin, 'rev-parse', ref), base);
+            git('push', '-q', 'origin', `${successor}:${ref}`);
+            git('update-ref', ref, successor, base);
+          }
+          return await publish();
+        }));
+    });
+    const remote = git('--git-dir', origin, 'rev-parse', ref);
+    if (policy === 'accept') {
+      assert.equal(attempts, 2, JSON.stringify(result));
+      assert.equal(remote, result.commit);
+      assert.equal(git('rev-list', '--count', `${successor}..${remote}`), '1');
+      assert.equal(git('show', `${remote}:${authorPath}`), 'selected');
+    } else {
+      assert.equal(attempts, policy === 'refuse' ? 2 : 1, JSON.stringify(result));
+      assert.equal(result.gate?.reason?.code ?? result.gate?.check,
+        policy === 'refuse' ? 'fixture policy' : 'stale_publication_tooling');
+      assert.equal(remote, successor);
+    }
+  });
+}
+
+test('stale-tooling bootstrap returns a stale result at an unchanged tip', async t => {
+  const { repo, base, freeze } = committedToolingFixture(t);
+  const candidate = freeze('unchanged-tooling.txt', 'selected\n');
+  let publishAttempts = 0;
+  const published = await withCommittedCommitGate({ repo, toolingRepo: repo }, (tooling, verifyTooling) => {
+    publishAttempts += 1;
+    return tooling.finalizeFrozenCommit({ repo, candidate, verifyTooling });
+  });
+  assert.equal(published.commit, candidate);
+  assert.equal(publishAttempts, 1);
+
+  const stale = { gate: { verdict: 'incomplete', reason: { code: 'stale_publication_tooling', head: candidate } } };
+  let attempts = 0;
+  const result = await withCommittedCommitGate({ repo, toolingRepo: repo }, () => {
+    assert.equal(++attempts, 1);
+    return stale;
+  });
+  assert.equal(result, stale);
+});
+
+test('stale-tooling bootstrap preserves an error thrown after origin accepted the packet', async t => {
+  const { repo, git, base, freeze, origin, attachOrigin } = committedToolingFixture(t);
+  attachOrigin();
+  const candidate = freeze('queued.txt', 'selected\n');
+  const successor = freeze(gatePath, readFileSync(join(repo, gatePath), 'utf8') + '\n// newer tooling\n', candidate);
+  const afterPush = new Error('injected error after origin accepted the packet');
+  await assert.rejects(withCommittedCommitGate({ repo, toolingRepo: repo }, (tooling, verifyTooling) =>
+    tooling.finalizeFrozenCommit({ repo, candidate, verifyTooling }, undefined, async (_, publish) => {
+      assert.equal((await publish()).commit, candidate);
+      assert.equal(git('--git-dir', origin, 'rev-parse', ref), candidate);
+      git('update-ref', ref, successor, candidate);
+      throw afterPush;
+    })), error => error === afterPush);
+  assert.equal(git('--git-dir', origin, 'rev-parse', ref), candidate);
+  assert.equal(git('rev-list', '--count', `${base}..${candidate}`), '1');
+});
+
+test('stale-tooling bootstrap admits a fresh render with the new tooling tree', async t => {
+  const { repo, git, base, freeze, origin, attachOrigin } = committedToolingFixture(t);
+  mkdirSync(join(repo, 'node_modules'));
+  for (const dependency of ['esbuild', 'typescript']) {
+    const installed = fileURLToPath(new URL('../../node_modules/' + dependency, import.meta.url));
+    symlinkSync(installed, join(repo, 'node_modules', dependency), process.platform === 'win32' ? 'junction' : 'dir');
+  }
+  const entry = 'packages/plugin-sdk/scripts/generateActionTypeMap.mjs';
+  const source = 'packages/protocol/src/actions/specs/fixture.ts';
+  const output = 'packages/plugin-sdk/src/actions/actionTypeMap.generated.ts';
+  const withWriter = freeze(entry, 'export {};\n');
+  const start = freeze(source, 'export const action = "before";\n', withWriter);
+  git('update-ref', ref, start, base);
+  attachOrigin();
+  const candidate = freeze(source, 'export const action = "added";\n', start);
+  const successor = freeze(gatePath, readFileSync(join(repo, gatePath), 'utf8') + '\n// newer tooling\n', start);
+  const renderToolingTrees = [];
+  let activeRenderer = false;
+  const result = await withCommittedCommitGate({ repo, toolingRepo: repo }, async (tooling, verifyTooling) => {
+    assert.equal(activeRenderer, false);
+    assert.equal(existsSync(commitGateLockPath(repo) + '.holder'), false);
+    return await tooling.finalizeFrozenCommit({ repo, candidate, verifyTooling }, undefined, undefined,
+      async ({ toolingTree, generatedPaths }) => {
+        assert.equal(activeRenderer, false);
+        assert.equal(existsSync(commitGateLockPath(repo) + '.holder'), false);
+        assert.ok(generatedPaths?.includes(source));
+        activeRenderer = true;
+        try {
+          renderToolingTrees.push(toolingTree);
+          if (renderToolingTrees.length === 1) {
+            git('push', '-q', 'origin', `${successor}:${ref}`);
+            git('update-ref', ref, successor, start);
+          }
+          return { generated: [[output, { mode: '100644',
+            content: Buffer.from('export const toolingTree = ' + JSON.stringify(toolingTree) + ';\n').toString('base64') }]] };
+        } finally {
+          activeRenderer = false;
+        }
+      });
+  });
+  const newTree = git('rev-parse', `${successor}^{tree}`);
+  assert.deepEqual(renderToolingTrees, [git('rev-parse', `${start}^{tree}`), newTree]);
+  assert.equal(git('--git-dir', origin, 'rev-parse', ref), result.commit);
+  assert.equal(git('show', `${result.commit}:${output}`), 'export const toolingTree = ' + JSON.stringify(newTree) + ';');
+});
+
+for (const writer of ['shell', 'private index']) {
+  for (const policy of writer === 'shell' ? ['accept', 'refuse', 'bootstrap', 'error'] : ['accept']) {
+    test(`stale-tooling bootstrap through the ${writer} writer with ${policy} at the new tip`, {
+      skip: process.platform === 'win32' || spawnSync('flock', ['--version']).status !== 0,
+      timeout: 45_000,
+    }, async t => {
+      const { repo, git, base, freeze, origin, attachOrigin, wrapperPath } = committedToolingFixture(t);
+      attachOrigin();
+      const target = writer === 'shell' ? join(repo, 'target') : repo;
+      if (target !== repo) {
+        git('clone', '--shared', '-q', '--branch', 'v0.3', origin, target);
+        git('-C', target, 'config', 'user.name', 'Commit Fixture');
+        git('-C', target, 'config', 'user.email', 'commit@example.invalid');
+        // The shell pins the separate tooling checkout's HEAD throughout.
+        assert.equal(git('rev-parse', 'HEAD'), base);
+      }
+      const targetGit = (...args) => git('-C', target, ...args);
+      const path = policy === 'bootstrap' ? bootstrapPath : gatePath;
+      let replacement = readFileSync(join(repo, path), 'utf8') + '\n// changed tooling\n';
+      if (path === gatePath) replacement = replacement.replace(
+        "label = 'commit-partial'", "label = 'newly committed gate'");
+      if (policy === 'refuse') {
+        const marker = '  const paths = commitChangedPaths({ repo, base, tree });';
+        assert.ok(replacement.includes(marker));
+        replacement = replacement.replace(marker, `${marker}
+  if (paths.some(({ path }) => path === 'shared.txt')) return refusal('fixture policy', ['declined']);`);
+      }
+      if (policy === 'error') replacement += "\nthrow new Error('injected tooling import failure');\n";
+      const successor = freeze(path, replacement);
+      writeFileSync(join(target, 'shared.txt'), 'selected\n');
+      writeFileSync(join(target, 'message'), 'fix: selected packet\n\nLane: FIXTURE\n');
+      writeFileSync(join(target, 'packet.patch'), targetGit('diff', '--', 'shared.txt') + '\n');
+      const [program, ...args] = writer === 'shell'
+        ? ['bash', join(repo, wrapperPath), 'message', '-', 'packet.patch']
+        : [process.execPath, join(repo, 'scripts/git/commitFromPrivateIndex.mjs'), '--message-file', 'message', '--', 'shared.txt'];
+      let stdout = '';
+      let stderr = '';
+      let settled;
+      await withCommitLock({ repo: target }, async () => {
+        const child = spawn(program, args, { cwd: target,
+          env: { ...process.env, DRY: '', P03_COMMIT_KICK: 'true' } });
+        t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
+        child.stdout.on('data', chunk => { stdout += chunk; });
+        settled = once(child, 'close');
+        const waiting = new Promise(resolve => {
+          child.stderr.on('data', chunk => {
+            stderr += chunk;
+            if (stderr.includes('Waiting for commit publication lock')) resolve(true);
+          });
+        });
+        assert.equal(await Promise.race([waiting, settled.then(() => false)]), true, stdout + stderr);
+        assert.equal(git('--git-dir', origin, 'rev-parse', ref), base);
+        git('push', '-q', 'origin', `${successor}:${ref}`);
+        targetGit('fetch', '-q', 'origin', ref);
+        targetGit('update-ref', ref, successor, base);
+      });
+      const [status] = await settled;
+      assert.equal(status, { accept: 0, refuse: 1, bootstrap: 11, error: 75 }[policy], stdout + stderr);
+      const remote = git('--git-dir', origin, 'rev-parse', ref);
+      if (policy === 'accept') {
+        assert.equal(targetGit('show', `${remote}:shared.txt`), 'selected');
+        assert.equal(targetGit('rev-list', '--count', `${successor}..${remote}`), '1');
+      } else {
+        assert.equal(remote, successor);
+        assert.match(stderr, { refuse: /fixture policy/u, bootstrap: /stale_publication_tooling/u,
+          error: /injected tooling import failure/u }[policy]);
+      }
+    });
+  }
+}
 
 test('publication with superseded gate code returns a replay status before judging the candidate', t => {
   const gatePath = 'scripts/workspaces/commitGate.mjs';

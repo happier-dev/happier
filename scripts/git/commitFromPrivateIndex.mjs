@@ -336,14 +336,16 @@ export async function commitFromPrivateIndex({
     const commitPacket = (base, tree) => gitAt(cwd, env)('commit-tree', tree, '-p', base, '-F', messageFile).trim();
     const candidate = commitPacket(packet.base, packet.tree);
     const { withCommittedCommitGate } = await import('../workspaces/commitGateBootstrap.mjs');
-    const commit = await withCommittedCommitGate({ repo: cwd }, async (tooling, verifyTooling) => {
-      const result = await tooling.finalizeFrozenCommit({ repo: cwd, candidate, label: 'commitFromPrivateIndex', message, verifyTooling });
-      if (result.gate?.verdict === 'incomplete') {
-        throw Object.assign(new Error(tooling.formatCommitGateIncomplete(result.gate)), { exitCode: tooling.COMMIT_GATE_EXIT.incomplete });
-      }
-      if (result.gate) throw new Error(tooling.formatCommitGateRefusal(result.gate));
-      return result.commit;
+    let tooling;
+    const result = await withCommittedCommitGate({ repo: cwd }, (loaded, verifyTooling) => {
+      tooling = loaded;
+      return tooling.finalizeFrozenCommit({ repo: cwd, candidate, label: 'commitFromPrivateIndex', message, verifyTooling });
     });
+    if (result.gate?.verdict === 'incomplete') {
+      throw Object.assign(new Error(tooling.formatCommitGateIncomplete(result.gate)), { exitCode: tooling.COMMIT_GATE_EXIT.incomplete });
+    }
+    if (result.gate) throw new Error(tooling.formatCommitGateRefusal(result.gate));
+    const { commit } = result;
     console.error(`Committed ${commit}`);
     reconcilePublishedCheckout(cwd, env, commit);
     // HEAD moved: the rolling HEAD typecheck (owner ruling 2026-11-15) covers this commit; it never waits.
