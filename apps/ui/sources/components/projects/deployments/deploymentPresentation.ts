@@ -754,7 +754,7 @@ export function readDeploymentReadRefusalRecovery(...args: Parameters<typeof rea
 }
 
 /** The native refusal records why the Machine could not perform the change. The Machine owns its setup instructions. */
-function describeDeploymentDomainAdminAccessRefusal(causeCode: string | null | undefined, machineLabel: string | null): string | null {
+export function describeDeploymentDomainAdminAccessRefusal(causeCode: string | null | undefined, machineLabel: string | null): string | null {
   const machine = machineLabel ?? t('machine.thisMachineInSentence');
   if (causeCode === 'mode_none') return t('projects.deployments.review.domainSetup.administratorOff', { machine });
   if (causeCode === 'not_preauthorized') return t('projects.deployments.review.domainSetup.passwordlessUnavailable', { machine });

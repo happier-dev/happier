@@ -1264,29 +1264,30 @@ export const DeploymentEnvironmentDraft = React.memo(
     // Configure's Review waits for what the person still has to fill, first empty field first, in the footer where Where's
     // wait is said (DESIGN-ACCEPT-3): an image draft's image and port, then the new Project's name.
     const imageDraft = definitionKind === 'image' && (props.copyFrom === undefined || props.copyFrom === null) && props.catalogApp == null;
+    const definitionWaitingFor =
+      imageDraft && imageName.trim().length === 0 ? t('newApp.deploy.configureNeeds.image')
+      : imageDraft && !imagePortValid ? t('newApp.deploy.configureNeeds.port')
+      : railpack && railpackDraft.invalidField === 'port' ? t('newApp.deploy.configureNeeds.port')
+      : railpack && railpackDraft.overrides === null ? t('errors.invalidFormat')
+      : null;
+    const platformWaiting = onPlatform && platformProvider === null ? platformWaitingFor : null;
+    const projectWaiting = props.projectChoice && projectSelection == null ? t('newApp.deploy.configureNeeds.project') : null;
     const configureWaitingFor = draftStep !== 'configure' ? null
       // The occupied folder is named in its own row, where a phone shows it too; the footer only says a typed path is wrong.
       : checkoutLocation.request ? checkoutLocation.input ? null
         : checkoutLocation.destination.trim() ? t('errors.invalidFormat') : null
       : setupWaitsForMachine && !partialEnvironment && !createOutcomeUnknown ? t('newApp.deploy.waitMachine')
-      : imageDraft && imageName.trim().length === 0 ? t('newApp.deploy.configureNeeds.image')
-      : imageDraft && !imagePortValid ? t('newApp.deploy.configureNeeds.port')
-      : railpack && railpackDraft.invalidField === 'port' ? t('newApp.deploy.configureNeeds.port')
-      : railpack && railpackDraft.overrides === null ? t('errors.invalidFormat')
-      : props.projectChoice && projectSelection == null ? t('newApp.deploy.configureNeeds.project')
-      : onPlatform && platformProvider === null ? platformWaitingFor : null;
+      : definitionWaitingFor ?? projectWaiting ?? platformWaiting;
     const deployFailed = handoffPhase?.phase === 'failed';
     // A greyed Save says why (UI-FIDELITY-R2 F5b): the first thing still missing, in the order the page asks for it.
     const saveDisabledReason = !saveAction.disabled || saving || stepReview || partialEnvironment || createOutcomeUnknown ? null
       : configure.name.status !== 'valid' ? t('newApp.deploy.configureNeeds.name')
-      : props.projectChoice && projectSelection == null ? t('newApp.deploy.configureNeeds.project')
-      : chosen === null && !homeDeploys ? t('newApp.deploy.waitMachine')
-      : imageDraft && imageName.trim().length === 0 ? t('newApp.deploy.configureNeeds.image')
-      : imageDraft && !imagePortValid ? t('newApp.deploy.configureNeeds.port')
-      : !props.copyFrom && props.catalogApp == null && storedDefinition && definitionKind !== 'image' && definitionKind !== 'folder'
-        && composeDocument.trim().length === 0 ? t('newApp.deploy.configureNeeds.compose')
-      : railpack && railpackDraft.invalidField === 'port' ? t('newApp.deploy.configureNeeds.port')
-      : onPlatform && platformProvider === null ? platformWaitingFor : null;
+      : projectWaiting
+      ?? (chosen === null && !homeDeploys ? t('newApp.deploy.waitMachine') : null)
+      ?? definitionWaitingFor
+      ?? (!props.copyFrom && props.catalogApp == null && storedDefinition && definitionKind !== 'image' && definitionKind !== 'folder'
+        && composeDocument.trim().length === 0 ? t('newApp.deploy.configureNeeds.compose') : null)
+      ?? platformWaiting;
     const saveWithReason = saveDisabledReason ? { ...saveAction, disabledReason: saveDisabledReason } : saveAction;
     const openHandoffEnvironment = useEventCallback(() => {
       if (handoff) openSavedEnvironment(handoff.environmentId, handoff.projectSourceId);

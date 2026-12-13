@@ -32,7 +32,9 @@ import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { useShallow } from 'zustand/react/shallow';
 import { useServerScopedMachine, useServerScopedMachineLabel } from '@/sync/store/hooks';
+import { describeDeploymentDomainAdminAccessRefusal } from './deploymentPresentation';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { WorkflowStartRefusal } from '@/components/workflows/run/WorkflowStartRefusal';
@@ -59,16 +61,27 @@ import { deploymentSheetStyles } from './deploymentSheet';
 const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const HAPPIER_NETWORK = 'happierNetwork';
 const DEMAND = Object.freeze({ mounted: true, visible: true, focused: true });
-const readPrivateNetworks = (machine: Machine | null): unknown => machine?.daemonState?.reachability?.privateNetworks;
+type SourceMachineConnectFacts = Readonly<{
+  rawReachability: unknown;
+  metadata: Machine['metadata'] | null;
+  adminAccess: NonNullable<Machine['daemonState']>['adminAccess'] | null;
+}>;
+const readSourceMachineConnectFacts = (machine: Machine | null): SourceMachineConnectFacts => ({
+  rawReachability: machine?.daemonState?.reachability,
+  metadata: machine?.metadata ?? null,
+  adminAccess: machine?.daemonState?.adminAccess ?? null,
+});
 type ConnectElevationRequirement = 'mode_none' | 'not_preauthorized' | null;
 /** Consume the Machine-access owner's saved policy and pushed observation without a second authority check or RPC. */
-const readSourceMachineElevationRequirement = (machine: Machine | null): ConnectElevationRequirement => {
-  if (!machine) return null;
-  const policy = readMachineAdminAccessV1(machine.metadata);
+const readSourceMachineElevationRequirement = (
+  metadata: Machine['metadata'] | null,
+  observation: NonNullable<Machine['daemonState']>['adminAccess'] | null,
+): ConnectElevationRequirement => {
+  if (!metadata) return null;
+  const policy = readMachineAdminAccessV1(metadata);
   if (policy.status !== 'ready') return null;
   if (policy.policy.mode === 'none') return 'mode_none';
   if (policy.policy.mode === 'preauthorized') {
-    const observation = machine.daemonState?.adminAccess;
     if (
       observation
       && observation.daemonUid !== 0
@@ -143,8 +156,16 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
   const sharingBlocked = sharing.kind === 'unavailable' ? privateServiceExportUnavailableReason(sharing.reason) : null;
   const machineMissing = sharing.kind === 'unavailable' && sharing.reason === 'machineMissing';
 
-  const rawNetworks = useServerScopedMachine(serverId, sourceMachineId, readPrivateNetworks);
-  const sourceElevationRequirement = useServerScopedMachine(serverId, sourceMachineId, readSourceMachineElevationRequirement);
+  const selectSourceMachineConnectFacts = useShallow(readSourceMachineConnectFacts);
+  const { rawReachability, metadata: sourceMetadata, adminAccess: sourceAdminAccess } =
+    useServerScopedMachine(serverId, sourceMachineId, selectSourceMachineConnectFacts);
+  const rawNetworks = rawReachability && typeof rawReachability === 'object'
+    ? (rawReachability as { privateNetworks?: unknown }).privateNetworks
+    : undefined;
+  const sourceElevationRequirement = React.useMemo(
+    () => readSourceMachineElevationRequirement(sourceMetadata, sourceAdminAccess),
+    [sourceMetadata, sourceAdminAccess],
+  );
   const networks = React.useMemo(() => !Array.isArray(rawNetworks) ? [] : rawNetworks.flatMap(value => {
     const parsed = MachinePrivateNetworkObservationV1Schema.safeParse(value);
     return parsed.success && parsed.data.state === 'ready' && parsed.data.networkIdentity && parsed.data.addresses.length > 0
@@ -505,12 +526,7 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
                 testID="project-deployments.connect.review.elevationRequired"
                 size="line"
                 kind="warning"
-                title={t(
-                  sourceElevationRequirement === 'mode_none'
-                    ? 'projects.deployments.review.domainSetup.administratorOff'
-                    : 'projects.deployments.review.domainSetup.passwordlessUnavailable',
-                  { machine: sourceMachine ?? t('machine.thisMachineInSentence') },
-                )}
+                title={describeDeploymentDomainAdminAccessRefusal(sourceElevationRequirement, sourceMachine) ?? ''}
                 reason={sourceElevationRequirement === 'mode_none'
                   ? t('machineDetailPage.security.admin.noneDescription')
                   : undefined}
