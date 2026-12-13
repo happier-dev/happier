@@ -58,6 +58,12 @@ remain risk-selected; deep certification owns cross-OS, provider, mobile, and
 comprehensive review.
 Product seams still own the actual compatibility implementation.
 
+In 0.2 development, the CLI keeps recovered transcript history in its durable
+session outbox while connected to `server-v0.2.1`. That relay's message event has
+no fields for the original timestamps or history provenance. Live messages still
+use the released event. After the CLI reconnects to a relay with transcript
+observations, it delivers the queued history with its original metadata.
+
 - New readers accept supported old shapes; new writes use the canonical current shape.
 - Old readers need to accept new writes only when coexistence, independent component rollout, or rollback makes that direction reachable.
 - New clients talking to old servers must capability-negotiate or degrade safely instead of assuming the new contract.

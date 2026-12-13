@@ -1,7 +1,8 @@
 import { logger } from '@/ui/logger';
-import type {
-    SessionRuntimeActivityProjection,
-    SessionRuntimeActivitySnapshot,
+import {
+    isRecoveredHistoryTranscriptObservationProvenance,
+    type SessionRuntimeActivityProjection,
+    type SessionRuntimeActivitySnapshot,
 } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
@@ -194,12 +195,18 @@ function readDeliveryIssueReason(diagnostic: Readonly<Record<string, unknown>>):
     return 'unknown';
 }
 
-function isSessionTurnMutationParkedForReleasedServer(
+function resolveReleasedServerParkedMutation(
     mutation: QueuedSessionMutation,
     serverContract: SessionSyncPendingInputServerContractResult | null,
-): boolean {
-    return mutation.kind === 'session_turn'
-        && serverContract?.mode === 'released_server_v0_2_1';
+): 'turn' | 'recovered_history' | null {
+    if (mutation.kind === 'transcript_message_append'
+        && serverContract?.pendingInput === 'released_server_v0_2_1'
+        && isRecoveredHistoryTranscriptObservationProvenance(mutation.payload.provenance)) {
+        return 'recovered_history';
+    }
+    return mutation.kind === 'session_turn' && serverContract?.mode === 'released_server_v0_2_1'
+        ? 'turn'
+        : null;
 }
 
 function createQueuedSessionTurn(mutation: SessionTurnMutationV1): QueuedSessionMutation {
@@ -598,6 +605,7 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
     let flushInFlight: Promise<void> | null = null;
     let persistTail: Promise<void> = Promise.resolve();
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let loggedParkedRecoveredHistory = false;
     let loadedMutationsNeedPersist = false;
     // Set only when already-observed transcript output remains resident after its admission save failed.
     let mutationsNeedPersistBeforeDelivery = false;
@@ -792,14 +800,14 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
     }
 
     // When the next flush can act on a queued mutation, or null when none is deliverable.
-    // Follows flush(): parked turns and unsupported Activity snapshots wait for the server
+    // Follows flush(): parked mutations and unsupported Activity snapshots wait for the server
     // contract, and every non-Activity mutation waits behind the first one still queued, so
     // only that head's retry time counts, not the never-attempted mutations behind it.
     function resolveNextActionableAttemptAt(now: number): number | null {
         let nextAttemptAt: number | null = null;
         let orderedHeadSeen = false;
         for (const mutation of mutations) {
-            if (isSessionTurnMutationParkedForReleasedServer(mutation, sessionSyncPendingInputServerContract)) {
+            if (resolveReleasedServerParkedMutation(mutation, sessionSyncPendingInputServerContract)) {
                 continue;
             }
             if (mutation.kind === 'runtime_activity_snapshot') {
@@ -931,10 +939,14 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
             };
             for (let index = 0; index < batch.length; index += 1) {
                 let mutation = batch[index];
-                if (isSessionTurnMutationParkedForReleasedServer(
-                    mutation,
-                    sessionSyncPendingInputServerContract,
-                )) {
+                const parked = resolveReleasedServerParkedMutation(mutation, sessionSyncPendingInputServerContract);
+                if (parked) {
+                    if (parked === 'recovered_history' && !loggedParkedRecoveredHistory) {
+                        loggedParkedRecoveredHistory = true;
+                        logger.warnFile('[API] Recovered transcript history is queued until the relay supports transcript observations', {
+                            sessionId: params.sessionId,
+                        });
+                    }
                     remaining.push(mutation);
                     refreshInFlightMutations(index + 1);
                     continue;

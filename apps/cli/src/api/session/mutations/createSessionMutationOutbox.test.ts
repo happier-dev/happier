@@ -3225,19 +3225,31 @@ describe('createSessionMutationOutbox', () => {
         await outbox.close();
     });
 
-    it('parks turn mutations without blocking the exact released-server-v0.2.1 message seam', async () => {
+    it('retains turn mutations and recovered history while delivering live messages to server-v0.2.1', async () => {
         const emitted: Array<{ event: string; payload: unknown }> = [];
         const requestReconnect = vi.fn();
-        let serverSupportsTurns = false;
+        let upgraded = false;
         const socket = createApiSessionSocketStub({
             connected: true,
             emitWithAck: async (event, payload) => {
                 emitted.push({ event, payload });
-                return event === 'message'
-                    ? { ok: true, id: 'message-1', seq: 1, localId: 'gemini-segment', didWrite: true }
-                    : event === 'session-turn-mutation' && serverSupportsTurns
-                        ? { result: 'success' }
-                    : { ok: false, error: 'unsupported' };
+                if (event === 'message') {
+                    return { ok: true, id: 'message-1', seq: 1, localId: (payload as { localId: string }).localId, didWrite: true };
+                }
+                if (!upgraded) return { ok: false, error: 'unsupported' };
+                switch (event) {
+                    case 'session-turn-mutation':
+                        return { result: 'success' };
+                    case SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1:
+                        return { ok: true, capability: SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_V1 };
+                    case SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1:
+                        return {
+                            ok: true, status: 'observed', id: 'message-2', seq: 2,
+                            localId: 'recovered-claude-row', didWrite: true, ingestedAt: 1_200,
+                        };
+                    default:
+                        return { ok: false, error: 'unsupported' };
+                }
             },
         });
         const { createSessionMutationOutbox } = await import('./createSessionMutationOutbox');
@@ -3256,6 +3268,17 @@ describe('createSessionMutationOutbox', () => {
             mutationId: 'turn-released-complete',
             observedAt: 900,
         }));
+
+        const history = createTranscriptMessageAppendMutation({
+            sessionId: 's-gemini-released',
+            provenance: { kind: 'non_dependent', source: 'history' },
+            localId: 'recovered-claude-row',
+            messageRole: 'agent',
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Recovered Claude output' } } },
+            createdAt: 100,
+            updatedAt: 200,
+        });
+        await expect(outbox.enqueueTranscriptMessage(history)).resolves.toEqual({ persisted: true, delivered: false });
 
         await expect(outbox.enqueueTranscriptMessage(createTranscriptMessageAppendMutation({
             sessionId: 's-gemini-released',
@@ -3283,16 +3306,26 @@ describe('createSessionMutationOutbox', () => {
                 mutationId: 'turn-released-complete',
                 attempts: 0,
             }),
+            expect.objectContaining({ kind: 'transcript_message_append', payload: history, attempts: 0 }),
         ]);
         expect(requestReconnect).not.toHaveBeenCalled();
         expect(vi.mocked(axios.post)).not.toHaveBeenCalled();
 
-        serverSupportsTurns = true;
+        upgraded = true;
         await outbox.setSessionSyncPendingInputServerContract(serverContract('session_sync_v2_pending_input_v1'));
         await outbox.flush('connect');
-        expect(emitted.at(-1)).toEqual({
+        expect(emitted).toContainEqual({
             event: 'session-turn-mutation',
             payload: expect.objectContaining({ mutationId: 'turn-released-complete' }),
+        });
+        expect(emitted.at(-1)).toEqual({
+            event: SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
+            payload: expect.objectContaining({
+                localId: history.localId,
+                createdAt: history.createdAt,
+                updatedAt: history.updatedAt,
+                provenance: history.provenance,
+            }),
         });
         await expect(readPersistedOutboxMutations('s-gemini-released')).resolves.toEqual([]);
         await outbox.close();
