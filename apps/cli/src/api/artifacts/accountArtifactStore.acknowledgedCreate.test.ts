@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { artifactIdScopeMatchesAccountV1 } from '@happier-dev/protocol/artifacts/idScope';
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createAccountArtifactStore, createAcknowledgedAccountArtifactTransport } from './accountArtifactStore';
-import { readCarrierMutation } from './accountArtifactStore.testkit';
+import { createArtifactOwnerRecipientFixture, readCarrierMutation } from './accountArtifactStore.testkit';
 
 const { mockGet, mockPost } = vi.hoisted(() => ({ mockGet: vi.fn(), mockPost: vi.fn() }));
 vi.mock('axios', async importOriginal => {
@@ -56,10 +58,20 @@ describe('acknowledged Account Artifact creation', () => {
 
   it.each(['plain', 'e2ee'] as const)('rejoins an Account-scoped %s creation from its acknowledgement', async mode => {
     const encryption = mode === 'plain' ? null : { type: 'legacy' as const, secret: new Uint8Array(32).fill(5) };
+    const homeId = 'srv_acknowledged_artifact';
+    const recipients = new Map(encryption ? await Promise.all(['owner', 'another-owner'].map(async accountId => [accountId,
+      await createArtifactOwnerRecipientFixture({ homeId, accountId, accountSecret: encryption.secret }),
+    ] as const)) : []);
     const storeFor = (accountId: string) => createAccountArtifactStore({ accountContent: { accountId, encryption },
-      getAccountEncryptionMode: async () => mode });
+      serverIdentityId: homeId, getAccountEncryptionMode: async () => mode });
     const store = storeFor('owner');
     let actorAccountId = 'owner';
+    mockGet.mockImplementation(async (url: string) => {
+      const target = new URL(url);
+      // Sealing needs the Home's recipient proof; an Artifact re-read remains forbidden.
+      expect(`${target.pathname}${target.search}`).toBe(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1);
+      return { status: 200, data: { ...createAccountEncryptionCurrentnessFixture({ mode }), ...recipients.get(actorAccountId) } };
+    });
     const committed = new Map<string, unknown>();
     mockPost.mockImplementation(async (_url: string, wire: unknown) => {
       const write = readCarrierMutation(wire);
@@ -78,7 +90,7 @@ describe('acknowledged Account Artifact creation', () => {
     const retry = await store.create({ ...input, body: 'attempted bytes' });
     expect(retry).toMatchObject({ artifactId: first.artifactId, acknowledged: { body: 'committed bytes' } });
     expect(committed.size).toBe(1);
-    expect(mockGet).not.toHaveBeenCalled();
+    if (mode === 'plain') expect(mockGet).not.toHaveBeenCalled();
 
     actorAccountId = 'another-owner';
     const other = await storeFor(actorAccountId).create(input);
