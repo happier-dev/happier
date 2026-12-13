@@ -28,6 +28,7 @@ import { publishManagedPresetAcquisitionWakeInTx, publishManagedWebhookDeliveryW
 import { admitWebhookDeliveryInTx } from "@/app/plans/accountPlanEntitlement";
 import { isHostedSharedAppWebhookSetupV1 } from "./routingKind";
 import type { PluginWebhookStoredEnvelopeReadyV1 } from "./storedEnvelope";
+import { writeSep3415ReplayCursorTx } from "./sep3415SubscriptionMetadata";
 import type { PluginWebhookCommittedDeliveryWakeV1 } from "./wake";
 import type { PluginWebhookHostedStatusNoticeJob } from "./hostedTelegramStatusNotice";
 import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
@@ -305,6 +306,8 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
     credentialVersionId?: string;
     githubHookId?: string;
     providerDeliveryId?: string;
+    /** Cursor from the verified SEP-3415 event envelope, when sealed for Machine delivery. */
+    sep3415ReplayCursor?: string;
     deliveryIdentityDigest: string;
     stored: PluginWebhookStoredEnvelopeReadyV1;
     now?: Date;
@@ -575,6 +578,9 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
             },
             select: { id: true },
         });
+        if (params.sep3415ReplayCursor !== undefined) {
+            await writeSep3415ReplayCursorTx(tx, endpoint.id, params.sep3415ReplayCursor);
+        }
         // The one canonical readiness fact: this delivery reached durable
         // custody under the route's *current* credential, which proves the
         // provider is configured with the secret every later delivery must

@@ -701,7 +701,10 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         const expiry = new Date(Date.now() + 60_000).toISOString();
         let callback: { url: string; path: string; secret: string } | undefined;
         let subscribeCount = 0;
-        const event = { eventId: "evt-offline", name: source.eventName, timestamp: "", data: { issue: "ENG-42" } };
+        const event = {
+            eventId: "evt-offline", name: source.eventName, timestamp: "", data: { issue: "ENG-42" },
+            cursor: "issue-watermark",
+        };
         const forward: ForwardManagedPluginWebhookOperation = async ({ target, operation }) => {
             subscribeCount++;
             expect(target).toEqual({ accountId, machineId: MACHINE_ID, installationId: MACHINE_INSTALLATION_ID });
@@ -818,9 +821,12 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             const tampered = await sendSigned(callback.path, `whsec_${Buffer.alloc(32).toString("base64")}`, event, "tampered");
             expect(tampered.statusCode).toBe(401);
             expect(await db.pluginWebhookDelivery.count({ where: { accountId } })).toBe(0);
+            const persisted = () => db.pluginWebhookEndpoint.findFirstOrThrow({ where: { accountId } });
             const delivery = await sendSigned(callback.path, callback.secret, event, "delivery");
             expect(delivery.statusCode, delivery.body).toBe(202);
-            const replay = await sendSigned(callback.path, callback.secret, event, "same-event-new-delivery");
+            const settledPolicy = (await persisted()).routingPolicy;
+            const replayEvent = mode === "e2ee" ? { ...event, cursor: "replayed-watermark" } : event;
+            const replay = await sendSigned(callback.path, callback.secret, replayEvent, "same-event-new-delivery");
             expect(replay.statusCode, replay.body).toBe(202);
             const runs = await db.automationRun.findMany({ where: { automationId }, select: { triggerEvidenceEnvelope: true } });
             if (mode === "e2ee") {
@@ -828,6 +834,21 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
                 const deliveries = await db.pluginWebhookDelivery.findMany({ where: { accountId } });
                 expect(deliveries).toHaveLength(1);
                 expect(deliveries[0]).toMatchObject({ state: "queued", payloadKind: "encrypted" });
+                expect((await persisted()).routingPolicy).toEqual(settledPolicy);
+
+                const target = { accountId, machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID };
+                await db.pluginMachineMaterialization.updateMany({ where: target, data: { enabled: false } });
+                try {
+                    const refused = await sendSigned(callback.path, callback.secret, {
+                        ...event, eventId: "evt-target-unavailable", cursor: "unsettled-watermark",
+                    }, "target-unavailable");
+                    expect(refused.statusCode, refused.body).toBe(503);
+                    expect(await db.pluginWebhookDelivery.count({ where: { accountId } })).toBe(1);
+                    expect((await persisted()).routingPolicy).toEqual(settledPolicy);
+                } finally {
+                    await db.pluginMachineMaterialization.updateMany({ where: target, data: { enabled: true } });
+                }
+                expect(settledPolicy).toHaveProperty("sep3415ReplayCursor", event.cursor);
                 await db.machine.update({ where: { accountId_id: { accountId, id: MACHINE_ID } }, data: { active: true } });
                 const claim = await claimPluginWebhookDeliveryV1({ accountId,
                     machine: { machineId: MACHINE_ID, machineInstallationId: MACHINE_INSTALLATION_ID } });
@@ -852,7 +873,6 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             const renewOnHome = vi.fn(async () => ({}));
             await expect(sweepSep3415WebhookSubscriptionRenewalsV1({ batchSize: 10, now: new Date(), renewSubscription: renewOnHome })).resolves.toMatchObject({ warned: 1, renewed: 0 });
             expect(renewOnHome).not.toHaveBeenCalled();
-            const persisted = () => db.pluginWebhookEndpoint.findFirstOrThrow({ where: { accountId } });
             expect((await persisted()).routingPolicy).toMatchObject({
                 sep3415Subscription: { expiresAt: expiry, warningCode: "mcp_webhook_subscription_expiring_machine_required" },
             });

@@ -57,6 +57,7 @@ export type PluginWebhookIngestDependenciesV1 = Readonly<{
         verifierKind: PluginWebhookVerifierV1['kind'];
         credentialVersionId?: string;
         providerDeliveryId?: string;
+        sep3415ReplayCursor?: string;
         deliveryIdentityDigest: string;
         stored: PluginWebhookStoredEnvelopeReadyV1;
         now?: Date;
@@ -243,6 +244,7 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
         return { kind: "rejected", statusCode: 404, code: "not_found" };
     }
     let providerDeliveryId = params.verification.providerDeliveryId;
+    let sep3415ReplayCursor: string | undefined;
     const credentialVersionId = params.verification.credentialVersionId;
 
     const installation = requiresProviderInstallationIdV1(route.routingKind)
@@ -301,6 +303,7 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
             if (sep3415Result.kind !== "sealForMachine") return sep3415Result;
             // A provider can sign the same MCP event with a different HTTP delivery ID.
             providerDeliveryId = buildSep3415EventDedupeKeyV1(endpoint.sourceInstanceId, sep3415Result.eventId);
+            sep3415ReplayCursor = sep3415Result.cursor;
         }
         const recipient = await dependencies.readSealRecipient(endpoint.accountId);
         const afterAccount = unavailableIfAborted();
@@ -342,6 +345,7 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
             verifierKind: route.verifierKind,
             ...(credentialVersionId ? { credentialVersionId } : {}),
             providerDeliveryId,
+            ...(sep3415ReplayCursor === undefined ? {} : { sep3415ReplayCursor }),
             deliveryIdentityDigest: createPluginWebhookDeliveryIdentityDigestV1({
                 verifierKind: route.verifierKind,
                 routeId: route.routeId,

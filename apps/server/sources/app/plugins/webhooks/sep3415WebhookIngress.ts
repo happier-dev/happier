@@ -156,8 +156,13 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
     if (!parsedEvent) {
         return { kind: "rejected", statusCode: 400, code: "invalid_payload" };
     }
+    const cursor = parsedEvent.cursor;
     if (params.endpoint.sep3415EncryptedAccount) {
-        return { kind: "sealForMachine", eventId: parsedEvent.eventId };
+        return {
+            kind: "sealForMachine",
+            eventId: parsedEvent.eventId,
+            ...(typeof cursor === "string" ? { cursor } : {}),
+        };
     }
 
     const untrustedEvent = wrapSep3415UntrustedExternalEventV1({
@@ -165,7 +170,6 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
         event: parsedEvent,
         receivedAtMs: now.getTime(),
     });
-    const cursor = parsedEvent.cursor;
     const admit = async (tx?: Tx): Promise<Sep3415WebhookEndpointResult> => {
         const admitted = await admitAutomationEventV1({
             kind: "verifiedSep3415Webhook",
@@ -193,7 +197,7 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
 
 type Sep3415WebhookEndpointResult =
     | Readonly<{ kind: "challenge"; challenge: string }>
-    | Readonly<{ kind: "sealForMachine"; eventId: string }>
+    | Readonly<{ kind: "sealForMachine"; eventId: string; cursor?: string }>
     | Readonly<{ kind: "accepted"; deliveryId: string; duplicate: boolean }>
     | Readonly<{ kind: "rejected"; statusCode: 400 | 404 | 503; code: "invalid_payload" | "not_found" | "unavailable" }>
     | Readonly<{ kind: "rejected"; statusCode: 429; code: "quotaExceeded" }>;
