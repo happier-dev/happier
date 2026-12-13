@@ -28,7 +28,7 @@ import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { startRunningStackOwner, writeRunningStackState } from '../testkit/core/running_stack_owner.mjs';
 import { installManualGuestPayloadEnv, installSourceAdmissionFixture, installSourcePreparationInputs, sourceProducerFixtureOptions } from '../testkit/core/source_runtime_fixture.mjs';
 import { buildNativeAdmissionFixtureEnv, holdNativeAdmissionFixtureMemory, installNativeAdmissionFixture } from '../testkit/core/native_admission_fixture.mjs';
-import { relocateSourceOwnerImports } from '../testkit/core/source_web_fixture.mjs';
+import { prepareFiniteSourceWebFixture, relocateSourceOwnerImports } from '../testkit/core/source_web_fixture.mjs';
 import { runServerRuntimeMigration } from '../runtime/launch/runServerRuntimeMigration.mjs';
 import { resolveServerRuntimeLaunchSpec } from '../runtime/launch/resolveServerRuntimeLaunchSpec.mjs';
 import { resolveCliRuntimeLaunchSpec } from '../runtime/launch/resolveCliRuntimeLaunchSpec.mjs';
@@ -1061,6 +1061,62 @@ for (const lifecycle of ['startup', 'refresh', 'finite']) test(lifecycle === 'fi
   t.after(() => owner.close());
   events.emit('change', metroFileChangeEvent(repoDir, { modified: [join(repoDir, 'apps/cli/package.json')] }));
   assert.equal(await refreshed, boundaryStop);
+});
+
+test('plain Node Expo refresh republishes Plugin UI from a checkout without Protocol dist', { timeout: 120_000 }, async t => {
+  const sourceRepo = fileURLToPath(new URL('../../../../', import.meta.url));
+  const fixture = await createTempFixture(t, { prefix: 'hstack-expo-source-refresh-' });
+  const repoDir = fixture.path('repo');
+  const { pluginInput } = await prepareFiniteSourceWebFixture({ sourceRepo, repoDir });
+  for (const path of ['apps/stack/bin', 'apps/ui/tools', 'patches',
+    'packages/tests/src/testkit/process/providerSourcePreparation.mjs', 'apps/ui/scripts/metroFileChanges.testkit.mjs']) {
+    await mkdir(dirname(join(repoDir, path)), { recursive: true });
+    await cp(join(sourceRepo, path), join(repoDir, path), { recursive: true });
+  }
+  await assert.rejects(access(join(repoDir, 'packages/protocol/dist')), { code: 'ENOENT' });
+  const inventoryPath = fixture.path('consumer/inventory.js');
+  const env = { ...process.env, NODE_OPTIONS: '', HAPPIER_STACK_HOME_DIR: fixture.path('home'),
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: sourceRepo,
+    HAPPIER_UI_VENDOR_WEB_ASSETS: '0', HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: inventoryPath };
+  const node = (...args) => promisify(execFile)(process.execPath, args, { cwd: repoDir, env, signal: t.signal });
+  await node('--conditions=happier-source', '--import', './packages/cli-common/registerSourceRuntime.mjs', '--input-type=module', '--eval', `
+    import { prepareUiSourcePluginInventory } from './apps/ui/scripts/ensureWorkspacePackagesBuilt.mjs';
+    await prepareUiSourcePluginInventory();
+  `);
+  const before = await readFile(inventoryPath, 'utf8');
+  const next = 'updated-plugin-surface';
+  await writeFile(pluginInput, `export function renderSurface() { return "${next}"; }`);
+  await node('--input-type=module', '--eval', `
+    import { EventEmitter, once } from 'node:events';
+    import { existsSync } from 'node:fs';
+    import { dirname, resolve } from 'node:path';
+    import { metroFileChangeEvent } from './apps/ui/scripts/metroFileChanges.testkit.mjs';
+    import { PLUGIN_UI_PUBLISHED_LINE } from './apps/stack/scripts/utils/dev/expo_dev_supervision.mjs';
+    import { watchUiSourcePluginInventory } from './apps/ui/scripts/ensureWorkspacePackagesBuilt.mjs';
+
+    const watcher = new EventEmitter();
+    const publication = new EventEmitter();
+    const bundler = { getWatcher: () => watcher, getDependencyGraph: async () => ({ doesFileExist: existsSync }) };
+    const metroServer = { getBundler: () => ({ getBundler: () => bundler }),
+      getWatchFolders: () => [dirname(process.env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY)] };
+    const owner = watchUiSourcePluginInventory({ metroServer, metroConfig: { projectRoot: resolve('apps/ui'),
+      resolver: { sourceExts: ['js'], assetExts: ['bundle', 'map'] }, watcher: { additionalExts: [] } },
+      logger: { info: line => { if (line === PLUGIN_UI_PUBLISHED_LINE) publication.emit('published'); },
+        error: (_message, error) => publication.emit('error', error) } });
+    try {
+      const refreshed = once(publication, 'published');
+      watcher.emit('change', metroFileChangeEvent(process.cwd(), { modified: [resolve(${JSON.stringify(relative(repoDir, pluginInput))})] }));
+      await refreshed;
+      await owner.ready();
+      await import('./apps/stack/scripts/build/build_source_web_ui.mjs');
+    } finally { await owner.close(); }
+  `);
+  const after = await readFile(inventoryPath, 'utf8');
+  assert.notEqual(after, before);
+  const entry = [...after.matchAll(/require\(("(?:[^"\\]|\\.)*")\)/g)].map(([, path]) => JSON.parse(path))
+    .find(path => path.endsWith('entry.cjs.bundle'));
+  assert.ok(entry, 'the refreshed inventory must reference its compiled entry');
+  assert.match(await readFile(entry, 'utf8'), /updated-plugin-surface/);
 });
 
 test('source edits refresh the inventory module consumed by a running Metro', async (t) => {

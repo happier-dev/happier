@@ -10,15 +10,10 @@ import { performance } from 'node:perf_hooks';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
-import { captureSourceWebBuildInputs, readWorkspacePackages, resolveWorkspaceSource,
-  sourceBundleBuildLockPath, withSourceBundlePublication,
-  adoptReusableSourceBundle, publishSourceBundleCandidate, resolveSourceRuntimeProducerContext,
-  sourceRuntimeProducerBuildLockPath, normalizeSourceCapturedAfter, sourceRuntimeProducerUnavailable, setBundleReadOnly } from './build_source_runtime.mjs';
-import { resolveExpoBin, prepareExpoCommandEnv } from '../utils/expo/command.mjs';
+import { readWorkspacePackages } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { applyExpoNodeHeapEnv } from '../utils/expo/expoNodeHeapEnv.mjs';
 import { run } from '../utils/proc/proc.mjs';
 import { runSourceBuildCommand } from '../utils/proc/runSourceBuildCommand.mjs';
-import { prepareSourceComponent } from '../utils/dev/devReloadCoordinator.mjs';
 import { buildStackWebExportEnv } from '../utils/ui/ui_export_env.mjs';
 import { assertWebArtifactPayload } from '../runtime/shared/web_payload.mjs';
 import { precompressUiWebAssets } from './precompress_ui_web_assets.mjs';
@@ -28,13 +23,11 @@ import { readSourceComponentBuildInputs } from '../utils/fs/workspaceBuildInputs
 import { assertBuildInputDependencies, buildInputDependencyIdentityMatches, readBuildInputDependencies, readBuildInputIdentity, readTerminalBuildFailure, serializeTerminalBuildFailure, withBuildInputDependencies, withSingleTrailingBuildPass } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { runWorkspaceBuildAdmission } from '../utils/proc/workspace_build_admission.mjs';
 import { retainPendingSourcePreparation, updatePendingSourcePreparationPhase } from '../runtime/shared/pending_source_start.mjs';
-import { emitSourceReloadRefusal, parseSourceReloadRefusalLine } from '../runtime/shared/source_reload_refusal.mjs';
 import { readCachedFileDigest } from '../utils/fs/cached_file_digest.mjs';
 import { sourceWebExportArgs } from './sourceWebExportArgs.mjs';
 import { withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
 import { SOURCE_WEB_EXPORT_ADMISSION_CLASS } from '../utils/dev_targets/remote_commands.mjs';
 import { withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
-import { rememberSourceCaptureFailure, withSourceCaptureRetry } from './source_capture_retry.mjs';
 import { readSourceRevisionDescriptor, resolveSourceRevisionIdentity, sourceRevisionKey, writeSourceRevisionDescriptor } from './source_revision.mjs';
 import { resolveRevisionDependencyRoot, sourceRevisionTreesRoot, releaseRevisionInstallPins } from './source_revision_install.mjs';
 import { readJsonIfExists } from '../utils/fs/json.mjs';
@@ -173,6 +166,7 @@ function sourceWebUiInputCandidateKey({ repoDir, uiInputDigest }) {
 }
 
 async function prepareSourceWebComponent({ repoDir, env, signal, prepare, preparation, stackBaseDir }) {
+  const { prepareSourceComponent } = await import('../utils/dev/devReloadCoordinator.mjs');
   return await prepareSourceComponent({ repoDir, target: 'expo', env, signal, preparation, stackBaseDir, prepare: () => withSingleTrailingBuildPass({ run: async () => {
     try {
       return await prepare();
@@ -252,6 +246,7 @@ async function pinSourceWebUi({ stackBaseDir, requestId, outputDir, signal }) {
 
 async function adoptReusableSourceWebUi({ repoDir, bundleRoot, stackBaseDir, requestId, inputIdentity, buildOptions, env, signal,
   sourceCapturedAfter, requireCurrentSource = false, requireLastGreen = false, revision, uiInputDigest, aliasRevision }) {
+  const { adoptReusableSourceBundle, publishSourceBundleCandidate } = await import('./build_source_runtime.mjs');
   const adopt = publishedCandidate => adoptReusableSourceBundle({ bundleRoot, component: 'web', env, signal, publishedCandidate,
     candidateKey: uiInputDigest ? sourceWebUiInputCandidateKey({ repoDir, uiInputDigest })
       : revision ? sourceWebRevisionCandidateKey({ repoDir, revisionKey: sourceRevisionKey(revision) })
@@ -292,6 +287,7 @@ async function exportSharedSourceWebUi({ repoDir, stackBaseDir, requestId, env, 
   repoDir = resolve(repoDir);
   stackBaseDir = resolve(stackBaseDir);
   const bundleRoot = join(dirname(stackBaseDir), 'source-bundles');
+  const { normalizeSourceCapturedAfter, resolveSourceRuntimeProducerContext, sourceRuntimeProducerUnavailable } = await import('./build_source_runtime.mjs');
   sourceCapturedAfter = normalizeSourceCapturedAfter(sourceCapturedAfter);
   const context = resolveSourceRuntimeProducerContext({ repoDir, stackBaseDir, env });
   const buildOptions = await sourceWebBuildOptions({ repoDir, env: context.env });
@@ -340,6 +336,7 @@ export async function readSourceWebRevisionInputDigest({ repoDir, revision }) {
  * export's is an alias of it (no export); otherwise it exports once. */
 export async function publishProducerSourceWebUi({ repoDir, stackBaseDir, revision, uiInputDigest, sourceRevision,
   env = process.env, signal, logger = console }) {
+  const { resolveSourceRuntimeProducerContext } = await import('./build_source_runtime.mjs');
   repoDir = resolve(repoDir);
   stackBaseDir = resolve(stackBaseDir);
   const context = resolveSourceRuntimeProducerContext({ repoDir, stackBaseDir, env });
@@ -370,6 +367,7 @@ export async function publishProducerSourceWebUi({ repoDir, stackBaseDir, revisi
 /** Run the repository producer's one shared web export in its admission class
  * (about 8 GB), under the producer lock; returns the published product. */
 async function runSharedSourceWebExport({ repoDir, context, signal, inputs }) {
+  const { sourceRuntimeProducerBuildLockPath, sourceRuntimeProducerUnavailable } = await import('./build_source_runtime.mjs');
   try {
     const result = await runWorkspaceBuildAdmission({ repoDir,
       launcherPath: fileURLToPath(new URL('../../bin/hstack-exec', import.meta.url)),
@@ -380,6 +378,7 @@ async function runSharedSourceWebExport({ repoDir, context, signal, inputs }) {
       onStderr: chunk => process.stderr.write(chunk) });
     if (result.error) throw result.error;
     if (result.status !== 0) {
+      const { parseSourceReloadRefusalLine } = await import('../runtime/shared/source_reload_refusal.mjs');
       const refusal = String(result.stderr).split('\n').map(line => parseSourceReloadRefusalLine(line, context.env))
         .find(refusal => refusal?.code);
       const error = new Error(`Source web preparation failed (${result.signal ? `signal ${result.signal}` : `exit ${result.status}`})\n${result.stderr}`);
@@ -412,6 +411,7 @@ async function prepareSharedSourceWebUi({ repoDir, baseDir, stackBaseDir, consum
   const fingerprint = revision
     ? sourceWebRevisionBuildFingerprint({ revision, buildOptions })
     : sourceWebBuildFingerprint({ inputIdentity, buildOptions });
+  const { publishSourceBundleCandidate, sourceBundleBuildLockPath, withSourceBundlePublication } = await import('./build_source_runtime.mjs');
   return await withWorkspaceBundleLock(async () => {
     await mkdir(bundleRoot, { recursive: true });
     // Already-loaded runtime retainers enumerate bundle-* without knowing web
@@ -523,6 +523,8 @@ export async function withSourceWebUiInputs({ repoDir, baseDir, env = process.en
   // the existing compiler's retained inventory stable for this export context,
   // while serving products remain private immutable outputs. Only one export
   // may replace this context's captured inputs until Metro has finished reading.
+  const { captureSourceWebBuildInputs, setBundleReadOnly } = await import('./build_source_runtime.mjs');
+  const { rememberSourceCaptureFailure, withSourceCaptureRetry } = await import('./source_capture_retry.mjs');
   const contextDir = resolve(baseDir, 'source-web');
   // A revision tree is the capture's source (bytes and installation); the
   // checkout stays the tooling root only.
@@ -563,6 +565,7 @@ export async function withSourceWebUiInputs({ repoDir, baseDir, env = process.en
 }
 
 async function exportCapturedSourceWebUiInputs({ repoDir, baseDir, outputDir, inventoryPath, uiProjectDir, env, signal, runImpl }) {
+  const { resolveExpoBin, prepareExpoCommandEnv } = await import('../utils/expo/command.mjs');
   const { env: isolatedEnv } = await prepareExpoCommandEnv({
     baseDir, kind: 'source-web-export', projectDir: join(repoDir, 'apps/ui'),
     baseEnv: sourceWebExportEnv(env),
@@ -599,7 +602,9 @@ async function exportCapturedSourceWebUiInputs({ repoDir, baseDir, outputDir, in
 }
 
 /** Live Metro and finite exports share source artifact construction. Only a
- * finite export captures inputs; interactive Expo intentionally reads live source. */
+ * finite export captures inputs; interactive Expo intentionally reads live source.
+ * Metro imports this launcher in plain Node. Load finite export and reload
+ * tooling only from their entry points, and let the existing child load source. */
 export async function prepareSourcePluginUiInventory({ repoDir, inputRepoDir = repoDir, outputDir, inventoryPath, retainedInventoryPath, artifactStoreDir, deferSourceAssetsPublication = false, preparePlugins = true, env = process.env, signal,
   stdoutStream = process.stdout, devStartup = false }) {
   await runSourceBuildCommand({ repoDir, scriptPath: fileURLToPath(import.meta.url),
@@ -669,6 +674,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         Object.assign(error, { sourceStack: process.env.HAPPIER_STACK_STACK,
           phase: error.phase ?? 'source-producer', retryable: error.retryable ?? true,
           code: error.code ?? 'source_runtime_producer_failed' });
+        const { emitSourceReloadRefusal } = await import('../runtime/shared/source_reload_refusal.mjs');
         emitSourceReloadRefusal(error);
       }
       const failure = serializeTerminalBuildFailure(error, { includeRetryableDrift: true });

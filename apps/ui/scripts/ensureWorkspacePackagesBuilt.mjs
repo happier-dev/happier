@@ -6,10 +6,6 @@ import { prepareUiBrowserBundles } from './prepareUiBrowserBundles.mjs';
 import { readMetroFileChanges } from './metroFileChanges.mjs';
 import localeAssetPaths from './localeAssetPaths.cjs';
 
-import {
-  ensureWorkspacePackagesBuiltForComponent as ensureWorkspacePackagesBuiltForComponentDefault,
-  syncSharedDepsForSourceDev as syncSharedDepsForSourceDevDefault,
-} from '../../stack/scripts/utils/proc/pm.mjs';
 import { waitForDependencyRefresh } from '../../stack/scripts/utils/proc/dependency_refresh.mjs';
 import { withJsonOwnerFileLock } from '../../stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
 import { assertExpoDevPluginUiInventoryProject } from '../../stack/scripts/utils/expo/expo.mjs';
@@ -371,8 +367,8 @@ export async function ensureUiWorkspacePackagesBuilt({
   publicationMode = 'live',
   uiPackageDir = uiDir,
   source = false,
-  ensureWorkspacePackagesBuiltForComponent = ensureWorkspacePackagesBuiltForComponentDefault,
-  syncSharedDepsForSourceDev = syncSharedDepsForSourceDevDefault,
+  ensureWorkspacePackagesBuiltForComponent,
+  syncSharedDepsForSourceDev,
   generateBundledPluginUiArtifacts = generateBundledPluginUiArtifactsDefault,
   publishBundledPluginProjectionWithFailuresImpl = publishBundledPluginProjectionWithFailures,
   verifyPatchedDependencies = verifyUiPatchedDependencies,
@@ -415,7 +411,9 @@ export async function ensureUiWorkspacePackagesBuilt({
     }
     return await prepareUiSourcePluginInventory({ uiPackageDir, env });
   }
-  const result = await ensureWorkspacePackagesBuiltForComponent(uiPackageDir, {
+  const buildWorkspacePackages = ensureWorkspacePackagesBuiltForComponent
+    ?? (await import('../../stack/scripts/utils/proc/pm.mjs')).ensureWorkspacePackagesBuiltForComponent;
+  const result = await buildWorkspacePackages(uiPackageDir, {
     quiet: false,
     env,
     publicationMode,
@@ -436,13 +434,17 @@ export async function ensureUiWorkspacePackagesBuilt({
     // those new package bytes.
     if (publicationMode === 'artifact') {
       await publishBundledPluginProjectionWithFailuresImpl({ repoRoot, env, pluginFailures: [], publicationMode });
-    } else await syncSharedDepsForSourceDev(repoRoot, {
-      env,
-      includeRuntimeDependencies: true,
-      quiet: false,
-      workspaceNames: rebuiltPluginWorkspaceNames,
-      ...(result.pluginFailures?.length ? { pluginFailures: result.pluginFailures } : {}),
-    });
+    } else {
+      const syncSharedDeps = syncSharedDepsForSourceDev
+        ?? (await import('../../stack/scripts/utils/proc/pm.mjs')).syncSharedDepsForSourceDev;
+      await syncSharedDeps(repoRoot, {
+        env,
+        includeRuntimeDependencies: true,
+        quiet: false,
+        workspaceNames: rebuiltPluginWorkspaceNames,
+        ...(result.pluginFailures?.length ? { pluginFailures: result.pluginFailures } : {}),
+      });
+    }
   }
   const uiArtifacts = await generateBundledPluginUiArtifacts({
     repoRoot,

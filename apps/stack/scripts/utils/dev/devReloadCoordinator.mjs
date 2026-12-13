@@ -3,9 +3,7 @@ import { existsSync } from 'node:fs';
 import { readSourceComponentBuildInputs } from '../fs/workspaceBuildInputs.mjs';
 import { resolveDevReloadPollIntervalMs } from './reloadPollInterval.mjs';
 import { inspectDependencyRefresh, resolveDependencyRefreshMarkerPath } from '../proc/dependency_refresh.mjs';
-import { ensureDepsInstalled } from '../proc/pm.mjs';
 import { readCurrentDependencyGeneration } from '../proc/dependency_generations.mjs';
-import { diagnoseSourceReloadFailure, emitSourceReloadRefusal, formatSourceReloadRefusal, recordSourceReloadRefusal } from '../../runtime/shared/source_reload_refusal.mjs';
 
 import { watchDebounced } from '../proc/watch.mjs';
 
@@ -63,9 +61,12 @@ export async function createDevDependencyReload({ repoDir, env = process.env, re
     },
     executor: {
       target: 'dependencies',
-      build: () => ensureDepsInstalled(repoDir, 'development stack', {
-        env, quiet: true, prepareComponentOutputs: false,
-      }),
+      async build() {
+        const { ensureDepsInstalled } = await import('../proc/pm.mjs');
+        return await ensureDepsInstalled(repoDir, 'development stack', {
+          env, quiet: true, prepareComponentOutputs: false,
+        });
+      },
     },
   };
 }
@@ -126,6 +127,7 @@ export async function prepareSourceComponent({ repoDir, target, prepare, prepara
       await preparation?.setPhase({ phase: 'preparing', component });
       try { return await prepare(); }
       catch (error) {
+        const { diagnoseSourceReloadFailure, recordSourceReloadRefusal } = await import('../../runtime/shared/source_reload_refusal.mjs');
         await diagnoseSourceReloadFailure(error, { component: target, repoDir, env, signal });
         await recordSourceReloadRefusal({ stackBaseDir, error, env });
         if (!signal?.aborted) await preparation?.setPhase({ phase: 'failed', component });
@@ -665,6 +667,7 @@ export function startDevReloadCoordinator(
     };
     const handleTargetFailure = async ({ target, error, stage, retainedBuild = false }) => {
       hadFailure = true;
+      const { emitSourceReloadRefusal, formatSourceReloadRefusal } = await import('../../runtime/shared/source_reload_refusal.mjs');
       emitSourceReloadRefusal(error);
       const executor = executorsByTarget.get(target);
       const plan = context.reloadPlans?.[target] ?? null;

@@ -46,7 +46,8 @@ export async function prepareFiniteSourceWebFixture({ sourceRepo, repoDir }) {
   await writeFile(join(pluginRoot, 'package.json'), JSON.stringify({ name: pluginName, version: '0.0.0',
     type: 'module', exports: { './manifest': './src/manifest.ts', './happier-plugin-ui/panel': './src/panel.ts' } }));
   await writeFile(join(pluginRoot, 'src/manifest.ts'), `export const PLUGIN_MANIFEST = ${JSON.stringify({
-    id: 'happier.admission-fixture', contributes: { ui: {
+    schemaVersion: 2, id: 'happier.admission-fixture', version: '0.0.0', displayName: 'Admission fixture',
+    contributes: { ui: {
       renderers: [{ id: 'panel', kind: 'reactNative', artifact: 'panel' }],
     } },
   })};`);
