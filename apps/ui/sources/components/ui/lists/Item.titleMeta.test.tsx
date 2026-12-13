@@ -1,8 +1,9 @@
 /** @vitest-environment jsdom */
 import * as React from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createRenderCommitCounter, renderScreen, standardCleanup } from '@/dev/testkit';
+import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -25,7 +26,15 @@ await import('@/components/ui/text/Text');
 const { AppShellMaterialFrame } = await import('@/components/navigation/shell/AppShellMaterialFrame');
 const { Popover } = await import('@/components/ui/popover/Popover');
 
+// The material frame's tail slot paints through a browser renderer's portal, which Test Renderer cannot host.
+let portalBoundary: ReturnType<typeof installReactDomPortalBoundaryForTests> | undefined;
+
+beforeEach(() => {
+  portalBoundary = installReactDomPortalBoundaryForTests();
+});
+
 afterEach(() => {
+  portalBoundary?.restore();
   standardCleanup();
   vi.resetModules();
 });

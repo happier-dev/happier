@@ -686,9 +686,10 @@ describe('confidential approval human continuation', () => {
                 screen.findByTestId('approvals.secret-continue')?.props.onPress();
                 await vi.waitFor(() => expect(deliveries).toHaveLength(1));
             });
-            const executed = settleApprovalRequestReplayInputs(ApprovalRequestV2Schema.parse({ ...open, status: 'executed', updatedAtMs: 3,
+            // Settlement retires the replay inputs of the open request, then stamps the terminal status (as the writers do).
+            const executed = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(open), status: 'executed', updatedAtMs: 3,
                 decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user' },
-                execution: { executedAtMs: 3, ok: true, result: { status: 'filled', code: 'filled' } } }));
+                execution: { executedAtMs: 3, ok: true, result: { status: 'filled', code: 'filled' } } });
             expect(executed.executionOriginV1).not.toHaveProperty('originalActionEnvelope');
             await act(async () => { storage.getState().applyArtifacts([{ ...artifact, bodyVersion: 2, updatedAt: 3,
                 header: buildApprovalRequestArtifactHeaderV1(executed), body: JSON.stringify(executed) }]); });

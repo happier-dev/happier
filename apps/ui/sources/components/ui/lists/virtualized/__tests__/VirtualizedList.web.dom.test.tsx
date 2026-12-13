@@ -13,7 +13,7 @@ import { VirtualizedList } from '../VirtualizedList';
 import { VirtualizedItemList } from '../../VirtualizedItemList';
 import { CollectionList } from '../../collection/CollectionList';
 import { DiffFilesListView, type DiffFilesListViewHandle } from '@/components/ui/code/diff/DiffFilesListView';
-import { installClampedWebScrollGeometry, readVirtualizedWebRowTop } from '@/dev/testkit/legend/webScrollGeometry';
+import { installClampedWebScrollGeometry, readVirtualizedWebRowTop, VIRTUALIZED_WEB_SCROLLER_SELECTOR } from '@/dev/testkit/legend/webScrollGeometry';
 import { useScmDiffExpandedKeys } from '@/components/workspaces/scm/review/useScmDiffExpandedKeys';
 import { HappierColumnScrollHeadContext, type HappierColumnOffer, type HappierColumnScrollHeadParts } from '@happier-dev/plugin-ui/presentation';
 
@@ -513,7 +513,7 @@ describe('VirtualizedList web DOM integration', () => {
             </div>);
         });
         await flushLegendWork();
-        const scrollElement = container.querySelector<HTMLElement>('[style*="overflow-y: auto"]');
+        const scrollElement = container.querySelector<HTMLElement>(VIRTUALIZED_WEB_SCROLLER_SELECTOR);
         expect(scrollElement).not.toBeNull();
         await act(async () => {
             scrollElement!.scrollTop = 250;
@@ -598,7 +598,7 @@ describe('VirtualizedList web DOM integration', () => {
         expect(scrollElement).not.toBeNull();
         expect(scrollElement?.dataset.testid).toBe('virtualized-list-test');
         expect(scrollElement?.id).toBe('virtualized-list-native');
-        expect(container.querySelectorAll('[style*="overflow-y: auto"]').length).toBe(1);
+        expect(container.querySelectorAll(VIRTUALIZED_WEB_SCROLLER_SELECTOR).length).toBe(1);
         expect(window.getComputedStyle(scrollElement!).backgroundColor).toBe('rgb(1, 2, 3)');
 
         const diagnostics = [...consoleError.mock.calls, ...consoleWarn.mock.calls]
@@ -646,7 +646,7 @@ describe('VirtualizedList web DOM integration', () => {
             await act(async () => { listRef.current!.scrollToIndex({ index, animated: false, viewPosition: 0 }); });
             await flushLegendWork();
             const row = container.querySelector<HTMLElement>(`[data-file-id="${rows[index]!.key}"]`);
-            const scroller = container.querySelector<HTMLElement>('[style*="overflow-y: auto"]')!;
+            const scroller = container.querySelector<HTMLElement>(VIRTUALIZED_WEB_SCROLLER_SELECTOR)!;
             expect(row).not.toBeNull();
             // jsdom supplies no layout: read the real virtualizer's DOM placement at
             // the geometry boundary, rather than treating a pinned mounted row as visible.
@@ -699,7 +699,7 @@ describe('VirtualizedList web DOM integration', () => {
         await flushLegendWork();
         await flushLegendWork();
         const row = container.querySelector<HTMLElement>(`[data-file-id="${keys[last]}"]`);
-        const scroller = container.querySelector<HTMLElement>('[style*="overflow-y: auto"]')!;
+        const scroller = container.querySelector<HTMLElement>(VIRTUALIZED_WEB_SCROLLER_SELECTOR)!;
         expect(row).not.toBeNull();
         expect(readVirtualizedWebRowTop(row!, scroller)).toBeGreaterThanOrEqual(-1);
         expect(readVirtualizedWebRowTop(row!, scroller)).toBeLessThan(scroller.clientHeight);
@@ -727,7 +727,7 @@ describe('VirtualizedList web DOM integration', () => {
         const target = 0;
         await act(async () => { listRef.current!.scrollToOffset({ offset: leadingKeys.length * 28, animated: false }); });
         await flushLegendWork();
-        const scroller = container.querySelector<HTMLElement>('[style*="overflow-y: auto"]')!;
+        const scroller = container.querySelector<HTMLElement>(VIRTUALIZED_WEB_SCROLLER_SELECTOR)!;
         const row = container.querySelector<HTMLElement>(`[data-file-id="file-${target}"]`);
         expect(row).not.toBeNull();
         expect(Math.abs(readVirtualizedWebRowTop(row!, scroller))).toBeLessThan(84);

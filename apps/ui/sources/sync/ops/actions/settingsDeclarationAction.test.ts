@@ -712,6 +712,7 @@ describe('Home atmosphere picture and Project mutations', () => {
         const requests: ReturnType<typeof ProjectAccountRowMutationRequestV1Schema.parse>[] = [];
         const owner = ownerWithServices(services(async (path, init) => {
             if (path.endsWith('/list')) return new Response(JSON.stringify({ status: 'listed', coverage: 'complete', rows: [row] }));
+            if (path.endsWith('/read')) return new Response(JSON.stringify({ status: 'present', row }));
             const request = ProjectAccountRowMutationRequestV1Schema.parse(JSON.parse(String(init?.body)));
             requests.push(request);
             const mutation = request.mutations[0]!;

@@ -19,6 +19,12 @@ export function installClampedWebScrollGeometry(physicalExtent = Number.POSITIVE
     });
 }
 
+/**
+ * The virtualizer's web scroll host. jsdom serializes the inline `overflow-y: auto` as the
+ * `overflow: auto` shorthand, so the host matches either spelling.
+ */
+export const VIRTUALIZED_WEB_SCROLLER_SELECTOR = '[style*="overflow-y: auto"], [style*="overflow: auto"]';
+
 /** Read the real virtualizer's DOM placement instead of treating a pinned row as visible. */
 export function readVirtualizedWebRowTop(row: HTMLElement, scroller: HTMLElement): number {
     let top = 0;
