@@ -23,7 +23,7 @@ import { UsageAgentMark, UsagePageCaptionHost, usagePeriodPhrase } from './usage
 import { usageCostKindPhrase } from '../usageCostPresentation';
 import { router } from 'expo-router';
 import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
-import { ChartDatum, HappierDataTable, HappierDataMetric, HappierDataRows, HappierProgress, IntervalTimeline, OutcomeFunnel, OutcomeScatter, RankedRows } from '@happier-dev/plugin-ui/presentation';
+import { ChartDatum, HappierDataTable, HappierDataMetric, HappierDataRows, HappierProgress, IntervalTimeline, OutcomeFunnel, OutcomeScatter, RankedRows, StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
 import { DEFAULT_USAGE_COACH_PREFERENCES_V1 } from '@happier-dev/protocol/account/settings/usageCoachPreferencesV1';
 import {
   getUsageQueryKey,
@@ -1619,6 +1619,10 @@ describe('Work and Coach widget bodies', () => {
     expect(screen.findAllByType(ChartDatum).find(node => node.props.testID === 'coach.finding.context_bloat.trend.peak')?.props.datum.value).toBe(formatUsageObservedAt(30));
     expect(screen.getTextContent()).not.toContain(formatUsageObservedAt(30));
     expect(screen.getTextContent()).not.toContain(t('usage.board.coach.peakSample', { value: `0 ${t('usage.board.coach.metric_context_window_tokens')}` }));
+    // The spark is a picture beside its caption: no per-sample targets reading raw sample times to assistive technology.
+    const spark = screen.findByTestId('coach.finding.context_bloat.trend')!.findAllByType(StackedSeriesChart);
+    expect(spark).toHaveLength(1);
+    expect(spark[0]!.props.decorative).toBe(true);
     // A finding without an estimate leaves its impact column empty, never an unlabeled dash beside the menu.
     const unpriced = await renderScreen(wide(evaluation));
     expect(unpriced.findHostByTestId('coach.finding.context_bloat.trend')).toBeTruthy();

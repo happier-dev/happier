@@ -192,7 +192,7 @@ function UsageCoachFindingTrend(props: Readonly<{ finding: UsageCoachFinding; te
   return (
     <View style={props.layout === 'side' ? styles.trend : styles.trendBelow} testID={props.testID}>
       <View accessible accessibilityLabel={label}>
-        <StackedSeriesChart theme={chartTheme} variant="line" size="inline" viewportHeight={24} label={label}
+        <StackedSeriesChart theme={chartTheme} variant="line" size="inline" viewportHeight={24} label={label} decorative
           domain={{ min: 0, max: trend.peak.value }}
           series={[{ id: sample.metric, label, color: theme.colors.text.secondary, points: trend.points }]}
           renderPlotOverlay={plot => plot.centers[peakIndex] === undefined ? null : <View pointerEvents="none" testID={`${props.testID}.peakDot`}
