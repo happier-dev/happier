@@ -74,7 +74,7 @@ describe('local service public control routes behind API compression', () => {
         retainMachineAccess: runtime.retainMachineAccess,
         resolvePreview: () => null,
         createExposure: () => ({ ok: false, reasonCode: 'invalid_policy' }),
-        revokeExposure: () => ({ ok: true }),
+        revokeExposure: () => { throw new Error('Unexpected exposure revoke'); },
         validateAccess: () => ({ ok: false, reasonCode: 'exposure_not_found' }),
         authorizeSessionAccess: async () => true,
         getStatus: () => snapshot,

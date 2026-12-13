@@ -196,9 +196,16 @@ export async function handleLocalServicePublicWebSocketUpgrade(
         await sendUpgradeError(socket, 400, 'Bad Request');
         return;
     }
-    if (options.resolveExposureByHost && (!hostname || options.resolveExposureByHost(hostname)?.exposureId !== route.exposureId)) {
-        await sendUpgradeError(socket, 403, 'Forbidden');
-        return;
+    if (options.resolveExposureByHost) {
+        const hostExposure = hostname ? options.resolveExposureByHost(hostname) : null;
+        if (!hostExposure) {
+            await sendUpgradeError(socket, 404, 'Not Found');
+            return;
+        }
+        if (hostExposure.exposureId !== route.exposureId) {
+            await sendUpgradeError(socket, 403, 'Forbidden');
+            return;
+        }
     }
 
     if (route.hasQueryToken || !isLocalServiceUpgradeOriginAdmitted(headers)) {
@@ -222,7 +229,8 @@ export async function handleLocalServicePublicWebSocketUpgrade(
             typeof trustProxy === "function" ? trustProxy : () => trustProxy === true)]),
     });
     if (!access.ok) {
-        await sendUpgradeError(socket, 403, "Forbidden");
+        if (access.reasonCode === "exposure_not_found") await sendUpgradeError(socket, 404, "Not Found");
+        else await sendUpgradeError(socket, 403, "Forbidden");
         return;
     }
 

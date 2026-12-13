@@ -32,7 +32,7 @@ async function createRecipientServer() {
   app.decorate('authenticate', async () => {});
   const publicRuntime = createLocalServicePublicRuntime({
     publicBaseUrl: 'https://app.happier.test',
-    hostOriginBaseDomain: 'preview.happier.test',
+    hostOriginBaseDomain: 'preview.other.test',
     tokenSecret: 'fixture-key',
     policy: {
       enabled: true,
@@ -62,11 +62,11 @@ async function createRecipientServer() {
     retainMachineAccess: createLocalServicePreviewRuntime({
       tokenSecret: 'fixture-key',
       publicBaseUrl: 'https://app.happier.test',
-      hostOriginBaseDomain: 'preview.happier.test',
+      hostOriginBaseDomain: 'preview.other.test',
     }).retainMachineAccess,
     resolvePreview: () => preview,
     createExposure: () => ({ ok: false, reasonCode: 'invalid_policy' }),
-    revokeExposure: () => ({ ok: true }),
+    revokeExposure: () => { throw new Error('Unexpected exposure revoke'); },
     resolveExposure: (exposureId) => publicRuntime.resolveExposure(exposureId),
     resolveExposureByHost: (hostname) =>
       publicRuntime.resolveExposureByHost(hostname),

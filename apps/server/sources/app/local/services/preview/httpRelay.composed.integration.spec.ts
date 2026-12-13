@@ -34,9 +34,9 @@ vi.mock('@/storage/db', async () => {
 
 describe('preview HTTP and public WebSocket through the server relay and daemon TCP terminator', () => {
     it.each([
-        { publicBaseUrl: 'https://home.example.test:8443', hostOriginBaseDomain: 'example.test' },
+        { publicBaseUrl: 'https://home.example.test:8443', hostOriginBaseDomain: 'preview.other.test' },
         { publicBaseUrl: 'http://home.localhost:8181', hostOriginBaseDomain: 'localhost' },
-        { publicBaseUrl: 'https://guest-home.example.test:8443', hostOriginBaseDomain: 'example.test', guest: true },
+        { publicBaseUrl: 'https://guest-home.example.test:8443', hostOriginBaseDomain: 'preview.other.test', guest: true },
     ])('serves private/public HTTP and revokes a real public websocket ($publicBaseUrl)', async ({ publicBaseUrl, hostOriginBaseDomain, guest = false }) => {
         const paths: string[] = [];
         const wireTrace: string[] = [];
@@ -249,7 +249,7 @@ describe('preview HTTP and public WebSocket through the server relay and daemon 
             const isolated = await app.inject({ method: 'GET', url: '/asset.js', headers: { host: url.host, cookie: publicCookie } });
             expect(isolated.statusCode).toBe(401);
             const wrongOrigin = await app.inject({ method: 'GET', url: publicUrl.pathname, headers: { host: new URL(publicBaseUrl).host, cookie: publicCookie } });
-            expect(wrongOrigin.statusCode, 'public content must stay off the API origin').toBe(403);
+            expect(wrongOrigin.statusCode, 'public content must stay off the API origin').toBe(404);
             const listener = new URL(await app.listen({ port: 0, host: '127.0.0.1' }));
             publicClient = connect(Number(listener.port), '127.0.0.1');
             const publicBytes: Buffer[] = [];
@@ -260,13 +260,13 @@ describe('preview HTTP and public WebSocket through the server relay and daemon 
             await expect.poll(() => Buffer.concat(publicBytes).toString(), { timeout: 5000, message: 'the admitted public websocket reaches the real fixture' }).toContain('public fixture message');
             expect(Buffer.concat(publicBytes).toString()).toContain('101 Switching Protocols');
             const closed = once(publicClient, 'close');
-            expect(publicRuntime.revokeExposure(created.exposure.exposureId, { actorId: 'user_1' })).toEqual({ ok: true });
+            expect(publicRuntime.revokeExposure(created.exposure.exposureId, { actorId: 'user_1' })).toMatchObject({ ok: true });
             markPhase('public.revoke.close');
             await closed;
             const denied = await app.inject({ method: 'GET', url: publicUrl.pathname, headers: { host: publicUrl.host, cookie: publicCookie } });
-            expect(denied.statusCode).toBe(403);
+            expect(denied.statusCode).toBe(404);
             const revokedAsset = await app.inject({ method: 'GET', url: '/asset.js', headers: { host: publicUrl.host, cookie: publicCookie } });
-            expect(revokedAsset.statusCode).toBe(403);
+            expect(revokedAsset.statusCode).toBe(404);
 
             // Exercise the canonical afterTx Machine-loss event, not a public-link revoke.
             // Grant mutation is covered by the Machine-access owner; these viewer registrations

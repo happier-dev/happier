@@ -229,7 +229,7 @@ describe('public preview sharing and withdrawal through real routes', () => {
         let auditAvailable = true;
         let nextExposure = 0;
         const runtime = createLocalServicePublicRuntime({
-            publicBaseUrl: 'https://home.example.test', hostOriginBaseDomain: 'preview.example.test', tokenSecret: 'fixture-key',
+            publicBaseUrl: 'https://home.example.test', hostOriginBaseDomain: 'preview.other.test', tokenSecret: 'fixture-key',
             policy: { enabled: true, allowedModes: ['secret_link', 'public'], maxTtlMs: 60_000, maxConcurrentExposures: 2,
                 dnsTlsRequired: false, auditRequired: true, rateLimitProfileIds: ['default'] },
             nowMs: options.wallClock ? Date.now : () => now, generateExposureId: () => `share-${++nextExposure}`, auditSinkDurable: true,
@@ -309,12 +309,12 @@ describe('public preview sharing and withdrawal through real routes', () => {
             expect(wrongJar.statusCode).toBe(403);
             expect((await test.revoke(second)).statusCode).toBe(200);
             expect((await test.app.inject({ url: new URL(second.publicUrl).pathname + new URL(second.publicUrl).search,
-                headers: { host: new URL(second.publicUrl).host } })).statusCode).toBe(403);
+                headers: { host: new URL(second.publicUrl).host } })).statusCode).toBe(404);
             test.expire();
-            for (const headers of [ownerJar, visitorJar]) expect((await test.app.inject({ url: `/v1/local-services/public/${exposure.exposureId}/asset`, headers })).statusCode).toBe(403);
+            for (const headers of [ownerJar, visitorJar]) expect((await test.app.inject({ url: `/v1/local-services/public/${exposure.exposureId}/asset`, headers })).statusCode).toBe(404);
             expect((await test.app.inject({ url: new URL(firstCopy).pathname + new URL(firstCopy).search,
-                headers: { host: ownerJar.host } })).statusCode).toBe(403);
-            expect((await test.status()).exposures.find((item) => item.exposureId === exposure.exposureId)?.state).toBe('expired');
+                headers: { host: ownerJar.host } })).statusCode).toBe(404);
+            expect((await test.status()).exposures).toEqual([]);
         } finally { await test.app.close(); }
     });
 
@@ -364,9 +364,8 @@ describe('public preview sharing and withdrawal through real routes', () => {
             await expect.poll(() => response.destroyed && ws.destroyed).toBe(true);
             await Promise.all([httpClosed, wsClosed]);
             const snapshot = await test.status();
-            expect(snapshot.exposures[0]?.state).toBe(action === 'revoke' ? 'revoked' : 'expired');
-            expect(snapshot.diagnostics.some((item) => item.details?.reasonCode === 'audit_sink_unavailable')).toBe(true);
-            expect((await test.app.inject({ url: `/v1/local-services/public/${exposure.exposureId}/asset`, headers: jar })).statusCode).toBe(403);
+            expect(snapshot.exposures).toEqual([]);
+            expect((await test.app.inject({ url: `/v1/local-services/public/${exposure.exposureId}/asset`, headers: jar })).statusCode).toBe(404);
         } finally {
             request?.destroy();
             for (const socket of clients) socket.destroy();
@@ -494,7 +493,7 @@ describe("preview native HTTP transport", () => {
             retainMachineAccess: fixture.retainMachineAccess,
             resolvePreview: () => fixture.preview,
             createExposure: () => ({ ok: false, reasonCode: 'public_origin_unavailable' }),
-            revokeExposure: () => ({ ok: true }),
+            revokeExposure: () => { throw new Error('Unexpected exposure revoke'); },
             validateAccess: () => ({ ok: true, preview: fixture.preview }),
         });
         else registerLocalServicePreviewRoutes(app as never, { resolvePreview: () => fixture.preview,
@@ -1013,7 +1012,7 @@ describe("preview native HTTP transport", () => {
         registerLocalServicePublicRoutes(app as never, {
             ...fixture, resolvePreview: () => fixture.preview,
             createExposure: () => ({ ok: false, reasonCode: "public_origin_unavailable" }),
-            revokeExposure: () => ({ ok: true }),
+            revokeExposure: () => { throw new Error('Unexpected exposure revoke'); },
             validateAccess: () => ({ ok: true, preview: fixture.preview }),
         });
         try {

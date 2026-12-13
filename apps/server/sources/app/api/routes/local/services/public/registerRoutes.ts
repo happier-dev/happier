@@ -33,6 +33,7 @@ import {
     type LocalServicePublicWebSocketUpgradeOptions,
 } from "@/app/local/services/public/websocket";
 import type {
+    LocalServicePublicRuntime,
     LocalServicePublicRuntimeAccessResult,
     LocalServicePublicRuntimeAdmissionResult,
     LocalServicePublicRuntimeCreateResult,
@@ -81,12 +82,7 @@ export type RegisterLocalServicePublicRoutesOptions = Readonly<{
     /** The Happier app origin serving the `people` landing, for the request's Home. */
     resolveLandingBaseUrl?: (request: object) => Promise<string | null>;
     admitViewer?: (input: Readonly<{ exposureId: string; viewerAccountId: string }>) => Promise<LocalServicePublicRuntimeAdmissionResult>;
-    revokeExposure: (exposureId: string, input: Readonly<{ actorId: string }>) => Readonly<{
-        ok: true;
-    } | {
-        ok: false;
-        reasonCode: string;
-    }>;
+    revokeExposure: LocalServicePublicRuntime['revokeExposure'];
     validateAccess: (input: Readonly<{
         exposureId: string;
         rawToken: string | null;
@@ -586,7 +582,10 @@ async function handleRevokeExposure(
         sendError(reply, 404, "public_preview_not_found", result.reasonCode);
         return;
     }
-    reply.send?.({ ok: true, ...(options.getStatus ? { snapshot: options.getStatus(revokeRequest) } : {}) });
+    const snapshot = options.getStatus?.(revokeRequest);
+    // Older daemons consume the withdrawn exposure in the mutation response as confirmation.
+    // Ordinary status reads only the live inventory.
+    reply.send?.({ ok: true, ...(snapshot ? { snapshot: { ...snapshot, exposures: [result.exposure] } } : {}) });
 }
 
 /** A signed-in viewer asks for a one-use admission URL; the runtime decides once. */
@@ -639,9 +638,15 @@ export async function handleLocalServicePublicHttpRequest(
         sendError(reply, 400, "invalid_public_preview_request", "missing_exposure_id");
         return undefined;
     }
-    if (options.resolveExposureByHost && pathExposureId && hostExposure?.exposureId !== pathExposureId) {
-        sendError(reply, 403, 'public_preview_access_denied', 'exposure_binding_mismatch');
-        return undefined;
+    if (options.resolveExposureByHost && pathExposureId) {
+        if (!hostExposure) {
+            sendNotFound(reply);
+            return undefined;
+        }
+        if (hostExposure.exposureId !== pathExposureId) {
+            sendError(reply, 403, 'public_preview_access_denied', 'exposure_binding_mismatch');
+            return undefined;
+        }
     }
 
     const bearerAuth = await readOptionalPublicAuthDisposition(request.headers?.authorization);
@@ -656,7 +661,8 @@ export async function handleLocalServicePublicHttpRequest(
             rawToken: queryToken,
         }) ?? { ok: false as const, reasonCode: "public_token_exchange_unavailable" };
         if (!exchanged.ok) {
-            sendError(reply, 403, "public_preview_access_denied", exchanged.reasonCode);
+            if (exchanged.reasonCode === "exposure_not_found") sendNotFound(reply);
+            else sendError(reply, 403, "public_preview_access_denied", exchanged.reasonCode);
             return undefined;
         }
         redirectPublicTokenExchange(request, reply, {
@@ -678,7 +684,8 @@ export async function handleLocalServicePublicHttpRequest(
         clientKey: readLocalServicePublicClientKey([request.ip, request.socket?.remoteAddress]),
     });
     if (!access.ok) {
-        sendError(reply, 403, "public_preview_access_denied", access.reasonCode);
+        if (access.reasonCode === "exposure_not_found") sendNotFound(reply);
+        else sendError(reply, 403, "public_preview_access_denied", access.reasonCode);
         return undefined;
     }
 

@@ -440,9 +440,11 @@ expires or is revoked. Opening it yourself and copying it again does not consume
 replace it. Each viewer receives a scoped admission cookie; the sharing credential
 is removed from the address before the request reaches the service.
 
-Revocation and expiry close existing preview connections even when the audit sink is
-unavailable. The exposure status records the audit failure; new access still requires
-working audit storage.
+Revocation, expiry, and removal of the underlying preview close existing connections
+and remove the exposure from the live list. The Home's audit log keeps the withdrawal
+history. If the audit write fails, the Home still closes the link and logs the error.
+An explicit revoke also returns the audit failure. New access still requires working
+audit storage.
 
 ### Temporary Dev server addresses in 0.3 development
 

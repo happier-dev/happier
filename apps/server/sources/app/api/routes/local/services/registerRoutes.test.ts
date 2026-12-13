@@ -566,10 +566,11 @@ describe("local service API route composition", () => {
         await getRouteHandler(app, 'GET', '/*')({ ...accessRequest, query: {},
             headers: { ...accessRequest.headers, cookie: exchangeReply.headers['Set-Cookie'].split(';')[0] } }, accessReply);
 
-        expect(accessReply.statusCode).toBe(403);
-        expect(accessReply.send).toHaveBeenCalledWith(expect.objectContaining({
-            reasonCode: "revoked",
-        }));
+        expect(accessReply.statusCode).toBe(404);
+        expect(accessReply.send).toHaveBeenCalledWith({
+            error: "preview_not_found",
+            reasonCode: "preview_not_found",
+        });
     });
 
     it("ignores the retired Machine-admission mode in operator config and refuses it on create", async () => {
@@ -1004,10 +1005,9 @@ describe("local service API route composition", () => {
         }
     });
 
-    it("denies public access after the underlying private preview is unregistered", async () => {
+    it("removes the public host binding when the underlying private preview is unregistered", async () => {
         const mod = await loadLocalServiceRoutesModule();
-        expect(mod?.registerLocalServiceRoutes).toBeTypeOf("function");
-        if (!mod?.registerLocalServiceRoutes) return;
+        if (!mod) throw new Error('Local Service routes failed to load');
 
         const app = createFakeRouteApp();
         const openTunnel = vi.fn(async () => ({
@@ -1019,23 +1019,26 @@ describe("local service API route composition", () => {
             close: vi.fn(),
             abort: vi.fn(),
         }));
+        const env: NodeJS.ProcessEnv = {
+            ...peerMediationGrantSigningEnv(),
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: "1",
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: "secret_link",
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: "60000",
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__DNS_TLS_REQUIRED: "0",
+            [FEATURE_ENV_KEYS.localServicesPublicPreviewAllowTestAuditSink]: "1",
+            [FEATURE_ENV_KEYS.localServicesPublicPreviewRateLimitProfileIds]: "default",
+            [FEATURE_ENV_KEYS.localServicesPublicPreviewAllowTestRateLimitChecker]: "1",
+            [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: "1",
+            [FEATURE_ENV_KEYS.machinesTunnelAllowedPorts]: "5173",
+            HAPPIER_PUBLIC_SERVER_URL: "https://app.happier.test",
+            HANDY_MASTER_SECRET: "master-secret",
+        };
+        const runtimes = mod.createLocalServiceRouteRuntimes(env);
         mod.registerLocalServiceRoutes(app as never, {
-            env: {
-                ...peerMediationGrantSigningEnv(),
-                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
-                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
-                HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: "1",
-                HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: "secret_link",
-                HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: "60000",
-                HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__DNS_TLS_REQUIRED: "0",
-                [FEATURE_ENV_KEYS.localServicesPublicPreviewAllowTestAuditSink]: "1",
-                [FEATURE_ENV_KEYS.localServicesPublicPreviewRateLimitProfileIds]: "default",
-                [FEATURE_ENV_KEYS.localServicesPublicPreviewAllowTestRateLimitChecker]: "1",
-                [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: "1",
-                [FEATURE_ENV_KEYS.machinesTunnelAllowedPorts]: "5173",
-                HAPPIER_PUBLIC_SERVER_URL: "https://app.happier.test",
-                HANDY_MASTER_SECRET: "master-secret",
-            } as NodeJS.ProcessEnv,
+            env,
+            runtimes,
             authorizeSessionAccess: vi.fn(() => true),
             openTunnel,
         });
@@ -1086,14 +1089,12 @@ describe("local service API route composition", () => {
             params: { previewId: "preview_1" },
         }, unregisterReply);
         expect(unregisterReply.statusCode).toBe(200);
+        expect(runtimes.public.resolveExposureByHost(accessRequest.headers.host) === null).toBe(true);
 
         const accessReply = createReplyStub();
         await getRouteHandler(app, 'GET', '/*')(viewerRequest, accessReply);
 
-        expect(accessReply.statusCode).toBe(403);
-        expect(accessReply.send).toHaveBeenCalledWith(expect.objectContaining({
-            reasonCode: "preview_not_found",
-        }));
+        expect(accessReply.statusCode).toBe(404);
         expect(openTunnel).toHaveBeenCalledTimes(1);
     });
 

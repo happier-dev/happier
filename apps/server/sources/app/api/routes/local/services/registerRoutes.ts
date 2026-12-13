@@ -166,31 +166,30 @@ export function createLocalServiceRouteRuntimes(env: NodeJS.ProcessEnv): LocalSe
         hostOriginBaseDomain: featureEnv.previewHostOriginBaseDomain,
         tokenTtlMs: featureEnv.previewTokenTtlMs,
         env,
+        onPreviewUnregistered: previewId => publicExposures.retirePreview(previewId),
     });
-    return {
-        preview,
-        public: createLocalServicePublicRuntime({
-            publicBaseUrl,
-            // S-3: public exposures are minted on their own isolated origin under this domain.
-            hostOriginBaseDomain: featureEnv.previewHostOriginBaseDomain,
-            tokenSecret: resolvePublicTokenSecret(env),
-            policy: featureEnv.publicPolicy,
-            onExposureChanged: change => {
-                void publishLocalServicePublicPreviewChange(change).catch(() => {
-                    log({ module: 'local-service-public-preview', level: 'warn' }, 'Exposure change delivery failed');
-                });
-            },
-            resolvePreview: (previewId) => preview.resolvePreview(previewId),
-            peopleAdmission: {
-                isInAudience: isLocalServicePublicAudienceMember,
-                // The sharer's Machine admission and the Service's current starter, re-proved once.
-                sharerHoldsService: async ({ sharerAccountId, preview: resource }) => Boolean(
-                    await readLocalServicePreviewAdmission({ accountId: sharerAccountId, resource })),
-            },
-            ...publicAuditRecorder,
-            ...(publicRateLimitChecker ? { checkRateLimit: publicRateLimitChecker } : {}),
-        }),
-    };
+    const publicExposures = createLocalServicePublicRuntime({
+        publicBaseUrl,
+        // S-3: public exposures are minted on their own isolated origin under this domain.
+        hostOriginBaseDomain: featureEnv.previewHostOriginBaseDomain,
+        tokenSecret: resolvePublicTokenSecret(env),
+        policy: featureEnv.publicPolicy,
+        onExposureChanged: change => {
+            void publishLocalServicePublicPreviewChange(change).catch(() => {
+                log({ module: 'local-service-public-preview', level: 'warn' }, 'Exposure change delivery failed');
+            });
+        },
+        resolvePreview: (previewId) => preview.resolvePreview(previewId),
+        peopleAdmission: {
+            isInAudience: isLocalServicePublicAudienceMember,
+            // The sharer's Machine admission and the Service's current starter, re-proved once.
+            sharerHoldsService: async ({ sharerAccountId, preview: resource }) => Boolean(
+                await readLocalServicePreviewAdmission({ accountId: sharerAccountId, resource })),
+        },
+        ...publicAuditRecorder,
+        ...(publicRateLimitChecker ? { checkRateLimit: publicRateLimitChecker } : {}),
+    });
+    return { preview, public: publicExposures };
 }
 
 export function resolveLocalServiceRouteRequiredAccessLevel(

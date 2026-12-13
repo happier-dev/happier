@@ -1644,7 +1644,7 @@ describe('local service preview routes', () => {
                 expect(raw.output.join('')).toContain(kind === 'http' ? 'hello' : '101 Switching Protocols');
             }
             expect(scope !== 'public' ? runtime.unregisterPreview(preview.previewId)
-                : publicRuntime.revokeExposure(exposureId, { actorId: 'user_1' })).toEqual({ ok: true });
+                : publicRuntime.revokeExposure(exposureId, { actorId: 'user_1' })).toMatchObject({ ok: true });
             expect(raw.destroyed).toBe(true);
             await new Promise<void>((resolve) => setImmediate(resolve));
             expect(tunnelRetired).toBe(true);

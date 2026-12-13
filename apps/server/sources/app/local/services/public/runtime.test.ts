@@ -25,6 +25,41 @@ const preview: LocalServicePreviewResourceV1 = {
 };
 
 describe("local service public exposure runtime", () => {
+    it('keeps only live exposures in the inventory after repeated revocation and idle expiry', () => {
+        vi.useFakeTimers();
+        try {
+            let expired = 0;
+            const runtime = createLocalServicePublicRuntime({
+                publicBaseUrl: 'https://home.example.test', hostOriginBaseDomain: 'preview.other.test',
+                tokenSecret: 'fixture-key', policy: { enabled: true, allowedModes: ['secret_link'], maxTtlMs: 60_000,
+                    maxConcurrentExposures: 1, dnsTlsRequired: false, auditRequired: true, rateLimitProfileIds: ['default'] },
+                allowTestDevAuditSink: true, checkRateLimit: () => true,
+                recordAuditEvent(event) { if (event.action === 'expire') expired += 1; },
+            });
+            const mint = () => {
+                const result = runtime.createExposure({ preview, requestedMode: 'secret_link', requestedTtlMs: 60_000,
+                    actorId: 'owner', sessionAuthorized: true, dnsTlsValid: true, rateLimitProfileId: 'default' });
+                if (!result.ok) throw new Error(result.reasonCode);
+                return result.exposure;
+            };
+            for (let count = 0; count < 32; count += 1) {
+                const exposure = mint();
+                expect(runtime.revokeExposure(exposure.exposureId, { actorId: 'owner' })).toMatchObject({ ok: true });
+                expect(runtime.resolveExposure(exposure.exposureId)).toBeNull();
+                expect(runtime.resolveExposureByHost(new URL(exposure.publicUrl).hostname)).toBeNull();
+            }
+            const expiresIdle = mint();
+            vi.advanceTimersByTime(60_000);
+            expect(expired).toBe(1);
+            expect(runtime.resolveExposure(expiresIdle.exposureId)).toBeNull();
+            expect(runtime.resolveExposureByHost(new URL(expiresIdle.publicUrl).hostname)).toBeNull();
+            const active = mint();
+            expect(runtime.getSnapshot({ machineId: preview.machineId }).exposures).toEqual([active]);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('recreates an individual people share after individual and Team revocations', () => {
         let exposureIndex = 0;
         const runtime = createLocalServicePublicRuntime({
@@ -54,11 +89,10 @@ describe("local service public exposure runtime", () => {
             createdIds.push(result.exposure.exposureId);
             expect(runtime.getSnapshot({ machineId: preview.machineId }).exposures.filter(item => item.state === 'active'))
                 .toEqual([result.exposure]);
-            expect(runtime.revokeExposure(result.exposure.exposureId, { actorId: 'creator' })).toEqual({ ok: true });
+            expect(runtime.revokeExposure(result.exposure.exposureId, { actorId: 'creator' })).toMatchObject({ ok: true });
         }
         expect(new Set(createdIds).size).toBe(audiences.length);
-        expect(runtime.getSnapshot({ machineId: preview.machineId }).exposures.map(item => item.state))
-            .toEqual(['revoked', 'revoked', 'revoked', 'revoked']);
+        expect(runtime.getSnapshot({ machineId: preview.machineId }).exposures).toEqual([]);
     });
     it('publishes one content-free change per exposure lifecycle transition, never per status read', () => {
         // The publisher is the socket transport boundary; exposure lifecycle remains real.
@@ -80,9 +114,9 @@ describe("local service public exposure runtime", () => {
         expect(onExposureChanged.mock.calls).toEqual([[expected]]);
         for (let read = 0; read < 10; read++) runtime.getSnapshot({ machineId: preview.machineId });
         expect(onExposureChanged).toHaveBeenCalledTimes(1);
-        expect(runtime.revokeExposure(result.exposure.exposureId, { actorId: 'creator' })).toEqual({ ok: true });
+        expect(runtime.revokeExposure(result.exposure.exposureId, { actorId: 'creator' })).toMatchObject({ ok: true });
         expect(onExposureChanged.mock.calls).toEqual([[expected], [expected]]);
-        expect(runtime.getSnapshot({ machineId: preview.machineId }).exposures[0]?.state).toBe('revoked');
+        expect(runtime.getSnapshot({ machineId: preview.machineId }).exposures).toEqual([]);
         expect(JSON.stringify(onExposureChanged.mock.calls)).not.toContain('publicUrl');
         expect(JSON.stringify(onExposureChanged.mock.calls)).not.toContain('fixture-key');
     });
@@ -102,7 +136,7 @@ describe("local service public exposure runtime", () => {
         expect(result).toMatchObject({ ok: true, exposure: { issuedAt: 1_000, expiresAt: 1_001 } });
     });
 
-    it('uses the exposure deadline beyond the platform timer range and releases the retained timer', () => {
+    it('keeps the exposure deadline after the last viewer leaves, even beyond the platform timer range', () => {
         vi.useFakeTimers();
         try {
             const timerRangeMs = 2_147_483_647;
@@ -128,7 +162,7 @@ describe("local service public exposure runtime", () => {
             const release = runtime.retainConnection(id, () => { closed.push('released'); });
             expect(vi.getTimerCount()).toBe(1);
             release();
-            expect(vi.getTimerCount()).toBe(0);
+            expect(vi.getTimerCount()).toBe(1);
             runtime.retainConnection(id, () => { closed.push('http'); });
             runtime.retainConnection(id, () => { closed.push('ws'); });
             expect(vi.getTimerCount()).toBe(1);
@@ -138,10 +172,8 @@ describe("local service public exposure runtime", () => {
             vi.advanceTimersByTime(100);
             expect(closed).toEqual(['http', 'ws']);
             expect(closedBeforeAudit).toBe(true);
-            expect(runtime.resolveExposure(id)?.state).toBe('expired');
-            expect(runtime.getSnapshot({ machineId: preview.machineId }).diagnostics).toEqual([
-                expect.objectContaining({ details: { reasonCode: 'audit_sink_unavailable' } }),
-            ]);
+            expect(runtime.resolveExposure(id)).toBeNull();
+            expect(runtime.getSnapshot({ machineId: preview.machineId }).exposures).toEqual([]);
             expect(vi.getTimerCount()).toBe(0);
         } finally {
             vi.useRealTimers();
@@ -198,9 +230,10 @@ describe("local service public exposure runtime", () => {
         runtime.retireMachineAccess({ machineId: native.machineId, accountId: 'creator_1' });
         expect(firstClosed).toBe(true);
         expect(retainedClosed).toBe(false);
-        expect(runtime.resolveExposure(first.exposureId)?.state).toBe('revoked');
+        expect(runtime.resolveExposure(first.exposureId)).toBeNull();
         expect(runtime.resolveExposure(second.exposureId)?.state).toBe('active');
-        expect(runtime.validateAccess({ exposureId: first.exposureId, rawToken: exchanged.rawToken, clientKey: 'anonymous' })).toMatchObject({ ok: false, reasonCode: 'revoked' });
+        expect(runtime.validateAccess({ exposureId: first.exposureId, rawToken: exchanged.rawToken, clientKey: 'anonymous' }))
+            .toMatchObject({ ok: false, reasonCode: 'exposure_not_found' });
         expect(runtime.validateAccess({ exposureId: second.exposureId, rawToken: null, clientKey: 'creator_2' })).toEqual({ ok: true, preview: native });
     });
     it("creates a TTL-bound secret-link exposure with an audit event and access token", async () => {
@@ -327,11 +360,11 @@ describe("local service public exposure runtime", () => {
         expect(runtime.validateAccess({ exposureId: "public_preview_1", rawToken: exchanged.rawToken, clientKey: "b" }))
             .toEqual({ ok: true, preview });
 
-        expect(runtime.revokeExposure("public_preview_1", { actorId: "sharer_a" })).toEqual({ ok: true });
+        expect(runtime.revokeExposure("public_preview_1", { actorId: "sharer_a" })).toMatchObject({ ok: true });
         expect(runtime.validateAccess({ exposureId: "public_preview_1", rawToken: exchanged.rawToken, clientKey: "b" }))
-            .toEqual({ ok: false, reasonCode: "revoked" });
+            .toEqual({ ok: false, reasonCode: "exposure_not_found" });
         expect(await runtime.admitViewer({ exposureId: "public_preview_1", viewerAccountId: "viewer_b" }))
-            .toEqual({ ok: false, reasonCode: "revoked" });
+            .toEqual({ ok: false, reasonCode: "exposure_not_found" });
     });
 
     it("admits a Session preview on its current registration, re-proving the sharer's Machine only for a Service", async () => {
@@ -684,14 +717,9 @@ describe("local service public exposure runtime", () => {
             ok: false,
             reasonCode: "audit_sink_unavailable",
         });
-        expect(runtime.resolveExposure("public_preview_1")).toEqual(expect.objectContaining({
-            state: "revoked",
-            auditEventIds: ["audit_create_1"],
-        }));
+        expect(runtime.resolveExposure("public_preview_1")).toBeNull();
         expect(closed).toBe(true);
-        expect(runtime.getSnapshot({ machineId: preview.machineId }).diagnostics).toEqual([
-            expect.objectContaining({ details: { reasonCode: "audit_sink_unavailable" } }),
-        ]);
+        expect(runtime.getSnapshot({ machineId: preview.machineId }).exposures).toEqual([]);
     });
 
     it("fails closed on access when the configured rate-limit checker is unavailable", async () => {
@@ -1009,7 +1037,7 @@ describe("local service public exposure runtime", () => {
 
         let now = 1_000;
         const auditEvents: unknown[] = [];
-        const auditIds = ["audit_create_1", "audit_revoke_1", "audit_denied_1"];
+        const auditIds = ["audit_create_1", "audit_revoke_1"];
         const runtime = mod.createLocalServicePublicRuntime({
             publicBaseUrl: "https://preview.happier.test",
             hostOriginBaseDomain: "preview.other.test",
@@ -1040,26 +1068,20 @@ describe("local service public exposure runtime", () => {
             rateLimitProfileId: "default",
         }).ok).toBe(true);
         now = 2_000;
-        expect(runtime.revokeExposure("public_preview_1", { actorId: "user_1" })).toEqual({ ok: true });
+        expect(runtime.revokeExposure("public_preview_1", { actorId: "user_1" })).toMatchObject({
+            ok: true,
+            exposure: { state: "revoked", revokedAt: 2_000, auditEventIds: ["audit_create_1", "audit_revoke_1"] },
+        });
         expect(runtime.validateAccess({
             exposureId: "public_preview_1",
             rawToken: "secret_token_1",
             clientKey: "client_a",
-        })).toEqual({ ok: false, reasonCode: "revoked" });
+        })).toEqual({ ok: false, reasonCode: "exposure_not_found" });
         expect(auditEvents).toEqual([
             expect.objectContaining({ eventId: "audit_create_1", action: "create" }),
             expect.objectContaining({ eventId: "audit_revoke_1", action: "revoke" }),
-            expect.objectContaining({
-                eventId: "audit_denied_1",
-                action: "access_denied",
-                reasonCode: "revoked",
-            }),
         ]);
-        expect(runtime.resolveExposure("public_preview_1")).toEqual(expect.objectContaining({
-            state: "revoked",
-            revokedAt: 2_000,
-            auditEventIds: ["audit_create_1", "audit_revoke_1", "audit_denied_1"],
-        }));
+        expect(runtime.resolveExposure("public_preview_1")).toBeNull();
     });
 
     it("records successful and denied access audit events without storing raw public tokens", async () => {
@@ -1205,14 +1227,14 @@ describe("local service public exposure runtime", () => {
         ]);
     });
 
-    it("marks an active exposure expired and records every expired access denial", async () => {
+    it("records expiry once when access reaches the deadline before the timer", async () => {
         const mod = await loadPublicRuntimeModule();
         expect(mod?.createLocalServicePublicRuntime).toBeTypeOf("function");
         if (!mod?.createLocalServicePublicRuntime) return;
 
         let now = 1_000;
         const auditEvents: unknown[] = [];
-        const auditIds = ["audit_create_1", "audit_expire_1", "audit_denied_1", "audit_denied_2"];
+        const auditIds = ["audit_create_1", "audit_expire_1"];
         const runtime = mod.createLocalServicePublicRuntime({
             publicBaseUrl: "https://preview.happier.test",
             hostOriginBaseDomain: "preview.other.test",
@@ -1248,31 +1270,18 @@ describe("local service public exposure runtime", () => {
             exposureId: "public_preview_1",
             rawToken: "secret_token_1",
             clientKey: "client_a",
-        })).toEqual({ ok: false, reasonCode: "expired" });
+        })).toEqual({ ok: false, reasonCode: "exposure_not_found" });
         expect(runtime.validateAccess({
             exposureId: "public_preview_1",
             rawToken: "secret_token_1",
             clientKey: "client_a",
-        })).toEqual({ ok: false, reasonCode: "expired" });
+        })).toEqual({ ok: false, reasonCode: "exposure_not_found" });
 
         expect(auditEvents).toEqual([
             expect.objectContaining({ eventId: "audit_create_1", action: "create" }),
             expect.objectContaining({ eventId: "audit_expire_1", action: "expire" }),
-            expect.objectContaining({
-                eventId: "audit_denied_1",
-                action: "access_denied",
-                reasonCode: "expired",
-            }),
-            expect.objectContaining({
-                eventId: "audit_denied_2",
-                action: "access_denied",
-                reasonCode: "expired",
-            }),
         ]);
-        expect(runtime.resolveExposure("public_preview_1")).toEqual(expect.objectContaining({
-            state: "expired",
-            auditEventIds: ["audit_create_1", "audit_expire_1", "audit_denied_1", "audit_denied_2"],
-        }));
+        expect(runtime.resolveExposure("public_preview_1")).toBeNull();
     });
 
     it("keeps a rate-limited exposure usable in the next window instead of bricking the link", async () => {

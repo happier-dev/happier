@@ -111,13 +111,13 @@ describe('public WS access lifecycle', () => {
         });
         await boundary.handshake;
         expect(boundary.socket.destroyed).toBe(false);
-        expect(runtime.revokeExposure('share', { actorId: 'owner' })).toEqual({ ok: true });
+        expect(runtime.revokeExposure('share', { actorId: 'owner' })).toMatchObject({ ok: true });
         expect(boundary.socket.destroyed).toBe(true);
         await pending;
         const next = socketBoundary();
         await handleLocalServicePublicWebSocketUpgrade(upgradeRequest('203.0.113.2'), next.socket, new Uint8Array(), {
             validateAccess: runtime.validateAccess, resolveExposure: runtime.resolveExposure, openTunnel: next.openTunnel,
         });
-        expect(next.output.join('')).toContain('403 Forbidden');
+        expect(next.output.join('')).toContain('404 Not Found');
     });
 });

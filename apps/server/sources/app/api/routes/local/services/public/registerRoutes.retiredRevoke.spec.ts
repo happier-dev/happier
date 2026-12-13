@@ -1,8 +1,13 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { DaemonLocalServicePublicPreviewCreateResponseV1Schema, LocalServicePublicPreviewSnapshotV1Schema } from '@happier-dev/protocol/local/services/public/v1';
 import Fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
 import type { LocalServicePreviewResourceV1 } from '@happier-dev/protocol';
 import { createLocalServicePreviewRuntime } from '@/app/local/services/preview/runtime';
+import { createLocalServicePublicAuditRecorder } from '@/app/local/services/public/audit';
 import { createLocalServicePublicRuntime } from '@/app/local/services/public/runtime';
 import {
   registerLocalServicePublicRoutes,
@@ -38,7 +43,7 @@ function servicePreview(previewId: string): LocalServicePreviewResourceV1 {
  * Machine's current-Service admission (a daemon round trip) is replaced: it
  * admits the Service owner while the preview's Service is live.
  */
-async function createHome() {
+async function createHome(auditPath?: string) {
   const serviceAccess: string[] = [];
   const previews = new Map<string, LocalServicePreviewResourceV1>();
   // A stopped Service keeps its preview registered; the Machine refuses admission for everyone.
@@ -52,7 +57,7 @@ async function createHome() {
   let nextId = 0;
   const runtime = createLocalServicePublicRuntime({
     publicBaseUrl: 'https://app.happier.test',
-    hostOriginBaseDomain: 'preview.happier.test',
+    hostOriginBaseDomain: 'preview.other.test',
     tokenSecret: 'fixture-key',
     policy: {
       enabled: true,
@@ -63,8 +68,9 @@ async function createHome() {
       rateLimitProfileIds: ['default'],
     },
     generateExposureId: () => `exposure_${++nextId}`,
-    allowTestDevAuditSink: true,
-    recordAuditEvent: () => {},
+    ...(auditPath
+      ? createLocalServicePublicAuditRecorder({ kind: 'jsonl_file', path: auditPath })
+      : { allowTestDevAuditSink: true, recordAuditEvent: () => {} }),
     checkRateLimit: () => true,
     resolvePreview: (previewId) => previews.get(previewId) ?? null,
   });
@@ -72,7 +78,7 @@ async function createHome() {
     retainMachineAccess: createLocalServicePreviewRuntime({
       tokenSecret: 'fixture-key',
       publicBaseUrl: 'https://app.happier.test',
-      hostOriginBaseDomain: 'preview.happier.test',
+      hostOriginBaseDomain: 'preview.other.test',
     }).retainMachineAccess,
     resolvePreview: (previewId) => previews.get(previewId) ?? null,
     getStatus: (request) => runtime.getSnapshot(request),
@@ -146,6 +152,31 @@ async function createHome() {
 }
 
 describe('revoking a public link after its Service lifetime ended', () => {
+  it('withdraws a Service link from both signed views and keeps the durable audit event', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-public-link-status-'));
+    try {
+      const auditPath = join(dir, 'public-audit.jsonl');
+      const starter = await createHome(auditPath);
+      try {
+        const link = starter.share('preview_withdrawn', 'creator');
+        link.retire();
+        expect((await starter.revoke('owner', link)).statusCode).toBe(200);
+        for (const user of ['creator', 'owner', 'stranger']) {
+          expect((await starter.status(user, link)).statusCode).toBe(404);
+        }
+        const auditEvents = (await readFile(auditPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+        expect(auditEvents).toEqual([
+          expect.objectContaining({ action: 'create', exposureId: link.exposureId, actorId: 'creator' }),
+          expect.objectContaining({ action: 'revoke', exposureId: link.exposureId, actorId: 'owner' }),
+        ]);
+      } finally {
+        await starter.app.close();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('returns the mutation snapshot through the real HTTP create and revoke routes', async () => {
     const { app, share } = await createHome();
     try {
@@ -185,22 +216,13 @@ describe('revoking a public link after its Service lifetime ended', () => {
       });
 
       const owner = await revoke('owner', link);
-      expect(owner.json()).toMatchObject({ ok: true });
-      const confirmed = await status('owner', link);
-      expect(confirmed.statusCode).toBe(200);
-      expect(confirmed.json().snapshot.exposures).toEqual([
-        expect.objectContaining({
-          exposureId: link.exposureId,
-          state: 'revoked',
-          revokedAt: expect.any(Number),
-        }),
-      ]);
-      // Idempotent: the owner may settle the same ended link again.
-      expect((await revoke('owner', link)).statusCode).toBe(200);
-      // The stranger's answer did not change after the owner settled it.
-      expect((await revoke('stranger', link)).json()).toMatchObject({
-        reasonCode: 'session_not_authorized',
-      });
+      expect(owner.json()).toMatchObject({ ok: true, snapshot: {
+        exposures: [expect.objectContaining({ exposureId: link.exposureId, state: 'revoked', revokedAt: expect.any(Number) })],
+      } });
+      expect((await status('owner', link)).statusCode).toBe(404);
+      for (const user of ['owner', 'stranger']) {
+        expect((await revoke(user, link)).json()).toMatchObject({ reasonCode: 'exposure_not_found' });
+      }
       expect((await status('stranger', link)).json()).toMatchObject({
         reasonCode: 'preview_not_found',
       });
@@ -223,18 +245,15 @@ describe('revoking a public link after its Service lifetime ended', () => {
       }
       expect(runtime.resolveExposure(link.exposureId)?.state).toBe('active');
 
-      expect((await revoke('creator', link)).json()).toMatchObject({ ok: true });
-      expect((await revoke('owner', ownerLink)).json()).toMatchObject({ ok: true });
       for (const [user, settled] of [['creator', link], ['owner', ownerLink]] as const) {
-        const confirmed = await status(user, settled);
-        expect(confirmed.statusCode).toBe(200);
-        expect(confirmed.json().snapshot.exposures).toEqual([
-          expect.objectContaining({ exposureId: settled.exposureId, state: 'revoked', revokedAt: expect.any(Number) }),
-        ]);
-        expect((await revoke(user, settled)).statusCode).toBe(200);
+        expect((await revoke(user, settled)).json()).toMatchObject({ ok: true, snapshot: {
+          exposures: [expect.objectContaining({ exposureId: settled.exposureId, state: 'revoked', revokedAt: expect.any(Number) })],
+        } });
+        expect((await status(user, settled)).json()).toMatchObject({ reasonCode: 'session_not_authorized' });
+        expect((await revoke(user, settled)).statusCode).toBe(404);
       }
       for (const user of ['stranger', 'guest']) {
-        expect((await revoke(user, link)).json()).toMatchObject({ reasonCode: 'session_not_authorized' });
+        expect((await revoke(user, link)).json()).toMatchObject({ reasonCode: 'exposure_not_found' });
         expect((await status(user, link)).json()).toMatchObject({ reasonCode: 'session_not_authorized' });
       }
     } finally {
@@ -250,7 +269,7 @@ describe('revoking a public link after its Service lifetime ended', () => {
       const revoked = await revoke('owner', link);
       expect(serviceAccess).toEqual(['stranger', 'owner']);
       expect(revoked.json()).toMatchObject({ ok: true });
-      expect(runtime.resolveExposure(link.exposureId)?.state).toBe('revoked');
+      expect(runtime.resolveExposure(link.exposureId)).toBeNull();
     } finally {
       await app.close();
     }

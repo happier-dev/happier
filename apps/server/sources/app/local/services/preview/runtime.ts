@@ -120,6 +120,7 @@ export type CreateLocalServicePreviewRuntimeInput = Readonly<{
     generateTokenId?: () => string;
     generateRawToken?: () => string;
     env?: NodeJS.ProcessEnv;
+    onPreviewUnregistered?: (previewId: string) => void;
 }>;
 
 type PreviewRuntimeEntry = Readonly<{
@@ -439,6 +440,7 @@ export function createLocalServicePreviewRuntime(
             previewIdByHostname.delete(hostname);
             hostnameByPreviewId.delete(previewId);
         }
+        runtimeInput.onPreviewUnregistered?.(previewId);
         return { ok: true };
     }
 
