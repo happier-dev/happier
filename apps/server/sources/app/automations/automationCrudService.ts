@@ -85,13 +85,13 @@ import {
 import { assertAutomationAssignmentLiveness, automationAssignmentsMatch, replaceAutomationAssignmentsTx } from "./automationAssignmentService";
 import { admitAutomationDeploymentEnvironmentInTx, isEnvironmentControllerBoundEvent, admitAutomationDeploymentMutationInTx, lockAutomationDeploymentEnvironmentInTx } from './automationDeploymentEnvironment';
 import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
-import { ensureAutomationScheduleCursorsTx } from "./automationRunQueueService";
+import { ensureAutomationScheduleCursorsTx, resolveScheduledRunDueAt } from "./automationRunQueueService";
 import { emitAutomationScheduleWake } from "./automationScheduleWake";
 import { isPullRequestWatchDeadlineId, projectAutomationPullRequestWatches, writeAutomationPullRequestWatchDeadlineTx } from "./automationPullRequestWatch";
 import { applyAutomationEnabledTransitionTx, ensureAutomationEventCatalogStateTx } from "./automationEnabledTransition";
 export { ensureAutomationEventCatalogStateTx } from "./automationEnabledTransition";
 import { decodeAutomationRunLifecycleConfiguration } from "./automationRunLifecycleConfigurationCodec";
-import { validateAutomationRunLifecycleSourceTx } from "./automationRunLifecycleAdmission";
+import { catchUpAutomationRunLifecycleSourcesTx, validateAutomationRunLifecycleSourceTx } from "./automationRunLifecycleAdmission";
 import { admitAutomationRunTx, causeCarriesOccurrenceEvidence } from "./automationRunAdmissionService";
 import { resolveAutomationPresetPoolSelections } from "./automationPresetPoolSelection";
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
@@ -4746,6 +4746,7 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
     accountFence: ReadyAccountEncryptionTransitionFence;
     now: Date;
     existing?: AutomationTriggerItem | null;
+    initializeScheduleCursor?: boolean;
     newbornSession?: AutomationSessionBirthContext;
 }>): Promise<NormalizedAutomationTriggerWrite> {
     assertAutomationTriggerKindsForDefinition(params.automation, [params.input.kind]);
@@ -4843,9 +4844,9 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
                 // is then initialized from the transaction clock by the
                 // canonical schedule-cursor owner), and a changed cadence
                 // resets it.
-                nextRunAt: params.input.enabled && unchangedSchedule
-                    ? params.existing?.nextRunAt ?? null
-                    : null,
+                nextRunAt: params.initializeScheduleCursor && params.input.enabled
+                    ? resolveScheduledRunDueAt({ now: params.now, ...schedule, nextRunAt: null })
+                    : params.input.enabled && unchangedSchedule ? params.existing?.nextRunAt ?? null : null,
             },
         };
     }
@@ -5599,6 +5600,8 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
     });
     let hasEnabledEventTrigger = false;
     let hasEnabledScheduleTrigger = false;
+    let hasEnabledRunLifecycleTrigger = false;
+    let hasCreatedScheduleCursor = false;
     const createdTriggers: AutomationTriggerItem[] = [];
     for (const { triggerId, trigger: input } of triggerInputs) {
         const normalized = await normalizeAutomationTriggerWriteTx({
@@ -5612,6 +5615,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
             serverIdentityId: params.serverIdentityId ?? null,
             accountFence,
             ...(currentDefinition ? { accountCurrentness: currentDefinition.accountCurrentness } : {}),
+            initializeScheduleCursor: params.input.enabled && input.kind === "schedule" && input.enabled,
             newbornSession: params.newbornSession,
             now,
         });
@@ -5627,6 +5631,8 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
         createdTriggers.push(createdTrigger as AutomationTriggerItem);
         hasEnabledEventTrigger ||= normalized.isEvent && input.enabled;
         hasEnabledScheduleTrigger ||= input.kind === "schedule" && input.enabled;
+        hasEnabledRunLifecycleTrigger ||= params.input.enabled && input.kind === "runLifecycle" && input.enabled;
+        hasCreatedScheduleCursor ||= normalized.data.kind === "schedule" && normalized.data.nextRunAt !== null;
     }
 
     if (hasEnabledEventTrigger) {
@@ -5646,23 +5652,20 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
         assignments: params.input.assignments ?? [],
     });
 
-    let ranScheduleCursors = false;
-    if (params.input.enabled && hasEnabledScheduleTrigger) {
-        ranScheduleCursors = true;
-        await ensureAutomationScheduleCursorsTx({
-            tx,
-            automationId: created.id,
-            now,
-            ...(params.presetPoolSelections ? { presetPoolSelections: new Map([[params.accountId, params.presetPoolSelections]]) } : {}),
-        });
+    // A new schedule has its cursor already; preserve the old schedule-gated
+    // lifecycle catch-up, including its selected Preset routing.
+    const ranLifecycleCatchUp = params.input.enabled && hasEnabledScheduleTrigger && hasEnabledRunLifecycleTrigger;
+    if (ranLifecycleCatchUp) {
+        await catchUpAutomationRunLifecycleSourcesTx(tx, created.id,
+            params.presetPoolSelections ? new Map([[params.accountId, params.presetPoolSelections]]) : undefined);
     }
 
+    if (hasCreatedScheduleCursor) afterTx(tx, emitAutomationScheduleWake);
+
     let automation: AutomationListItem | null;
-    if (ranScheduleCursors) {
-        automation = await loadAutomationTx(tx, {
-            accountId: params.accountId,
-            automationId: created.id,
-        });
+    if (ranLifecycleCatchUp) {
+        // Catch-up can reserve the fresh watcher. Return the persisted projection.
+        automation = await loadAutomationTx(tx, { accountId: params.accountId, automationId: created.id });
     } else {
         const sortedTriggers = createdTriggers.length <= 1
             ? createdTriggers
@@ -5676,9 +5679,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
             triggers: sortedTriggers,
         } as AutomationListItem);
     }
-    if (!automation) {
-        throw new Error("Failed to load created automation");
-    }
+    if (!automation) throw new Error("Failed to load created automation");
 
     const cursor = await markAutomationChangedTx(tx, {
         accountId: params.accountId,
