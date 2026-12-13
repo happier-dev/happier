@@ -12,6 +12,11 @@ import type { HomeEconomicsMonth } from './homeEconomicsStatement';
 export type HomeEconomicsAnalysisView = HomeEconomicsAnalysisV1['view'];
 export type HomeEconomicsAnalysisOf<V extends HomeEconomicsAnalysisView> =
   Extract<HomeEconomicsAnalysisV1, { view: V }>;
+export type HomeEconomicsAnalysisRead<V extends HomeEconomicsAnalysisView> = Readonly<{
+  read: HomeEconomicsReadResult<HomeEconomicsAnalysisOf<V>> | null;
+  loading: boolean;
+  retry: () => void;
+}>;
 
 type AnalysisState<V extends HomeEconomicsAnalysisView> = Readonly<{
   key: string;
@@ -29,12 +34,8 @@ export function useHomeEconomicsAnalysis<V extends HomeEconomicsAnalysisView>(
   month: HomeEconomicsMonth,
   view: V,
   enabled = true,
-): Readonly<{
-  read: HomeEconomicsReadResult<HomeEconomicsAnalysisOf<V>> | null;
-  loading: boolean;
-  retry: () => void;
-}> {
-  const key = `${view}:${month.key}`;
+): HomeEconomicsAnalysisRead<V> {
+  const key = JSON.stringify([scope.serverId, scope.accountId, view, month.key]);
   const [state, setState] = React.useState<AnalysisState<V> | null>(null);
   const [attempt, setAttempt] = React.useState(0);
   const { fromDay, toDay } = month;

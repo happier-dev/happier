@@ -7,6 +7,7 @@ import { renderScreen, standardCleanup, createDeferred } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 
 const navigation = vi.hoisted(() => ({ params: {} as Record<string, string>, replace: vi.fn(), back: vi.fn(), push: vi.fn() }));
 // Hoist the platform boundary before the static credential-store graph loads.
@@ -79,25 +80,34 @@ it('prefills the existing Account form with the exact Home’s successful Vault 
     await screen.unmount();
 });
 
-it('does not re-render Account Security when a profile display field changes', async () => {
+it('does no Account Security selector or render work when a profile display field changes', async () => {
     const { active } = await prepareHomes();
     delete navigation.params.verificationToken;
     Object.assign(navigation.params, { serverId: active });
     const onRender = vi.fn();
-    const screen = await renderScreen(<AuthProvider initialCredentials={connection!.credentials}>
-        <React.Profiler id="account-security" onRender={onRender}><AccountSecuritySettingsScreen /></React.Profiler>
-    </AuthProvider>);
-    await vi.waitFor(() => expect(homes.requestsFor('/v1/account/security')).not.toHaveLength(0));
-    const profile = storage.getState().profile;
+    syncPerformanceTelemetry.configure({ enabled: true });
+    let originalProfile: ReturnType<typeof storage.getState>['profile'] | undefined;
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
     try {
+        screen = await renderScreen(<AuthProvider initialCredentials={connection!.credentials}>
+            <React.Profiler id="account-security" onRender={onRender}><AccountSecuritySettingsScreen /></React.Profiler>
+        </AuthProvider>);
+        await vi.waitFor(() => expect(screen?.findByTestId('settings-account-recovery-key-not-applicable')).not.toBeNull());
+        const profile = storage.getState().profile;
+        originalProfile = profile;
+        syncPerformanceTelemetry.reset();
         onRender.mockClear();
         await React.act(async () => {
             storage.setState({ profile: { ...profile, firstName: 'Profile update' } });
         });
         expect(onRender).not.toHaveBeenCalled();
+        const selectors = syncPerformanceTelemetry.snapshot().events
+            .filter(event => event.name.startsWith('sync.store.storage.selector.'));
+        expect(selectors.reduce((count, event) => count + event.count, 0)).toBe(0);
     } finally {
-        await screen.unmount();
-        storage.setState({ profile });
+        syncPerformanceTelemetry.configure({ enabled: false });
+        await screen?.unmount();
+        if (originalProfile) storage.setState({ profile: originalProfile });
     }
 });
 

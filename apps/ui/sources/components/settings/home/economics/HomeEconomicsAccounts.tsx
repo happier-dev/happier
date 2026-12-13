@@ -2,11 +2,12 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { HappierDataTable, HappierPressable, type HappierDataColumn } from '@happier-dev/plugin-ui/presentation';
+import type { AccountDisplayProfileV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import { hasCompleteCostMeasurement, type HomeEconomicsPeriodV1 } from '@happier-dev/protocol/home/economics';
-import type { HomeAccountRowV1 } from '@happier-dev/protocol/home/governance';
 
 import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { useHomeBillingPlanFacts } from '@/components/settings/home/billing/useHomeBillingReads';
 import type { HomeAdministrationContext } from '@/components/settings/home/governance/homeAdministrationContext';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -15,7 +16,6 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { useHomeAccountRoster } from '@/hooks/home/useHomeAccountRoster';
 import { fetchHomeEconomicsPeriod, type HomeEconomicsReadResult } from '@/sync/api/home/apiHomeEconomics';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { getCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -24,7 +24,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 
 import { HomeEconomicsAnalysisNotice } from './HomeEconomicsAnalysisViews';
 import type { HomeEconomicsMonth } from './homeEconomicsStatement';
-import { useHomeEconomicsAnalysis, type HomeEconomicsAnalysisOf } from './useHomeEconomicsAnalysis';
+import type { HomeEconomicsAnalysisOf, HomeEconomicsAnalysisRead } from './useHomeEconomicsAnalysis';
 
 type RankedAccount = HomeEconomicsAnalysisOf<'accounts'>['accounts'][number];
 type AccountFilter = 'all' | 'paying' | 'free';
@@ -36,21 +36,16 @@ const DASH = '—';
 
 type AccountName = Readonly<{ name: string; monogram: string | null; avatarUrl: string | null }>;
 
-/** An Account's name as the console says it: its profile from the Home's roster, or the generic name until it is read. */
+/** An Account's name as the console says it, from that Account's display profile. */
 export function useHomeEconomicsAccountName(context: HomeAdministrationContext, accountId: string | null): AccountName | null {
-    const roster = useHomeAccountRoster(context.scope, accountId !== null);
-    const row = accountId ? roster.rows.find((candidate) => candidate.accountId === accountId) : undefined;
-    return accountId ? accountName(context, accountId, row) : null;
+    const ids = React.useMemo(() => accountId ? [accountId] : [], [accountId]);
+    const { byAccountId } = useHomeBillingPlanFacts(context.scope, ids, context.projection.capabilities.manageHomeSettings);
+    return accountId ? accountName(context.scope.accountId, accountId, byAccountId.get(accountId)?.profile) : null;
 }
 
-function accountName(context: HomeAdministrationContext, accountId: string, row: HomeAccountRowV1 | undefined): AccountName {
-    const name = resolveAccountDisplayName({
-        accountId,
-        profile: row?.profile ?? null,
-        signInEmail: row?.authentication.signInEmail,
-        viewerAccountId: context.scope.accountId,
-    });
-    return { name: name.name, monogram: name.named ? name.name : null, avatarUrl: row?.profile.avatarUrl ?? null };
+function accountName(viewerAccountId: string, accountId: string, profile: AccountDisplayProfileV1 | undefined): AccountName {
+    const name = resolveAccountDisplayName({ accountId, profile, viewerAccountId });
+    return { name: name.name, monogram: name.named ? name.name : null, avatarUrl: profile?.avatarUrl ?? null };
 }
 
 /**
@@ -61,20 +56,20 @@ function accountName(context: HomeAdministrationContext, accountId: string, row:
 export function HomeEconomicsAccounts(props: Readonly<{
     context: HomeAdministrationContext;
     month: HomeEconomicsMonth;
+    analysis: HomeEconomicsAnalysisRead<'accounts'>;
     onOpenAccount: (accountId: string) => void;
 }>) {
-    const { context, month, onOpenAccount } = props;
+    const { analysis, context, month, onOpenAccount } = props;
     const phone = useDeviceType() === 'phone';
     const locale = getPreferredLanguage();
-    const analysis = useHomeEconomicsAnalysis(context.scope, month, 'accounts');
-    const roster = useHomeAccountRoster(context.scope, true);
     const [filter, setFilter] = React.useState<AccountFilter>('all');
     const [showAll, setShowAll] = React.useState(false);
     const ranked = analysis.read?.kind === 'ready' ? analysis.read.period.accounts : NO_ACCOUNTS;
-    const names = React.useMemo(() => {
-        const byId = new Map(roster.rows.map((row) => [row.accountId, row]));
-        return (accountId: string) => accountName(context, accountId, byId.get(accountId));
-    }, [context, roster.rows]);
+    const rankedIds = React.useMemo(() => ranked.map(row => row.accountId), [ranked]);
+    const { byAccountId } = useHomeBillingPlanFacts(context.scope, rankedIds, context.projection.capabilities.manageHomeSettings);
+    const viewerAccountId = context.scope.accountId;
+    const names = React.useCallback((id: string) => accountName(viewerAccountId, id, byAccountId.get(id)?.profile),
+        [byAccountId, viewerAccountId]);
     const shown = React.useMemo(() => ranked.filter((row) => filter === 'all'
         || (filter === 'paying' ? row.netRevenueCents > 0 : row.netRevenueCents <= 0)), [filter, ranked]);
     const aboveRevenue = React.useMemo(() => shown.filter((row) => row.lossCents > 0), [shown]);

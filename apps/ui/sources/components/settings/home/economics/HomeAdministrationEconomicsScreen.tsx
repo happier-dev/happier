@@ -45,8 +45,9 @@ import {
 } from './homeEconomicsStatement';
 import { HomeEconomicsAccountPeriod, HomeEconomicsAccounts, useHomeEconomicsAccountName } from './HomeEconomicsAccounts';
 import { HomeEconomicsAlerts, HomeEconomicsGroups } from './HomeEconomicsAnalysisViews';
-import { HomeEconomicsFixedCosts, showFixedCostSheet } from './HomeEconomicsFixedCosts';
+import { HomeEconomicsFixedCosts, showFixedCostSheet, useHomeEconomicsFixedCosts } from './HomeEconomicsFixedCosts';
 import { HomeEconomicsRates } from './HomeEconomicsRates';
+import { useHomeEconomicsAnalysis } from './useHomeEconomicsAnalysis';
 
 type EconomicsTab = 'overview' | 'byPlan' | 'cohorts' | 'accounts' | 'costs' | 'alerts';
 type CostsView = 'breakdown' | 'rates' | 'fixed';
@@ -269,6 +270,15 @@ const EconomicsBody = React.memo(function EconomicsBody(
     props.fixedCostsRevision,
   );
   const read = state.read;
+  const accountId = place.tab === 'accounts' ? place.accountId : null;
+  // The page keeps each tab's last answer. A tab still reads only when visible.
+  const canReadTab = isOwner && read?.kind === 'ready';
+  const byPlan = useHomeEconomicsAnalysis(context.scope, month, 'byPlan', canReadTab && place.tab === 'byPlan');
+  const cohorts = useHomeEconomicsAnalysis(context.scope, month, 'cohorts', canReadTab && place.tab === 'cohorts');
+  const accounts = useHomeEconomicsAnalysis(context.scope, month, 'accounts', canReadTab && place.tab === 'accounts' && !accountId);
+  const alerts = useHomeEconomicsAnalysis(context.scope, month, 'alerts', canReadTab && place.tab === 'alerts');
+  const fixedCosts = useHomeEconomicsFixedCosts(context.scope, month.key, props.fixedCostsRevision,
+    canReadTab && place.tab === 'costs' && place.costs === 'fixed');
   if (!isOwner || read?.kind === 'forbidden') {
     return (
       <ItemGroup>
@@ -317,7 +327,6 @@ const EconomicsBody = React.memo(function EconomicsBody(
   }
   if (read?.kind !== 'ready') return <EconomicsPlaceholder month={month} />;
   const statement = buildHomeEconomicsStatement(read.period);
-  const accountId = place.tab === 'accounts' ? place.accountId : null;
   if (accountId) {
     return <HomeEconomicsAccountPeriod key={`${accountId}:${month.key}`} context={context} month={month} accountId={accountId} renderPeriod={renderAccountPeriod} />;
   }
@@ -339,8 +348,10 @@ const EconomicsBody = React.memo(function EconomicsBody(
           onReviewPlans={() => router.push(homeAdministrationPlansPath(context.scope.serverId) as never)}
           onAddFixedCosts={openFixedCosts} />
       ) : null}
-      {place.tab === 'byPlan' || place.tab === 'cohorts' ? <HomeEconomicsGroups context={context} month={month} view={place.tab} /> : null}
-      {place.tab === 'accounts' ? <HomeEconomicsAccounts context={context} month={month} onOpenAccount={(id) => navigate({ accountId: id })} /> : null}
+      {place.tab === 'byPlan' || place.tab === 'cohorts' ? <HomeEconomicsGroups month={month} view={place.tab}
+        analysis={place.tab === 'byPlan' ? byPlan : cohorts} /> : null}
+      {place.tab === 'accounts' ? <HomeEconomicsAccounts context={context} month={month} analysis={accounts}
+        onOpenAccount={(id) => navigate({ accountId: id })} /> : null}
       {place.tab === 'costs' ? (
         <>
           <ItemGroup surface="none">
@@ -360,12 +371,12 @@ const EconomicsBody = React.memo(function EconomicsBody(
           {place.costs === 'breakdown' ? <EconomicsCostBreakdown month={month} statement={statement} onAddFixedCosts={openFixedCosts} /> : null}
           {place.costs === 'rates' ? <HomeEconomicsRates context={context} /> : null}
           {place.costs === 'fixed' ? (
-            <HomeEconomicsFixedCosts context={context} month={month}
-              revision={props.fixedCostsRevision} onChanged={props.onFixedCostsChanged} />
+            <HomeEconomicsFixedCosts context={context} month={month} costs={fixedCosts} onChanged={props.onFixedCostsChanged} />
           ) : null}
         </>
       ) : null}
-      {place.tab === 'alerts' ? <HomeEconomicsAlerts context={context} month={month} onOpenAccounts={() => navigate({ tab: 'accounts', accountId: null })} /> : null}
+      {place.tab === 'alerts' ? <HomeEconomicsAlerts month={month} analysis={alerts}
+        onOpenAccounts={() => navigate({ tab: 'accounts', accountId: null })} /> : null}
     </>
   );
 });

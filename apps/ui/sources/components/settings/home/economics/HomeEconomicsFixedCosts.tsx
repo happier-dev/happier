@@ -32,6 +32,7 @@ import {
   applyHomeEconomicsFixedCost,
   readHomeEconomicsFixedCosts,
 } from '@/sync/ops/home/homeEconomicsOperations';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
 import type { HomeEconomicsMonth } from './homeEconomicsStatement';
@@ -42,33 +43,17 @@ type FixedCostEntry = Extract<
   { kind: 'succeeded' }
 >['value']['entries'][number];
 
-/**
- * Fixed costs (C-COR-4): what ran this Home in the selected month outside metered services, entered by an owner.
- * Each entry is one row; a row opens its sheet to change or remove it. Operating profit on Overview counts them, so
- * every change reads that month's statement again.
- */
-export function HomeEconomicsFixedCosts({
-  context,
-  month,
-  revision,
-  onChanged,
-}: Readonly<{
-  context: HomeAdministrationContext;
-  month: HomeEconomicsMonth;
-  /** Bumped by the page when a fixed cost changed: the month's entries read again. */
-  revision: number;
-  /** A fixed cost was saved or removed: the page reads the entries and the statement that counts them again. */
-  onChanged: () => void;
-}>) {
+export function useHomeEconomicsFixedCosts(scope: ServerAccountScope, monthKey: string, revision: number, enabled: boolean) {
+  const key = JSON.stringify([scope.serverId, scope.accountId, monthKey]);
   const [read, setRead] = React.useState<Readonly<{
-    monthKey: string;
+    key: string;
     result: FixedCostsRead;
   }> | null>(null);
   const [attempt, setAttempt] = React.useState(0);
-  const { scope } = context;
   React.useEffect(() => {
+    if (!enabled) return;
     const controller = new AbortController();
-    void readHomeEconomicsFixedCosts(scope, month.key, controller.signal)
+    void readHomeEconomicsFixedCosts(scope, monthKey, controller.signal)
       // A read that ends without an answer is a failed read the person can retry; one abandoned by
       // leaving the tab or month is nobody's to show.
       .catch((): FixedCostsRead => ({
@@ -77,17 +62,28 @@ export function HomeEconomicsFixedCosts({
       }))
       .then((result) => {
         if (!controller.signal.aborted)
-          setRead({ monthKey: month.key, result });
+          setRead({ key, result });
       });
     return () => controller.abort();
-  }, [scope, month.key, attempt, revision]);
+  }, [scope, key, monthKey, attempt, revision, enabled]);
   const reread = React.useCallback(
     () => setAttempt((previous) => previous + 1),
     [],
   );
 
-  // A month read before keeps its rows while it reads again; another month waits for its own answer.
-  const current = read?.monthKey === month.key ? read.result : null;
+  return { current: read?.key === key ? read.result : null, reread };
+}
+
+/** Fixed costs entered by an owner for the selected month. Each row opens its edit sheet. */
+export function HomeEconomicsFixedCosts({
+  context, month, costs, onChanged,
+}: Readonly<{
+  context: HomeAdministrationContext;
+  month: HomeEconomicsMonth;
+  costs: ReturnType<typeof useHomeEconomicsFixedCosts>;
+  onChanged: () => void;
+}>) {
+  const { current, reread } = costs;
   const canEdit = context.mutationsAvailable && !context.approvalPending;
   const open = (entry: FixedCostEntry) =>
     showFixedCostSheet({ context, month, entry, onChanged });

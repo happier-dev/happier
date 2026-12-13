@@ -10,7 +10,6 @@ import type { HomeEconomicsAnalysisV1 } from '@happier-dev/protocol/home/economi
 import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { homeBillingPlanTitle } from '@/components/settings/home/billing/homeBillingPresentation';
-import type { HomeAdministrationContext } from '@/components/settings/home/governance/homeAdministrationContext';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -21,8 +20,8 @@ import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFo
 
 import type { HomeEconomicsMonth } from './homeEconomicsStatement';
 import {
-  useHomeEconomicsAnalysis,
   type HomeEconomicsAnalysisOf,
+  type HomeEconomicsAnalysisRead,
 } from './useHomeEconomicsAnalysis';
 
 type Group = Extract<
@@ -109,16 +108,15 @@ function groupCost(group: Group, locale: string): string {
  */
 export function HomeEconomicsGroups(
   props: Readonly<{
-    context: HomeAdministrationContext;
     month: HomeEconomicsMonth;
     view: 'byPlan' | 'cohorts';
+    analysis: HomeEconomicsAnalysisRead<'byPlan' | 'cohorts'>;
   }>,
 ) {
-  const { context, month, view } = props;
+  const { analysis, month, view } = props;
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
   const locale = getPreferredLanguage();
-  const analysis = useHomeEconomicsAnalysis(context.scope, month, view);
   const groups =
     analysis.read?.kind === 'ready'
       ? (analysis.read.period as HomeEconomicsAnalysisOf<'byPlan' | 'cohorts'>)
@@ -275,14 +273,13 @@ function alertRows(alerts: AlertsRead, openAccounts: () => void): AlertRow[] {
  */
 export function HomeEconomicsAlerts(
   props: Readonly<{
-    context: HomeAdministrationContext;
     month: HomeEconomicsMonth;
+    analysis: HomeEconomicsAnalysisRead<'alerts'>;
     onOpenAccounts: () => void;
   }>,
 ) {
-  const { context, month, onOpenAccounts } = props;
+  const { analysis, month, onOpenAccounts } = props;
   const { theme } = useUnistyles();
-  const analysis = useHomeEconomicsAnalysis(context.scope, month, 'alerts');
   const header = {
     title: t('homeGovernance.economics.alertsTitle', { month: month.label }),
     description: t('homeGovernance.economics.alertsBody'),

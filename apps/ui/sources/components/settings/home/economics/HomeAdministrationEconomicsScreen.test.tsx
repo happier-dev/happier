@@ -220,6 +220,31 @@ describe('HomeAdministrationEconomicsScreen', () => {
     }
   });
 
+  it.each([
+    { tabs: ['home-economics-tab:byPlan'], path: ANALYSIS_PATH, body: ANALYSIS.byPlan, content: 'home-economics-by-plan-table' },
+    { tabs: ['home-economics-tab:costs', 'home-economics-costs-view:fixed'], path: '/v1/home/economics/fixed-costs/read',
+      body: { entries: [] }, content: 'home-economics-fixed-costs-none' },
+  ])('keeps visited Economics content visible through one refresh of $content', async ({ tabs, path, body, content }) => {
+    const home = await addHome();
+    harness.answer(home, PERIOD_PATH, { body: JUNE });
+    harness.answer(home, path, { body });
+    const screen = await renderEconomics(home);
+    await press(screen, ...tabs);
+    await waitForHomeGovernance(() => { expect(ids(screen)).toContain(content); });
+    await press(screen, 'home-economics-tab:overview');
+
+    let release!: () => void;
+    const response = new Promise<void>(resolve => { release = resolve; });
+    harness.answer(home, path, { body, respondAfter: response });
+    try {
+      await press(screen, ...tabs);
+      await waitForHomeGovernance(() => { expect(harness.requestsFor(path)).toHaveLength(2); });
+      expect(ids(screen).filter(id => id === content)).toHaveLength(1);
+    } finally {
+      await act(async () => { release(); });
+    }
+  });
+
   it('lets an owner add and remove the month’s fixed costs, and re-reads the statement after each (C-COR-4)', async () => {
     const home = await addHome();
     harness.answer(home, PERIOD_PATH, { body: JUNE });
@@ -275,6 +300,14 @@ describe('HomeAdministrationEconomicsScreen', () => {
     harness.answer(home, '/v1/home/accounts/list', {
       body: { items: [homeAccountRowFixture('account-loss')], nextCursor: null, total: 1 },
     });
+    const namesPath = '/v1/home/billing/people/list';
+    harness.answer(home, namesPath, { select: input => {
+      const { filter } = input as { filter: { accountIds: string[] } };
+      return { body: { items: filter.accountIds.map(accountId => ({
+        accountId, homeRole: 'member', status: 'active', profile: homeAccountRowFixture(accountId).profile,
+        planId: null, source: null, planEndsAt: null,
+      })), nextCursor: null } };
+    } });
     harness.answer(home, detailPath, {
       body: {
         revenue: [{ ...JUNE.revenue[0], accountId: 'account-loss' }],
@@ -310,6 +343,14 @@ describe('HomeAdministrationEconomicsScreen', () => {
     expect(harness.requestsFor(detailPath).map(request => request.input))
       .toEqual([{ fromDay: '2027-06-01', toDay: '2027-06-15', accountId: 'account-loss' }]);
     expect(ids(screen)).toContain('home-economics-open-person');
+    expect(harness.requestsFor('/v1/home/accounts/list')).toHaveLength(0);
+    await waitForHomeGovernance(() => {
+      expect(textUnder(screen.findByTestId('home-economics-account-header'))).toContain('account-loss');
+    });
+    expect(harness.requestsFor(namesPath).map(request => request.input)).toEqual([
+      { filter: { accountIds: RANKED.map(row => row.accountId) }, limit: RANKED.length },
+      { filter: { accountIds: ['account-loss'] }, limit: 1 },
+    ]);
     await press(screen, 'home-economics-back-to-accounts');
     await waitForHomeGovernance(() => { expect(ids(screen)).toContain('home-economics-highest-cost-table'); });
   });
