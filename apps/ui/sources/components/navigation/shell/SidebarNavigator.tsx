@@ -1,4 +1,5 @@
 import { usePaneGeometry, writePaneGeometry } from '@/sync/domains/state/paneGeometryUiState';
+import { useShellColumnVisibility, writeShellColumnVisibility } from '@/sync/domains/state/shellColumnUiState';
 import * as React from 'react';
 import { Stack, usePathname } from 'expo-router';
 import { View, useWindowDimensions, Platform } from 'react-native';
@@ -258,7 +259,6 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
     const foldMetrics = useWindowFoldMetrics();
     const horizontalSafeArea = useHorizontalSafeArea();
     const sidebarCollapsed = useLocalSetting('sidebarCollapsed');
-    const workflowEditorSidebarVisible = useLocalSetting('workflowEditorSidebarVisible');
     const sidebarWidthPx = usePaneGeometry('sidebarWidthPx');
     const rightPanelPlacement = useLocalSetting('rightPanelPlacement');
     // Where the destinations stand (owner 2026-12-10): on the rail, or in the column, which then always stands while
@@ -309,8 +309,10 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
         - railWidthPx - (foldWidthPx ?? effectiveSidebarWidthPx) - 2 * APP_SHELL_SHEET_INSET_PX;
     // Keep room for the editor toolbar and its companion pane at their existing widths.
     const editorFitsWithList = editorWidthWithList >= HAPPIER_PAGE_METRICS.toolbarFoldBelowWidthPx + DEFAULT_SESSION_WIDTH_PX;
+    const workflowListVisibilityKey = editorFitsWithList ? 'workflow-list:fits' : 'workflow-list:compact';
+    const workflowListVisible = useShellColumnVisibility(workflowListVisibilityKey);
     const columnVisible = workflowEditor
-        ? (workflowEditorSidebarVisible === 'auto' ? editorFitsWithList : workflowEditorSidebarVisible === 'shown')
+        ? (workflowListVisible ?? editorFitsWithList)
         : ordinaryColumnVisible;
     const columnShown = showSidebar && columnVisible && navigationColumn.kind !== 'none';
     const sessionsShown = columnShown && navigationColumn.kind === 'builtin' && navigationColumn.id === 'sessions';
@@ -480,11 +482,9 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
     ]);
 
     const setColumnVisible = React.useCallback((visible: boolean) => {
-        getStorage().getState().applyLocalSettings(
-            workflowEditor ? { workflowEditorSidebarVisible: visible ? 'shown' : 'hidden' } : { sidebarCollapsed: !visible },
-            { source: 'ui' },
-        );
-    }, [workflowEditor]);
+        if (workflowEditor) writeShellColumnVisibility(workflowListVisibilityKey, visible);
+        else getStorage().getState().applyLocalSettings({ sidebarCollapsed: !visible }, { source: 'ui' });
+    }, [workflowEditor, workflowListVisibilityKey]);
 
     React.useLayoutEffect(() => {
         columnActionRef.current = {

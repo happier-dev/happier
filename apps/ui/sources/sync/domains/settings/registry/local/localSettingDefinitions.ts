@@ -283,12 +283,6 @@ const localSettingInputs = {
         description: 'Collapse the sidebar; null follows first-use placement behavior until a deliberate choice',
         storageScope: 'local',
     },
-    workflowEditorSidebarVisible: {
-        schema: z.enum(['auto', 'shown', 'hidden']),
-        default: 'auto',
-        description: 'Remember the Workflow list visibility while editing',
-        storageScope: 'local',
-    },
     titleStripThemeToggleVisible: {
         schema: z.boolean(),
         default: true,

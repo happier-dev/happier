@@ -546,7 +546,7 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
     expect(await at('/search')).toBeNull();
   });
 
-  it('fits the Workflow list by width until the person chooses, and remembers that choice only in the editor', async () => {
+  it('remembers Workflow list visibility per fitting layout without changing settings', async () => {
     const { SidebarNavigator } = await import('./SidebarNavigator');
     const { primeServerFeaturesSnapshot, deleteServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
@@ -567,12 +567,18 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
       expect(columnPresented(screen.tree)).toBe(true);
       await resize(1440);
       expect(columnPresented(screen.tree)).toBe(false);
+      const settingsBeforeToggle = storage.getState().localSettings;
       await screen.pressByTestIdAsync('app-shell-column-toggle');
       await waitForHomeGovernance(() => expect(columnPresented(screen.tree)).toBe(true));
+      expect(storage.getState().localSettings).toBe(settingsBeforeToggle);
       await resize(1200);
+      expect(columnPresented(screen.tree)).toBe(true);
+      await resize(1920);
       expect(columnPresented(screen.tree)).toBe(true);
       await screen.pressByTestIdAsync('app-shell-column-toggle');
       await waitForHomeGovernance(() => expect(columnPresented(screen.tree)).toBe(false));
+      await resize(1440);
+      expect(columnPresented(screen.tree)).toBe(true);
       expect(mockLocalSettingsStore.sidebarCollapsed).toBe(false);
     } finally {
       await screen.unmount();

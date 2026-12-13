@@ -415,6 +415,8 @@ and `shell.column.toggle` bring it back.
 
 In 0.3 development, `sidebarCollapsed: null` follows first-use behavior: sidebar placements start open; the rail list starts closed until a session exists and the next page change occurs. Explicit open/close choices persist as booleans and always win, including choices stored by 0.2. The Account inventory decides session existence; the shell selects only that boolean.
 
+The Workflow editor remembers list visibility in keyed device UI state (`shellColumnUiState.ts`), separately for layouts where the editor and list fit together and compact layouts. Without a choice it follows the existing editor fit calculation. Toggling the list never writes Account or device Settings.
+
 The device-local `rightPanelPlacement` setting (`separate` default, `line`, `shadow`; anchor
 `appearance.rightPanelPlacement`, set from Appearance tiles and the Look panel, agents via `settings.get/set`)
 chooses how a page's docked right panel stands against the page. Stored values from before the three-way
