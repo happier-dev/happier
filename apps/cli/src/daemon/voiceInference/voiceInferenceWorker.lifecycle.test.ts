@@ -27,6 +27,7 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createInferenceInstallBookkeeping } from '@/daemon/inference/inferenceInstallBookkeeping';
 import { materializeZipformerVoiceModelPackPluginFixture } from '@/plugins/testkit/voiceModelPackPackage';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createPluginRegistryStateStore } from '@/plugins/store/registry/currentState';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolvePluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
@@ -418,7 +419,7 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
   it('admits a contributed Vision pack through the same warm path for Warm and Run', async () => {
     const homeDir = await createHomeDir();
     const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
-    const { publicModelPacks, key } = await createInstalledPublicPack(homeDir, 'vision', 'acme.vision', true);
+    const { publicModelPacks, key, reload } = await createInstalledPublicPack(homeDir, 'vision', 'acme.vision', true);
     const warmModel = vi.fn<NonNullable<import('./voiceInferenceRuntimeTypes').VoiceInferenceRuntime['warmModel']>>(async () => {});
     const runBackgroundRemoval = vi.fn(async () => {});
     const runtimeLoader = vi.fn(async () => { throw new Error('Vision reached speech'); });
@@ -452,6 +453,21 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     expect(warm).toEqual(run);
     expect(runBackgroundRemoval).toHaveBeenCalledOnce();
     expect(runtimeLoader).not.toHaveBeenCalled();
+
+    const pluginStore = createPluginRegistryStateStore({ happyHomeDir: homeDir, runtimeLifecycle: VOICE_MODEL_PACK_TEST_RUNTIME_LIFECYCLE });
+    await pluginStore.update(current => ({ ...current, plugins: { ...current.plugins,
+      'acme.vision': { ...current.plugins['acme.vision']!, state: {
+        ...current.plugins['acme.vision']!.state, enabled: false,
+      } },
+    } }));
+    await reload();
+    const reads = vi.mocked(readFile).mockClear();
+    await expect(lifecycle.getModelsStatus(null)).resolves.toContainEqual(expect.objectContaining({
+      packId: key, kind: 'transformers_onnx', task: 'background-removal', installState: 'installed', runtimeSupported: false,
+    }));
+    const paths = resolveVoiceInferencePaths();
+    expect(reads.mock.calls.filter(([path]) => String(path).startsWith(paths.packsRootDir)
+      && String(path).endsWith('pack.json'))).toHaveLength(1);
   });
 
   it('keeps cold SDK status read-only and probes only the requested pack', async () => {

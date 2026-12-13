@@ -6,6 +6,7 @@ import { dirname, join, relative } from 'node:path';
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createProcessCustodyFixture } from '@/testkit/processCustodyFixture';
+import { listModelPackCatalogEntries } from '@happier-dev/protocol/modelPacks/catalog';
 
 // Observe real disk reads at the OS boundary; installer and policy logic stay real.
 vi.mock('node:fs', async (importOriginal) => {
@@ -299,6 +300,37 @@ describe('daemon public Voice model-pack consumed vertical', () => {
       expect(await runtime.list()).toHaveLength(32);
       expect(new Set(manifestsRead())).toEqual(new Set(declared.map(entry => join(paths.packsRootDir, entry.directoryKey, 'pack.json'))));
       expect(stream).not.toHaveBeenCalled();
+
+      const orphanedRuntime = createDaemonPublicVoiceModelPackRuntime({
+        ...params, readPluginFinalPolicyCurrentRuntimes: async () => null,
+      });
+      read.mockClear();
+      const orphaned = await orphanedRuntime.list(undefined, undefined, 'inventory');
+      expect(orphaned).toHaveLength(32);
+      expect(orphaned.every(entry => entry.descriptor === null && entry.installedMetadata !== null)).toBe(true);
+      expect(manifestsRead()).toEqual([]);
+      const retainedState = await state.read();
+      await writeFile(params.stateFilePath, JSON.stringify({ ...retainedState, installed: [],
+        unboundInstalled: retainedState.installed.map(({ identity, directoryKey }) => ({ identity, directoryKey })),
+      }));
+      const legacyRuntime = createDaemonPublicVoiceModelPackRuntime({
+        ...params, readPluginFinalPolicyCurrentRuntimes: async () => null,
+      });
+      const orphanedWorker = await startVoiceInferenceWorker({ publicModelPacks: legacyRuntime, isolationMode: 'in_process' });
+      try {
+        read.mockClear();
+        const summary = await orphanedWorker.getModelsStatus(null);
+        expect(summary.filter(model => model.pluginIdentity !== null)).toHaveLength(32);
+        // Historical cleanup records have no kind/model bookkeeping or rich
+        // metadata; the status owner recovers identity once per readable pack.
+        expect(manifestsRead()).toHaveLength(32);
+        await orphanedWorker.removeModel(selected.key);
+        await expect(orphanedWorker.getModelsStatus(null)).resolves.not.toContainEqual(
+          expect.objectContaining({ packId: selected.key }),
+        );
+      } finally {
+        await orphanedWorker.stop();
+      }
     } finally {
       await worker.stop();
     }
@@ -578,7 +610,50 @@ describe('daemon public Voice model-pack consumed vertical', () => {
         runtimeSupported: false,
       }),
     ]);
-    await restarted.removeModel(qualifiedPackId);
+    const inventoryReads = vi.mocked(readFile).mockClear();
+    await expect(restarted.getModelsStatus(null)).resolves.toContainEqual(expect.objectContaining({
+      packId: qualifiedPackId, installState: 'installed', runtimeSupported: false,
+    }));
+    expect(inventoryReads.mock.calls.filter(([path]) => String(path).startsWith(paths.packsRootDir)
+      && String(path).endsWith('pack.json'))).toHaveLength(0);
+    const neighbor = listModelPackCatalogEntries('stt_sherpa')[0]!;
+    const neighborDirectory = join(paths.packsRootDir, neighbor.packId);
+    await mkdir(neighborDirectory, { recursive: true });
+    const retained = (await publicModelPacks.resolve(qualifiedPackId))!;
+    await writeFile(join(neighborDirectory, 'pack.json'), JSON.stringify({
+      ...retained.installedManifest!, packId: neighbor.packId, model: neighbor.model,
+    }));
+    const inventoryController = new AbortController();
+    const snapshot = Promise.withResolvers<void>();
+    const removed = Promise.withResolvers<void>();
+    const unrelated = Promise.withResolvers<void>();
+    const observation = restarted.getModelsStatus(null, {
+      signal: inventoryController.signal,
+      send: async update => {
+        if (update.kind === 'snapshot' && update.models.some(model => model.packId === qualifiedPackId)) snapshot.resolve();
+        if (update.kind === 'snapshot' && !update.models.some(model => model.packId === qualifiedPackId)) removed.resolve();
+        if (update.kind === 'change' && update.models.some(model => model.packId === neighbor.packId
+          && model.installState === 'not_installed')) unrelated.resolve();
+      },
+    });
+    // Surface a broken stream as the deciding failure instead of hanging on a missing update.
+    void observation.catch(removed.reject);
+    try {
+      await snapshot.promise;
+      const installedModels = await restarted.getModelsStatus([qualifiedPackId]);
+      const finiteWait = expect(restarted.waitForModelInstallChange(installedModels,
+        inventoryController.signal)).rejects.toMatchObject({ code: 'model_not_installed' });
+      await restarted.removeModel(qualifiedPackId);
+      await finiteWait;
+      await removed.promise;
+      await restarted.removeModel(neighbor.packId);
+      await Promise.race([unrelated.promise, observation.then(() => {
+        throw new Error('inventory_ended_before_unrelated_change');
+      })]);
+    } finally {
+      inventoryController.abort();
+      await observation.catch(() => {});
+    }
     await expect(restarted.listModels()).resolves.not.toContainEqual(expect.objectContaining({ packId: qualifiedPackId }));
     await restarted.stop();
   });

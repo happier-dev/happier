@@ -43,7 +43,13 @@ const requests = installSessionActionRpcBoundary(async (request) => {
 });
 
 const { LocalModelsSettingsView } = await import('./LocalModelsSettingsView');
+const { useDeviceLocalModelCatalogState } = await import('./useDeviceLocalModelCatalogState');
 const { storage } = await import('@/sync/domains/state/storage');
+
+function DeviceCatalogHarness() {
+    const catalog = useDeviceLocalModelCatalogState({ enabled: true });
+    return React.createElement('DeviceCatalogState', { ...catalog.state, install: catalog.install });
+}
 
 const settle = () => flushHookEffects({ cycles: 16, turns: 4 });
 const devicePacks = listModelPackCatalogEntries().filter(
@@ -60,6 +66,34 @@ describe('LocalModelsSettingsView (native This device & speech filter)', () => {
         vi.unstubAllGlobals();
         vi.restoreAllMocks();
         await account.reset();
+    });
+
+    it('preserves unavailable operation reasons and Action refusals on the affected device row', async () => {
+        await account.restore({ settings: {
+            experiments: true,
+            actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.invoke': ['ui'] } },
+        } });
+        const screen = await renderScreen(<DeviceCatalogHarness />);
+        await settle();
+        const current = () => screen.tree.root.findByType('DeviceCatalogState').props;
+        await act(async () => { await current().install('missing-device-pack'); });
+        expect(current().actionError).toMatchObject({
+            packId: 'missing-device-pack', operation: 'install', errorCode: 'model_pack_unavailable',
+        });
+
+        const { settingsParse } = await import('@/sync/domains/settings/settings');
+        const settings = settingsParse({ ...storage.getState().settings,
+            actionsSettingsV1: { v: 1, actions: { 'settings.invoke': { disabledSurfaces: ['ui'] } } },
+        });
+        storage.setState({ settings });
+        account.home.answer(storage.getState().settingsScope!.serverId, 'GET /v2/account/settings', {
+            body: { version: 1, content: { t: 'plain', v: settings } },
+        });
+        await act(async () => { await current().install(devicePacks[0]!.packId); });
+        expect(current().actionError).toMatchObject({
+            packId: devicePacks[0]!.packId, operation: 'install', errorCode: 'action_disabled',
+        });
+        expect(requests).toEqual([]);
     });
 
     it('manages native This device models even when no Machine is online, with zero daemon RPCs', async () => {

@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import type { DaemonVoiceInferenceModelStatus } from '@happier-dev/protocol/daemon/voiceInference';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { LOCAL_MODELS_SETTINGS } from '@/components/settings/localModels/localModelsSettings';
@@ -33,6 +34,7 @@ import {
     createDaemonVoiceModelCatalogObservation,
     getDaemonVoiceModelCatalogObservation,
     readDaemonVoiceModelCatalogFailure,
+    readDaemonVoiceModelCatalogActionFailure,
     type DaemonVoiceModelCatalogObservationState,
     type DaemonVoiceModelCatalogErrorCode,
 } from './daemonVoiceModelCatalogObservation';
@@ -51,7 +53,7 @@ export type DaemonVoiceModelCatalogState = Readonly<{
     actionError: Readonly<{
         packId: string;
         operation: 'install' | 'remove';
-        errorCode: Exclude<DaemonVoiceModelCatalogErrorCode, null>;
+        errorCode: ActionExecuteFailure['errorCode'];
         message?: string;
         failureCause?: DaemonVoiceModelCatalogObservationState['failureCause'];
     }> | null;
@@ -301,13 +303,17 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
                 ? LOCAL_MODELS_SETTINGS.settings[operation === 'install' ? 'installModel' : 'removeModel']
                 : VOICE_ADVANCED_SETTINGS.settings[operation === 'install' ? 'installSpeechModel' : 'removeSpeechModel'];
             const failure: { error?: unknown } = {};
-            await actions.execute('settings.invoke', {
+            const outcome = await actions.execute('settings.invoke', {
                 anchor: setting.anchor,
                 input: { kind: 'model_pack', packId: id, ...(machineScope ? { machineId: machineScope.machineId } : {}) },
             }, { signal, executorOptions: { voiceModelPackPresentation: {
                 isCurrent, onError: error => { failure.error = error; },
             } } });
             if ('error' in failure) throw failure.error;
+            const refusal = readDaemonVoiceModelCatalogActionFailure(outcome);
+            if (isCurrent() && refusal) {
+                setActionState(current => ({ ...current, actionError: { packId: id, operation, ...refusal } }));
+            }
         }), [actions.execute, machineScope, isLocalModels, runAction]);
     const install = React.useCallback((packId: string) => mutate(packId, 'install'), [mutate]);
     const remove = React.useCallback((packId: string) => mutate(packId, 'remove'), [mutate]);

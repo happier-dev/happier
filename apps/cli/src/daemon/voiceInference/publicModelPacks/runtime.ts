@@ -384,10 +384,10 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
         descriptor: null,
         installedMetadata: metadata,
         ...(metadata.lastUsedAt !== undefined ? { lastUsedAt: metadata.lastUsedAt } : {}),
-        installedManifest: await readInstalledVoiceModelPackManifest({
+        installedManifest: mode === 'detail' ? await readInstalledVoiceModelPackManifest({
           packsRootDir: params.paths.packsRootDir,
           packId: metadata.directoryKey,
-        }),
+        }) : null,
         runtimeDescriptor: null,
         supportArtifacts: Object.freeze([]),
       }))());

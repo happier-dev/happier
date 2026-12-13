@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import type { DaemonVoiceInferenceModelStatus } from '@happier-dev/protocol/daemon/voiceInference';
-import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import {
     listModelPackCatalogEntries,
     resolveCanonicalModelPackId,
@@ -14,7 +13,7 @@ import { parseDownloadProgress } from '@/voice/downloads/downloadProgress';
 import type { ModelPackInventoryEntry } from '@/voice/modelPacks/installer.native';
 import { getOptionalNativeModelPackInstaller } from '@/voice/modelPacks/installerHost';
 import { isModelPackCancellation } from '@/voice/modelPacks/installer/network';
-import { readDaemonVoiceModelCatalogErrorCode } from '@/voice/settings/panels/modelCatalog/daemonVoiceModelCatalogObservation';
+import { readDaemonVoiceModelCatalogActionFailure, readDaemonVoiceModelCatalogErrorCode, readDaemonVoiceModelCatalogFailure } from '@/voice/settings/panels/modelCatalog/daemonVoiceModelCatalogObservation';
 import type { DaemonVoiceModelCatalogState } from '@/voice/settings/panels/modelCatalog/useDaemonVoiceModelCatalogState';
 import { describeModelPackInstallError } from '@/voice/settings/panels/modelPack/modelPackTransferRows';
 
@@ -137,15 +136,11 @@ export function useDeviceLocalModelCatalogState(params: Readonly<{ enabled: bool
                 isCurrent, onError: error => { failure.error = error; },
             } } });
             if ('error' in failure) throw failure.error;
-            if (isCurrent() && outcome.ok) {
-                const result = SettingsDeclarationActionOutputSchemasV1['settings.invoke'].parse(outcome.result);
-                if (result.status === 'unavailable') {
-                    setActionError({ packId, operation, errorCode: 'runtime_unavailable', message: result.reason });
-                }
-            }
+            const refusal = readDaemonVoiceModelCatalogActionFailure(outcome);
+            if (isCurrent() && refusal) setActionError({ packId, operation, ...refusal });
         } catch (error) {
             if (mutation.current === controller && !isModelPackCancellation(error, controller.signal)) {
-                setActionError({ packId, operation, errorCode: readDaemonVoiceModelCatalogErrorCode(error),
+                setActionError({ packId, operation, ...readDaemonVoiceModelCatalogFailure(error),
                     message: describeModelPackInstallError(error) });
             }
         } finally {

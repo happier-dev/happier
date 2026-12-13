@@ -572,6 +572,16 @@ describe('useDaemonVoiceModelCatalogState', () => {
         expect(mutations()).toHaveLength(0);
     });
 
+    it('retains the selected Machine operation refusal on its row without invoking removal', async () => {
+        const tree = await mount({ target: { machineId: 'machine-a', serverIdentityId: account.serverId! } });
+        await act(async () => { await state(tree).remove(STT_PACK); });
+        expect(state(tree).actionError).toMatchObject({
+            packId: STT_PACK, operation: 'remove', errorCode: 'model_not_installed',
+        });
+        expect(mutations()).toHaveLength(0);
+        expect(nativeAlert).not.toHaveBeenCalled();
+    });
+
     it('refuses manual model mutations when settings.invoke is disabled while settings.set remains admitted', async () => {
         const scope = storage.getState().settingsScope!;
         const settings = settingsParse({ ...storage.getState().settings, actionsSettingsV1: { v: 1,
@@ -583,6 +593,7 @@ describe('useDaemonVoiceModelCatalogState', () => {
         await act(async () => { await state(tree).install(STT_PACK); });
         expect(mutations()).toHaveLength(0);
         expect(nativeAlert).not.toHaveBeenCalled();
+        expect(state(tree).actionError).toMatchObject({ packId: STT_PACK, operation: 'install', errorCode: 'action_disabled' });
         const adjacent = await createDefaultActionExecutor().execute('settings.set', {
             anchor: 'voicePrivacy.recentMessagesCount', value: 7,
         }, { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId });

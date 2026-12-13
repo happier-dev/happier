@@ -1,4 +1,6 @@
-import { readActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode, readActionFailureCauseV1, type ActionExecuteFailure, type ActionExecuteResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { resolveCanonicalModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
 import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import {
@@ -12,6 +14,7 @@ import {
     type ActiveServerAccountScopeLifetime,
 } from '@/sync/domains/scope/activeServerAccountScope';
 import { getMachineContributionRegistryProjectionRevision } from '@/sync/ops/machineContributionRegistryProjectionRevision';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { DaemonVoiceInferenceClient } from '@/voice/runtime/daemonInference/DaemonVoiceInferenceClient';
 import { createDaemonVoiceInferenceClientError, readDaemonVoiceInferenceClientErrorCode, type DaemonVoiceInferenceClientErrorCode } from '@/voice/runtime/daemonInference/daemonVoiceInferenceErrors';
 import { createAbortRacer } from '@/voice/agent/voiceAgentAbort';
@@ -47,6 +50,23 @@ export function readDaemonVoiceModelCatalogFailure(error: unknown) {
     const rpcError = readRpcErrorCode(error);
     return { errorCode: rpcError === RPC_ERROR_CODES.FORBIDDEN ? rpcError : readDaemonVoiceModelCatalogErrorCode(error),
         message: error instanceof Error ? error.message : undefined, failureCause };
+}
+
+/** Both Machine and device mutations preserve the Action owner's refusal. */
+export function readDaemonVoiceModelCatalogActionFailure(outcome: ActionExecuteResult) {
+    let failure: ActionExecuteFailure;
+    if (!outcome.ok) {
+        if (isActionApprovalDeclinedErrorCode(outcome.errorCode)) return null;
+        failure = outcome;
+    } else {
+        if (isDeferredApprovalResult(outcome)) return null;
+        const result = SettingsDeclarationActionOutputSchemasV1['settings.invoke'].parse(outcome.result);
+        if (result.status !== 'unavailable') return null;
+        const errorCode = result.reason ?? 'action_failed';
+        failure = { ok: false, errorCode, error: errorCode };
+    }
+    return { errorCode: failure.errorCode, message: presentActionExecutionFailure(failure).reason,
+        failureCause: failure.failureCause };
 }
 
 /** One actual model observation and in-flight read, independent of its UI or Action consumer. */

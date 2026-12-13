@@ -14,6 +14,7 @@ import {
 } from '@happier-dev/protocol/daemon/voiceInference';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { getModelPackCatalogEntry, isPublishedModelPackCatalogEntry, listModelPackCatalogEntries } from '@happier-dev/protocol/modelPacks/catalog';
+import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import {
   deriveVoiceModelPackLicenseTextDigestV1,
   deriveVoiceModelPackManifestDigestV1,
@@ -393,16 +394,21 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
     const installed = snapshot ? snapshot.installEntriesByPackId.get(packId) ?? null : await installBookkeeping.status(packId);
     // Published inventory has a catalog identity. Compatibility and voice choices
     // still require the installed manifest on an exact read or execution path.
-    const shallow = mode === 'inventory' && Boolean(catalogEntry || publicEntry?.descriptor);
+    const storedSpeechIdentity = installed && isVoiceInferenceModelKind(installed.kind)
+      && installed.kind !== 'transformers_onnx' && typeof installed.model === 'string' && installed.model.trim().length > 0;
+    const shallow = mode === 'inventory' && Boolean(catalogEntry || publicEntry?.descriptor || storedSpeechIdentity);
+    const publicManifest = publicEntry?.installedManifest ?? (publicEntry && !shallow
+      && (mode === 'inventory' || (!publicEntry.descriptor && !publicEntry.installedMetadata))
+      ? await readInstalledVoiceModelPackManifest({ packsRootDir: paths.packsRootDir, packId: publicEntry.directoryKey }) : null);
     const statResult = publicEntry
       ? {
-          exists: Boolean(publicEntry.installedMetadata && (shallow
-            ? (await statInstalledVoiceModelPack({ packsRootDir: paths.packsRootDir, packId: publicEntry.directoryKey })).exists
-            : publicEntry.installedManifest)),
+          exists: Boolean(shallow ? (publicEntry.installedMetadata || storedSpeechIdentity) &&
+            (await statInstalledVoiceModelPack({ packsRootDir: paths.packsRootDir, packId: publicEntry.directoryKey })).exists
+            : publicManifest),
           updatedAtMs: publicEntry.installedMetadata?.verifiedAtMs ?? null,
         }
       : snapshot?.statByPackId.get(packId) ?? await statInstalledVoiceModelPack({ packsRootDir: paths.packsRootDir, packId });
-    const manifest = publicEntry ? publicEntry.installedManifest
+    const manifest = publicEntry ? publicManifest
       : statResult.exists && !shallow ? await readInstalledVoiceModelPackManifest({ packsRootDir: paths.packsRootDir, packId }) : null;
     const identity = await resolveModelIdentity(packId, manifest, publicSnapshot, installed);
     // Interrupted-install reconciliation is the canonical integrity decision.
@@ -719,7 +725,10 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
       ...snapshot!.packIds,
       ...listModelPackCatalogEntries().filter(isPublishedModelPackCatalogEntry).map(entry => entry.packId),
     ])];
-    return await Promise.all(targetPackIds.map(packId => buildModelStatus(packId, publicSnapshot, snapshot, mode)));
+    const currentPackIds = mode === 'inventory'
+      ? targetPackIds.filter(packId => !parseQualifiedPluginContributionKey(packId) || publicSnapshot.has(packId))
+      : targetPackIds;
+    return await Promise.all(currentPackIds.map(packId => buildModelStatus(packId, publicSnapshot, snapshot, mode)));
   }
 
   async function observeModelChanges(
@@ -763,13 +772,25 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
         changed = Promise.withResolvers<void>();
         const models = await getModelsStatus(packIds, 'inventory');
         checkLifetime();
+        const currentPackIds = new Set(models.map(model => model.packId));
         if (baseline) {
+          if (packIds.some(packId => !currentPackIds.has(packId))) {
+            throw createVoiceInferenceError('model_not_installed');
+          }
           const updates = models.filter(model => {
             const previous = baseline.get(model.packId);
             return previous && hasDaemonVoiceInferenceInstallChanged(previous, model);
           });
           if (updates.length > 0) return updates;
         } else {
+          if (packIds.some(packId => published.has(packId) && !currentPackIds.has(packId))) {
+            const inventory = await getModelsStatus(null, 'inventory');
+            checkLifetime();
+            published.clear();
+            for (const model of inventory) published.set(model.packId, model);
+            await send({ kind: 'snapshot', models: inventory });
+            continue;
+          }
           const updates = models.filter(model => !sameStrictJsonValue(published.get(model.packId) ?? null, model,
             { omitUndefinedObjectMembers: true }));
           if (updates.length === 0) continue;
