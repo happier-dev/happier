@@ -7,6 +7,7 @@ import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/a
 import { BOT_TEMPLATE_DRAFT_ACTION_ID_V1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
 import { BotTemplateDraftResultV1Schema, BotTemplateInstantiateResultV1Schema, BotTemplatePreviewResultV1Schema, BotTemplateReleaseResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionSchemasV1';
 import { readBotTemplateInstance } from '@happier-dev/protocol/bots/templates/templateInstanceV1';
+import { BotTemplateUpdateDiffResultV1Schema } from '@happier-dev/protocol/bots/templates/templateUpdateActionsV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles/profileActionsV1';
 import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
@@ -195,7 +196,7 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
                 ...(recipientAccountId ? { share: { recipients: [{ kind: 'account', accountId: recipientAccountId }] } } : {}),
             }));
             const source = { kind: 'artifact' as const, serverId: fixture.serverId, artifactId: released.artifactId };
-            return { released, source };
+            return { draft, released, source };
         }
 
         async function startReleasedBot(account: Account, { source, released }: Awaited<ReturnType<typeof releaseBotTemplate>>,
@@ -231,7 +232,7 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
             });
         });
 
-        it('instantiates a shared author release into the recipient Account and keeps its accepted base private', async () => {
+        it('keeps the recipient Bot on its private accepted base while reviewing the next shared release', async () => {
             const readerId = readAccountIdFromToken(reader.credentials.token);
             if (!readerId) throw new Error('The Bot recipient must be an independent signed Account');
             const recipientMachine = await fixture.enrollDaemon(reader);
@@ -249,6 +250,27 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
                 .toEqual(visible.release);
             expect(await author.executeAsPerson('template.preview', { source: acceptedBase }))
                 .toMatchObject({ ok: false, errorCode: 'artifact_not_found' });
+
+            const nextTask = 'Check the release evidence and flag changes since the last review.';
+            const edited = BotTemplateDraftResultV1Schema.parse(await reviewed(author, BOT_TEMPLATE_DRAFT_ACTION_ID_V1, {
+                sourceSessionRef: offer.draft.sourceSessionRef, draftArtifactId: offer.draft.draftArtifactId,
+                expectedRevision: offer.draft.revision, content: { ...content, firstTask: nextTask },
+            }));
+            const updated = BotTemplateReleaseResultV1Schema.parse(await reviewed(author, 'template.release', {
+                draftArtifactId: edited.draftArtifactId, expectedRevision: edited.revision, version: '1.1.0', changelog: 'Review changes.',
+            }));
+            expect(updated.artifactId).toBe(offer.source.artifactId);
+            fixture.takeRequestObservations();
+            const review = BotTemplateUpdateDiffResultV1Schema.parse(await reviewed(reader, 'template.updates.diff', {
+                sessionRef: { serverId: fixture.serverId, sessionId: birth.sessionId },
+            }));
+            expect(review).toMatchObject({ offer: 'available', instance, acceptedSuggestions: { firstTask },
+                upstream: { release: { version: updated.release.version, content: { firstTask: nextTask } } } });
+            expect(await readBotInstance(reader, birth.sessionId)).toEqual(instance);
+            expect(fixture.takeRequestObservations().filter(({ method, path }) => (
+                (method === 'POST' && (path === '/v1/sessions' || path === '/v1/artifacts')) ||
+                (['PATCH', 'PUT', 'DELETE'].includes(method) && path.startsWith('/v1/artifacts/'))
+            ))).toEqual([]);
         });
 
         it.fails('delivers the released first-task choice to the native Bot onboarding turn (PC-CORE-S1 U2)', async () => {
