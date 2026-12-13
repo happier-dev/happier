@@ -729,6 +729,7 @@ function parseArgs(args) {
   let check = false;
   let checkGenerated = false;
   let checkSourceOutput = false;
+  let writeSourceOutput = false;
   let write = false;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
@@ -742,6 +743,10 @@ function parseArgs(args) {
     }
     if (arg === '--check-generated') {
       checkGenerated = true;
+      continue;
+    }
+    if (arg === '--write-source-output') {
+      writeSourceOutput = true;
       continue;
     }
     if (arg === '--check-source-output') {
@@ -758,11 +763,11 @@ function parseArgs(args) {
     }
     throw new Error(`Unknown public toolchain generator argument: ${arg}`);
   }
-  if ([check, checkGenerated, checkSourceOutput, write].filter(Boolean).length > 1) {
-    throw new Error('--check, --check-generated, --check-source-output, and --write are mutually exclusive.');
+  if ([check, checkGenerated, checkSourceOutput, write, writeSourceOutput].filter(Boolean).length > 1) {
+    throw new Error('--check, --check-generated, --check-source-output, --write, and --write-source-output are mutually exclusive.');
   }
-  if (checkSourceOutput && outputPath !== null) throw new Error('--check-source-output only accepts --repo-root.');
-  return Object.freeze({ repoRoot, outputPath, check, checkGenerated, checkSourceOutput, write });
+  if ((checkSourceOutput || writeSourceOutput) && outputPath !== null) throw new Error('Source output mode only accepts --repo-root.');
+  return Object.freeze({ repoRoot, outputPath, check, checkGenerated, checkSourceOutput, write, writeSourceOutput });
 }
 
 async function main() {
@@ -788,7 +793,7 @@ async function run(options) {
   }
   const packet = await derivePublicToolchainCompatibilityV1({
     repoRoot: options.repoRoot,
-    sourceProtocol: options.checkSourceOutput,
+    sourceProtocol: options.checkSourceOutput || options.writeSourceOutput,
   });
   const expected = renderPublicToolchainCompatibilityModule(packet);
   let current = null;
@@ -811,6 +816,7 @@ async function run(options) {
     await checkGeneratedDocumentationOutputs(options.repoRoot, packet);
     return;
   }
+  if (options.writeSourceOutput) return await writeFileIfChanged(outputPath, current, expected);
   if (options.write) {
     await writeFileIfChanged(outputPath, current, expected);
     await writeGeneratedConsumerPackageOutputs(options.repoRoot, packet);

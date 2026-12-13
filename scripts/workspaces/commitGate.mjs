@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { commitLane } from '../board/postBoardEntry.mjs';
-import { ACTION_TYPE_MAP_ENTRY, actionDtoPathsTouched, isActionDtoOutput, sdkApiPathsTouched, SDK_API_CENSUS, SDK_ROOT } from './actionDtoCommitInputs.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from './commitLockfile.mjs';
 import { BUNDLED_MANIFEST_ASSET, changedBundledManifestFindings, commitPluginManifests,
   selectBundledManifestChecks } from './commitPluginManifests.mjs';
@@ -225,33 +224,18 @@ export async function finalizeFrozenCommit({
   }
   const originalTree = git(['rev-parse', `${candidate}^{tree}`]).trim();
   const changedPaths = commitChangedPaths({ repo, base, tree: originalTree }).map(({ path }) => path);
-  const actionTypeMap = actionDtoPathsTouched(changedPaths);
-  const hasActionWriter = tree => Boolean(git(['ls-tree', '--name-only', tree, '--', ACTION_TYPE_MAP_ENTRY]).trim());
+  const { needsRegisteredGeneration, registeredReplayOutputs, renderRegisteredGeneratedOutputs } =
+    await import('./commitTreeEntryLoads.mjs');
+  const generated = needsRegisteredGeneration({ repo, tree: originalTree, paths: changedPaths });
   let workerRender;
   let workerBasisChanged;
-  const renderActionTypeMap = async tree => {
+  const renderGenerated = async (tree, paths, afterManifests) => {
     if (targetRef === 'refs/heads/v0.3') {
-      const packet = await workerRender({ tree, actionTypeMap: true });
-      if (!Array.isArray(packet?.actionTypeMap)) throw new Error(`Worker did not render the Action type map for tree ${tree}`);
-      return packet.actionTypeMap;
+      const packet = await workerRender({ tree, generatedPaths: paths, afterManifests });
+      if (!Array.isArray(packet?.generated)) throw new Error(`Worker did not render registered outputs for tree ${tree}`);
+      return packet.generated;
     }
-    const { renderPublicationActionTypeMap } = await import('./commitTreeEntryLoads.mjs');
-    return await renderPublicationActionTypeMap({ repo, tree, env: process.env });
-  };
-  const sdkApi = !mergeParents.length && sdkApiPathsTouched(changedPaths);
-  const sdkApiEntry = `${SDK_ROOT}/scripts/apiSurfaceCli.mjs`;
-  const hasSdkApiWriter = tree => Boolean(git(['ls-tree', '--name-only', tree, '--', sdkApiEntry]).trim())
-    && git(['show', `${tree}:${sdkApiEntry}`]).includes('--write-source-api');
-  const renderSdkApi = async tree => {
-    if (targetRef === 'refs/heads/v0.3') {
-      const packet = await workerRender({ tree, sdkApi: true });
-      if (!packet?.sdkApi) throw new Error(`Worker did not render the SDK census for tree ${tree}`);
-      return decodeOutput(packet.sdkApi);
-    }
-    const { regenerateCommitOutputs } = await import('./commitTreeEntryLoads.mjs');
-    const [[, output]] = await regenerateCommitOutputs({ repo, tree, outputs: [SDK_API_CENSUS], env: process.env });
-    if (!output) throw new Error(`SDK source projection did not produce ${SDK_API_CENSUS}`);
-    return output;
+    return await renderRegisteredGeneratedOutputs({ repo, tree, paths, afterManifests, env: process.env });
   };
   const { selected, sharedRoots, generatorChanged } = selectBundledManifestChecks(changedPaths, { includeOutputChanges: false });
   const renderManifests = !mergeParents.length && (selected.size > 0 || sharedRoots.size > 0 || generatorChanged);
@@ -261,7 +245,7 @@ export async function finalizeFrozenCommit({
     if (targetRef !== 'refs/heads/v0.3') return await renderBundledManifestPublication(request);
     if (await planBundledManifestPublication(request)) return await workerRender({ tree, paths: changedPaths });
   };
-  const mayGenerate = actionTypeMap || sdkApi || renderManifests;
+  const mayGenerate = generated || renderManifests;
   if (!mayGenerate) {
     const gate = await runCommitGate({ repo, base, tree: originalTree });
     if (gate.verdict !== 'pass') return currentTooling() ?? { gate };
@@ -293,7 +277,9 @@ export async function finalizeFrozenCommit({
     return git(['write-tree'], { env }).trim();
   };
   const decodeOutput = ({ mode, content }) => {
-    if (mode !== '100644' || typeof content !== 'string') throw new Error('Invalid generated publication output');
+    if ((mode !== '100644' && mode !== '100755') || typeof content !== 'string') {
+      throw new Error('Invalid generated publication output');
+    }
     return { mode, blob: git(['hash-object', '-w', '--stdin'], { input: Buffer.from(content, 'base64') }).trim() };
   };
   const publish = async () => {
@@ -304,14 +290,8 @@ export async function finalizeFrozenCommit({
     let commit = candidate;
     let tree = originalTree;
     const env = { ...process.env, GIT_INDEX_FILE: join(scratch, 'index') };
-    // Strip only projections owned by a producer that will run in this turn.
-    const regenerateSdkApi = sdkApi && (hasSdkApiWriter(originalTree)
-      || (!changedPaths.includes(sdkApiEntry) && hasSdkApiWriter(head)));
-    const regenerateActionTypeMap = actionTypeMap && (hasActionWriter(originalTree)
-      || (!changedPaths.includes(ACTION_TYPE_MAP_ENTRY) && hasActionWriter(head)));
     const exclude = [
-      ...(regenerateSdkApi && changedPaths.includes(SDK_API_CENSUS) ? [SDK_API_CENSUS] : []),
-      ...(regenerateActionTypeMap ? changedPaths.filter(isActionDtoOutput) : []),
+      ...(generated ? registeredReplayOutputs({ repo, tree: originalTree, paths: changedPaths }) : []),
       ...manifestOutputs,
     ];
     if (head !== base) {
@@ -339,25 +319,28 @@ export async function finalizeFrozenCommit({
       }
       tree = git(['write-tree'], { env }).trim();
     }
-    if (regenerateActionTypeMap && hasActionWriter(tree)) {
-      const outputs = await renderActionTypeMap(tree);
+    const renderIntoTree = async (paths, afterManifests) => {
+      if (!needsRegisteredGeneration({ repo, tree, paths, afterManifests })) return;
+      const outputs = await renderGenerated(tree, paths, afterManifests);
       tree = replaceOutputs(tree, outputs.map(([path, output]) => {
-        if (!isActionDtoOutput(path)) throw new Error(`Unexpected Action type map output: ${path}`);
+        if (typeof path !== 'string' || path.startsWith('/') || path.split('/').some(part => !part || part === '.' || part === '..')
+          || /[\t\r\n\0]/u.test(path)) throw new Error(`Invalid generated path: ${path}`);
         return [path, output === null ? null : decodeOutput(output)];
       }), env);
-    }
-    if (regenerateSdkApi && hasSdkApiWriter(tree)) {
-      const output = await renderSdkApi(tree);
-      tree = replaceOutputs(tree, [[SDK_API_CENSUS, output]], env);
-    }
+    };
+    if (generated) await renderIntoTree(changedPaths, false);
+    let outputPaths = [];
     if (renderManifests) {
       const packet = await renderManifestPacket(tree);
       if (packet?.findings?.length) return { gate: refusal('bundled manifest generation', packet.findings) };
-      tree = replaceOutputs(tree, (packet?.files ?? []).map(([path, content]) => {
+      const files = packet?.files ?? [];
+      outputPaths = files.map(([path]) => path);
+      tree = replaceOutputs(tree, files.map(([path, content]) => {
         if (!BUNDLED_MANIFEST_ASSET.test(path)) throw new Error(`Unexpected bundled manifest output: ${path}`);
         return [path, decodeOutput({ mode: '100644', content })];
       }), env);
     }
+    if (generated || outputPaths.length) await renderIntoTree([...changedPaths, ...outputPaths], true);
     if (mayGenerate || head !== base) {
       const replayGate = await runCommitGate({ repo, base: head, tree });
       if (replayGate.verdict !== 'pass') return currentTooling() ?? { gate: replayGate };

@@ -419,6 +419,12 @@ test('candidate packet check derives freshness from executable Protocol source w
   assert.equal(stale.status, 1, stale.stderr);
   assert.ok(stale.stderr.includes(`SdkGeneratedOutputDriftError: ${Buffer.from(outputPath).toString('hex')}`), stale.stderr);
   assert.equal(await readFile(join(root, outputPath), 'utf8'), originalPacket);
+  const repair = spawnSync(process.execPath,
+    ['--conditions=happier-source', '--import', loader, GENERATOR_PATH, '--repo-root', root, '--write-source-output'],
+    { encoding: 'utf8' });
+  assert.equal(repair.status, 0, repair.stderr);
+  const repaired = check();
+  assert.equal(repaired.status, 0, repaired.stderr);
 });
 
 test('public toolchain generation mutates only changed outputs and repairs missing output', async t => {

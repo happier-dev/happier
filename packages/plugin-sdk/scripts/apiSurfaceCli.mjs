@@ -101,6 +101,7 @@ export function parseApiSurfaceCliArgs(args, cwd = process.cwd()) {
   let materializeSource = false;
   let checkSourceProjections = false;
   let writeSourceApi = false;
+  let writeSourceProjections = false;
   let publishedVersion;
   let previousPublishedInventoryPath;
 
@@ -126,6 +127,10 @@ export function parseApiSurfaceCliArgs(args, cwd = process.cwd()) {
       checkSourceProjections = true;
       continue;
     }
+    if (argument === '--write-source-projections') {
+      writeSourceProjections = true;
+      continue;
+    }
     if (argument === '--write-source-api') {
       writeSourceApi = true;
       continue;
@@ -149,10 +154,14 @@ export function parseApiSurfaceCliArgs(args, cwd = process.cwd()) {
   }
 
   if (write && check) throw new Error('--write and --check are mutually exclusive');
-  if ((checkSourceProjections || writeSourceApi)
-    && (write || check || json || materializeSource || publishedVersion !== undefined
-      || previousPublishedInventoryPath !== undefined || (checkSourceProjections && writeSourceApi))) {
-    throw new Error(`${writeSourceApi ? '--write-source-api' : '--check-source-projections'} only accepts --package-root`);
+  const sourceModes = [
+    checkSourceProjections && '--check-source-projections',
+    writeSourceApi && '--write-source-api',
+    writeSourceProjections && '--write-source-projections',
+  ].filter(Boolean);
+  if (sourceModes.length && (sourceModes.length > 1 || write || check || json || materializeSource
+    || publishedVersion !== undefined || previousPublishedInventoryPath !== undefined)) {
+    throw new Error(`${sourceModes.join(', ')} only accepts --package-root`);
   }
   const parsed = Object.freeze({
     packageRoot,
@@ -162,6 +171,7 @@ export function parseApiSurfaceCliArgs(args, cwd = process.cwd()) {
     materializeSource,
     checkSourceProjections,
     writeSourceApi,
+    writeSourceProjections,
     publishedVersion,
     previousPublishedInventoryPath,
   });
@@ -2529,8 +2539,10 @@ async function prepareTrackedSourceProjections(options, paths) {
   }));
 }
 
+const TRACKED_SOURCE_PROJECTIONS = ['API.md', apiSurfaceEntrypointBrowserSourceModule('.')];
+
 async function checkTrackedSourceProjections(options) {
-  const outputs = await prepareTrackedSourceProjections(options, ['API.md', apiSurfaceEntrypointBrowserSourceModule('.')]);
+  const outputs = await prepareTrackedSourceProjections(options, TRACKED_SOURCE_PROJECTIONS);
   const drift = outputs.filter(output => output.changed).map(output => `packages/plugin-sdk/${output.relativePath}`);
   if (drift.length > 0) throw new SdkGeneratedOutputDriftError(drift);
 }
@@ -2762,8 +2774,9 @@ export function createApiSurfaceProgressReporter({
 export async function main(args = process.argv.slice(2)) {
   const options = parseApiSurfaceCliArgs(args);
   if (options.checkSourceProjections) return checkTrackedSourceProjections(options);
-  if (options.writeSourceApi) {
-    const outputs = await prepareTrackedSourceProjections(options, ['API.md']);
+  if (options.writeSourceApi || options.writeSourceProjections) {
+    const paths = options.writeSourceApi ? ['API.md'] : TRACKED_SOURCE_PROJECTIONS;
+    const outputs = await prepareTrackedSourceProjections(options, paths);
     return await commitStagedOutputs(await stageChangedOutputs(outputs));
   }
   const onProgress = createApiSurfaceProgressReporter();

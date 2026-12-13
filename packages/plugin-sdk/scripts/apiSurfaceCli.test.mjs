@@ -1524,6 +1524,11 @@ test('candidate source check refuses stale API docs and a missing root browser b
   assert.equal(await readFile(join(root, 'API.md'), 'utf8'), expectedApi);
   await assert.rejects(readFile(join(root, 'src/index.browser.ts')), { code: 'ENOENT' });
   await assert.rejects(readFile(join(root, 'api-surface.json')), { code: 'ENOENT' });
+  const repair = spawnSync(process.execPath, [CLI_PATH, '--package-root', root, '--write-source-projections'], { encoding: 'utf8' });
+  assert.equal(repair.status, 0, repair.stderr);
+  const repaired = check();
+  assert.equal(repaired.status, 0, repaired.stderr);
+  await assert.rejects(readFile(join(root, 'api-surface.json')), { code: 'ENOENT' });
 });
 
 test('publication mode stamps and retains @since from the immediately prior inventory', async () => {

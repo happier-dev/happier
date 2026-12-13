@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isPublicRuntimeImportDiagnostic, isRuntimeImportProgressLine, probeRuntimeImport } from '../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs';
 import { readProcessJobScopeOomCount } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
 import { withJsonOwnerFileLock } from '../../apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
-import { ACTION_TYPE_MAP_REPAIR, actionDtoPathsTouched, isActionDtoOutput, readActionDtoOutputInventory, sdkApiPathsTouched, TEST_OR_DOC, SDK_API_CENSUS, SDK_ROOT, SDK_TOOLCHAIN_OUTPUT, PROTOCOL_POLICY_INPUTS } from './actionDtoCommitInputs.mjs';
+import { ACTION_TYPE_MAP_ENTRY, ACTION_TYPE_MAP_REPAIR, actionDtoPathsTouched, isActionDtoOutput, readActionDtoOutputInventory, sdkApiPathsTouched, TEST_OR_DOC, SDK_API_CENSUS, SDK_ROOT, SDK_TOOLCHAIN_OUTPUT, PROTOCOL_POLICY_INPUTS } from './actionDtoCommitInputs.mjs';
 import { BUNDLED_MANIFEST_ASSET, selectBundledManifestChecks } from './commitPluginManifests.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { parsePnpmWorkspacePackages } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
@@ -759,18 +759,6 @@ export async function renderBundledManifestPublication({ repo, tree, paths, env,
   }
 }
 
-async function renderPublicationSdkApi({ repo, tree, env, installDir }) {
-  let inputs;
-  const [[, output]] = await regenerateCommitOutputs({
-    repo, tree, outputs: [SDK_API_CENSUS], env, installDir, recordInputs: paths => {
-      inputs = paths;
-    },
-  });
-  if (!output) throw new Error(`SDK source projection did not produce ${SDK_API_CENSUS}`);
-  const content = gitAt(repo)(['cat-file', 'blob', output.blob]).toString('base64');
-  return { inputs, mode: output.mode, content };
-}
-
 async function prepareManifestInputs(dir, repo, env) {
   const { deriveRevisionGeneratedInputs } = await import(new URL('apps/stack/scripts/build/source_revision.mjs', tooling).href);
   await deriveRevisionGeneratedInputs({ captureDir: dir, sourceDir: repo, env });
@@ -928,7 +916,7 @@ function verifyRendererWrites(before, after, owns) {
 
 /** Render only the families the frozen packet carries. The caller publishes
  * only the named, producer-owned files from this disposable source capture. */
-export async function regenerateCommitOutputs({ repo, tree, outputs = [], env, recordInputs = () => {}, installDir = repo, capturePaths, publishActionTypeMap = false }) {
+export async function regenerateCommitOutputs({ repo, tree, outputs = [], env, recordInputs = () => {}, installDir = repo, capturePaths }) {
   const git = gitAt(repo);
   // The Action writer can project outside the SDK. It claims remaining
   // requested paths only if its exact output inventory includes them.
@@ -936,7 +924,7 @@ export async function regenerateCommitOutputs({ repo, tree, outputs = [], env, r
   const families = new Set(outputs.map(replayProducer));
   const website = families.has('website');
   const cli = families.has('cli');
-  const dto = publishActionTypeMap || families.has('dto');
+  const dto = families.has('dto');
   const sdkApi = families.has('sdk-api');
   const workspaces = treeWorkspacePackages(git, tree);
   const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
@@ -994,18 +982,12 @@ export async function regenerateCommitOutputs({ repo, tree, outputs = [], env, r
       const declared = readActionDtoOutputInventory(dir);
       const owns = path => declared.has(path) || (!after.has(path) && isActionDtoOutput(path));
       verifyRendererWrites(before, after, owns);
-      if (publishActionTypeMap) {
-        const paths = [...new Set([...before.keys(), ...after.keys()])]
-          .filter(path => before.get(path)?.stamp !== after.get(path)?.stamp && owns(path));
-        retain('dto', dir, after, paths);
-      } else {
-        for (const path of outputs) {
-          if (replayProducer(path) === 'dto' && !declared.has(path)) {
-            throw new Error(`Action generator did not declare requested output: ${path}`);
-          }
+      for (const path of outputs) {
+        if (replayProducer(path) === 'dto' && !declared.has(path)) {
+          throw new Error(`Action generator did not declare requested output: ${path}`);
         }
-        retain('dto', dir, after);
       }
+      retain('dto', dir, after);
     }
     if (cli) {
       const staging = await mkdtemp(join(dirname(dir), 'generated-cli-'));
@@ -1079,12 +1061,12 @@ function selectGeneratedOutputChecks(paths, hasWorkspace) {
   const website = sourceTouched([...WEBSITE_ACTION_CATALOG_PATHS, 'apps/cli/package.json', 'pnpm-workspace.yaml',
     protocolSource, ...PROTOCOL_POLICY_INPUTS, 'packages/deployment-protocol/src', 'packages/brand/src'])
     && hasWorkspace('apps/website/package.json');
-  const api = sdkApiPathsTouched(paths) && hasWorkspace(`${SDK_ROOT}/package.json`);
+  const api = sdkApiPathsTouched(paths) && hasWorkspace(`${SDK_ROOT}/scripts/apiSurfaceCli.mjs`);
   const toolchain = (touched([...SDK_TOOLCHAIN_MANIFESTS, SDK_TOOLCHAIN_ENTRY, SDK_TOOLCHAIN_OUTPUT])
     || sourceTouched(['packages/protocol/src/plugins/publicToolchainFactsV1.ts', 'packages/protocol/src/plugins/manifest',
       'packages/protocol/src/plugins/ui']))
-    && hasWorkspace(`${SDK_ROOT}/package.json`);
-  const dto = actionDtoPathsTouched(paths) && hasWorkspace(`${SDK_ROOT}/package.json`);
+    && hasWorkspace(SDK_TOOLCHAIN_ENTRY);
+  const dto = actionDtoPathsTouched(paths) && hasWorkspace(ACTION_TYPE_MAP_ENTRY);
   const protocolExports = sourceTouched(['packages/protocol', 'packages/plugin-sdk', 'packages/plugin-ui',
     'packages/plugins', 'apps/cli/package.json', ...PROTOCOL_POLICY_INPUTS])
     && hasWorkspace(PROTOCOL_EXPORTS_ENTRY);
@@ -1111,25 +1093,47 @@ async function prepareGeneratedOutputInputs(dir, env) {
   await writeEmbeddedFeaturePolicies({ repoRoot: dir, env });
 }
 
-export async function renderPublicationActionTypeMap(options) {
-  const outputs = await regenerateCommitOutputs({ ...options, publishActionTypeMap: true });
-  const git = gitAt(options.repo);
-  return outputs.map(([path, output]) => [path, output && {
-    mode: output.mode,
-    content: git(['cat-file', 'blob', output.blob]).toString('base64'),
-  }]);
+function registeredGeneratedOutputChecks(git, tree, paths) {
+  return selectGeneratedOutputChecks(paths, path => git(['ls-tree', '--name-only', tree, '--', path]).length > 0);
+}
+
+function generatedChecksInPhase({ website, ...beforeManifests }, afterManifests) {
+  return afterManifests ? { website } : beforeManifests;
+}
+
+export function needsRegisteredGeneration({ repo, tree, paths, afterManifests }) {
+  const selected = registeredGeneratedOutputChecks(gitAt(repo), tree, paths);
+  return Object.values(afterManifests === undefined ? selected : generatedChecksInPhase(selected, afterManifests)).some(Boolean);
+}
+
+export function registeredReplayOutputs({ repo, tree, paths }) {
+  const selected = registeredGeneratedOutputChecks(gitAt(repo), tree, paths);
+  return paths.filter(path => (selected.dto && isActionDtoOutput(path))
+    || (selected.website && WEBSITE_REPLAY_OUTPUTS.has(path))
+    || (selected.workflowStarters && WORKFLOW_STARTERS_OUTPUTS.includes(path))
+    || (selected.api && (path === SDK_API_CENSUS || path === `${SDK_ROOT}/src/index.browser.ts`))
+    || (selected.toolchain && path === SDK_TOOLCHAIN_OUTPUT));
+}
+
+export async function renderRegisteredGeneratedOutputs(options) {
+  const prepared = await prepareGeneratedOutputCheck({ ...options, render: true });
+  if (!prepared) return [];
+  return await withMountedCommitTree(prepared.context, async ({ dir }) => {
+    await prepareGeneratedOutputInputs(dir, options.env);
+    return await prepared.run(dir);
+  });
 }
 
 async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir = repo, recordInputs, recordGeneratorVerdict,
-  protocolParity, protocolOnly = false }) {
+  protocolParity, protocolOnly = false, render = false, afterManifests = false }) {
   const git = gitAt(repo);
-  const hasWorkspace = path => {
+  const selected = selectGeneratedOutputChecks(paths, path => {
     recordInputs?.([path]);
     return git(['ls-tree', '--name-only', tree, '--', path]).length > 0;
-  };
-  const selected = selectGeneratedOutputChecks(paths, hasWorkspace);
+  });
   const { website, api, toolchain, dto, protocolExports, workflowStarters } = protocolOnly
-    ? { protocolExports: selected.protocolExports } : selected;
+    ? { protocolExports: selected.protocolExports }
+    : render ? generatedChecksInPhase(selected, afterManifests) : selected;
   if (!website && !api && !toolchain && !dto && !protocolExports && !workflowStarters) return;
   const capturePaths = generatedOutputInputs(git, tree, { website, api, toolchain, dto, protocolExports, workflowStarters });
   recordInputs?.(capturePaths);
@@ -1145,72 +1149,114 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
       args, cwd: dir, env: treeEnvironment(dir, env), ...options,
     });
     const findings = [];
+    const rendered = new Map();
     let pendingProtocolDrift;
     const drift = (check, paths) => {
       recordGeneratorVerdict?.({ check, paths });
       findings.push(...paths);
     };
-    const generated = async (check, entry, parseDrift) => {
-      const result = await run(entry, ['--check']);
-      if (result.status === 'passed') { drift(check, []); return; }
+    const write = async (entry, args, owns, options) => {
+      const before = sourceSnapshot(dir);
+      const result = await run(entry, args, options);
+      if (result.status !== 'passed') {
+        throw new Error(`generator ${entry} failed (${result.signal ?? result.exitCode}): ${result.loadError?.message ?? result.status}`);
+      }
+      const after = sourceSnapshot(dir);
+      const ownsOutput = await owns(after);
+      verifyRendererWrites(before, after, ownsOutput);
+      for (const path of new Set([...before.keys(), ...after.keys()])) {
+        if (before.get(path)?.stamp === after.get(path)?.stamp || !ownsOutput(path)) continue;
+        const mode = after.get(path)?.mode;
+        rendered.set(path, mode ? { mode, content: readFileSync(join(dir, path)).toString('base64') } : null);
+      }
+    };
+    const generated = async ({ name, entry, checkArgs = ['--check'], writeArgs, owns, parseDrift }) => {
+      if (render) return await write(entry, writeArgs, owns);
+      const result = await run(entry, checkArgs);
+      if (result.status === 'passed') { drift(name, []); return; }
       const detail = (result.loadError?.message ?? 'No producer diagnostic').replaceAll(`${dir}/`, '');
-      const paths = result.exitCode === 1 && !result.signal && parseDrift(detail);
-      if (!paths?.length) throw new Error(`${check} did not complete (${result.signal ?? result.exitCode}): ${detail}`);
-      if (protocolParity && entry === PROTOCOL_EXPORTS_ENTRY) pendingProtocolDrift = { check, paths };
-      else drift(check, paths);
+      const paths = parseDrift(detail, result);
+      if (result.exitCode !== 1 || result.signal || !paths?.length) {
+        throw new Error(`${name} did not complete (${result.signal ?? result.exitCode}): ${detail}`);
+      }
+      if (protocolParity && entry === PROTOCOL_EXPORTS_ENTRY) pendingProtocolDrift = { check: name, paths };
+      else drift(name, paths);
+    };
+    const protocolOutputPaths = async () => {
+      const owner = await import(pathToFileURL(join(dir, 'packages/protocol/scripts/hostProvidedModules.mjs')).href);
+      return ['package.json', owner.HOST_PROVIDED_SUBPATHS_FILE, owner.HOST_PROVIDED_MODULES_FILE,
+        owner.HOST_PROVIDED_MODULE_LOADERS_FILE].map(path => 'packages/protocol/' + path);
     };
     if (protocolExports) {
-      await generated('Protocol check:exports', PROTOCOL_EXPORTS_ENTRY, detail => {
-        const stale = /^Protocol exports are stale \(package\.json exports or the generated Plugin UI host modules\)\.(?: Stale files: (.+)\.)? Run pnpm --filter @happier-dev\/protocol generate:exports\.$/u.exec(detail);
-        if (!stale) return [];
-        return stale[1]?.split(', ').map(path => `packages/protocol/${path}`) ?? ['packages/protocol: exports or Plugin UI host projections'];
+      await generated({ name: 'Protocol check:exports', entry: PROTOCOL_EXPORTS_ENTRY, writeArgs: ['--write'],
+        owns: async () => {
+          const paths = await protocolOutputPaths();
+          return path => paths.includes(path);
+        },
+        parseDrift(detail) {
+          const stale = /^Protocol exports are stale \(package\.json exports or the generated Plugin UI host modules\)\.(?: Stale files: (.+)\.)? Run pnpm --filter @happier-dev\/protocol generate:exports\.$/u.exec(detail);
+          if (!stale) return [];
+          return stale[1]?.split(', ').map(path => `packages/protocol/${path}`) ?? ['packages/protocol: exports or Plugin UI host projections'];
+        },
       });
     }
     if (workflowStarters) {
-      await generated('Website workflow starters', WORKFLOW_STARTERS_ENTRY, detail => {
-        const stale = /^Stale generated workflow starter files: (.+)\. Re-run the generator\.$/u.exec(detail)?.[1];
-        const files = stale?.split(', ') ?? [/^(.+) is stale: re-run the generator\.$/u.exec(detail)?.[1]];
-        return WORKFLOW_STARTERS_OUTPUTS.filter(path => files.includes(posix.basename(path)));
+      await generated({ name: 'Website workflow starters', entry: WORKFLOW_STARTERS_ENTRY, writeArgs: [],
+        owns: () => path => WORKFLOW_STARTERS_OUTPUTS.includes(path),
+        parseDrift(detail) {
+          const stale = /^Stale generated workflow starter files: (.+)\. Re-run the generator\.$/u.exec(detail)?.[1];
+          const files = stale?.split(', ') ?? [/^(.+) is stale: re-run the generator\.$/u.exec(detail)?.[1]];
+          return WORKFLOW_STARTERS_OUTPUTS.filter(path => files.includes(posix.basename(path)));
+        },
       });
     }
     if (website) {
-      const result = await run(WEBSITE_ACTION_CATALOG_ENTRY, ['--check']);
-      if (result.status !== 'passed') {
-        const detail = (result.loadError?.message ?? 'No producer diagnostic').replaceAll(`${dir}/`, '');
-        const stale = /^Stale generated website data: (.+)\. Run `pnpm run generate:actions`\.$/u.exec(detail)?.[1];
-        if (!stale || result.exitCode !== 1 || result.signal) {
-          throw new Error(`website catalog writer did not complete (${result.signal ?? result.exitCode}): ${detail}`);
-        }
-        drift('Website actions catalog', stale.split(', ').map(path => `apps/website/${path}`));
-      } else drift('Website actions catalog', []);
+      await generated({ name: 'Website actions catalog', entry: WEBSITE_ACTION_CATALOG_ENTRY, writeArgs: [],
+        owns: () => path => WEBSITE_REPLAY_OUTPUTS.has(path),
+        parseDrift(detail) {
+          const stale = /^Stale generated website data: (.+)\. Run `pnpm run generate:actions`\.$/u.exec(detail)?.[1];
+          return stale?.split(', ').map(path => `apps/website/${path}`);
+        },
+      });
     }
     if (api) {
-      const result = await run(`${SDK_ROOT}/scripts/apiSurfaceCli.mjs`, ['--check-source-projections']);
-      drift('Plugin SDK API projections', result.status === 'passed' ? [] : sdkGeneratedOutputFindings(result, dir));
+      await generated({ name: 'Plugin SDK API projections', entry: `${SDK_ROOT}/scripts/apiSurfaceCli.mjs`,
+        checkArgs: ['--check-source-projections'], writeArgs: ['--write-source-projections'],
+        owns: () => path => path === SDK_API_CENSUS || path === `${SDK_ROOT}/src/index.browser.ts`,
+        parseDrift: (_, result) => sdkGeneratedOutputFindings(result, dir),
+      });
     }
     if (toolchain) {
-      const result = await run(SDK_TOOLCHAIN_ENTRY, ['--check-source-output']);
-      drift('Plugin SDK toolchain projection', result.status === 'passed' ? [] : sdkGeneratedOutputFindings(result, dir));
+      await generated({ name: 'Plugin SDK toolchain projection', entry: SDK_TOOLCHAIN_ENTRY,
+        checkArgs: ['--check-source-output'], writeArgs: ['--write-source-output'],
+        owns: () => path => path === SDK_TOOLCHAIN_OUTPUT,
+        parseDrift: (_, result) => sdkGeneratedOutputFindings(result, dir),
+      });
     }
     if (dto) {
       const graph = ENTRY_GRAPHS.find(graph => graph.id === ACTION_DTO_GRAPH);
-      const checkDto = async () => {
-        const now = performance.now();
-        const result = await run(graph.entry, graph.args, { cwd: join(dir, graph.cwd),
-          env: { ...pluginSdkPreparedScriptEnv(treeEnvironment(dir, env)), HAPPIER_ACTION_DTO_PROBE: '1' } });
-        const failure = result.status === 'passed' ? null : actionDtoFailure(result, dir);
-        return { failures: failure ? [failure] : [], results: [{ graph: graph.id, status: result.status,
-          elapsedMs: Math.round(performance.now() - now), ...(failure ? { failureKey: failure.key } : {}) }] };
-      };
-      const checked = await loadWithActionDtoVerdict(context, [graph.id], checkDto);
-      drift('Plugin SDK Action DTOs', checked.failures.flatMap(failure => failure.outputs ?? [failure.key]));
+      const dtoOptions = { cwd: join(dir, graph.cwd), env: pluginSdkPreparedScriptEnv(treeEnvironment(dir, env)) };
+      if (render) {
+        await write(graph.entry, ['--write'], after => {
+          const declared = readActionDtoOutputInventory(dir);
+          return path => declared.has(path) || (!after.has(path) && isActionDtoOutput(path));
+        }, dtoOptions);
+      } else {
+        const checkDto = async () => {
+          const now = performance.now();
+          const result = await run(graph.entry, graph.args, { ...dtoOptions, env: { ...dtoOptions.env, HAPPIER_ACTION_DTO_PROBE: '1' } });
+          const failure = result.status === 'passed' ? null : actionDtoFailure(result, dir);
+          return { failures: failure ? [failure] : [], results: [{ graph: graph.id, status: result.status,
+            elapsedMs: Math.round(performance.now() - now), ...(failure ? { failureKey: failure.key } : {}) }] };
+        };
+        const checked = await loadWithActionDtoVerdict(context, [graph.id], checkDto);
+        drift('Plugin SDK Action DTOs', checked.failures.flatMap(failure => failure.outputs ?? [failure.key]));
+      }
     }
     if (pendingProtocolDrift) {
       // The old generator lists no changed outputs. Compare its exact repair
       // bytes after all other checks have read the untouched candidate.
-      const owner = await import(pathToFileURL(join(dir, 'packages/protocol/scripts/hostProvidedModules.mjs')).href);
-      const outputs = ['package.json', owner.HOST_PROVIDED_SUBPATHS_FILE, owner.HOST_PROVIDED_MODULES_FILE,
-        owner.HOST_PROVIDED_MODULE_LOADERS_FILE].map(path => 'packages/protocol/' + path);
+      const outputs = await protocolOutputPaths();
       const readOutputs = () => outputs.map(path => readFileIfPresent(join(dir, path)));
       const before = readOutputs();
       const rendered = await run(PROTOCOL_EXPORTS_ENTRY, ['--write']);
@@ -1222,7 +1268,7 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
         drift(pendingProtocolDrift.check, pendingProtocolDrift.paths);
       }
     }
-    return findings;
+    return render ? [...rendered] : findings;
   };
   return { context, run };
 }
@@ -1740,8 +1786,14 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
           }
           const options = { repo, tree: request.tree, env: process.env, installDir };
           let packet = paths.length ? await renderBundledManifestPublication({ ...options, paths }) : undefined;
-          if (request.sdkApi === true) packet = { ...packet, sdkApi: await renderPublicationSdkApi(options) };
-          if (request.actionTypeMap === true) packet = { ...packet, actionTypeMap: await renderPublicationActionTypeMap(options) };
+          if (request.generatedPaths) {
+            if (!Array.isArray(request.generatedPaths) || !request.generatedPaths.every(path => typeof path === 'string')) {
+              throw new Error('Expected generated-output input paths');
+            }
+            packet = { ...packet, generated: await renderRegisteredGeneratedOutputs({
+              ...options, paths: request.generatedPaths, afterManifests: request.afterManifests === true,
+            }) };
+          }
           await new Promise((resolve, reject) => {
             process.stdout.write(BUNDLED_MANIFEST_PUBLICATION_RESULT + JSON.stringify(packet ?? null) + '\n',
               error => error ? reject(error) : resolve());

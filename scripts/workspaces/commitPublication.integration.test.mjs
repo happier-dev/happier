@@ -9,6 +9,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { renderIndexedBundledDeclaration } from '../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { finalizeFrozenCommit, runCommitGate } from './commitGate.mjs';
+import { checkCommitGeneratedOutputFreshness } from './commitTreeEntryLoads.mjs';
 
 const gate = fileURLToPath(new URL('./commitGate.mjs', import.meta.url));
 const privateIndex = fileURLToPath(new URL('../git/commitFromPrivateIndex.mjs', import.meta.url));
@@ -285,13 +286,14 @@ test('a queued candidate replays from Git objects onto a new parent and conflict
 for (const alreadySupportsWrite of [true, false]) {
   const turn = alreadySupportsWrite ? 'a current writer' : 'a packet from before the writer upgrade';
   test(`publication regenerates the SDK API census with ${turn}`, async t => {
+    allowFixtureCapture(t);
     const first = 'packages/plugin-sdk/scripts/publicationSpecFirst.mjs';
     const second = 'packages/plugin-sdk/scripts/publicationSpecSecond.mjs';
     const output = 'packages/plugin-sdk/API.md';
     const generator = 'packages/plugin-sdk/scripts/apiSurfaceCli.mjs';
     const sourceWriter = `
         import { readFileSync, writeFileSync } from 'node:fs';
-        if (!process.argv.includes('--write-source-api')) throw new Error('expected source census write');
+        if (!process.argv.includes('--write-source-projections')) throw new Error('expected source projection write');
         const read = name => readFileSync(new URL(name, import.meta.url), 'utf8').match(/= (\\d+)/u)[1];
         writeFileSync(new URL('../API.md', import.meta.url),
           read('./publicationSpecFirst.mjs') + ' ' + read('./publicationSpecSecond.mjs') + '\\n');
@@ -404,17 +406,42 @@ test('publication validates a bundled manifest against replayed transitive works
   assert.equal(readFileSync(join(repo, input), 'utf8'), 'export const id = "dirty";\n');
 });
 
-test('publication regenerates an added Action on the locked tip', async t => {
+test('publication leaves all registered outputs fresh after an Action edit on the locked tip', async t => {
   allowFixtureCapture(t);
   const actions = 'packages/protocol/src/actions/specs/fixture.ts';
   const output = 'packages/protocol/src/tools/autoApprovedNames.generated.ts';
   const map = 'packages/plugin-sdk/src/actions/actionTypeMap.generated.ts';
+  const website = 'apps/website/src/r11/generated/actions-catalog-entries.js';
+  const workflow = 'apps/website/src/r11/generated/workflow-starters.js';
+  const protocol = 'packages/protocol/src/plugins/ui/hostProvidedProtocolSubpaths.generated.ts';
+  const toolchain = 'packages/plugin-sdk/src/ui/build/publicToolchainCompatibility.generated.ts';
+  const census = 'packages/plugin-sdk/API.md';
+  const browser = 'packages/plugin-sdk/src/index.browser.ts';
+  const workflowInput = 'packages/protocol/src/workflows/builtins/fixture.ts';
+  const toolchainInput = 'packages/protocol/src/plugins/publicToolchainFactsV1.ts';
+  const sdkInput = 'packages/plugin-sdk/src/fixture.ts';
   const companion = 'packages/protocol/src/actions/specs/companion.ts';
   const ancestor = 'export const extra = [];\n';
   const winnerInput = 'export const extra = ["fixture.latest"];\n';
   const original = 'export const names = ["fixture.read"];\n';
   const updated = 'export const names = ["fixture.read", "fixture.add"];\n';
-  const { repo, git, base, commit } = fixture(t, {
+  // These subprocess fixtures implement each generator's real write/check mode.
+  const generator = ({ outputs, command, report }) => `
+    import { readFileSync, writeFileSync } from 'node:fs';
+    const fromRoot = path => new URL('../../../' + path, import.meta.url);
+    const value = readFileSync(fromRoot(${JSON.stringify(actions)}), 'utf8')
+      + readFileSync(fromRoot(${JSON.stringify(companion)}), 'utf8');
+    const outputs = ${JSON.stringify(outputs)};
+    if (${command ? `process.argv.includes(${JSON.stringify(command)})` : '!process.argv.includes("--check")'}) {
+      for (const path of outputs) writeFileSync(fromRoot(path), value);
+    } else if (outputs.some(path => readFileSync(fromRoot(path), 'utf8') !== value)) {
+      console.error(${report});
+      process.exitCode = 1;
+    }
+  `;
+  const sdkDrift = outputs => JSON.stringify('SdkGeneratedOutputDriftError: '
+    + outputs.map(path => Buffer.from(path).toString('hex')).join(','));
+  const { repo, git, commit } = fixture(t, {
     'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
     'packages/cli-common/registerSourceRuntime.mjs': '',
     'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
@@ -424,6 +451,39 @@ test('publication regenerates an added Action on the locked tip', async t => {
     [companion]: ancestor,
     [output]: original,
     [map]: original,
+    [website]: original,
+    [workflow]: original,
+    [protocol]: original,
+    [toolchain]: original,
+    [census]: original,
+    [browser]: original,
+    [workflowInput]: original,
+    [toolchainInput]: original,
+    [sdkInput]: original,
+    'apps/website/package.json': '{"name":"@happier-dev/website"}',
+    'apps/website/scripts/generate-actions-catalog.mjs': generator({
+      outputs: [website],
+      report: JSON.stringify('Stale generated website data: src/r11/generated/actions-catalog-entries.js. Run `pnpm run generate:actions`.'),
+    }),
+    'apps/website/scripts/generate-workflow-starters.mjs': generator({
+      outputs: [workflow],
+      report: JSON.stringify('Stale generated workflow starter files: workflow-starters.js. Re-run the generator.'),
+    }),
+    'packages/plugin-sdk/scripts/apiSurfaceCli.mjs': generator({
+      outputs: [census, browser], command: '--write-source-projections', report: sdkDrift([census, browser]),
+    }),
+    'packages/plugin-sdk/scripts/generatePublicToolchainCompatibility.mjs': generator({
+      outputs: [toolchain], command: '--write-source-output', report: sdkDrift([toolchain]),
+    }),
+    'packages/protocol/scripts/generate-exports.mjs': generator({
+      outputs: [protocol], command: '--write',
+      report: JSON.stringify('Protocol exports are stale (package.json exports or the generated Plugin UI host modules). Run pnpm --filter @happier-dev/protocol generate:exports.'),
+    }),
+    'packages/protocol/scripts/hostProvidedModules.mjs': `
+      export const HOST_PROVIDED_SUBPATHS_FILE = ${JSON.stringify(protocol.slice('packages/protocol/'.length))};
+      export const HOST_PROVIDED_MODULES_FILE = 'src/plugins/ui/hostProvidedProtocolModules.generated.ts';
+      export const HOST_PROVIDED_MODULE_LOADERS_FILE = 'src/plugins/ui/hostProvidedProtocolModuleLoaders.generated.ts';
+    `,
     'packages/plugin-sdk/scripts/generateActionTypeMap.mjs': `
       import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
       import { dirname } from 'node:path';
@@ -443,8 +503,14 @@ test('publication regenerates an added Action on the locked tip', async t => {
       }
     `,
   });
+  git('update-index', '--chmod=+x', website);
+  git('commit', '-qm', 'website catalog is executable');
+  const base = git('rev-parse', 'HEAD');
   for (const withFixedOutput of [false, true]) {
     git('read-tree', base);
+    commit(toolchainInput, updated);
+    commit(workflowInput, updated);
+    commit(sdkInput, updated);
     const authored = commit(actions, updated);
     const queued = withFixedOutput ? commit(output, updated + ancestor) : authored;
     git('read-tree', base);
@@ -461,6 +527,14 @@ test('publication regenerates an added Action on the locked tip', async t => {
     assert.equal(git('rev-parse', 'HEAD^'), winner);
     assert.equal(git('show', `HEAD:${output}`), (updated + winnerInput).trim());
     assert.equal(git('show', `HEAD:${map}`), (updated + winnerInput).trim());
+    for (const path of [website, workflow, protocol, toolchain, census, browser]) {
+      assert.equal(git('show', `HEAD:${path}`), (updated + winnerInput).trim(), path);
+    }
+    assert.match(git('ls-tree', 'HEAD', '--', website), /^100755 blob /u);
+    const paths = git('diff', '--name-only', 'HEAD^', 'HEAD').split('\n');
+    assert.deepEqual(await checkCommitGeneratedOutputFreshness({
+      repo, tree: result.tree, paths, env: process.env,
+    }), []);
   }
 });
 
@@ -765,13 +839,14 @@ test('a generated packet waits for worker admission outside the publication lock
       admissionStarted = true;
       markQueued();
       await admitted;
-      return await run(async ({ tree, actionTypeMap }) => {
-        assert.equal(actionTypeMap, true);
+      return await run(async ({ tree, generatedPaths, afterManifests }) => {
+        assert.ok(generatedPaths.includes(source));
+        if (afterManifests) return { generated: [] };
         const movedPath = dependencyChange ? 'pnpm-workspace.yaml' : 'shared.txt';
         assert.equal(git('show', `${tree}:${movedPath}`), dependencyChange ? 'packages: []' : 'advanced while queued');
         assert.equal(workerTrees.length, dependencyChange ? 2 : 1);
         assert.equal(git('show', `${tree}:${source}`), 'export const action = "added";');
-        return { actionTypeMap: [[output, { mode: '100644', content: Buffer.from('export const published = "added";\n').toString('base64') }]] };
+        return { generated: [[output, { mode: '100644', content: Buffer.from('export const published = "added";\n').toString('base64') }]] };
       });
     });
     const observed = await Promise.race([queued.then(() => 'queued'), pending.then(() => 'settled', () => 'failed')]);

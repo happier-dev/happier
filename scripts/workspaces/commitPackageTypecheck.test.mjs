@@ -1808,11 +1808,11 @@ test('an admitted publication worker renders successive exact trees without taki
   await commit('shared.txt', 'source with action outputs');
   const secondTree = git('rev-parse', 'HEAD^{tree}');
   const transferred = [];
-  const actionTypeMap = [
+  const generated = [
     ['packages/protocol/src/tools/autoApprovedNames.generated.ts', { mode: '100644', content: 'c2RrCg==' }],
     ['packages/plugin-sdk/src/actions/dtos/strictJsonValue.generated.ts', null],
   ];
-  const sdkApi = { inputs: ['packages/plugin-sdk/src'], mode: '100644', content: 'c2RrCg==' };
+  const sdkProjection = [['packages/plugin-sdk/API.md', { mode: '100644', content: 'c2RrCg==' }]];
   const requests = [];
   const { promise: admit, resolve: admitted } = Promise.withResolvers();
   const { promise: closed, resolve: close } = Promise.withResolvers();
@@ -1832,7 +1832,7 @@ test('an admitted publication worker renders successive exact trees without taki
         if (request === null) return close({ status: 0 });
         assert.equal(transferred.at(-1), request.tree);
         requests.push(request);
-        const result = request.actionTypeMap ? { actionTypeMap } : { sdkApi };
+        const result = request.generatedPaths.includes('packages/protocol/src/actions') ? { generated } : { generated: sdkProjection };
         control.line(`HAPPIER_BUNDLED_MANIFEST_PUBLICATION ${JSON.stringify(result)}`, send);
       };
       control.line('HAPPIER_COMMIT_PUBLICATION_WORKER_READY', send);
@@ -1841,8 +1841,8 @@ test('an admitted publication worker renders successive exact trees without taki
   };
   const publication = withCommitPublicationWorker({ repo, toolingTree, transport,
     env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3' } }, async render => {
-    assert.deepEqual(await render({ tree: firstTree, actionTypeMap: true }), { actionTypeMap });
-    assert.deepEqual(await render({ tree: secondTree, sdkApi: true }), { sdkApi });
+    assert.deepEqual(await render({ tree: firstTree, generatedPaths: ['packages/protocol/src/actions'] }), { generated });
+    assert.deepEqual(await render({ tree: secondTree, generatedPaths: ['packages/plugin-sdk/src'] }), { generated: sdkProjection });
     return 'published';
   });
   assert.deepEqual(requests, []);
