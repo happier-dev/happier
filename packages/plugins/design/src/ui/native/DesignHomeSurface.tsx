@@ -357,7 +357,10 @@ function HomeFolderRail(props: Readonly<{
           testID="design.home.folders.all"
         />
       </NavigationList.Group>
-      <NavigationList.Group title="Your folders">
+      <NavigationList.Group
+        title="Your folders"
+        {...(index.folders !== undefined && items.length === 0 ? { empty: 'No folders yet.' } : {})}
+      >
         {index.folders === undefined && errorNotice ? (
           errorNotice
         ) : index.folders === undefined ? (
@@ -365,9 +368,7 @@ function HomeFolderRail(props: Readonly<{
         ) : (
           <>
             {errorNotice}
-            {items.length === 0 ? (
-              <Text variant="meta" tone="secondary" value="No folders yet." />
-            ) : (
+            {items.length === 0 ? null : (
               <Tree
                 items={items}
                 selectedKey={props.open}
@@ -1147,9 +1148,14 @@ export function DesignHomePage({
               },
             }}
           />
-          {folderPath}
-          {scope === 'all' && folders.create ? (
-            <Button title="New folder" size="small" variant="plain" onPress={() => setCreateFolderOpen(true)} />
+          {/* The folder path and its New folder share one line: the action ends it rather than floating mid-page. */}
+          {folderPath !== null || (scope === 'all' && folders.create) ? (
+            <Row gap="small" align="center" justify={folderPath === null ? 'flex-end' : 'space-between'}>
+              {folderPath}
+              {scope === 'all' && folders.create ? (
+                <Button title="New folder" size="small" variant="plain" onPress={() => setCreateFolderOpen(true)} />
+              ) : null}
+            </Row>
           ) : null}
           <HomeFolderCards folders={folderCards} tree={tree} onOpen={setChosenFolder} />
         </>
