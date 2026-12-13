@@ -83,9 +83,10 @@ export async function confirmSessionSectionRemoval(
   if (parentName) {
     return await Modal.confirm(
       t('sessionsList.deleteFolderConfirmTitle', { name }),
-      [t('sessionsList.deleteFolderConfirmDescription', {
+      // The sentence names the subfolders and counts the sessions; listing them again under it reads as stray text.
+      t('sessionsList.deleteFolderConfirmDescription', {
         folders: childNames, sessionCount: sessionNames.length, name, parent: parentName,
-      }), ...sessionNames].join('\n'),
+      }),
       { confirmText: t('sessionsList.deleteFolder'), cancelText: t('common.cancel'), destructive: true, beforeConfirm: remove },
     );
   }
