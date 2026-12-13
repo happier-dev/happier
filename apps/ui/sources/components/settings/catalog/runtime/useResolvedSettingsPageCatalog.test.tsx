@@ -1133,14 +1133,24 @@ describe('useResolvedSettingsPageCatalog', () => {
     });
 
     it.each([
-        { server: 'one offering paid plans', off: [], title: 'planSurface.titlePlans',
+        { server: 'one offering paid plans', off: [], title: 'planSurface.titlePlans', subtitle: 'planSurface.rowSubtitlePlans',
             found: ['/settings/plan', '/settings/credits', '/settings/plan/funded'] },
-        { server: 'one offering only the Supporter pack', off: ['plans', 'plans.paid'], title: 'planSurface.titleSupport',
+        { server: 'one offering only the Supporter pack', off: ['plans', 'plans.paid'], title: 'planSurface.titleSupport', subtitle: 'planSurface.rowSubtitleSupport',
             found: ['/settings/plan', '/settings/credits'] },
-        { server: 'one offering neither', off: ['plans', 'plans.paid', 'supporter'], title: undefined, found: [] },
-    ])('finds Plans, Support Happier, Credits and Funding only where the server has them: $server', async ({ off, title, found }) => {
+        { server: 'one enforcing base limits only', off: ['plans.paid', 'supporter'], title: 'planSurface.titlePlans', subtitle: 'artifacts.browser.storageView.settingsSubtitle',
+            found: ['/settings/plan', '/settings/plan/funded'] },
+        { server: 'one offering neither', off: ['plans', 'plans.paid', 'supporter'], title: undefined, subtitle: undefined, found: [] },
+    ])('finds Plans, Support Happier, Credits and Funding only where the server has them: $server', async ({ off, title, subtitle, found }) => {
         featureGateState.enabled = (featureId) => !off.includes(featureId);
+        const { getActiveServerSnapshot, setActiveServer } = await import('@/sync/domains/server/serverRuntime');
+        const priorActiveServerId = getActiveServerSnapshot().serverId;
+        await setActiveServer({ serverId: fixtureHomeId });
+        expect(getActiveServerSnapshot().serverId).toBe(fixtureHomeId);
+        const features = FeaturesResponseSchema.parse({ features: {}, capabilities: {} });
+        for (const id of FEATURE_IDS) tryWriteServerEnabledBitInPlace(features, id, !off.includes(id));
+        primeServerFeaturesSnapshot({ serverId: fixtureHomeId, snapshot: { status: 'ready', features } });
         const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
+        const { flattenSettingsPageCatalog } = await import('../pageCatalog');
         const hook = await renderHook(() => useResolvedSettingsPageCatalog());
         try {
             await vi.waitFor(() => expect(hook.getCurrent().presentationStatus).toBe('ready'));

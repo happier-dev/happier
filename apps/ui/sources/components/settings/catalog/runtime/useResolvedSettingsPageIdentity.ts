@@ -1,8 +1,10 @@
 import * as React from 'react';
 import type { FeatureId } from '@happier-dev/protocol/features/catalog';
+import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 
 import { usePathname } from '@/components/appShell/workspace/destinationRoute';
 import { useAppShellPluginSettingsDeclarationProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useTeamsSettingsAdmission } from '@/hooks/teams/useTeamsSettingsAdmission';
 import { useTeamsDestinationShown } from '@/hooks/teams/useTeamsDestinationShown';
@@ -15,7 +17,7 @@ import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { SETTINGS_PAGE_CATALOG, flattenSettingsPageCatalog } from '../pageCatalog';
 import { SETTINGS_ROUTES, settingsRoutePathname } from '../routes';
 import { resolveSettingsHost, type SettingsHost } from '../settingDeclarations';
-import { planSurfaceTitle, usePlanSurfacePresentation } from '@/components/settings/plans/usePlanSurfaceVisibility';
+import { planSurfaceSubtitle, planSurfaceTitle, resolvePlanSurfaceKind, usePlanSurfacePresentation, type PlanSurfaceKind } from '@/components/settings/plans/usePlanSurfaceVisibility';
 import { readSettingsPageGateFeatureIds, resolveSettingsPageGateUnavailableReason } from '../settingsPageGateAvailability';
 import type { ResolvedSettingsPageNode, SettingsPageId, SettingsPageNode } from '../types';
 import { mergeAdmittedPluginSettingsPages } from './pluginSettingsPageCatalog';
@@ -40,8 +42,7 @@ type CatalogVisibilityContext = Readonly<{
     features: Readonly<Record<string, boolean>>;
     teamsAdmitted: boolean;
     homeAdministrationAdmitted: boolean;
-    /** The Plans row reads "Plans" where paid plans are offered, else "Support Happier". */
-    paidPlans: boolean;
+    planSurface: PlanSurfaceKind;
 }>;
 
 function resolveGateVisibility(node: SettingsPageNode, ctx: CatalogVisibilityContext): boolean {
@@ -59,9 +60,9 @@ function resolveTree(nodes: readonly SettingsPageNode[], ctx: CatalogVisibilityC
         out.push({
             id: node.id,
             titleKey: node.titleKey,
-            title: node.id === 'plan' ? planSurfaceTitle({ paidPlans: ctx.paidPlans }) : node.title ?? (node.titleKey ? String(t(node.titleKey)) : node.id),
+            title: node.id === 'plan' ? planSurfaceTitle(ctx.planSurface) : node.title ?? (node.titleKey ? String(t(node.titleKey)) : node.id),
             subtitleKey: node.subtitleKey,
-            ...(node.id === 'plan' ? { subtitle: t(ctx.paidPlans ? 'planSurface.rowSubtitlePlans' : 'planSurface.rowSubtitleSupport') }
+            ...(node.id === 'plan' ? { subtitle: planSurfaceSubtitle(ctx.planSurface) }
                 : node.subtitle ? { subtitle: node.subtitle } : node.subtitleKey ? { subtitle: String(t(node.subtitleKey)) } : {}),
             route: node.route,
             keywords: node.keywordsKey
@@ -135,14 +136,17 @@ export function useResolvedSettingsPageTree(enabled: boolean): ResolvedSettingsP
     const featureSnapshot = useSettingsPageFeatureSnapshot(SETTINGS_PAGE_FEATURE_IDS);
     const locale = usePreferredLanguage();
     const { paidPlans } = usePlanSurfacePresentation(featureSnapshot.plans === true);
+    const supporter = featureSnapshot.supporter === true;
+    const { serverUrl } = useActiveServerSnapshot(enabled && supporter && !paidPlans);
+    const planSurface = resolvePlanSurfaceKind({ paidPlans, supporter, isOfficialCloud: isHappierCloudServerUrl(serverUrl) });
     const localize = usePluginLocalizedTextResolver({ projection: pluginUiProjection, locale, enabled });
     const catalog = React.useMemo(() => enabled ? mergeAdmittedPluginSettingsPages({
         baseCatalog: SETTINGS_PAGE_CATALOG, projection: pluginUiProjection, locale, localize,
     }) : [], [enabled, pluginUiProjection, locale, localize]);
     const tree = React.useMemo(() => resolveTree(catalog, {
         useProfiles, devModeEnabled, tauriDesktop, features: featureSnapshot, teamsAdmitted, homeAdministrationAdmitted,
-        paidPlans,
-    }), [catalog, paidPlans, devModeEnabled, featureSnapshot, teamsAdmitted, homeAdministrationAdmitted, locale, tauriDesktop, useProfiles]);
+        planSurface,
+    }), [catalog, planSurface, devModeEnabled, featureSnapshot, teamsAdmitted, homeAdministrationAdmitted, locale, tauriDesktop, useProfiles]);
     // Visibility does not retire a mounted route's identity; plugin lifecycle still owns its leaves.
     const flat = React.useMemo(() => flattenSettingsPageCatalog(catalog), [catalog]);
     const activePageId = React.useMemo(() => resolveActivePageIdFromPathname(pathname ?? '/', flat), [flat, pathname]);

@@ -34,6 +34,25 @@ export function usePlanSurfacePresentation(plansEnabled: boolean): Readonly<{ pa
     return { paidPlans: plansEnabled && decision?.state === 'enabled' };
 }
 
-export function planSurfaceTitle(visibility: Pick<PlanSurfaceVisibility, 'paidPlans'>): string {
-    return visibility.paidPlans ? t('planSurface.titlePlans') : t('planSurface.titleSupport');
+export type PlanSurfaceKind = 'paid' | 'supporter' | 'limits';
+
+export function resolvePlanSurfaceKind({ paidPlans, supporter, isOfficialCloud }: Readonly<{
+    paidPlans: boolean;
+    supporter: boolean;
+    isOfficialCloud: boolean;
+}>): PlanSurfaceKind {
+    if (paidPlans) return 'paid';
+    return supporter && !isOfficialCloud ? 'supporter' : 'limits';
+}
+
+export function planSurfaceTitle(kind: PlanSurfaceKind): string {
+    return kind === 'supporter' ? t('planSurface.titleSupport') : t('planSurface.titlePlans');
+}
+
+export function planSurfaceSubtitle(kind: PlanSurfaceKind): string {
+    switch (kind) {
+        case 'paid': return t('planSurface.rowSubtitlePlans');
+        case 'supporter': return t('planSurface.rowSubtitleSupport');
+        case 'limits': return t('artifacts.browser.storageView.settingsSubtitle');
+    }
 }

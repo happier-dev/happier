@@ -8,6 +8,7 @@ import { BACKUP_VAULT_CHECKOUT_EMAIL_PATH, type AccountPlanResponseV1, type Plan
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { renderScreen } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
@@ -30,6 +31,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 
 import { PlanHistoryBody, PlanHistorySection } from './PlanHistorySection';
+import { t } from '@/text';
 import { PlanSupporterScreen } from './PlanSupporterScreen';
 
 vi.mock('@/components/qr', () => ({ QRCode: () => null }));
@@ -91,9 +93,9 @@ const stylePickers = (screen: Awaited<ReturnType<typeof renderScreen>>) => scree
 const texts = (root: { findAll: (predicate: (node: { type: unknown; props: Record<string, unknown> }) => boolean) => Array<{ props: { children?: unknown } }> }) =>
     root.findAll((node) => node.type === 'Text').map((node) => node.props.children).flat(Infinity).filter((value) => typeof value === 'string').join(' | ');
 
-function publishPlansFeatures(serverId: string, paid: boolean) {
+function publishPlansFeatures(serverId: string, paid: boolean, supporter = true) {
     const features = createRootLayoutFeaturesResponse({
-        features: { plans: { enabled: true, paid: { enabled: paid } }, supporter: { enabled: true } },
+        features: { plans: { enabled: true, paid: { enabled: paid } }, supporter: { enabled: supporter } },
     });
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
     return features;
@@ -118,6 +120,38 @@ describe('PlanSupporterScreen', () => {
         expect(screen.findAllHostsByTestId('plan-ladder').length > 0).toBe(paid);
         expect(screen.findAllHostsByTestId('plan-funding-entry').length > 0).toBe(paid);
         await screen.unmount();
+    });
+
+    it('opens Account Storage from the neutral Plans header on a base-only Home', async () => {
+        await upsertAndActivateServer({ serverUrl: 'https://qa-plans.example.test' });
+        const { serverId } = getActiveServerSnapshot();
+        publishPlansFeatures(serverId, false, false);
+        const base = freeOnCloud([]);
+        respond = () => Response.json({
+            ...base,
+            offers: { ...base.offers!, supporter: null },
+        });
+        const { WorkspaceRouteBody: PlansRoute } = await import('@/app/(app)/settings/plan');
+        const push = vi.fn();
+        const screen = await renderScreen(
+            <DestinationInstanceContext.Provider value={{
+                tabId: 'plans', ref: { kind: 'settings', params: { pageId: 'plan' } }, pathname: SETTINGS_ROUTES.plan,
+                focused: true, visible: true, isFocused: () => true,
+                navigation: { push, replace: () => {}, back: () => {} },
+            }}>
+                <PlansRoute />
+            </DestinationInstanceContext.Provider>,
+        );
+        try {
+            await vi.waitFor(() => expect(planReads).toBe(1));
+            expect(screen.getTextContent()).toContain(t('planSurface.titlePlans'));
+            expect(screen.getTextContent()).not.toContain(t('planSurface.titleSupport'));
+            expect(screen.findByTestId('plan-ladder')).toBeNull();
+            await screen.pressByTestIdAsync('plan-account-storage');
+            expect(push.mock.calls.map(([href]) => href)).toEqual([SETTINGS_ROUTES.storage]);
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('shows storage and pin limits on a base-only Home with unlimited retention', async () => {

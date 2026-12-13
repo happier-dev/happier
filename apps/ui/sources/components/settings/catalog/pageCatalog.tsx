@@ -96,8 +96,8 @@ export const SETTINGS_PAGE_CATALOG: readonly SettingsPageNode[] = [
                         icon: ({ theme }) => <Icon name="hard-drives" size={16} color={theme.colors.text.secondary} />,
                     },
                     {
-                        // Exists while either bit is on. `useResolvedSettingsPageIdentity` names it "Plans" where paid
-                        // plans are offered, else "Support Happier"; search finds it by that second name everywhere.
+                        // Exists while either bit is on. The resolved page identity supplies the selected Home's title.
+                        // Search also accepts the existing Support Happier keyword.
                         id: 'plan',
                         titleKey: 'planSurface.titleSupport',
                         subtitleKey: 'planSurface.rowSubtitleSupport',

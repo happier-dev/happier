@@ -62,7 +62,7 @@ import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExe
 import { t } from '@/text';
 
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import { planSurfaceTitle, usePlanSurfacePresentation } from './usePlanSurfaceVisibility';
+import { planSurfaceSubtitle, planSurfaceTitle, resolvePlanSurfaceKind, usePlanSurfacePresentation } from './usePlanSurfaceVisibility';
 import { useBackupVaultCheckoutEmailOffer } from './useBackupVaultCheckoutEmailOffer';
 
 const COMPACT_BELOW_PX = 620;
@@ -97,7 +97,7 @@ export type PlanSupporterScreenProps = Readonly<{
 }>;
 
 /**
- * Settings › Plans on Homes with paid offers, or Support Happier.
+ * Settings › Plans, or Support Happier on self-hosted Homes with just the Supporter offer.
  *
  * Plan details come from one `GET /v1/account/plan`. A read that failed with nothing known
  * renders an error and never a plan; a later failure keeps the last-known page with a quiet line.
@@ -310,7 +310,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         if (!result.ok) setInlineError(t('planSurface.ringFailed'));
     }, [actions]);
 
-    const title = planSurfaceTitle({ paidPlans });
+    const presentation = resolvePlanSurfaceKind({ paidPlans, supporter: props.supporter, isOfficialCloud });
+    const title = planSurfaceTitle(presentation);
     const currentPlan = paidPlans && data?.plan ? data.plan : null;
     const planPeriod = data?.plan ? formatPlanPeriod(data.plan, data.offers?.plans.find((plan) => plan.id === planId)?.prices ?? []) : null;
     const manageable = Boolean(currentPlan) && (hostedCheckout || (storeCheckout && (currentPlan?.source === 'app_store' || currentPlan?.source === 'play')));
@@ -338,7 +339,16 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         <SettingsPageHeader
             title={title}
             titleAccessory={data ? <PlanChip data={data} selfHosted={!isOfficialCloud} /> : undefined}
-            description={t('planSurface.supportLede')}
+            description={presentation === 'supporter' ? t('planSurface.supportLede') : planSurfaceSubtitle(presentation)}
+            actions={presentation === 'limits' ? (
+                <RoundButton
+                    size="small"
+                    display="secondary"
+                    title={t('artifacts.browser.storageView.title')}
+                    onPress={() => router.push(SETTINGS_ROUTES.storage)}
+                    testID="plan-account-storage"
+                />
+            ) : undefined}
         />
     );
 
