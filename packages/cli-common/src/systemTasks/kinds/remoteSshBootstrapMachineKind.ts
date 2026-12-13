@@ -363,6 +363,8 @@ export type RemoteSshBootstrapMachineDeps = Readonly<{
   }>) => Promise<void | Readonly<{ binaryPath: string; initialAdminAccess?: MachineAdminAccessV1 }>>;
   approveLocalAuthRequest: (params: Readonly<{
     publicKey: string;
+    machineId?: string;
+    installationId?: string;
     homeServerIdentityId: string;
     parsed: RemoteBootstrapMachineParams;
     // Verbatim short-lived v3 pairing context plus the requester's
@@ -1205,6 +1207,8 @@ async function runRemoteMachineBootstrapRecipe({
           try {
             await (approveAdmittedEnrollmentRequest ?? approveLocalAuthRequest)({
               publicKey,
+              ...(typeof requestPayload.machineId === 'string' ? { machineId: requestPayload.machineId } : {}),
+              ...(typeof requestPayload.installationId === 'string' ? { installationId: requestPayload.installationId } : {}),
               homeServerIdentityId,
               parsed: parsedLocalForApproval,
               ...(requestPayload.pairing !== undefined && requestPayload.pairing !== null
