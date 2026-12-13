@@ -68,8 +68,7 @@ export function projectProviderAccountUsageQuotaReadV1(input: Readonly<{ input: 
   const requestedSnapshots = history?.entries.map(entry => entry.snapshot);
   const detailSnapshots = exactHistory === history ? requestedSnapshots : exactHistory?.entries.map(entry => entry.snapshot);
   const range = input.input.projection?.range ?? input.input.history?.range;
-  const retainedSnapshots = input.daySummaries?.flatMap(day => day.windows.flatMap(window =>
-    window.counterDropWitnesses ? [window.lastSnapshot, ...window.counterDropWitnesses] : [window.lastSnapshot]));
+  const retainedSnapshots = readRetainedProviderAccountUsageWindowSnapshots(input.daySummaries);
   const selectedRetained = range ? retainedSnapshots?.filter(snapshot => snapshot.fetchedAtMs >= range.startAtMs && snapshot.fetchedAtMs < range.endAtMs) : retainedSnapshots;
   const selectedDetails = recentRead && range ? detailSnapshots?.filter(snapshot => snapshot.fetchedAtMs >= range.startAtMs && snapshot.fetchedAtMs < range.endAtMs) : detailSnapshots;
   const snapshots = mergeRetainedUsageSnapshots(selectedDetails, selectedRetained);
@@ -112,6 +111,17 @@ export function projectProviderAccountUsageQuotaReadV1(input: Readonly<{ input: 
   const { history: _history, ...page } = result;
   const pageFacts = result.pageFacts ?? getProviderAccountUsageQuotaPageFactsV1(result, operands);
   return { ...page, ...(pageFacts ? { pageFacts } : {}) };
+}
+
+function readRetainedProviderAccountUsageWindowSnapshots(daySummaries: readonly ProviderAccountUsageDaySummaryV1[] | undefined) {
+  return daySummaries?.flatMap(day => day.windows.flatMap(window =>
+    window.counterDropWitnesses ? [window.lastSnapshot, ...window.counterDropWitnesses] : [window.lastSnapshot]));
+}
+
+/** Qualify current-window pace with the same exact and retained evidence as the Usage quota projection. */
+export function readProviderAccountUsagePaceHistoryV1(exactSnapshots: readonly ProviderAccountUsageSnapshotV1[],
+  daySummaries: readonly ProviderAccountUsageDaySummaryV1[]) {
+  return mergeRetainedUsageSnapshots(exactSnapshots, readRetainedProviderAccountUsageWindowSnapshots(daySummaries));
 }
 
 /** Retained meter endpoints survive detail retention; exact admitted observations win an overlapping endpoint. */

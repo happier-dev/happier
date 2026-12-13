@@ -9,6 +9,7 @@ import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/proto
 import { isProviderAccountUsageOwnershipRefusalCode, isProviderAccountUsageSourceLinkFailureCode, createProviderAccountUsageDaySummaryAdmission, persistProviderAccountUsageWithDaySummaries } from '../accountUsage/persistence';
 import type { UsageDaySummaryMaintenance } from '../accountUsage/persistence';
 import { createDaySummaryMaintenanceIndexReader } from '../accountUsage/dailySummaryPersistence';
+import { readProviderAccountUsagePaceTransitionV4 } from '../accountUsage/readQuota';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import { canRetainUsageReadFailure } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { isUsageQuotaNotificationEnabled, UsageQuotaNotificationKindV1Schema, type UsageQuotaNotificationsV1 } from '@happier-dev/protocol/account/settings/usagePacingPreferencesV1';
@@ -680,6 +681,7 @@ export type ConnectedServiceUsageSnapshotTransition = Readonly<{
   profileId: string;
   previous: ProviderAccountUsageSnapshotV1 | null;
   snapshot: ProviderAccountUsageSnapshotV1;
+  readAcceptedPace?: (nowMs: number) => ReturnType<typeof readProviderAccountUsagePaceTransitionV4>;
 }>;
 
 function extractActiveBindings(
@@ -1721,7 +1723,7 @@ export class ConnectedServiceQuotasCoordinator {
           return { ...unavailable('refresh_unavailable'), receipt };
         }
         await this.recordQualifiedPolledAccountUsageLocally({
-          profile: refreshed.profile, snapshot, usageIdentity: refreshed.usageIdentity,
+          profile: refreshed.profile, snapshot, usageIdentity: refreshed.usageIdentity, storage, signal,
           sourceProviderAccountId: refreshed.profile.providerIdentity?.accountId?.trim() ?? '',
           groupContexts, qualifiedGroupTargets: [], switchEvaluationTargets: [], emitLiveLifecycle: true,
         });
@@ -4145,7 +4147,7 @@ export class ConnectedServiceQuotasCoordinator {
       if (!await this.persistQualifiedConnectedAccountQuota({ storage: input.storage, profile, snapshot, basis, signal: input.signal })) {
         throw new Error('Qualified completion observation could not be published');
       }
-      await this.recordQualifiedPolledAccountUsageLocally({ profile, snapshot, usageIdentity,
+      await this.recordQualifiedPolledAccountUsageLocally({ profile, snapshot, usageIdentity, storage: input.storage, signal: input.signal,
         sourceProviderAccountId: profile.providerIdentity?.accountId?.trim() ?? '',
         groupContexts: [], qualifiedGroupTargets: [], switchEvaluationTargets: [], emitLiveLifecycle: true });
       return snapshot;
@@ -4518,6 +4520,8 @@ export class ConnectedServiceQuotasCoordinator {
     groupContexts: ReadonlyArray<ConnectedServiceQuotaGroupContext>;
     qualifiedGroupTargets: ReadonlyArray<ActiveGroupQuotaSwitchTarget>;
     switchEvaluationTargets: ActiveGroupQuotaSwitchTarget[];
+    storage?: QuotaAccountStorage;
+    deferLifecycle?: (notify: () => void | Promise<void>) => void;
     /**
      * Freshly written rows emit the live lifecycle edge; a freshly opened authoritative server
      * row only hydrates the local store passively and must stay cold (no live edge, no provider
@@ -4567,10 +4571,25 @@ export class ConnectedServiceQuotasCoordinator {
       input.signal?.throwIfAborted();
     }
     if (accepted) store.publishAdvancedSnapshot?.(previous, accepted);
-    if (input.emitLiveLifecycle && mutation.snapshotAdvanced && this.onAccountUsageSnapshotAccepted) {
-      await this.onAccountUsageSnapshotAccepted({ phase: 'observed', serviceId, profileId: accountId,
-        previous, snapshot: store.resolveRecordId(mutation.recordId) ?? input.snapshot }, input.signal);
-      input.signal?.throwIfAborted();
+    const notify = this.onAccountUsageSnapshotAccepted;
+    if (accepted && notify) {
+      const { storage, signal } = input;
+      const readAcceptedPace = storage && previous ? async (nowMs: number) => {
+        try {
+          return await readProviderAccountUsagePaceTransitionV4({ previous, current: accepted, nowMs }, {
+            credentials: this.credentials, accountMode: storage.admitted.mode, material: storage.admitted.material ?? undefined,
+            recoveryReader: storage.recoveryReader, signal,
+          });
+        } catch (error) {
+          signal?.throwIfAborted();
+          logger.infoFile('[ConnectedServices] Accepted pace history unavailable for notification', { code: readActionErrorCodeV1(error) });
+          return [];
+        }
+      } : undefined;
+      const emit = () => notify({ phase: 'observed', serviceId, profileId: accountId, previous, snapshot: accepted, readAcceptedPace }, signal);
+      if (input.deferLifecycle) input.deferLifecycle(emit);
+      else await emit();
+      signal?.throwIfAborted();
     }
     if (!accountId) return;
 
@@ -4830,7 +4849,7 @@ export class ConnectedServiceQuotasCoordinator {
     const summaryWorkByRecord = new Map<string, {
       throughMs: number;
       target: UsageDaySummaryTarget;
-      settle: Array<(maintained: boolean) => void>;
+      settle: Array<(maintained: boolean) => void | Promise<void>>;
     }>();
     const stageDaySummaries = (recordId: string, throughMs: number, target: UsageDaySummaryTarget) => {
       const work = summaryWorkByRecord.get(recordId);
@@ -5157,8 +5176,13 @@ export class ConnectedServiceQuotasCoordinator {
           trace,
         });
         if (!written) return;
+        const summaryWork = summaryWorkByRecord.get(snapshot.recordId);
         await this.recordQualifiedPolledAccountUsageLocally({
           signal: input.signal,
+          storage: input.storage,
+          // The accepted-history reader uses the settled day coverage, so use
+          // the existing per-record settlement for this scheduled observation.
+          deferLifecycle: summaryWork ? notify => { summaryWork.settle.push(notify); } : undefined,
           profile,
           usageIdentity: invocation.usageIdentity,
           snapshot,
@@ -5255,7 +5279,7 @@ export class ConnectedServiceQuotasCoordinator {
       });
       const maintained = result.status === 'written' || result.status === 'unsupported'
         || result.status === 'conflict' || result.status === 'refused';
-      for (const settle of work.settle) settle(maintained);
+      await Promise.all(work.settle.map(settle => settle(maintained)));
     }));
     for (const summary of summaries) {
       if (summary.status === 'rejected') throw summary.reason;

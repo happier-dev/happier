@@ -2,7 +2,7 @@ import type { AccountSettings } from '@happier-dev/protocol';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { isUsageQuotaNotificationEnabled, type UsageQuotaNotificationsV1 } from '@happier-dev/protocol/account/settings/usagePacingPreferencesV1';
 import { deriveProviderAccountUsagePace, hasProviderAccountUsageWitnessedReset,
-  providerAccountUsagePaceWindowIdentityKey, resolveProviderAccountUsagePaceWindow } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
+  providerAccountUsagePaceWindowIdentityKey, resolveProviderAccountUsagePaceWindow, type ProviderAccountUsagePaceV1 } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
 import { projectProviderAccountSubscriptionPeriodEvent } from '@happier-dev/protocol/connect/accountSubscription';
 import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/connect/quotaObservationTime';
 import { ConnectedServiceUsageNotificationV1Schema, type ConnectedServiceUsageNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
@@ -28,8 +28,8 @@ function readUsageQuotaNotificationsPreferences(settings: AccountSettings | null
   return parsed;
 }
 
-/** Live accepted B observations supply both sides; absent history is hydration, never a crossing. */
-function deriveUsageNotifications(transition: ConnectedServiceUsageSnapshotTransition & Readonly<{ preferences: UsageQuotaNotificationsV1 }>, nowMs: number): ConnectedServiceUsageNotificationV1[] {
+/** Live accepted B observations supply both sides; hydration never produces a crossing. */
+async function deriveUsageNotifications(transition: ConnectedServiceUsageSnapshotTransition & Readonly<{ preferences: UsageQuotaNotificationsV1 }>, nowMs: number): Promise<ConnectedServiceUsageNotificationV1[]> {
   const { snapshot, previous } = transition;
   if (!previous || previous.recordId !== snapshot.recordId) return [];
   const events: ConnectedServiceUsageNotificationV1[] = [];
@@ -51,7 +51,24 @@ function deriveUsageNotifications(transition: ConnectedServiceUsageSnapshotTrans
   }
   if (previous.observedAtMs >= snapshot.observedAtMs || snapshot.state !== 'loaded_data' || previous.state !== 'loaded_data'
     || !isConnectedServiceQuotaObservationFresh({ observedAtMs: snapshot.observedAtMs, nowMs, maxAgeMs: snapshot.staleAfterMs })) return events;
-  for (const meter of snapshot.meters) {
+  const emitPaceEvidence = (kind: 'pace' | 'almost_out', value: Extract<ProviderAccountUsagePaceV1, { status: 'available' }>) => {
+    events.push(ConnectedServiceUsageNotificationV1Schema.parse({ topic: 'connected_service_usage', kind,
+      serviceId: transition.serviceId, profileId: transition.profileId,
+      issueFingerprint: JSON.stringify([providerAccountUsagePaceWindowIdentityKey(value.window), kind]),
+      evidence: { ...value.window, observedAtMs: snapshot.observedAtMs,
+        previousObservedAtMs: previous.observedAtMs, witnessedAtMs: snapshot.observedAtMs,
+        usedFraction: value.usedFraction, elapsedFraction: value.elapsedFraction, pace: value.pace,
+        projectedResetUtilizationFraction: value.projectedResetUtilizationFraction,
+        qualification: value.qualification, sampleCount: value.sampleCount } }));
+  };
+  if (transition.preferences.pace) {
+    for (const { previous: prior, current: next } of await transition.readAcceptedPace?.(nowMs) ?? []) {
+      if (prior.status === 'available' && next.status === 'available' && prior.pace <= 1 && next.pace > 1) emitPaceEvidence('pace', next);
+    }
+  }
+  const remainingThreshold = transition.preferences.almostOutRemainingFraction;
+  const checkOtherMeterEdges = transition.preferences.reset || transition.preferences.unused || remainingThreshold !== null;
+  for (const meter of checkOtherMeterEdges ? snapshot.meters : []) {
     const prior = deriveProviderAccountUsagePace({ snapshot: previous, meterId: meter.meterId, nowMs: previous.observedAtMs });
     const nextWindow = resolveProviderAccountUsagePaceWindow(snapshot, meter.meterId);
     const priorWindow = resolveProviderAccountUsagePaceWindow(previous, meter.meterId);
@@ -73,22 +90,11 @@ function deriveUsageNotifications(transition: ConnectedServiceUsageSnapshotTrans
           sampleCount: prior.sampleCount } }));
       continue;
     }
-    if (prior.status !== 'available' || windowIdentity !== providerAccountUsagePaceWindowIdentityKey(priorWindow)) continue;
+    if (remainingThreshold === null || prior.status !== 'available' || windowIdentity !== providerAccountUsagePaceWindowIdentityKey(priorWindow)) continue;
     const next = deriveProviderAccountUsagePace({ snapshot, meterId: meter.meterId, nowMs, history: [previous] });
-    if (next.status !== 'available') continue;
-    const emit = (kind: ConnectedServiceUsageNotificationV1['kind']) => {
-      events.push(ConnectedServiceUsageNotificationV1Schema.parse({ topic: 'connected_service_usage', kind,
-        serviceId: transition.serviceId, profileId: transition.profileId,
-        issueFingerprint: fingerprint(kind),
-        evidence: { ...next.window, observedAtMs: snapshot.observedAtMs,
-          previousObservedAtMs: previous.observedAtMs, witnessedAtMs: snapshot.observedAtMs,
-          usedFraction: next.usedFraction, elapsedFraction: next.elapsedFraction, pace: next.pace,
-          projectedResetUtilizationFraction: next.projectedResetUtilizationFraction,
-          qualification: next.qualification, sampleCount: next.sampleCount } }));
-    };
-    if (prior.pace <= 1 && next.pace > 1) emit('pace');
-    const remainingThreshold = transition.preferences.almostOutRemainingFraction;
-    if (remainingThreshold !== null && 1 - prior.usedFraction > remainingThreshold && 1 - next.usedFraction <= remainingThreshold) emit('almost_out');
+    if (next.status === 'available' && 1 - prior.usedFraction > remainingThreshold && 1 - next.usedFraction <= remainingThreshold) {
+      emitPaceEvidence('almost_out', next);
+    }
   }
   const creditExpiryBeforeMs = transition.preferences.creditExpiryBeforeMs;
   if (creditExpiryBeforeMs !== null) {
@@ -159,7 +165,7 @@ export async function dispatchConnectedServiceQuotaLifecycleNotificationAsync(pa
   if (transition.phase === 'observed') {
     const nowMs = (params.nowMs ?? Date.now)();
     const preferences = readUsageQuotaNotificationsPreferences(params.settings);
-    const enabledEvents = deriveUsageNotifications({ ...transition, preferences }, nowMs)
+    const enabledEvents = (await deriveUsageNotifications({ ...transition, preferences }, nowMs))
       .filter((event) => isUsageQuotaNotificationEnabled(preferences, event.kind));
     if (enabledEvents.length <= 1) {
       const onlyEvent = enabledEvents[0];

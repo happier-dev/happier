@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
+import { deriveProviderAccountUsagePace } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
+import { buildProviderAccountUsageDaySummaryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+import { readProviderAccountUsagePaceTransitionV4 } from '../accountUsage/readQuota';
 
 import { dispatchConnectedServiceQuotaLifecycleNotificationAsync as dispatchNotification } from './dispatchConnectedServiceQuotaLifecycleNotification';
 import { NotificationChannelRecordV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
@@ -36,6 +39,13 @@ function usageSnapshot(observedAtMs: number, used: number, resetAtMs = 1000) {
 function accountToken(accountId: string): string {
   // The authenticated HTTP boundary is mocked; its Account subject uses the real token reader.
   return `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+}
+
+function monotonicPaceReader(previous: ReturnType<typeof usageSnapshot>, snapshot: ReturnType<typeof usageSnapshot>) {
+  return async (nowMs: number) => [{ meterId: 'weekly',
+    previous: deriveProviderAccountUsagePace({ snapshot: previous, meterId: 'weekly', nowMs: previous.observedAtMs }),
+    current: deriveProviderAccountUsagePace({ snapshot, meterId: 'weekly', nowMs, history: [previous] }),
+  }];
 }
 
 type SendToAllDevicesAsync = (title: string, body: string, data: Record<string, unknown>) => Promise<boolean>;
@@ -79,8 +89,10 @@ describe('dispatchConnectedServiceQuotaLifecycleNotificationAsync', () => {
     const base = { settings: accountSettingsParse({ usageQuotaNotificationsV1: { pace: true } }), pluginNotifications: null,
       notificationChannelCatalog: { status: 'ready' as const, revision: 1, diagnostics: [], channels: [] },
       usageNoticeArtifactStore: { accountId: 'owner', store }, nowMs: () => 600, dedupeWindowMs: 0 };
+    const previous = usageSnapshot(500, 40);
+    const snapshot = usageSnapshot(600, 70);
     const transition = { phase: 'observed' as const, serviceId: 'happier.agent.codex/openai-codex', profileId: 'account',
-      previous: usageSnapshot(500, 40), snapshot: usageSnapshot(600, 70) };
+      previous, snapshot, readAcceptedPace: monotonicPaceReader(previous, snapshot) };
     await dispatchNotification({ ...base, transition: { ...transition, previous: null } });
     expect(created).toEqual([]);
     await dispatchNotification({ ...base, transition });
@@ -137,11 +149,13 @@ describe('dispatchConnectedServiceQuotaLifecycleNotificationAsync', () => {
     });
     const store = createAccountArtifactStore({ credentials: { token: accountToken('owner'), encryption: null },
       getAccountEncryptionMode: async () => 'plain' });
+    const previous = usageSnapshot(500, 40);
+    const snapshot = usageSnapshot(600, 70);
     await expect(dispatchNotification({ settings: accountSettingsParse({ usageQuotaNotificationsV1: { pace: true } }),
       notificationChannelCatalog: { status: 'ready', revision: 1, diagnostics: [], channels: [] }, pluginNotifications: null,
       usageNoticeArtifactStore: { accountId: 'foreign', store },
       transition: { phase: 'observed', serviceId: 'happier.agent.codex/openai-codex', profileId: 'account',
-        previous: usageSnapshot(500, 40), snapshot: usageSnapshot(600, 70) }, nowMs: () => 600, dedupeWindowMs: 0 }))
+        previous, snapshot, readAcceptedPace: monotonicPaceReader(previous, snapshot) }, nowMs: () => 600, dedupeWindowMs: 0 }))
       .rejects.toMatchObject({ code: 'notice_account_scope_mismatch' });
     expect(created).toEqual([]);
   });
@@ -157,7 +171,8 @@ describe('dispatchConnectedServiceQuotaLifecycleNotificationAsync', () => {
     const emit = async (settings: ReturnType<typeof accountSettingsParse>, current = snapshot) => {
       await dispatchNotification({ settings, notificationChannelCatalog, pluginNotifications: null,
         expoPushSender: { sendToAllDevicesAsync: async (_title, _body, data) => { sent.push(requireNotificationData(data)); return true; } },
-        transition: { phase: 'observed', serviceId: 'happier.agent.codex/openai-codex', profileId: 'account', previous, snapshot: current },
+        transition: { phase: 'observed', serviceId: 'happier.agent.codex/openai-codex', profileId: 'account',
+          previous, snapshot: current, readAcceptedPace: monotonicPaceReader(previous, current) },
         nowMs: () => 600, dedupeWindowMs: 0 });
     };
     await emit(accountSettingsParse({}));
@@ -235,6 +250,55 @@ describe('dispatchConnectedServiceQuotaLifecycleNotificationAsync', () => {
     await emit(expired, { ...expired, observedAtMs: 1700, fetchedAtMs: 1700 });
     expect(sent).toHaveLength(1);
   });
+  it('uses the accepted cross-day pace projection for a crossing, including retained counter resets and missing evidence', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const settings = accountSettingsParse({ usageQuotaNotificationsV1: { pace: true },
+      attentionDeliveryPolicyV1: { channels: { expo_push: { previewBehavior: 'include_preview' } } } });
+    const notificationChannelCatalog = { status: 'ready' as const, revision: 1, diagnostics: [], channels: [NotificationChannelRecordV1Schema.parse({
+      v: 1, id: 'push', kind: 'expo_push', enabled: true, topics: { connectedServiceUsage: true },
+    })] };
+    const day = 86_400_000;
+    const reset = day + 500;
+    const previous = usageSnapshot(day, 40, reset);
+    const snapshot = usageSnapshot(day + 100, 80, reset);
+    const meterId = 'weekly';
+    const credentials = { token: accountToken('owner'), encryption: null };
+    const emit = async (earlyUsed: number, missingDay = false) => {
+      const first = usageSnapshot(day - 100, earlyUsed, reset);
+      const summary = (dayStartAtMs: number, snapshots: ReadonlyArray<typeof snapshot>) => ({ dayStartAtMs,
+        payload: { v: 1, coverage: { observationCount: 0, frontier: null }, content: { t: 'plain',
+          v: buildProviderAccountUsageDaySummaryV1({ recordId: snapshot.recordId, dayStartAtMs, snapshots }) } } });
+      const summaries = [summary(0, [first]), summary(day, [previous, snapshot])];
+      artifactNetwork.get.mockImplementation(async (url: string) => {
+        const { pathname, searchParams } = new URL(url);
+        const query = JSON.parse(searchParams.get('query')!);
+        expect(query.recordId).toBe(snapshot.recordId);
+        if (pathname.endsWith('/day-summaries')) {
+          expect(query.includeCoverage).toBe(true);
+          return { status: 200, data: { summaries: missingDay ? summaries.slice(1) : summaries,
+            missingDays: missingDay ? [{ dayStartAtMs: 0,
+              coverage: { observationCount: 1, frontier: { id: 'first', observedAtMs: first.fetchedAtMs } } }] : [] } };
+        }
+        expect(pathname).toMatch(/\/history$/);
+        return { status: 200, data: { entries: [], nextCursor: null } };
+      });
+      const readAcceptedPace = vi.fn(async (nowMs: number) => await readProviderAccountUsagePaceTransitionV4(
+        { previous, current: snapshot, nowMs }, { credentials, accountMode: 'plain' },
+      ));
+      const transition = { phase: 'observed' as const, serviceId: 'happier.agent.codex/openai-codex',
+        profileId: 'account', previous, snapshot, readAcceptedPace };
+      await dispatchConnectedServiceQuotaLifecycleNotificationAsync({ settings, notificationChannelCatalog,
+        expoPushSender: { sendToAllDevicesAsync: async (_title, _body, data) => { sent.push(requireNotificationData(data)); return true; } },
+        transition, nowMs: () => snapshot.observedAtMs, dedupeWindowMs: 0 });
+      return await readAcceptedPace.mock.results[0]?.value;
+    };
+    expect(await emit(70)).toMatchObject([{ meterId, current: { status: 'unavailable', reason: 'counter_reset' } }]);
+    expect(sent).toEqual([]);
+    expect(await emit(10, true)).toMatchObject([{ meterId, current: { status: 'unavailable', reason: 'not_loaded' } }]);
+    expect(sent).toEqual([]);
+    await emit(10);
+    expect(sent).toMatchObject([{ kind: 'pace', evidence: { meterId, observedAtMs: day + 100, previousObservedAtMs: day, sampleCount: 3 } }]);
+  });
   it('primes hydration, emits witnessed opted-in crossings once, and suppresses repeats in the same window', async () => {
     const sent: Array<Record<string, unknown>> = [];
     const settings = accountSettingsParse({ usageQuotaNotificationsV1: { pace: true, reset: true, unused: true },
@@ -248,7 +312,8 @@ describe('dispatchConnectedServiceQuotaLifecycleNotificationAsync', () => {
       await dispatchConnectedServiceQuotaLifecycleNotificationAsync({ settings, notificationChannelCatalog,
         expoPushSender: { sendToAllDevicesAsync: async (_title, _body, data) => { sent.push(requireNotificationData(data)); return true; } },
         transition: { ...{sessionIds: ['session'], groupId: 'pool', activeProfileId: 'account', resetAtMs: 1000, reason: 'observation'},
-          phase: 'observed', serviceId: 'happier.agent.codex/openai-codex', profileId: 'account', previous, snapshot },
+          phase: 'observed', serviceId: 'happier.agent.codex/openai-codex', profileId: 'account', previous, snapshot,
+          readAcceptedPace: previous ? monotonicPaceReader(previous, snapshot) : undefined },
         nowMs: () => snapshot.observedAtMs, dedupeWindowMs: 0 });
     };
     try {
@@ -288,13 +353,15 @@ describe('dispatchConnectedServiceQuotaLifecycleNotificationAsync', () => {
         v: 1, id: 'push', kind: 'expo_push', enabled: true, topics: { connectedServiceUsage: true },
       })] } });
     try {
+    const previous = usageSnapshot(500, 40);
+    const snapshot = usageSnapshot(600, 70);
     await dispatchConnectedServiceQuotaLifecycleNotificationAsync({ settings,
       notificationChannelCatalog: { status: 'ready', revision: 1, diagnostics: [], channels: [NotificationChannelRecordV1Schema.parse({
         v: 1, id: 'push', kind: 'expo_push', enabled: true, topics: {},
       })] },
       expoPushSender: { sendToAllDevicesAsync: async (_title, _body, data) => { sent.push(requireNotificationData(data)); return true; } },
       transition: { phase: 'observed', serviceId: 'happier.agent.codex/openai-codex', profileId: 'account',
-        previous: usageSnapshot(500, 40), snapshot: usageSnapshot(600, 70) },
+        previous, snapshot, readAcceptedPace: monotonicPaceReader(previous, snapshot) },
       nowMs: () => 600, dedupeWindowMs: 0,
     });
     expect(sent).toEqual([]);
@@ -304,7 +371,7 @@ describe('dispatchConnectedServiceQuotaLifecycleNotificationAsync', () => {
       })] },
       expoPushSender: { sendToAllDevicesAsync: async (_title, _body, data) => { sent.push(requireNotificationData(data)); return true; } },
       transition: { phase: 'observed', serviceId: 'happier.agent.codex/openai-codex', profileId: 'account',
-        previous: usageSnapshot(500, 40), snapshot: usageSnapshot(600, 70) },
+        previous, snapshot, readAcceptedPace: monotonicPaceReader(previous, snapshot) },
       nowMs: () => 600, dedupeWindowMs: 0,
     });
     expect(sent).toEqual([{ topic: 'connected_service_usage', kind: 'pace' }]);

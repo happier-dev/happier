@@ -16,6 +16,7 @@ import axios from 'axios';
 import credentialAxios from '@/api/client/credentialAxios';
 import { readConnectedServiceQuotaMeterExhaustion } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
 import { deriveProviderAccountUsagePace } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
+import { ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { buildProviderAccountUsageDaySummaryV1, ProviderAccountUsageDaySummaryBatchReadV1Schema, ProviderAccountUsageDaySummaryWriteV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { ApiClient } from '@/api/api';
@@ -4054,8 +4055,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         const catalogContent = sealNotificationChannelCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null,
           record: { v: 1, channels: [ExpoPushNotificationChannelRecordV1Schema.parse({ v: 1,
             id: 'bob-push', kind: 'expo_push', topics: { connectedServiceUsage: true } })] } });
-        const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
-          const path = new URL(url).pathname;
+        const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string, config) => {
+          const { pathname: path, searchParams } = new URL(url);
           if (path.endsWith('/profile')) return { status: 200, data: { id: 'bob' } };
           if (path.endsWith('/currentness')) return { status: 200, data: { mode: 'plain', version: 1,
             signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
@@ -4067,6 +4068,21 @@ describe('ConnectedServiceQuotasCoordinator', () => {
           if (path.endsWith('/qualified/accounts')) return { status: 200, data: { service: profile.ref.service, accounts: [] } };
           if (path.endsWith('/qualified/groups')) return { status: 200, data: { groups: [] } };
           if (path.endsWith('/qualified/quotas')) return { status: 404, data: {} };
+          if (path.endsWith('/provider-account-usage/day-summaries') || path.endsWith('/provider-account-usage/history')) {
+            expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+            const query = JSON.parse(searchParams.get('query')!);
+            if (path.endsWith('/day-summaries')) return { status: 200, data: { summaries: [], missingDays: [] } };
+            const snapshots = writes.filter(row => row.url.endsWith('/provider-account-usage') && row.data.status === 'ok')
+              .map(row => ProviderAccountUsageSnapshotV1Schema.parse(row.data.snapshot));
+            const entries = snapshots.map(snapshot => {
+              expect(query.recordId).toBe(snapshot.recordId);
+              return { id: String(snapshot.fetchedAtMs), observedAtMs: snapshot.fetchedAtMs, record: {
+                content: { t: 'plain', v: snapshot },
+                metadata: { fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs, status: 'ok' }, sources: [],
+              } };
+            });
+            return { status: 200, data: { entries, nextCursor: null } };
+          }
           if (path === '/v1/artifacts') return { status: 200, data: [] };
           // The canonical notice writer checks its private occurrence before creation.
           if (/^\/v1\/artifacts\/[^/]+$/.test(path)) return { status: 404, data: {} };
@@ -4137,7 +4153,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
           expect(notices, JSON.stringify({ noticeFailures,
             artifactReads: get.mock.calls.map(([url]) => new URL(url).pathname).filter(path => path.startsWith('/v1/artifacts')) })).toHaveLength(1);
           expect(notices[0]).toMatchObject({ url: 'https://bob-home.test/v1/artifacts', token: `Bearer ${credentials.token}` });
-          expect(decodePlainArtifactStoredContent(String(notices[0].data.header))).toMatchObject({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1, notice: { kind: 'pace' } });
+          expect(decodePlainArtifactStoredContent(String(notices[0].data.header))).toMatchObject({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1,
+            notice: { kind: 'pace', evidence: { observedAtMs: 600_000, previousObservedAtMs: 500_000, sampleCount: 2 } } });
           expect(pushes).toEqual(['connected_service_usage']);
           expect(writes.findIndex(row => row.url.endsWith('/provider-account-usage'))).toBeLessThan(writes.findIndex(row => row.url.endsWith('/artifacts')));
           expect(getActiveAccountSettingsSnapshot()?.settings).toBe(notificationSettings);
