@@ -37,14 +37,16 @@ import { PluginMark } from '../PluginMark';
 import { PluginRoutineOperationSettlementRow } from '../PluginMarketplaceSections';
 import { PluginReadOnlySnapshotNotice } from '../PluginReadOnlySnapshotNotice';
 import type { PluginMarketplaceCatalogEntry } from '../readPluginMarketplaceCatalog';
-import { PluginListingAddsSection, PluginListingFacts } from './PluginListingFacts';
+import { describePluginListingConsent, PluginListingAddsSection, PluginListingFacts } from './PluginListingFacts';
 import { usePluginInstallOnMachines } from './PluginInstallOnMachines';
 import { PluginProjectScopeItem } from '../detail/PluginProjectScopeItem';
-import { PluginSetupSection } from '../detail/PluginSetupSection';
+import { PluginSetupSectionView } from '../detail/PluginSetupSection';
 import { StorePresetEditorHandoff, type StorePresetChoice } from '@/components/store/presets/StoreAddToPreset';
 import type { StorePresetDoorItem } from '@/components/store/presets/storePresetDoor';
 import { PluginDetailGenericSettingsSection } from '../detail/PluginDetailGenericSettingsSection';
-import { usePluginSettingSetupObservations, usePluginSetupSettingsDeclaration } from '../model/useInstalledPluginSetup';
+import { useInstalledPluginSetup, usePluginSettingSetupObservations, usePluginSetupSettingsDeclaration } from '../model/useInstalledPluginSetup';
+import { settledInstalledPluginSetupKinds, type InstalledPluginSettledSetupKind } from '../model/installedPluginSetup';
+import type { PluginWorkflowContributionV1 } from '@happier-dev/protocol/plugins/manifest';
 
 /**
  * A marketplace listing before install (lab PL4): identity, what it is for and what it adds; beside
@@ -120,12 +122,16 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
         candidate.id === props.pluginId && candidate.sourceId === props.sourceId
     )) ?? null;
     const catalogAccountLifetime = state.catalogAccountLifetime;
-    const adds = entry ? <PluginListingAddsSection entry={entry}
-        onOpenSuggestedAutomation={catalogAccountLifetime ? async automation => {
-            const route = await preparePluginWorkflowTemplateDraft({ source: automation, accountLifetime: catalogAccountLifetime });
-            if (route && catalogAccountLifetime.isCurrent()) router.push(route as never);
-        } : undefined}
-    /> : null;
+    // One opener for the suggestion's Use control and its mounted agent command: a private, unsaved draft.
+    const openSuggestedAutomation = React.useCallback(async (automation: PluginWorkflowContributionV1) => {
+        if (!catalogAccountLifetime) return;
+        const route = await preparePluginWorkflowTemplateDraft({ source: automation, accountLifetime: catalogAccountLifetime });
+        if (route && catalogAccountLifetime.isCurrent()) router.push(route as never);
+    }, [catalogAccountLifetime, router]);
+    const renderAdds = (settledSetupKinds?: ReadonlySet<InstalledPluginSettledSetupKind>) => entry ? (
+        <PluginListingAddsSection entry={entry} settledSetupKinds={settledSetupKinds}
+            onOpenSuggestedAutomation={catalogAccountLifetime ? openSuggestedAutomation : undefined} />
+    ) : null;
     const resolveInstalledPluginId = React.useMemo(
         () => indexInstalledPluginIdsByCatalogEntry(state.installedPluginById),
         [state.installedPluginById],
@@ -186,15 +192,16 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
     const installedSetup = installedPluginId ? (
         <>
             <InstalledPluginListingSetup key={installedPluginId} pluginId={installedPluginId} title={title} host={host} project={project} state={state}
-                onAddToPreset={(choice, item) => setPresetHandoff({ choice, item })} />
-            <ItemGroup>
-                <PluginProjectScopeItem pluginId={installedPluginId} testID="settings.plugins.listing.projectScope" />
-                <Item
-                    testID="settings.plugins.listing.manage"
-                    title={t('settingsPlugins.managePlugin')}
-                    onPress={() => router.push(buildPluginDetailRoute(host, installedPluginId, project))}
-                />
-            </ItemGroup>
+                onAddToPreset={(choice, item) => setPresetHandoff({ choice, item })} renderAdds={renderAdds}>
+                <ItemGroup>
+                    <PluginProjectScopeItem pluginId={installedPluginId} testID="settings.plugins.listing.projectScope" />
+                    <Item
+                        testID="settings.plugins.listing.manage"
+                        title={t('settingsPlugins.managePlugin')}
+                        onPress={() => router.push(buildPluginDetailRoute(host, installedPluginId, project))}
+                    />
+                </ItemGroup>
+            </InstalledPluginListingSetup>
         </>
     ) : null;
     const installedStatus = entry && installed ? (
@@ -260,7 +267,7 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
                     {install}
                     {outcome}
                     {installedSetup}
-                    {adds}
+                    {installedSetup ? null : renderAdds()}
                     <PluginListingFacts entry={entry} />
                 </>
             ) : entry ? (
@@ -272,7 +279,7 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
                         {install}
                         {outcome}
                         {installedSetup}
-                        {adds}
+                        {installedSetup ? null : renderAdds()}
                     </ItemGroupColumn>
                     <ItemGroupColumn span={1}>
                         <PluginListingFacts entry={entry} />
@@ -315,18 +322,31 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
     );
 });
 
-function InstalledPluginListingSetup({ pluginId, title, host, project, state, onAddToPreset }: Readonly<{
+function InstalledPluginListingSetup({ pluginId, title, host, project, state, onAddToPreset, renderAdds, children }: React.PropsWithChildren<Readonly<{
     pluginId: string;
     title: string;
     host: PluginsSurfaceHost;
     project: QualifiedProjectKeyV1 | null;
     state: PluginSettingsScreenState;
     onAddToPreset: (choice: StorePresetChoice, item: StorePresetDoorItem) => void;
-}>) {
+    /** What it adds, reading the Setup kinds this plugin has finished (signed in, connected, set up). */
+    renderAdds: (settledSetupKinds: ReadonlySet<InstalledPluginSettledSetupKind>) => React.ReactNode;
+}>>) {
     const projection = state.pluginProjectionById[pluginId] ?? null;
     const reader = useActivePluginAccountAvailabilityReader(pluginId, { enabled: projection === null });
     const declaration = usePluginSetupSettingsDeclaration(pluginId, projection, reader);
     const setupSettings = usePluginSettingSetupObservations();
+    // One Setup read feeds both the checklist and What it adds; its observations are pushed, so both update together.
+    const setup = useInstalledPluginSetup({
+        pluginId,
+        host,
+        project,
+        projection: state.pluginProjectionV2,
+        machineId: state.executionMachineId,
+        serverId: state.executionServerId,
+        settings: projection || declaration ? setupSettings.settings : null,
+    });
+    const settledSetupKinds = React.useMemo(() => settledInstalledPluginSetupKinds(setup.steps), [setup.steps]);
     return (
         <>
             <PluginDetailGenericSettingsSection
@@ -343,25 +363,23 @@ function InstalledPluginListingSetup({ pluginId, title, host, project, state, on
                 presentation={{ kind: 'setupPresence' }}
                 onSetupObservation={setupSettings.publish}
             />
-            <PluginSetupSection
+            <PluginSetupSectionView
                 pluginId={pluginId}
                 title={title}
-                host={host}
-                project={project}
-                projection={state.pluginProjectionV2}
-                machineId={state.executionMachineId}
-                serverId={state.executionServerId}
-                settings={projection || declaration ? setupSettings.settings : null}
+                setup={setup}
                 onAddToPreset={onAddToPreset}
                 testID="settings.plugins.listing.setup"
             />
+            {/* Who can use it and Manage sit between Setup and what it adds. */}
+            {children}
+            {renderAdds(settledSetupKinds)}
         </>
     );
 }
 
 /**
- * Install, before the plugin is on the machine (lab ideas-1118-platform scene 2): one line saying where it goes and
- * that pressing Install & Trust is the consent, then the quiet "several machines" door on the left and the one
+ * Install, before the plugin is on the machine (lab ideas-1118-platform scene 2): one line saying where the code comes
+ * from, what it uses and where it goes, since pressing Install & Trust is the consent, then the quiet "several machines" door on the left and the one
  * primary action on the right edge. No card: it is the page's lead action, not a separate object.
  */
 function ListingInstall(props: Readonly<{
@@ -397,10 +415,11 @@ function ListingInstall(props: Readonly<{
                     {props.outcome.message}
                 </Text>
             ) : (
-                <Text style={styles.installNote}>
-                    {props.targetMachine
+                // Install is the consent: where the code comes from, what it uses and where it is trusted, in one line.
+                <Text testID="settings.plugins.listing.consent" style={styles.installNote}>
+                    {[...describePluginListingConsent(entry), props.targetMachine
                         ? t('settingsPlugins.surfaces.listingInstallsOn', { machine: props.targetMachine })
-                        : t('settingsPlugins.surfaces.listingChooseMachine')}
+                        : t('settingsPlugins.surfaces.listingChooseMachine')].join(' ')}
                 </Text>
             )}
             {entry.registrySelectionOrigin !== null ? (

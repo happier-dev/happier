@@ -31,6 +31,25 @@ export function describeRegistrySourceStatus(status: RegistrySourceStatusV1): st
 
 export type RegistryFailureStatus = Exclude<RegistrySourceStatusV1, { state: 'ok' }>;
 
+/**
+ * Who clears a source failure, for every Add-by-link input: the person's address (`field`), time or a Machine
+ * (`waits`, so trying the same input again can succeed), or nothing this input can change (`failed`).
+ * `null` when the code is not a registry source state.
+ */
+export function registrySourceFailureRecovery(state: string): 'field' | 'waits' | 'failed' | null {
+    switch (state) {
+        case 'invalid_source': return 'field';
+        case 'rate_limited':
+        case 'needs_machine': return 'waits';
+        case 'not_found':
+        case 'unreachable':
+        case 'auth_failed':
+        case 'restricted':
+        case 'newer_format': return 'failed';
+        default: return null;
+    }
+}
+
 /** Human-facing source identity and typed reason; transport exception text is never presentation input. */
 export function describeRegistrySourceFailure(status: RegistryFailureStatus | null, sourceTitle?: string | null): string {
     // A read that failed without a typed status still says what happened, never a bare "Unavailable".

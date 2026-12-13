@@ -11,7 +11,7 @@ import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import type { MountedAuthoringActionExecute } from '@/sync/ops/actions/sessionAuthoringActions';
-import { describeRegistrySourceStatus } from '@/registries/describeRegistrySourceStatus';
+import { describeRegistrySourceStatus, registrySourceFailureRecovery } from '@/registries/describeRegistrySourceStatus';
 import { t } from '@/text';
 
 import { previewRef, previewSource, previewSourceFacts } from './SkillPreviewRows';
@@ -79,13 +79,13 @@ export function SkillLinkInput(
       return;
     }
     if (!preview.ok) {
+      const sourceRecovery = preview.status ? registrySourceFailureRecovery(preview.status.state) : null;
       setState({
         kind: 'error',
         message: preview.status ? describeRegistrySourceStatus(preview.status)
           : describeSkillActionFailure({ code: preview.error, error: t('capabilities.skillAdd.link.failed') }),
         // An unreadable link is the field's to fix; any other state is the source's, said in its tone (as Browse does).
-        ...(preview.status && preview.status.state !== 'invalid_source' ? { source: preview.status.state === 'rate_limited'
-          || preview.status.state === 'needs_machine' ? 'waits' as const : 'failed' as const } : {}),
+        ...(sourceRecovery && sourceRecovery !== 'field' ? { source: sourceRecovery } : {}),
       });
       return;
     }

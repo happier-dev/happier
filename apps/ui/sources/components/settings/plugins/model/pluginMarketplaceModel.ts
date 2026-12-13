@@ -1,7 +1,7 @@
 import { z } from 'zod/mini';
 import type { MachineAuthorityPresentationV1 } from '@happier-dev/protocol';
 import { presentMachineAuthorityV1 } from '@happier-dev/protocol/machines/machineAuthorityV1';
-import type { PluginContentNotImportedV1 } from '@happier-dev/protocol/plugins/source-spec';
+import { normalizePluginGitRepositoryUrl, type PluginContentNotImportedV1, type PluginGitCatalogSourceV1 } from '@happier-dev/protocol/plugins/source-spec';
 import type { RegistryVendorPluginSummaryV1 } from '@happier-dev/protocol/registries';
 import type { DaemonMergedProjectionPhase } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import type { useMachineCapabilitiesCache } from '@/hooks/server/useMachineCapabilitiesCache';
@@ -1013,13 +1013,41 @@ export function describePluginContentOmissions(omissions: Partial<PluginContentN
   ];
 }
 
-/** What a vendor package contains ("8 skills", "1 MCP server"), in the catalog's own counts; absent counts stay unknown. */
-export function describePluginContentCounts(counts: RegistryVendorPluginSummaryV1['contentCounts']): string[] {
+type PluginContentCountKey = keyof NonNullable<RegistryVendorPluginSummaryV1['contentCounts']>;
+
+/** What a vendor package contains, one keyed line per declared family ("8 skills", "1 MCP server"); absent counts stay unknown. */
+export function describePluginContentCountRows(counts: RegistryVendorPluginSummaryV1['contentCounts'])
+    : readonly Readonly<{ key: PluginContentCountKey; title: string }>[] {
   if (!counts) return [];
   return [
-    ...(counts.skills ? [t('settingsPlugins.surfaces.countSkills', { count: counts.skills })] : []),
-    ...(counts.commands ? [t('settingsPlugins.surfaces.countCommands', { count: counts.commands })] : []),
-    ...(counts.agents ? [t('settingsPlugins.surfaces.countAgents', { count: counts.agents })] : []),
-    ...(counts.mcpServers ? [t('settingsPlugins.surfaces.countMcpServers', { count: counts.mcpServers })] : []),
+    ...(counts.skills ? [{ key: 'skills' as const, title: t('settingsPlugins.surfaces.countSkills', { count: counts.skills }) }] : []),
+    ...(counts.commands ? [{ key: 'commands' as const, title: t('settingsPlugins.surfaces.countCommands', { count: counts.commands }) }] : []),
+    ...(counts.agents ? [{ key: 'agents' as const, title: t('settingsPlugins.surfaces.countAgents', { count: counts.agents }) }] : []),
+    ...(counts.mcpServers ? [{ key: 'mcpServers' as const, title: t('settingsPlugins.surfaces.countMcpServers', { count: counts.mcpServers }) }] : []),
   ];
+}
+
+/** What a vendor package contains ("8 skills", "1 MCP server"), in the catalog's own counts; absent counts stay unknown. */
+export function describePluginContentCounts(counts: RegistryVendorPluginSummaryV1['contentCounts']): string[] {
+  return describePluginContentCountRows(counts).map(row => row.title);
+}
+
+/** "obra/superpowers" for a GitHub link, else the host and path: the repository as a person names it. */
+export function pluginGitRepositoryLabel(locator: string): string {
+  const normalized = normalizePluginGitRepositoryUrl(locator);
+  if (!normalized) return locator;
+  const url = new URL(normalized);
+  const path = url.pathname.replace(/^\/+/, '');
+  return url.hostname === 'github.com' ? path : `${url.host}/${path}`;
+}
+
+/** A declared ref as a person reads it: a tag or branch as written, a full commit as its short form. */
+export function describePluginGitRef(ref: string): string {
+  return /^[0-9a-f]{40}$/i.test(ref) ? ref.slice(0, 7) : ref;
+}
+
+/** A Git coordinate as a person reads it: the repository, then its folder and declared ref when present. */
+export function describePluginGitCoordinate(source: Pick<PluginGitCatalogSourceV1, 'locator' | 'subdirectory'> & Partial<Pick<PluginGitCatalogSourceV1, 'ref'>>): string[] {
+  return [pluginGitRepositoryLabel(source.locator), ...(source.subdirectory ? [source.subdirectory] : []),
+    ...(source.ref ? [describePluginGitRef(source.ref)] : [])];
 }

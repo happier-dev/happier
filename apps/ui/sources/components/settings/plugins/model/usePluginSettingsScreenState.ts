@@ -79,6 +79,7 @@ import {
     type PluginReadOnlySnapshotNoticeState,
     type PluginSettingsViewId,
 } from './pluginMarketplaceModel';
+import { describePluginGitPreviewFailure, type PluginGitPreviewFailure } from './pluginGitPreviewFailure';
 
 const EMPTY_PLUGIN_PROJECTION_BY_ID: Readonly<Record<string, never>> = Object.freeze({});
 const EMPTY_REGISTRY_DIAGNOSTICS: readonly never[] = Object.freeze([]);
@@ -196,8 +197,6 @@ export type PluginSettingsScreenState = Readonly<{
     discoverEntries: readonly PluginMarketplaceCatalogEntry[];
     /** The browsing Account owns local drafts from catalog suggestions. */
     catalogAccountLifetime: ReturnType<typeof usePluginCatalog>['execution']['binding'];
-    /** The browsing Account owns local drafts from catalog suggestions. */
-    catalogAccountLifetime: ReturnType<typeof usePluginCatalog>['execution']['binding'];
     discoverNextCursor: string | null;
     /** Selectable source chips beside All: enabled configured sources plus community npm. */
     discoverSources: readonly Readonly<{ id: string; title: string; kind: PluginMarketplaceCatalogSourceKind }>[];
@@ -281,7 +280,7 @@ export type PluginSettingsScreenState = Readonly<{
 /** A Git link's preview, or why it could not be read (the Action's own error words). */
 export type PluginGitSourcePreviewResult =
     | Readonly<{ kind: 'preview'; preview: z.infer<typeof PluginGitPreviewActionOutputSchema> }>
-    | Readonly<{ kind: 'failed'; message: string }>;
+    | PluginGitPreviewFailure;
 
 type PluginListingActionExecution = Pick<ReturnType<typeof useMountedActionExecution>, 'execute' | 'isCurrent'>;
 export type PluginListingPaneState = Pick<PluginSettingsScreenState, 'discoverEntries' | 'loadingDiscover' | 'unresolvedListing'
@@ -1103,9 +1102,9 @@ export function usePluginSettingsScreenState(params: Readonly<{
         const response = await installedExecution.execute('plugins.git.preview', { machineId: target.machine.id, source },
             { executionRunTargetMachineId: target.machine.id });
         if (!isAuthorityCurrent()) return null;
-        if (!response.ok) return { kind: 'failed', message: response.error };
+        if (!response.ok) return describePluginGitPreviewFailure(response);
         const parsed = PluginGitPreviewActionOutputSchema.safeParse(response.result);
-        return parsed.success ? { kind: 'preview', preview: parsed.data } : { kind: 'failed', message: t('common.unavailable') };
+        return parsed.success ? { kind: 'preview', preview: parsed.data } : { kind: 'failed', message: t('common.unavailable'), retryable: false };
     }, [captureMutationPublication, executionTarget, installedExecution.execute, resolveCurrentExecutionTarget]);
     return {
         activeView,
@@ -1127,7 +1126,6 @@ export function usePluginSettingsScreenState(params: Readonly<{
             runCatalogAction: runPaneCatalogAction,
             runCatalogInstallOnMachines: runPaneInstallOnMachines,
         } : null,
-        catalogAccountLifetime: catalog.execution.binding,
         catalogAccountLifetime: catalog.execution.binding,
         canRunDiscoverActions,
         discoverInstallDisabledReason,

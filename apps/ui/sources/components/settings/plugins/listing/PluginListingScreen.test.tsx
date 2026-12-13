@@ -184,6 +184,65 @@ describe('PluginListingScreen', () => {
         }
     });
 
+    it('updates What it adds in place once its Setup step settles from the pushed Account profile', async () => {
+        const { t } = await import('@/text');
+        const scope = { serverId: 'server-a', accountId: 'setup-owner' };
+        const service = { pluginId: listing.id, localId: 'service' };
+        const account = { service, accountId: 'work' };
+        const connected = (status: 'needs_reauth' | 'connected') => [{
+            ref: account, status, authenticationModeId: 'oauth', revisionSemantics: 'revisioned' as const,
+            credentialRevision: 'csr_cccccccccccccccccccccc', configurationReady: true, configurationRevision: null, scopes: [],
+        }];
+        const { profile, profileScope } = storage.getState();
+        storage.setState({ profileScope: scope, profile: {
+            ...profile, id: scope.accountId, connectedAccountGroupsV4: [], connectedAccountsV4: connected('needs_reauth'),
+        } });
+        publishAppliedActiveServerSnapshot({ serverId: scope.serverId, serverUrl: 'https://setup.invalid', generation: 1 });
+        state.value = screenState({
+            discoverEntries: [{ ...listing, contributions: ['connectedAccountDescriptors'] }],
+            installedPluginById: new Map([[listing.id, {}]]),
+            pluginProjectionV2: PluginProjectionV2Schema.parse({
+                v: 2, generation: 1, familiesById: {},
+                agentsById: { agent: {
+                    id: 'agent', identity: { pluginId: listing.id, localId: 'agent' },
+                    connectedAccounts: [{ purpose: 'primary', service, required: true }],
+                } },
+            }),
+        });
+        const screen = await renderListing();
+        // The What it adds row (the Item that carries the line), not one of its host nodes.
+        const addsLine = () => screen.root.findAll(node => node.props.testID === 'settings.plugins.listing.adds.connectedAccounts'
+            && typeof node.props.subtitle === 'string')[0]?.props.subtitle;
+        try {
+            expect(addsLine()).toBe(t('settingsPlugins.catalog.addsLine.connectedAccounts'));
+            // The sign-in finishes elsewhere; the Account profile push is the only input that changes.
+            await act(async () => {
+                storage.setState({ profile: { ...storage.getState().profile, connectedAccountsV4: connected('connected') } });
+            });
+            expect(addsLine()).toBe(t('settingsPlugins.surfaces.addsSettledConnected'));
+        } finally {
+            await screen.unmount();
+            publishAppliedActiveServerRuntimeAvailability(false);
+            storage.setState({ profile, profileScope });
+        }
+    });
+
+    it('words the install consent with the declared repository, folder, ref and what it uses', async () => {
+        state.value = screenState({ discoverEntries: [{
+            ...listing, contributions: ['connectedAccountDescriptors', 'mcp'],
+            gitSource: { locator: 'https://github.com/acme/review-tools', subdirectory: 'plugins/review', ref: 'v2.1.0' },
+        }] });
+        const screen = await renderListing();
+        const consent = screen.findByTestId('settings.plugins.listing.consent')?.props.children;
+        const consentText = (Array.isArray(consent) ? consent : [consent]).join('');
+        for (const fact of ['acme/review-tools', 'plugins/review', 'v2.1.0']) expect(consentText).toContain(fact);
+        // Uses names the same kinds What it adds lists.
+        for (const kind of screen.root.findAll(node => typeof node.props.testID === 'string'
+            && node.props.testID.startsWith('settings.plugins.listing.adds.') && typeof node.props.title === 'string')) {
+            expect(consentText).toContain(kind.props.title);
+        }
+    });
+
     it('says the listing is gone, with a retry, once the source answered without it', async () => {
         state.value = screenState({ discoverEntries: [] });
         const screen = await renderListing();

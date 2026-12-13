@@ -1,6 +1,7 @@
 import type { MarketplaceIndexEntryV1, MarketplaceIndexSourceSnapshotV1, PluginUpdatePolicyV1 } from '@happier-dev/protocol/marketplace';
 import { decideMarketplaceListingReviewV1 } from '@happier-dev/protocol/marketplace';
 import { registryMarketplaceSourceV1, type RegistryItemSummaryV1, type RegistryListPageV1, type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
+import type { PluginGitCatalogSourceV1 } from '@happier-dev/protocol/plugins/source-spec';
 import { describeRegistrySourceStatus } from '@/registries/describeRegistrySourceStatus';
 
 export type PluginMarketplaceCatalogSourceKind = MarketplaceIndexSourceSnapshotV1['source']['kind'];
@@ -14,6 +15,8 @@ export type PluginMarketplaceCatalogEntry = Readonly<{
     platforms: MarketplaceIndexEntryV1['compatibility']['platforms'];
     title: string; description: string | null; version: string | null; packageName: string;
     gitCatalogItemId?: string;
+    /** The vendor-declared Git coordinate (repository, folder, ref) this catalog entry installs from. */
+    gitSource?: PluginGitCatalogSourceV1;
     vendorPlugin?: RegistryItemSummaryV1['vendorPlugin'];
     /** Published review eligibility only. Chosen-machine install admission stays with the daemon. */
     installable: boolean; registrySelectionOrigin: string | null; warning?: 'withdrawn' | 'unreviewed';
@@ -87,7 +90,8 @@ export function projectRegistryMarketplacePage(input: RegistryMarketplaceProject
                 ...(vendorPlugin ? { vendorPlugin } : {}),
                 executableRealms: [], platforms: [], reviewStatus: null, updatePolicy: null, packageName: '',
                 installable: item.pluginGit !== undefined, registrySelectionOrigin: null,
-                ...(item.pluginGit ? { gitCatalogItemId: item.itemId, links: { repository: item.pluginGit.locator } } : {}) });
+                ...(item.pluginGit ? { gitCatalogItemId: item.itemId, gitSource: item.pluginGit,
+                    links: { repository: item.pluginGit.locator } } : {}) });
             continue;
         }
         const decision = decideMarketplaceListingReviewV1({ source, review: listing.review });

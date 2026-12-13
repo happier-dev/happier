@@ -3,15 +3,19 @@ import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { PluginWorkflowContributionV1 } from '@happier-dev/protocol/plugins/manifest';
 import { useUnistyles } from 'react-native-unistyles';
 
+import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Modal } from '@/modal';
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
+import type { InstalledPluginSettledSetupKind } from '../model/installedPluginSetup';
 import { pluginListingAdds } from '../model/pluginContributionKindLabel';
-import { browseCategoryTitle, describePluginContentCounts, describePluginContentOmissions } from '../model/pluginMarketplaceModel';
+import { browseCategoryTitle, describePluginContentCountRows, describePluginContentOmissions, describePluginGitCoordinate, describePluginGitRef } from '../model/pluginMarketplaceModel';
 import type { PluginMarketplaceCatalogEntry } from '../readPluginMarketplaceCatalog';
 import { BrowserExtensionListingFacts, type BrowserExtensionListingFactsProps } from './BrowserExtensionListingFacts';
 
@@ -48,26 +52,76 @@ function describeCatalogFacts(values: readonly string[]): string {
   return joined.charAt(0).toLocaleUpperCase() + joined.slice(1);
 }
 
+/** One thing a listing adds, and the Setup step kind whose completion it can report. */
+type PluginListingAddRow = Readonly<{ key: string; title: string; description?: string; setupKind?: InstalledPluginSettledSetupKind }>;
+
+/**
+ * What a listing adds, from its published manifest summary: a vendor package's own counts ("8 skills"), else the
+ * kinds a Happier listing declares. The one projection behind What it adds and the install consent's "Uses".
+ */
+function projectPluginListingAddRows(entry: PluginMarketplaceCatalogEntry): readonly PluginListingAddRow[] {
+  const counts = entry.vendorPlugin?.contentCounts;
+  if (counts) return describePluginContentCountRows(counts).map(row => ({
+    key: row.key, title: row.title, ...(row.key === 'mcpServers' ? { setupKind: 'mcpSignIn' as const } : {}),
+  }));
+  return pluginListingAdds(entry.contributions).map(add => ({
+    key: add.key, title: add.title, description: add.description,
+    ...(add.key === 'mcp' ? { setupKind: 'mcpSignIn' as const }
+      : add.key === 'connectedAccounts' ? { setupKind: 'connectedAccount' as const }
+        : add.key === 'machineRecipes' ? { setupKind: 'machineRecipe' as const } : {}),
+  }));
+}
+
+/**
+ * The install consent's facts (lab ideas-1118-platform round 4, "Install is the consent"): where the code comes
+ * from when the vendor declared it, and what it uses, from the same projection What it adds shows.
+ */
+export function describePluginListingConsent(entry: PluginMarketplaceCatalogEntry): readonly string[] {
+  const uses = projectPluginListingAddRows(entry).map(row => row.title);
+  return [
+    ...(entry.gitSource ? [t('settingsPlugins.surfaces.listingInstallsFrom', { source: describePluginGitCoordinate(entry.gitSource).join(' · ') })] : []),
+    ...(uses.length > 0 ? [t('settingsPlugins.surfaces.listingUses', { uses: joinList(uses) })] : []),
+  ];
+}
+
+function settledAddLine(kind: InstalledPluginSettledSetupKind): string {
+  switch (kind) {
+    case 'connectedAccount': return t('settingsPlugins.surfaces.addsSettledConnected');
+    case 'mcpSignIn': return t('settingsPlugins.surfaces.addsSettledSignedIn');
+    case 'machineRecipe': return t('settingsPlugins.surfaces.addsSettledRecipe');
+  }
+}
+
 /**
  * What a marketplace listing adds, from its published manifest summary. One owner for the Plugins listing page and
- * every Add flow that offers a plugin (Add an agent, P9 F6).
+ * every Add flow that offers a plugin (Add an agent, P9 F6). Once installed, a kind whose Setup has settled reads
+ * that live fact ("Signed in") in place of its declared line.
  */
 export function PluginListingAddsSection(
   props: Readonly<{
     entry: PluginMarketplaceCatalogEntry;
     description?: string;
     testID?: string;
-    onOpenSuggestedAutomation?: (automation: PluginWorkflowContributionV1) => void;
+    onOpenSuggestedAutomation?: (automation: PluginWorkflowContributionV1) => void | Promise<void>;
+    /** The installed plugin's Setup kinds whose every step is done (from the Setup owner). */
+    settledSetupKinds?: ReadonlySet<InstalledPluginSettledSetupKind>;
   }>,
 ) {
-  const vendor = props.entry.vendorPlugin;
-  // A vendor package says what it contains in counts and what Happier left out; a Happier listing names the kinds.
-  const contents = vendor?.contentCounts ? describePluginContentCounts(vendor.contentCounts) : null;
+  const { entry, settledSetupKinds } = props;
+  const vendor = entry.vendorPlugin;
+  const rows = React.useMemo(() => projectPluginListingAddRows(entry), [entry]);
   const omissions = describePluginContentOmissions(vendor?.notImported);
-  const adds = contents ? [] : pluginListingAdds(props.entry.contributions);
-  const automations = vendor?.suggestedAutomations ?? [];
+  const automations = vendor?.suggestedAutomations ?? EMPTY_AUTOMATIONS;
   const openSuggestion = props.onOpenSuggestedAutomation;
-  const hasAdds = (contents?.length ?? 0) > 0 || adds.length > 0 || omissions.length > 0;
+  const useLabel = t('settingsPlugins.surfaces.suggestedAutomationUse');
+  // The explicit Use is also a mounted command, so an agent in this Window opens the same private draft.
+  const commands = React.useMemo<readonly CurrentUiContextLocalCommand[]>(() => openSuggestion ? automations.map(automation => ({
+    key: `plugin.listing.suggestion.use:${entry.sourceId}:${entry.id}:${automation.id}`,
+    title: `${useLabel}: ${automation.title}`,
+    invoke: () => openSuggestion(automation),
+  })) : [], [automations, entry.id, entry.sourceId, openSuggestion, useLabel]);
+  useCurrentUiContextLocalCommands(commands, { contextKey: `plugin.listing:${entry.sourceId}:${entry.id}` });
+  const hasAdds = rows.length > 0 || omissions.length > 0;
   return (
     <>
       {hasAdds ? (
@@ -75,20 +129,20 @@ export function PluginListingAddsSection(
           title={t('settingsPlugins.catalog.adds')}
           {...(props.description ? { description: props.description } : {})}
         >
-          {(contents ?? []).map((content, index) => (
-            <Item key={content} testID={index === 0 ? props.testID : undefined} title={content}
-              mode="info" showChevron={false} />
-          ))}
-          {adds.map((add, index) => (
-            <Item
-              key={add.key}
-              testID={index === 0 ? props.testID : undefined}
-              title={add.title}
-              subtitle={add.description}
-              mode="info"
-              showChevron={false}
-            />
-          ))}
+          {rows.map((row, index) => {
+            const settled = row.setupKind && settledSetupKinds?.has(row.setupKind) ? settledAddLine(row.setupKind) : null;
+            const subtitle = settled ?? row.description;
+            return (
+              <Item
+                key={row.key}
+                testID={index === 0 && props.testID ? props.testID : `settings.plugins.listing.adds.${row.key}`}
+                title={row.title}
+                {...(subtitle ? { subtitle } : {})}
+                mode="info"
+                showChevron={false}
+              />
+            );
+          })}
           {omissions.length > 0 ? (
             <Item testID="settings.plugins.listing.notImported" title={t('settingsPlugins.gitInstall.notImported')}
               subtitle={omissions.join(', ')} mode="info" showChevron={false} />
@@ -103,7 +157,20 @@ export function PluginListingAddsSection(
               testID={`settings.plugins.listing.suggestedAutomation.${automation.id}`}
               title={automation.title}
               {...(automation.description ? { subtitle: automation.description } : {})}
-              onPress={() => openSuggestion(automation)}
+              mode="info"
+              showChevron={false}
+              accessoryLayout="adaptive"
+              // Use opens an unsaved draft in the Workflow editor; nothing is saved until its Save.
+              rightElement={(
+                <RoundButton
+                  testID={`settings.plugins.listing.suggestedAutomation.${automation.id}.use`}
+                  size="small"
+                  display="secondary"
+                  title={useLabel}
+                  accessibilityLabel={`${useLabel}: ${automation.title}`}
+                  onPress={() => { void openSuggestion(automation); }}
+                />
+              )}
             />
           ))}
         </ItemGroup>
@@ -111,6 +178,8 @@ export function PluginListingAddsSection(
     </>
   );
 }
+
+const EMPTY_AUTOMATIONS: readonly PluginWorkflowContributionV1[] = Object.freeze([]);
 
 /**
  * A listing's published facts before install (where it runs, platforms, source, categories) and its links. A host
@@ -182,6 +251,16 @@ function PluginCatalogListingFacts(props: PluginCatalogListingFactsProps) {
           mode="info"
           showChevron={false}
         />
+        {/* What the vendor declared it installs from, shown as information; an undeclared ref stays absent. */}
+        {entry.gitSource?.subdirectory ? (
+          <Item testID="settings.plugins.listing.declaredFolder" title={t('settingsPlugins.surfaces.listingFolder')}
+            detail={entry.gitSource.subdirectory} mode="info" showChevron={false} />
+        ) : null}
+        {entry.gitSource?.ref ? (
+          <Item testID="settings.plugins.listing.declaredRef" title={t('settingsPlugins.surfaces.listingPinnedTo')}
+            detail={describePluginGitRef(entry.gitSource.ref)}
+            mode="info" showChevron={false} />
+        ) : null}
         {entry.categories.length > 0 ? (
           <Item
             title={t('settingsPlugins.surfaces.listingCategories')}

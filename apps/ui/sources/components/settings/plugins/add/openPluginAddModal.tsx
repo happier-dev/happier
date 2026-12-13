@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { RegistryItemPointerV1 } from '@happier-dev/protocol/registries';
-import { normalizePluginGitRepositoryUrl, PluginGitSourceV1Schema, type PluginGitSourceV1 } from '@happier-dev/protocol/plugins/source-spec';
+import { PluginGitSourceV1Schema, type PluginGitSourceV1 } from '@happier-dev/protocol/plugins/source-spec';
 
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -19,7 +19,7 @@ import { t } from '@/text';
 
 import { PluginMark } from '../PluginMark';
 import { PluginListingAddsSection, PluginListingFacts } from '../listing/PluginListingFacts';
-import { catalogReviewStatusLabel, describePluginContentCounts, describePluginContentOmissions } from '../model/pluginMarketplaceModel';
+import { catalogReviewStatusLabel, describePluginContentCounts, describePluginContentOmissions, describePluginGitCoordinate, pluginGitRepositoryLabel } from '../model/pluginMarketplaceModel';
 import { buildPluginListingRoute, type PluginListingRouteParams, type PluginsSurfaceHost } from '../model/pluginsSurfaceRoutes';
 import { usePluginCatalogWithSources } from '../model/usePluginCatalog';
 import type { PluginGitSourcePreviewResult } from '../model/usePluginSettingsScreenState';
@@ -134,7 +134,7 @@ function PluginGitSourceInput({ onInstall, onPreview }: Readonly<{
         const key = sourceKey;
         setPreview({ key, result: 'loading' });
         void onPreview(parsed.data).then((result) => setPreview((now) => now?.key === key
-            ? { key, result: result ?? { kind: 'failed', message: t('common.unavailable') } } : now));
+            ? { key, result: result ?? { kind: 'failed', message: t('common.unavailable'), retryable: true } } : now));
     };
     const review = () => { if (parsed.success) onInstall(parsed.data); };
     const ready = onPreview ? current !== null && current !== 'loading' && current.kind === 'preview' : parsed.success;
@@ -160,11 +160,12 @@ function PluginGitSourceInput({ onInstall, onPreview }: Readonly<{
             {current === 'loading' && parsed.success ? (
                 // Reading a repository can take a while: say what is happening, not only a busy button.
                 <SurfaceStateCard testID={`${TEST_ID}.git.previewReading`} kind="loading" size="line"
-                    title={t('settingsPlugins.gitInstall.previewReading', { repository: gitRepositoryLabel(parsed.data.locator) })} />
+                    title={t('settingsPlugins.gitInstall.previewReading', { repository: pluginGitRepositoryLabel(parsed.data.locator) })} />
             ) : null}
             {current && current !== 'loading' && current.kind === 'failed' ? (
+                // A refusal of the address says what to fix in the fields above; only a failure that can clear retries.
                 <SurfaceStateCard testID={`${TEST_ID}.git.previewFailed`} kind="error" size="line" title={current.message}
-                    action={{ label: t('common.retry'), onPress: requestPreview }} />
+                    {...(current.retryable ? { action: { label: t('common.retry'), onPress: requestPreview } } : {})} />
             ) : null}
             {current && current !== 'loading' && current.kind === 'preview' ? <PluginGitPreviewSummary preview={current.preview} /> : null}
             <View style={gitStyles.footer}>
@@ -181,9 +182,7 @@ function PluginGitPreviewSummary({ preview }: Readonly<{ preview: Extract<Plugin
     const { summary } = preview;
     const facts = [
         summary.publisher?.name,
-        preview.source.subdirectory
-            ? `${gitRepositoryLabel(preview.source.locator)} · ${preview.source.subdirectory}`
-            : gitRepositoryLabel(preview.source.locator),
+        describePluginGitCoordinate(preview.source).join(' · '),
         preview.release.kind === 'stableRelease'
             ? t('settingsPlugins.gitInstall.latestRelease', { tag: preview.release.tag })
             : t('settingsPlugins.gitInstall.defaultBranch'),
@@ -211,15 +210,6 @@ function PluginGitPreviewSummary({ preview }: Readonly<{ preview: Extract<Plugin
                 ) : undefined} />
         </View>
     );
-}
-
-/** "obra/superpowers" for a GitHub link, else the host and path: the repository as a person names it. */
-function gitRepositoryLabel(locator: string): string {
-    const normalized = normalizePluginGitRepositoryUrl(locator);
-    if (!normalized) return locator;
-    const url = new URL(normalized);
-    const path = url.pathname.replace(/^\/+/, '');
-    return url.hostname === 'github.com' ? path : `${url.host}/${path}`;
 }
 
 const gitStyles = StyleSheet.create((theme) => ({

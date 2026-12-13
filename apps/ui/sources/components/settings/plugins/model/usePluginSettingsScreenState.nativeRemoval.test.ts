@@ -1327,3 +1327,53 @@ describe('local plugin removal at the actual settings hook and machine RPC bound
         await vi.waitFor(() => expect(hook.getCurrent().routineOperationSettlement?.message).toBe('common.done'));
     });
 });
+
+describe('Add from Git preview refusal through the Machine Action boundary', () => {
+    async function previewInDialog(actionError: string) {
+        const { hook, actionRequests } = await renderRemovalOwner('disable', [], { actionError });
+        const { PluginAddModal } = await import('../add/openPluginAddModal');
+        const { CorePluginUiPresentationScope } = await import('@/components/plugins/surfaces/CorePluginUiPresentationScope');
+        // The dialog consumes the real settings owner's preview, whose Action answer comes from the network boundary.
+        const screen = await renderSettingsView(React.createElement(CorePluginUiPresentationScope, null,
+            React.createElement(PluginAddModal, { onClose: () => {}, params: {
+                onInstallGit: () => true, onPreviewGit: source => hook.getCurrent().previewGitSource(source),
+            } })), { wrapper: CatalogPresentation });
+        const gitTab = screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.endsWith(':mode:git'))[0];
+        await screen.pressByTestIdAsync(gitTab!.props.testID);
+        await vi.waitFor(() => expect(screen.findByTestId('plugins.add.git.url')).not.toBeNull());
+        await act(async () => { screen.changeTextByTestId('plugins.add.git.url', 'https://github.com/acme/not-a-plugin'); });
+        await screen.pressByTestIdAsync('plugins.add.git.preview');
+        await vi.waitFor(() => expect(screen.findByTestId('plugins.add.git.previewFailed')).not.toBeNull());
+        expect(actionRequests.map(request => request.actionId)).toEqual(['plugins.git.preview']);
+        return screen;
+    }
+
+    it('says an address that is not a readable plugin needs fixing, with no Retry that cannot succeed', async () => {
+        const screen = await previewInDialog('invalid_source');
+        const failure = screen.findAll(node => node.props.testID === 'plugins.add.git.previewFailed' && node.props.kind !== undefined)[0];
+        expect(failure?.props.title).toBe('settingsPlugins.gitInstall.notAPlugin');
+        expect(failure?.props.action).toBeUndefined();
+        // The address stays in place to fix.
+        expect(screen.findByTestId('plugins.add.git.url')?.props.value).toBe('https://github.com/acme/not-a-plugin');
+        await screen.unmount();
+    });
+
+    it('offers Retry only where the registry owner says the same address can succeed later', async () => {
+        const failureOf = (screen: Awaited<ReturnType<typeof previewInDialog>>) => screen.findAll(node =>
+            node.props.testID === 'plugins.add.git.previewFailed' && node.props.kind !== undefined)[0];
+        // A source that waits (a limit) can clear: Retry.
+        const limited = await previewInDialog('rate_limited');
+        expect(failureOf(limited)?.props.action).toMatchObject({ label: 'common.retry' });
+        expect(failureOf(limited)?.props.title).not.toBe('rate_limited');
+        await limited.unmount();
+        // Unreachable, or a newer format this Happier cannot read: plain words, no Retry; Preview stays beside the field.
+        for (const code of ['unreachable', 'newer_format']) {
+            const screen = await previewInDialog(code);
+            expect(failureOf(screen)?.props.action).toBeUndefined();
+            await screen.unmount();
+        }
+        const unreachable = await previewInDialog('unreachable');
+        expect(failureOf(unreachable)?.props.title).toBe('settingsPlugins.gitInstall.unreachable');
+        await unreachable.unmount();
+    });
+});

@@ -87,8 +87,7 @@ function presentSetupRow(
  * lines; progress reads beside the title. When every step is settled the section is one quiet line. The first
  * action leads; the rest stay secondary. The mounted page exposes the same row actions to agents.
  */
-export function PluginSetupSection(
-  props: Readonly<{
+type PluginSetupSectionProps = Readonly<{
     pluginId: string;
     /** The plugin's name, for the settled "is set up" line. */
     title: string;
@@ -105,11 +104,10 @@ export function PluginSetupSection(
      */
     onAddToPreset?: (choice: StorePresetChoice, item: StorePresetDoorItem) => void;
     testID?: string;
-  }>,
-) {
-  const { theme } = useUnistyles();
-  const localizePluginText = useProjectedPluginLocalizedTextResolver();
-  const { rows, steps, progress, observationsPending, open, skip, recipeScope } = useInstalledPluginSetup({
+}>;
+
+export function PluginSetupSection(props: PluginSetupSectionProps) {
+  const setup = useInstalledPluginSetup({
     pluginId: props.pluginId,
     host: props.host,
     projection: props.projection,
@@ -119,6 +117,18 @@ export function PluginSetupSection(
     project: props.project,
     onRevealSetting: props.onRevealSetting,
   });
+  return <PluginSetupSectionView {...props} setup={setup} />;
+}
+
+/** The same section over a Setup the host already holds, so a host that also reads its settled facts reads it once. */
+export function PluginSetupSectionView(
+  props: Pick<PluginSetupSectionProps, 'pluginId' | 'title' | 'onAddToPreset' | 'testID'> & Readonly<{
+    setup: ReturnType<typeof useInstalledPluginSetup>;
+  }>,
+) {
+  const { theme } = useUnistyles();
+  const localizePluginText = useProjectedPluginLocalizedTextResolver();
+  const { rows, steps, progress, observationsPending, open, skip, recipeScope } = props.setup;
   const localize = React.useCallback(
     (value: unknown) =>
       value === null || value === undefined

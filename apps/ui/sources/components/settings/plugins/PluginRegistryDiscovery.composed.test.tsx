@@ -501,39 +501,90 @@ it('reads a source-qualified listing page without installing or writing Account 
     expect(fixture.requests.some(request => request.path.startsWith('/v1/machines'))).toBe(false);
 });
 
-it('opens a vendor Store suggestion as a private Sentence draft without installing or saving', async () => {
+it('names the vendor-declared repository, folder and ref, and what it uses, in the Store listing consent', async () => {
     const source = BUILT_IN_REGISTRY_SOURCES_V1.find(source => source.id === 'builtin:claude-plugins');
     if (!source || !('url' in source)) throw new Error('Missing vendor registry source');
-    const suggestion = { id: 'review', title: 'Review changes', description: 'Review the current branch before merging.', definition: {
-        version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'step', id: 'review', input: [], result: { kind: 'text' }, document: {
-            text: 'Inspect the diff for unintended changes.', references: [], attachments: [],
+    // The real claude-marketplace reader parses these entries; the listing must keep what the vendor declared.
+    await setupCatalog('store-vendor-pin', { handleExternalRequest: async url => url === source.url
+        ? Response.json({ plugins: [
+            { name: 'review-tools', source: { source: 'github', repo: 'acme/review-tools', path: 'plugins/review', ref: 'v2.1.0' },
+                skills: ['./skills/review', './skills/summarize'], mcpServers: { tracker: { url: 'https://mcp.acme.test' } } },
+            { name: 'lint-tools', source: { source: 'github', repo: 'acme/lint-tools' }, skills: ['./skills/lint'] },
+        ] }) : null });
+    const { StoreListingBody } = await import('@/components/store/StoreListing');
+    const renderVendorListing = (itemId: string) => renderSettingsView(<AppPaneProvider><StoreListingBody reference={{
+        type: 'registryItem', kind: 'plugin', sourceId: source.id, itemId,
+    }} presentation="pane" onClose={() => {}} /></AppPaneProvider>);
+    const pinned = await renderVendorListing('review-tools');
+    await waitForHomeGovernance(() => expect(pinned.findByTestId('settings.plugins.listing.consent')).not.toBeNull());
+    const consent = pinned.findByTestId('settings.plugins.listing.consent')!.props.children;
+    const consentText = (Array.isArray(consent) ? consent : [consent]).join('');
+    // Beside Install & Trust: where the code comes from and what it uses (this file's text mock drops params; the
+    // worded values are asserted in PluginListingScreen.test.tsx).
+    expect(consentText).toContain('settingsPlugins.surfaces.listingInstallsFrom');
+    expect(consentText).toContain('settingsPlugins.surfaces.listingUses');
+    // The same declared coordinate reads in the published facts.
+    // Read the fact row itself (the Item carrying `detail`), not one of its host nodes.
+    const declared = (testID: string) => pinned.root.findAll(node => node.props.testID === testID
+        && typeof node.props.detail === 'string')[0]?.props.detail;
+    expect(declared('settings.plugins.listing.declaredFolder')).toBe('plugins/review');
+    expect(declared('settings.plugins.listing.declaredRef')).toBe('v2.1.0');
+    await pinned.unmount();
+    // A vendor entry that declares no ref keeps that fact absent rather than inventing one.
+    const unpinned = await renderVendorListing('lint-tools');
+    await waitForHomeGovernance(() => expect(unpinned.findByTestId('settings.plugins.listing.consent')).not.toBeNull());
+    expect(unpinned.findByTestId('settings.plugins.listing.declaredRef')).toBeNull();
+    expect(unpinned.findByTestId('settings.plugins.listing.declaredFolder')).toBeNull();
+    await unpinned.unmount();
+});
+
+it('opens a vendor suggestion through its Use control and the same mounted agent command, writing nothing', async () => {
+    const source = BUILT_IN_REGISTRY_SOURCES_V1.find(source => source.id === 'builtin:claude-plugins');
+    if (!source || !('url' in source)) throw new Error('Missing vendor registry source');
+    const suggestion = { id: 'triage', title: 'Triage new issues', description: 'Find the cause and open a draft pull request.', definition: {
+        version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'step', id: 'triage', input: [], result: { kind: 'text' }, document: {
+            text: 'Find the cause of the new issue.', references: [], attachments: [],
         } }],
     } };
-    const { fixture } = await setupCatalog('store-workflow-draft', { handleExternalRequest: async url => url === source.url
-        ? Response.json({ plugins: [{ name: 'review-tools', source: './plugins/review-tools',
+    const { fixture } = await setupCatalog('store-workflow-use', { handleExternalRequest: async url => url === source.url
+        ? Response.json({ plugins: [{ name: 'triage-tools', source: './plugins/triage-tools',
             extensions: { 'dev.happier': { suggestedAutomations: [suggestion] } },
         }] }) : null });
     const { StoreListingBody } = await import('@/components/store/StoreListing');
     const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
     const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
-    const screen = await renderSettingsView(<AppPaneProvider><StoreListingBody reference={{
-        type: 'registryItem', kind: 'plugin', sourceId: source.id, itemId: 'review-tools',
-    }} presentation="pane" onClose={() => {}} /></AppPaneProvider>);
-    const suggestionId = 'settings.plugins.listing.suggestedAutomation.review';
-    await waitForHomeGovernance(() => expect(screen.findByTestId(suggestionId)).not.toBeNull());
-    expect(screen.getTextContent()).toContain(suggestion.title);
+    const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+    const { readCurrentUiContextActionReader } = await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');
+    const screen = await renderMountedCurrentUiContext(<StoreListingBody reference={{
+        type: 'registryItem', kind: 'plugin', sourceId: source.id, itemId: 'triage-tools',
+    }} presentation="pane" onClose={() => {}} />);
+    const useId = 'settings.plugins.listing.suggestedAutomation.triage.use';
+    await waitForHomeGovernance(() => expect(screen.findByTestId(useId)).not.toBeNull());
+    const expectPrivateDraft = (route: { pathname: string; params: { serverId: string; definitionDraftSeedId: string } }) => {
+        expect(route).toEqual({ pathname: '/workflows/new', params: { serverId: fixture.home.id, definitionDraftSeedId: expect.any(String) } });
+        expect(readWorkflowDefinitionDraftSeed(route.params.definitionDraftSeedId, getActiveServerAccountScope())).toEqual({
+            name: suggestion.title, description: suggestion.description, definition: suggestion.definition, initialView: 'sentence',
+        });
+        // The draft is private to this Account.
+        expect(readWorkflowDefinitionDraftSeed(route.params.definitionDraftSeedId, { serverId: fixture.home.id, accountId: 'another-account' })).toBeNull();
+    };
+    // A person presses the explicit Use control.
     promptRegistriesRouterPushSpy.mockClear();
-    await screen.pressByTestIdAsync(suggestionId);
-    const route = promptRegistriesRouterPushSpy.mock.calls[0]?.[0];
-    expect(route).toEqual({ pathname: '/workflows/new', params: { serverId: fixture.home.id, definitionDraftSeedId: expect.any(String) } });
-    const seedId = route.params.definitionDraftSeedId;
-    expect(readWorkflowDefinitionDraftSeed(seedId, getActiveServerAccountScope())).toEqual({
-        name: suggestion.title, description: suggestion.description, definition: suggestion.definition, initialView: 'sentence',
-    });
-    expect(readWorkflowDefinitionDraftSeed(seedId, { serverId: fixture.home.id, accountId: 'another-account' })).toBeNull();
+    await screen.pressByTestIdAsync(useId);
+    expectPrivateDraft(promptRegistriesRouterPushSpy.mock.calls[0]?.[0]);
+    // An agent reads the mounted Window commands and invokes the same Use through the current-context Action port.
+    const port = () => readCurrentUiContextActionReader({ surface: 'agent' });
+    await waitForHomeGovernance(() => expect(port()?.readCurrentUiContext()?.commands
+        .some(command => command.title.includes(suggestion.title))).toBe(true));
+    const command = port()!.readCurrentUiContext()!.commands.find(command => command.title.includes(suggestion.title))!;
+    promptRegistriesRouterPushSpy.mockClear();
+    await act(async () => { expect(await port()!.invokeCurrentUiCommand!({ commandId: command.id })).toMatchObject({ ok: true }); });
+    await waitForHomeGovernance(() => expect(promptRegistriesRouterPushSpy).toHaveBeenCalledTimes(1));
+    expectPrivateDraft(promptRegistriesRouterPushSpy.mock.calls[0]?.[0]);
     expect(fixture.boundary.list()).toEqual([]);
     expect(fixture.mutations).toEqual([]);
     expect(fixture.settingsWrites()).toBe(0);
+    await screen.unmount();
 });
 
 it('announces the real pending catalog once and renders its source failure outside the live region', async () => {

@@ -136,3 +136,19 @@ export function projectInstalledPluginSetup(input: Readonly<{
 
     return { rows, steps, progress: { done: steps.length - rows.length, total: steps.length }, observationsPending };
 }
+
+/** A Setup step kind that a plugin's What it adds can name as finished. */
+export type InstalledPluginSettledSetupKind = Extract<InstalledPluginSetupStep['kind'], 'connectedAccount' | 'mcpSignIn' | 'machineRecipe'>;
+
+/**
+ * The step kinds whose every step is done: the live "signed in", "connected" and "set up" facts What it adds reads.
+ * A kind with a pending or skipped step is not settled; one with no steps says nothing.
+ */
+export function settledInstalledPluginSetupKinds(steps: readonly InstalledPluginSetupStep[]): ReadonlySet<InstalledPluginSettledSetupKind> {
+    const settled = new Set<InstalledPluginSettledSetupKind>();
+    for (const kind of ['connectedAccount', 'mcpSignIn', 'machineRecipe'] as const) {
+        const ofKind = steps.filter(step => step.kind === kind);
+        if (ofKind.length > 0 && ofKind.every(step => step.status === 'done')) settled.add(kind);
+    }
+    return settled;
+}
