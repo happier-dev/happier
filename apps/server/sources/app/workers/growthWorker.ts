@@ -225,15 +225,15 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                 return;
             }
             if (claim.jobKind === 'data_view_run') {
-                const view = await db.dataView.findFirst({ where: {
-                    id: claim.dataViewId, accountId: claim.requesterAccountId,
-                } });
+                const [view, delivery] = await Promise.all([
+                    db.dataView.findFirst({ where: { id: claim.dataViewId, accountId: claim.requesterAccountId } }),
+                    readHostedDataViewDeliveryForClaim({ claim, workerId }),
+                ]);
                 if (!view || view.invalidatedAt || view.revision !== claim.dataViewRevision) {
                     await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
                         outcome: { kind: 'failed', errorCode: 'data_view_revision_invalidated' } });
                     return;
                 }
-                const delivery = await readHostedDataViewDeliveryForClaim({ claim, workerId });
                 if (signal.aborted) return;
                 if (delivery.kind === 'refused') {
                     await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,

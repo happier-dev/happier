@@ -17,6 +17,10 @@ import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from '@happier-dev/p
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import {
+    PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1,
+    PrivateBrokerDataViewRunV1Schema,
+} from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -42,6 +46,7 @@ import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accou
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { isVerifiedCloudGrowthJobKind, selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
 import { runAutomationNow } from '@/app/automations/automationCrudService';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
@@ -1111,8 +1116,12 @@ describe('Growth worker SQLite execution', () => {
 
     it('runs a native analytics Data View offline and stores one encrypted projection on the Cloud Run', async () => {
         const serverId = `srv_${'a'.repeat(32)}`;
+        const brokerOrigin = 'https://private-broker.invalid';
+        const brokerToken = randomUUID();
         const analyticsEnv = { ...env, HAPPIER_SERVER_IDENTITY_ID: serverId,
-            HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL: 'http://clickhouse.test:8123' };
+            HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: brokerOrigin,
+            HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN: brokerToken,
+        };
         await worker.stop();
         harness.resetEnv(analyticsEnv);
         worker = execution.startGrowthWorker({ env: analyticsEnv });
@@ -1137,12 +1146,12 @@ describe('Growth worker SQLite execution', () => {
                     since: Date.now() - 10 * 60_000, until: Date.now() + 10_000, bucketMs: 60_000 },
             })), rowLimit: 1000, outputBytesLimit: 65536,
         } });
-        vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
-            const sql = String(url.searchParams.get('query') ?? init.body).trim();
-            if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE')) return new Response();
-            if (sql.includes('grouping(bucket)')) return new Response(JSON.stringify({ isTotal: 1, bucket: 0, events: 7, actors: 0 }));
-            throw new Error('Unexpected ClickHouse query');
-        });
+        // The Growth worker reaches the provider through the private Broker HTTP boundary.
+        const submit = vi.fn(async (_url: URL, _init: RequestInit) =>
+            Response.json({ ok: true, result: { kind: 'analytics_view', rowCount: 0,
+                projection: { totalEvents: 7, uniqueActors: null, buckets: [] },
+            } }));
+        vi.stubGlobal('fetch', submit);
         const due = new Date(Date.now() - 1_000);
         const automation = await db.automation.create({ data: {
             accountId: owner.id, name: 'Checkout conversion', templateCiphertext: 'opaque-view-definition',
@@ -1152,12 +1161,38 @@ describe('Growth worker SQLite execution', () => {
                 scheduledAt: due, nextRunAt: due } },
         } });
 
-        expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+        const viewRead = Promise.withResolvers<void>();
+        let viewReads = 0;
+        let deliveryReadsWhileViewPending = 0;
+        const stopObserving = observeSqliteRequests({ async before({ model, action, args, transactionId }) {
+            if (model === 'DataView' && action === 'findFirst' && transactionId === undefined && viewReads === 0) {
+                viewReads++;
+                await viewRead.promise;
+            }
+            if (viewReads === 1 && model === 'AutomationRun' && action === 'findFirst'
+                && typeof args === 'object' && args !== null && 'select' in args
+                && typeof args.select === 'object' && args.select !== null && 'dataViewResultCiphertext' in args.select) {
+                deliveryReadsWhileViewPending++;
+            }
+        } });
+        try {
+            expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+            await vi.waitFor(() => expect(deliveryReadsWhileViewPending).toBe(1));
+        } finally {
+            stopObserving();
+            viewRead.resolve();
+        }
         const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id }, select: { id: true } });
         await vi.waitFor(async () => {
-            expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: { state: true } }))
-                .toEqual({ state: 'succeeded' });
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: { state: true, errorCode: true } }))
+                .toEqual({ state: 'succeeded', errorCode: null });
         }, { timeout: 3_000 });
+        expect(submit).toHaveBeenCalledExactlyOnceWith(new URL(PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1, brokerOrigin),
+            expect.objectContaining({ method: 'POST', headers: expect.objectContaining({ authorization: `Bearer ${brokerToken}` }) }));
+        expect(PrivateBrokerDataViewRunV1Schema.parse(JSON.parse(String(submit.mock.calls[0]?.[1].body)))).toMatchObject({
+            accountId: owner.id, dataViewId: view.id, dataViewRevision: view.revision,
+            analyticsAddress: { serverId, environmentId: environment.id },
+        });
         const settled = await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: {
             dataViewResultCiphertext: true, dataViewResultRowCount: true,
         } });
