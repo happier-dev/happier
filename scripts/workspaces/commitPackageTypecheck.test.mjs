@@ -1798,33 +1798,59 @@ test('rolling scopes use executor ranking rather than dedicated hosts', async t 
   assert.deepEqual(dispatched, scopes.flatMap(scope => [[scope, 'nl3'], [scope, 'mac-host']]));
 });
 
-test('publication can render an SDK census or Action type map on an exact entry-load worker', async t => {
-  const { workerBundledManifestPublication } = await import('./commitPackageTypecheck.mjs');
-  const { repo } = await workspace(t);
-  const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: repo, encoding: 'utf8' }).trim();
-  const cases = [
-    ['sdkApi', { inputs: ['packages/plugin-sdk/src'], mode: '100644', content: 'c2RrCg==' }],
-    ['actionTypeMap', [
-      ['packages/protocol/src/tools/autoApprovedNames.generated.ts', { mode: '100644', content: 'c2RrCg==' }],
-      ['packages/plugin-sdk/src/actions/dtos/strictJsonValue.generated.ts', null],
-    ]],
+test('an admitted publication worker renders successive exact trees without taking a second slot', async t => {
+  const { withCommitPublicationWorker } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const toolingTree = git('rev-parse', 'HEAD^{tree}');
+  await commit('shared.txt', 'replayed source');
+  const firstTree = git('rev-parse', 'HEAD^{tree}');
+  await commit('shared.txt', 'source with action outputs');
+  const secondTree = git('rev-parse', 'HEAD^{tree}');
+  const transferred = [];
+  const actionTypeMap = [
+    ['packages/protocol/src/tools/autoApprovedNames.generated.ts', { mode: '100644', content: 'c2RrCg==' }],
+    ['packages/plugin-sdk/src/actions/dtos/strictJsonValue.generated.ts', null],
   ];
-  for (const [kind, expected] of cases) {
-    const transport = {
-      ssh: worker => ({ alias: worker, config: '/dev/null' }),
-      listRefs: () => '',
-      push: () => ({ status: 0 }),
-      dispatch: (_worker, args, _ssh, _tooling, _signal, { request }) => {
-        if (!args.includes(`--tree=${tree}`) || request?.[kind] !== true) return { status: 75 };
-        return { status: 0, stdout: `HAPPIER_BUNDLED_MANIFEST_PUBLICATION ${JSON.stringify({ [kind]: expected })}\n` };
-      },
-    };
-    const packet = await workerBundledManifestPublication({
-      repo, tree, paths: [], [kind]: true, transport,
-      env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3' },
-    });
-    assert.deepEqual(packet[kind], expected);
-  }
+  const sdkApi = { inputs: ['packages/plugin-sdk/src'], mode: '100644', content: 'c2RrCg==' };
+  const requests = [];
+  const { promise: admit, resolve: admitted } = Promise.withResolvers();
+  const { promise: closed, resolve: close } = Promise.withResolvers();
+  let dispatches = 0;
+  const transport = {
+    ssh: worker => ({ alias: worker, config: '/dev/null' }),
+    listRefs: () => '',
+    push: (_ssh, candidate) => {
+      transferred.push(git('rev-parse', `${candidate}^{tree}`));
+      return { status: 0 };
+    },
+    async dispatch(_worker, args, _ssh, _tooling, _signal, { control }) {
+      dispatches += 1;
+      assert.ok(args.includes('--publication-session'));
+      await admit;
+      const send = request => {
+        if (request === null) return close({ status: 0 });
+        assert.equal(transferred.at(-1), request.tree);
+        requests.push(request);
+        const result = request.actionTypeMap ? { actionTypeMap } : { sdkApi };
+        control.line(`HAPPIER_BUNDLED_MANIFEST_PUBLICATION ${JSON.stringify(result)}`, send);
+      };
+      control.line('HAPPIER_COMMIT_PUBLICATION_WORKER_READY', send);
+      return await closed;
+    },
+  };
+  const publication = withCommitPublicationWorker({ repo, toolingTree, transport,
+    env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3' } }, async render => {
+    assert.deepEqual(await render({ tree: firstTree, actionTypeMap: true }), { actionTypeMap });
+    assert.deepEqual(await render({ tree: secondTree, sdkApi: true }), { sdkApi });
+    return 'published';
+  });
+  assert.deepEqual(requests, []);
+  admitted();
+  assert.equal(await publication, 'published');
+  assert.equal(dispatches, 1);
+  assert.deepEqual(transferred, [toolingTree, firstTree, secondTree]);
+  assert.equal(requests.length, 2);
 });
 
 test('rolling transport failures try the next executor-ranked worker', async t => {

@@ -196,7 +196,7 @@ function publishToOrigin(git, { head, commit, ref, checkedOut }) {
 
 export async function finalizeFrozenCommit({
   repo, candidate, label = 'commit-partial', ref = 'HEAD', dry = false, sign = false, verifyTooling,
-}, beforePublish, withPublicationLock = withCommitLock) {
+}, beforePublish, withPublicationLock = withCommitLock, withWorker) {
   const git = gitIn(repo);
   const [, base, ...mergeParents] = git(['rev-list', '--parents', '-1', candidate]).trim().split(' ');
   if (!base) throw new Error('a candidate must have a parent');
@@ -227,14 +227,11 @@ export async function finalizeFrozenCommit({
   const changedPaths = commitChangedPaths({ repo, base, tree: originalTree }).map(({ path }) => path);
   const actionTypeMap = actionDtoPathsTouched(changedPaths);
   const hasActionWriter = tree => Boolean(git(['ls-tree', '--name-only', tree, '--', ACTION_TYPE_MAP_ENTRY]).trim());
-  const workerRender = async ({ tree, head, ...request }) => {
-    const { workerBundledManifestPublication } = await import('./commitPackageTypecheck.mjs');
-    const toolingTree = git(['rev-parse', `${head}^{tree}`]).trim();
-    return await workerBundledManifestPublication({ repo, tree, paths: [], env: process.env, toolingTree, ...request });
-  };
-  const renderActionTypeMap = async ({ tree, head }) => {
+  let workerRender;
+  let workerBasisChanged;
+  const renderActionTypeMap = async tree => {
     if (targetRef === 'refs/heads/v0.3') {
-      const packet = await workerRender({ tree, head, actionTypeMap: true });
+      const packet = await workerRender({ tree, actionTypeMap: true });
       if (!Array.isArray(packet?.actionTypeMap)) throw new Error(`Worker did not render the Action type map for tree ${tree}`);
       return packet.actionTypeMap;
     }
@@ -245,9 +242,9 @@ export async function finalizeFrozenCommit({
   const sdkApiEntry = `${SDK_ROOT}/scripts/apiSurfaceCli.mjs`;
   const hasSdkApiWriter = tree => Boolean(git(['ls-tree', '--name-only', tree, '--', sdkApiEntry]).trim())
     && git(['show', `${tree}:${sdkApiEntry}`]).includes('--write-source-api');
-  const renderSdkApi = async ({ tree, head }) => {
+  const renderSdkApi = async tree => {
     if (targetRef === 'refs/heads/v0.3') {
-      const packet = await workerRender({ tree, head, sdkApi: true });
+      const packet = await workerRender({ tree, sdkApi: true });
       if (!packet?.sdkApi) throw new Error(`Worker did not render the SDK census for tree ${tree}`);
       return decodeOutput(packet.sdkApi);
     }
@@ -258,11 +255,11 @@ export async function finalizeFrozenCommit({
   };
   const { selected, sharedRoots, generatorChanged } = selectBundledManifestChecks(changedPaths, { includeOutputChanges: false });
   const renderManifests = !mergeParents.length && (selected.size > 0 || sharedRoots.size > 0 || generatorChanged);
-  const renderManifestPacket = async ({ tree, head }) => {
+  const renderManifestPacket = async tree => {
     const request = { repo, tree, paths: changedPaths, env: process.env };
     const { planBundledManifestPublication, renderBundledManifestPublication } = await import('./commitTreeEntryLoads.mjs');
     if (targetRef !== 'refs/heads/v0.3') return await renderBundledManifestPublication(request);
-    if (await planBundledManifestPublication(request)) return await workerRender({ tree, head, paths: changedPaths });
+    if (await planBundledManifestPublication(request)) return await workerRender({ tree, paths: changedPaths });
   };
   const mayGenerate = actionTypeMap || sdkApi || renderManifests;
   if (!mayGenerate) {
@@ -303,6 +300,7 @@ export async function finalizeFrozenCommit({
     const head = git(['rev-parse', '--verify', targetRef]).trim();
     const staleTooling = checkTooling(head);
     if (staleTooling) return staleTooling;
+    if (workerBasisChanged?.(head)) return { workerNeedsRefresh: true };
     let commit = candidate;
     let tree = originalTree;
     const env = { ...process.env, GIT_INDEX_FILE: join(scratch, 'index') };
@@ -342,18 +340,18 @@ export async function finalizeFrozenCommit({
       tree = git(['write-tree'], { env }).trim();
     }
     if (regenerateActionTypeMap && hasActionWriter(tree)) {
-      const outputs = await renderActionTypeMap({ tree, head });
+      const outputs = await renderActionTypeMap(tree);
       tree = replaceOutputs(tree, outputs.map(([path, output]) => {
         if (!isActionDtoOutput(path)) throw new Error(`Unexpected Action type map output: ${path}`);
         return [path, output === null ? null : decodeOutput(output)];
       }), env);
     }
     if (regenerateSdkApi && hasSdkApiWriter(tree)) {
-      const output = await renderSdkApi({ tree, head });
+      const output = await renderSdkApi(tree);
       tree = replaceOutputs(tree, [[SDK_API_CENSUS, output]], env);
     }
     if (renderManifests) {
-      const packet = await renderManifestPacket({ tree, head });
+      const packet = await renderManifestPacket(tree);
       if (packet?.findings?.length) return { gate: refusal('bundled manifest generation', packet.findings) };
       tree = replaceOutputs(tree, (packet?.files ?? []).map(([path, content]) => {
         if (!BUNDLED_MANIFEST_ASSET.test(path)) throw new Error(`Unexpected bundled manifest output: ${path}`);
@@ -414,7 +412,22 @@ export async function finalizeFrozenCommit({
       } while (result.retryOrigin);
       return result;
     };
-    result = dry ? await publish() : await withPublicationLock({ repo, lane }, publishUntilSettled);
+    const finalize = () => dry ? publish() : withPublicationLock({ repo, lane }, publishUntilSettled);
+    if (mayGenerate && targetRef === 'refs/heads/v0.3') {
+      const worker = await import('./commitPackageTypecheck.mjs');
+      withWorker ??= worker.withCommitPublicationWorker;
+      do {
+        const head = git(['rev-parse', '--verify', targetRef]).trim();
+        const staleTooling = checkTooling(head);
+        if (staleTooling) { result = staleTooling; break; }
+        const toolingTree = git(['rev-parse', `${head}^{tree}`]).trim();
+        result = await withWorker({ repo, toolingTree, env: process.env }, async render => {
+          workerRender = render;
+          workerBasisChanged = current => current !== head && worker.publicationWorkerDependencyInputsChanged(repo, toolingTree, current);
+          return await finalize();
+        });
+      } while (result.workerNeedsRefresh);
+    } else result = await finalize();
   } catch (error) {
     const staleTooling = currentTooling();
     if (staleTooling) return staleTooling;

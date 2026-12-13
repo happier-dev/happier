@@ -732,3 +732,64 @@ test('an exclusive holder is visible and a blocked writer reports its wait once'
   assert.equal(output.match(/Waiting for commit publication lock/g)?.length, 1);
   assert.equal(existsSync(marker), false);
 });
+
+test('a generated packet waits for worker admission outside the publication lock', async t => {
+  for (const dependencyChange of [false, true]) await t.test(dependencyChange ? 'dependency inputs moved' : 'source tip moved', async t => {
+    const entry = 'packages/plugin-sdk/scripts/generateActionTypeMap.mjs';
+    const source = 'packages/protocol/src/actions/specs/fixture.ts';
+    const output = 'packages/plugin-sdk/src/actions/actionTypeMap.generated.ts';
+    const { repo, git, base, commit } = fixture(t, {
+      [entry]: 'export {};',
+      [source]: 'export const action = "before";\n',
+      [output]: 'export const published = "before";\n',
+    });
+    git('update-ref', 'refs/heads/v0.3', base);
+    git('symbolic-ref', 'HEAD', 'refs/heads/v0.3');
+    const candidate = commit(source, 'export const action = "added";\n');
+    git('read-tree', base);
+    const contender = dependencyChange
+      ? commit('pnpm-workspace.yaml', 'packages: []\n')
+      : commit('shared.txt', 'advanced while queued\n');
+    const { promise: queued, resolve: markQueued } = Promise.withResolvers();
+    const { promise: admitted, resolve: admit } = Promise.withResolvers();
+    const { withCommitLock } = await import('./commitWriterLock.mjs');
+    let turns = 0;
+    const workerTrees = [];
+    let admissionStarted = false;
+    const pending = finalizeFrozenCommit({ repo, candidate }, undefined, (options, run) => {
+      assert.equal(admissionStarted, true, 'worker admission must start before publication');
+      turns += 1;
+      return withCommitLock(options, run);
+    }, async ({ toolingTree }, run) => {
+      workerTrees.push(toolingTree);
+      admissionStarted = true;
+      markQueued();
+      await admitted;
+      return await run(async ({ tree, actionTypeMap }) => {
+        assert.equal(actionTypeMap, true);
+        const movedPath = dependencyChange ? 'pnpm-workspace.yaml' : 'shared.txt';
+        assert.equal(git('show', `${tree}:${movedPath}`), dependencyChange ? 'packages: []' : 'advanced while queued');
+        assert.equal(workerTrees.length, dependencyChange ? 2 : 1);
+        assert.equal(git('show', `${tree}:${source}`), 'export const action = "added";');
+        return { actionTypeMap: [[output, { mode: '100644', content: Buffer.from('export const published = "added";\n').toString('base64') }]] };
+      });
+    });
+    const observed = await Promise.race([queued.then(() => 'queued'), pending.then(() => 'settled', () => 'failed')]);
+    assert.equal(observed, 'queued', 'worker admission must start before publication');
+    try {
+      assert.equal(turns, 0);
+      if (dependencyChange) git('update-ref', 'HEAD', contender, base);
+      else {
+        const advance = await finalizeFrozenCommit({ repo, candidate: contender });
+        assert.equal(advance.commit, contender);
+      }
+    } finally {
+      admit();
+    }
+    const result = await pending;
+    assert.equal(turns, dependencyChange ? 2 : 1);
+    assert.equal(workerTrees.at(-1), git('rev-parse', `${dependencyChange ? contender : base}^{tree}`));
+    assert.equal(result.head, contender);
+    assert.equal(git('show', `HEAD:${output}`), 'export const published = "added";');
+  });
+});

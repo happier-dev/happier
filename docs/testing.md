@@ -923,8 +923,12 @@ If Git cannot fast-forward, reconcile the local work and the origin history
 before resubmitting the packet.
 
 For packets that touch generated inputs, the publication lock covers source
-replay, regeneration and the ref update. Action type map outputs, the SDK census
-and bundled manifests come from the resulting candidate tree. The gate drops
+replay, regeneration and the ref update. The gate waits for an exact worker
+worktree slot and heavyweight admission before taking the publication lock. It
+uses that admitted worker for all generators in the turn. A moved tip with
+different dependency inputs sends the worker back through preparation outside
+the lock. Action type map outputs, the SDK census and bundled manifests come
+from the resulting candidate tree. The gate drops
 submitted copies of outputs owned by a producer that will run in that turn.
 The worker uses a private capture and a failed renderer leaves the ref unchanged.
 
