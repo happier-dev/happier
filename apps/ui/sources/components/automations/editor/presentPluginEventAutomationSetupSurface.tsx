@@ -464,8 +464,11 @@ export async function presentPluginEphemeralInputSurface(params: EphemeralInputS
                 heldReply = null;
                 replyToForm(createPluginSurfaceHostApiError(refusal.failure.errorCode, [], message, {
                     ...(details.success ? { details: details.data } : {}),
-                    ...(refusal.failure.requestId ? { requestId: refusal.failure.requestId } : {}),
-                    ...(refusal.failure.retryable === undefined ? {} : { retryable: refusal.failure.retryable }),
+                    requestId: refusal.failure.requestId,
+                    retryable: refusal.failure.retryable,
+                    failureCause: refusal.failure.failureCause,
+                    remediation: refusal.failure.remediation,
+                    effectAttempted: refusal.failure.effectAttempted,
                 }));
                 return true;
             },

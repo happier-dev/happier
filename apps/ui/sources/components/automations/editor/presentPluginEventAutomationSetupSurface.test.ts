@@ -1,7 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+    DaemonContributionRegistryProjectionAutomationEligibleEventSetupSurfaceV1Schema,
+    PluginProjectionV2Schema,
+} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+
+import { publishDaemonMergedProjectionInputs } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
+import { Modal } from '@/modal';
+
+import {
     createPluginEventAutomationSetupSurfaceBinding,
+    presentPluginEphemeralInputSurface,
     resolvePluginEphemeralInputSurfaceChrome,
 } from './presentPluginEventAutomationSetupSurface';
 
@@ -62,6 +71,78 @@ describe('createPluginEventAutomationSetupSurfaceBinding', () => {
         })))).resolves.toMatchObject({ code: 'stale_surface' });
         expect(settle).not.toHaveBeenCalled();
     });
+});
+
+it('returns a confirmed Home refusal to the open setup draft with its cause and recovery', async () => {
+    const pluginId = 'acme.events';
+    const machineId = 'machine-setup';
+    const serverId = 'server-setup';
+    const occurrenceId = 'setup-occurrence';
+    const rendererIdentity = { pluginId, localId: 'repository-picker' };
+    const surface = DaemonContributionRegistryProjectionAutomationEligibleEventSetupSurfaceV1Schema.parse({
+        contribution: { pluginId, localId: 'setup' }, occurrenceId, projectionGeneration: 1,
+        rendererChain: [rendererIdentity],
+        selectedRenderer: {
+            identity: rendererIdentity,
+            renderer: { kind: 'hostedWeb', contributionId: rendererIdentity.localId, source: { kind: 'artifact', artifact: 'picker' }, requiredHostMethods: [] },
+            availability: { state: 'available', reason: 'available', diagnostics: [] },
+        },
+        executionOrigin: { serverIdentityId: 'srv_setup', materializationRef: { pluginId, machineId, materializationId: 'setup-materialization' } },
+        resourceCapability: { readable: true, dynamic: true },
+        contributorTargetedContributions: { target: { pluginId, occurrenceId,
+            sourceCustody: { kind: 'managed', immutableGenerationId: 'setup-generation', installSource: 'archive' } }, points: [] },
+    });
+    const projection = publishDaemonMergedProjectionInputs({
+        projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {} }),
+    });
+    const signal = new AbortController();
+    const show = vi.spyOn(Modal, 'show').mockReturnValue('setup-modal');
+    const hide = vi.spyOn(Modal, 'hide').mockImplementation(() => {});
+    try {
+        const presented = presentPluginEphemeralInputSurface({
+            surface, title: 'Add check', presentation: 'setup', machineId, serverId, holdUntilSettled: true,
+            signal: signal.signal,
+            watcherSelection: { getSnapshot: () => [], subscribe: () => () => {}, canChoose: () => false },
+            projection: { ...projection, pluginProjectionById: { [pluginId]: {
+                pluginId, title: 'Events', description: null, version: '1.0.0', enabled: true,
+                generation: 1, generationLabel: null, status: null, provenance: null,
+                diagnostics: [], actions: [], resources: [], editableSettingsGroups: [],
+            } } },
+            accountLifetime: { scope: { serverId, accountId: 'account-setup' }, isCurrent: () => true,
+                onRetire: () => ({ dispose: () => {} }) },
+        });
+        const modal = show.mock.calls[0]?.[0];
+        if (!modal || !('props' in modal)) throw new Error('Expected the setup draft to open');
+        const onSettle: unknown = Reflect.get(modal.props, 'onSettle');
+        if (typeof onSettle !== 'function') throw new Error('Expected setup input settlement');
+        const input = { repository: 'happier-dev/happier' };
+        const binding = createPluginEventAutomationSetupSurfaceBinding({ isSettled: () => false, settle: onSettle });
+        const settle = binding.createMountedHostApiHandlers?.({ isCurrent: () => true })?.handlers.settleEphemeralInput;
+        if (!settle) throw new Error('Expected a mounted setup input handler');
+        const reply = settle(request({ kind: 'completed', input }));
+        const settlement = await presented;
+        if (settlement.kind !== 'completed' || !('hold' in settlement)) throw new Error('Expected the draft to remain open during Save');
+        try {
+            const failureCause = { phase: 'home.database.transaction', errorClass: 'HttpStatusError',
+                errorCode: 'database_transaction_timeout', httpStatus: 503 } as const;
+            expect(settlement.hold.refuse({ reason: 'Home rolled back the write.', failure: {
+                status: 'error', errorCode: 'database_transaction_timeout', requestId: 'request-save', retryable: true,
+                effectAttempted: false, failureCause, remediation: { kind: 'retry' },
+            } })).toBe(true);
+            await expect(reply).resolves.toMatchObject({
+                code: 'database_transaction_timeout', requestId: 'request-save', retryable: true,
+                effectAttempted: false, failureCause, remediation: { kind: 'retry' },
+            });
+            expect(settlement.input).toEqual(input);
+            expect(hide).not.toHaveBeenCalled();
+        } finally {
+            settlement.hold.close();
+        }
+    } finally {
+        signal.abort();
+        show.mockRestore();
+        hide.mockRestore();
+    }
 });
 
 describe('resolvePluginEphemeralInputSurfaceChrome', () => {
