@@ -306,7 +306,7 @@ it.each([
   }
 });
 
-it.each(['provider', 'agent_signed_out', 'child_exit', 'admission', 'wait_admission', 'wait_timeout', 'team_authentication'] as const)('preserves the typed %s cause through public Action transport and JSON or thrown Session-create errors', async (kind) => {
+it.each(['provider', 'agent_signed_out', 'child_exit', 'admission', 'wait_admission', 'wait_timeout', 'team_authentication', 'default_agent_unavailable'] as const)('preserves the typed %s cause through public Action transport and JSON or thrown Session-create errors', async (kind) => {
   const waitsAfterCreation = kind === 'wait_admission' || kind === 'wait_timeout';
   const sessionId = 'c123456789012345678901234';
   const providerError = createProviderErrorV1('provider_endpoint_unavailable', {
@@ -329,6 +329,9 @@ it.each(['provider', 'agent_signed_out', 'child_exit', 'admission', 'wait_admiss
   const admissionFailure = projectActionExecuteFailure({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
     effectAttempted: false, failureCause: { phase: 'session.authorization.mint', errorClass: 'Error',
       errorCode: 'target_unavailable', httpStatus: 409 } });
+  const defaultAgentRefusal = projectActionExecuteFailure({ ok: false,
+    errorCode: 'target_unavailable', error: 'target_unavailable',
+    details: { reason: 'agent_contribution_unavailable' }, effectAttempted: false });
   const requests: string[] = [];
   // Only the remote public Action HTTP boundary is substituted. The result uses
   // its canonical schema; the SDK client and CLI strict consumer stay real.
@@ -344,6 +347,7 @@ it.each(['provider', 'agent_signed_out', 'child_exit', 'admission', 'wait_admiss
         ? { ok: true, result: SessionSpawnNewActionResultV1Schema.parse({ type: 'success', sessionId,
           disposition: 'created', executionTarget: { serverId: configuration.activeServerId, machineId: 'machine-a' },
           organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' } }) }
+        : kind === 'default_agent_unavailable' ? defaultAgentRefusal
         : kind === 'wait_timeout' ? { ok: false, errorCode: 'timeout', error: 'timeout' }
         : kind === 'admission' || kind === 'wait_admission' ? { ...admissionFailure, requestId } : { ok: true, result } }));
   });
@@ -366,6 +370,8 @@ it.each(['provider', 'agent_signed_out', 'child_exit', 'admission', 'wait_admiss
         const expected = kind === 'admission' || kind === 'wait_admission'
           ? { code: admissionFailure.errorCode, failureCause: admissionFailure.failureCause, effectAttempted: false,
             ...(waitsAfterCreation ? { sessionId } : { requestId: expect.any(String) }) }
+          : kind === 'default_agent_unavailable'
+          ? { code: 'target_unavailable', details: { reason: 'agent_contribution_unavailable' }, effectAttempted: false }
           : kind === 'wait_timeout' ? { code: 'timeout', sessionId }
           : kind === 'child_exit' ? { code: 'spawn_failed', launchError: {
             code: 'CHILD_EXITED_BEFORE_WEBHOOK', childExit: { code: 1, signal: null },
