@@ -57,7 +57,12 @@ const modalBoundary = vi.hoisted(() => ({
     alert: vi.fn((..._args: unknown[]) => { modalBoundary.alertStacks.push(new Error('Alert boundary').stack); }),
     alertStacks: [] as Array<string | undefined>,
     confirm: vi.fn(async (..._args: unknown[]) => false),
-    show: vi.fn((_params: unknown) => 'composed-modal'),
+    show: vi.fn((params: unknown) => {
+        // The person's Create press answers the Action review the receiving Home carries back for a new Project source.
+        const props = (params as { props?: { actionId?: string; onAnswer?: (confirmed: boolean) => void } }).props;
+        if (props?.actionId === 'session.spawn_new') queueMicrotask(() => props.onAnswer?.(true));
+        return 'composed-modal';
+    }),
 }));
 async function readDraftDeletionReview() {
     await vi.waitFor(() => expect(modalBoundary.show).toHaveBeenCalledTimes(1));
@@ -325,6 +330,8 @@ const [{ createPrepareSessionSpawnInput }, { listSpawnConnectedServicesForAction
     import('@/sync/ops/actions/agentInventoryActionDeps'),
     import('@/dev/testkit/harness/sessionCreationActionHttpBoundary'),
 ]);
+/** Machine rows a Project-file copy reads its source from, keyed by Machine id. */
+const workspaceSyncSources = new Map<string, ReturnType<typeof createPlainMachineRowFixture>>();
 const sessionCreationHttpBoundaries = new Map<string, Awaited<ReturnType<typeof createSessionCreationActionHttpBoundary>>>();
 // Observe the actual native effect after the receiving Action executor admits it.
 const sessionCreationEffects: Array<Readonly<{ serverUrl: string; token: string; input: unknown; requestHeaders: Headers }>> = [];
@@ -393,6 +400,7 @@ describe('multi-Home Session creation composition', () => {
         artifactHttpBoundary = null;
         machineHttpSnapshots.clear();
         sessionCreationHttpBoundaries.clear();
+        workspaceSyncSources.clear();
         sessionCreationEffects.length = 0;
         socketBoundary.result = null;
         socketBoundary.providerProjection = null;
@@ -611,6 +619,7 @@ describe('multi-Home Session creation composition', () => {
             const { accountMode } = await account.resolveAccountEncryption();
             const boundary = await createSessionCreationActionHttpBoundary({
                 account, machineId: machine.id, machine, tokenEpoch: 1,
+                readWorkspaceSyncSource: sourceId => workspaceSyncSources.get(sourceId),
                 custodian: { accountId: account.accountId, displayName: 'Machine owner' },
                 prepareSessionSpawnNewInput: createPrepareSessionSpawnInput({ token: account.credentials.token, sessionId: '', mode: accountMode, ctx: null },
                     { serverId: targetProfile.serverIdentityId!, serverHttpBaseUrl: targetProfile.serverUrl }, {
@@ -2686,7 +2695,8 @@ describe('multi-Home Session creation composition', () => {
                 if (init?.method === 'POST') activationEffects.push(url);
                 return Response.json({ error: 'not_found' }, { status: 404 });
             }
-            if (parsed.pathname === '/v1/account/encryption' && parsed.origin === new URL(homeB.serverUrl).origin) {
+            // The Account encryption read is the currentness route since ecd312bfdae.
+            if (parsed.pathname.startsWith('/v1/account/encryption') && parsed.origin === new URL(homeB.serverUrl).origin) {
                 initiatingAccountReads.push(new Headers(init?.headers).get('authorization') ?? '');
             }
             return null;
@@ -3276,15 +3286,17 @@ describe('multi-Home Session creation composition', () => {
             await act(async () => await profiles.setActiveServerId(homeA.id, { scope: 'device' }));
             expect(profiles.getActiveServerSnapshot().serverId).toBe(homeAScopeId);
 
-            const homeBSocket = socketBoundary.controls.get(homeB.serverUrl);
+            // The realtime client records the Home's URL in its normalized (trailing-slash) form.
+            const homeBSocketUrl = new URL(homeB.serverUrl).href;
+            const homeBSocket = socketBoundary.controls.get(homeBSocketUrl);
             expect(homeBSocket).toBeDefined();
             const homeBConnectsBeforeOutage = socketBoundary.connects.mock.calls
-                .filter(([url]) => url === homeB.serverUrl).length;
+                .filter(([url]) => url === homeBSocketUrl).length;
             await act(async () => {
                 homeBSocket?.disconnect();
                 homeBSocket?.reconnect();
             });
-            expect(socketBoundary.connects.mock.calls.filter(([url]) => url === homeB.serverUrl)).toHaveLength(
+            expect(socketBoundary.connects.mock.calls.filter(([url]) => url === homeBSocketUrl)).toHaveLength(
                 homeBConnectsBeforeOutage + 1,
             );
             expect(profiles.getActiveServerSnapshot().serverId).toBe(homeAScopeId);
@@ -3571,6 +3583,10 @@ describe('multi-Home Session creation composition', () => {
             layoutId: 'release-dashboard', surface: 'tabs', companion: 'files', resource: { kind: 'file', path: 'src/original.ts' },
             workspace: { serverId: homeAScopeId, workspaceId: 'original-workspace', machineId: 'original-machine', rootPath: '/original/project' } } as const;
         const setupPrompt = 'Review the original changes';
+        // The edited draft still copies the original Project's files, so the receiving Home admits that source Machine.
+        const originalMachine = (await import('@/dev/testkit')).createMachineFixture({ id: origin.workspace.machineId, activeAt: Date.now() });
+        workspaceSyncSources.set(origin.workspace.machineId, { ...createPlainMachineRowFixture({
+            id: origin.workspace.machineId, accountId: 'account-a', machine: originalMachine }), installationId: 'original-installation' });
         const { seedAndOpenNewSession } = await import('@/components/sessions/new/newSessionSeedComposer');
         const { admitProjectAuthoringOrigin } = await import('@/components/projects/detail/projectRouteState');
         const { createProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
@@ -3997,7 +4013,8 @@ describe('multi-Home Session creation composition', () => {
             const model = createHook.getCurrent();
             const props = model.variant === 'simple' ? model.simpleProps : model.wizardProps.footer;
             expect(props.pendingLaunchAttempt?.createdSessionId).toBe('created-with-follow-up');
-            expect(modalBoundary.alert).toHaveBeenCalledWith('common.error', 'Attachment follow-up failed');
+            // The launch dialogs (bb1d0686417) forward the optional buttons argument, undefined here.
+            expect(modalBoundary.alert).toHaveBeenCalledWith('common.error', 'Attachment follow-up failed', undefined);
         } finally {
             await createHook.unmount();
         }
@@ -4026,6 +4043,12 @@ describe('multi-Home Session creation composition', () => {
             const model = createHook.getCurrent();
             const props = model.variant === 'simple' ? model.simpleProps : model.wizardProps.footer;
             await act(async () => { props.promptStore.setPrompt('Continue with another connected account'); });
+            // A draft that inherits its Agent keeps no Agent target for the Connected account choice to hang from
+            // when the retained draft is read back, so this recovery journey selects its Agent explicitly.
+            const agentControls = () => { const current = createHook.getCurrent(); return current.variant === 'simple' ? current.simpleProps : current.wizardProps.agent; };
+            const codexOption = agentControls().agentPickerOptions?.find(option => option.id.includes('codex'));
+            if (!codexOption || !agentControls().onAgentPickerSelect) throw new Error('Expected the available Codex picker option');
+            await act(async () => { agentControls().onAgentPickerSelect?.(codexOption.id); });
             const { getConnectedAccountCatalogValue } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
             await vi.waitFor(() => expect(getConnectedAccountCatalogValue({ serverId: homeBScopeId, accountId: 'account-b' }, 'purposes'))
                 .toMatchObject({ status: 'ready', stale: false, value: { bindings: [expect.objectContaining({ target: { kind: 'group',

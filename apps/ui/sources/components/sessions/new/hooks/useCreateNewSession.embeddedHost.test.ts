@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import 'fake-indexeddb/auto';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import React from 'react';
 import { createNewSessionPromptStore } from '@/components/sessions/new/hooks/screenModel/newSessionPromptStore';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import type { PermissionMode, ModelMode } from '@/sync/domains/permissions/permissionTypes';
 import type { Settings } from '@/sync/domains/settings/settings';
@@ -275,6 +276,9 @@ describe('useCreateNewSession (embedded new chat)', () => {
     expect(params.router.push).not.toHaveBeenCalled();
     await hook.unmount();
   });
+  // The full screen model is the app's largest module graph; its cold import alone takes most of a
+  // test's budget on a loaded host, so it loads under the hook's own budget.
+  beforeAll(async () => { await import('./useNewSessionScreenModel'); });
   afterAll(() => {
     restoreBrowserLocks?.();
     syncSingletonBridge.current = null;
@@ -301,7 +305,7 @@ describe('useCreateNewSession (embedded new chat)', () => {
     const endpointUrl = 'https://server-a';
     const agentTargetKey = 'agent:happier.agent.codex/codex';
     storage.getState().applyMachines([], true, { sourceServerId: 'server-a' });
-    setRuntimeFetch(async (url) => {
+    setRuntimeFetch(async (url, init) => {
       const path = new URL(String(url)).pathname;
       if (path === ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1) return new Response(JSON.stringify(AccountApiTokenSelfV1Schema.parse({
         accountId: 'account-a', accountEncryptionMode: 'plain',
@@ -319,6 +323,8 @@ describe('useCreateNewSession (embedded new chat)', () => {
           fieldPath: 'modelSelection', optionsSourceId: 'agents.models.available', options: [
             { value: 'gpt-6-luna', label: 'GPT-6 Luna', description: 'Fast model' },
           ] } } }));
+      const bootstrap = createEmptyAccountBootstrapHttpResponse(path, init);
+      if (bootstrap) return bootstrap;
       throw new Error(`Unexpected request: ${path}`);
     });
     const runtime = createEmbedSessionRuntime({ encryption: await createEmbedEncryption(), endpointUrl });
@@ -415,7 +421,11 @@ describe('useCreateNewSession (embedded new chat)', () => {
         terminate() { this.terminated = true; }
       }
       vi.stubGlobal('Worker', StalledStartupWorker);
+      // The embedded frame is a browser surface: bind its Web Worker explicitly, since the test
+      // runtime's Platform is not the frame's.
+      const { createNativeCryptoWorker: createWebCryptoWorker } = await import('@/sync/encryption/nativeCryptoWorker/nativeCryptoWorker.web');
       embedEncryption.encryption.configureNativeCryptoWorker({
+        worker: createWebCryptoWorker(),
         routing: { mode: 'auto', minPayloadBytes: 0, timeoutMs: 100 },
       });
     }

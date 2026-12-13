@@ -39,7 +39,8 @@ import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/act
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
 import { buildAcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
-import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { SessionSpawnNewResultV1Schema, projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { buildNewSessionLaunchIntentSignature, type NewSessionPreparedInstructions } from '../modules/newSessionLaunchIntent';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 import { BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
@@ -337,11 +338,31 @@ async function readCurrentProjection() {
     return inputs;
 }
 
+/**
+ * A launch that carries a requester invocation (Team or Instructions authoring) is admitted by Home
+ * custody before the Machine receives it, so the own Machine needs its installation key, a served
+ * execution authorization and a receiver. Ordinary launches keep the incumbent socket route.
+ */
+async function serveOwnMachineSpawnAdmission() {
+    if (managedActionHttp) return;
+    const { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewActionInputV2 } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
+    managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
+        serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', machineId: 'm1',
+        actionId: 'session.spawn_new', tokenEpoch: 0, requesterInvocation: 'required',
+        execute: async input => {
+            spawnRequests.push(admitSessionSpawnNewActionInputV2(SessionSpawnNewActionInputV2Schema.parse(input)));
+            // The Action wire carries the public sectionId projection; the UI owner reads it back to folderId.
+            return projectSessionSpawnNewActionResultV1(await spawnResult.promise);
+        },
+    });
+}
+
 async function mount(inputs: DaemonMergedProjectionInputs | null, authoringCommitPending = false,
     overrides: Partial<Parameters<typeof useCreateNewSession>[0]> = {},
     projectParams: (params: Parameters<typeof useCreateNewSession>[0]) => Parameters<typeof useCreateNewSession>[0] = params => params,
     throughCaller = false) {
     const { storage } = await import('@/sync/domains/state/storageStore');
+    await serveOwnMachineSpawnAdmission();
     const { useCreateNewSession: owner } = await import('./useCreateNewSession');
     const { useNewSessionCreateSessionAction } = await import('./screenModel/useNewSessionCreateSessionAction');
     const machine = overrides.selectedMachine ?? createMachineFixture({ id: 'm1', storageMode: 'plain' });
@@ -424,10 +445,10 @@ describe('shared guest Send through the screen action caller', () => {
         managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
             serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', machineId: 'm1',
             custodian: { accountId: 'guest-owner', displayName: 'Guest owner' },
-            actionId: 'session.spawn_new', tokenEpoch: 0, requesterInvocation: 'credentials',
+            accessClass: 'restricted', actionId: 'session.spawn_new', tokenEpoch: 0, requesterInvocation: 'optional',
             execute: async input => {
                 spawnRequests.push(admitSessionSpawnNewActionInputV2(SessionSpawnNewActionInputV2Schema.parse(input)));
-                return await spawnResult.promise;
+                return projectSessionSpawnNewActionResultV1(await spawnResult.promise);
             },
         });
         const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
@@ -1052,8 +1073,11 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             const run = presentNewSessionManagedRun({ selection, acquisition: null, select: () => {},
                 progress: current.managedMachineCreationProgress, retryInstallation: current.retryManagedMachineInstallation,
                 retryCreation: current.retryManagedMachineCreation, changeMachine, editSettings, cancel });
-            expect(run).toMatchObject({ kind: 'run', onChooseAnother: changeMachine, onEditSettings: editSettings, onCancel: cancel });
-            expect(run?.kind === 'run' && run.failure?.cause).toContain('policy_denied_field)');
+            expect(run).toMatchObject({ kind: 'run', onChooseAnother: changeMachine, onEditSettings: expect.any(Function), onCancel: cancel });
+            // Edit settings opens the creation's own scope (0654b7cb3f9), so the surface binds that scope for the caller.
+            if (run?.kind === 'run') run.onEditSettings?.();
+            expect(editSettings).toHaveBeenCalledOnce();
+            expect(run?.kind === 'run' && run.failure?.details).toContain('policy_denied_field');
             // No Session was asked for, and the draft keeps its text.
             expect(spawnRequests).toEqual([]);
             expect(hook.params.promptStore.getPrompt()).toBe('Fix the flaky checkout test');
@@ -1209,7 +1233,8 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                         installationPublicKey: machineInstallationPublicKey,
                     };
                 }
-                return createPlainMachineRowFixture({ id, accountId: 'account-a' });
+                // The enrolled guest is the requester's own Machine; its spawn admission is the served boundary's.
+                return managedActionHttp?.machine.id === id ? managedActionHttp.machine : createPlainMachineRowFixture({ id, accountId: 'account-a' });
             });
             if (path === '/v1/actions/action.operations.get/execution-authorization'
                 || path === '/v1/actions/machines.managed.acquire/execution-authorization') {
@@ -1243,6 +1268,8 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                     execution: { ok: true, result: { kind: 'found', operation: answer === undefined ? operation
                         : { ...operation, revision: 2, state: answer ? 'succeeded' : 'cancelled', settledAt: 2 } } } });
             }
+            if (path === MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1) return Response.json({ kind: 'resolved', controller,
+                controllerAccess: { installationPublicKey, custodian: { accountId: 'company' } } });
             if (path === '/v1/auth/request/status') return Response.json({ status: 'pending', supportsV2: true });
             if (path === '/v1/auth/response') {
                 pairingApprovals.push(JSON.parse(String(init?.body)));
@@ -1308,12 +1335,16 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             expect(taskResponses).toEqual([
                 expect.objectContaining({ delivery: { kind: 'terminalPairing' } }),
                 expect.objectContaining({ homeId: row.homeId, managedId: row.id, operationId: operation.operationId,
-                    taskId: 'requester-task', controller: row.controller, resource: managedResource, expectedIntentRevision: 1,
+                    taskId: 'requester-task', controller: row.controller, expectedIntentRevision: 1,
                     expectedPromptKind: question.kind, answer: { approved: true } }),
             ]);
+            // An opaque preset row's structural correlation never makes the sealed native resource public (projectManagedEnrollmentCorrelationV1).
+            expect(taskResponses[1]).not.toHaveProperty('resource');
             // A direct structural origin proves its current foreign controller through the one
             // canonical Machine-row read; it never re-fetches the selected preset.
-            expect(controllerReads).toEqual(['/v1/machines/read-batch']);
+            // The preset origin binder's exact route carries the controller's installation key, so no Machine row is read for it.
+            expect(consentRequests.filter(path => path === MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1)).toHaveLength(1);
+            expect(controllerReads).toEqual([]);
             expect(consentRequests).not.toContain('/v1/machines/presets/get');
             expect(managedAcquireRequests).toHaveLength(1);
             expect(managedAcquireRequests[0]).toMatchObject({ target: { kind: 'machine', machineId: controller.machineId },
@@ -1528,6 +1559,8 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const { resetConnectedAccountCatalogEngineForTests } = await import('@/sync/engine/settings/connectedAccountCatalogEngine');
         resetConnectedAccountCatalogEngineForTests();
         resetConnectedAccountCatalogSnapshotsForTests();
+        // The retained raw Settings document is process state: an earlier case's head would otherwise be reused as this case's source.
+        (await import('@/sync/engine/settings/accountSettingsRawSnapshot')).resetAccountSettingsRawSnapshotsForTests();
         const { useNewSessionConnectedServicesAgentOptions } = await import('./screenModel/useNewSessionConnectedServicesAgentOptions');
         const { useConnectedAccountCatalog } = await import('@/sync/store/settings/useConnectedAccountCatalog');
         const scope = { serverId: runtime.serverId, accountId: 'account-a' };
@@ -2051,7 +2084,10 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             expect(instructionsArtifacts.list()).toEqual([]);
             expect(onStartAnother).not.toHaveBeenCalled();
             expect(promptStore.getPrompt()).toBe('Keep this authored prompt');
-            expect(vi.mocked(Modal.alert).mock.calls).toContainEqual([t('common.error'), t('bots.create.documentFailed'), undefined]);
+            // The refusal keeps its typed cause beside the localized explanation (e5c68e969e6).
+            expect(vi.mocked(Modal.alert).mock.calls).toEqual([[t('common.error'),
+                expect.stringContaining(t('bots.create.documentFailed')), undefined]]);
+            expect(vi.mocked(Modal.alert).mock.calls[0]?.[1]).toContain('action_failed');
             expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
                 input: 'Keep this authored prompt', sessionName: 'Build helper', instructionsDraft,
                 selectedMachineId: 'm1', selectedPath: '/tmp', agentType: reopened.agentType, agentTarget, permissionMode: 'default',
