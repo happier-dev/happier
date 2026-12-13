@@ -1348,12 +1348,14 @@ describe('workflow coordinator', () => {
     const executed: string[] = [];
     const optionalInput = [{ kind: 'result' as const,
       producer: { blockId: 'source', scope: { kind: 'current' as const } }, path: [], optional: true }];
-    const workflow = definition([
-      freshStep('work'),
-      freshStep('source'),
-    ]);
-    workflow.onRunFailure = [{ ...freshStep('failure-reader'), input: optionalInput }];
-    workflow.alwaysAtEnd = [{ ...freshStep('cleanup-reader'), input: optionalInput }];
+    const workflow: WorkflowDefinitionV1 = {
+      ...definition([
+        freshStep('work'),
+        freshStep('source'),
+      ]),
+      onRunFailure: [{ ...freshStep('failure-reader'), input: optionalInput }],
+      alwaysAtEnd: [{ ...freshStep('cleanup-reader'), input: optionalInput }],
+    };
     const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
       executeStep: async ({ step: current, input }) => {
         executed.push(current.id);
