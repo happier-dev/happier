@@ -1733,7 +1733,8 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     expect(modalAlertSpy).toHaveBeenCalledWith(
       'common.error',
       'newSession.actionMethodUnavailable',
-      undefined,
+      // The refusal alert keeps its Technical details action (e5c68e969e6).
+      expect.arrayContaining([expect.objectContaining({ text: 'approvals.technicalDetails' })]),
     );
     expect(await TokenStorage.removeCredentialsForServerUrl(
       activeServer.serverUrl,
