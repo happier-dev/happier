@@ -108,26 +108,22 @@ function readVaultOffer(env: NodeJS.ProcessEnv, offerId: string) {
 
 function makeAccountSubscriberAdmission(
     env: NodeJS.ProcessEnv | undefined,
-    config: PlansConfigV1,
-    selected: PlansConfigV1["plans"][number],
+    planId: string,
     productId: string,
 ) {
-    if (typeof selected.maxActiveSubscribers !== "number") return undefined;
-    return async (currentPlanId: string | undefined) => {
-        if (!isNewAccountSubscriberIntake(config.plans, selected.id, currentPlanId)) return true;
-        return inReadSnapshot(async tx => {
-            const effective = readPlansConfig(await readHomeEffectiveEnv({ env, tx }));
-            if (!effective.ok || !effective.config) throw new PolarRequestError("Plan intake policy unavailable", null);
-            const currentOffer = effective.config.plans.find(plan => plan.id === selected.id);
-            if (!currentOffer?.prices.some(price => price.polarProductId === productId)) {
-                throw new PolarRequestError("Plan offer changed during admission", null);
-            }
-            const availability = await readSubscriberIntakeInTx(tx, [{
-                kind: "account", planId: currentOffer.id, cap: currentOffer.maxActiveSubscribers,
-            }], new Date());
-            return availability.account(currentOffer.id) !== true;
-        });
-    };
+    return (currentPlanId: string | undefined) => inReadSnapshot(async tx => {
+        const effective = readPlansConfig(await readHomeEffectiveEnv({ env, tx }));
+        if (!effective.ok || !effective.config) throw new PolarRequestError("Plan intake policy unavailable", null);
+        const currentOffer = effective.config.plans.find(plan => plan.id === planId);
+        if (!currentOffer?.prices.some(price => price.polarProductId === productId)) {
+            throw new PolarRequestError("Plan offer changed during admission", null);
+        }
+        if (!isNewAccountSubscriberIntake(effective.config.plans, planId, currentPlanId)) return true;
+        const availability = await readSubscriberIntakeInTx(tx, [{
+            kind: "account", planId, cap: currentOffer.maxActiveSubscribers,
+        }], new Date());
+        return availability.account(planId) !== true;
+    });
 }
 
 export function registerPolarSessions(
@@ -261,7 +257,7 @@ export function registerPolarSessions(
                 store: activeStore.source === "play" ? "play_store" : "app_store",
             });
             const result = await changePolarAccountPlanSubscription(polar, request.userId, config.config, productId, requestEnv,
-                undefined, makeAccountSubscriberAdmission(env, config.config, plan, productId));
+                undefined, makeAccountSubscriberAdmission(env, plan.id, productId));
             switch (result.status) {
                 case "none": return unavailable();
                 case "ambiguous": return reply.code(503).send({ error: "provider_unavailable" });
@@ -373,8 +369,7 @@ export function registerPolarSessions(
                 const existing = await readPolarAccountPlanSubscription(polar, request.userId, plansConfig, requestEnv);
                 if (existing.status === 'ambiguous') return reply.code(503).send({ error: 'provider_unavailable' });
                 if (existing.status !== "none") return reply.code(409).send({ error: "polar_subscription_active" });
-                const admitIntake = plan && makeAccountSubscriberAdmission(env, plansConfig, plan, productId);
-                if (admitIntake && !await admitIntake(undefined)) {
+                if (plan && !await makeAccountSubscriberAdmission(env, plan.id, productId)(undefined)) {
                     return reply.code(409).send({ error: "plan_capacity_reached" });
                 }
                 if (returnUrl && isWebDestination && isServerFeatureEnabledForRequest('plans', requestEnv)) {

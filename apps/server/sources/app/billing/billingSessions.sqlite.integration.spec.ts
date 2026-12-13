@@ -1,14 +1,19 @@
-import { createHmac } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { BILLING_PLAN_CHANGE_PATH_V1, BillingPlanChangeResultV1Schema } from "@happier-dev/protocol/plans/accountPlanV1";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { registerHomePlanEditorRoutes } from "@/app/plans/registerHomePlanEditorRoutes";
 import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { billingRoutes } from "./registerBillingRoutes";
 import { cancelPolarAccountPlanSubscription } from "./accountPlanSubscription";
 import { createPolarClient } from "./polarClient";
 import { readPlansConfig } from "@/app/plans/plansConfig";
+import { writeSubscriberTermsInTx } from "./subscriberIntake";
 
 const accountId = "authenticated-account";
 const headers = { "x-test-user-id": accountId };
@@ -42,6 +47,82 @@ describe("authenticated billing sessions", () => {
     beforeEach(() => { harness.resetEnv(); });
     afterAll(async () => { await harness?.close(); });
 
+    it.each(["checkout", "upgrade"] as const)("uses the cap in force after Polar preflight for a new %s", async entry => {
+        const lowerProductId = "897b5f06-d925-45a8-8de7-af2815372d01";
+        const baseline = readPlansConfig(env);
+        if (!baseline.ok || !baseline.config) throw new Error("Missing test plans configuration");
+        const [plus] = baseline.config.plans;
+        const lower = { ...plus, id: "entry", name: "Entry", prices: [
+            { interval: "month", amountMinor: 300, currency: "usd", polarProductId: lowerProductId },
+        ] };
+        harness.resetEnv({
+            ...env,
+            HAPPIER_PLANS__CONFIG: JSON.stringify({ ...baseline.config, plans: [lower, plus] }),
+            HAPPIER_FEATURE_PLANS__ENABLED: "true",
+            HAPPIER_PLANS__OVERRIDES: undefined,
+            HAPPIER_PLANS_REBUILD_HOOK_URL: undefined,
+        });
+        const buyer = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const occupied = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const owner = await db.account.create({ data: { homeRole: "owner", encryptionMode: "plain" } });
+        await inTx(tx => writeSubscriberTermsInTx(tx, "account", occupied.id, [{ planId: "plus", endsAt: null }]));
+        const subscription = {
+            id: "active-entry", status: "active", product_id: lowerProductId, recurring_interval: "month",
+            recurring_interval_count: 1, current_period_end: new Date(Date.now() + 86_400_000).toISOString(),
+            metadata: { reference_id: buyer.id },
+        };
+        let applyCap: (() => Promise<void>) | undefined;
+        let applied = false;
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === "/v1/subscriptions/") {
+                const apply = applyCap;
+                applyCap = undefined;
+                await apply?.();
+                const items = entry === "upgrade" ? [subscription] : [];
+                return Response.json({ items, pagination: { total_count: items.length, max_page: 1 } });
+            }
+            if (path === "/v1/checkouts/" && init?.method === "POST") return Response.json({ url: checkoutUrl });
+            if (init?.method === "PATCH") return Response.json({ ...subscription, product_id: productId });
+            return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
+        });
+        let occupancyReads = 0;
+        const stop = observeSqliteRequests({ before: ({ model, action }) => {
+            if (model === "PlanSubscriberOccupancy" && action === "groupBy") occupancyReads++;
+        } });
+        try {
+            await withAuthenticatedTestApp(app => {
+                billingRoutes(app, { fetchImpl });
+                registerHomePlanEditorRoutes(app);
+            }, async app => {
+                applyCap = async () => {
+                    const edit = await app.inject({
+                        method: "POST",
+                        url: homeDomainActionPathForMethod("home.plans.editor.apply", "POST"),
+                        headers: { "x-test-user-id": owner.id },
+                        payload: { expectedRevision: 0, changes: [{ path: "plans.plus.maxActiveSubscribers", value: 1 }] },
+                    });
+                    expect.soft(edit.statusCode, edit.body).toBe(200);
+                    applied = edit.statusCode === 200;
+                };
+                const route = entry === "upgrade"
+                    ? { url: BILLING_PLAN_CHANGE_PATH_V1, payload: { offerId: "plus" } }
+                    : { url: "/v1/billing/checkout", payload: { product: "plan:plus:month" } };
+                const result = await app.inject({ method: "POST", headers: { "x-test-user-id": buyer.id }, ...route });
+                expect(applied).toBe(true);
+                expect.soft(result.statusCode, result.body).toBe(409);
+                expect.soft(result.json()).toEqual({ error: "plan_capacity_reached" });
+                expect.soft(occupancyReads).toBe(1);
+                expect(fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST" || init?.method === "PATCH")).toHaveLength(0);
+            });
+        } finally {
+            stop();
+            await inTx(tx => writeSubscriberTermsInTx(tx, "account", occupied.id, []));
+            await db.homeSettings.deleteMany({ where: { id: "home" } });
+            await db.account.deleteMany({ where: { id: { in: [buyer.id, occupied.id, owner.id] } } });
+        }
+    });
+
     it("opens yearly Plus only on the web with a mapped Polar product", async () => {
         const yearlyProductId = "160d15a4-5c0c-45aa-9076-4e280c57c6bf";
         const checkoutId = "26986242-df36-4f09-8c80-ede0d69891a3";
@@ -70,9 +151,18 @@ describe("authenticated billing sessions", () => {
             expect(native.statusCode).toBe(400);
             expect(native.json()).toEqual({ error: "web_checkout_required" });
             expect(fetchImpl).not.toHaveBeenCalled();
-            const result = await app.inject({ ...request, payload: web });
-            expect(result.statusCode, result.body).toBe(200);
-            expect(result.json()).toEqual({ checkoutId, url: checkoutUrl });
+            let occupancyReads = 0;
+            const stop = observeSqliteRequests({ before: ({ model, action }) => {
+                if (model === "PlanSubscriberOccupancy" && action === "groupBy") occupancyReads++;
+            } });
+            try {
+                const result = await app.inject({ ...request, payload: web });
+                expect(result.statusCode, result.body).toBe(200);
+                expect(result.json()).toEqual({ checkoutId, url: checkoutUrl });
+                expect(occupancyReads).toBe(0);
+            } finally {
+                stop();
+            }
         });
     });
 

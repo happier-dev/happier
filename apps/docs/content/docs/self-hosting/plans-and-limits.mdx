@@ -28,7 +28,7 @@ When a Home uses the Cloud catalog, the Plans editor requires at least 30 days b
 
 Home owners can preview and apply subscriber caps for paid Account plans and the paid Team offer in Home Administration → Plans. A cap applies to new intake at its effective date. Set it to zero to close intake or clear it to allow new subscriptions without a cap. Reset restores the catalog default.
 
-Keep `HAPPIER_PLANS__CONFIG=cloud` to retain Cloud product bindings. To control caps from the deployment, set `subscriberCaps` in the `active` object of a version 1 `HAPPIER_PLANS__OVERRIDES` document. For example, use `{"v":1,"active":{"subscriberCaps":{"plans":{"plus":100},"team":20}}}`. Omitted entries inherit the catalog value. Use `null` to clear a cap or `0` to close new intake. Existing deployment overrides with a top-level `subscriberCaps` apply to both the active and scheduled settings.
+Keep `HAPPIER_PLANS__CONFIG=cloud` to retain Cloud product bindings. To control caps from the deployment, set `subscriberCaps` in the `active` object of a version 1 `HAPPIER_PLANS__OVERRIDES` document. For example, use `{"v":1,"active":{"subscriberCaps":{"plans":{"plus":100},"team":20}}}`. Put scheduled caps under `scheduled.values.subscriberCaps` and set their start time in `scheduled.effectiveAt`. Omitted entries inherit the catalog value. Use `null` to clear a cap or `0` to close new intake.
 
 Before enabling a cap, let Billing reconcile existing paid subscriptions. Active and trialing Accounts and separately billed Teams count once per offer. Unpaid checkouts consume no places. Previously opened checkouts can still complete, so the reconciled total can exceed the cap. Renewals, downgrades and Team seat changes can continue when an offer is full.
 

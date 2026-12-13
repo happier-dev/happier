@@ -3,7 +3,6 @@ import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from "@happier-dev/protocol/plans/happ
 
 import { findPlanReductions } from "@happier-dev/protocol/plans/planLowerings";
 import { createPolarClient, readPolarConfig, type PolarCatalogProduct } from "@/app/billing/polarClient";
-import { isMonthlyBillingPeriod } from "@/app/billing/billingFacts";
 import { readPlansFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { readVoicePacksConfig } from "@/app/voice/voicePacksConfig";
 
@@ -73,8 +72,7 @@ type CatalogPrice = Readonly<{
 function matchesPolarPrice(product: PolarCatalogProduct, expected: CatalogPrice): boolean {
     const matchesInterval = expected.interval === null
         ? product.recurring_interval === null && product.recurring_interval_count === null
-        : isMonthlyBillingPeriod(expected.interval, 1)
-            && isMonthlyBillingPeriod(product.recurring_interval, product.recurring_interval_count);
+        : product.recurring_interval === expected.interval && product.recurring_interval_count === 1;
     if (product.is_archived || !matchesInterval) return false;
     const active = product.prices.filter(price => !price.is_archived);
     if (active.length !== 1) return false;
